@@ -24,7 +24,7 @@ from ordito.kernels import array as kernel_array
 from ordito.kernels import linalg as kernel_linalg
 from ordito.kernels.algorithms import multigrid as kernel_mg
 from tests.comparisons import assert_nonconstant
-from tests.conftest import saddle_graded_arrays
+from tests.conftest import MESHES, saddle_graded_arrays
 from tests.conversions import (
     bsr_to_csr,
     bsr_to_dense,
@@ -3383,3 +3383,186 @@ def test_symmetric_inverse_runs_without_an_openblas_thread_setter(
     block_np = -(2.0 * np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1))
     inverse_np = od.linalg._symmetric_inverse(block_np)
     assert np.allclose(inverse_np, np.linalg.inv(block_np), rtol=1e-9, atol=1e-9)
+
+
+def _mesh_pencil(
+    mesh_wp: wp.Mesh,
+) -> tuple[odt.BsrMatrix[wp.float64], wp.array[wp.float64], sp.csr_matrix, np.ndarray]:
+    """Return a mesh's cotangent Laplacian and lumped mass, as ordito and as SciPy take them."""
+    laplacian_wp = od.laplacian.cotmatrix(mesh_wp.points, mesh_wp.indices, dtype=wp.float64)
+    mass_wp = od.laplacian.mass_matrix_entries(mesh_wp.points, mesh_wp.indices, dtype=wp.float64)
+    return laplacian_wp, mass_wp, bsr_to_csr(laplacian_wp), mass_wp.numpy()
+
+
+@pytest.mark.parity("eigsh", "scipy")
+@pytest.mark.parametrize("mesh_name", MESHES)
+def test_eigsh_matches_scipy_shift_invert(request: pytest.FixtureRequest, mesh_name: str) -> None:
+    """
+    Class A for the eigenvalues; Class B for the eigenvectors, equal after an orthogonal gauge.
+
+    Against ``scipy.sparse.linalg.eigsh(L, k, M, sigma=0)`` (ARPACK's shift-invert Lanczos). An
+    eigenvector is defined up to its sign, and a repeated eigenvalue's up to a rotation of its
+    eigenspace: ``sphere_irregular`` is a round sphere, whose spectrum is near-degenerate in
+    clusters of ``2 l + 1``. So the vectors are compared after the orthogonal Procrustes rotation
+    taking one set onto the other, once the two are shown to span the same subspace (every
+    singular value of ``X^T M V`` is 1). ``k = 9`` closes the ``l = 2`` cluster, so no cluster is
+    split by the cut; ``saddle_graded``, the graded open disk, has simple eigenvalues.
+    """
+    _, mesh_wp = request.getfixturevalue(mesh_name)
+    laplacian_wp, mass_wp, laplacian_sp, mass_np = _mesh_pencil(mesh_wp)
+    k = 9
+    values_sp, vectors_sp = spla.eigsh(laplacian_sp, k, sp.diags(mass_np), sigma=0.0)
+    assert_nonconstant(values_sp, 1e-3)
+
+    values_wp, vectors_wp = od.linalg.eigsh(laplacian_wp, k, mass_wp)
+
+    assert vectors_wp.shape == (k, laplacian_sp.shape[0])
+    assert np.allclose(values_wp.numpy(), values_sp, rtol=1e-5, atol=1e-5)
+    overlap = vectors_wp.numpy() @ (mass_np[:, None] * vectors_sp)
+    left, singular, right = np.linalg.svd(overlap)
+    assert np.allclose(singular, 1.0, rtol=0.0, atol=1e-6)
+    rotated_np = (left @ right).T @ vectors_wp.numpy()
+    scale = np.abs(vectors_sp).max()
+    assert np.allclose(rotated_np / scale, vectors_sp.T / scale, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("negate", "sigma", "with_mass"),
+    [
+        pytest.param(False, 0.0, False, id="nsd-identity-mass"),
+        pytest.param(True, 0.0, True, id="psd-at-zero"),
+        pytest.param(True, -0.5, True, id="psd-below-spectrum"),
+        pytest.param(False, 0.25, True, id="nsd-above-spectrum"),
+    ],
+)
+def test_eigsh_either_sign_and_shift_matches_scipy(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh], negate: bool, sigma: float, with_mass: bool
+) -> None:
+    """
+    Class A, against ``scipy.sparse.linalg.eigsh`` at the same shift, for both sign conventions.
+
+    ``-L`` is positive semi-definite and ``L`` negative, so the shift lies below the spectrum for
+    one and above it for the other, and the shift-invert factorization is moved off ``sigma`` to
+    opposite sides. ``M=None`` is the standard problem, compared with SciPy's own ``M=None``.
+    """
+    _, mesh_wp = saddle_graded
+    laplacian_wp, mass_wp, laplacian_sp, mass_np = _mesh_pencil(mesh_wp)
+    if negate:
+        laplacian_wp = od.array.bsr_with_values(
+            laplacian_wp,
+            wp.array(-laplacian_wp.values.numpy(), dtype=wp.float64, device=mesh_wp.device),
+        )
+        laplacian_sp = -laplacian_sp
+    k = 6
+    mass_sp = sp.diags(mass_np) if with_mass else None
+    values_sp = spla.eigsh(laplacian_sp, k, mass_sp, sigma=sigma, return_eigenvectors=False)
+
+    values_wp, vectors_wp = od.linalg.eigsh(
+        laplacian_wp, k, mass_wp if with_mass else None, sigma, coordinates=mesh_wp.points
+    )
+
+    assert np.allclose(values_wp.numpy(), np.sort(values_sp), rtol=1e-5, atol=1e-5)
+    weights_np = mass_np if with_mass else np.ones_like(mass_np)
+    gram_np = vectors_wp.numpy() @ (weights_np[:, None] * vectors_wp.numpy().T)
+    assert np.allclose(gram_np, np.eye(k), rtol=0.0, atol=1e-8)
+
+
+def test_eigsh_whole_spectrum_matches_numpy(icosahedron: tuple[tm.Trimesh, wp.Mesh]) -> None:
+    """
+    Class A, against ``numpy.linalg.eigvalsh`` of ``M^-1/2 L M^-1/2``: ``k = n``, all of the space.
+
+    The block cannot outgrow the space, so the first Rayleigh-Ritz pass over the random start
+    block is already exact and every new direction is dropped as already spanned.
+    """
+    _, mesh_wp = icosahedron
+    laplacian_wp, mass_wp, laplacian_sp, mass_np = _mesh_pencil(mesh_wp)
+    n = laplacian_sp.shape[0]
+    scale_np = 1.0 / np.sqrt(mass_np)
+    values_np = np.linalg.eigvalsh(scale_np[:, None] * laplacian_sp.toarray() * scale_np[None, :])
+
+    values_wp, vectors_wp = od.linalg.eigsh(laplacian_wp, n, mass_wp)
+
+    assert np.allclose(values_wp.numpy(), values_np, rtol=1e-5, atol=1e-5)
+    gram_np = vectors_wp.numpy() @ (mass_np[:, None] * vectors_wp.numpy().T)
+    assert np.allclose(gram_np, np.eye(n), rtol=0.0, atol=1e-8)
+
+
+def test_eigsh_is_reproducible_with_fixed_signs(
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
+) -> None:
+    """
+    Ordito against ordito: two calls return identical arrays, the factor ordered or not.
+
+    Every dense product is a fixed-order sum and the start block a fixed seed, so a call repeats
+    to the bit; the sign probe makes a geometric ordering of the factor (which changes the solves'
+    rounding, so the iterates' path) return the same vectors to the tolerance, signs included,
+    rather than some of them negated.
+    """
+    _, mesh_wp = sphere_irregular
+    laplacian_wp, mass_wp, _, _ = _mesh_pencil(mesh_wp)
+
+    first_values, first_vectors = od.linalg.eigsh(laplacian_wp, 5, mass_wp)
+    second_values, second_vectors = od.linalg.eigsh(laplacian_wp, 5, mass_wp)
+    _, ordered_vectors = od.linalg.eigsh(laplacian_wp, 5, mass_wp, coordinates=mesh_wp.points)
+
+    assert np.array_equal(first_values.numpy(), second_values.numpy())
+    assert np.array_equal(first_vectors.numpy(), second_vectors.numpy())
+    # Eigenvalue 0's vector is constant, so it pins no sign of interest; vectors 1-4 belong to
+    # the near-degenerate l = 1 cluster, compared to the gauge alone. The sign test is the constant.
+    assert np.allclose(ordered_vectors.numpy()[4], first_vectors.numpy()[4], rtol=0.0, atol=1e-6)
+
+
+def test_eigsh_rejects_invalid_arguments(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:
+    """Not a library comparison: each guard raises on the argument it names, and only on it."""
+    _, mesh_wp = saddle_graded
+    laplacian_wp, mass_wp, _, mass_np = _mesh_pencil(mesh_wp)
+    device = mesh_wp.device
+    n = mass_np.size
+    single_wp = od.laplacian.cotmatrix(mesh_wp.points, mesh_wp.indices)
+    with pytest.raises(ValueError, match="square scalar float64"):
+        # The wrong precision is the point: the guard is what stands between it and the solve.
+        od.linalg.eigsh(single_wp, 3, mass_wp)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(ValueError, match="mass must be an"):
+        od.linalg.eigsh(laplacian_wp, 3, wp.array(mass_np[:-1], dtype=wp.float64, device=device))
+    zeroed_np = mass_np.copy()
+    zeroed_np[n // 2] = 0.0
+    with pytest.raises(ValueError, match="mass must be positive"):
+        od.linalg.eigsh(laplacian_wp, 3, wp.array(zeroed_np, dtype=wp.float64, device=device))
+    for k in (0, n + 1):
+        with pytest.raises(ValueError, match="outside"):
+            od.linalg.eigsh(laplacian_wp, k, mass_wp)
+    with pytest.raises(ValueError, match="tol"):
+        od.linalg.eigsh(laplacian_wp, 3, mass_wp, tol=0.0)
+    with pytest.raises(ValueError, match="maxiter"):
+        od.linalg.eigsh(laplacian_wp, 3, mass_wp, maxiter=0)
+
+
+def test_eigsh_refuses_a_shift_inside_the_spectrum(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh],
+) -> None:
+    """
+    Not a library comparison: a shift between two eigenvalues leaves ``L - sigma M`` indefinite.
+
+    The midpoint of the second and third eigenvalues (SciPy's, so the shift is certainly inside)
+    can be factored at no offset on either side, so the call raises rather than iterate.
+    """
+    _, mesh_wp = saddle_graded
+    laplacian_wp, mass_wp, laplacian_sp, mass_np = _mesh_pencil(mesh_wp)
+    values_sp = spla.eigsh(laplacian_sp, 3, sp.diags(mass_np), sigma=0.0, return_eigenvectors=False)
+    inside = float(np.sort(values_sp)[:2].mean())
+    with pytest.raises(od.cholesky.NotPositiveDefiniteError, match="inside the spectrum"):
+        od.linalg.eigsh(laplacian_wp, 3, mass_wp, inside)
+
+
+def test_eigsh_warns_when_out_of_iterations(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:
+    """
+    Not a library comparison: one iteration cannot reach ``tol``, and the call says so.
+
+    The pairs are still returned, ``M``-orthonormal, as the last Rayleigh-Ritz step left them.
+    """
+    _, mesh_wp = saddle_graded
+    laplacian_wp, mass_wp, _, mass_np = _mesh_pencil(mesh_wp)
+    with pytest.warns(RuntimeWarning, match="did not reach tol"):
+        _, vectors_wp = od.linalg.eigsh(laplacian_wp, 6, mass_wp, tol=1e-14, maxiter=1)
+    gram_np = vectors_wp.numpy() @ (mass_np[:, None] * vectors_wp.numpy().T)
+    assert np.allclose(gram_np, np.eye(6), rtol=0.0, atol=1e-8)

@@ -109,6 +109,7 @@ Three conventions hold across the whole reference (see [Concepts](concepts.md) f
 | **Differential geometry** | |
 | cotangent Laplacian and mass matrix | [`laplacian.cotmatrix`][ordito.laplacian.cotmatrix], [`laplacian.mass_matrix`][ordito.laplacian.mass_matrix] |
 | solve a constrained quadratic (harmonic, biharmonic fields) | [`linalg.min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed] |
+| eigenvalues and eigenvectors of the Laplacian (the mesh spectrum) | [`linalg.eigsh`][ordito.linalg.eigsh] |
 | geodesic distance | [`heat.heat_geodesic`][ordito.heat.heat_geodesic] (approximate, fast), [`heat.fast_marching_distance`][ordito.heat.fast_marching_distance] (first-order front, no solve), [`geodesic_walk.geodesic_path`][ordito.geodesic_walk.geodesic_path] |
 | flatten to the plane (UV parametrization) | [`parametrization`][ordito.parametrization]: [`harmonic`][ordito.parametrization.harmonic], [`lscm`][ordito.parametrization.lscm], [`arap`][ordito.parametrization.arap], [`slim`][ordito.parametrization.slim] (least symmetric Dirichlet distortion from a start, fold-free), [`low_distortion_parametrization`][ordito.parametrization.low_distortion_parametrization] (free boundary, no pins, any topology), [`arap_parametrization`][ordito.parametrization.arap_parametrization] (the same from a classic map, any surface with a boundary), [`slim_parametrization`][ordito.parametrization.slim_parametrization] (the whole unwrap to the least symmetric Dirichlet distortion, from the free chart or a classic map; fold-free on a disk) |
 | bake or sample textures | [`texture`][ordito.texture] |
@@ -197,7 +198,7 @@ Three conventions hold across the whole reference (see [Concepts](concepts.md) f
 |---|---|
 | [laplacian](api/ordito/laplacian.md) | Discrete Laplacians, gradients and mass matrices, with intrinsic repairs for bad meshes. |
 | [energies](api/ordito/energies.md) | Mesh energies: the scalar regularization losses, and the operators the solvers minimize. |
-| [linalg](api/ordito/linalg.md) | Sparse solvers: constrained quadratic minimization, conjugate gradients, preconditioners. |
+| [linalg](api/ordito/linalg.md) | Sparse solvers: constrained quadratic minimization, conjugate gradients, preconditioners, the symmetric eigensolver. |
 | [cholesky](api/ordito/cholesky.md) | Sparse Cholesky factorization of symmetric positive-definite operators, on the device. |
 | [interpolation](api/ordito/interpolation.md) | Moving a field between faces, vertices and edges, across a topology edit, or from scattered points. |
 | [parametrization](api/ordito/parametrization.md) | Flattening a mesh into the plane: harmonic, Tutte, ARAP, SLIM and LSCM. |

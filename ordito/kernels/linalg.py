@@ -1680,6 +1680,162 @@ def _shifted_system_values_kernel(dtype: Any) -> Any:
 SHIFTED_SYSTEM_VALUES = {d: _shifted_system_values_kernel(d) for d in (wp.float64, wp.mat22d)}
 
 
+# --- Block eigensolver (``linalg.eigsh``) -------------------------------------------------------
+#
+# A block holds one ``float64`` vector a row, ``(columns, n)``: the layout
+# ``SparseCholesky.solve`` takes its columns in, so the shift-invert solve reads and writes a block
+# in place. Every dense product here is a fixed-order sum with no atomic, so the iteration is
+# reproducible on both devices without consulting ``ordito.config``.
+
+
+@wp.kernel
+def mass_weighted_diagonal(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    values: wp.array[wp.float64],
+    mass: wp.array[wp.float64],
+    out_ratio: wp.array[wp.float64],
+) -> None:
+    # ``A_ii / m_i``, whose sum is the trace of ``M^-1 A``: ``n`` times the mean eigenvalue of the
+    # pencil, which tells ``eigsh`` which side of the spectrum its shift sits on and its scale.
+    row = wp.int32(wp.tid())
+    diagonal, _off_sum = csr_row_diagonal(offsets, columns, values, row)
+    out_ratio[row] = diagonal / mass[row]
+
+
+@wp.kernel
+def random_block(seed: wp.int32, out_block: wp.array2d[wp.float64]) -> None:
+    # Uniform entries in ``[-0.5, 0.5)``, one stream per entry: the start block and the sign probe.
+    column, row = wp.tid()
+    state = wp.rand_init(seed, column * out_block.shape[1] + row)
+    out_block[column, row] = wp.float64(wp.randf(state) - 0.5)
+
+
+@wp.kernel
+def csr_block_product(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    values: wp.array[wp.float64],
+    block: wp.array2d[wp.float64],
+    out_product: wp.array2d[wp.float64],
+) -> None:
+    # One entry of ``A X`` for a block ``X`` of vectors: each row of ``A`` against one vector.
+    column, row = wp.tid()
+    total = wp.float64(0.0)
+    for e in range(offsets[row], offsets[row + 1]):
+        total += values[e] * block[column, columns[e]]
+    out_product[column, row] = total
+
+
+@wp.kernel
+def diagonal_block_product(
+    diagonal: wp.array[wp.float64],
+    block: wp.array2d[wp.float64],
+    out_product: wp.array2d[wp.float64],
+) -> None:
+    # ``diag(d) X``: the lumped mass broadcast along every vector of a block, which ``wp.map``
+    # cannot express (it maps arrays of one shape).
+    column, row = wp.tid()
+    out_product[column, row] = diagonal[row] * block[column, row]
+
+
+@wp.func
+def chunk_dot(
+    left: wp.array2d[wp.float64],
+    i: wp.int32,
+    right: wp.array2d[wp.float64],
+    j: wp.int32,
+    chunk: wp.int32,
+    rows_per_chunk: wp.int32,
+) -> wp.float64:
+    # ``left[i] . right[j]`` over one chunk of rows, in row order: the term a Gram matrix and a
+    # paired dot both sum, so the two forms round alike.
+    start = chunk * rows_per_chunk
+    stop = wp.min(start + rows_per_chunk, left.shape[1])
+    total = wp.float64(0.0)
+    for r in range(start, stop):
+        total += left[i, r] * right[j, r]
+    return total
+
+
+@wp.kernel
+def block_gram_partials(
+    left: wp.array2d[wp.float64],
+    right: wp.array2d[wp.float64],
+    rows_per_chunk: wp.int32,
+    out_partials: wp.array3d[wp.float64],
+) -> None:
+    # One chunk's share of ``left right^T``; ``block_gram_finish`` sums the chunks in order. A chunk
+    # is many rows so that the partials stay a few times the Gram's own size.
+    chunk, i, j = wp.tid()
+    out_partials[chunk, i, j] = chunk_dot(left, i, right, j, chunk, rows_per_chunk)
+
+
+@wp.kernel
+def block_row_dot_partials(
+    left: wp.array2d[wp.float64],
+    right: wp.array2d[wp.float64],
+    rows_per_chunk: wp.int32,
+    out_partials: wp.array3d[wp.float64],
+) -> None:
+    # ``block_gram_partials`` for the diagonal alone (``left[i] . right[i]``), into column 0.
+    chunk, i = wp.tid()
+    out_partials[chunk, i, 0] = chunk_dot(left, i, right, i, chunk, rows_per_chunk)
+
+
+@wp.kernel
+def block_gram_finish(partials: wp.array3d[wp.float64], out_gram: wp.array2d[wp.float64]) -> None:
+    # Sum one Gram entry's chunk partials in chunk order: a fixed order, so the result is
+    # reproducible whatever the launch's scheduling.
+    i, j = wp.tid()
+    total = wp.float64(0.0)
+    for chunk in range(partials.shape[0]):
+        total += partials[chunk, i, j]
+    out_gram[i, j] = total
+
+
+@wp.func
+def block_combination_entry(
+    sources: wp.array2d[wp.float64],
+    coefficients: wp.array2d[wp.float64],
+    column: wp.int32,
+    row: wp.int32,
+) -> wp.float64:
+    # Entry ``row`` of ``sum_s coefficients[s, column] * sources[s]``: one output vector of a block
+    # times a small dense matrix, over the coefficients' rows (``sources`` may hold more vectors).
+    total = wp.float64(0.0)
+    for s in range(coefficients.shape[0]):
+        total += sources[s, row] * coefficients[s, column]
+    return total
+
+
+@wp.kernel
+def block_combination(
+    sources: wp.array2d[wp.float64],
+    coefficients: wp.array2d[wp.float64],
+    out_block: wp.array2d[wp.float64],
+) -> None:
+    # ``coefficients^T sources``: every Rayleigh-Ritz update, orthonormalization and residual of the
+    # eigensolver is a block times a small dense matrix the host formed.
+    column, row = wp.tid()
+    out_block[column, row] = block_combination_entry(sources, coefficients, column, row)
+
+
+@wp.kernel
+def subtract_block_projection(
+    block: wp.array2d[wp.float64],
+    basis: wp.array2d[wp.float64],
+    weights: wp.array2d[wp.float64],
+    out_block: wp.array2d[wp.float64],
+) -> None:
+    # ``block - weights^T basis``: one Gram-Schmidt pass against a basis, with the weights
+    # ``basis^T B block`` left on the device by ``block_gram_*``. ``block_combination`` with the
+    # host-formed coefficients ``[-weights; I]`` would read them back first.
+    column, row = wp.tid()
+    projection = block_combination_entry(basis, weights, column, row)
+    out_block[column, row] = block[column, row] - projection
+
+
 def _register_overloads() -> None:
     """Instantiate the generic solver kernels at the precisions ``_BatchedCg`` solves in."""
     global JACOBI_DOMINANCE_BOUND, CSR_LONG_ROWS_MATVEC

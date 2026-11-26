@@ -1,7 +1,7 @@
 """
 Sparse linear-algebra helpers shared by the parametrization and smoothing solvers.
 
-Two layers:
+Three layers:
 
 - [`min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed] and its two steps
   ([`free_partition`][ordito.linalg.free_partition],
@@ -11,6 +11,9 @@ Two layers:
 - [`solve_spd_columns`][ordito.linalg.solve_spd_columns] and
   [`spd_column_solver`][ordito.linalg.spd_column_solver] solve one symmetric positive-definite
   operator against several right-hand-side columns in a *single* conjugate-gradient call.
+- [`eigsh`][ordito.linalg.eigsh] finds the eigenpairs of a symmetric pencil nearest a shift --
+  a mesh Laplacian's spectrum -- by LOBPCG preconditioned with a shift-invert
+  [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] factor.
 
 **Why batch the columns.** Solving a ``k``-column system as a Python loop of ``k`` independent
 ``cg`` calls costs the ``sum`` of the per-column iteration counts, and every CG iteration then
@@ -376,6 +379,35 @@ CG_MULTIGRID_SIZE_FLOOR = 1.9
 # Off-diagonal dominance above which ``"auto"`` skips its probe, given at least
 # ``CG_MULTIGRID_MIN_UNKNOWNS`` unknowns.
 CG_MULTIGRID_DOMINANCE = 2.15
+
+# ``eigsh``'s block carries ``k + max(EIGSH_GUARD_MIN, k // EIGSH_GUARD_DIVISOR)`` vectors (at most
+# ``n``). The vectors past the ``k`` wanted set the convergence rate, which goes as the ratio of the
+# ``k``-th wanted distance from the shift to the first unwanted one; each costs a share of every
+# dense product, which grows as the block's square.
+EIGSH_GUARD_MIN = 8
+EIGSH_GUARD_DIVISOR = 4
+
+# The shift-invert operator is factored at ``sigma`` moved outward, off the spectrum, by this
+# fraction of the pencil's mean distance from ``sigma`` (``tr(M^-1 A) / n - sigma``), so that an
+# eigenvalue at ``sigma`` itself -- a Laplacian's zero -- leaves it definite. The mean is set by
+# the operator's largest eigenvalues (a graded mesh's needles put it seven orders of magnitude above
+# its first nonzero one), so the fraction keeps the factor's condition number near its inverse,
+# well inside ``float64``, while the move stays far below any wanted eigenvalue.
+_EIGSH_SHIFT = 1e-10
+# A new search direction is dropped when projecting out the current block leaves less than this
+# fraction of its squared ``M``-norm: it was already in the block's span.
+_EIGSH_DROP = 1e-16
+# The orthonormalization drops the directions whose scaled Gram eigenvalue falls below this
+# fraction of the largest (Stathopoulos and Wu's SVQB), and repeats once, projection included, when
+# the kept part's condition number exceeds ``_EIGSH_REORTHOGONALIZE``.
+_EIGSH_RANK = 1e-12
+_EIGSH_REORTHOGONALIZE = 1e4
+# A Gram product splits its rows into chunks so that the launch holds about this many threads, a
+# chunk never shorter than ``_EIGSH_GRAM_MIN_ROWS`` rows.
+_EIGSH_GRAM_THREADS = 1 << 17
+_EIGSH_GRAM_MIN_ROWS = 256
+# Seeds of the start block and of the probe each eigenvector's sign is fixed against.
+_EIGSH_SEED = 20261126
 
 
 def min_quad_with_fixed(
@@ -7605,6 +7637,509 @@ class _MultigridCycle:
                 inputs=[wp.int32(n_rows), *inputs],
                 device=self._device,
             )
+
+
+def eigsh(
+    matrix: odt.BsrMatrix[wp.float64],
+    k: int = 6,
+    mass: wp.array[wp.float64] | None = None,
+    sigma: float = 0.0,
+    *,
+    coordinates: wp.array[wp.vec3] | None = None,
+    tol: float = 1e-8,
+    maxiter: int = 100,
+) -> tuple[wp.array[wp.float64], odt.Array2dFloat64]:
+    """
+    Return the ``k`` eigenpairs of ``A x = lambda M x`` nearest ``sigma``.
+
+    ``A`` is the symmetric ``matrix`` and ``M = diag(mass)``. With ``A`` a mesh's cotangent
+    Laplacian and ``M`` its lumped mass this is the surface's spectrum: the eigenvectors are its
+    vibration modes, smoothest first, and the basis of spectral embeddings, heat and wave kernel
+    signatures and spectral clustering.
+
+    Parameters
+    ----------
+    matrix
+        ``(n, n)`` symmetric scalar ``float64`` operator, such as
+        [`cotmatrix`][ordito.laplacian.cotmatrix] built with ``dtype=wp.float64``. Every row
+        stores its diagonal entry.
+    k
+        Number of eigenpairs, from 1 to ``n``.
+    mass
+        ``(n,)`` positive diagonal of the mass matrix, such as
+        [`mass_matrix_entries`][ordito.laplacian.mass_matrix_entries] built with
+        ``dtype=wp.float64``. ``None`` solves the standard problem ``A x = lambda x``.
+    sigma
+        The shift the eigenvalues are wanted nearest. It must lie at or beyond one end of the
+        spectrum, so that ``A - sigma M`` is semi-definite: ``0`` for a Laplacian of either sign
+        convention.
+    coordinates
+        ``(n,)`` positions of the rows -- a mesh's vertices for a vertex operator -- from which the
+        factorization the iteration solves against is ordered geometrically (see
+        [`sparse_cholesky`][ordito.cholesky.sparse_cholesky]). Its fill is then smaller, so a
+        larger operator fits the factorization's memory budget. When ``None``, the ordering is
+        computed from ``matrix``'s pattern alone.
+    tol
+        Every returned pair satisfies ``||A x - lambda M x|| <= tol * s``, with ``s`` the largest
+        ``||A x|| + |lambda| ||M x||`` among them.
+    maxiter
+        Iterations run at most; a solve still failing ``tol`` then warns and returns its current
+        pairs.
+
+    Returns
+    -------
+    eigenvalues : wp.array[wp.float64]
+        ``(k,)`` eigenvalues in ascending order.
+    eigenvectors : odt.Array2dFloat64
+        ``(k, n)`` eigenvectors, row ``i`` belonging to eigenvalue ``i``, orthonormal under ``M``
+        (``x_i^T M x_j = delta_ij``). Each one's sign is fixed by a pseudo-random probe, so a call
+        is reproducible.
+
+    Raises
+    ------
+    ValueError
+        If ``matrix`` is not square scalar ``float64``, ``mass`` is not ``(n,)`` ``float64`` and
+        positive,
+        ``k`` is outside ``[1, n]``, ``tol`` is not positive, ``maxiter`` is below 1,
+        ``coordinates`` does not have ``n`` rows, or the factorization would exceed
+        [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET].
+    NotPositiveDefiniteError
+        If ``A - sigma M`` is indefinite: ``sigma`` lies inside the spectrum.
+    RuntimeError
+        If ``matrix``, ``mass`` and ``coordinates`` are not on one device.
+
+    Warns
+    -----
+    RuntimeWarning
+        If the pairs do not meet ``tol`` within ``maxiter`` iterations.
+
+    See Also
+    --------
+    [`scipy.sparse.linalg.eigsh`][]
+        The same problem in shift-invert mode (``sigma=0``), by implicitly restarted Lanczos.
+    [`sparse_cholesky`][ordito.cholesky.sparse_cholesky]
+        The factorization each iteration solves against.
+
+    Notes
+    -----
+    The iteration is LOBPCG (Knyazev 2001) preconditioned by the exact shift-invert operator
+    ``(A - tau M)^-1``, factored once by [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] with
+    ``tau`` a hair beyond ``sigma``. Each iteration solves for the whole block at once, makes the
+    new directions ``M``-orthonormal against the block and each other (two Gram-Schmidt passes,
+    then Stathopoulos and Wu's SVQB, which drops the directions the block already spans), and takes
+    the Rayleigh-Ritz pairs of ``A`` and ``M`` over that subspace. The factor only steers the
+    search, so the pairs are exact to ``tol`` whatever the factor's rounding. The dense products
+    over ``n`` run on the device in a fixed order; the small projected eigenproblems run on the
+    host.
+
+    Examples
+    --------
+    The cotangent Laplacian of a unit sphere has eigenvalues ``-l (l + 1)``: zero, then ``-2``
+    three times:
+
+    ```python
+    import warp as wp
+
+    import ordito as od
+
+    vertices, faces = od.creation.icosphere(subdivisions=3)
+    L = od.laplacian.cotmatrix(vertices, faces, dtype=wp.float64)
+    mass = od.laplacian.mass_matrix_entries(vertices, faces, dtype=wp.float64)
+    values, vectors = od.linalg.eigsh(L, 4, mass, coordinates=vertices)
+    print(vectors.shape)  # (4, 642)
+    print(" ".join(f"{abs(value):.2f}" for value in values.numpy()[::-1]))  # 0.00 2.00 2.00 2.00
+    ```
+    """
+    require_same_device(matrix=matrix, mass=mass, coordinates=coordinates)
+    n = int(matrix.nrow)
+    if matrix.values.dtype != wp.float64 or n != int(matrix.ncol):
+        raise ValueError("eigsh: matrix must be a square scalar float64 operator")
+    if mass is not None and (mass.dtype != wp.float64 or mass.ndim != 1 or mass.size != n):
+        raise ValueError(f"eigsh: mass must be an ({n},) float64 array")
+    if not 1 <= k <= n:
+        raise ValueError(f"eigsh: k={k} is outside [1, {n}]")
+    if not tol > 0.0:
+        raise ValueError(f"eigsh: tol={tol} is not positive")
+    if maxiter < 1:
+        raise ValueError(f"eigsh: maxiter={maxiter} is below 1")
+    device = matrix.device
+    if mass is None:
+        mass = wp.full(n, 1.0, dtype=wp.float64, device=device)
+    elif not od.reduce.min(mass) > 0.0:
+        raise ValueError("eigsh: mass must be positive")
+    factor = _shift_invert_factorization(matrix, mass, sigma, coordinates)
+    solver = _BlockEigensolver(matrix, mass, factor, k, sigma)
+    if not solver.iterate(tol, maxiter):
+        warnings.warn(
+            f"eigsh: the {k} eigenpairs nearest sigma={sigma} did not reach tol={tol} in "
+            f"{maxiter} iterations",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    return solver.eigenpairs()
+
+
+def _shift_invert_factorization(
+    matrix: odt.BsrMatrix[wp.float64],
+    mass: wp.array[wp.float64],
+    sigma: float,
+    coordinates: wp.array[wp.vec3] | None,
+) -> SparseCholesky:
+    """
+    Factor ``-(A - tau M) / tau``, ``tau`` just past ``sigma`` on the side the spectrum is not.
+
+    The scaled form is the shifted system ``kernels/linalg.SHIFTED_SYSTEM_VALUES`` writes over
+    ``A``'s own pattern (``s A + M``); its solutions span what ``(A - tau M)^-1``'s do, which is all
+    the eigensolver reads. With the spectrum on one side of ``sigma`` (its side read off the mean
+    eigenvalue), ``A - tau M`` is definite of a known sign, so the factorization is asked for that
+    sign alone: one that fails means ``sigma`` lies inside the spectrum.
+    """
+    n = int(matrix.nrow)
+    device = matrix.device
+    ratio = _launch.empty(n, dtype=wp.float64, device=device)
+    _launch.launch(
+        kernel_linalg.mass_weighted_diagonal,
+        dim=n,
+        inputs=[matrix.offsets, matrix.columns, matrix.values, mass],
+        outputs=[ratio],
+        device=device,
+    )
+    # Read back: which side of sigma to factor at, and how far, are host choices.
+    spread = od.reduce.sum(ratio) / n - sigma
+    side = 1.0 if spread >= 0.0 else -1.0
+    offset = _EIGSH_SHIFT * (abs(spread) if spread != 0.0 else max(abs(sigma), 1.0))
+    tau = sigma - side * offset
+    if tau == 0.0:
+        tau = sigma - 2.0 * side * offset
+    values = _launch.empty(matrix.values.shape[0], dtype=wp.float64, device=device)
+    _launch.launch(
+        kernel_linalg.SHIFTED_SYSTEM_VALUES[wp.float64],
+        dim=n,
+        inputs=[matrix.offsets, matrix.columns, matrix.values, mass, wp.float64(-1.0 / tau),
+                None, wp.int32(0), wp.int32(0)],
+        outputs=[values, None],
+        device=device,
+    )  # fmt: skip
+    system = od.array.bsr_with_values(matrix, values)
+    try:
+        # ``A - tau M`` has the sign ``side``; the scale ``-1 / tau`` multiplies it in.
+        return sparse_cholesky(system, coordinates, negated=side * tau > 0.0)
+    except NotPositiveDefiniteError as error:
+        raise NotPositiveDefiniteError(
+            f"eigsh: A - sigma M is indefinite at sigma={sigma}: sigma lies inside the spectrum"
+        ) from error
+
+
+class _BlockEigensolver:
+    """
+    LOBPCG over a block of ``p`` vectors, preconditioned by a shift-invert factorization.
+
+    ``basis`` holds the search subspace ``[X; D]``: the block ``X`` in rows ``[0, p)``, then the
+    new directions -- the preconditioned residuals ``T R`` in ``[p, 2p)``, the previous update
+    ``P`` in ``[2p, 3p)`` -- until they are orthonormalized into ``[p, p + q)``. ``aux`` holds
+    ``M X`` and then the next ``X``; ``scratch`` every other intermediate block. The block is kept
+    ``M``-orthonormal, its vectors Ritz vectors in order of distance from ``sigma``, so the ``k``
+    wanted pairs are its first ``k`` rows.
+
+    The preconditioner is applied to the residual ``R = A X - M X Theta``, never to ``X``: the two
+    span the same space with ``X`` beside them, but ``T`` multiplies an eigenvector at the shift by
+    the inverse of the shift's tiny distance from it, so ``T X`` buries every other direction under
+    that one's rounding, where a residual has almost no component along a converged eigenvector.
+    """
+
+    def __init__(
+        self,
+        matrix: odt.BsrMatrix[wp.float64],
+        mass: wp.array[wp.float64],
+        factor: SparseCholesky,
+        k: int,
+        sigma: float,
+    ) -> None:
+        n = int(matrix.nrow)
+        device = matrix.device
+        self._matrix = matrix
+        self._mass = mass
+        self._factor = factor
+        self._k = k
+        self._sigma = sigma
+        self._p = min(n, k + max(EIGSH_GUARD_MIN, k // EIGSH_GUARD_DIVISOR))
+        self._previous = 0
+        self._basis: odt.ArrayNd = odt.empty_2d((3 * self._p, n), wp.float64, device=device)
+        self._scratch: odt.ArrayNd = odt.empty_2d((3 * self._p, n), wp.float64, device=device)
+        self._aux: odt.ArrayNd = odt.empty_2d((self._p, n), wp.float64, device=device)
+        self._probe: odt.ArrayNd = odt.empty_2d((1, n), wp.float64, device=device)
+        _launch.launch(
+            kernel_linalg.random_block,
+            dim=(1, n),
+            inputs=[wp.int32(_EIGSH_SEED + 1)],
+            outputs=[self._probe],
+            device=device,
+        )
+        self._values = self._start()
+
+    def _start(self) -> npt.NDArray[np.float64]:
+        """Fill the block with the Ritz vectors of a random subspace; their Ritz values."""
+        p = self._p
+        block = _rows(self._basis, 0, p)
+        _launch.launch(
+            kernel_linalg.random_block,
+            dim=block.shape,
+            inputs=[wp.int32(_EIGSH_SEED)],
+            outputs=[block],
+            device=block.device,
+        )
+        _diagonal_block_product(self._mass, block, self._aux)
+        # Read back: the orthonormalizing combination is an eigendecomposition on the host.
+        gram = read_array(_block_gram(block, self._aux))
+        combination, _ = _svqb(gram, np.diag(gram))
+        if combination.shape[1] < self._k:
+            raise RuntimeError("eigsh: the random start block is rank deficient")
+        self._p = p = combination.shape[1]
+        _block_combination(block, combination, _rows(self._scratch, 0, p))
+        wp.copy(_rows(self._basis, 0, p), _rows(self._scratch, 0, p))
+        return self._rayleigh_ritz(p)
+
+    def iterate(self, tol: float, maxiter: int) -> bool:
+        """Run LOBPCG steps until the ``k`` wanted pairs pass ``tol``; whether they did."""
+        for _ in range(maxiter):
+            if self._residuals_pass(tol):
+                return True
+            self._expand()
+            self._values = self._rayleigh_ritz(self._p + self._previous)
+        return self._residuals_pass(tol)
+
+    def _residuals_pass(self, tol: float) -> bool:
+        """
+        Form ``M X`` (into ``aux``) and the residuals ``R`` (into ``scratch[2p : 3p]``).
+
+        Returns whether the ``k`` wanted ones pass ``tol``, measured against ``A X`` and ``M X``.
+        """
+        p, k = self._p, self._k
+        block = _rows(self._basis, 0, p)
+        stacked = _rows(self._scratch, 0, 3 * p)
+        _csr_block_product(self._matrix, block, _rows(self._scratch, 0, p))
+        _diagonal_block_product(self._mass, block, _rows(self._scratch, p, 2 * p))
+        wp.copy(self._aux, _rows(self._scratch, p, 2 * p))
+        residual = np.vstack([np.eye(p), -np.diag(self._values)])
+        _block_combination(
+            _rows(self._scratch, 0, 2 * p), residual, _rows(self._scratch, 2 * p, 3 * p)
+        )
+        # Read back: the stopping test is a host decision.
+        norms = read_array(_block_gram(stacked, stacked, diagonal=True))[:, 0]
+        norms = np.sqrt(np.maximum(norms, 0.0))
+        image, weighted, error = norms[:k], norms[p : p + k], norms[2 * p : 2 * p + k]
+        scale = float(np.max(image + np.abs(self._values[:k]) * weighted))
+        return bool(np.all(error <= tol * scale))
+
+    def _expand(self) -> None:
+        """
+        Precondition the residuals and orthonormalize them and ``P`` against the block.
+
+        Leaves the search subspace in ``basis[: p + previous]``, ``previous`` its new directions.
+        """
+        p = self._p
+        self._factor.solve(
+            _rows(self._scratch, 2 * p, 3 * p), _rows(self._basis, p, 2 * p), refine=False
+        )
+        self._previous = self._orthonormalize_directions(p + self._previous)
+
+    def _orthonormalize_directions(self, count: int) -> int:
+        """
+        Make ``basis[p : p + count]`` ``M``-orthonormal against the block and itself, in place.
+
+        Returns how many directions are kept, rows ``[p, p + kept)``.
+        """
+        p = self._p
+        block = _rows(self._basis, 0, p)
+        directions = _rows(self._basis, p, p + count)
+        scratch = _rows(self._scratch, 0, count)
+        _diagonal_block_product(self._mass, directions, scratch)
+        norms = _block_gram(directions, scratch, diagonal=True)
+        for attempt in range(2):
+            for _ in range(2):
+                weights = _block_gram(self._aux, directions)
+                _subtract_block_projection(directions, block, weights, scratch)
+                wp.copy(directions, scratch)
+            _diagonal_block_product(self._mass, directions, scratch)
+            # Read back: SVQB's eigendecomposition runs on the host, as does the test of how much
+            # of each direction survived the projection.
+            gram = read_array(_block_gram(directions, scratch))
+            before = read_array(norms)[:, 0] if attempt == 0 else np.ones(count)
+            combination, condition = _svqb(gram, before)
+            count = combination.shape[1]
+            if count == 0:
+                return 0
+            _block_combination(directions, combination, _rows(self._scratch, 0, count))
+            directions = _rows(self._basis, p, p + count)
+            scratch = _rows(self._scratch, 0, count)
+            wp.copy(directions, scratch)
+            if condition <= _EIGSH_REORTHOGONALIZE:
+                break
+            # The second pass projects against the block again: ``M X`` is ``aux`` still.
+        return count
+
+    def _rayleigh_ritz(self, m: int) -> npt.NDArray[np.float64]:
+        """
+        Replace the block by the ``p`` Ritz vectors of ``basis[:m]`` nearest ``sigma``.
+
+        ``P``, the part of the update outside the old block, goes to ``basis[2p : 3p]``. Returns
+        the Ritz values, in order of distance from ``sigma``.
+        """
+        p = self._p
+        subspace = _rows(self._basis, 0, m)
+        products = _rows(self._scratch, 0, m)
+        _csr_block_product(self._matrix, subspace, products)
+        # Read back: the projected eigenproblem is solved on the host.
+        projected = read_array(_block_gram(subspace, products))
+        values, vectors = np.linalg.eigh(0.5 * (projected + projected.T))
+        nearest = np.argsort(np.abs(values - self._sigma), kind="stable")[:p]
+        values, vectors = values[nearest], vectors[:, nearest]
+        _block_combination(subspace, vectors, self._aux)
+        self._previous = 0
+        if m > p:
+            _block_combination(_rows(self._basis, p, m), vectors[p:], _rows(self._scratch, 0, p))
+            wp.copy(_rows(self._basis, 2 * p, 3 * p), _rows(self._scratch, 0, p))
+            self._previous = p
+        wp.copy(_rows(self._basis, 0, p), self._aux)
+        return values
+
+    def eigenpairs(self) -> tuple[wp.array[wp.float64], odt.Array2dFloat64]:
+        """Return the wanted pairs in ascending order, each vector's sign set by the probe."""
+        k = self._k
+        block = _rows(self._basis, 0, k)
+        device = block.device
+        values = self._values[:k]
+        # Read back: the order and the signs are a permutation the host forms.
+        signs = np.where(read_array(_block_gram(block, self._probe))[:, 0] < 0.0, -1.0, 1.0)
+        order = np.argsort(values, kind="stable")
+        permutation = np.zeros((k, k))
+        permutation[order, np.arange(k)] = signs[order]
+        vectors = odt.empty_2d((k, int(block.shape[1])), wp.float64, device=device)
+        _block_combination(block, permutation, vectors)
+        return wp.array(values[order], dtype=wp.float64, device=device), vectors
+
+
+def _svqb(
+    gram: npt.NDArray[np.float64], before: npt.NDArray[np.float64]
+) -> tuple[npt.NDArray[np.float64], float]:
+    """
+    Return the combination making vectors of ``M``-Gram ``gram`` orthonormal, and its condition.
+
+    Stathopoulos and Wu's SVQB: scale the Gram to a unit diagonal, keep the eigenvectors whose
+    eigenvalue is at least ``_EIGSH_RANK`` of the largest, and scale each by its inverse square
+    root. A vector whose squared norm fell below ``_EIGSH_DROP`` of ``before`` (its norm ahead of a
+    projection) takes no part: what is left of it is rounding.
+    """
+    count = gram.shape[0]
+    gram = 0.5 * (gram + gram.T)
+    diagonal = np.diag(gram)
+    kept = np.flatnonzero(diagonal > _EIGSH_DROP * before)
+    if kept.size == 0:
+        return np.zeros((count, 0)), 1.0
+    scale = 1.0 / np.sqrt(diagonal[kept])
+    values, vectors = np.linalg.eigh(gram[np.ix_(kept, kept)] * np.outer(scale, scale))
+    rank = values > _EIGSH_RANK * values[-1]
+    values, vectors = values[rank], vectors[:, rank]
+    combination = np.zeros((count, values.size))
+    combination[kept] = scale[:, None] * vectors / np.sqrt(values)
+    return combination, float(values[-1] / values[0])
+
+
+def _block_gram(
+    left: odt.ArrayNd, right: odt.ArrayNd, *, diagonal: bool = False
+) -> odt.Array2dFloat64:
+    """
+    ``left right^T`` of two ``(rows, n)`` blocks, or with ``diagonal`` its diagonal as a column.
+
+    Summed over chunks of rows sized by ``_EIGSH_GRAM_THREADS``, then over the chunks in order.
+    """
+    rows = int(left.shape[0])
+    columns = 1 if diagonal else int(right.shape[0])
+    n = int(left.shape[1])
+    device = left.device
+    chunks = max(1, min(-(-_EIGSH_GRAM_THREADS // (rows * columns)), -(-n // _EIGSH_GRAM_MIN_ROWS)))
+    rows_per_chunk = -(-n // chunks)
+    chunks = -(-n // rows_per_chunk)
+    partials = odt.empty_3d((chunks, rows, columns), wp.float64, device=device)
+    if diagonal:
+        kernel, dim = kernel_linalg.block_row_dot_partials, (chunks, rows)
+    else:
+        kernel, dim = kernel_linalg.block_gram_partials, (chunks, rows, columns)
+    _launch.launch(
+        kernel,
+        dim=dim,
+        inputs=[left, right, wp.int32(rows_per_chunk)],
+        outputs=[partials],
+        device=device,
+    )
+    gram = odt.empty_2d((rows, columns), wp.float64, device=device)
+    _launch.launch(
+        kernel_linalg.block_gram_finish,
+        dim=(rows, columns),
+        inputs=[partials],
+        outputs=[gram],
+        device=device,
+    )
+    return gram
+
+
+def _block_combination(
+    sources: odt.ArrayNd, coefficients: npt.NDArray[np.float64], out: odt.ArrayNd
+) -> None:
+    """``out = coefficients^T sources``, for a host ``(sources' rows, out's rows)`` matrix."""
+    device = out.device
+    table = wp.array(np.ascontiguousarray(coefficients), dtype=wp.float64, device=device)
+    _launch.launch(
+        kernel_linalg.block_combination,
+        dim=out.shape,
+        inputs=[sources, table],
+        outputs=[out],
+        device=device,
+    )
+
+
+def _subtract_block_projection(
+    block: odt.ArrayNd, basis: odt.ArrayNd, weights: odt.ArrayNd, out: odt.ArrayNd
+) -> None:
+    """``out = block - weights^T basis``, with ``weights`` already on the device."""
+    _launch.launch(
+        kernel_linalg.subtract_block_projection,
+        dim=out.shape,
+        inputs=[block, basis, weights],
+        outputs=[out],
+        device=out.device,
+    )
+
+
+def _csr_block_product(
+    matrix: odt.BsrMatrix[wp.float64], block: odt.ArrayNd, out: odt.ArrayNd
+) -> None:
+    """``out = A block``, each vector of the block multiplied by a scalar CSR operator."""
+    _launch.launch(
+        kernel_linalg.csr_block_product,
+        dim=out.shape,
+        inputs=[matrix.offsets, matrix.columns, matrix.values, block],
+        outputs=[out],
+        device=out.device,
+    )
+
+
+def _diagonal_block_product(
+    diagonal: wp.array[wp.float64], block: odt.ArrayNd, out: odt.ArrayNd
+) -> None:
+    """``out = diag(diagonal) block``."""
+    _launch.launch(
+        kernel_linalg.diagonal_block_product,
+        dim=out.shape,
+        inputs=[diagonal, block],
+        outputs=[out],
+        device=out.device,
+    )
+
+
+def _rows(block: odt.ArrayNd, start: int, stop: int) -> odt.ArrayNd:
+    """Rows ``[start, stop)`` of a block: a dense view, as a first-axis slice always is."""
+    return odt.as_dense(block[start:stop])
 
 
 def _warn_if_not_converged(result: tuple[int, float, float], iteration_cap: int, name: str) -> None:

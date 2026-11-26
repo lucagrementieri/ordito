@@ -71,6 +71,7 @@ import igl
 import numpy as np
 import pytest
 import scipy.sparse as sp
+import scipy.sparse.linalg as spla
 import warp as wp
 
 import ordito as od
@@ -639,3 +640,43 @@ def test_squared_laplacian_narrowed(bench_case: BenchCase) -> None:
         ),
     )
     assert narrowed[0].shape[0] == factor.values.size
+
+
+@pytest.mark.benchmark(group="eigsh")
+@pytest.mark.benchaxis("quality")
+@pytest.mark.benchlibs("ordito", "scipy")
+def test_eigsh(bench_case: BenchCase) -> None:
+    """
+    The 20 smallest eigenpairs of the cotangent Laplacian under its lumped mass, from scratch.
+
+    Each call factors the shift-invert operator and iterates, so the row is the whole cost a
+    caller pays for a spectrum. The quality pair is the axis: the graded patch's needles put its
+    largest eigenvalue orders of magnitude further from the wanted ones. SciPy's ``eigsh`` in
+    shift-invert mode (``sigma=0``: ARPACK Lanczos over a SuperLU factor) is the test oracle and
+    the reference, handed the same operator read back. The round spheres of the scale axis are
+    not used: their spectrum is degenerate in clusters, which slows ARPACK out of proportion.
+    """
+    if bench_case.kind == "scipy":
+        # The reference's input is the same operator, assembled by ordito and read back.
+        device = wp.get_preferred_device()
+        vertices = wp.array(bench_case.vertices_np, dtype=wp.vec3, device=device)
+        faces = wp.array(bench_case.faces_np.ravel(), dtype=wp.int32, device=device)
+    else:
+        vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
+    laplacian = od.laplacian.cotmatrix(vertices, faces, dtype=wp.float64)
+    mass = od.laplacian.mass_matrix_entries(vertices, faces, dtype=wp.float64)
+    if bench_case.kind == "scipy":
+        laplacian_sp = _scipy_csr(laplacian, bench_case.n_vertices)
+        mass_np: np.ndarray = mass.numpy()
+        mass_sp = sp.diags(mass_np)
+        values_sp = bench_case.run(
+            lambda: spla.eigsh(laplacian_sp, 20, mass_sp, sigma=0.0, return_eigenvectors=False),
+            rounds=3,
+        )
+        assert values_sp.shape == (20,)
+        return
+    values, vectors = bench_case.run(
+        lambda: od.linalg.eigsh(laplacian, 20, mass, coordinates=vertices), rounds=3
+    )
+    assert values.shape == (20,)
+    assert vectors.shape == (20, bench_case.n_vertices)

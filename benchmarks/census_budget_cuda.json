@@ -4317,6 +4317,30 @@
  "benchmarks/test_linalg.py::test_chebyshev_preconditioner[saddle_graded-ordito-cuda]": {
   "counts": {}
  },
+ "benchmarks/test_linalg.py::test_eigsh[saddle-ordito-cuda]": {
+  "counts": {
+   "launch": 850,
+   "alloc": 448,
+   "memset": 16,
+   "d2d": 129,
+   "h2d": 75,
+   "d2h": 79,
+   "scan": 18,
+   "sort": 18
+  }
+ },
+ "benchmarks/test_linalg.py::test_eigsh[saddle_graded-ordito-cuda]": {
+  "counts": {
+   "launch": 839,
+   "alloc": 424,
+   "memset": 16,
+   "d2d": 120,
+   "h2d": 72,
+   "d2h": 76,
+   "scan": 18,
+   "sort": 18
+  }
+ },
  "benchmarks/test_linalg.py::test_free_coordinates[saddle-ordito-cuda-pin1pct]": {
   "counts": {
    "launch": 1,

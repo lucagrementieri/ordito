@@ -3916,6 +3916,26 @@
  "benchmarks/test_linalg.py::test_chebyshev_preconditioner[saddle_graded-ordito-cpu]": {
   "counts": {}
  },
+ "benchmarks/test_linalg.py::test_eigsh[saddle-ordito-cpu]": {
+  "counts": {
+   "launch": 616,
+   "alloc": 373,
+   "h2h": 204,
+   "readback": 79,
+   "scan": 18,
+   "sort": 18
+  }
+ },
+ "benchmarks/test_linalg.py::test_eigsh[saddle_graded-ordito-cpu]": {
+  "counts": {
+   "launch": 586,
+   "alloc": 352,
+   "h2h": 192,
+   "readback": 76,
+   "scan": 18,
+   "sort": 18
+  }
+ },
  "benchmarks/test_linalg.py::test_free_coordinates[saddle-ordito-cpu-pin1pct]": {
   "counts": {
    "launch": 1,

@@ -34,6 +34,7 @@ import ordito as od  # after
 | `igl.lscm(V, F, b, bc)` | [`parametrization.lscm`][ordito.parametrization.lscm] |
 | `igl.arap_precomputation` + `igl.arap_solve` | [`parametrization.arap`][ordito.parametrization.arap] |
 | `igl.min_quad_with_fixed` | [`linalg.min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed] |
+| `igl::eigs(L, M, k, EIGS_TYPE_SM)` (C++ only; not in the Python bindings) | [`linalg.eigsh(L, k, mass)`][ordito.linalg.eigsh], with `mass` from [`laplacian.mass_matrix_entries`][ordito.laplacian.mass_matrix_entries] |
 | `igl.adjacency_matrix(F)` | [`edges.edges_unique`][ordito.edges.edges_unique] then [`graph.edges_to_csr`][ordito.graph.edges_to_csr] (vertex-vertex, as a sparse matrix); [`adjacency.face_adjacency`][ordito.adjacency.face_adjacency] for face-face pairs |
 | `igl.boundary_loop(F)` | [`boundary.longest_boundary_loop`][ordito.boundary.longest_boundary_loop] (all loops: [`boundary.boundary_loops`][ordito.boundary.boundary_loops]) |
 | `igl.upsample` / `igl.loop` | [`remesh.subdivide`][ordito.remesh.subdivide] / [`remesh.subdivide_loop`][ordito.remesh.subdivide_loop] |
