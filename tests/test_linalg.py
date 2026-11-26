@@ -3566,3 +3566,26 @@ def test_eigsh_warns_when_out_of_iterations(saddle_graded: tuple[tm.Trimesh, wp.
         _, vectors_wp = od.linalg.eigsh(laplacian_wp, 6, mass_wp, tol=1e-14, maxiter=1)
     gram_np = vectors_wp.numpy() @ (mass_np[:, None] * vectors_wp.numpy().T)
     assert np.allclose(gram_np, np.eye(6), rtol=0.0, atol=1e-8)
+
+
+def test_eigsh_converges_when_every_wanted_eigenvalue_is_zero(
+    sphere_irregular_hollow: tuple[tm.Trimesh, wp.Mesh],
+) -> None:
+    """
+    Not a library comparison: two components' two zero modes converge, without a warning.
+
+    Every wanted eigenvalue is zero, so the wanted pairs' own ``||A x|| + |lambda| ||M x||`` is
+    rounding; the stopping scale is the block's, whose guard vectors carry the next eigenvalues.
+    The returned vectors span the two components' indicators: each is constant on each component.
+    """
+    _, mesh_wp = sphere_irregular_hollow
+    laplacian_wp, mass_wp, laplacian_sp, _ = _mesh_pencil(mesh_wp)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        values_wp, vectors_wp = od.linalg.eigsh(laplacian_wp, 2, mass_wp)
+    scale = abs(laplacian_sp.diagonal()).max()
+    assert np.abs(values_wp.numpy()).max() < 1e-10 * scale
+    _, labels_np = sp.csgraph.connected_components(laplacian_sp)
+    for vector_np in vectors_wp.numpy():
+        for label in (0, 1):
+            assert np.ptp(vector_np[labels_np == label]) < 1e-6 * np.abs(vector_np).max()

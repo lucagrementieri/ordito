@@ -127,6 +127,7 @@ Shelving decisions that are not obvious from the section titles:
         * [curvature](api/ordito/curvature.md)
         * [bounds](api/ordito/bounds.md)
         * [visibility](api/ordito/visibility.md)
+        * [spectral](api/ordito/spectral.md)
     * Mesh editing & repair
         * [transform](api/ordito/transform.md)
         * [repair](api/ordito/repair.md)

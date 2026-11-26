@@ -109,7 +109,9 @@ Three conventions hold across the whole reference (see [Concepts](concepts.md) f
 | **Differential geometry** | |
 | cotangent Laplacian and mass matrix | [`laplacian.cotmatrix`][ordito.laplacian.cotmatrix], [`laplacian.mass_matrix`][ordito.laplacian.mass_matrix] |
 | solve a constrained quadratic (harmonic, biharmonic fields) | [`linalg.min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed] |
-| eigenvalues and eigenvectors of the Laplacian (the mesh spectrum) | [`linalg.eigsh`][ordito.linalg.eigsh] |
+| eigenvalues and eigenvectors of the Laplacian (the mesh spectrum) | [`spectral.laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs]; any symmetric operator: [`linalg.eigsh`][ordito.linalg.eigsh] |
+| intrinsic per-vertex descriptors for shape matching | [`spectral.heat_kernel_signature`][ordito.spectral.heat_kernel_signature], [`wave_kernel_signature`][ordito.spectral.wave_kernel_signature] |
+| embed vertices in spectral space, or segment a mesh into parts | [`spectral.spectral_embedding`][ordito.spectral.spectral_embedding], [`spectral_clustering`][ordito.spectral.spectral_clustering] |
 | geodesic distance | [`heat.heat_geodesic`][ordito.heat.heat_geodesic] (approximate, fast), [`heat.fast_marching_distance`][ordito.heat.fast_marching_distance] (first-order front, no solve), [`geodesic_walk.geodesic_path`][ordito.geodesic_walk.geodesic_path] |
 | flatten to the plane (UV parametrization) | [`parametrization`][ordito.parametrization]: [`harmonic`][ordito.parametrization.harmonic], [`lscm`][ordito.parametrization.lscm], [`arap`][ordito.parametrization.arap], [`slim`][ordito.parametrization.slim] (least symmetric Dirichlet distortion from a start, fold-free), [`low_distortion_parametrization`][ordito.parametrization.low_distortion_parametrization] (free boundary, no pins, any topology), [`arap_parametrization`][ordito.parametrization.arap_parametrization] (the same from a classic map, any surface with a boundary), [`slim_parametrization`][ordito.parametrization.slim_parametrization] (the whole unwrap to the least symmetric Dirichlet distortion, from the free chart or a classic map; fold-free on a disk) |
 | bake or sample textures | [`texture`][ordito.texture] |
@@ -157,6 +159,7 @@ Three conventions hold across the whole reference (see [Concepts](concepts.md) f
 | [curvature](api/ordito/curvature.md) | Discrete curvature: principal directions and magnitudes, Gaussian and mean. |
 | [bounds](api/ordito/bounds.md) | Bounding boxes: building them, and selecting or cropping with them. |
 | [visibility](api/ordito/visibility.md) | Ambient occlusion, shape diameter and thickness: how far the surface is from a point. |
+| [spectral](api/ordito/spectral.md) | The Laplacian's eigenpairs, and the heat and wave kernel signatures, spectral embeddings and spectral clustering built on them. |
 
 ### Mesh editing & repair
 

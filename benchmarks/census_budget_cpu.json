@@ -8004,6 +8004,59 @@
    "sort": 1
   }
  },
+ "benchmarks/test_spectral.py::test_heat_kernel_signature[sphere_small-ordito-cpu]": {
+  "counts": {
+   "launch": 1,
+   "alloc": 2,
+   "h2h": 1,
+   "readback": 1
+  }
+ },
+ "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle-ordito-cpu]": {
+  "counts": {
+   "launch": 623,
+   "alloc": 380,
+   "h2h": 204,
+   "readback": 79,
+   "scan": 18,
+   "sort": 19
+  }
+ },
+ "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle_graded-ordito-cpu]": {
+  "counts": {
+   "launch": 593,
+   "alloc": 359,
+   "h2h": 192,
+   "readback": 76,
+   "scan": 18,
+   "sort": 19
+  }
+ },
+ "benchmarks/test_spectral.py::test_spectral_clustering[sphere_small-ordito-cpu]": {
+  "counts": {
+   "launch": 179,
+   "alloc": 8,
+   "h2h": 1,
+   "readback": 53,
+   "scan": 7
+  }
+ },
+ "benchmarks/test_spectral.py::test_spectral_embedding[sphere_small-ordito-cpu]": {
+  "counts": {
+   "launch": 1,
+   "alloc": 3,
+   "h2h": 2,
+   "readback": 1
+  }
+ },
+ "benchmarks/test_spectral.py::test_wave_kernel_signature[sphere_small-ordito-cpu]": {
+  "counts": {
+   "launch": 1,
+   "alloc": 2,
+   "h2h": 1,
+   "readback": 1
+  }
+ },
  "benchmarks/test_tangent_space.py::test_face_tangent_frames[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 1,

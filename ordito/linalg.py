@@ -7681,7 +7681,8 @@ def eigsh(
         computed from ``matrix``'s pattern alone.
     tol
         Every returned pair satisfies ``||A x - lambda M x|| <= tol * s``, with ``s`` the largest
-        ``||A x|| + |lambda| ||M x||`` among them.
+        ``||A x|| + |lambda| ||M x||`` among them and the few next-nearest pairs the iteration
+        carries beside them.
     maxiter
         Iterations run at most; a solve still failing ``tol`` then warns and returns its current
         pairs.
@@ -7912,7 +7913,10 @@ class _BlockEigensolver:
         """
         Form ``M X`` (into ``aux``) and the residuals ``R`` (into ``scratch[2p : 3p]``).
 
-        Returns whether the ``k`` wanted ones pass ``tol``, measured against ``A X`` and ``M X``.
+        Returns whether the ``k`` wanted ones pass ``tol``, measured against the largest
+        ``||A x|| + |theta| ||M x||`` of the whole block: the guard vectors past the wanted ones
+        keep that scale the operator's own when every wanted eigenvalue is zero (one constant mode
+        a component), where the wanted pairs' own scale is rounding.
         """
         p, k = self._p, self._k
         block = _rows(self._basis, 0, p)
@@ -7927,8 +7931,8 @@ class _BlockEigensolver:
         # Read back: the stopping test is a host decision.
         norms = read_array(_block_gram(stacked, stacked, diagonal=True))[:, 0]
         norms = np.sqrt(np.maximum(norms, 0.0))
-        image, weighted, error = norms[:k], norms[p : p + k], norms[2 * p : 2 * p + k]
-        scale = float(np.max(image + np.abs(self._values[:k]) * weighted))
+        image, weighted, error = norms[:p], norms[p : 2 * p], norms[2 * p : 2 * p + k]
+        scale = float(np.max(image + np.abs(self._values) * weighted))
         return bool(np.all(error <= tol * scale))
 
     def _expand(self) -> None:
