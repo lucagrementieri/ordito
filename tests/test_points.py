@@ -31,7 +31,7 @@ import ordito.repair as od_repair
 import ordito.typing as odt
 from ordito.kernels import points as kernel_points
 from tests.comparisons import assert_same_up_to_sign, lexsort_rows
-from tests.conftest import CLOSED_MESHES, MESHES
+from tests.conftest import CLOSED_MESHES, MESHES, bounds_checked
 from tests.conversions import (
     meshlib_bitset_to_numpy,
     meshlib_indices_to_numpy,
@@ -2031,6 +2031,36 @@ def test_cluster_labels_border_point_takes_the_first_cluster(device: str) -> Non
     labels_o3d = np.asarray(points_to_open3d(points_np.astype(np.float64)).cluster_dbscan(0.5, 4))
     assert labels_wp.numpy().tolist() == [0, 0, 0, 0, 0, 1, 1, 1, 1]
     assert labels_wp.numpy().tolist() == labels_o3d.tolist()
+
+
+def test_cluster_labels_reads_no_rank_for_noise(device: str) -> None:
+    """
+    Class A: Open3D's labels on GitHub issue 2's cloud, its kernels bounds-checked.
+
+    Twelve tight clumps and uniform noise at ``min_points=75``: every noise point has no core point
+    in reach, the case where the labelling kernel once read ``cluster_ranks[INT32_MAX]`` in a
+    ``wp.where`` arm (CUDA error 700 on an L4, a silently discarded read on an RTX 5090, so the
+    parity test above never failed here). Under ``bounds_checked`` that read fails an assertion on
+    every device. Non-vacuity: Open3D finds twelve clusters and 200 noise points; no pair lies
+    within ``1e-5`` of ``eps``, where Open3D's exclusive search and the debug build's unfused
+    rounding could part.
+    """
+    rng = np.random.default_rng(0)
+    centers_np = np.stack([np.arange(12) * 6.0, np.zeros(12), np.zeros(12)], axis=1)
+    clumps_np = (centers_np[:, None, :] + rng.normal(0.0, 0.1, (12, 100, 3))).reshape(-1, 3)
+    noise_np = rng.uniform([-5.0, -20.0, -5.0], [75.0, 20.0, 5.0], (200, 3))
+    points_np = np.concatenate([clumps_np, noise_np]).astype(np.float32)
+    eps = 1.0
+    distances_np = scipy.spatial.distance.pdist(points_np.astype(np.float64))
+    assert np.abs(distances_np - eps).min() > 1e-5
+    pcd = points_to_open3d(points_np.astype(np.float64))
+    labels_o3d = np.asarray(pcd.cluster_dbscan(eps=eps, min_points=75))
+    assert labels_o3d.max() == 11
+    assert (labels_o3d == -1).sum() == 200
+
+    with bounds_checked(kernel_points):
+        labels_wp = od.cluster_labels(points_to_warp(points_np, device), eps, 75)
+        assert np.array_equal(labels_wp.numpy(), labels_o3d)
 
 
 def test_cluster_labels_rejects_invalid_arguments(device: str) -> None:

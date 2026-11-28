@@ -2035,7 +2035,9 @@ def dbscan_labels(
     # A core point takes its cluster's number. A border point takes the cluster of the core point
     # within ``radius`` whose cluster has the smallest root: Open3D grows its clusters in seed order
     # and a border point keeps the first that reaches it, which is that one. A point with no core
-    # point in reach is noise, ``-1``.
+    # point in reach is noise, ``-1``. The rank is read under an ``if``, not in a ``wp.where`` arm,
+    # which reads ``cluster_ranks[INT32_MAX]`` for every noise point: CUDA error 700 on an L4,
+    # silent on an RTX 5090 (``test_cluster_labels_reads_no_rank_for_noise``).
     i = wp.int32(wp.tid())
     if is_core(core, i):
         out_labels[i] = cluster_ranks[roots[i]] - 1
@@ -2048,7 +2050,10 @@ def dbscan_labels(
         if core[j]:
             if in_ball(points[j] - q, radius):
                 best = wp.min(best, roots[j])
-    out_labels[i] = wp.where(best < INT32_MAX_CONSTANT, cluster_ranks[best] - 1, wp.int32(-1))
+    label = wp.int32(-1)
+    if best < INT32_MAX_CONSTANT:
+        label = cluster_ranks[best] - 1
+    out_labels[i] = label
 
 
 @wp.func

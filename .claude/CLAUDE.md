@@ -64,7 +64,7 @@ Not supported inside kernels and `@wp.func`s: lambdas, comprehensions, sets, dic
 
 - Integer `//` floors while `/` and `%` truncate (C++ sign of the dividend), so they differ on a negative dividend. Check the dividend's sign before relying on either.
 - Spell integer division `//`, never `/` (check 17). Do not respell `//` as `/` for speed.
-- A conditional value is `wp.where(cond, a, b)`, not a ternary (check 20). It evaluates both arms; use an `if` when one must not run.
+- A conditional value is `wp.where(cond, a, b)`, not a ternary (check 20). It evaluates both arms; use an `if` when one must not run, or clamp an index an arm reads (an out-of-range read there faults only where its address is unmapped, which may be never on this box: test it under `tests.conftest.bounds_checked`, §12.1).
 
 ### 1.6 Mutable loop accumulators
 

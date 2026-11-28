@@ -21,9 +21,10 @@ import sys
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_var, "8")
 
+import contextlib  # noqa: E402
 import functools  # noqa: E402
-from collections.abc import Iterator  # noqa: E402
-from types import CodeType  # noqa: E402
+from collections.abc import Generator, Iterator  # noqa: E402
+from types import CodeType, ModuleType  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
@@ -348,6 +349,30 @@ def _deterministic_by_default() -> None:
     default (``benchmarks/conftest.py``).
     """
     od.config.set_deterministic(True)
+
+
+@contextlib.contextmanager
+def bounds_checked(module: ModuleType) -> Generator[None]:
+    """
+    Rebuild one kernel module in Warp's debug mode for the block, so every array index is checked.
+
+    A release build indexes unchecked, and an out-of-range read faults only when its address is
+    unmapped: a ``wp.where`` arm reading ``ranks[INT32_MAX]`` faulted on an L4 and returned
+    garbage, then discarded, on an RTX 5090. Under the debug build the read fails an assertion on
+    either device, so a test of such a read bites everywhere. Only ``module`` is rebuilt (seconds,
+    once, then cached), and its own release build is restored on exit.
+
+    A failed assertion aborts the CPU process and leaves the CUDA context unusable, so a test
+    meeting one takes the rest of its process down with it; the failure is the first one reported.
+    Debug builds drop FMA contraction, so assert against a reference at tolerance, or on input
+    with no ties a rounding could move.
+    """
+    previous = wp.get_module(module.__name__).options["mode"]
+    wp.set_module_options({"mode": "debug"}, module=module)
+    try:
+        yield
+    finally:
+        wp.set_module_options({"mode": previous}, module=module)
 
 
 @pytest.fixture

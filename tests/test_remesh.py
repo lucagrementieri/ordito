@@ -38,7 +38,7 @@ from tests.comparisons import (
     trimesh_outline_loops,
     undirected_edges,
 )
-from tests.conftest import CLOSED_MESHES, MESHES
+from tests.conftest import CLOSED_MESHES, MESHES, bounds_checked
 from tests.conversions import (
     bsr_to_csr,
     bsr_to_dense,
@@ -1408,6 +1408,55 @@ def test_cluster_decimate_matches_open3d(
         mesh_wp.points, mesh_wp.indices, voxel_size=voxel_size, contraction="closest"
     )
     assert np.array_equal(closest_faces_wp.numpy(), decimated_faces_wp.numpy())
+
+
+def test_cluster_decimate_with_more_vertices_than_corners(device: str) -> None:
+    """
+    Class B (unreferenced cells dropped): Open3D's clustering of a mesh with stray vertices.
+
+    A coarse icosphere (240 face corners) plus 400 unreferenced vertices around it, the kernels
+    bounds-checked: vertex items run past ``faces.shape[0]``, where the gather pass once loaded
+    ``faces[t]`` in a ``wp.where`` arm it then discarded, an out-of-range read only a bounds check
+    sees. The strays share cells with the sphere's vertices and move their means, which Open3D
+    averages in too. Non-vacuity: without the strays Open3D's referenced mesh differs.
+    """
+    sphere_tm = tm.creation.icosphere(subdivisions=1, radius=1.0)
+    rng = np.random.default_rng(5)
+    directions_np = rng.normal(size=(400, 3))
+    strays_np = directions_np / np.linalg.norm(directions_np, axis=1, keepdims=True)
+    strays_np *= rng.uniform(0.9, 1.1, (400, 1))
+    vertices_np = np.vstack([sphere_tm.vertices, strays_np]).astype(np.float32).astype(np.float64)
+    faces_np = np.asarray(sphere_tm.faces, dtype=np.int32)
+    assert vertices_np.shape[0] > faces_np.size
+    voxel_size = 0.4
+
+    def referenced_clustering_o3d(vertices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        mesh_o3d = o3d.geometry.TriangleMesh(
+            o3d.utility.Vector3dVector(vertices), o3d.utility.Vector3iVector(faces_np)
+        )
+        simplified_o3d = mesh_o3d.simplify_vertex_clustering(voxel_size=voxel_size)
+        return _referenced_mesh(
+            np.asarray(simplified_o3d.vertices), np.asarray(simplified_o3d.triangles)
+        )
+
+    vertices_o3d, faces_o3d = referenced_clustering_o3d(vertices_np)
+    assert faces_o3d.shape[0] > 0
+    bare_o3d = referenced_clustering_o3d(vertices_np[: sphere_tm.vertices.shape[0]])
+    assert not od.equality.meshes_allclose(
+        *numpy_to_warp(*bare_o3d, device),
+        *numpy_to_warp(vertices_o3d, faces_o3d, device),
+        rtol=0.0,
+        atol=1e-5,
+    )
+
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    with bounds_checked(kernel_remesh):
+        decimated_vertices_wp, decimated_faces_wp = od.remesh.cluster_decimate(
+            vertices_wp, faces_wp, voxel_size=voxel_size
+        )
+        _assert_same_clustered_mesh(
+            decimated_vertices_wp, decimated_faces_wp, vertices_o3d, faces_o3d
+        )
 
 
 @pytest.mark.parametrize("voxel_fraction", [0.03, 0.15])

@@ -4775,7 +4775,11 @@ def cluster_gather_and_face_flags(
     t = wp.int32(wp.tid())
     n_items = wp.where(corner_items != 0, faces.shape[0], vertices.shape[0])
     if t < n_items:
-        v = wp.where(corner_items != 0, faces[t], t)
+        # An ``if``, not a ``wp.where``: vertex items reach ``t >= faces.shape[0]`` when the mesh
+        # has more vertices than face corners, and ``wp.where`` would load ``faces[t]`` anyway.
+        v = t
+        if corner_items != 0:
+            v = faces[t]
         if contraction == CLUSTER_AVERAGE:
             accumulate_cluster_vertex(vertex_cell, cell_rank, vertices, v, out_sum, out_count)
         elif contraction == CLUSTER_AVERAGE_SORTED:
