@@ -34,8 +34,9 @@ import warp as wp
 
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import read_array, read_scalar, require_same_device
+from ordito._common import read_array, read_scalar, require_same_device, run_device_loop
 from ordito.array import bsr_with_values
+from ordito.kernels import array as kernel_array
 from ordito.kernels import spectral as kernel_spectral
 from ordito.laplacian import cotmatrix, mass_matrix_entries
 from ordito.linalg import eigsh
@@ -509,7 +510,8 @@ def _lloyd(
     """
     Run Lloyd's iteration from ``centroids`` (updated in place) until no label changes.
 
-    Returns the labels and whether they settled within ``maxiter`` assignments.
+    Returns the labels and whether they settled within ``maxiter`` assignments. The rounds run as
+    a device-side loop with no per-round readback.
     """
     device = eigenvectors.device
     n = int(eigenvectors.shape[1])
@@ -520,33 +522,42 @@ def _lloyd(
     sums = _launch.group_sums(
         replicas * n_clusters * n_clusters, wp.float64, n, device, shared_scale=True, fused=True
     )
-    counts = wp.zeros(2 * replicas * n_clusters, dtype=wp.int32, device=device)
-    labels = wp.full(n, -1, dtype=wp.int32, device=device)
-    assigned = _launch.empty(n, dtype=wp.int32, device=device)
-    changed = wp.zeros(1, dtype=wp.int32, device=device)
-    for iteration in range(maxiter):
-        parity = iteration & 1
+    counts = _launch.zeros(2 * replicas * n_clusters, dtype=wp.int32, device=device)
+    labels = _launch.full(n, -1, dtype=wp.int32, device=device)
+    state = _launch.zeros(kernel_spectral.KMEANS_STATE_SIZE, dtype=wp.int32, device=device)
+
+    def lloyd_round(round_sums: _launch.GroupSums) -> None:
         _launch.launch_group_sums(
             kernel_spectral.assign_clusters,
             dim=n,
-            inputs=[eigenvectors, centroids, labels, replicas, parity],
-            sums=sums,
-            outputs=[counts, assigned, changed],
+            inputs=[eigenvectors, centroids, replicas],
+            sums=round_sums,
+            outputs=[counts, labels, state],
             device=device,
         )
-        sums = sums.add_only()
-        labels, assigned = assigned, labels
-        # Read back: the iteration stops on the host once no label moves.
-        if int(read_scalar(changed, 0)) == 0:
-            return odt.as_dense(labels), True
         _launch.launch(
             kernel_spectral.cluster_centroids,
             dim=(n_clusters, n_clusters),
-            inputs=[sums.launch_pass, sums.out, replicas, parity, counts],
-            outputs=[centroids, changed],
+            inputs=[round_sums.launch_pass, round_sums.out, replicas, counts],
+            outputs=[centroids, state],
             device=device,
         )
-    return odt.as_dense(labels), False
+        _launch.launch(
+            kernel_array.loop_advance, dim=1, inputs=[maxiter], outputs=[state], device=device
+        )
+
+    # The first round raises the sums' field with the setting on, so it runs before the recorded
+    # loop, whose rounds add only; its closing advance seeds the loop's condition.
+    lloyd_round(sums)
+    later_rounds = sums.add_only()
+    run_device_loop(
+        device,
+        odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]),
+        lambda: lloyd_round(later_rounds),
+    )
+    # Read back: whether the last round moved a label decides the warning.
+    last_progress = int(read_scalar(state, int(kernel_spectral.KMEANS_LAST_PROGRESS)))
+    return odt.as_dense(labels), last_progress == 0
 
 
 def _eigenvalue_magnitudes(

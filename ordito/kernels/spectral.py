@@ -20,7 +20,13 @@ vertices scrambled), and 0.56x / 0.74x on the CPU.
 
 import warp as wp
 
-from ordito.kernels.array import binary_search_index, declare_map_signatures, map_probe
+from ordito.kernels.array import (
+    LOOP_PROGRESS,
+    LOOP_ROUND,
+    binary_search_index,
+    declare_map_signatures,
+    map_probe,
+)
 from ordito.kernels.reduce import (
     GroupSumPass,
     group_sum_adding_pass,
@@ -130,39 +136,44 @@ def nearest_centroid(
     return best
 
 
+# ``spectral_clustering``'s Lloyd loop runs on ``kernels/array.py``'s publish-at-the-back slot table
+# (a round raises ``LOOP_PROGRESS`` when a label moves, ``loop_advance`` closes it), with this slot
+# appended: the last finished round's progress, which tells a loop that settled on its last allowed
+# round from one that ran out of rounds once ``loop_advance`` has re-armed the flag.
+KMEANS_LAST_PROGRESS = wp.int32(3)
+KMEANS_STATE_SIZE = 4
+
+
 @wp.kernel
 def assign_clusters(
     vectors: wp.array2d[wp.float64],
     centroids: wp.array2d[wp.float64],
-    labels: wp.array[wp.int32],
     replicas: wp.int32,
-    parity: wp.int32,
     sums: GroupSumPass,
     out_sums: wp.array[wp.float64],
     out_counts: wp.array[wp.int32],
     out_labels: wp.array[wp.int32],
-    out_changed: wp.array[wp.int32],
+    out_state: wp.array[wp.int32],
 ) -> None:
     # Lloyd's assignment and the sums of the next update in one pass: vertex ``v`` takes its
-    # nearest centroid, counts itself when its label moved (the loop's stopping test, an integer
-    # count), adds its coordinates to its cluster's slots and a 1 to its member count. Each slot
-    # and count has ``replicas`` copies, a warp adding into copy ``(v // 32) % replicas``: a
+    # nearest centroid in place, raises the round's progress flag when its label moved (the loop's
+    # stopping test), adds its coordinates to its cluster's slots and a 1 to its member count. Each
+    # slot and count has ``replicas`` copies, a warp adding into copy ``(v // 32) % replicas``: a
     # cluster's slots are hot across the launch, so a warp's peers pool (``ARRIVAL_POOL_PEERS``)
     # and the copies spread what the pooling leaves where a warp holds many labels. The counts
-    # alternate between two halves by round ``parity`` (``cluster_centroids`` clears the other).
+    # alternate between two halves by round parity (``cluster_centroids`` clears the other).
     # Copies against 16 (``spectral._KMEANS_REPLICAS``), a round off / on, RTX 5090, eight
     # clusters: one copy 1.81x / 5.10x on 164 k scrambled vertices (pooling peers leaves ~370 k
     # ``float64`` atomics on 72 addresses, and the on-mode words pool only uniform warps), 1.01x /
     # 3.80x in icosphere order; 4 copies 1.18x / 1.58x and 1.00x / 1.41x; 32 at par within 0.89-
     # 1.12x, 2.5 k vertices included. The CPU is flat in the count.
     # With the setting on, the first round's field pass repeats the assignment, which writes the
-    # same labels and can only add to a count read as zero or not; the member counts are added in
-    # the adding pass alone.
+    # same labels and raises the same flag; the member counts are added in the adding pass alone.
     v = wp.int32(wp.tid())
     best = nearest_centroid(vectors, v, centroids)
-    out_labels[v] = best
-    if best != labels[v]:
-        wp.atomic_add(out_changed, 0, 1)
+    if best != out_labels[v]:
+        out_labels[v] = best
+        out_state[LOOP_PROGRESS] = 1
     k = centroids.shape[0]
     dims = centroids.shape[1]
     replica = (v // 32) % replicas
@@ -170,6 +181,7 @@ def assign_clusters(
     for j in range(dims):
         scatter_add(out_sums, sums, base + j, vectors[j, v], ARRIVAL_POOL_PEERS)
     if group_sum_adding_pass(sums) != 0:
+        parity = out_state[LOOP_ROUND] % 2
         peer_counted_add(out_counts, (parity * replicas + replica) * k + best)
 
 
@@ -178,20 +190,25 @@ def cluster_centroids(
     sums: GroupSumPass,
     cluster_sums: wp.array[wp.float64],
     replicas: wp.int32,
-    parity: wp.int32,
     counts: wp.array[wp.int32],
     out_centroids: wp.array2d[wp.float64],
-    out_changed: wp.array[wp.int32],
+    out_state: wp.array[wp.int32],
 ) -> None:
     # Lloyd's update, one thread a centroid coordinate: the mean of the cluster's members, from the
     # copies ``assign_clusters`` scattered, added in copy order. It takes the coordinate's sums and
-    # leaves them zeroed for the next round; the counts of this round's ``parity`` are read by
-    # every coordinate of the cluster, so coordinate 0 clears the other half's, last read a round
-    # ago. An empty cluster keeps its centroid. Thread ``(0, 0)`` also clears the moved-label count
-    # the host has read.
+    # leaves them zeroed for the next round; the counts of this round's parity are read by every
+    # coordinate of the cluster, so coordinate 0 clears the other half's, last read a round ago.
+    # An empty cluster keeps its centroid. A round that moved no label ends the loop and leaves the
+    # centroids as they are; thread ``(0, 0)`` records its progress for the host.
     c, j = wp.tid()
+    progress = out_state[LOOP_PROGRESS]
+    if c == 0 and j == 0:
+        out_state[KMEANS_LAST_PROGRESS] = progress
+    if progress == 0:
+        return
     k = out_centroids.shape[0]
     dims = out_centroids.shape[1]
+    parity = out_state[LOOP_ROUND] % 2
     total = wp.float64(0.0)
     count = wp.int32(0)
     for r in range(replicas):
@@ -202,8 +219,6 @@ def cluster_centroids(
     if j == 0:
         for r in range(replicas):
             counts[((1 - parity) * replicas + r) * k + c] = 0
-    if c == 0 and j == 0:
-        out_changed[0] = 0
 
 
 @wp.func
