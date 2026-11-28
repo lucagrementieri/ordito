@@ -8828,9 +8828,8 @@
  },
  "benchmarks/test_spectral.py::test_heat_kernel_signature[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 1,
+   "launch": 2,
    "alloc": 3,
-   "h2d": 1,
    "d2h": 1
   }
  },
@@ -8877,9 +8876,8 @@
  },
  "benchmarks/test_spectral.py::test_wave_kernel_signature[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 1,
+   "launch": 2,
    "alloc": 3,
-   "h2d": 1,
    "d2h": 1
   }
  },

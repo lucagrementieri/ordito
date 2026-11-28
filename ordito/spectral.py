@@ -199,10 +199,13 @@ def heat_kernel_signature(
             raise ValueError(f"heat_kernel_signature: times={times} is not a positive count")
         positive = magnitudes[_nonzero_modes(magnitudes, "heat_kernel_signature")]
         scale = 4.0 * math.log(10.0)
-        samples = np.geomspace(scale / positive.max(), scale / positive.min(), times)
-    else:
-        samples = _samples(times, "times")
-    return _signature(eigenvectors, np.exp(-np.outer(samples, magnitudes)))
+        first, last = scale / float(positive.max()), scale / float(positive.min())
+        return _signature(
+            eigenvalues, eigenvectors, times, int(kernel_spectral.SIGNATURE_HEAT), first, last
+        )
+    return _signature(
+        eigenvalues, eigenvectors, _samples(times, "times"), int(kernel_spectral.SIGNATURE_HEAT)
+    )
 
 
 def wave_kernel_signature(
@@ -273,6 +276,7 @@ def wave_kernel_signature(
     ```
     """
     magnitudes = _eigenvalue_magnitudes(eigenvalues, eigenvectors)
+    threshold = _zero_threshold(magnitudes)
     nonzero = _nonzero_modes(magnitudes, "wave_kernel_signature")
     logarithms = np.log(magnitudes[nonzero])
     if bandwidth is not None and not bandwidth > 0.0:
@@ -283,21 +287,31 @@ def wave_kernel_signature(
         low, high = float(logarithms.min()), float(logarithms.max())
         sigma = bandwidth or _WKS_BANDWIDTH_SPACINGS * (high - low) / energies
         margin = _WKS_MARGIN_BANDWIDTHS * sigma
-        samples = np.linspace(low + margin, high - margin, energies)
-    else:
-        samples = _samples(energies, "energies")
-        spacing = float(np.ptp(samples)) / max(samples.size - 1, 1)
-        if bandwidth is None and not spacing > 0.0:
-            raise ValueError(
-                "wave_kernel_signature: bandwidth is needed with fewer than two distinct energies"
-            )
-        sigma = bandwidth or _WKS_BANDWIDTH_SPACINGS * spacing
-    filters = np.zeros((samples.size, magnitudes.size))
-    filters[:, nonzero] = np.exp(
-        -np.square(samples[:, None] - logarithms[None, :]) / (2.0 * sigma * sigma)
+        return _signature(
+            eigenvalues,
+            eigenvectors,
+            energies,
+            int(kernel_spectral.SIGNATURE_WAVE),
+            low + margin,
+            high - margin,
+            threshold,
+            sigma,
+        )
+    samples = _samples(energies, "energies")
+    spacing = float(np.ptp(samples)) / max(samples.size - 1, 1)
+    if bandwidth is None and not spacing > 0.0:
+        raise ValueError(
+            "wave_kernel_signature: bandwidth is needed with fewer than two distinct energies"
+        )
+    sigma = bandwidth or _WKS_BANDWIDTH_SPACINGS * spacing
+    return _signature(
+        eigenvalues,
+        eigenvectors,
+        samples,
+        int(kernel_spectral.SIGNATURE_WAVE),
+        threshold=threshold,
+        sigma=sigma,
     )
-    totals = filters.sum(axis=1, keepdims=True)
-    return _signature(eigenvectors, np.divide(filters, totals, where=totals > 0.0, out=filters))
 
 
 def spectral_embedding(
@@ -579,10 +593,15 @@ def _eigenvalue_magnitudes(
 
 def _nonzero_modes(magnitudes: npt.NDArray[np.float64], caller: str) -> npt.NDArray[np.bool_]:
     """Return which eigenvalues are above the zero threshold; raise when none is."""
-    nonzero = magnitudes > _ZERO_EIGENVALUE * float(magnitudes.max(initial=0.0))
+    nonzero = magnitudes > _zero_threshold(magnitudes)
     if not nonzero.any():
         raise ValueError(f"{caller}: no eigenvalue is nonzero")
     return nonzero
+
+
+def _zero_threshold(magnitudes: npt.NDArray[np.float64]) -> float:
+    """Return the magnitude at or below which an eigenvalue counts as zero."""
+    return _ZERO_EIGENVALUE * float(magnitudes.max(initial=0.0))
 
 
 def _samples(values: Sequence[float], name: str) -> npt.NDArray[np.float64]:
@@ -594,14 +613,37 @@ def _samples(values: Sequence[float], name: str) -> npt.NDArray[np.float64]:
 
 
 def _signature(
-    eigenvectors: odt.Array2dFloat64, coefficients: npt.NDArray[np.float64]
+    eigenvalues: wp.array[wp.float64],
+    eigenvectors: odt.Array2dFloat64,
+    samples: npt.NDArray[np.float64] | int,
+    kind: int,
+    first: float = 0.0,
+    last: float = 0.0,
+    threshold: float = 0.0,
+    sigma: float = 0.0,
 ) -> odt.Array2dFloat64:
-    """``sum_i coefficients[t, i] phi_i(v)^2`` for every vertex ``v`` and row ``t``."""
+    """
+    ``sum_i c[i, t] phi_i(v)^2`` for every vertex ``v`` and sample ``t``, ``c`` formed on device.
+
+    ``samples`` is the caller's samples, or a count of them spaced by default from ``first`` to
+    ``last``; ``kind`` picks the heat or the wave kernel's coefficients (``threshold`` and
+    ``sigma`` are the wave kernel's).
+    """
     device = eigenvectors.device
     n = int(eigenvectors.shape[1])
-    count = coefficients.shape[0]
-    # The kernel reads the table a mode a row.
-    table = wp.array(np.ascontiguousarray(coefficients.T), dtype=wp.float64, device=device)
+    count = samples if isinstance(samples, int) else samples.size
+    sample_array = (
+        None if isinstance(samples, int) else wp.array(samples, dtype=wp.float64, device=device)
+    )
+    table = odt.empty_2d((eigenvalues.size, count), wp.float64, device=device)
+    _launch.launch_tiled(
+        kernel_spectral.signature_coefficients,
+        dim=count,
+        inputs=[eigenvalues, sample_array, first, last, kind, threshold, sigma],
+        outputs=[table],
+        device=device,
+        block_dim=kernel_spectral.SIGNATURE_COEFFICIENT_LANES,
+    )
     signature = odt.empty_2d((n, count), wp.float64, device=device)
     per_thread = kernel_spectral.SIGNATURE_SAMPLES_PER_THREAD
     _launch.launch(
