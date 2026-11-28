@@ -4505,6 +4505,8 @@
       
         
       
+        
+      
     
     
     
@@ -4648,6 +4650,33 @@
     
   
   visibility
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/ordito/spectral/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  spectral
 
     
   </span>
@@ -6857,6 +6886,18 @@ print is checked, so the output shown is the output you will get.</p>
 <td><a class="autorefs autorefs-internal" title="min_quad_with_fixed" href="../api/ordito/linalg/#ordito.linalg.min_quad_with_fixed"><code>linalg.min_quad_with_fixed</code></a></td>
 </tr>
 <tr>
+<td>eigenvalues and eigenvectors of the Laplacian (the mesh spectrum)</td>
+<td><a class="autorefs autorefs-internal" title="laplacian_eigenpairs" href="../api/ordito/spectral/#ordito.spectral.laplacian_eigenpairs"><code>spectral.laplacian_eigenpairs</code></a>; any symmetric operator: <a class="autorefs autorefs-internal" title="eigsh" href="../api/ordito/linalg/#ordito.linalg.eigsh"><code>linalg.eigsh</code></a></td>
+</tr>
+<tr>
+<td>intrinsic per-vertex descriptors for shape matching</td>
+<td><a class="autorefs autorefs-internal" title="heat_kernel_signature" href="../api/ordito/spectral/#ordito.spectral.heat_kernel_signature"><code>spectral.heat_kernel_signature</code></a>, <a class="autorefs autorefs-internal" title="wave_kernel_signature" href="../api/ordito/spectral/#ordito.spectral.wave_kernel_signature"><code>wave_kernel_signature</code></a></td>
+</tr>
+<tr>
+<td>embed vertices in spectral space, or segment a mesh into parts</td>
+<td><a class="autorefs autorefs-internal" title="spectral_embedding" href="../api/ordito/spectral/#ordito.spectral.spectral_embedding"><code>spectral.spectral_embedding</code></a>, <a class="autorefs autorefs-internal" title="spectral_clustering" href="../api/ordito/spectral/#ordito.spectral.spectral_clustering"><code>spectral_clustering</code></a></td>
+</tr>
+<tr>
 <td>geodesic distance</td>
 <td><a class="autorefs autorefs-internal" title="heat_geodesic" href="../api/ordito/heat/#ordito.heat.heat_geodesic"><code>heat.heat_geodesic</code></a> (approximate, fast), <a class="autorefs autorefs-internal" title="fast_marching_distance" href="../api/ordito/heat/#ordito.heat.fast_marching_distance"><code>heat.fast_marching_distance</code></a> (first-order front, no solve), <a class="autorefs autorefs-internal" title="geodesic_path" href="../api/ordito/geodesic_walk/#ordito.geodesic_walk.geodesic_path"><code>geodesic_walk.geodesic_path</code></a></td>
 </tr>
@@ -7010,6 +7051,10 @@ print is checked, so the output shown is the output you will get.</p>
 <td><a href="../api/ordito/visibility/">visibility</a></td>
 <td>Ambient occlusion, shape diameter and thickness: how far the surface is from a point.</td>
 </tr>
+<tr>
+<td><a href="../api/ordito/spectral/">spectral</a></td>
+<td>The Laplacian's eigenpairs, and the heat and wave kernel signatures, spectral embeddings and spectral clustering built on them.</td>
+</tr>
 </tbody>
 </table>
 <h3 id="mesh-editing-repair">Mesh editing &amp; repair</h3>
@@ -7140,7 +7185,7 @@ print is checked, so the output shown is the output you will get.</p>
 </tr>
 <tr>
 <td><a href="../api/ordito/linalg/">linalg</a></td>
-<td>Sparse solvers: constrained quadratic minimization, conjugate gradients, preconditioners.</td>
+<td>Sparse solvers: constrained quadratic minimization, conjugate gradients, preconditioners, the symmetric eigensolver.</td>
 </tr>
 <tr>
 <td><a href="../api/ordito/cholesky/">cholesky</a></td>
