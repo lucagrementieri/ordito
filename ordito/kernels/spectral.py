@@ -5,7 +5,7 @@ Every kernel reads the eigenvectors in the ``(k, n)`` layout ``linalg.eigsh`` re
 vector a row, so vertex ``v``'s spectral coordinates are the column ``vectors[:, v]``.
 
 The signatures are one kernel: the heat and the wave kernel signature are both
-``sum_i c[t, i] phi_i(v)^2`` and differ only in the coefficient table the host forms
+``sum_i c[i, t] phi_i(v)^2`` and differ only in the coefficient table the host forms
 (``exp(-lambda_i t)`` against a log-normal band filter over ``log lambda_i``). The k-means of
 ``spectral_clustering`` sums each cluster's members in the assignment pass itself, through the
 shared per-group sum (``kernels/scatter.scatter_add``), so its centroids follow
@@ -38,20 +38,40 @@ from ordito.kernels.scatter import ARRIVAL_POOL_PEERS, scatter_add
 wp.set_module_options({"enable_backward": False})
 
 
+# Samples a signature thread sums at once. Each squared eigenvector value then serves this many
+# samples, so a term is one ``float64`` FMA where a sample a thread spent a multiply and an FMA on
+# it: device time 0.55x / 0.58x / 0.76x the sample-a-thread kernel at 164 k / 41 k / 2.5 k
+# vertices (RTX 5090, 100 samples, 20 modes; the FMA floor is ~0.45x). 4 samples 0.60x / 0.61x,
+# 16 0.57x / 0.59x (registers). A thread's samples are ``block + w * n_blocks``, so a warp's
+# lanes read and write consecutive samples; the ``(k, n_samples)`` table makes the reads
+# consecutive too (alone it changed nothing: the multiplies, not the loads, were the bound).
+SIGNATURE_SAMPLES_PER_THREAD = 8
+_SignatureTotals = wp.types.vector(length=SIGNATURE_SAMPLES_PER_THREAD, dtype=wp.float64)
+
+
 @wp.kernel
 def spectral_signature(
     vectors: wp.array2d[wp.float64],
     coefficients: wp.array2d[wp.float64],
     out_signature: wp.array2d[wp.float64],
 ) -> None:
-    # Entry ``(v, t)`` of a heat or wave kernel signature: the squared eigenvector values at ``v``
-    # weighted by row ``t`` of the host's coefficient table, summed in eigenvalue order.
-    v, t = wp.tid()
-    total = wp.float64(0.0)
-    for i in range(coefficients.shape[1]):
+    # Entries ``(v, t)`` of a heat or wave kernel signature for this thread's samples ``t``: the
+    # squared eigenvector values at ``v`` weighted by column ``t`` of the host's ``(k, n_samples)``
+    # coefficient table, summed in eigenvalue order. A thread past the last sample reads the last
+    # column and writes nothing.
+    v, block = wp.tid()
+    count = coefficients.shape[1]
+    n_blocks = (count + SIGNATURE_SAMPLES_PER_THREAD - 1) // SIGNATURE_SAMPLES_PER_THREAD
+    totals = _SignatureTotals()
+    for i in range(coefficients.shape[0]):
         value = vectors[i, v]
-        total += coefficients[t, i] * value * value
-    out_signature[v, t] = total
+        square = value * value
+        for w in range(wp.static(SIGNATURE_SAMPLES_PER_THREAD)):
+            totals[w] += coefficients[i, wp.min(block + w * n_blocks, count - 1)] * square
+    for w in range(wp.static(SIGNATURE_SAMPLES_PER_THREAD)):
+        t = block + w * n_blocks
+        if t < count:
+            out_signature[v, t] = totals[w]
 
 
 @wp.kernel

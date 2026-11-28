@@ -600,11 +600,13 @@ def _signature(
     device = eigenvectors.device
     n = int(eigenvectors.shape[1])
     count = coefficients.shape[0]
-    table = wp.array(np.ascontiguousarray(coefficients), dtype=wp.float64, device=device)
+    # The kernel reads the table a mode a row.
+    table = wp.array(np.ascontiguousarray(coefficients.T), dtype=wp.float64, device=device)
     signature = odt.empty_2d((n, count), wp.float64, device=device)
+    per_thread = kernel_spectral.SIGNATURE_SAMPLES_PER_THREAD
     _launch.launch(
         kernel_spectral.spectral_signature,
-        dim=(n, count),
+        dim=(n, -(-count // per_thread)),
         inputs=[eigenvectors, table],
         outputs=[signature],
         device=device,
