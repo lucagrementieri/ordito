@@ -944,6 +944,7 @@ the helper or site named before building anything similar.
 - **Per-class compaction:** scan a one-hot `wp.vec{K}i` (or a `vec2i` of `(flag, count)`); `_launch.array_scan` routes `int32` vectors of 3+ components to a tile scan where it wins.
 - **Fixed-order group sums:** never a stable sort plus one thread per run on huge groups; chunk long runs or use the exact fixed-point sum. The shared exact group sum wins on few hot groups and loses on many; the sites that keep their own form (exact `float32` into `float64` atomics, `arap`'s sorted run walk, the Poisson chunked splat, the cluster heavy-run sum) carry the decline.
 - Off-mode pooling: peers only on keys hot across the launch (§2.2). Per-vertex float scatters pool a warp's peers (`kernels/scatter.peer_summed_add*`) only where the kernel's work is the scatter; edge slots lose.
+- A float group sum over a few groups hot across the launch keeps its slots in copies, a warp adding into one, and the reader adds the copies in order (`spectral.assign_clusters`, 16 copies: one copy cost 1.8x off and 5.1x on with scrambled keys); reproducible on, since each copy's exact sum is.
 - A corner scatter reads its three corners off the flat `faces` buffer, never by a loop over an `(n, k)` view with a dynamic trip count (CPU 1.45-2.1x).
 - A kernel whose work is the scatter keeps its on-mode terms out of line on the CPU (`kernels/scatter.sole_scatter_add*`); not for a kernel with work of its own.
 - Bellman-Ford over a CSR with duplicate entries pays per stored entry.
@@ -977,3 +978,7 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
   `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported
   (`marching_cubes(method="openvdb")`, Class A) and whose OpenVDB `meshToLevelSet` band field is
   not. Scoped, with source availability and licensing, in `reference/component-status.md` (16.0b).
+- **Spectral sweep leads** (2026-11-28, unpriced, outside that sweep's scope): the hot-group copies
+  of `kernels/spectral.assign_clusters` at `repair`'s component measures and `selection`'s region
+  areas (peers pooled; pays only where a warp mixes many labels); `kernels/remesh.py`'s spelled-out
+  adding-pass test routed through `kernels/reduce.group_sum_adding_pass`.
