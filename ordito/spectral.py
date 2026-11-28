@@ -50,10 +50,9 @@ _WKS_BANDWIDTH_SPACINGS = 7.0
 _WKS_MARGIN_BANDWIDTHS = 2.0
 # Seed of the k-means++ draws, so a clustering is reproducible.
 _KMEANS_SEED = 20261126
-# A centroid sum splits its vertices into chunks so the launch holds about this many threads, a
-# chunk never shorter than ``_KMEANS_MIN_ROWS`` vertices.
-_KMEANS_THREADS = 1 << 17
-_KMEANS_MIN_ROWS = 256
+# A k-means round's cluster sums and member counts are kept in this many copies, a warp adding into
+# one, so a cluster's slots stay uncontended where a warp's lanes hold many labels.
+_KMEANS_REPLICAS = 16
 
 
 def laplacian_eigenpairs(
@@ -421,8 +420,10 @@ def spectral_clustering(
     Notes
     -----
     k-means starts from k-means++ seeds (Arthur and Vassilvitskii 2007) drawn from a fixed seed and
-    runs Lloyd's iteration until no label changes. Each centroid is summed in vertex order, so the
-    labels are reproducible on both devices.
+    runs Lloyd's iteration until no label changes. With
+    [`ordito.config.is_deterministic`][ordito.config.is_deterministic] on, each centroid's members
+    are summed in a fixed order, so the labels are reproducible; off, they are added in arrival
+    order, and a vertex all but equidistant from two centroids may change part between calls.
 
     Examples
     --------
@@ -478,21 +479,16 @@ def _kmeans_plus_plus(eigenvectors: odt.Array2dFloat64, n_clusters: int) -> odt.
     centroids = odt.empty_2d((n_clusters, n_clusters), wp.float64, device=device)
     distance = _launch.empty(n, dtype=wp.float32, device=device)
     cumulative = _launch.empty(n, dtype=wp.float32, device=device)
-    chosen = wp.array([int(rng.integers(n))], dtype=wp.int32, device=device)
+    first = int(rng.integers(n))
     for centroid in range(n_clusters):
+        fraction = 0.0
         if centroid > 0:
             _launch.array_scan(distance, cumulative, inclusive=True)
-            _launch.launch(
-                kernel_spectral.sample_by_weight,
-                dim=1,
-                inputs=[cumulative, wp.float32(rng.random())],
-                outputs=[chosen],
-                device=device,
-            )
+            fraction = float(rng.random())
         _launch.launch(
-            kernel_spectral.copy_embedding_point,
-            dim=n_clusters,
-            inputs=[eigenvectors, chosen, wp.int32(centroid)],
+            kernel_spectral.draw_seed,
+            dim=1,
+            inputs=[eigenvectors, cumulative, fraction, first if centroid == 0 else -1, centroid],
             outputs=[centroids],
             device=device,
         )
@@ -500,7 +496,7 @@ def _kmeans_plus_plus(eigenvectors: odt.Array2dFloat64, n_clusters: int) -> odt.
             _launch.launch(
                 kernel_spectral.seed_distances,
                 dim=n,
-                inputs=[eigenvectors, centroids, wp.int32(centroid), wp.int32(centroid == 0)],
+                inputs=[eigenvectors, centroids, centroid, int(centroid == 0)],
                 outputs=[distance],
                 device=device,
             )
@@ -518,39 +514,36 @@ def _lloyd(
     device = eigenvectors.device
     n = int(eigenvectors.shape[1])
     n_clusters = int(centroids.shape[0])
-    slots = n_clusters * (n_clusters + 1)
-    chunks = max(1, min(-(-_KMEANS_THREADS // slots), -(-n // _KMEANS_MIN_ROWS)))
-    rows_per_chunk = -(-n // chunks)
-    chunks = -(-n // rows_per_chunk)
-    partials = odt.empty_3d((chunks, n_clusters, n_clusters + 1), wp.float64, device=device)
+    replicas = _KMEANS_REPLICAS
+    # One field for every slot: each round scatters the same values, only regrouped, so the field
+    # the first round raises bounds every later one.
+    sums = _launch.group_sums(
+        replicas * n_clusters * n_clusters, wp.float64, n, device, shared_scale=True, fused=True
+    )
+    counts = wp.zeros(2 * replicas * n_clusters, dtype=wp.int32, device=device)
     labels = wp.full(n, -1, dtype=wp.int32, device=device)
     assigned = _launch.empty(n, dtype=wp.int32, device=device)
     changed = wp.zeros(1, dtype=wp.int32, device=device)
-    for _ in range(maxiter):
-        _launch.launch(
+    for iteration in range(maxiter):
+        parity = iteration & 1
+        _launch.launch_group_sums(
             kernel_spectral.assign_clusters,
             dim=n,
-            inputs=[eigenvectors, centroids, labels],
-            outputs=[assigned, changed],
+            inputs=[eigenvectors, centroids, labels, replicas, parity],
+            sums=sums,
+            outputs=[counts, assigned, changed],
             device=device,
         )
+        sums = sums.add_only()
         labels, assigned = assigned, labels
         # Read back: the iteration stops on the host once no label moves.
         if int(read_scalar(changed, 0)) == 0:
             return odt.as_dense(labels), True
-        changed.zero_()
-        _launch.launch(
-            kernel_spectral.cluster_sum_partials,
-            dim=(chunks, n_clusters, n_clusters + 1),
-            inputs=[eigenvectors, labels, wp.int32(rows_per_chunk)],
-            outputs=[partials],
-            device=device,
-        )
         _launch.launch(
             kernel_spectral.cluster_centroids,
             dim=(n_clusters, n_clusters),
-            inputs=[partials],
-            outputs=[centroids],
+            inputs=[sums.launch_pass, sums.out, replicas, parity, counts],
+            outputs=[centroids, changed],
             device=device,
         )
     return odt.as_dense(labels), False

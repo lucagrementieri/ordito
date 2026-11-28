@@ -768,6 +768,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``area_sums`` is ``filter_implicit_fairing``'s per-pass accumulator: read for the mass, then
     # re-zeroed in place for the next pass's face pass.
     ("smoothing", "fairing_system_rows"): frozenset({"area_sums"}),
+    # ``counts`` is ``spectral_clustering``'s member counts in two halves by round parity: read for
+    # this round's means, the other half re-zeroed in place for the next round's assignment.
+    ("spectral", "cluster_centroids"): frozenset({"counts"}),
     # scratch / persistent state
     # ``smooth_region``'s right-hand side, written by ``normal_equations_setup``, is overwritten in
     # place with the seed on the rows of a component no fixed vertex touches, which the product's

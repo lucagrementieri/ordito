@@ -7,14 +7,27 @@ vector a row, so vertex ``v``'s spectral coordinates are the column ``vectors[:,
 The signatures are one kernel: the heat and the wave kernel signature are both
 ``sum_i c[t, i] phi_i(v)^2`` and differ only in the coefficient table the host forms
 (``exp(-lambda_i t)`` against a log-normal band filter over ``log lambda_i``). The k-means of
-``spectral_clustering`` sums each cluster's members over chunks of vertices and then over the
-chunks in order, the shape of ``kernels/linalg.block_gram_partials``, so its centroids are
-reproducible on both devices with no atomic.
+``spectral_clustering`` sums each cluster's members in the assignment pass itself, through the
+shared per-group sum (``kernels/scatter.scatter_add``), so its centroids follow
+``ordito.config``'s deterministic setting: arrival order off, exact sums on.
+
+A centroid sum by chunks of vertices, then over the chunks in order (reproducible whatever the
+setting, no atomic), read ``K (K + 1) n`` labels a round in two latency-bound serial launches. The
+scattered form reads ``(K + 1) n`` terms in the pass that assigns them: a round costs 0.39-0.52x
+off and 0.48-0.57x on (RTX 5090, eight clusters, 2.5 k-164 k vertices; 0.86x on with the 164 k
+vertices scrambled), and 0.56x / 0.74x on the CPU.
 """
 
 import warp as wp
 
 from ordito.kernels.array import binary_search_index, declare_map_signatures, map_probe
+from ordito.kernels.reduce import (
+    GroupSumPass,
+    group_sum_adding_pass,
+    peer_counted_add,
+    take_read_group_sum,
+)
+from ordito.kernels.scatter import ARRIVAL_POOL_PEERS, scatter_add
 
 wp.set_module_options({"enable_backward": False})
 
@@ -62,15 +75,25 @@ def centroid_square_distance(
 
 
 @wp.kernel
-def copy_embedding_point(
+def draw_seed(
     vectors: wp.array2d[wp.float64],
-    chosen: wp.array[wp.int32],
+    cumulative: wp.array[wp.float32],
+    fraction: wp.float32,
+    first: wp.int32,
     centroid: wp.int32,
     out_centroids: wp.array2d[wp.float64],
 ) -> None:
-    # Centroid ``centroid`` becomes the embedding of vertex ``chosen[0]``, picked on the device.
-    j = wp.int32(wp.tid())
-    out_centroids[centroid, j] = vectors[j, chosen[0]]
+    # Seed ``centroid`` of k-means++ becomes a vertex's embedding: vertex ``first`` when it is not
+    # negative (the uniform first draw, made on the host), else the vertex whose share of the
+    # inclusive weight scan holds ``fraction`` of the total, a draw proportional to the weights
+    # made on the device so no seed is read back. A total of zero (all vertices on a seed already)
+    # draws the last vertex. One thread: the draw and its ``k`` coordinates.
+    chosen = first
+    if first < 0:
+        n = cumulative.shape[0]
+        chosen = wp.min(binary_search_index(cumulative, fraction * cumulative[n - 1]), n - 1)
+    for j in range(out_centroids.shape[1]):
+        out_centroids[centroid, j] = vectors[j, chosen]
 
 
 @wp.kernel
@@ -91,29 +114,12 @@ def seed_distances(
     out_distance[v] = distance
 
 
-@wp.kernel
-def sample_by_weight(
-    cumulative: wp.array[wp.float32], fraction: wp.float32, out_chosen: wp.array[wp.int32]
-) -> None:
-    # The vertex whose share of the inclusive weight scan holds ``fraction`` of the total: a draw
-    # proportional to the weights, made on the device so no seed is read back. A total of zero (all
-    # vertices on a seed already) draws the last vertex.
-    n = cumulative.shape[0]
-    target = fraction * cumulative[n - 1]
-    out_chosen[0] = wp.min(binary_search_index(cumulative, target), n - 1)
-
-
-@wp.kernel
-def assign_clusters(
-    vectors: wp.array2d[wp.float64],
-    centroids: wp.array2d[wp.float64],
-    labels: wp.array[wp.int32],
-    out_labels: wp.array[wp.int32],
-    out_changed: wp.array[wp.int32],
-) -> None:
-    # Lloyd's assignment: the nearest centroid, the lowest index on a tie; counts the vertices whose
-    # label moved, the loop's stopping test (an integer count, so reproducible).
-    v = wp.int32(wp.tid())
+@wp.func
+def nearest_centroid(
+    vectors: wp.array2d[wp.float64], v: wp.int32, centroids: wp.array2d[wp.float64]
+) -> wp.int32:
+    # Lloyd's assignment rule: the centroid nearest vertex ``v``'s embedding, the lowest index on a
+    # tie.
     best = wp.int32(0)
     best_distance = centroid_square_distance(vectors, v, centroids, 0)
     for c in range(1, centroids.shape[0]):
@@ -121,49 +127,83 @@ def assign_clusters(
         if distance < best_distance:
             best = c
             best_distance = distance
-    out_labels[v] = best
-    if best != labels[v]:
-        wp.atomic_add(out_changed, 0, 1)
+    return best
 
 
 @wp.kernel
-def cluster_sum_partials(
+def assign_clusters(
     vectors: wp.array2d[wp.float64],
+    centroids: wp.array2d[wp.float64],
     labels: wp.array[wp.int32],
-    rows_per_chunk: wp.int32,
-    out_partials: wp.array3d[wp.float64],
+    replicas: wp.int32,
+    parity: wp.int32,
+    sums: GroupSumPass,
+    out_sums: wp.array[wp.float64],
+    out_counts: wp.array[wp.int32],
+    out_labels: wp.array[wp.int32],
+    out_changed: wp.array[wp.int32],
 ) -> None:
-    # One chunk's sum of cluster ``c``'s members along coordinate ``j``, in vertex order; slot
-    # ``j = dims`` counts the members. ``cluster_centroids`` sums the chunks in order.
-    chunk, c, j = wp.tid()
-    dims = out_partials.shape[2] - 1
-    start = chunk * rows_per_chunk
-    stop = wp.min(start + rows_per_chunk, labels.shape[0])
-    total = wp.float64(0.0)
-    for v in range(start, stop):
-        if labels[v] == c:
-            if j < dims:
-                total += vectors[j, v]
-            else:
-                total += wp.float64(1.0)
-    out_partials[chunk, c, j] = total
+    # Lloyd's assignment and the sums of the next update in one pass: vertex ``v`` takes its
+    # nearest centroid, counts itself when its label moved (the loop's stopping test, an integer
+    # count), adds its coordinates to its cluster's slots and a 1 to its member count. Each slot
+    # and count has ``replicas`` copies, a warp adding into copy ``(v // 32) % replicas``: a
+    # cluster's slots are hot across the launch, so a warp's peers pool (``ARRIVAL_POOL_PEERS``)
+    # and the copies spread what the pooling leaves where a warp holds many labels. The counts
+    # alternate between two halves by round ``parity`` (``cluster_centroids`` clears the other).
+    # Copies against 16 (``spectral._KMEANS_REPLICAS``), a round off / on, RTX 5090, eight
+    # clusters: one copy 1.81x / 5.10x on 164 k scrambled vertices (pooling peers leaves ~370 k
+    # ``float64`` atomics on 72 addresses, and the on-mode words pool only uniform warps), 1.01x /
+    # 3.80x in icosphere order; 4 copies 1.18x / 1.58x and 1.00x / 1.41x; 32 at par within 0.89-
+    # 1.12x, 2.5 k vertices included. The CPU is flat in the count.
+    # With the setting on, the first round's field pass repeats the assignment, which writes the
+    # same labels and can only add to a count read as zero or not; the member counts are added in
+    # the adding pass alone.
+    v = wp.int32(wp.tid())
+    best = nearest_centroid(vectors, v, centroids)
+    out_labels[v] = best
+    if best != labels[v]:
+        wp.atomic_add(out_changed, 0, 1)
+    k = centroids.shape[0]
+    dims = centroids.shape[1]
+    replica = (v // 32) % replicas
+    base = (replica * k + best) * dims
+    for j in range(dims):
+        scatter_add(out_sums, sums, base + j, vectors[j, v], ARRIVAL_POOL_PEERS)
+    if group_sum_adding_pass(sums) != 0:
+        peer_counted_add(out_counts, (parity * replicas + replica) * k + best)
 
 
 @wp.kernel
 def cluster_centroids(
-    partials: wp.array3d[wp.float64], out_centroids: wp.array2d[wp.float64]
+    sums: GroupSumPass,
+    cluster_sums: wp.array[wp.float64],
+    replicas: wp.int32,
+    parity: wp.int32,
+    counts: wp.array[wp.int32],
+    out_centroids: wp.array2d[wp.float64],
+    out_changed: wp.array[wp.int32],
 ) -> None:
-    # Lloyd's update: each centroid the mean of its members, summed over the chunks in order. An
-    # empty cluster keeps its centroid.
+    # Lloyd's update, one thread a centroid coordinate: the mean of the cluster's members, from the
+    # copies ``assign_clusters`` scattered, added in copy order. It takes the coordinate's sums and
+    # leaves them zeroed for the next round; the counts of this round's ``parity`` are read by
+    # every coordinate of the cluster, so coordinate 0 clears the other half's, last read a round
+    # ago. An empty cluster keeps its centroid. Thread ``(0, 0)`` also clears the moved-label count
+    # the host has read.
     c, j = wp.tid()
-    dims = partials.shape[2] - 1
+    k = out_centroids.shape[0]
+    dims = out_centroids.shape[1]
     total = wp.float64(0.0)
-    count = wp.float64(0.0)
-    for chunk in range(partials.shape[0]):
-        total += partials[chunk, c, j]
-        count += partials[chunk, c, dims]
-    if count > wp.float64(0.0):
-        out_centroids[c, j] = total / count
+    count = wp.int32(0)
+    for r in range(replicas):
+        total += take_read_group_sum(cluster_sums, sums, (r * k + c) * dims + j)
+        count += counts[(parity * replicas + r) * k + c]
+    if count > 0:
+        out_centroids[c, j] = total / wp.float64(count)
+    if j == 0:
+        for r in range(replicas):
+            counts[((1 - parity) * replicas + r) * k + c] = 0
+    if c == 0 and j == 0:
+        out_changed[0] = 0
 
 
 @wp.func

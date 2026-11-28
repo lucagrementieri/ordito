@@ -8034,9 +8034,8 @@
  },
  "benchmarks/test_spectral.py::test_spectral_clustering[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 179,
+   "launch": 120,
    "alloc": 8,
-   "h2h": 1,
    "readback": 53,
    "scan": 7
   }

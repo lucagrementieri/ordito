@@ -8860,10 +8860,9 @@
  },
  "benchmarks/test_spectral.py::test_spectral_clustering[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 92,
+   "launch": 62,
    "alloc": 8,
-   "memset": 25,
-   "h2d": 1,
+   "memset": 4,
    "d2h": 24,
    "scan": 7
   }

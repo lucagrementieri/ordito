@@ -1383,6 +1383,26 @@ def take_group_sum(
     return value
 
 
+@wp.func
+def group_sum_adding_pass(sums: GroupSumPass) -> wp.int32:
+    # 1 for the launch of a scattering kernel that adds its terms: the one arrival-order pass with
+    # the setting off, pass 1 with it on. Where the kernel also writes something counted once a
+    # term (an integer count beside the sum), it writes it in this pass alone.
+    return wp.where(sums.words.shape[0] == 0 or sums.phase != 0, 1, 0)
+
+
+@wp.func
+def take_read_group_sum(out_sums: wp.array[Any], sums: GroupSumPass, group: wp.int32):
+    # ``read_group_sum`` of a scalar group that leaves it zeroed for a loop's next round over the
+    # same buffers, whatever the setting: the arrival-order accumulator read and reset, or the
+    # words taken (``take_group_sum``). The thread reading a group must be the only one to.
+    if sums.words.shape[0] == 0:
+        value = out_sums[group]
+        out_sums[group] = out_sums.dtype(0.0)
+        return value
+    return out_sums.dtype(take_group_sum(sums, group, group, 1))
+
+
 def _finish_group_sums(name, dtype, scalar, shape):
     """
     Build the finish kernel for one result dtype: each group's sums written as ``dtype``.
