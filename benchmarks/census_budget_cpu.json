@@ -5344,8 +5344,8 @@
  },
  "benchmarks/test_parametrization.py::test_low_distortion_parametrization[hemisphere-ordito-cpu]": {
   "counts": {
-   "launch": 217,
-   "alloc": 85,
+   "launch": 216,
+   "alloc": 84,
    "h2h": 1,
    "readback": 14,
    "scan": 20,
@@ -5354,8 +5354,8 @@
  },
  "benchmarks/test_parametrization.py::test_low_distortion_parametrization[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 163,
-   "alloc": 55,
+   "launch": 162,
+   "alloc": 54,
    "readback": 9,
    "scan": 18,
    "sort": 18
@@ -5413,8 +5413,8 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cpu-free]": {
   "counts": {
-   "launch": 488,
-   "alloc": 160,
+   "launch": 487,
+   "alloc": 159,
    "h2h": 4,
    "readback": 23,
    "scan": 45,
@@ -5453,8 +5453,8 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cpu-free]": {
   "counts": {
-   "launch": 420,
-   "alloc": 130,
+   "launch": 419,
+   "alloc": 129,
    "h2h": 3,
    "readback": 18,
    "scan": 41,
@@ -5511,7 +5511,7 @@
  },
  "benchmarks/test_points.py::test_centered_covariance[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 2,
+   "launch": 1,
    "alloc": 2
   }
  },
@@ -5569,7 +5569,7 @@
  },
  "benchmarks/test_points.py::test_covariance[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 2,
+   "launch": 1,
    "alloc": 2
   }
  },
@@ -5620,8 +5620,8 @@
  },
  "benchmarks/test_points.py::test_fit_plane[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
+   "launch": 1,
+   "alloc": 2,
    "readback": 1
   }
  },
@@ -5730,8 +5730,8 @@
  },
  "benchmarks/test_points.py::test_principal_axes[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
+   "launch": 1,
+   "alloc": 2,
    "readback": 1
   }
  },

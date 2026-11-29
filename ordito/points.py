@@ -152,17 +152,21 @@ _FLIP_ROUND_CAP = 1 << 20
 # on the benchmark clouds, where recording it paid the recording and its first launch. Whole
 # ``convex_hull`` calls (2026-11-09, byte-identical) at 2 / 4 / 8 rounds a read against the
 # recorded loop: ``sphere_small`` 0.92 / 0.96 / 1.04x, ``bunny_decimated`` 0.91 / 0.93 / 1.04x,
-# bunny 0.99 / 0.99 / 0.99x, dragon 1.00 / 0.99 / 1.04x (medians).
+# bunny 0.99 / 0.99 / 0.99x, dragon 1.00 / 0.99 / 1.04x (medians). ``point_visible_mask``'s flipped
+# clouds take ~30 rounds (dragon), where the reads might have weighed more: 4 / 8 / 16 rounds a read
+# measured ``sphere_small`` 1.03 / 1.11 / 1.27x, bunny 1.02 / 1.01 / 0.99x, dragon 0.99 / 0.98 /
+# 0.97x, happy_buddha 0.97 / 1.00 / 0.99x (medians, 2026-11-29): the rounds are device time, not
+# reads, so the cadence stays.
 _FLIP_ROUNDS_PER_READ = 2
 
 # Bytes in one ``wp.mat33``: where a fit's ticket sits in its two-matrix atomic buffer.
 _MAT33_BYTES = 9 * 4
 
-# Blocks above which an arrival-order fit (``fit_line`` / ``fit_plane`` / ``principal_axes`` with
-# ``ordito.config`` determinism off) runs its SVD in a launch of its own rather than in the last
-# block of the scatter launch. The election is one integer ticket a block on one counter, which
-# measured equal device time to 2 048 blocks (2 M points) and 1.11x the separate launch's at 14 k
-# (``lucy``); the reproducible commit elects its last block anyway and always fuses.
+# Blocks above which an arrival-order ``fit_line`` (``ordito.config`` determinism off) runs its SVD
+# in a launch of its own rather than in the last block of the scatter launch. The election is one
+# integer ticket a block on one counter, which measured equal device time to 2 048 blocks (2 M
+# points) and 1.11x the separate launch's at 14 k (``lucy``); the reproducible commit elects its
+# last block anyway and always fuses.
 _FIT_TICKET_MAX_BLOCKS = 1 << 11
 # The most points ``local_triangulation`` gives a warp each (``kernels/points``), whose thread
 # index is an ``int32``.
@@ -350,7 +354,7 @@ def gram_matrix(points: wp.array[wp.vec3]) -> wp.array[wp.mat33]:
     """
     # The uncentred Gram matrix is the scatter matrix around a zero center, which the kernel
     # reads off a null center array.
-    return _scatter_matrix(points, None, 1.0)
+    return _scatter_matrix(points, None)
 
 
 def fit_line(points: wp.array[wp.vec3]) -> wp.vec3:
@@ -413,7 +417,7 @@ def fit_line(points: wp.array[wp.vec3]) -> wp.vec3:
 
     # One launch: the (uncentred) Gram matrix G = sum_j outer(x_j, x_j), whose last block takes
     # its SVD and writes the axis.
-    out_axis = _scatter_fit(points, None, 1.0, kernel_points.SCATTER_FIT_LINE, 1)
+    out_axis = _scatter_fit(points, kernel_points.SCATTER_FIT_LINE, 1)
     # The axis is the host return value.
     return wp.vec3(*read_values(out_axis, 0, 1)[0])
 
@@ -463,8 +467,8 @@ def centered_covariance(
     """
     require_same_device(points=points, center=center)
     if center is not None:
-        return _scatter_matrix(points, center, 1.0)
-    return _scatter_matrix(points, _point_sum(points), float(points.size))
+        return _scatter_matrix(points, center)
+    return _centered_scatter(points)
 
 
 def fit_plane(points: wp.array[wp.vec3]) -> tuple[wp.vec3, wp.vec3]:
@@ -515,16 +519,12 @@ def fit_plane(points: wp.array[wp.vec3]) -> tuple[wp.vec3, wp.vec3]:
         # Both zero, so the order is readability rather than behaviour: normal, then centroid.
         return wp.vec3(0.0, 0.0, 0.0), wp.vec3(0.0, 0.0, 0.0)
 
-    # Pass 1: the point sum on-device; each consumer divides it by ``n`` itself, bit for bit the
-    # centroid ``centroid`` would return, so no division launch runs between the passes.
-    point_sum = _point_sum(points)
-
-    # Pass 2: covariance matrix of the centred points, whose last block takes its SVD and writes
+    # One launch: the scatter matrix about the centroid, whose last block takes its SVD and writes
     # the normal and the centroid. Centring before the outer products (rather than via the
     # sum(x x^T) - n c c^T identity) avoids float32 catastrophic cancellation. Both results land
     # in one buffer and cross to the host in one readback: they are two rows of three floats, so
     # what a second readback would buy is nothing and what it costs is another synchronization.
-    out_plane = _scatter_fit(points, point_sum, float(n), kernel_points.SCATTER_FIT_PLANE, 2)
+    out_plane = _centered_scatter_fit(points, kernel_points.SCATTER_FIT_PLANE, 2)
     normal, centroid_out = read_array(out_plane)
     return (wp.vec3(*normal), wp.vec3(*centroid_out))
 
@@ -614,7 +614,7 @@ def covariance(points: wp.array[wp.vec3], ddof: int = 1) -> wp.array[wp.mat33]:
     n = points.size
     if n - ddof <= 0:
         raise ValueError(f"covariance requires n > ddof, got n={n}, ddof={ddof}")
-    return _scatter_matrix(points, _point_sum(points), float(n), divisor=float(n - ddof))
+    return _centered_scatter(points, divisor=float(n - ddof))
 
 
 def principal_axes(points: wp.array[wp.vec3]) -> tuple[wp.mat33, wp.vec3, wp.vec3]:
@@ -677,13 +677,10 @@ def principal_axes(points: wp.array[wp.vec3]) -> tuple[wp.mat33, wp.vec3, wp.vec
     if n == 0:
         return wp.mat33(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0), wp.vec3(), wp.vec3()
 
-    point_sum = _point_sum(points)
     # The scatter matrix, whose last block takes its SVD. All three results in one buffer, read
     # back once: fifteen floats is less than a single readback's fixed cost, so three of them
     # bought three synchronizations and nothing else.
-    frame = read_array(
-        _scatter_fit(points, point_sum, float(n), kernel_points.SCATTER_PRINCIPAL_AXES, 5)
-    )
+    frame = read_array(_centered_scatter_fit(points, kernel_points.SCATTER_PRINCIPAL_AXES, 5))
     return (_launch.matrix(wp.mat33, frame[:3]), wp.vec3(*frame[3]), wp.vec3(*frame[4]))
 
 
@@ -847,17 +844,13 @@ def _point_sum(points: wp.array[wp.vec3], divisor: float = 1.0) -> wp.array[wp.v
 
 
 def _scatter_matrix(
-    points: wp.array[wp.vec3],
-    center: wp.array[wp.vec3] | None,
-    center_divisor: float,
-    divisor: float = 1.0,
+    points: wp.array[wp.vec3], center: wp.array[wp.vec3] | None
 ) -> wp.array[wp.mat33]:
     """
-    ``sum_k outer(x_k - c, x_k - c)`` with ``c = center[0] / center_divisor`` as a ``(1,)`` array.
+    ``sum_k outer(x_k - c, x_k - c)`` with the given centroid ``c = center[0]``, a ``(1,)`` array.
 
-    ``center`` is either a centroid (``center_divisor = 1.0``, which divides exactly) or the raw
-    point sum with ``n``; ``None`` is the zero center, i.e. the uncentred Gram matrix. The result
-    is divided by ``divisor``, as in ``_point_sum``.
+    ``None`` is the zero center, i.e. the uncentred Gram matrix. A matrix about the cloud's own
+    centroid is ``_centered_scatter``'s, which needs no centre beforehand.
     """
     device = points.device
     n = points.size
@@ -871,8 +864,8 @@ def _scatter_matrix(
         inputs=[
             points,
             center,
-            wp.float32(center_divisor),
-            wp.float32(divisor),
+            wp.float32(1.0),
+            wp.float32(1.0),
             stride,
             kernel_points.SCATTER_ONLY,
             blocks,
@@ -886,15 +879,9 @@ def _scatter_matrix(
     return _launch.view(out, 0, 1)
 
 
-def _scatter_fit(
-    points: wp.array[wp.vec3],
-    center: wp.array[wp.vec3] | None,
-    center_divisor: float,
-    finish: wp.int32,
-    rows: int,
-) -> wp.array[wp.vec3]:
+def _scatter_fit(points: wp.array[wp.vec3], finish: wp.int32, rows: int) -> wp.array[wp.vec3]:
     """
-    Run fit ``finish`` on ``_scatter_matrix(points, center, center_divisor)``; ``(rows,)`` result.
+    Run fit ``finish`` on the uncentred ``_scatter_matrix(points, None)``; ``(rows,)`` result.
 
     One launch: the block that completes the matrix runs the fit on it
     (``kernel_points.write_scatter_fit``). ``points`` must be non-empty.
@@ -905,11 +892,11 @@ def _scatter_fit(
     if not is_deterministic() and blocks > _FIT_TICKET_MAX_BLOCKS:
         # The arrival-order commit with a launch of its own for the fit: past this many blocks one
         # ticket a block on a single counter costs more device time than the launch.
-        scatter = _scatter_matrix(points, center, center_divisor)
+        scatter = _scatter_matrix(points, None)
         _launch.launch(
             kernel_points.scatter_fit,
             dim=1,
-            inputs=[finish, scatter, center, wp.float32(center_divisor), out_frame],
+            inputs=[finish, scatter, None, wp.float32(1.0), out_frame],
             device=device,
         )
         return out_frame
@@ -928,8 +915,8 @@ def _scatter_fit(
         dim=[blocks],
         inputs=[
             points,
-            center,
-            wp.float32(center_divisor),
+            None,
+            wp.float32(1.0),
             wp.float32(1.0),
             stride,
             finish,
@@ -942,6 +929,54 @@ def _scatter_fit(
         device=device,
     )
     return out_frame
+
+
+def _centered_scatter(points: wp.array[wp.vec3], divisor: float = 1.0) -> wp.array[wp.mat33]:
+    """Return the scatter matrix about the centroid over ``divisor``, a ``(1,)`` array."""
+    device = points.device
+    if points.size == 0:
+        return _launch.zeros(1, dtype=wp.mat33, device=device)
+    out_cov = _launch.empty(1, dtype=wp.mat33, device=device)
+    _launch_centered_scatter(points, kernel_points.SCATTER_ONLY, divisor, out_cov, None)
+    return out_cov
+
+
+def _centered_scatter_fit(
+    points: wp.array[wp.vec3], finish: wp.int32, rows: int
+) -> wp.array[wp.vec3]:
+    """Return fit ``finish`` on the scatter about the centroid, ``(rows,)``; non-empty points."""
+    out_frame = _launch.empty(rows, dtype=wp.vec3, device=points.device)
+    _launch_centered_scatter(points, finish, 1.0, None, out_frame)
+    return out_frame
+
+
+def _launch_centered_scatter(
+    points: wp.array[wp.vec3],
+    finish: wp.int32,
+    divisor: float,
+    out_cov: wp.array[wp.mat33] | None,
+    out_frame: wp.array[wp.vec3] | None,
+) -> None:
+    """
+    Launch ``kernel_points.centered_scatter`` over non-empty ``points``.
+
+    Each block centres its chunk on its own mean and the last block merges the chunks, so no
+    centroid pass runs first.
+    """
+    device = points.device
+    blocks = kernel_reduce.blocks_1d(points.size)
+    # Scratch freed with the call: the zeroed ticket and each block's sums and scatter rows.
+    ticket, block_sums, block_scatters = _launch.carve_typed(
+        [(wp.int32, 1), (wp.spatial_vector, blocks), (wp.mat33, blocks)], device, zeroed=True
+    )
+    _launch.launch_tiled(
+        kernel_points.centered_scatter,
+        dim=[blocks],
+        inputs=[points, wp.float32(divisor), finish, ticket, block_sums, block_scatters],
+        outputs=[out_cov, out_frame],
+        block_dim=TILE_1D,
+        device=device,
+    )
 
 
 def orient_normals(

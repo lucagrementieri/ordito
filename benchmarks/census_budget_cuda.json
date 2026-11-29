@@ -5899,9 +5899,9 @@
  },
  "benchmarks/test_parametrization.py::test_low_distortion_parametrization[hemisphere-ordito-cuda]": {
   "counts": {
-   "launch": 324,
-   "alloc": 87,
-   "memset": 28,
+   "launch": 323,
+   "alloc": 86,
+   "memset": 27,
    "d2h": 14,
    "scan": 22,
    "sort": 17
@@ -5909,9 +5909,9 @@
  },
  "benchmarks/test_parametrization.py::test_low_distortion_parametrization[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 315,
-   "alloc": 57,
-   "memset": 25,
+   "launch": 314,
+   "alloc": 56,
+   "memset": 24,
    "d2h": 9,
    "scan": 20,
    "sort": 18
@@ -5975,9 +5975,9 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cuda-free]": {
   "counts": {
-   "launch": 1359,
-   "alloc": 164,
-   "memset": 62,
+   "launch": 1358,
+   "alloc": 163,
+   "memset": 61,
    "d2d": 3,
    "d2h": 23,
    "scan": 48,
@@ -6021,9 +6021,9 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cuda-free]": {
   "counts": {
-   "launch": 1010,
-   "alloc": 134,
-   "memset": 59,
+   "launch": 1009,
+   "alloc": 133,
+   "memset": 58,
    "d2d": 3,
    "d2h": 18,
    "scan": 44,
@@ -6089,9 +6089,9 @@
  },
  "benchmarks/test_points.py::test_centered_covariance[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
+   "launch": 1,
    "alloc": 2,
-   "memset": 2
+   "memset": 1
   }
  },
  "benchmarks/test_points.py::test_centroid[sphere_small-ordito-cuda]": {
@@ -6156,9 +6156,9 @@
  },
  "benchmarks/test_points.py::test_covariance[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
+   "launch": 1,
    "alloc": 2,
-   "memset": 2
+   "memset": 1
   }
  },
  "benchmarks/test_points.py::test_estimate_normals[sphere_small-ordito-cuda-64]": {
@@ -6211,9 +6211,9 @@
  },
  "benchmarks/test_points.py::test_fit_plane[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 4,
-   "memset": 2,
+   "launch": 1,
+   "alloc": 3,
+   "memset": 1,
    "d2h": 1
   }
  },
@@ -6332,9 +6332,9 @@
  },
  "benchmarks/test_points.py::test_principal_axes[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 4,
-   "memset": 2,
+   "launch": 1,
+   "alloc": 3,
+   "memset": 1,
    "d2h": 1
   }
  },

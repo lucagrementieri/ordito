@@ -792,6 +792,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``state`` is the multi-block rounds' persistent loop word (its scratch and arg-max slots are
     # written through ``@wp.func`` helpers this check does not follow).
     ("points", "farthest_point_round"): frozenset({"state"}),
+    # ``centered_scatter``'s per-block sums and scatters: scratch rows each block stores and the
+    # last block merges into the answer (``out_cov`` / ``out_frame``).
+    ("points", "centered_scatter"): frozenset({"block_sums", "block_scatters"}),
     # ``orient_normals``' Boruvka rounds over the neighbour table, ``validation``'s signed forest
     # over its normal graph: each round's lightest edges (``best``), the rows already internal to
     # their tree (``row_internal``), the union-find, the forest's edges (``tree_slot``) and the

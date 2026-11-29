@@ -44,6 +44,7 @@ from ordito.kernels.neighbors import (
 )
 from ordito.kernels.predicates import plane_basis, point_plane_dot, triangle_normal
 from ordito.kernels.reduce import (
+    ITEMS_PER_BLOCK_1D,
     block_chunk,
     block_chunk_1d,
     block_max,
@@ -58,6 +59,7 @@ from ordito.kernels.reduce import (
     store_block_total,
     store_block_total_divided,
     store_sum_and_count,
+    sum_strided_rows,
     warp_ballot,
     warp_broadcast,
     warp_broadcast_float,
@@ -99,20 +101,54 @@ def centroid_from_sum(point_sum: wp.array[wp.vec3], n: wp.float32) -> wp.vec3:
     return point_sum[0] / n
 
 
+@wp.func
+def chunk_point_sums(
+    points: wp.array[wp.vec3],
+    shift: wp.vec3,
+    offset: wp.int32,
+    remaining: wp.int32,
+    lane: wp.int32,
+    step: wp.int32,
+) -> wp.spatial_vector:
+    # One lane's share of a block chunk's point sum, and of the sum of the points less ``shift``:
+    # points ``offset + lane``, ``+ step``, ... below ``offset + remaining``, packed in one vector
+    # so a block folds both behind one barrier. ``point_sum`` reads the first half (the second
+    # folds away) and ``centered_scatter`` both, so the centroid ``centered_scatter``'s fits
+    # report is bit for bit the one ``point_sum`` gives.
+    total = wp.vec3()
+    shifted = wp.vec3()
+    for k in range(lane, remaining, step):
+        p = points[offset + k]
+        total += p
+        shifted += p - shift
+    return wp.spatial_vector(total, shifted)
+
+
+@wp.func
+def spatial_head(v: wp.spatial_vector) -> wp.vec3:
+    # The first three components of a packed pair of ``wp.vec3``s.
+    return wp.vec3(v[0], v[1], v[2])
+
+
+@wp.func
+def spatial_tail(v: wp.spatial_vector) -> wp.vec3:
+    # The last three components of a packed pair of ``wp.vec3``s.
+    return wp.vec3(v[3], v[4], v[5])
+
+
 @wp.kernel
 def point_sum(
     points: wp.array[wp.vec3], divisor: wp.float32, stride: wp.int32, out_sum: wp.array[wp.vec3]
 ) -> None:
-    # ``sum(points) / divisor`` for ``points.centroid`` (``divisor = n``) and the centred scatter
-    # matrix (``1.0``, which divides exactly), as a reproducible block commit
-    # (``store_block_total_divided``):
-    # one block per ``ITEMS_PER_BLOCK_1D`` points, lanes striding the block's own chunk by
+    # ``sum(points) / divisor`` for ``points.centroid`` (``divisor = n``) and the normals'
+    # centroid orientation, as a reproducible block commit (``store_block_total_divided``): one
+    # block per ``ITEMS_PER_BLOCK_1D`` points, lanes striding the block's own chunk by
     # ``wp.block_dim()``, so the one CPU lane walks it all.
     chunk, lane = wp.tid()
     offset, remaining = block_chunk_1d(points.shape[0], chunk)
-    total = wp.vec3()
-    for k in range(lane, remaining, wp.block_dim()):
-        total += points[offset + k]
+    total = spatial_head(
+        chunk_point_sums(points, wp.vec3(), offset, remaining, lane, wp.block_dim())
+    )
     store_block_total_divided(chunk, lane, total, out_sum, 0, stride, last_ticket_vector, divisor)
 
 
@@ -138,9 +174,7 @@ def write_fit_line(m: wp.mat33, out_axis: wp.array[wp.vec3]) -> None:
 
 
 @wp.func
-def write_fit_plane(
-    m: wp.mat33, point_sum: wp.array[wp.vec3], n: wp.float32, out_plane: wp.array[wp.vec3]
-) -> None:
+def write_fit_plane(m: wp.mat33, centroid: wp.vec3, out_plane: wp.array[wp.vec3]) -> None:
     # One output buffer rather than two, because both entries cross to the host together and a
     # readback costs far more than the row of it that is read: slot 0 is the normal, slot 1 the
     # centroid, in the order ``fit_plane`` returns them.
@@ -151,13 +185,11 @@ def write_fit_plane(
     # normal is the singular vector with the smallest singular value
     # (svd3 returns singular values in descending order: last column of u).
     out_plane[0] = wp.normalize(mat33_column(u, 2))
-    out_plane[1] = centroid_from_sum(point_sum, n)
+    out_plane[1] = centroid
 
 
 @wp.func
-def write_principal_axes(
-    m: wp.mat33, point_sum: wp.array[wp.vec3], n: wp.float32, out_frame: wp.array[wp.vec3]
-) -> None:
+def write_principal_axes(m: wp.mat33, centroid: wp.vec3, out_frame: wp.array[wp.vec3]) -> None:
     # One ``(5,)`` output buffer rather than three, because all three results cross to the host
     # together: rows 0-2 are the rotation's rows, row 3 the eigenvalues, row 4 the centroid --
     # the order ``principal_axes`` returns them in. One readback of five rows is several times
@@ -176,24 +208,20 @@ def write_principal_axes(
     out_frame[1] = axis1
     out_frame[2] = axis2
     out_frame[3] = sigma
-    out_frame[4] = centroid_from_sum(point_sum, n)
+    out_frame[4] = centroid
 
 
 @wp.func
 def write_scatter_fit(
-    finish: wp.int32,
-    m: wp.mat33,
-    point_sum: wp.array[wp.vec3],
-    n: wp.float32,
-    out_frame: wp.array[wp.vec3],
+    finish: wp.int32, m: wp.mat33, centroid: wp.vec3, out_frame: wp.array[wp.vec3]
 ) -> None:
-    # The fit ``finish`` names, from the summed scatter matrix ``m``.
+    # The fit ``finish`` names, from the summed scatter matrix ``m`` about ``centroid``.
     if finish == SCATTER_FIT_LINE:
         write_fit_line(m, out_frame)
     elif finish == SCATTER_FIT_PLANE:
-        write_fit_plane(m, point_sum, n, out_frame)
+        write_fit_plane(m, centroid, out_frame)
     elif finish == SCATTER_PRINCIPAL_AXES:
-        write_principal_axes(m, point_sum, n, out_frame)
+        write_principal_axes(m, centroid, out_frame)
 
 
 @wp.kernel
@@ -206,7 +234,7 @@ def scatter_fit(
 ) -> None:
     # ``write_scatter_fit`` on a summed scatter matrix, one thread: the fit of a large
     # arrival-order scatter, whose blocks elect no last one (``centered_covariance``'s note).
-    write_scatter_fit(finish, scatter[0], point_sum, n, out_frame)
+    write_scatter_fit(finish, scatter[0], centroid_from_sum(point_sum, n), out_frame)
 
 
 @wp.kernel
@@ -231,7 +259,8 @@ def centered_covariance(
     # Stays in ``points`` rather than moving to ``reduce`` with the rest of the chunked-accumulate
     # family: the reusable half -- the tile skeleton and ``outer_sum_chunk`` -- is already in
     # ``reduce`` and imported from there, and what is left is a point-cloud statistic whose only
-    # callers are ``points``' own ``gram_matrix`` / ``fit_line`` / ``fit_plane``. ``ordito.reduce``
+    # callers are ``points``' own ``gram_matrix`` / ``fit_line`` / ``centered_covariance`` about a
+    # given centre (about the cloud's own centroid it is ``centered_scatter``). ``ordito.reduce``
     # is axis-parametrized array reductions in NumPy's vocabulary; a mat33 of second moments is not
     # one of those (the machinery half outranks the subject half).
     #
@@ -282,7 +311,9 @@ def centered_covariance(
             wp.atomic_add(out_cov, 0, folded)
         if last_atomic_block(lane, ticket, n_blocks) != 0:
             if lane == 0:
-                write_scatter_fit(finish, out_cov[0], center, center_divisor, out_frame)
+                write_scatter_fit(
+                    finish, out_cov[0], centroid_from_sum(center, center_divisor), out_frame
+                )
         return
     if (
         stage_block_total(chunk, lane, folded, out_cov, 0, stride, n_blocks, last_ticket_matrix)
@@ -291,7 +322,78 @@ def centered_covariance(
         grand = fold_block_totals(lane, out_cov, 0, stride, n_blocks, zero) / divisor
         write_block_value(lane, out_cov, 0, stride, grand)
         if lane == 0:
-            write_scatter_fit(finish, grand, center, center_divisor, out_frame)
+            write_scatter_fit(finish, grand, centroid_from_sum(center, center_divisor), out_frame)
+
+
+@wp.func
+def fold_block_scatters(
+    lane: wp.int32,
+    block_sums: wp.array[wp.spatial_vector],
+    block_scatters: wp.array[wp.mat33],
+    n: wp.int32,
+) -> tuple[wp.vec3, wp.mat33]:
+    # The last block's merge of ``centered_scatter``'s rows (Chan, Golub and LeVeque's pairwise
+    # update, all pairs at once): the point sum ``S``, and the scatter about the mean ``m`` as
+    # ``sum_b M_b + n_b (m_b - m)(m_b - m)^T``, block ``b`` holding ``n_b`` points with mean
+    # ``m_b`` and scatter ``M_b`` about it. Every term is positive semi-definite, so nothing
+    # cancels: as accurate as centring every point on ``m``, without the pass that finds ``m``
+    # first. ``m_b - m`` is formed from the sums of the points less the shared shift (each row's
+    # second half), whose rounding is relative to the cloud's extent: from the raw sums it is
+    # relative to the cloud's distance from the origin, and cost a cloud centred at 1e3 six times
+    # the error. The raw sums are added as ``fold_block_totals`` adds ``point_sum``'s, in the same
+    # fixed order, so ``S`` repeats ``point_sum``'s bits.
+    n_blocks = block_sums.shape[0]
+    sums = block_sum(sum_strided_rows(lane, block_sums, 0, 1, n_blocks, wp.spatial_vector()))
+    mean = spatial_tail(sums) / wp.float32(n)
+    between = wp.mat33()
+    for b in range(lane, n_blocks, wp.block_dim()):
+        count = wp.float32(wp.min(n - b * ITEMS_PER_BLOCK_1D, ITEMS_PER_BLOCK_1D))
+        d = spatial_tail(block_sums[b]) / count - mean
+        between += count * wp.outer(d, d)
+    within = sum_strided_rows(lane, block_scatters, 0, 1, n_blocks, wp.mat33())
+    return spatial_head(sums), block_sum(within) + block_sum(between)
+
+
+@wp.kernel
+def centered_scatter(
+    points: wp.array[wp.vec3],
+    divisor: wp.float32,
+    finish: wp.int32,
+    ticket: wp.array[wp.int32],
+    block_sums: wp.array[wp.spatial_vector],
+    block_scatters: wp.array[wp.mat33],
+    out_cov: wp.array[wp.mat33],
+    out_frame: wp.array[wp.vec3],
+) -> None:
+    # The scatter matrix about the cloud's own centroid in one launch: ``centered_covariance``
+    # needs its centre before it starts, a ``point_sum`` launch of its own. Here each block centres
+    # its chunk on the chunk's own mean (``chunk_point_sums`` then ``outer_sum_chunk``, two block
+    # folds) and stores its sums and scatter in its rows; the block drawing the last ``int32``
+    # ticket merges them (``fold_block_scatters``) and writes ``scatter / divisor`` to
+    # ``out_cov[0]`` (``finish == SCATTER_ONLY``) or the fit ``finish`` names to ``out_frame``.
+    # The rows are added in a fixed order under either ``ordito.config`` setting: the merge is not
+    # a sum an ``atomic_add`` could form. The shared shift is the first point. ``ticket`` arrives
+    # zeroed. Launched like ``centered_covariance`` (``launch_tiled``, ``blocks_1d(n)`` blocks of
+    # ``TILE_1D`` lanes).
+    chunk, lane = wp.tid()
+    n = points.shape[0]
+    offset, remaining = block_chunk_1d(n, chunk)
+    step = wp.block_dim()
+    shift = points[0]
+    sums = block_sum(chunk_point_sums(points, shift, offset, remaining, lane, step))
+    chunk_mean = shift + spatial_tail(sums) / wp.float32(remaining)
+    scatter = block_sum(outer_sum_chunk(points, chunk_mean, offset, remaining, lane, step))
+    if lane == 0:
+        block_sums[chunk] = sums
+        block_scatters[chunk] = scatter
+    if last_atomic_block(lane, ticket, block_sums.shape[0]) == 0:
+        return
+    total, m = fold_block_scatters(lane, block_sums, block_scatters, n)
+    if lane == 0:
+        if finish == SCATTER_ONLY:
+            out_cov[0] = m / divisor
+        else:
+            write_scatter_fit(finish, m, total / wp.float32(n), out_frame)
 
 
 # Orientation modes for estimate_point_normals (mirror Open3D's orient methods).
