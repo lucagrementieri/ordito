@@ -1246,7 +1246,9 @@ class _Cells:
         dtype = self.rows.dtype
         step, seed, half_bits, capture_epoch = walk
         _launch.launch(
-            kernel_clustering.PROBE_CELLS[dtype],
+            _row_kernel(
+                self.rows, kernel_clustering.PROBE_CELLS_ROWS, kernel_clustering.PROBE_CELLS
+            ),
             dim=self.batch,
             inputs=[
                 self.rows,

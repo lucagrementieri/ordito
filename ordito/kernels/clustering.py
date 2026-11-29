@@ -1090,9 +1090,79 @@ def _scan_cells_row(width: int) -> wp.Kernel:
     )
 
 
+def _probe_cells_row(width: int) -> wp.Kernel:
+    """``probe_cells`` with the batch point in a register row of ``width`` slots."""
+    helpers = _ROW_HELPERS[width]
+    row_type, load, distance = helpers.row, helpers.load, helpers.distance
+
+    def _kernel(
+        points: wp.array2d[wp.float32],
+        cells: wp.array2d[wp.float32],
+        offsets: wp.array[wp.int32],
+        steps: wp.array2d[wp.int32],
+        step: wp.int32,
+        seed: wp.int32,
+        half_bits: wp.int32,
+        nprobe: wp.int32,
+        out_rows: wp.array[wp.int32],
+        out_bucket_counts: wp.array[wp.int32],
+        out_buckets: wp.array[wp.int32],
+        out_best: wp.array[wp.uint64],
+        out_state: wp.array[wp.int32],
+    ) -> None:
+        # ``probe_cells``: the same slot, row, ranking and buckets.
+        t = wp.int32(wp.tid())
+        current = step_index(step, out_state)
+        if t >= steps[current, STEP_COUNT]:
+            return
+        row = batch_row(steps, current, t, points.shape[0], seed, half_bits)
+        out_rows[t] = row
+        out_best[t] = NO_CANDIDATE
+        point = row_type()
+        load(points, row, point)
+        top_distance = _ProbeDistances()
+        top_cell = _ProbeCells()
+        for s in range(NPROBE_MAX):
+            top_distance[s] = wp.where(s < nprobe, wp.float32(3.0e38), wp.float32(-1.0))
+            top_cell[s] = -1
+        worst = wp.float32(3.0e38)
+        for g in range(cells.shape[0]):
+            if offsets[g + 1] > offsets[g]:
+                candidate = distance(point, cells, g)
+                if candidate < worst:
+                    carried_distance = candidate
+                    carried_cell = g
+                    for s in range(NPROBE_MAX):
+                        if carried_distance < top_distance[s]:
+                            displaced_distance = top_distance[s]
+                            displaced_cell = top_cell[s]
+                            top_distance[s] = carried_distance
+                            top_cell[s] = carried_cell
+                            carried_distance = displaced_distance
+                            carried_cell = displaced_cell
+                    worst = wp.float32(-1.0)
+                    for s in range(NPROBE_MAX):
+                        worst = wp.max(worst, top_distance[s])
+        capacity = out_buckets.shape[0] // cells.shape[0]
+        for s in range(NPROBE_MAX):
+            cell = top_cell[s]
+            if cell >= 0:
+                slot = wp.atomic_add(out_bucket_counts, cell, 1)
+                out_buckets[cell * capacity + slot] = t
+
+    return wp.kernel(
+        _kernel,
+        name=f"probe_cells_row{width}",
+        enable_backward=False,
+        module="unique",
+        module_options=_ROW_OPTIONS,
+    )
+
+
 NEAREST_CENTROIDS_ROWS = {width: _nearest_centroids_row(width) for width in ROW_BUCKETS}
 ASSIGN_BATCH_ROWS = {width: _assign_batch_row(width) for width in ROW_BUCKETS}
 SCAN_CELLS_ROWS = {width: _scan_cells_row(width) for width in ROW_BUCKETS}
+PROBE_CELLS_ROWS = {width: _probe_cells_row(width) for width in ROW_BUCKETS}
 
 
 # --- DBSCAN: density-connected clusters of a radius graph ---------------------------------------
