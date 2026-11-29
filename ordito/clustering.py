@@ -37,7 +37,7 @@ from __future__ import annotations
 import math
 import struct
 import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Literal, NamedTuple, cast, overload
 
 import numpy as np
@@ -115,6 +115,18 @@ _RECENCY_CLOSE_BELOW = 2.0
 _RECENCY_MIN_COUNT = 1e-3
 _FIRST_BUILD_ITERATIONS = 4
 _REBUILD_ITERATIONS = 2
+
+# e-means' exact steps replay as groups of ``_CHECK_UNUSED_EVERY`` steps on CUDA
+# (``_replay_step_groups``) for runs of at least ``_REPLAY_MIN_STEPS`` steps over at most
+# ``_REPLAY_MAX_COORDINATES`` centroid coordinates, where a step is host-bound. Interleaved A/B
+# against direct launches (RTX 5090, 2026-11-29), d = 3, 405-805 steps of 32-1 024 points: k = 16-64
+# 0.72-0.74x, 128 0.76-0.77x, 256 0.81-0.84x, 512 0.97-1.00x, 1 024 1.07x; d = 16, 395-785 steps:
+# k = 16 0.96x, 64 0.92x, 256 1.10x. A step of many coordinates is device-bound, and its replay
+# costs more than its launches did. Runs of 50-105 steps lose (1.05-1.23x, o-means' throughput
+# batches and d = 32): the recording costs what issuing a group does. Bodies of two to eight
+# groups lose more (k = 64: 0.73x, 0.77x, 0.86x).
+_REPLAY_MIN_STEPS = 200
+_REPLAY_MAX_COORDINATES = 1024
 
 
 @overload
@@ -851,7 +863,8 @@ def _emeans(
 
     A host loop over the schedule's steps, each step's launches reading their batch and weights
     from its row of the step tables; the revival checks and o-means' cell builds run between steps.
-    No step reads anything back.
+    No step reads anything back. On CUDA a long run of short exact steps is a replayed loop of
+    step groups (``_replay_step_groups``).
     """
     device = wp.get_device(rows.device)
     n, d = int(rows.shape[0]), int(rows.shape[1])
@@ -875,14 +888,41 @@ def _emeans(
     revival = _Revival(k, device) if schedule.checks.any() else None
     cells = _Cells(rows, centroids, schedule, seed) if _searches_cells(schedule) else None
     update = kernel_clustering.UPDATE_CENTROIDS[dtype]
-    rows_done = 0
-    since_build: int | None = None
-    refresh = False
-    for t in range(len(schedule.steps)):
-        if cells is None:
-            walk = (t, seed, half_bits, schedule.last_epoch)
-            _assign_exact(device, rows, centroids, steps, batch, walk, sums, counts, labels, state)
-        else:
+
+    def update_step(t: int) -> None:
+        # Step ``t``'s update (``t`` past the state's step base).
+        _launch.launch(
+            update,
+            dim=(k, d),
+            inputs=[sums.launch_pass, sums.out, weights, t],
+            outputs=[counts, usage, centroids, close_sums, close_counts, state],
+            device=device,
+        )
+
+    def exact_step(t: int) -> None:
+        # Step ``t``'s exact assignment and update.
+        walk = (t, seed, half_bits, schedule.last_epoch)
+        _assign_exact(device, rows, centroids, steps, batch, walk, sums, counts, labels, state)
+        update_step(t)
+
+    def check(t: int) -> None:
+        # The revival check after step ``t`` (``t`` past the state's step base).
+        assert revival is not None
+        revival.check(usage, centroids, close_sums, close_counts, schedule, (seed, t), state)
+
+    n_steps = len(schedule.steps)
+    if cells is None and _replays_step_groups(device, n_steps, k, d):
+        _replay_step_groups(n_steps, exact_step, None if revival is None else check, state)
+    elif cells is None:
+        for t in range(n_steps):
+            exact_step(t)
+            if revival is not None and schedule.checks[t]:
+                check(t)
+    else:
+        rows_done = 0
+        since_build: int | None = None
+        refresh = False
+        for t in range(n_steps):
             # o-means' cadence: a build before the first step, re-sorted every five updates in
             # the first pass and rebuilt every half pass after, and here re-sorted after every
             # revival check too.
@@ -900,17 +940,11 @@ def _emeans(
             since_build += 1
             walk = (t, seed, half_bits, schedule.last_epoch)
             cells.assign(steps, walk, sums, counts, labels, state)
-        _launch.launch(
-            update,
-            dim=(k, d),
-            inputs=[sums.launch_pass, sums.out, weights, t],
-            outputs=[counts, usage, centroids, close_sums, close_counts, state],
-            device=device,
-        )
-        rows_done += int(schedule.steps[t, 1])
-        if revival is not None and schedule.checks[t]:
-            revival.check(usage, centroids, close_sums, close_counts, schedule, (seed, t), state)
-            refresh = True
+            update_step(t)
+            rows_done += int(schedule.steps[t, 1])
+            if revival is not None and schedule.checks[t]:
+                check(t)
+                refresh = True
     _launch.launch(
         kernel_clustering.CLOSING_CENTROIDS[dtype],
         dim=(k, d),
@@ -919,6 +953,57 @@ def _emeans(
         device=device,
     )
     return odt.as_dense(labels)
+
+
+def _replays_step_groups(device: wp.Device, n_steps: int, k: int, d: int) -> bool:
+    """Whether e-means' exact steps run as replayed groups: on CUDA, for many short steps."""
+    return (
+        device.is_cuda
+        and n_steps >= _REPLAY_MIN_STEPS
+        and k * d <= _REPLAY_MAX_COORDINATES
+        and wp.is_conditional_graph_supported()
+    )
+
+
+def _replay_step_groups(
+    n_steps: int,
+    exact_step: Callable[[int], None],
+    check: Callable[[int], None] | None,
+    state: wp.array[wp.int32],
+) -> None:
+    """
+    Run ``n_steps`` exact steps as groups of five, each closed by its revival check, replayed.
+
+    The steps between two revival checks issue the same launches whatever their index, so a group
+    is recorded once and replayed by ``wp.capture_while``, each launch reading its step as its
+    place in the group past the state's step base, which the group's closing
+    ``advance_step_group`` moves on. The steps after the last whole group follow directly.
+    """
+    device = state.device
+    group = _CHECK_UNUSED_EVERY
+    first_tail = n_steps - n_steps % group
+
+    def step_group() -> None:
+        for t in range(group):
+            exact_step(t)
+        if check is not None:
+            check(group - 1)
+        _launch.launch(
+            kernel_clustering.advance_step_group,
+            dim=1,
+            inputs=[group, first_tail],
+            outputs=[state],
+            device=device,
+        )
+
+    # The first group runs before the loop is recorded: the device works while the host records,
+    # the revival's sort reserves its scratch outside the recording, and the group's closing
+    # advance seeds the loop's condition.
+    step_group()
+    run_device_loop(device, odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]), step_group)
+    # The base now stands at ``first_tail``; no revival check falls among the remaining steps.
+    for t in range(n_steps - first_tail):
+        exact_step(t)
 
 
 class _Schedule(NamedTuple):

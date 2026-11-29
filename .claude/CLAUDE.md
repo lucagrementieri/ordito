@@ -975,7 +975,7 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
 - **Mesh visuals, atlas packing** (2026-11-24): `Trimesh.__add__` of two meshes with different
   materials drops the material with a warning where trimesh packs the images into one atlas.
 - **k-means speed** (2026-11-29): o-means' two levels (`probe_cells`, `scan_cells`) are ~85 % of a
-  large-k call, and e-means on a few thousand points is host-bound (hundreds of two-launch steps).
+  large-k call, and e-means at k ~ 1 000 is device-bound (its revival candidates' `float64` keys).
   Leads in `reference/component-status.md` (16.19).
 - **A Class C pair an option could make Class A**, by porting the reference's algorithm:
   `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported

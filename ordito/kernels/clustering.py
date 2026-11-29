@@ -35,6 +35,7 @@ import warp as wp
 from ordito.constants import INT32_MAX_CONSTANT
 from ordito.kernels.algorithms.connected_components import ecl_hook_edge, find_representative
 from ordito.kernels.array import (
+    LOOP_CONDITION,
     LOOP_PROGRESS,
     LOOP_ROUND,
     OverloadTable,
@@ -70,12 +71,14 @@ WEIGHT_CLOSE = wp.int32(1)
 WEIGHT_COLUMNS = 2
 
 # The state word: ``kernels/array.py``'s loop slots (Lloyd's device-side loop), then the pair count
-# of the last revival check and the progress of the last finished Lloyd round (which tells a loop
+# of the last revival check, the progress of the last finished Lloyd round (which tells a loop
 # that settled on its last allowed round from one that ran out of rounds, once ``loop_advance`` has
-# re-armed the flag).
+# re-armed the flag), and the step base: every kernel taking a ``step`` reads row ``step`` plus the
+# base (``step_index``), zero but in e-means' replayed step groups (``advance_step_group``).
 STATE_PAIRS = wp.int32(3)
 STATE_LAST_PROGRESS = wp.int32(4)
-STATE_SIZE = 5
+STATE_STEP_BASE = wp.int32(5)
+STATE_SIZE = 6
 
 # Feistel rounds of the shuffle. Four make a balanced Feistel network a pseudo-random permutation
 # (Luby-Rackoff); two more keep the hash's low bits from showing through on small domains.
@@ -228,6 +231,23 @@ def seed_distances(
 
 
 @wp.func
+def step_index(step: wp.int32, state: wp.array[wp.int32]) -> wp.int32:
+    # The step a launch runs: its ``step`` argument past the state's step base. A step issued from
+    # the host carries its index with a zero base; a launch replayed in e-means' step groups
+    # carries its place in the group, the base counting the groups done.
+    return state[STATE_STEP_BASE] + step
+
+
+@wp.kernel
+def advance_step_group(group: wp.int32, last: wp.int32, out_state: wp.array[wp.int32]) -> None:
+    # dim=1. Close a replayed group of ``group`` e-means steps: move the step base past them, and
+    # run another group while it ends by step ``last``.
+    base = out_state[STATE_STEP_BASE] + group
+    out_state[STATE_STEP_BASE] = base
+    out_state[LOOP_CONDITION] = wp.where(base + group <= last, 1, 0)
+
+
+@wp.func
 def batch_row(
     steps: wp.array2d[wp.int32],
     step: wp.int32,
@@ -345,13 +365,14 @@ def assign_batch(
     # and is committed to it (``commit_row``). Launched at the largest batch; slots past this
     # step's row count return. ``assign_batch_lanes`` is the same step a warp a slot.
     t = wp.int32(wp.tid())
-    if t >= steps[step, STEP_COUNT]:
+    current = step_index(step, out_state)
+    if t >= steps[current, STEP_COUNT]:
         return
-    row = batch_row(steps, step, t, points.shape[0], seed, half_bits)
+    row = batch_row(steps, current, t, points.shape[0], seed, half_bits)
     label, _ = nearest_strided(points, row, centroids, 0, 1)
     k = centroids.shape[0]
     commit_step_row(
-        points, steps, step, capture_epoch, row, label, k, t,
+        points, steps, current, capture_epoch, row, label, k, t,
         sums, out_sums, out_counts, out_labels, out_state,
     )  # fmt: skip
 
@@ -389,15 +410,16 @@ def assign_batch_lanes(
     # with 4 centroids 0.70-0.76x on batches of 32-256 points, 0.94-1.28x at 2 048 and 1.3-8.2x
     # from 4 096. Hence ``clustering._assigns_by_warp``'s thresholds.
     t, lane = wp.tid()
-    if t >= steps[step, STEP_COUNT]:
+    current = step_index(step, out_state)
+    if t >= steps[current, STEP_COUNT]:
         return
-    row = batch_row(steps, step, t, points.shape[0], seed, half_bits)
+    row = batch_row(steps, current, t, points.shape[0], seed, half_bits)
     label, distance = nearest_strided(points, row, centroids, lane, wp.block_dim())
     _, label = block_argmin(distance, label)
     if lane == 0:
         k = centroids.shape[0]
         commit_step_row(
-            points, steps, step, capture_epoch, row, wp.min(label, k - 1), k, t,
+            points, steps, current, capture_epoch, row, wp.min(label, k - 1), k, t,
             sums, out_sums, out_counts, out_labels, out_state,
         )  # fmt: skip
 
@@ -431,11 +453,12 @@ def update_centroids(
     j, c = wp.tid()
     k = out_centroids.shape[0]
     d = out_centroids.shape[1]
-    half = step_half(step, out_state)
+    current = step_index(step, out_state)
+    half = step_half(current, out_state)
     if j == 0 and c == 0:
         out_state[STATE_LAST_PROGRESS] = out_state[LOOP_PROGRESS]
-    alpha = weights[step, WEIGHT_ALPHA]
-    close = weights[step, WEIGHT_CLOSE]
+    alpha = weights[current, WEIGHT_ALPHA]
+    close = weights[current, WEIGHT_CLOSE]
     copies = out_counts.shape[0] // (2 * k)
     members = wp.int32(0)
     total = wp.float64(0.0)
@@ -494,7 +517,8 @@ def revival_candidates(
     # step reads. Its own module (``module="unique"``), launched at ``REVIVAL_LANES``.
     _, lane = wp.tid()
     k = usage.shape[0] // 2
-    base = (1 - step_half(step, out_state)) * k
+    current = step_index(step, out_state)
+    base = (1 - step_half(current, out_state)) * k
     lanes = wp.block_dim()
     chunk = (k + lanes - 1) // lanes
     first = wp.min(lane * chunk, k)
@@ -504,7 +528,7 @@ def revival_candidates(
         partial += usage[base + j]
     total = block_sum(partial)
     limit = threshold * total / wp.float64(k)
-    check_seed = wp.int32(wp.rand_init(seed, step) >> wp.uint32(1))
+    check_seed = wp.int32(wp.rand_init(seed, current) >> wp.uint32(1))
     dead = wp.int32(0)
     donors = wp.int32(0)
     for j in range(first, last):
@@ -573,7 +597,7 @@ def split_centroids(
             out_close_sums[child * d + c] = half
     if distinct == 0:
         out_centroids[child, 0] = out_centroids[child, 0] + out_centroids.dtype(1.0e-30)
-    base = (1 - step_half(step, out_state)) * (out_usage.shape[0] // 2)
+    base = (1 - step_half(step_index(step, out_state), out_state)) * (out_usage.shape[0] // 2)
     half_mass = wp.float64(0.5) * out_usage[base + donor]
     out_usage[base + donor] = half_mass
     out_usage[base + child] = half_mass
@@ -683,9 +707,10 @@ def probe_cells(
     # and an empty best key are left for ``scan_cells``. Its own module (``module="unique"``), for
     # the unroll.
     t = wp.int32(wp.tid())
-    if t >= steps[step, STEP_COUNT]:
+    current = step_index(step, out_state)
+    if t >= steps[current, STEP_COUNT]:
         return
-    row = batch_row(steps, step, t, points.shape[0], seed, half_bits)
+    row = batch_row(steps, current, t, points.shape[0], seed, half_bits)
     out_rows[t] = row
     out_best[t] = NO_CANDIDATE
     top_distance = _ProbeDistances()
@@ -784,11 +809,12 @@ def scatter_batch(
     t = wp.int32(wp.tid())
     for g in range(t, out_bucket_counts.shape[0], best.shape[0]):
         out_bucket_counts[g] = 0
-    if t >= steps[step, STEP_COUNT]:
+    current = step_index(step, out_state)
+    if t >= steps[current, STEP_COUNT]:
         return
     label = wp.int32(best[t] & wp.uint64(0xFFFFFFFF))
     commit_step_row(
-        points, steps, step, capture_epoch, rows[t], label, k, t,
+        points, steps, current, capture_epoch, rows[t], label, k, t,
         sums, out_sums, out_counts, out_labels, out_state,
     )  # fmt: skip
 
@@ -927,9 +953,10 @@ def _assign_batch_row(width: int) -> wp.Kernel:
     ) -> None:
         # ``assign_batch``: the same slot, row, rule and commit.
         t = wp.int32(wp.tid())
-        if t >= steps[step, STEP_COUNT]:
+        current = step_index(step, out_state)
+        if t >= steps[current, STEP_COUNT]:
             return
-        row = batch_row(steps, step, t, points.shape[0], seed, half_bits)
+        row = batch_row(steps, current, t, points.shape[0], seed, half_bits)
         point = row_type()
         load(points, row, point)
         label = wp.int32(0)
@@ -940,7 +967,7 @@ def _assign_batch_row(width: int) -> wp.Kernel:
                 label = j
                 best_distance = candidate
         commit_step_row(
-            points, steps, step, capture_epoch, row, label, centroids.shape[0], t,
+            points, steps, current, capture_epoch, row, label, centroids.shape[0], t,
             sums, out_sums, out_counts, out_labels, out_state,
         )  # fmt: skip
 

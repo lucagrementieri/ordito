@@ -1068,11 +1068,11 @@
  },
  "benchmarks/test_clustering.py::test_kmeans_emeans[sphere_small-ordito-cuda-64]": {
   "counts": {
-   "launch": 974,
+   "launch": 28,
    "alloc": 13,
    "memset": 7,
    "h2d": 2,
-   "sort": 81
+   "sort": 2
   }
  },
  "benchmarks/test_clustering.py::test_kmeans_lloyd[sphere_small-ordito-cuda-16]": {
