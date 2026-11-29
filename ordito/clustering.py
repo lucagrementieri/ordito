@@ -23,11 +23,13 @@ k-means++ seeding), which ``kmeans(init="k-means++")`` starts from, and
 [`nearest_centroid`][ordito.clustering.nearest_centroid] assigns points to given centroids, which
 is how new points are labelled after training.
 
-[`spectral_clustering`][ordito.clustering.spectral_clustering] segments a mesh into parts by
-k-means over its Laplacian's leading eigenvectors
-([`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs]), and
+[`spectral_clustering`][ordito.clustering.spectral_clustering] partitions points of a spectral
+space (a mesh's leading Laplacian eigenvectors from
+[`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs], or its
+[`spectral_embedding`][ordito.spectral.spectral_embedding]) into parts, and
 [`dbscan_labels`][ordito.clustering.dbscan_labels] groups points by density (DBSCAN), with no
-cluster count to choose.
+cluster count to choose. Every function takes the same points: a ``wp.vec3`` cloud or ``(n, d)``
+``float32`` / ``float64`` rows.
 """
 
 from __future__ import annotations
@@ -443,24 +445,28 @@ def nearest_centroid(
 
 
 def spectral_clustering(
-    eigenvectors: odt.Array2dFloat64, n_clusters: int, *, maxiter: int = 300
+    points: wp.array[wp.vec3] | odt.Array2dFloat, n_clusters: int, *, maxiter: int = 300
 ) -> odt.Array1dInt32:
     """
-    Return a partition of the vertices into ``n_clusters`` parts, by their leading eigenvectors.
+    Return a partition of points of a spectral space into ``n_clusters`` parts.
 
-    Shi and Malik's normalized spectral clustering: each vertex is the point of its first
-    ``n_clusters`` eigenvector values, and k-means partitions those points. With the mass matrix as
-    the eigenproblem's weight, the parts approximate the surface's minimum normalized cuts: regions
-    joined across short, narrow necks are separated first, and disconnected components always.
+    Spectral clustering's last step: each point is a vertex's (or any item's) row of leading
+    eigenvector values, and k-means partitions its first ``n_clusters`` coordinates. Given a
+    mesh's [`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs] as
+    ``eigenvectors.transpose()``, the rows are its first eigenvectors, constant modes included:
+    Shi and Malik's normalized spectral clustering, whose parts, with the mass matrix as the
+    eigenproblem's weight, approximate the surface's minimum normalized cuts (regions joined across
+    short, narrow necks separate first, and disconnected components always). Given a
+    [`spectral_embedding`][ordito.spectral.spectral_embedding], the rows are the nonzero modes,
+    scaled as the embedding scales them.
 
     Parameters
     ----------
-    eigenvectors
-        ``(k, n_vertices)`` eigenvectors in ascending order of eigenvalue, one per row, as
-        [`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs] returns them; the first
-        ``n_clusters`` are read.
+    points
+        ``(n,)`` points, or ``(n, d)`` ``float32`` or ``float64`` rows, one per item, their
+        coordinates in ascending order of eigenvalue; the first ``n_clusters`` are read.
     n_clusters
-        Number of parts, from 1 to ``k``.
+        Number of parts, from 1 to ``min(d, n)``.
     maxiter
         Lloyd iterations run at most; a clustering still changing then warns and returns its
         current labels.
@@ -468,13 +474,13 @@ def spectral_clustering(
     Returns
     -------
     odt.Array1dInt32
-        ``(n_vertices,)`` part of each vertex, in ``[0, n_clusters)``.
+        ``(n,)`` part of each point, in ``[0, n_clusters)``.
 
     Raises
     ------
     ValueError
-        If ``eigenvectors`` is not a ``(k, n_vertices)`` ``float64`` array, ``n_clusters`` is
-        outside ``[1, min(k, n_vertices)]``, or ``maxiter`` is below 1.
+        If ``points`` is neither ``(n,)`` ``wp.vec3`` nor ``(n, d)`` ``float32`` / ``float64``,
+        ``n_clusters`` is outside ``[1, min(d, n)]``, or ``maxiter`` is below 1.
 
     Warns
     -----
@@ -483,8 +489,8 @@ def spectral_clustering(
 
     See Also
     --------
-    [`spectral_embedding`][ordito.spectral.spectral_embedding]
-        The vertices as points of a spectral space, for a clustering of one's own.
+    [`kmeans`][ordito.clustering.kmeans]
+        k-means over every coordinate, by any method and from any start.
 
     Notes
     -----
@@ -493,7 +499,7 @@ def spectral_clustering(
     ``method="lloyd"``) until no label changes. With
     [`ordito.config.is_deterministic`][ordito.config.is_deterministic] on, each centroid's members
     are summed in a fixed order, so the labels are reproducible; off, they are added in arrival
-    order, and a vertex all but equidistant from two centroids may change part between calls.
+    order, and a point all but equidistant from two centroids may change part between calls.
 
     Examples
     --------
@@ -511,24 +517,23 @@ def spectral_clustering(
     indices = faces.numpy()
     doubled = wp.array(np.concatenate([indices, indices + len(points)]), dtype=wp.int32)
     values, vectors = od.spectral.laplacian_eigenpairs(both, doubled, 2)
-    labels = od.clustering.spectral_clustering(vectors, 2).numpy()
+    labels = od.clustering.spectral_clustering(vectors.transpose(), 2).numpy()
     print(np.unique(labels[: len(points)]).size, np.unique(labels[len(points) :]).size)  # 1 1
     print(labels[0] != labels[-1])  # True
     ```
     """
-    if eigenvectors.dtype != wp.float64 or eigenvectors.ndim != 2:
-        raise ValueError("spectral_clustering: eigenvectors must be a (k, n) float64 array")
-    k, n = int(eigenvectors.shape[0]), int(eigenvectors.shape[1])
-    if not 1 <= n_clusters <= min(k, n):
+    rows = _rows(points, "points")
+    n, d = int(rows.shape[0]), int(rows.shape[1])
+    if not 1 <= n_clusters <= min(d, n):
         raise ValueError(
-            f"spectral_clustering: n_clusters={n_clusters} is outside [1, {min(k, n)}]"
+            f"spectral_clustering: n_clusters={n_clusters} is outside [1, {min(d, n)}]"
         )
     if maxiter < 1:
         raise ValueError(f"spectral_clustering: maxiter={maxiter} is below 1")
-    # Vertex ``v``'s point is the column ``eigenvectors[:n_clusters, v]``: the leading rows,
-    # transposed as a view.
-    rows = odt.as_array2d(odt.as_dense(eigenvectors[:n_clusters]).transpose(), wp.float64)
-    _, labels, settled = _kmeans(rows, n_clusters, "lloyd", maxiter, "k-means++", _SPECTRAL_SEED)
+    leading = (
+        rows if n_clusters == d else odt.as_array2d(odt.as_dense(rows[:, :n_clusters]), rows.dtype)
+    )
+    _, labels, settled = _kmeans(leading, n_clusters, "lloyd", maxiter, "k-means++", _SPECTRAL_SEED)
     if not settled:
         warnings.warn(
             f"spectral_clustering: labels still changed after {maxiter} iterations",
@@ -539,12 +544,12 @@ def spectral_clustering(
 
 
 def dbscan_labels(
-    points: wp.array[wp.vec3],
+    points: wp.array[wp.vec3] | odt.Array2dFloat,
     radius: float,
     min_points: int = 1,
     *,
     grid: wp.HashGrid | None = None,
-) -> wp.array[wp.int32]:
+) -> odt.Array1dInt32:
     """
     Label each point with its DBSCAN cluster under ``radius`` and ``min_points``, ``-1`` for noise.
 
@@ -560,28 +565,33 @@ def dbscan_labels(
     order in which Open3D's sequential ``cluster_dbscan`` grows its clusters and the cluster it
     leaves such a point in, so the labels are its labels, not only the same partition.
 
+    Points of any dimension cluster alike, in their own precision: the neighbours are found in a
+    hash grid over each point's first three coordinates (zero past its dimension), whose distance
+    is at most the points' own, and decided by the distance in every coordinate.
+
     Parameters
     ----------
     points
-        ``(n,)`` point positions.
+        ``(n,)`` points, or ``(n, d)`` ``float32`` or ``float64`` rows.
     radius
         Neighbourhood radius (DBSCAN's ``eps``), inclusive at exactly ``radius``. Must be ``> 0``.
     min_points
         Fewest points, the point itself included, within ``radius`` of a core point. Must be
         ``>= 1``.
     grid
-        Optional pre-built hash grid over ``points``, from
+        Optional pre-built hash grid over ``(n,)`` points (or ``(n, 3)`` ``float32`` rows), from
         [`hashgrid_from_points`][ordito.neighbors.hashgrid_from_points].
 
     Returns
     -------
-    wp.array[wp.int32]
+    odt.Array1dInt32
         ``(n,)`` cluster labels on ``points.device``, ``-1`` for noise.
 
     Raises
     ------
     ValueError
-        If ``radius <= 0`` or ``min_points < 1``.
+        If ``radius <= 0``, ``min_points < 1``, ``points`` is neither ``(n,)`` ``wp.vec3`` nor
+        ``(n, d)`` ``float32`` / ``float64``, or ``grid`` is given with rows of another layout.
     RuntimeError
         If ``points`` and ``grid`` are not all on one device.
 
@@ -613,15 +623,19 @@ def dbscan_labels(
         raise ValueError(f"radius must be > 0, got {radius}")
     if min_points < 1:
         raise ValueError(f"min_points must be >= 1, got {min_points}")
-    device = points.device
-    n = points.size
-    if n == 0:
+    device = wp.get_device(points.device)
+    n = int(points.shape[0])
+    if n == 0 and points.dtype in (wp.vec3, wp.float32, wp.float64):
         return _launch.empty(0, dtype=wp.int32, device=device)
+    rows = _rows(points, "points")
+    positions, grid_radius, exact_rows = _ball_positions(points, rows, radius)
+    if grid is not None and exact_rows:
+        raise ValueError("dbscan_labels: grid holds 3-D points; other rows build their own")
     accelerator = (
         hashgrid_from_points(
-            points,
+            positions,
             ball_grid_cell_width(
-                radius,
+                grid_radius,
                 n,
                 device,
                 kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CUDA,
@@ -631,15 +645,16 @@ def dbscan_labels(
         if grid is None
         else grid
     )
+    walk = [rows, positions, accelerator.id, grid_radius, radius, exact_rows]
     # Every point is core at ``min_points == 1`` (a ball holds its own center), so the count walk
     # and every core test are skipped there through a null ``core``.
     core = None
     if min_points > 1:
         core = _launch.empty(n, dtype=wp.bool, device=device)
         _launch.launch(
-            kernel_clustering.ball_core_flags,
+            kernel_clustering.BALL_CORE_FLAGS[rows.dtype],
             dim=n,
-            inputs=[points, accelerator.id, wp.float32(radius), wp.int32(min_points)],
+            inputs=[*walk, min_points],
             outputs=[core],
             device=device,
         )
@@ -647,9 +662,9 @@ def dbscan_labels(
     # ``points.cluster_outlier_mask`` does over every point.
     parents = arange(n, device=device)
     _launch.launch(
-        kernel_clustering.ball_graph_hook,
+        kernel_clustering.BALL_GRAPH_HOOK[rows.dtype],
         dim=n,
-        inputs=[points, accelerator.id, wp.float32(radius), core, parents],
+        inputs=[*walk, core, parents],
         device=device,
     )
     roots = _launch.empty(n, dtype=wp.int32, device=device)
@@ -664,13 +679,45 @@ def dbscan_labels(
     _launch.array_scan(ranks, ranks, inclusive=True)
     out_labels = _launch.empty(n, dtype=wp.int32, device=device)
     _launch.launch(
-        kernel_clustering.dbscan_labels,
+        kernel_clustering.DBSCAN_LABELS[rows.dtype],
         dim=n,
-        inputs=[points, accelerator.id, wp.float32(radius), core, roots, ranks],
+        inputs=[*walk, core, roots, ranks],
         outputs=[out_labels],
         device=device,
     )
     return out_labels
+
+
+def _ball_positions(
+    points: wp.array[wp.vec3] | odt.Array2dFloat, rows: odt.Array2dFloat, radius: float
+) -> tuple[wp.array[wp.vec3], float, int]:
+    """
+    Return the hash grid's positions, its query radius and whether the rows decide a neighbour.
+
+    A ``wp.vec3`` cloud, or ``(n, 3)`` ``float32`` rows viewed as one, is its own grid and decides
+    with ``in_ball`` (``0``). Other rows are projected onto their first three coordinates in
+    ``float32`` and decided by their own distance (``1``); ``float64`` rows widen the grid's radius
+    by the projection's rounding, at most ``2**-24`` of the largest magnitude a coordinate.
+    """
+    if points.dtype == wp.vec3:
+        return cast("wp.array[wp.vec3]", points), radius, 0
+    n, d = int(rows.shape[0]), int(rows.shape[1])
+    if rows.dtype == wp.float32 and d == 3 and rows.is_contiguous:
+        return rows.view(wp.vec3), radius, 0
+    positions = _launch.empty(n, dtype=wp.vec3, device=rows.device)
+    _launch.launch(
+        kernel_clustering.PROJECT_POINTS[rows.dtype],
+        dim=n,
+        inputs=[rows],
+        outputs=[positions],
+        device=rows.device,
+    )
+    slack = 0.0
+    if rows.dtype == wp.float64:
+        # Read back: the largest magnitude bounds the projection's rounding.
+        low, high = minmax(rows)
+        slack = 2.0**-22 * max(abs(low), abs(high))
+    return positions, (radius + slack) * (1.0 + 2.0**-22), 1
 
 
 def _kmeans(

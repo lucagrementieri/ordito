@@ -584,7 +584,7 @@ def test_spectral_clustering_separates_components(
     assert np.unique(vertex_labels_tm).size == 2
     _, vectors_wp, _, _ = _pairs(mesh_wp, 2)
 
-    labels_wp = od.spectral_clustering(vectors_wp, 2)
+    labels_wp = od.spectral_clustering(vectors_wp.transpose(), 2)
 
     assert same_partition(labels_wp.numpy(), vertex_labels_tm)
 
@@ -612,7 +612,7 @@ def test_spectral_clustering_iterates_like_scipy_kmeans(
     _, labels_sp = vq.kmeans2(points_np, seeds_np.copy(), iter=300, minit="matrix")
     assert np.unique(labels_sp).size == n_clusters
 
-    labels_wp = od.spectral_clustering(vectors_wp, n_clusters)
+    labels_wp = od.spectral_clustering(vectors_wp.transpose(), n_clusters)
 
     assert same_partition(labels_wp.numpy(), labels_sp)
 
@@ -621,8 +621,8 @@ def test_spectral_clustering_is_reproducible(saddle_graded: tuple[tm.Trimesh, wp
     """Ordito against ordito: the seeds are drawn from a fixed seed, so a call repeats exactly."""
     _, mesh_wp = saddle_graded
     _, vectors_wp, _, _ = _pairs(mesh_wp, 6)
-    first_np = od.spectral_clustering(vectors_wp, 4).numpy()
-    assert np.array_equal(first_np, od.spectral_clustering(vectors_wp, 4).numpy())
+    first_np = od.spectral_clustering(vectors_wp.transpose(), 4).numpy()
+    assert np.array_equal(first_np, od.spectral_clustering(vectors_wp.transpose(), 4).numpy())
     assert np.unique(first_np).size == 4
 
 
@@ -633,9 +633,33 @@ def test_spectral_clustering_warns_when_out_of_iterations(
     _, mesh_wp = saddle_graded
     _, vectors_wp, _, _ = _pairs(mesh_wp, 6)
     with pytest.warns(RuntimeWarning, match="still changed"):
-        labels_wp = od.spectral_clustering(vectors_wp, 5, maxiter=1)
+        labels_wp = od.spectral_clustering(vectors_wp.transpose(), 5, maxiter=1)
     assert labels_wp.numpy().min() >= 0
     assert labels_wp.numpy().max() < 5
+
+
+def test_spectral_clustering_takes_an_embedding(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:
+    """
+    Ordito against ordito: an embedding's rows cluster as k-means over their leading columns.
+
+    The Global Point Signature of six modes, its first four coordinates partitioned into four
+    parts, must be Lloyd's iteration from the k-means++ seeds of spectral clustering's fixed seed
+    over those four columns, which ``kmeans`` runs on a contiguous copy.
+    """
+    _, mesh_wp = saddle_graded
+    values_wp, vectors_wp, _, _ = _pairs(mesh_wp, 6)
+    embedding_wp = od_spectral.spectral_embedding(values_wp, vectors_wp, "gps")
+    leading_wp = wp.array(
+        embedding_wp.numpy()[:, :4].copy(), dtype=wp.float64, device=mesh_wp.points.device
+    )
+
+    labels_wp = od.spectral_clustering(embedding_wp, 4)
+
+    _, labels_kmeans = od.kmeans(
+        leading_wp, 4, method="lloyd", init="k-means++", seed=od._SPECTRAL_SEED
+    )
+    assert np.array_equal(labels_wp.numpy(), labels_kmeans.numpy())
+    assert np.unique(labels_wp.numpy()).size == 4
 
 
 def test_spectral_clustering_rejects_invalid_arguments(
@@ -647,13 +671,11 @@ def test_spectral_clustering_rejects_invalid_arguments(
     _, vectors_wp, _, _ = _pairs(mesh_wp, 4)
     for n_clusters in (0, 5):
         with pytest.raises(ValueError, match="outside"):
-            od.spectral_clustering(vectors_wp, n_clusters)
+            od.spectral_clustering(vectors_wp.transpose(), n_clusters)
     with pytest.raises(ValueError, match="maxiter"):
-        od.spectral_clustering(vectors_wp, 2, maxiter=0)
-    single_wp = odt.as_array2d(wp.zeros((2, 3), dtype=wp.float32, device=device), wp.float32)
-    with pytest.raises(ValueError, match="float64"):
-        # The wrong precision is the point: the guard is what stands between it and the kernels.
-        od.spectral_clustering(single_wp, 2)  # pyright: ignore[reportArgumentType]
+        od.spectral_clustering(vectors_wp.transpose(), 2, maxiter=0)
+    with pytest.raises(ValueError, match="points"):
+        od.spectral_clustering(wp.zeros(10, dtype=wp.float64, device=device), 2)
 
 
 def _pairs(
@@ -697,6 +719,78 @@ def test_dbscan_labels_matches_open3d(device: str, min_points: int) -> None:
 
     labels_wp = od.dbscan_labels(points_to_warp(points_np, device), eps, min_points)
     assert np.array_equal(labels_wp.numpy(), labels_o3d)
+
+
+@pytest.mark.parametrize("min_points", [1, 6])
+def test_dbscan_labels_in_five_dimensions_match_open3d(device: str, min_points: int) -> None:
+    """
+    Class B (an isometry): Open3D's labels, ordito's on the points rotated into five dimensions.
+
+    Ordito labels the same 3-D points as ``float64`` rows after a random rotation of five
+    dimensions. A rotation keeps every distance, so DBSCAN's answer is the same; after it the
+    rows' first three coordinates are a mix of all five, so the hash grid over them only proposes
+    candidates and the five-dimensional distance decides. Two clumps of different density and
+    uniform noise, no pair within ``1e-5`` of ``eps`` (the rotation moves a distance by ~1e-15).
+    """
+    rng = np.random.default_rng(31)
+    dense_np = 0.3 * rng.standard_normal((500, 3))
+    sparse_np = 0.6 * rng.standard_normal((250, 3)) + [3.0, 0.0, 0.0]
+    noise_np = rng.uniform(-3.0, 6.0, (150, 3))
+    points_np = rng.permutation(np.vstack([dense_np, sparse_np, noise_np]))
+    eps = 0.275
+    distances_np = scipy.spatial.distance.pdist(points_np)
+    assert np.abs(distances_np - eps).min() > 1e-5
+    labels_o3d = np.asarray(
+        points_to_open3d(points_np).cluster_dbscan(eps=eps, min_points=min_points)
+    )
+    assert labels_o3d.max() >= 1
+    rotation_np, _ = np.linalg.qr(rng.standard_normal((5, 5)))
+    rotated_np = np.hstack([points_np, np.zeros((len(points_np), 2))]) @ rotation_np.T
+    assert np.abs(rotated_np[:, 3:]).max() > 1.0
+
+    labels_wp = od.dbscan_labels(
+        wp.array(rotated_np, dtype=wp.float64, device=device), eps, min_points
+    )
+
+    assert np.array_equal(labels_wp.numpy(), labels_o3d)
+
+
+def test_dbscan_labels_of_planar_rows_match_open3d(device: str) -> None:
+    """
+    Class B (a zero coordinate appended): Open3D's labels on ``(x, y, 0)``, ordito's on ``(x, y)``.
+
+    Ordito labels the ``(n, 2)`` ``float32`` rows. Three clumps and noise in the plane at
+    ``min_points=5``, the rows deciding in their own two coordinates; non-vacuity as above.
+    """
+    rng = np.random.default_rng(32)
+    clumps_np = np.concatenate([rng.normal(c, 0.15, (150, 2)) for c in ([0, 0], [2, 0], [0, 2])])
+    points_np = rng.permutation(
+        np.concatenate([clumps_np, rng.uniform(-1.0, 3.0, (80, 2))])
+    ).astype(np.float32)
+    eps = 0.115
+    distances_np = scipy.spatial.distance.pdist(points_np.astype(np.float64))
+    assert np.abs(distances_np - eps).min() > 1e-5
+    planar_np = np.hstack([points_np, np.zeros((len(points_np), 1), dtype=np.float32)])
+    labels_o3d = np.asarray(
+        points_to_open3d(planar_np.astype(np.float64)).cluster_dbscan(eps=eps, min_points=5)
+    )
+    assert labels_o3d.max() >= 2
+    assert (labels_o3d == -1).any()
+
+    labels_wp = od.dbscan_labels(wp.array(points_np, dtype=wp.float32, device=device), eps, 5)
+
+    assert np.array_equal(labels_wp.numpy(), labels_o3d)
+
+
+def test_dbscan_labels_takes_rows_of_three_floats(device: str) -> None:
+    """Ordito against ordito: ``(n, 3)`` ``float32`` rows label as the ``wp.vec3`` cloud."""
+    points_np = np.random.default_rng(33).random((800, 3)).astype(np.float32)
+    rows_wp = wp.array(points_np, dtype=wp.float32, device=device)
+    labels_rows = od.dbscan_labels(rows_wp, 0.06, 4).numpy()
+    assert np.array_equal(
+        labels_rows, od.dbscan_labels(points_to_warp(points_np, device), 0.06, 4).numpy()
+    )
+    assert np.unique(labels_rows).size > 2
 
 
 def test_dbscan_labels_border_point_takes_the_first_cluster(device: str) -> None:
@@ -765,6 +859,9 @@ def test_dbscan_labels_rejects_invalid_arguments(device: str) -> None:
         od.dbscan_labels(points_wp, 0.0)
     with pytest.raises(ValueError, match="min_points"):
         od.dbscan_labels(points_wp, 0.1, 0)
+    rows_wp = wp.zeros((20, 4), dtype=wp.float64, device=device)
+    with pytest.raises(ValueError, match="grid"):
+        od.dbscan_labels(rows_wp, 0.1, grid=wp.HashGrid(8, 8, 8, device=device))
 
 
 def test_dbscan_labels_of_an_empty_cloud_are_empty(device: str) -> None:

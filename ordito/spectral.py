@@ -11,7 +11,8 @@ vibration modes, and the rest of the module turns them into per-vertex descripto
   spectral space, by Laplacian eigenmaps or the Global Point Signature.
 
 [`spectral_clustering`][ordito.clustering.spectral_clustering] segments a mesh into parts from the
-same eigenvectors. Each takes the ``(eigenvalues, eigenvectors)`` pair that
+same eigenvectors, transposed to one row a vertex, or from an embedding. Each function here takes
+the ``(eigenvalues, eigenvectors)`` pair that
 [`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs] or
 [`eigsh`][ordito.linalg.eigsh] returns, so one eigensolve serves all of them: eigenvalues
 ``(k,)``, eigenvectors ``(k, n)``, one per row, orthonormal under the mass matrix. An eigenvalue

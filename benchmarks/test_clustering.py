@@ -225,7 +225,8 @@ def test_spectral_clustering(bench_case: BenchCase) -> None:
     From 20 eigenpairs computed outside the timed region and kept per mesh.
     """
     _, vectors = _eigenpairs(bench_case)
-    labels = bench_case.run(lambda: od.clustering.spectral_clustering(vectors, 8))
+    rows = vectors.transpose()
+    labels = bench_case.run(lambda: od.clustering.spectral_clustering(rows, 8))
     assert labels.shape == (bench_case.n_vertices,)
 
 

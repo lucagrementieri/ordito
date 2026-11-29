@@ -2310,10 +2310,11 @@ def cluster_outlier_mask(
     # of 20 k points in one ball and 200 k with ~1 000 neighbours each (2026-11-10, CUDA). The
     # hook's row carry already takes a hub's edges at its root.
     parents = od.array.arange(n, device=device)
+    rows = odt.as_array2d(points.view(wp.float32), wp.float32)
     _launch.launch(
-        kernel_clustering.ball_graph_hook,
+        kernel_clustering.BALL_GRAPH_HOOK[wp.float32],
         dim=n,
-        inputs=[points, accelerator.id, wp.float32(radius), None, parents],
+        inputs=[rows, points, accelerator.id, radius, radius, 0, None, parents],
         device=device,
     )
     labels = _launch.empty(n, dtype=wp.int32, device=device)

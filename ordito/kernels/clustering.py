@@ -42,7 +42,7 @@ from ordito.kernels.array import (
     binary_search_index_left,
     declare_block_dims,
 )
-from ordito.kernels.neighbors import ACCEL_HASHGRID, ball_count_in_radius, in_ball
+from ordito.kernels.neighbors import in_ball
 from ordito.kernels.predicates import float_inf
 from ordito.kernels.reduce import (
     GroupSumPass,
@@ -1004,23 +1004,67 @@ SCAN_CELLS_ROWS = {width: _scan_cells_row(width) for width in ROW_BUCKETS}
 
 # --- DBSCAN: density-connected clusters of a radius graph ---------------------------------------
 #
-# ``clustering.cluster_labels`` hooks the core points' radius graph in the hash-grid walk that finds
+# ``clustering.dbscan_labels`` hooks the core points' radius graph in the hash-grid walk that finds
 # it, then numbers its components; ``points.cluster_outlier_mask`` hooks every point's
-# (``ball_graph_hook`` with a null ``core``) and sizes the components.
+# (``ball_graph_hook`` with a null ``core``) and sizes the components. The grid holds each point's
+# first three coordinates (``project_points``; a ``wp.vec3`` cloud is its own), whose distance is
+# at most the points' own: every walk takes the grid's candidates and decides them with
+# ``ball_neighbor``.
+
+
+@wp.kernel
+def project_points(rows: wp.array2d[wp.Float], out_positions: wp.array[wp.vec3]) -> None:
+    # A point's position in the hash grid: its first three coordinates as ``float32``, zero past
+    # its dimension.
+    i = wp.int32(wp.tid())
+    d = rows.shape[1]
+    position = wp.vec3(0.0, 0.0, 0.0)
+    for c in range(3):
+        if c < d:
+            position[c] = wp.float32(rows[i, c])
+    out_positions[i] = position
+
+
+@wp.func
+def ball_neighbor(
+    rows: wp.array2d[wp.Float],
+    positions: wp.array[wp.vec3],
+    i: wp.int32,
+    j: wp.int32,
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
+) -> wp.bool:
+    # DBSCAN's neighbour test, the one spelling every walk applies to a grid candidate: where the
+    # grid holds the points exactly (``exact_rows == 0``: a ``wp.vec3`` cloud, ``(n, 3)``
+    # ``float32`` rows) the hash-grid walks' ``in_ball`` on the positions, else the squared
+    # distance of the rows in their own dimension and dtype, the positions only having found the
+    # candidate. Uniform over a launch.
+    if exact_rows == 0:
+        return in_ball(positions[j] - positions[i], grid_radius)
+    return row_square_distance(rows, i, rows, j) <= radius * radius
 
 
 @wp.kernel
 def ball_core_flags(
-    points: wp.array[wp.vec3],
+    rows: wp.array2d[wp.Float],
+    positions: wp.array[wp.vec3],
     grid_id: wp.uint64,
-    radius: wp.float32,
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
     min_points: wp.int32,
     out_core: wp.array[wp.bool],
 ) -> None:
     # DBSCAN's core points: at least ``min_points`` points within ``radius``, the point itself
     # counted (Open3D's ``ClusterDBSCAN`` counts its radius search, which holds it).
     i = wp.int32(wp.tid())
-    count = ball_count_in_radius(points, ACCEL_HASHGRID, grid_id, points[i], radius)
+    count = wp.int32(0)
+    j = wp.int32(0)
+    query = wp.hash_grid_query(grid_id, positions[i], grid_radius)
+    while wp.hash_grid_query_next(query, j):
+        if ball_neighbor(rows, positions, i, j, grid_radius, radius, exact_rows):
+            count += 1
     out_core[i] = count >= min_points
 
 
@@ -1035,9 +1079,12 @@ def is_core(core: wp.array[wp.bool], i: wp.int32) -> wp.bool:
 
 @wp.kernel
 def ball_graph_hook(
-    points: wp.array[wp.vec3],
+    rows: wp.array2d[wp.Float],
+    positions: wp.array[wp.vec3],
     grid_id: wp.uint64,
-    radius: wp.float32,
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
     core: wp.array[wp.bool],
     parents: wp.array[wp.int32],
 ) -> None:
@@ -1056,13 +1103,12 @@ def ball_graph_hook(
     i = wp.int32(wp.tid())
     if not is_core(core, i):
         return
-    q = points[i]
     rep = find_representative(parents, i)
     j = wp.int32(0)
-    query = wp.hash_grid_query(grid_id, q, radius)
+    query = wp.hash_grid_query(grid_id, positions[i], grid_radius)
     while wp.hash_grid_query_next(query, j):
         if j < i:
-            if in_ball(points[j] - q, radius):
+            if ball_neighbor(rows, positions, i, j, grid_radius, radius, exact_rows):
                 if is_core(core, j):
                     rep = ecl_hook_edge(parents, rep, j)
 
@@ -1086,9 +1132,12 @@ def core_root_flags(
 
 @wp.kernel
 def dbscan_labels(
-    points: wp.array[wp.vec3],
+    rows: wp.array2d[wp.Float],
+    positions: wp.array[wp.vec3],
     grid_id: wp.uint64,
-    radius: wp.float32,
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
     core: wp.array[wp.bool],
     roots: wp.array[wp.int32],
     cluster_ranks: wp.array[wp.int32],
@@ -1104,13 +1153,12 @@ def dbscan_labels(
     if is_core(core, i):
         out_labels[i] = cluster_ranks[roots[i]] - 1
         return
-    q = points[i]
     best = INT32_MAX_CONSTANT
     j = wp.int32(0)
-    query = wp.hash_grid_query(grid_id, q, radius)
+    query = wp.hash_grid_query(grid_id, positions[i], grid_radius)
     while wp.hash_grid_query_next(query, j):
         if core[j]:
-            if in_ball(points[j] - q, radius):
+            if ball_neighbor(rows, positions, i, j, grid_radius, radius, exact_rows):
                 best = wp.min(best, roots[j])
     label = wp.int32(-1)
     if best < INT32_MAX_CONSTANT:
@@ -1126,7 +1174,7 @@ def _register_overloads() -> None:
     global INITIAL_ROWS, DRAW_SEED, SEED_DISTANCES, NEAREST_CENTROIDS
     global ASSIGN_BATCH, ASSIGN_BATCH_LANES, UPDATE_CENTROIDS, SPLIT_CENTROIDS
     global SEED_CELLS, NEAREST_CELLS, CELL_MEANS, PROBE_CELLS, SCAN_CELLS, SCATTER_BATCH
-    global CLOSING_CENTROIDS
+    global CLOSING_CENTROIDS, PROJECT_POINTS, BALL_CORE_FLAGS, BALL_GRAPH_HOOK, DBSCAN_LABELS
     i32, f64 = wp.int32, wp.float64
     a1, a2 = wp.array, wp.array2d
     INITIAL_ROWS = OverloadTable(initial_rows, {d: [a2[d], i32, i32, a2[d]] for d in _DTYPES})
@@ -1215,6 +1263,22 @@ def _register_overloads() -> None:
             for d in _DTYPES
         },
     )  # fmt: skip
+    PROJECT_POINTS = OverloadTable(project_points, {d: [a2[d], a1[wp.vec3]] for d in _DTYPES})
+    walk = [wp.uint64, wp.float32]
+    BALL_CORE_FLAGS = OverloadTable(
+        ball_core_flags, {d: [a2[d], a1[wp.vec3], *walk, d, i32, i32, a1[wp.bool]] for d in _DTYPES}
+    )
+    BALL_GRAPH_HOOK = OverloadTable(
+        ball_graph_hook,
+        {d: [a2[d], a1[wp.vec3], *walk, d, i32, a1[wp.bool], a1[i32]] for d in _DTYPES},
+    )
+    DBSCAN_LABELS = OverloadTable(
+        dbscan_labels,
+        {
+            d: [a2[d], a1[wp.vec3], *walk, d, i32, a1[wp.bool], a1[i32], a1[i32], a1[i32]]
+            for d in _DTYPES
+        },
+    )
     CLOSING_CENTROIDS = OverloadTable(
         closing_centroids, {d: [a1[f64], a1[f64], f64, a2[d]] for d in _DTYPES}
     )
