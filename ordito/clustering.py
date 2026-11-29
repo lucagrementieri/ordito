@@ -116,6 +116,15 @@ _RECENCY_MIN_COUNT = 1e-3
 _FIRST_BUILD_ITERATIONS = 4
 _REBUILD_ITERATIONS = 2
 
+# k-means++ draws every seed in one block (``kernels/clustering.plusplus_block``) on the CPU, and on
+# CUDA for clouds of at most this many coordinates (``n d``); larger ones take a scan and two
+# launches a seed, whose ~18 us a seed holds to 164 k points where the one block streams the cloud
+# through one SM. Interleaved A/B against the launch-a-seed form (RTX 5090, 2026-11-29), seeds
+# identical: d = 3, 2.5 k points 0.22-0.54x at k = 8-1 024 (512 lanes), 8 000 points 0.62x
+# (1 024 lanes), 12 000 at par, 20 000 1.7x, 41 k 2.8-3.9x; d = 8, 3 000 points 0.54x, 6 000 1.2x;
+# d = 16, 2 000 points at par, 4 000 1.8x.
+_PLUSPLUS_BLOCK_MAX_COORDINATES = 24_576
+
 # e-means' exact steps replay as groups of ``_CHECK_UNUSED_EVERY`` steps on CUDA
 # (``_replay_step_groups``) for runs of at least ``_REPLAY_MIN_STEPS`` steps over at most
 # ``_REPLAY_MAX_COORDINATES`` centroid coordinates, where a step is host-bound. Interleaved A/B
@@ -1313,17 +1322,42 @@ def _plusplus_seeds(rows: odt.Array2dFloat, centroids: odt.Array2dFloat, seed: i
     Draw k-means++ seeds into ``centroids``, from ``seed``.
 
     The first uniformly, each next in proportion to its squared distance from the nearest seed so
-    far; the draws happen on the device, the host supplying only the uniform fractions.
+    far; the draws happen on the device, the host supplying only the uniform fractions. One block
+    on the CPU and for a small cloud on CUDA (``kernels/clustering.plusplus_block``), else a scan
+    and two launches a seed.
     """
     device = wp.get_device(rows.device)
-    n = int(rows.shape[0])
+    n, d = int(rows.shape[0]), int(rows.shape[1])
     k = int(centroids.shape[0])
     rng = np.random.default_rng(seed)
+    first = int(rng.integers(n))
     distance = _launch.empty(n, dtype=wp.float32, device=device)
+    if device.is_cpu or n * d <= _PLUSPLUS_BLOCK_MAX_COORDINATES:
+        # Seed 0's fraction is unused: the first draw is ``first``.
+        fractions = np.zeros(k, dtype=np.float32)
+        fractions[1:] = rng.random(k - 1)
+        width = (
+            kernel_clustering.PLUSPLUS_BLOCK_LARGE
+            if n * d > kernel_clustering.PLUSPLUS_BLOCK_LARGE_FROM
+            else kernel_clustering.PLUSPLUS_BLOCK_SMALL
+        )
+        _launch.launch_tiled(
+            kernel_clustering.PLUSPLUS_BLOCK[rows.dtype],
+            dim=1,
+            inputs=[
+                rows,
+                _launch.array(fractions, dtype=wp.float32, device=device),
+                first,
+                distance,
+            ],
+            outputs=[centroids],
+            device=device,
+            block_dim=width,
+        )
+        return
     cumulative = _launch.empty(n, dtype=wp.float32, device=device)
     draw = kernel_clustering.DRAW_SEED[rows.dtype]
     lower = kernel_clustering.SEED_DISTANCES[rows.dtype]
-    first = int(rng.integers(n))
     for seed_index in range(k):
         fraction = 0.0
         if seed_index > 0:

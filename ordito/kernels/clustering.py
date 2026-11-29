@@ -48,6 +48,7 @@ from ordito.kernels.predicates import float_inf
 from ordito.kernels.reduce import (
     GroupSumPass,
     block_argmin,
+    block_min,
     block_sum,
     copy_slot,
     group_sum_adding_pass,
@@ -228,6 +229,71 @@ def seed_distances(
     if first == 0:
         distance = wp.min(distance, out_distance[v])
     out_distance[v] = distance
+
+
+# Lanes of ``plusplus_block``, keyed on the cloud's coordinates (``n d``): the widest above
+# ``PLUSPLUS_BLOCK_LARGE_FROM``. Against 512 lanes (RTX 5090, 2026-11-29): 1 024 cost 1.06x at
+# 2.5 k points, d = 3, and 1.27x at 500, and took 0.72-0.91x from 15 k coordinates; 256 lanes cost
+# 1.2-1.4x and 64 lanes 1.5-3.7x.
+PLUSPLUS_BLOCK_SMALL = 512
+PLUSPLUS_BLOCK_LARGE = 1024
+PLUSPLUS_BLOCK_LARGE_FROM = 1 << 13
+
+
+@wp.kernel(module="unique")
+def plusplus_block(
+    points: wp.array2d[wp.Float],
+    fractions: wp.array[wp.float32],
+    first: wp.int32,
+    distance: wp.array[wp.float32],
+    out_centroids: wp.array2d[wp.Float],
+) -> None:
+    # Every k-means++ seed in one block: ``draw_seed`` and ``seed_distances`` round by round, with
+    # the weights' scan folded in. Lane ``l`` owns the contiguous points ``[start, stop)``; a round
+    # lowers each one's weight (``distance``, scratch) by the last seed and sums them in order, an
+    # exclusive scan of the lanes' sums gives each lane its prefix, and the weight scan is
+    # ``prefix + (the lane's running sum)``. The seed is the first point whose scan exceeds
+    # ``fractions[s]`` of the total (``draw_seed``'s ``binary_search_index``, the last point when
+    # none does): the lane whose prefix is already past the target offers its first point, the lane
+    # whose run crosses it walks its points again, and ``block_min`` keeps the first offer, which
+    # also broadcasts it. Every lane runs every round's reductions, which are its barriers. On the
+    # CPU device one lane owns every point, so the scan is ``array_scan``'s sequential one and the
+    # draws are the launch-a-round form's exactly; on CUDA it rounds by the lanes' split, the same
+    # whatever the deterministic setting. Its own module (``module="unique"``), launched at the
+    # ``PLUSPLUS_BLOCK_*`` widths.
+    _, lane = wp.tid()
+    n = points.shape[0]
+    lanes = wp.block_dim()
+    chunk = (n + lanes - 1) // lanes
+    start = wp.min(lane * chunk, n)
+    stop = wp.min(start + chunk, n)
+    chosen = first
+    for s in range(out_centroids.shape[0]):
+        if s > 0:
+            partial = wp.float32(0.0)
+            for i in range(start, stop):
+                weight = wp.float32(row_square_distance(points, i, points, chosen))
+                if s > 1:
+                    weight = wp.min(weight, distance[i])
+                distance[i] = weight
+                partial += weight
+            prefix = wp.untile(wp.tile_scan_exclusive(wp.tile(partial)))
+            target = fractions[s] * block_sum(partial)
+            offer = n
+            if start < stop:
+                if prefix > target:
+                    offer = start
+                elif prefix + partial > target:
+                    running = wp.float32(0.0)
+                    for i in range(start, stop):
+                        running += distance[i]
+                        if prefix + running > target:
+                            offer = i
+                            break
+            chosen = wp.min(block_min(offer), n - 1)
+        if lane == 0:
+            for c in range(points.shape[1]):
+                out_centroids[s, c] = points[chosen, c]
 
 
 @wp.func
@@ -1198,7 +1264,7 @@ _DTYPES = (wp.float32, wp.float64)
 
 def _register_overloads() -> None:
     """Instantiate every concrete overload of this module's generic kernels."""
-    global INITIAL_ROWS, DRAW_SEED, SEED_DISTANCES, NEAREST_CENTROIDS
+    global INITIAL_ROWS, DRAW_SEED, SEED_DISTANCES, PLUSPLUS_BLOCK, NEAREST_CENTROIDS
     global ASSIGN_BATCH, ASSIGN_BATCH_LANES, UPDATE_CENTROIDS, SPLIT_CENTROIDS
     global SEED_CELLS, NEAREST_CELLS, CELL_MEANS, PROBE_CELLS, SCAN_CELLS, SCATTER_BATCH
     global CLOSING_CENTROIDS, PROJECT_POINTS, BALL_CORE_FLAGS, BALL_GRAPH_HOOK, DBSCAN_LABELS
@@ -1210,6 +1276,9 @@ def _register_overloads() -> None:
     )
     SEED_DISTANCES = OverloadTable(
         seed_distances, {d: [a2[d], a2[d], i32, i32, a1[wp.float32]] for d in _DTYPES}
+    )
+    PLUSPLUS_BLOCK = OverloadTable(
+        plusplus_block, {d: [a2[d], a1[wp.float32], i32, a1[wp.float32], a2[d]] for d in _DTYPES}
     )
     NEAREST_CENTROIDS = OverloadTable(
         nearest_centroids, {d: [a2[d], a2[d], a1[i32], a1[d]] for d in _DTYPES}
@@ -1318,6 +1387,7 @@ def _declare_block_dims() -> None:
     """Declare the launch widths of this module's tiled kernels (precompile)."""
     declare_block_dims(revival_candidates, (REVIVAL_LANES,))
     declare_block_dims(assign_batch_lanes, (ASSIGN_LANES,))
+    declare_block_dims(plusplus_block, (PLUSPLUS_BLOCK_SMALL, PLUSPLUS_BLOCK_LARGE))
 
 
 _declare_block_dims()

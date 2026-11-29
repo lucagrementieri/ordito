@@ -1026,16 +1026,16 @@
  },
  "benchmarks/test_clustering.py::test_kmeans_plusplus[sphere_small-ordito-cpu-64]": {
   "counts": {
-   "launch": 127,
+   "launch": 1,
    "alloc": 3,
-   "scan": 63
+   "h2h": 1
   }
  },
  "benchmarks/test_clustering.py::test_kmeans_plusplus[sphere_small-ordito-cpu-8]": {
   "counts": {
-   "launch": 15,
+   "launch": 1,
    "alloc": 3,
-   "scan": 7
+   "h2h": 1
   }
  },
  "benchmarks/test_clustering.py::test_nearest_centroid[sphere_small-ordito-cpu-1024]": {
@@ -1052,11 +1052,10 @@
  },
  "benchmarks/test_clustering.py::test_spectral_clustering[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 174,
+   "launch": 160,
    "alloc": 8,
-   "h2h": 1,
-   "readback": 1,
-   "scan": 7
+   "h2h": 2,
+   "readback": 1
   }
  },
  "benchmarks/test_combine.py::test_concatenate[sphere_med-ordito-cpu-512]": {

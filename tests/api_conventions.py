@@ -651,6 +651,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("cholesky", "dissection_compact"): frozenset({"state"}),
     ("cholesky", "breadth_first_level"): frozenset({"distance", "state"}),
     ("cholesky", "breadth_first_advance"): frozenset({"state"}),
+    # k-means++'s one-block seeding keeps every point's weight (its squared distance to the nearest
+    # seed so far) in ``distance``, lowered round by round and walked again for the draw.
+    ("clustering", "plusplus_block"): frozenset({"distance"}),
     # in-place
     ("array", "sort_rows_insertion"): frozenset({"data"}),
     # The CPU one-launch CSR placements count each position's run into ``inclusive``, sort
