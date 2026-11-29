@@ -721,7 +721,8 @@ def scatter_region_areas(
 ) -> None:
     # Each face's area into its region's sum (``scatter.scatter_add``, per the deterministic
     # setting), slot per label; off, pooled across the lanes sharing a region
-    # (``ARRIVAL_POOL_PEERS``: dragon 0.86x the uniform test, elsewhere at par).
+    # (``ARRIVAL_POOL_PEERS``: dragon 0.86x the uniform test, elsewhere at par). Declined: copies
+    # of each label's sum (``reduce.copy_slot``; see ``repair.scatter_face_measure_by_group``).
     f = wp.int32(wp.tid())
     _normal, area = face_normals_and_area(vertices, faces, f)
     scatter_add(out_areas, sums, region_labels[f], area, ARRIVAL_POOL_PEERS)

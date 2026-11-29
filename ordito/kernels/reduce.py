@@ -1369,6 +1369,20 @@ def read_group_sum_vector(out_sums: wp.array[Any], sums: GroupSumPass, group: wp
 
 
 @wp.func
+def copy_slot(group: wp.int32, n_groups: wp.int32, copies: wp.int32, item: wp.int32) -> wp.int32:
+    # The slot of ``group``'s copy that item ``item`` adds into, copy ``r`` of every group at slots
+    # ``r * n_groups + g``: one copy a warp of items. A group sum over a few groups hot across the
+    # launch keeps its slots in copies so its atomics land on as many addresses, and its reader
+    # adds a group's copies in copy order, which keeps the setting on reproducible (each copy's
+    # exact sum is): ``spectral.assign_clusters``, 16 copies of 72 slots. Declined where the groups
+    # are labels over ``[0, n_faces)`` (``repair``'s component measures, ``selection``'s region
+    # areas): each copy is a face-sized zeroed buffer and every reader adds the copies, so four
+    # copies cost whole calls on 64 components of 1.3 M faces 1.01-1.15x off and 1.16-1.41x on,
+    # for 0.86-0.98x off with the faces scrambled (2026-11-29).
+    return ((item // 32) % copies) * n_groups + group
+
+
+@wp.func
 def take_group_sum(
     sums: GroupSumPass, group: wp.int32, slot: wp.int32, clear: wp.int32
 ) -> wp.float64:

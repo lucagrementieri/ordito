@@ -32,6 +32,7 @@ from ordito.kernels.array import (
 from ordito.kernels.reduce import (
     GroupSumPass,
     block_sum,
+    copy_slot,
     group_sum_adding_pass,
     peer_counted_add,
     take_read_group_sum,
@@ -262,7 +263,7 @@ def assign_clusters(
     # Lloyd's assignment and the sums of the next update in one pass: vertex ``v`` takes its
     # nearest centroid in place, raises the round's progress flag when its label moved (the loop's
     # stopping test), adds its coordinates to its cluster's slots and a 1 to its member count. Each
-    # slot and count has ``replicas`` copies, a warp adding into copy ``(v // 32) % replicas``: a
+    # slot and count has ``replicas`` copies, a warp adding into one (``reduce.copy_slot``): a
     # cluster's slots are hot across the launch, so a warp's peers pool (``ARRIVAL_POOL_PEERS``)
     # and the copies spread what the pooling leaves where a warp holds many labels. The counts
     # alternate between two halves by round parity (``cluster_centroids`` clears the other).
@@ -280,13 +281,12 @@ def assign_clusters(
         out_state[LOOP_PROGRESS] = 1
     k = centroids.shape[0]
     dims = centroids.shape[1]
-    replica = (v // 32) % replicas
-    base = (replica * k + best) * dims
     for j in range(dims):
-        scatter_add(out_sums, sums, base + j, vectors[j, v], ARRIVAL_POOL_PEERS)
+        slot = copy_slot(best * dims + j, k * dims, replicas, v)
+        scatter_add(out_sums, sums, slot, vectors[j, v], ARRIVAL_POOL_PEERS)
     if group_sum_adding_pass(sums) != 0:
         parity = out_state[LOOP_ROUND] % 2
-        peer_counted_add(out_counts, (parity * replicas + replica) * k + best)
+        peer_counted_add(out_counts, parity * replicas * k + copy_slot(best, k, replicas, v))
 
 
 @wp.kernel

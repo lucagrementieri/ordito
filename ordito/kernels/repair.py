@@ -1326,6 +1326,10 @@ def scatter_face_measure_by_group(
     # pooled across the lanes sharing a component (``ARRIVAL_POOL_PEERS``: dragon 0.87x the
     # uniform test, elsewhere at par), or a pass of the exact group sum with it on, recomputing
     # the measure bit for bit each pass.
+    # Declined: each label's sum in four copies, a warp adding into one (``reduce.copy_slot``),
+    # against a few large components' contention on scrambled faces; the copies' zeroing and
+    # reads cost more than they saved (whole calls 1.01-1.15x off, 1.16-1.41x on; 0.86-0.98x off
+    # scrambled; 64 components of 1.3 M faces).
     f = wp.int32(wp.tid())
     value = face_group_measure(vertices, faces, f, measure)
     scatter_add(out_group_measure, sums, groups[f], value, ARRIVAL_POOL_PEERS)
