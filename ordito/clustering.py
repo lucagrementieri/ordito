@@ -1135,10 +1135,20 @@ class _Revival:
         ``draw`` is the seed and the step, which seed the donors' keys.
         """
         device = usage.device
+        # Four or more centroids a lane: the keys first, a thread a centroid.
+        keyed = self.k >= kernel_clustering.REVIVAL_KEYED_FROM
+        if keyed:
+            _launch.launch(
+                kernel_clustering.revival_keys,
+                dim=self.k,
+                inputs=[usage, *draw],
+                outputs=[self.keys, state],
+                device=device,
+            )
         _launch.launch_tiled(
             kernel_clustering.revival_candidates,
             dim=1,
-            inputs=[usage, schedule.threshold, *draw],
+            inputs=[usage, schedule.threshold, *draw, int(keyed)],
             outputs=[self.keys, self.order, self.dead, state],
             device=device,
             block_dim=kernel_clustering.REVIVAL_LANES,

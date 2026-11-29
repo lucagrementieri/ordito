@@ -556,8 +556,56 @@ def update_centroids(
             out_close_counts[j] = out_close_counts[j] + close * count
 
 
-# Lanes of the one-block revival candidate pass.
+@wp.func
+def revival_key(mass: wp.float64, check_seed: wp.int32, j: wp.int32) -> wp.float32:
+    # Centroid ``j``'s Gumbel key at a revival check, ``log N_j - log(-log u)``, stored negated for
+    # an ascending sort: the donors with the largest keys are a draw without replacement in
+    # proportion to their mass (faiss's sampling). The uniform comes from the check's seed and the
+    # centroid, so a check draws alike on both devices.
+    rng = wp.rand_init(check_seed, j)
+    uniform = wp.max(wp.float64(wp.randf(rng)), wp.float64(1.0e-300))
+    return wp.float32(-(wp.log(mass) - wp.log(-wp.log(uniform))))
+
+
+@wp.func
+def check_seed_of(seed: wp.int32, step: wp.int32) -> wp.int32:
+    # The seed of the revival check after step ``step``.
+    return wp.int32(wp.rand_init(seed, step) >> wp.uint32(1))
+
+
+# A non-donor's key: the largest float, after every donor in the ascending sort.
+NO_DONOR_KEY = wp.float32(3.0e38)
+
+
+@wp.kernel
+def revival_keys(
+    usage: wp.array[wp.float64],
+    seed: wp.int32,
+    step: wp.int32,
+    out_keys: wp.array[wp.float32],
+    out_state: wp.array[wp.int32],
+) -> None:
+    # A revival check's keys, a thread a centroid, from ``REVIVAL_KEYED_FROM`` centroids: every
+    # centroid with mass gets its Gumbel key (``revival_key``) and the rest ``NO_DONOR_KEY``,
+    # before ``revival_candidates`` knows which are donors; it keeps the donors' keys and sets the
+    # dead centroids' to ``NO_DONOR_KEY``. In the one block the keys' three ``float64`` logs ran
+    # four a lane in series at ``k = 1 024``: 27.7 us a check against 6.8 + 5.2 us (RTX 5090,
+    # 2026-11-29). With fewer the candidate pass forms them itself: the extra launch cost e-means
+    # 1.02-1.03x at k = 64 and did not pay at k = 384-512.
+    j = wp.int32(wp.tid())
+    k = usage.shape[0] // 2
+    current = step_index(step, out_state)
+    mass = usage[(1 - step_half(current, out_state)) * k + j]
+    key = NO_DONOR_KEY
+    if mass > wp.float64(0.0):
+        key = revival_key(mass, check_seed_of(seed, current), j)
+    out_keys[j] = key
+
+
+# Lanes of the one-block revival candidate pass, and the centroids from which ``revival_keys``
+# forms their keys first.
 REVIVAL_LANES = 256
+REVIVAL_KEYED_FROM = 4 * REVIVAL_LANES
 
 
 @wp.kernel(module="unique")
@@ -566,21 +614,20 @@ def revival_candidates(
     threshold: wp.float64,
     seed: wp.int32,
     step: wp.int32,
+    keyed: wp.int32,
     out_keys: wp.array[wp.float32],
     out_order: wp.array[wp.int32],
     out_dead: wp.array[wp.int32],
     out_state: wp.array[wp.int32],
 ) -> None:
     # A revival check's candidates (Algorithm 1, line 9; Appendix J), one block: a centroid whose
-    # mass is below ``threshold`` times the mean mass is dead, one with mass above that a donor.
-    # Each donor gets the Gumbel key ``log N_j - log(-log u)``, so the donors with the largest keys
-    # are a draw without replacement in proportion to their mass (faiss's sampling), stored negated
-    # for an ascending sort, a non-donor's key the largest float; the dead are listed in index
-    # order, and the pair count ``min(dead, donors)`` goes to ``STATE_PAIRS``. Each lane owns a
-    # contiguous run of centroids, so the list is in order after one exclusive scan of the lanes'
-    # dead counts; a CPU block is one lane, which walks them all. The uniforms are drawn from the
-    # seed and the step, so a check draws alike on both devices. The masses are the half the next
-    # step reads. Its own module (``module="unique"``), launched at ``REVIVAL_LANES``.
+    # mass is below ``threshold`` times the mean mass is dead, one with mass above that a donor,
+    # with its Gumbel key (``revival_key``; with ``keyed``, the one ``revival_keys`` already wrote),
+    # every other centroid ``NO_DONOR_KEY``. The dead are listed in index order, and the pair count
+    # ``min(dead, donors)`` goes to ``STATE_PAIRS``. Each lane owns a contiguous run of centroids,
+    # so the list is in order after one exclusive scan of the lanes' dead counts; a CPU block is
+    # one lane, which walks them all. The masses are the half the next step reads. Its own module
+    # (``module="unique"``), launched at ``REVIVAL_LANES``.
     _, lane = wp.tid()
     k = usage.shape[0] // 2
     current = step_index(step, out_state)
@@ -594,20 +641,20 @@ def revival_candidates(
         partial += usage[base + j]
     total = block_sum(partial)
     limit = threshold * total / wp.float64(k)
-    check_seed = wp.int32(wp.rand_init(seed, current) >> wp.uint32(1))
+    check_seed = check_seed_of(seed, current)
     dead = wp.int32(0)
     donors = wp.int32(0)
     for j in range(first, last):
         mass = usage[base + j]
-        key = wp.float32(3.0e38)
         if mass < limit:
             dead += 1
+            out_keys[j] = NO_DONOR_KEY
         elif mass > wp.float64(0.0):
             donors += 1
-            rng = wp.rand_init(check_seed, j)
-            uniform = wp.max(wp.float64(wp.randf(rng)), wp.float64(1.0e-300))
-            key = wp.float32(-(wp.log(mass) - wp.log(-wp.log(uniform))))
-        out_keys[j] = key
+            if keyed == 0:
+                out_keys[j] = revival_key(mass, check_seed, j)
+        elif keyed == 0:
+            out_keys[j] = NO_DONOR_KEY
         out_order[j] = j
     slot = wp.untile(wp.tile_scan_exclusive(wp.tile(dead)))
     for j in range(first, last):

@@ -1059,7 +1059,7 @@
  },
  "benchmarks/test_clustering.py::test_kmeans_emeans[sphere_small-ordito-cuda-1024]": {
   "counts": {
-   "launch": 974,
+   "launch": 1055,
    "alloc": 13,
    "memset": 7,
    "h2d": 2,
