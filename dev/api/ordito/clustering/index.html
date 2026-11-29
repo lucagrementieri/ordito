@@ -6455,11 +6455,13 @@ distance of a point to its centroid:</p>
 k-means++ seeding), which <code>kmeans(init="k-means++")</code> starts from, and
 <a class="autorefs autorefs-internal" title="nearest_centroid" href="./#ordito.clustering.nearest_centroid"><code>nearest_centroid</code></a> assigns points to given centroids, which
 is how new points are labelled after training.</p>
-<p><a class="autorefs autorefs-internal" title="spectral_clustering" href="./#ordito.clustering.spectral_clustering"><code>spectral_clustering</code></a> segments a mesh into parts by
-k-means over its Laplacian's leading eigenvectors
-(<a class="autorefs autorefs-internal" title="laplacian_eigenpairs" href="../spectral/#ordito.spectral.laplacian_eigenpairs"><code>laplacian_eigenpairs</code></a>), and
+<p><a class="autorefs autorefs-internal" title="spectral_clustering" href="./#ordito.clustering.spectral_clustering"><code>spectral_clustering</code></a> partitions points of a spectral
+space (a mesh's leading Laplacian eigenvectors from
+<a class="autorefs autorefs-internal" title="laplacian_eigenpairs" href="../spectral/#ordito.spectral.laplacian_eigenpairs"><code>laplacian_eigenpairs</code></a>, or its
+<a class="autorefs autorefs-internal" title="spectral_embedding" href="../spectral/#ordito.spectral.spectral_embedding"><code>spectral_embedding</code></a>) into parts, and
 <a class="autorefs autorefs-internal" title="dbscan_labels" href="./#ordito.clustering.dbscan_labels"><code>dbscan_labels</code></a> groups points by density (DBSCAN), with no
-cluster count to choose.</p>
+cluster count to choose. Every function takes the same points: a <code>wp.vec3</code> cloud or <code>(n, d)</code>
+<code>float32</code> / <code>float64</code> rows.</p>
 
           
 
@@ -6508,7 +6510,7 @@ cluster count to choose.</p>
               <td><code><a class="autorefs autorefs-internal" title="spectral_clustering (ordito.clustering.spectral_clustering)" href="./#ordito.clustering.spectral_clustering">spectral_clustering</a></code></td>
               <td>
                 <div class="doc-md-description">
-                  <p>Return a partition of the vertices into <code>n_clusters</code> parts, by their leading eigenvectors.</p>
+                  <p>Return a partition of points of a spectral space into <code>n_clusters</code> parts.</p>
                 </div>
               </td>
             </tr>
@@ -6961,9 +6963,7 @@ the random draws are the same on both devices.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/clustering.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">148</span>
-<span class="normal">149</span>
-<span class="normal">150</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">150</span>
 <span class="normal">151</span>
 <span class="normal">152</span>
 <span class="normal">153</span>
@@ -7102,7 +7102,9 @@ the random draws are the same on both devices.</p>
 <span class="normal">286</span>
 <span class="normal">287</span>
 <span class="normal">288</span>
-<span class="normal">289</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kmeans</span><span class="p">(</span>
+<span class="normal">289</span>
+<span class="normal">290</span>
+<span class="normal">291</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kmeans</span><span class="p">(</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat</span><span class="p">,</span>
     <span class="n">k</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
@@ -7438,9 +7440,7 @@ centroid (fewer distinct points than <code>k</code>), the rest repeat the last p
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/clustering.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">298</span>
-<span class="normal">299</span>
-<span class="normal">300</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">300</span>
 <span class="normal">301</span>
 <span class="normal">302</span>
 <span class="normal">303</span>
@@ -7499,7 +7499,9 @@ centroid (fewer distinct points than <code>k</code>), the rest repeat the last p
 <span class="normal">356</span>
 <span class="normal">357</span>
 <span class="normal">358</span>
-<span class="normal">359</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kmeans_plusplus</span><span class="p">(</span>
+<span class="normal">359</span>
+<span class="normal">360</span>
+<span class="normal">361</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kmeans_plusplus</span><span class="p">(</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat</span><span class="p">,</span> <span class="n">k</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -7762,9 +7764,7 @@ is compared with every centroid, the lowest index winning a tie.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/clustering.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">374</span>
-<span class="normal">375</span>
-<span class="normal">376</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">376</span>
 <span class="normal">377</span>
 <span class="normal">378</span>
 <span class="normal">379</span>
@@ -7830,7 +7830,9 @@ is compared with every centroid, the lowest index winning a tie.</p>
 <span class="normal">439</span>
 <span class="normal">440</span>
 <span class="normal">441</span>
-<span class="normal">442</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">nearest_centroid</span><span class="p">(</span>
+<span class="normal">442</span>
+<span class="normal">443</span>
+<span class="normal">444</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">nearest_centroid</span><span class="p">(</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat</span><span class="p">,</span> <span class="n">centroids</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">odt</span><span class="o">.</span><span class="n">Array1dInt32</span><span class="p">,</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array1dFloat</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -7914,7 +7916,7 @@ is compared with every centroid, the lowest index winning a tie.</p>
 
 </h2>
 <div class="doc-signature highlight"><pre><span></span><code><span class="nf">spectral_clustering</span><span class="p">(</span>
-    <span class="n">eigenvectors</span><span class="p">:</span> <span class="n">Array2dFloat64</span><span class="p">,</span>
+    <span class="n">points</span><span class="p">:</span> <span class="n">array</span><span class="p">[</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">Array2dFloat</span><span class="p">,</span>
     <span class="n">n_clusters</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">maxiter</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">300</span><span class="p">,</span>
@@ -7923,11 +7925,16 @@ is compared with every centroid, the lowest index winning a tie.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Return a partition of the vertices into <code>n_clusters</code> parts, by their leading eigenvectors.</p>
-<p>Shi and Malik's normalized spectral clustering: each vertex is the point of its first
-<code>n_clusters</code> eigenvector values, and k-means partitions those points. With the mass matrix as
-the eigenproblem's weight, the parts approximate the surface's minimum normalized cuts: regions
-joined across short, narrow necks are separated first, and disconnected components always.</p>
+        <p>Return a partition of points of a spectral space into <code>n_clusters</code> parts.</p>
+<p>Spectral clustering's last step: each point is a vertex's (or any item's) row of leading
+eigenvector values, and k-means partitions its first <code>n_clusters</code> coordinates. Given a
+mesh's <a class="autorefs autorefs-internal" title="laplacian_eigenpairs" href="../spectral/#ordito.spectral.laplacian_eigenpairs"><code>laplacian_eigenpairs</code></a> as
+<code>eigenvectors.transpose()</code>, the rows are its first eigenvectors, constant modes included:
+Shi and Malik's normalized spectral clustering, whose parts, with the mass matrix as the
+eigenproblem's weight, approximate the surface's minimum normalized cuts (regions joined across
+short, narrow necks separate first, and disconnected components always). Given a
+<a class="autorefs autorefs-internal" title="spectral_embedding" href="../spectral/#ordito.spectral.spectral_embedding"><code>spectral_embedding</code></a>, the rows are the nonzero modes,
+scaled as the embedding scales them.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -7943,21 +7950,20 @@ joined across short, narrow necks are separated first, and disconnected componen
       <tbody>
           <tr class="doc-section-item">
             <td>
-                <code>eigenvectors</code>
+                <code>points</code>
             </td>
             <td>
-                  <code><a class="autorefs autorefs-internal" title="Array2dFloat64
+                  <code><span title="warp.array">array</span>[<span title="warp.vec3">vec3</span>] | <a class="autorefs autorefs-internal" title="Array2dFloat
 
 
   
       module-attribute
-   (ordito.typing.Array2dFloat64)" href="../typing/#ordito.typing.Array2dFloat64">Array2dFloat64</a></code>
+   (ordito.typing.Array2dFloat)" href="../typing/#ordito.typing.Array2dFloat">Array2dFloat</a></code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p><code>(k, n_vertices)</code> eigenvectors in ascending order of eigenvalue, one per row, as
-<a class="autorefs autorefs-internal" title="laplacian_eigenpairs" href="../spectral/#ordito.spectral.laplacian_eigenpairs"><code>laplacian_eigenpairs</code></a> returns them; the first
-<code>n_clusters</code> are read.</p>
+                <p><code>(n,)</code> points, or <code>(n, d)</code> <code>float32</code> or <code>float64</code> rows, one per item, their
+coordinates in ascending order of eigenvalue; the first <code>n_clusters</code> are read.</p>
               </div>
             </td>
             <td>
@@ -7973,7 +7979,7 @@ joined across short, narrow necks are separated first, and disconnected componen
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Number of parts, from 1 to <code>k</code>.</p>
+                <p>Number of parts, from 1 to <code>min(d, n)</code>.</p>
               </div>
             </td>
             <td>
@@ -8021,7 +8027,7 @@ current labels.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p><code>(n_vertices,)</code> part of each vertex, in <code>[0, n_clusters)</code>.</p>
+                <p><code>(n,)</code> part of each point, in <code>[0, n_clusters)</code>.</p>
               </div>
             </td>
           </tr>
@@ -8044,8 +8050,8 @@ current labels.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If <code>eigenvectors</code> is not a <code>(k, n_vertices)</code> <code>float64</code> array, <code>n_clusters</code> is
-outside <code>[1, min(k, n_vertices)]</code>, or <code>maxiter</code> is below 1.</p>
+                <p>If <code>points</code> is neither <code>(n,)</code> <code>wp.vec3</code> nor <code>(n, d)</code> <code>float32</code> / <code>float64</code>,
+<code>n_clusters</code> is outside <code>[1, min(d, n)]</code>, or <code>maxiter</code> is below 1.</p>
               </div>
             </td>
           </tr>
@@ -8078,8 +8084,8 @@ outside <code>[1, min(k, n_vertices)]</code>, or <code>maxiter</code> is below 1
 
 <details class="see-also" open>
   <summary>See Also</summary>
-  <p><a class="autorefs autorefs-internal" title="spectral_embedding" href="../spectral/#ordito.spectral.spectral_embedding"><code>spectral_embedding</code></a>
-    The vertices as points of a spectral space, for a clustering of one's own.</p>
+  <p><a class="autorefs autorefs-internal" title="kmeans" href="./#ordito.clustering.kmeans"><code>kmeans</code></a>
+    k-means over every coordinate, by any method and from any start.</p>
 </details>
 
 <details class="note" open>
@@ -8089,7 +8095,7 @@ fixed seed and runs Lloyd's iteration (<a class="autorefs autorefs-internal" tit
 <code>method="lloyd"</code>) until no label changes. With
 <a class="autorefs autorefs-internal" title="is_deterministic" href="../config/#ordito.config.is_deterministic"><code>ordito.config.is_deterministic</code></a> on, each centroid's members
 are summed in a fixed order, so the labels are reproducible; off, they are added in arrival
-order, and a vertex all but equidistant from two centroids may change part between calls.</p>
+order, and a point all but equidistant from two centroids may change part between calls.</p>
 </details>
 
 <p><span class="doc-section-title">Examples:</span></p>
@@ -8105,7 +8111,7 @@ order, and a vertex all but equidistant from two centroids may change part betwe
 <span class="n">indices</span> <span class="o">=</span> <span class="n">faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="n">doubled</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([</span><span class="n">indices</span><span class="p">,</span> <span class="n">indices</span> <span class="o">+</span> <span class="nb">len</span><span class="p">(</span><span class="n">points</span><span class="p">)]),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="n">values</span><span class="p">,</span> <span class="n">vectors</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">spectral</span><span class="o">.</span><span class="n">laplacian_eigenpairs</span><span class="p">(</span><span class="n">both</span><span class="p">,</span> <span class="n">doubled</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
-<span class="n">labels</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">clustering</span><span class="o">.</span><span class="n">spectral_clustering</span><span class="p">(</span><span class="n">vectors</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+<span class="n">labels</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">clustering</span><span class="o">.</span><span class="n">spectral_clustering</span><span class="p">(</span><span class="n">vectors</span><span class="o">.</span><span class="n">transpose</span><span class="p">(),</span> <span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">labels</span><span class="p">[:</span> <span class="nb">len</span><span class="p">(</span><span class="n">points</span><span class="p">)])</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">labels</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">points</span><span class="p">)</span> <span class="p">:])</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>  <span class="c1"># 1 1</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">labels</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">labels</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>  <span class="c1"># True</span>
 </code></pre></div>
@@ -8120,9 +8126,7 @@ order, and a vertex all but equidistant from two centroids may change part betwe
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/clustering.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">445</span>
-<span class="normal">446</span>
-<span class="normal">447</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">447</span>
 <span class="normal">448</span>
 <span class="normal">449</span>
 <span class="normal">450</span>
@@ -8213,25 +8217,34 @@ order, and a vertex all but equidistant from two centroids may change part betwe
 <span class="normal">535</span>
 <span class="normal">536</span>
 <span class="normal">537</span>
-<span class="normal">538</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">spectral_clustering</span><span class="p">(</span>
-    <span class="n">eigenvectors</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat64</span><span class="p">,</span> <span class="n">n_clusters</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">maxiter</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">300</span>
+<span class="normal">538</span>
+<span class="normal">539</span>
+<span class="normal">540</span>
+<span class="normal">541</span>
+<span class="normal">542</span>
+<span class="normal">543</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">spectral_clustering</span><span class="p">(</span>
+    <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat</span><span class="p">,</span> <span class="n">n_clusters</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">maxiter</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">300</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array1dInt32</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
-<span class="sd">    Return a partition of the vertices into ``n_clusters`` parts, by their leading eigenvectors.</span>
+<span class="sd">    Return a partition of points of a spectral space into ``n_clusters`` parts.</span>
 
-<span class="sd">    Shi and Malik's normalized spectral clustering: each vertex is the point of its first</span>
-<span class="sd">    ``n_clusters`` eigenvector values, and k-means partitions those points. With the mass matrix as</span>
-<span class="sd">    the eigenproblem's weight, the parts approximate the surface's minimum normalized cuts: regions</span>
-<span class="sd">    joined across short, narrow necks are separated first, and disconnected components always.</span>
+<span class="sd">    Spectral clustering's last step: each point is a vertex's (or any item's) row of leading</span>
+<span class="sd">    eigenvector values, and k-means partitions its first ``n_clusters`` coordinates. Given a</span>
+<span class="sd">    mesh's [`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs] as</span>
+<span class="sd">    ``eigenvectors.transpose()``, the rows are its first eigenvectors, constant modes included:</span>
+<span class="sd">    Shi and Malik's normalized spectral clustering, whose parts, with the mass matrix as the</span>
+<span class="sd">    eigenproblem's weight, approximate the surface's minimum normalized cuts (regions joined across</span>
+<span class="sd">    short, narrow necks separate first, and disconnected components always). Given a</span>
+<span class="sd">    [`spectral_embedding`][ordito.spectral.spectral_embedding], the rows are the nonzero modes,</span>
+<span class="sd">    scaled as the embedding scales them.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
-<span class="sd">    eigenvectors</span>
-<span class="sd">        ``(k, n_vertices)`` eigenvectors in ascending order of eigenvalue, one per row, as</span>
-<span class="sd">        [`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs] returns them; the first</span>
-<span class="sd">        ``n_clusters`` are read.</span>
+<span class="sd">    points</span>
+<span class="sd">        ``(n,)`` points, or ``(n, d)`` ``float32`` or ``float64`` rows, one per item, their</span>
+<span class="sd">        coordinates in ascending order of eigenvalue; the first ``n_clusters`` are read.</span>
 <span class="sd">    n_clusters</span>
-<span class="sd">        Number of parts, from 1 to ``k``.</span>
+<span class="sd">        Number of parts, from 1 to ``min(d, n)``.</span>
 <span class="sd">    maxiter</span>
 <span class="sd">        Lloyd iterations run at most; a clustering still changing then warns and returns its</span>
 <span class="sd">        current labels.</span>
@@ -8239,13 +8252,13 @@ order, and a vertex all but equidistant from two centroids may change part betwe
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    odt.Array1dInt32</span>
-<span class="sd">        ``(n_vertices,)`` part of each vertex, in ``[0, n_clusters)``.</span>
+<span class="sd">        ``(n,)`` part of each point, in ``[0, n_clusters)``.</span>
 
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
 <span class="sd">    ValueError</span>
-<span class="sd">        If ``eigenvectors`` is not a ``(k, n_vertices)`` ``float64`` array, ``n_clusters`` is</span>
-<span class="sd">        outside ``[1, min(k, n_vertices)]``, or ``maxiter`` is below 1.</span>
+<span class="sd">        If ``points`` is neither ``(n,)`` ``wp.vec3`` nor ``(n, d)`` ``float32`` / ``float64``,</span>
+<span class="sd">        ``n_clusters`` is outside ``[1, min(d, n)]``, or ``maxiter`` is below 1.</span>
 
 <span class="sd">    Warns</span>
 <span class="sd">    -----</span>
@@ -8254,8 +8267,8 @@ order, and a vertex all but equidistant from two centroids may change part betwe
 
 <span class="sd">    See Also</span>
 <span class="sd">    --------</span>
-<span class="sd">    [`spectral_embedding`][ordito.spectral.spectral_embedding]</span>
-<span class="sd">        The vertices as points of a spectral space, for a clustering of one's own.</span>
+<span class="sd">    [`kmeans`][ordito.clustering.kmeans]</span>
+<span class="sd">        k-means over every coordinate, by any method and from any start.</span>
 
 <span class="sd">    Notes</span>
 <span class="sd">    -----</span>
@@ -8264,7 +8277,7 @@ order, and a vertex all but equidistant from two centroids may change part betwe
 <span class="sd">    ``method="lloyd"``) until no label changes. With</span>
 <span class="sd">    [`ordito.config.is_deterministic`][ordito.config.is_deterministic] on, each centroid's members</span>
 <span class="sd">    are summed in a fixed order, so the labels are reproducible; off, they are added in arrival</span>
-<span class="sd">    order, and a vertex all but equidistant from two centroids may change part between calls.</span>
+<span class="sd">    order, and a point all but equidistant from two centroids may change part between calls.</span>
 
 <span class="sd">    Examples</span>
 <span class="sd">    --------</span>
@@ -8282,24 +8295,23 @@ order, and a vertex all but equidistant from two centroids may change part betwe
 <span class="sd">    indices = faces.numpy()</span>
 <span class="sd">    doubled = wp.array(np.concatenate([indices, indices + len(points)]), dtype=wp.int32)</span>
 <span class="sd">    values, vectors = od.spectral.laplacian_eigenpairs(both, doubled, 2)</span>
-<span class="sd">    labels = od.clustering.spectral_clustering(vectors, 2).numpy()</span>
+<span class="sd">    labels = od.clustering.spectral_clustering(vectors.transpose(), 2).numpy()</span>
 <span class="sd">    print(np.unique(labels[: len(points)]).size, np.unique(labels[len(points) :]).size)  # 1 1</span>
 <span class="sd">    print(labels[0] != labels[-1])  # True</span>
 <span class="sd">    ```</span>
 <span class="sd">    """</span>
-    <span class="k">if</span> <span class="n">eigenvectors</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">wp</span><span class="o">.</span><span class="n">float64</span> <span class="ow">or</span> <span class="n">eigenvectors</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">2</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"spectral_clustering: eigenvectors must be a (k, n) float64 array"</span><span class="p">)</span>
-    <span class="n">k</span><span class="p">,</span> <span class="n">n</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">eigenvectors</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="nb">int</span><span class="p">(</span><span class="n">eigenvectors</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="mi">1</span> <span class="o">&lt;=</span> <span class="n">n_clusters</span> <span class="o">&lt;=</span> <span class="nb">min</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">n</span><span class="p">):</span>
+    <span class="n">rows</span> <span class="o">=</span> <span class="n">_rows</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="s2">"points"</span><span class="p">)</span>
+    <span class="n">n</span><span class="p">,</span> <span class="n">d</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">rows</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="nb">int</span><span class="p">(</span><span class="n">rows</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="mi">1</span> <span class="o">&lt;=</span> <span class="n">n_clusters</span> <span class="o">&lt;=</span> <span class="nb">min</span><span class="p">(</span><span class="n">d</span><span class="p">,</span> <span class="n">n</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"spectral_clustering: n_clusters=</span><span class="si">{</span><span class="n">n_clusters</span><span class="si">}</span><span class="s2"> is outside [1, </span><span class="si">{</span><span class="nb">min</span><span class="p">(</span><span class="n">k</span><span class="p">,</span><span class="w"> </span><span class="n">n</span><span class="p">)</span><span class="si">}</span><span class="s2">]"</span>
+            <span class="sa">f</span><span class="s2">"spectral_clustering: n_clusters=</span><span class="si">{</span><span class="n">n_clusters</span><span class="si">}</span><span class="s2"> is outside [1, </span><span class="si">{</span><span class="nb">min</span><span class="p">(</span><span class="n">d</span><span class="p">,</span><span class="w"> </span><span class="n">n</span><span class="p">)</span><span class="si">}</span><span class="s2">]"</span>
         <span class="p">)</span>
     <span class="k">if</span> <span class="n">maxiter</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"spectral_clustering: maxiter=</span><span class="si">{</span><span class="n">maxiter</span><span class="si">}</span><span class="s2"> is below 1"</span><span class="p">)</span>
-    <span class="c1"># Vertex ``v``'s point is the column ``eigenvectors[:n_clusters, v]``: the leading rows,</span>
-    <span class="c1"># transposed as a view.</span>
-    <span class="n">rows</span> <span class="o">=</span> <span class="n">odt</span><span class="o">.</span><span class="n">as_array2d</span><span class="p">(</span><span class="n">odt</span><span class="o">.</span><span class="n">as_dense</span><span class="p">(</span><span class="n">eigenvectors</span><span class="p">[:</span><span class="n">n_clusters</span><span class="p">])</span><span class="o">.</span><span class="n">transpose</span><span class="p">(),</span> <span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
-    <span class="n">_</span><span class="p">,</span> <span class="n">labels</span><span class="p">,</span> <span class="n">settled</span> <span class="o">=</span> <span class="n">_kmeans</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">n_clusters</span><span class="p">,</span> <span class="s2">"lloyd"</span><span class="p">,</span> <span class="n">maxiter</span><span class="p">,</span> <span class="s2">"k-means++"</span><span class="p">,</span> <span class="n">_SPECTRAL_SEED</span><span class="p">)</span>
+    <span class="n">leading</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">rows</span> <span class="k">if</span> <span class="n">n_clusters</span> <span class="o">==</span> <span class="n">d</span> <span class="k">else</span> <span class="n">odt</span><span class="o">.</span><span class="n">as_array2d</span><span class="p">(</span><span class="n">odt</span><span class="o">.</span><span class="n">as_dense</span><span class="p">(</span><span class="n">rows</span><span class="p">[:,</span> <span class="p">:</span><span class="n">n_clusters</span><span class="p">]),</span> <span class="n">rows</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">_</span><span class="p">,</span> <span class="n">labels</span><span class="p">,</span> <span class="n">settled</span> <span class="o">=</span> <span class="n">_kmeans</span><span class="p">(</span><span class="n">leading</span><span class="p">,</span> <span class="n">n_clusters</span><span class="p">,</span> <span class="s2">"lloyd"</span><span class="p">,</span> <span class="n">maxiter</span><span class="p">,</span> <span class="s2">"k-means++"</span><span class="p">,</span> <span class="n">_SPECTRAL_SEED</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">settled</span><span class="p">:</span>
         <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"spectral_clustering: labels still changed after </span><span class="si">{</span><span class="n">maxiter</span><span class="si">}</span><span class="s2"> iterations"</span><span class="p">,</span>
@@ -8322,12 +8334,12 @@ order, and a vertex all but equidistant from two centroids may change part betwe
 
 </h2>
 <div class="doc-signature highlight"><pre><span></span><code><span class="nf">dbscan_labels</span><span class="p">(</span>
-    <span class="n">points</span><span class="p">:</span> <span class="n">array</span><span class="p">[</span><span class="n">vec3</span><span class="p">],</span>
+    <span class="n">points</span><span class="p">:</span> <span class="n">array</span><span class="p">[</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">Array2dFloat</span><span class="p">,</span>
     <span class="n">radius</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
     <span class="n">min_points</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">grid</span><span class="p">:</span> <span class="n">HashGrid</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array1dInt32</span>
 </code></pre></div>
 
     <div class="doc doc-contents ">
@@ -8343,6 +8355,9 @@ behind <a class="autorefs autorefs-internal" title="cluster_outlier_mask" href="
 and a border point within reach of several clusters takes the lowest-numbered. That is the
 order in which Open3D's sequential <code>cluster_dbscan</code> grows its clusters and the cluster it
 leaves such a point in, so the labels are its labels, not only the same partition.</p>
+<p>Points of any dimension cluster alike, in their own precision: the neighbours are found in a
+hash grid over each point's first three coordinates (zero past its dimension), whose distance
+is at most the points' own, and decided by the distance in every coordinate.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -8361,11 +8376,16 @@ leaves such a point in, so the labels are its labels, not only the same partitio
                 <code>points</code>
             </td>
             <td>
-                  <code><span title="warp.array">array</span>[<span title="warp.vec3">vec3</span>]</code>
+                  <code><span title="warp.array">array</span>[<span title="warp.vec3">vec3</span>] | <a class="autorefs autorefs-internal" title="Array2dFloat
+
+
+  
+      module-attribute
+   (ordito.typing.Array2dFloat)" href="../typing/#ordito.typing.Array2dFloat">Array2dFloat</a></code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p><code>(n,)</code> point positions.</p>
+                <p><code>(n,)</code> points, or <code>(n, d)</code> <code>float32</code> or <code>float64</code> rows.</p>
               </div>
             </td>
             <td>
@@ -8414,7 +8434,7 @@ leaves such a point in, so the labels are its labels, not only the same partitio
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Optional pre-built hash grid over <code>points</code>, from
+                <p>Optional pre-built hash grid over <code>(n,)</code> points (or <code>(n, 3)</code> <code>float32</code> rows), from
 <a class="autorefs autorefs-internal" title="hashgrid_from_points" href="../neighbors/#ordito.neighbors.hashgrid_from_points"><code>hashgrid_from_points</code></a>.</p>
               </div>
             </td>
@@ -8437,7 +8457,12 @@ leaves such a point in, so the labels are its labels, not only the same partitio
       <tbody>
           <tr class="doc-section-item">
             <td>
-                  <code><span title="warp.array">array</span>[<span title="warp.int32">int32</span>]</code>
+                  <code><a class="autorefs autorefs-internal" title="Array1dInt32
+
+
+  
+      module-attribute
+   (ordito.typing.Array1dInt32)" href="../typing/#ordito.typing.Array1dInt32">Array1dInt32</a></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -8464,7 +8489,8 @@ leaves such a point in, so the labels are its labels, not only the same partitio
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If <code>radius &lt;= 0</code> or <code>min_points &lt; 1</code>.</p>
+                <p>If <code>radius &lt;= 0</code>, <code>min_points &lt; 1</code>, <code>points</code> is neither <code>(n,)</code> <code>wp.vec3</code> nor
+<code>(n, d)</code> <code>float32</code> / <code>float64</code>, or <code>grid</code> is given with rows of another layout.</p>
               </div>
             </td>
           </tr>
@@ -8517,12 +8543,7 @@ leaves such a point in, so the labels are its labels, not only the same partitio
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/clustering.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">541</span>
-<span class="normal">542</span>
-<span class="normal">543</span>
-<span class="normal">544</span>
-<span class="normal">545</span>
-<span class="normal">546</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">546</span>
 <span class="normal">547</span>
 <span class="normal">548</span>
 <span class="normal">549</span>
@@ -8649,13 +8670,28 @@ leaves such a point in, so the labels are its labels, not only the same partitio
 <span class="normal">670</span>
 <span class="normal">671</span>
 <span class="normal">672</span>
-<span class="normal">673</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dbscan_labels</span><span class="p">(</span>
-    <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
+<span class="normal">673</span>
+<span class="normal">674</span>
+<span class="normal">675</span>
+<span class="normal">676</span>
+<span class="normal">677</span>
+<span class="normal">678</span>
+<span class="normal">679</span>
+<span class="normal">680</span>
+<span class="normal">681</span>
+<span class="normal">682</span>
+<span class="normal">683</span>
+<span class="normal">684</span>
+<span class="normal">685</span>
+<span class="normal">686</span>
+<span class="normal">687</span>
+<span class="normal">688</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dbscan_labels</span><span class="p">(</span>
+    <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat</span><span class="p">,</span>
     <span class="n">radius</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
     <span class="n">min_points</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">grid</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">HashGrid</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]:</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array1dInt32</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Label each point with its DBSCAN cluster under ``radius`` and ``min_points``, ``-1`` for noise.</span>
 
@@ -8671,28 +8707,33 @@ leaves such a point in, so the labels are its labels, not only the same partitio
 <span class="sd">    order in which Open3D's sequential ``cluster_dbscan`` grows its clusters and the cluster it</span>
 <span class="sd">    leaves such a point in, so the labels are its labels, not only the same partition.</span>
 
+<span class="sd">    Points of any dimension cluster alike, in their own precision: the neighbours are found in a</span>
+<span class="sd">    hash grid over each point's first three coordinates (zero past its dimension), whose distance</span>
+<span class="sd">    is at most the points' own, and decided by the distance in every coordinate.</span>
+
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    points</span>
-<span class="sd">        ``(n,)`` point positions.</span>
+<span class="sd">        ``(n,)`` points, or ``(n, d)`` ``float32`` or ``float64`` rows.</span>
 <span class="sd">    radius</span>
 <span class="sd">        Neighbourhood radius (DBSCAN's ``eps``), inclusive at exactly ``radius``. Must be ``&gt; 0``.</span>
 <span class="sd">    min_points</span>
 <span class="sd">        Fewest points, the point itself included, within ``radius`` of a core point. Must be</span>
 <span class="sd">        ``&gt;= 1``.</span>
 <span class="sd">    grid</span>
-<span class="sd">        Optional pre-built hash grid over ``points``, from</span>
+<span class="sd">        Optional pre-built hash grid over ``(n,)`` points (or ``(n, 3)`` ``float32`` rows), from</span>
 <span class="sd">        [`hashgrid_from_points`][ordito.neighbors.hashgrid_from_points].</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
-<span class="sd">    wp.array[wp.int32]</span>
+<span class="sd">    odt.Array1dInt32</span>
 <span class="sd">        ``(n,)`` cluster labels on ``points.device``, ``-1`` for noise.</span>
 
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
 <span class="sd">    ValueError</span>
-<span class="sd">        If ``radius &lt;= 0`` or ``min_points &lt; 1``.</span>
+<span class="sd">        If ``radius &lt;= 0``, ``min_points &lt; 1``, ``points`` is neither ``(n,)`` ``wp.vec3`` nor</span>
+<span class="sd">        ``(n, d)`` ``float32`` / ``float64``, or ``grid`` is given with rows of another layout.</span>
 <span class="sd">    RuntimeError</span>
 <span class="sd">        If ``points`` and ``grid`` are not all on one device.</span>
 
@@ -8724,15 +8765,19 @@ leaves such a point in, so the labels are its labels, not only the same partitio
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"radius must be &gt; 0, got </span><span class="si">{</span><span class="n">radius</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">min_points</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"min_points must be &gt;= 1, got </span><span class="si">{</span><span class="n">min_points</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="n">device</span> <span class="o">=</span> <span class="n">points</span><span class="o">.</span><span class="n">device</span>
-    <span class="n">n</span> <span class="o">=</span> <span class="n">points</span><span class="o">.</span><span class="n">size</span>
-    <span class="k">if</span> <span class="n">n</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+    <span class="n">device</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_device</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">n</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+    <span class="k">if</span> <span class="n">n</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">points</span><span class="o">.</span><span class="n">dtype</span> <span class="ow">in</span> <span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">rows</span> <span class="o">=</span> <span class="n">_rows</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="s2">"points"</span><span class="p">)</span>
+    <span class="n">positions</span><span class="p">,</span> <span class="n">grid_radius</span><span class="p">,</span> <span class="n">exact_rows</span> <span class="o">=</span> <span class="n">_ball_positions</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">rows</span><span class="p">,</span> <span class="n">radius</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">grid</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">exact_rows</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"dbscan_labels: grid holds 3-D points; other rows build their own"</span><span class="p">)</span>
     <span class="n">accelerator</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">hashgrid_from_points</span><span class="p">(</span>
-            <span class="n">points</span><span class="p">,</span>
+            <span class="n">positions</span><span class="p">,</span>
             <span class="n">ball_grid_cell_width</span><span class="p">(</span>
-                <span class="n">radius</span><span class="p">,</span>
+                <span class="n">grid_radius</span><span class="p">,</span>
                 <span class="n">n</span><span class="p">,</span>
                 <span class="n">device</span><span class="p">,</span>
                 <span class="n">kernel_neighbors</span><span class="o">.</span><span class="n">BALL_GRID_WIDE_CELL_QUERIES_CUDA</span><span class="p">,</span>
@@ -8742,15 +8787,16 @@ leaves such a point in, so the labels are its labels, not only the same partitio
         <span class="k">if</span> <span class="n">grid</span> <span class="ow">is</span> <span class="kc">None</span>
         <span class="k">else</span> <span class="n">grid</span>
     <span class="p">)</span>
+    <span class="n">walk</span> <span class="o">=</span> <span class="p">[</span><span class="n">rows</span><span class="p">,</span> <span class="n">positions</span><span class="p">,</span> <span class="n">accelerator</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">grid_radius</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">exact_rows</span><span class="p">]</span>
     <span class="c1"># Every point is core at ``min_points == 1`` (a ball holds its own center), so the count walk</span>
     <span class="c1"># and every core test are skipped there through a null ``core``.</span>
     <span class="n">core</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">min_points</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
         <span class="n">core</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-            <span class="n">kernel_clustering</span><span class="o">.</span><span class="n">ball_core_flags</span><span class="p">,</span>
+            <span class="n">kernel_clustering</span><span class="o">.</span><span class="n">BALL_CORE_FLAGS</span><span class="p">[</span><span class="n">rows</span><span class="o">.</span><span class="n">dtype</span><span class="p">],</span>
             <span class="n">dim</span><span class="o">=</span><span class="n">n</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">points</span><span class="p">,</span> <span class="n">accelerator</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">radius</span><span class="p">),</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">(</span><span class="n">min_points</span><span class="p">)],</span>
+            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="o">*</span><span class="n">walk</span><span class="p">,</span> <span class="n">min_points</span><span class="p">],</span>
             <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">core</span><span class="p">],</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
@@ -8758,9 +8804,9 @@ leaves such a point in, so the labels are its labels, not only the same partitio
     <span class="c1"># ``points.cluster_outlier_mask`` does over every point.</span>
     <span class="n">parents</span> <span class="o">=</span> <span class="n">arange</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
     <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-        <span class="n">kernel_clustering</span><span class="o">.</span><span class="n">ball_graph_hook</span><span class="p">,</span>
+        <span class="n">kernel_clustering</span><span class="o">.</span><span class="n">BALL_GRAPH_HOOK</span><span class="p">[</span><span class="n">rows</span><span class="o">.</span><span class="n">dtype</span><span class="p">],</span>
         <span class="n">dim</span><span class="o">=</span><span class="n">n</span><span class="p">,</span>
-        <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">points</span><span class="p">,</span> <span class="n">accelerator</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">radius</span><span class="p">),</span> <span class="n">core</span><span class="p">,</span> <span class="n">parents</span><span class="p">],</span>
+        <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="o">*</span><span class="n">walk</span><span class="p">,</span> <span class="n">core</span><span class="p">,</span> <span class="n">parents</span><span class="p">],</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">roots</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
@@ -8775,9 +8821,9 @@ leaves such a point in, so the labels are its labels, not only the same partitio
     <span class="n">_launch</span><span class="o">.</span><span class="n">array_scan</span><span class="p">(</span><span class="n">ranks</span><span class="p">,</span> <span class="n">ranks</span><span class="p">,</span> <span class="n">inclusive</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">out_labels</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
     <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-        <span class="n">kernel_clustering</span><span class="o">.</span><span class="n">dbscan_labels</span><span class="p">,</span>
+        <span class="n">kernel_clustering</span><span class="o">.</span><span class="n">DBSCAN_LABELS</span><span class="p">[</span><span class="n">rows</span><span class="o">.</span><span class="n">dtype</span><span class="p">],</span>
         <span class="n">dim</span><span class="o">=</span><span class="n">n</span><span class="p">,</span>
-        <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">points</span><span class="p">,</span> <span class="n">accelerator</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">radius</span><span class="p">),</span> <span class="n">core</span><span class="p">,</span> <span class="n">roots</span><span class="p">,</span> <span class="n">ranks</span><span class="p">],</span>
+        <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="o">*</span><span class="n">walk</span><span class="p">,</span> <span class="n">core</span><span class="p">,</span> <span class="n">roots</span><span class="p">,</span> <span class="n">ranks</span><span class="p">],</span>
         <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">out_labels</span><span class="p">],</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="p">)</span>
