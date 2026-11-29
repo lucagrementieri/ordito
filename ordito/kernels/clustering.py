@@ -1150,7 +1150,8 @@ def ball_core_flags(
     out_core: wp.array[wp.bool],
 ) -> None:
     # DBSCAN's core points: at least ``min_points`` points within ``radius``, the point itself
-    # counted (Open3D's ``ClusterDBSCAN`` counts its radius search, which holds it).
+    # counted (Open3D's ``ClusterDBSCAN`` counts its radius search, which holds it). The walk
+    # leaves at the ``min_points``-th neighbour: the flag is decided.
     i = wp.int32(wp.tid())
     count = wp.int32(0)
     j = wp.int32(0)
@@ -1158,6 +1159,8 @@ def ball_core_flags(
     while wp.hash_grid_query_next(query, j):
         if ball_neighbor(rows, positions, i, j, grid_radius, radius, exact_rows):
             count += 1
+            if count >= min_points:
+                break
     out_core[i] = count >= min_points
 
 
