@@ -960,6 +960,7 @@ the helper or site named before building anything similar.
 - **Harness hazards:** cap every group's mesh size first. Harness and hand-probe numbers are not comparable; decide on the harness number. A median at `rounds=3` can hide a one-off cost. Run `benchmarks/test_meshes.py` after touching the mesh registry.
 - **A row that moves only inside a whole-module sweep depends on what ran before it**: rerun it alone before attributing it.
 - **CPU confounds:** a kernel's code placement (its address modulo 64 moves with any edit to its module) and the heap's history (count `ru_minflt` per call in both arms).
+- **CUDA placement:** a tight loop slows a few percent when its head leaves a 128-byte boundary; after an unrelated edit, compare the loop head's address in `cuobjdump -sass` across arms before attributing.
 - **Generated kernel variants need their own `@wp.func` names** (they otherwise all compile against the last one defined), and a do-nothing control from the same generator.
 - **`wp.timing_begin` sees no graph-replayed kernels** (re-run with capture disabled) and `TIMING_KERNEL` omits memcpys (`TIMING_ALL` to price a fusion replacing a `wp.copy`).
 - **Census:** counts come from monkeypatching Warp, not grepping. Every group has a census row on `sphere_small` (`CENSUS_MESH`) or the mesh `@pytest.mark.censusmesh(name)` names; `censuskeep` / `censusskip` adjust the size axis; a row that skips leaves its group outside the gate. A count must not depend on what ran before the row: a new process-wide cache that changes what a call issues is checked by running the row alone and inside its file.
@@ -976,7 +977,6 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
   materials drops the material with a warning where trimesh packs the images into one atlas.
 - **k-means speed** (2026-11-29): o-means' two levels (`probe_cells`, `scan_cells`) are ~85 % of a
   large-k call, and e-means at k ~ 1 000 is device-bound (its revival candidates' `float64` keys).
-  Lloyd read +2-3 % after the e-means step groups on a shared GPU: re-measure quietly, then bisect.
   Leads in `reference/component-status.md` (16.19).
 - **A Class C pair an option could make Class A**, by porting the reference's algorithm:
   `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported
