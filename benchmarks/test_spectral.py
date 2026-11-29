@@ -8,12 +8,13 @@ spectrum as much as the size: it runs on the **quality** pair, the axis of
 are left out there: their spectrum is degenerate in clusters, which slows ARPACK out of proportion
 (242 s at ``sphere_large`` for ten pairs).
 
-The four functions that consume eigenpairs -- the two signatures, the embedding and the clustering
--- cost a pass over ``n_vertices`` times the eigenpairs or the samples, so they run on the
-**scale** sweep, from 20 eigenpairs computed outside the timed region and kept per mesh. They are
-ordito-only: none of the reference libraries computes a heat or wave kernel signature, a spectral
-embedding of a mesh or a spectral clustering (scikit-learn's and pyFM's are not dependencies), and
-the tests check them against their definitions evaluated by NumPy.
+The three functions that consume eigenpairs -- the two signatures and the embedding -- cost a pass
+over ``n_vertices`` times the eigenpairs or the samples, so they run on the **scale** sweep, from 20
+eigenpairs computed outside the timed region and kept per mesh. They are ordito-only: none of the
+reference libraries computes a heat or wave kernel signature or a spectral embedding of a mesh
+(scikit-learn's and pyFM's are not dependencies), and the tests check them against their
+definitions evaluated by NumPy. Spectral clustering is timed in
+[`test_clustering.py`](test_clustering.py).
 """
 
 from __future__ import annotations
@@ -113,13 +114,3 @@ def test_spectral_embedding(bench_case: BenchCase) -> None:
     values, vectors = _eigenpairs(bench_case)
     coordinates = bench_case.run(lambda: od.spectral.spectral_embedding(values, vectors, "gps"))
     assert coordinates.shape == (bench_case.n_vertices, _PAIRS - 1)
-
-
-@pytest.mark.benchmark(group="spectral_clustering")
-@pytest.mark.benchaxis("scale")
-@pytest.mark.benchlibs("ordito")
-def test_spectral_clustering(bench_case: BenchCase) -> None:
-    """Eight parts by k-means over the first eight eigenvectors: seeding and Lloyd to a fixpoint."""
-    _, vectors = _eigenpairs(bench_case)
-    labels = bench_case.run(lambda: od.spectral.spectral_clustering(vectors, 8))
-    assert labels.shape == (bench_case.n_vertices,)

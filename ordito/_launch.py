@@ -1065,6 +1065,7 @@ def launch_group_sums(
     sums: GroupSums,
     outputs: Sequence[Any] = (),
     device: Any = None,
+    block_dim: int | None = None,
 ) -> None:
     """
     Launch a scattering kernel once per pass of ``sums``.
@@ -1072,12 +1073,23 @@ def launch_group_sums(
     The kernel takes ``inputs``, then the ``GroupSumPass``, then ``sums.out``, then ``outputs``
     (``kernels/scatter.scatter_add``'s caller convention), so with the setting off this is the one
     launch the arrival-order scatter issued. The pass is set before each launch, which copies it
-    (a graph capture records each launch's copy).
+    (a graph capture records each launch's copy). A ``block_dim`` launches a tiled kernel
+    ([`launch_tiled`][ordito._launch.launch_tiled]) at that width.
     """
     launch_pass = sums.launch_pass
     for phase in sums.phases:
         if sums.words is not None:
             launch_pass.phase = phase
+        if block_dim is not None:
+            launch_tiled(
+                kernel,
+                dim=dim,
+                inputs=[*inputs, launch_pass],
+                outputs=[sums.out, *outputs],
+                device=device,
+                block_dim=block_dim,
+            )
+            continue
         launch(
             kernel,
             dim=dim,

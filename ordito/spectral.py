@@ -2,18 +2,16 @@
 Spectral shape analysis: the Laplacian's eigenpairs and what is built from them.
 
 [`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs] returns a mesh's smoothest
-vibration modes, and the rest of the module turns them into per-vertex descriptors and a
-segmentation:
+vibration modes, and the rest of the module turns them into per-vertex descriptors:
 
 - [`heat_kernel_signature`][ordito.spectral.heat_kernel_signature] and
   [`wave_kernel_signature`][ordito.spectral.wave_kernel_signature]: intrinsic multi-scale
   descriptors, unchanged by an isometric deformation, for matching and retrieval;
 - [`spectral_embedding`][ordito.spectral.spectral_embedding]: the vertices as points of a
-  spectral space, by Laplacian eigenmaps or the Global Point Signature;
-- [`spectral_clustering`][ordito.spectral.spectral_clustering]: a segmentation into parts by
-  k-means over the leading eigenvectors.
+  spectral space, by Laplacian eigenmaps or the Global Point Signature.
 
-Each takes the ``(eigenvalues, eigenvectors)`` pair that
+[`spectral_clustering`][ordito.clustering.spectral_clustering] segments a mesh into parts from the
+same eigenvectors. Each takes the ``(eigenvalues, eigenvectors)`` pair that
 [`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs] or
 [`eigsh`][ordito.linalg.eigsh] returns, so one eigensolve serves all of them: eigenvalues
 ``(k,)``, eigenvectors ``(k, n)``, one per row, orthonormal under the mass matrix. An eigenvalue
@@ -24,7 +22,6 @@ connected component.
 from __future__ import annotations
 
 import math
-import warnings
 from collections.abc import Sequence
 from typing import Literal
 
@@ -34,9 +31,8 @@ import warp as wp
 
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import read_array, read_scalar, require_same_device, run_device_loop
+from ordito._common import read_array, require_same_device
 from ordito.array import bsr_with_values
-from ordito.kernels import array as kernel_array
 from ordito.kernels import spectral as kernel_spectral
 from ordito.laplacian import cotmatrix, mass_matrix_entries
 from ordito.linalg import eigsh
@@ -49,11 +45,6 @@ _ZERO_EIGENVALUE = 1e-8
 # this many energy spacings, and the default energies stop two deviations inside the log spectrum.
 _WKS_BANDWIDTH_SPACINGS = 7.0
 _WKS_MARGIN_BANDWIDTHS = 2.0
-# Seed of the k-means++ draws, so a clustering is reproducible.
-_KMEANS_SEED = 20261126
-# A k-means round's cluster sums and member counts are kept in this many copies, a warp adding into
-# one, so a cluster's slots stay uncontended where a warp's lanes hold many labels.
-_KMEANS_REPLICAS = 16
 
 
 def laplacian_eigenpairs(
@@ -391,187 +382,6 @@ def spectral_embedding(
         device=device,
     )
     return coordinates
-
-
-def spectral_clustering(
-    eigenvectors: odt.Array2dFloat64, n_clusters: int, *, maxiter: int = 300
-) -> odt.Array1dInt32:
-    """
-    Return a partition of the vertices into ``n_clusters`` parts, by their leading eigenvectors.
-
-    Shi and Malik's normalized spectral clustering: each vertex is the point of its first
-    ``n_clusters`` eigenvector values, and k-means partitions those points. With the mass matrix as
-    the eigenproblem's weight, the parts approximate the surface's minimum normalized cuts: regions
-    joined across short, narrow necks are separated first, and disconnected components always.
-
-    Parameters
-    ----------
-    eigenvectors
-        ``(k, n_vertices)`` eigenvectors in ascending order of eigenvalue, one per row, as
-        [`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs] returns them; the first
-        ``n_clusters`` are read.
-    n_clusters
-        Number of parts, from 1 to ``k``.
-    maxiter
-        Lloyd iterations run at most; a clustering still changing then warns and returns its
-        current labels.
-
-    Returns
-    -------
-    odt.Array1dInt32
-        ``(n_vertices,)`` part of each vertex, in ``[0, n_clusters)``.
-
-    Raises
-    ------
-    ValueError
-        If ``eigenvectors`` is not a ``(k, n_vertices)`` ``float64`` array, ``n_clusters`` is
-        outside ``[1, min(k, n_vertices)]``, or ``maxiter`` is below 1.
-
-    Warns
-    -----
-    RuntimeWarning
-        If labels still change after ``maxiter`` iterations.
-
-    Notes
-    -----
-    k-means starts from k-means++ seeds (Arthur and Vassilvitskii 2007) drawn from a fixed seed and
-    runs Lloyd's iteration until no label changes. With
-    [`ordito.config.is_deterministic`][ordito.config.is_deterministic] on, each centroid's members
-    are summed in a fixed order, so the labels are reproducible; off, they are added in arrival
-    order, and a vertex all but equidistant from two centroids may change part between calls.
-
-    Examples
-    --------
-    Two spheres side by side are two components, and so two parts:
-
-    ```python
-    import numpy as np
-    import warp as wp
-
-    import ordito as od
-
-    vertices, faces = od.creation.icosphere(subdivisions=2)
-    points = vertices.numpy()
-    both = wp.array(np.concatenate([points, points + 3.0]), dtype=wp.vec3)
-    indices = faces.numpy()
-    doubled = wp.array(np.concatenate([indices, indices + len(points)]), dtype=wp.int32)
-    values, vectors = od.spectral.laplacian_eigenpairs(both, doubled, 2)
-    labels = od.spectral.spectral_clustering(vectors, 2).numpy()
-    print(np.unique(labels[: len(points)]).size, np.unique(labels[len(points) :]).size)  # 1 1
-    print(labels[0] != labels[-1])  # True
-    ```
-    """
-    if eigenvectors.dtype != wp.float64 or eigenvectors.ndim != 2:
-        raise ValueError("spectral_clustering: eigenvectors must be a (k, n) float64 array")
-    k, n = int(eigenvectors.shape[0]), int(eigenvectors.shape[1])
-    if not 1 <= n_clusters <= min(k, n):
-        raise ValueError(
-            f"spectral_clustering: n_clusters={n_clusters} is outside [1, {min(k, n)}]"
-        )
-    if maxiter < 1:
-        raise ValueError(f"spectral_clustering: maxiter={maxiter} is below 1")
-    centroids = _kmeans_plus_plus(eigenvectors, n_clusters)
-    labels, converged = _lloyd(eigenvectors, centroids, maxiter)
-    if not converged:
-        warnings.warn(
-            f"spectral_clustering: labels still changed after {maxiter} iterations",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-    return labels
-
-
-def _kmeans_plus_plus(eigenvectors: odt.Array2dFloat64, n_clusters: int) -> odt.Array2dFloat64:
-    """
-    Draw ``n_clusters`` k-means++ seeds among the vertices' embeddings, from a fixed seed.
-
-    The first uniformly, each next in proportion to its squared distance from the nearest seed so
-    far; the draws happen on the device, the host supplying only the uniform fractions.
-    """
-    device = eigenvectors.device
-    n = int(eigenvectors.shape[1])
-    rng = np.random.default_rng(_KMEANS_SEED)
-    centroids = odt.empty_2d((n_clusters, n_clusters), wp.float64, device=device)
-    distance = _launch.empty(n, dtype=wp.float32, device=device)
-    cumulative = _launch.empty(n, dtype=wp.float32, device=device)
-    first = int(rng.integers(n))
-    for centroid in range(n_clusters):
-        fraction = 0.0
-        if centroid > 0:
-            _launch.array_scan(distance, cumulative, inclusive=True)
-            fraction = float(rng.random())
-        _launch.launch(
-            kernel_spectral.draw_seed,
-            dim=1,
-            inputs=[eigenvectors, cumulative, fraction, first if centroid == 0 else -1, centroid],
-            outputs=[centroids],
-            device=device,
-        )
-        if centroid < n_clusters - 1:
-            _launch.launch(
-                kernel_spectral.seed_distances,
-                dim=n,
-                inputs=[eigenvectors, centroids, centroid, int(centroid == 0)],
-                outputs=[distance],
-                device=device,
-            )
-    return centroids
-
-
-def _lloyd(
-    eigenvectors: odt.Array2dFloat64, centroids: odt.Array2dFloat64, maxiter: int
-) -> tuple[odt.Array1dInt32, bool]:
-    """
-    Run Lloyd's iteration from ``centroids`` (updated in place) until no label changes.
-
-    Returns the labels and whether they settled within ``maxiter`` assignments. The rounds run as
-    a device-side loop with no per-round readback.
-    """
-    device = eigenvectors.device
-    n = int(eigenvectors.shape[1])
-    n_clusters = int(centroids.shape[0])
-    replicas = _KMEANS_REPLICAS
-    # One field for every slot: each round scatters the same values, only regrouped, so the field
-    # the first round raises bounds every later one.
-    sums = _launch.group_sums(
-        replicas * n_clusters * n_clusters, wp.float64, n, device, shared_scale=True, fused=True
-    )
-    counts = _launch.zeros(2 * replicas * n_clusters, dtype=wp.int32, device=device)
-    labels = _launch.full(n, -1, dtype=wp.int32, device=device)
-    state = _launch.zeros(kernel_spectral.KMEANS_STATE_SIZE, dtype=wp.int32, device=device)
-
-    def lloyd_round(round_sums: _launch.GroupSums) -> None:
-        _launch.launch_group_sums(
-            kernel_spectral.assign_clusters,
-            dim=n,
-            inputs=[eigenvectors, centroids, replicas],
-            sums=round_sums,
-            outputs=[counts, labels, state],
-            device=device,
-        )
-        _launch.launch(
-            kernel_spectral.cluster_centroids,
-            dim=(n_clusters, n_clusters),
-            inputs=[round_sums.launch_pass, round_sums.out, replicas, counts],
-            outputs=[centroids, state],
-            device=device,
-        )
-        _launch.launch(
-            kernel_array.loop_advance, dim=1, inputs=[maxiter], outputs=[state], device=device
-        )
-
-    # The first round raises the sums' field with the setting on, so it runs before the recorded
-    # loop, whose rounds add only; its closing advance seeds the loop's condition.
-    lloyd_round(sums)
-    later_rounds = sums.add_only()
-    run_device_loop(
-        device,
-        odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]),
-        lambda: lloyd_round(later_rounds),
-    )
-    # Read back: whether the last round moved a label decides the warning.
-    last_progress = int(read_scalar(state, int(kernel_spectral.KMEANS_LAST_PROGRESS)))
-    return odt.as_dense(labels), last_progress == 0
 
 
 def _eigenvalue_magnitudes(

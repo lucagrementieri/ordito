@@ -3,12 +3,10 @@ from typing import Any
 
 import warp as wp
 
-from ordito.constants import FLOAT32_INF_CONSTANT, INT32_MAX_CONSTANT, TILE_1D, UINT64_MAX_CONSTANT
+from ordito.constants import FLOAT32_INF_CONSTANT, TILE_1D, UINT64_MAX_CONSTANT
 from ordito.kernels.algorithms.connected_components import (
     boruvka_hook_parent,
-    ecl_hook_edge,
     ecl_hook_pair_parity,
-    find_representative,
     forest_root,
 )
 from ordito.kernels.array import (
@@ -1936,64 +1934,6 @@ def radius_outlier_flags_tiled(
 
 
 @wp.kernel
-def ball_core_flags(
-    points: wp.array[wp.vec3],
-    grid_id: wp.uint64,
-    radius: wp.float32,
-    min_points: wp.int32,
-    out_core: wp.array[wp.bool],
-) -> None:
-    # DBSCAN's core points: at least ``min_points`` points within ``radius``, the point itself
-    # counted (Open3D's ``ClusterDBSCAN`` counts its radius search, which holds it).
-    i = wp.int32(wp.tid())
-    count = ball_count_in_radius(points, ACCEL_HASHGRID, grid_id, points[i], radius)
-    out_core[i] = count >= min_points
-
-
-@wp.func
-def is_core(core: wp.array[wp.bool], i: wp.int32) -> wp.bool:
-    # Whether point ``i`` may link: every point when ``core`` is a null descriptor (the radius
-    # graph's components, ``cluster_outlier_mask``), else DBSCAN's core points alone.
-    if core.shape[0] == 0:
-        return True
-    return core[i]
-
-
-@wp.kernel
-def ball_graph_hook(
-    points: wp.array[wp.vec3],
-    grid_id: wp.uint64,
-    radius: wp.float32,
-    core: wp.array[wp.bool],
-    parents: wp.array[wp.int32],
-) -> None:
-    # The hook of every radius-graph edge, owned by its larger end, from the walk that finds it
-    # (``ecl_hook``'s row carry over a ball instead of a CSR row), over an identity ``parents``.
-    # The ball predicate is symmetric (``in_ball`` squares the offset's components), so each edge
-    # is met from both ends and hooked once, and every union points the larger root at the
-    # smaller: the roots, and so the labels, are the edge list's exactly. Replaces a packed ball
-    # query (a count walk, a scan, a readback and a collect walk), an edge list and its pre-hook
-    # and hook passes: on ``lucy`` at two mean edges those held 228 M neighbour entries and twice
-    # as many edge ends (call peak 4.2 -> 0.75 GB, 15.7 GB at four mean edges).
-    #
-    # With ``core`` given only edges between two core points hook (DBSCAN's density-connected
-    # components, ``cluster_labels``); a null ``core`` hooks every edge (``cluster_outlier_mask``).
-    # The test is warp-uniform for a null ``core``, which is all the two callers differ by.
-    i = wp.int32(wp.tid())
-    if not is_core(core, i):
-        return
-    q = points[i]
-    rep = find_representative(parents, i)
-    j = wp.int32(0)
-    query = wp.hash_grid_query(grid_id, q, radius)
-    while wp.hash_grid_query_next(query, j):
-        if j < i:
-            if in_ball(points[j] - q, radius):
-                if is_core(core, j):
-                    rep = ecl_hook_edge(parents, rep, j)
-
-
-@wp.kernel
 def small_component_flags(
     labels: wp.array[wp.int32],
     sizes: wp.array[wp.int32],
@@ -2003,57 +1943,6 @@ def small_component_flags(
     # A point is a cluster outlier when its component holds at most ``max_cluster_size`` points.
     i = wp.int32(wp.tid())
     out_mask[i] = sizes[labels[i]] <= max_cluster_size
-
-
-@wp.kernel
-def core_root_flags(
-    parents: wp.array[wp.int32],
-    core: wp.array[wp.bool],
-    out_roots: wp.array[wp.int32],
-    out_flags: wp.array[wp.int32],
-) -> None:
-    # Each point's root, and a ``1`` on every cluster's root: a core point that is its own root,
-    # the cluster's smallest core index, since every union points the larger root at the smaller.
-    # An inclusive scan of the flags numbers the clusters in ascending smallest core index, the
-    # order in which Open3D's ``ClusterDBSCAN`` seeds them.
-    i = wp.int32(wp.tid())
-    root = find_representative(parents, i)
-    out_roots[i] = root
-    out_flags[i] = wp.where(root == i and is_core(core, i), wp.int32(1), wp.int32(0))
-
-
-@wp.kernel
-def dbscan_labels(
-    points: wp.array[wp.vec3],
-    grid_id: wp.uint64,
-    radius: wp.float32,
-    core: wp.array[wp.bool],
-    roots: wp.array[wp.int32],
-    cluster_ranks: wp.array[wp.int32],
-    out_labels: wp.array[wp.int32],
-) -> None:
-    # A core point takes its cluster's number. A border point takes the cluster of the core point
-    # within ``radius`` whose cluster has the smallest root: Open3D grows its clusters in seed order
-    # and a border point keeps the first that reaches it, which is that one. A point with no core
-    # point in reach is noise, ``-1``. The rank is read under an ``if``, not in a ``wp.where`` arm,
-    # which reads ``cluster_ranks[INT32_MAX]`` for every noise point: CUDA error 700 on an L4,
-    # silent on an RTX 5090 (``test_cluster_labels_reads_no_rank_for_noise``).
-    i = wp.int32(wp.tid())
-    if is_core(core, i):
-        out_labels[i] = cluster_ranks[roots[i]] - 1
-        return
-    q = points[i]
-    best = INT32_MAX_CONSTANT
-    j = wp.int32(0)
-    query = wp.hash_grid_query(grid_id, q, radius)
-    while wp.hash_grid_query_next(query, j):
-        if core[j]:
-            if in_ball(points[j] - q, radius):
-                best = wp.min(best, roots[j])
-    label = wp.int32(-1)
-    if best < INT32_MAX_CONSTANT:
-        label = cluster_ranks[best] - 1
-    out_labels[i] = label
 
 
 @wp.func

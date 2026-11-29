@@ -22,6 +22,12 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `ordito.clustering`, one module for clustering. `kmeans` partitions points of any dimension by
+  e-means (the default; Bessa et al. 2026), o-means (e-means with a two-level search, for
+  thousands of clusters) or Lloyd's iteration, from random points, k-means++ seeds or given
+  centroids; `kmeans_plusplus` draws the k-means++ seeds and `nearest_centroid` labels points by
+  given centroids. **Moved:** `points.cluster_labels` (DBSCAN) is `clustering.dbscan_labels`,
+  and `spectral.spectral_clustering` is `clustering.spectral_clustering`, with the same labels.
 - `interpolation.average_onto_faces` and `average_onto_vertices` average `wp.vec2`, `wp.vec3`
   and `wp.vec4` fields as well as `wp.float32`, so vertex colours become face colours and back
   (trimesh's `vertex_to_face_color` / `face_to_vertex_color`, without the truncation to bytes).

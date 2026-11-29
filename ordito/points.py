@@ -37,9 +37,9 @@ No connectivity here -- everything takes a bare ``(n,)`` array of positions. Fou
   [`point_duplicate_mask`][ordito.points.point_duplicate_mask] are the two exact predicates,
   [`radius_outlier_mask`][ordito.points.radius_outlier_mask] and
   [`statistical_outlier_mask`][ordito.points.statistical_outlier_mask] the two density ones (an
-  absolute floor and a cloud-relative threshold); [`cluster_labels`][ordito.points.cluster_labels]
-  is the DBSCAN labelling behind [`cluster_outlier_mask`][ordito.points.cluster_outlier_mask]'s
-  components, and
+  absolute floor and a cloud-relative threshold);
+  [`cluster_outlier_mask`][ordito.points.cluster_outlier_mask] flags the small components of the
+  radius graph (the labelling [`dbscan_labels`][ordito.clustering.dbscan_labels] numbers), and
   [`farthest_point_sample`][ordito.points.farthest_point_sample] picks an exact count spread over
   the cloud's support. Run the exact predicates first: they are cheap and they remove the inputs the
   others are ill-defined on.
@@ -92,6 +92,7 @@ from ordito._common import (
 from ordito.config import is_deterministic
 from ordito.constants import TILE_1D, TOLERANCE_ZERO
 from ordito.kernels import array as kernel_array
+from ordito.kernels import clustering as kernel_clustering
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels import points as kernel_points
@@ -2310,7 +2311,7 @@ def cluster_outlier_mask(
     # hook's row carry already takes a hub's edges at its root.
     parents = od.array.arange(n, device=device)
     _launch.launch(
-        kernel_points.ball_graph_hook,
+        kernel_clustering.ball_graph_hook,
         dim=n,
         inputs=[points, accelerator.id, wp.float32(radius), None, parents],
         device=device,
@@ -2333,141 +2334,6 @@ def cluster_outlier_mask(
         device=device,
     )
     return out_mask
-
-
-def cluster_labels(
-    points: wp.array[wp.vec3],
-    radius: float,
-    min_points: int = 1,
-    *,
-    grid: wp.HashGrid | None = None,
-) -> wp.array[wp.int32]:
-    """
-    Label each point with its DBSCAN cluster under ``radius`` and ``min_points``, ``-1`` for noise.
-
-    A point is a *core* point when at least ``min_points`` points, itself included, lie within
-    ``radius`` of it. Core points within ``radius`` of each other share a cluster; a non-core point
-    within ``radius`` of a core point is a *border* point and joins a cluster of one of them; every
-    other point is noise. With the default ``min_points=1`` every point is core and the clusters
-    are the connected components of the radius graph: Euclidean cluster extraction, the labelling
-    behind [`cluster_outlier_mask`][ordito.points.cluster_outlier_mask].
-
-    Clusters are numbered ``0, 1, ...`` in ascending order of their smallest core point's index,
-    and a border point within reach of several clusters takes the lowest-numbered. That is the
-    order in which Open3D's sequential ``cluster_dbscan`` grows its clusters and the cluster it
-    leaves such a point in, so the labels are its labels, not only the same partition.
-
-    Parameters
-    ----------
-    points
-        ``(n,)`` point positions.
-    radius
-        Neighbourhood radius (DBSCAN's ``eps``), inclusive at exactly ``radius``. Must be ``> 0``.
-    min_points
-        Fewest points, the point itself included, within ``radius`` of a core point. Must be
-        ``>= 1``.
-    grid
-        Optional pre-built hash grid over ``points``, from
-        [`hashgrid_from_points`][ordito.neighbors.hashgrid_from_points].
-
-    Returns
-    -------
-    wp.array[wp.int32]
-        ``(n,)`` cluster labels on ``points.device``, ``-1`` for noise.
-
-    Raises
-    ------
-    ValueError
-        If ``radius <= 0`` or ``min_points < 1``.
-    RuntimeError
-        If ``points`` and ``grid`` are not all on one device.
-
-    See Also
-    --------
-    [`cluster_outlier_mask`][ordito.points.cluster_outlier_mask]
-    [`radius_outlier_mask`][ordito.points.radius_outlier_mask]
-
-    Examples
-    --------
-    Two clumps and a straggler; the straggler has no core point in reach and is noise:
-
-    ```python
-    import warp as wp
-
-    import ordito as od
-
-    cloud = wp.array(
-        [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [5.0, 0.0, 0.0], [5.1, 0.0, 0.0],
-         [5.0, 0.1, 0.0], [9.0, 0.0, 0.0]],
-        dtype=wp.vec3,
-    )
-    labels = od.points.cluster_labels(cloud, 0.2, min_points=3)
-    print(labels.numpy().tolist())  # [0, 0, 0, 1, 1, 1, -1]
-    ```
-    """
-    require_same_device(points=points, grid=grid)
-    if radius <= 0.0:
-        raise ValueError(f"radius must be > 0, got {radius}")
-    if min_points < 1:
-        raise ValueError(f"min_points must be >= 1, got {min_points}")
-    device = points.device
-    n = points.size
-    if n == 0:
-        return _launch.empty(0, dtype=wp.int32, device=device)
-    accelerator = (
-        od.neighbors.hashgrid_from_points(
-            points,
-            ball_grid_cell_width(
-                radius,
-                n,
-                device,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CUDA,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CPU,
-            ),
-        )
-        if grid is None
-        else grid
-    )
-    # Every point is core at ``min_points == 1`` (a ball holds its own center), so the count walk
-    # and every core test are skipped there through a null ``core``.
-    core = None
-    if min_points > 1:
-        core = _launch.empty(n, dtype=wp.bool, device=device)
-        _launch.launch(
-            kernel_points.ball_core_flags,
-            dim=n,
-            inputs=[points, accelerator.id, wp.float32(radius), wp.int32(min_points)],
-            outputs=[core],
-            device=device,
-        )
-    # The core points' radius graph hooked in the walk that finds it, as ``cluster_outlier_mask``
-    # does over every point.
-    parents = od.array.arange(n, device=device)
-    _launch.launch(
-        kernel_points.ball_graph_hook,
-        dim=n,
-        inputs=[points, accelerator.id, wp.float32(radius), core, parents],
-        device=device,
-    )
-    roots = _launch.empty(n, dtype=wp.int32, device=device)
-    ranks = _launch.empty(n, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_points.core_root_flags,
-        dim=n,
-        inputs=[parents, core],
-        outputs=[roots, ranks],
-        device=device,
-    )
-    _launch.array_scan(ranks, ranks, inclusive=True)
-    out_labels = _launch.empty(n, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_points.dbscan_labels,
-        dim=n,
-        inputs=[points, accelerator.id, wp.float32(radius), core, roots, ranks],
-        outputs=[out_labels],
-        device=device,
-    )
-    return out_labels
 
 
 def plane_outlier_mask(

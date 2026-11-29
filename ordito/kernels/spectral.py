@@ -1,5 +1,5 @@
 """
-Kernels for the spectral shape descriptors and clustering (``ordito/spectral.py``).
+Kernels for the spectral shape descriptors (``ordito/spectral.py``).
 
 Every kernel reads the eigenvectors in the ``(k, n)`` layout ``linalg.eigsh`` returns, one
 vector a row, so vertex ``v``'s spectral coordinates are the column ``vectors[:, v]``.
@@ -7,37 +7,14 @@ vector a row, so vertex ``v``'s spectral coordinates are the column ``vectors[:,
 The signatures are one kernel: the heat and the wave kernel signature are both
 ``sum_i c[i, t] phi_i(v)^2`` and differ only in their coefficient table, which
 ``signature_coefficients`` forms on the device from the eigenvalues and the host's scalar choices
-(``exp(-lambda_i t)`` against a log-normal band filter over ``log lambda_i``). The k-means of
-``spectral_clustering`` sums each cluster's members in the assignment pass itself, through the
-shared per-group sum (``kernels/scatter.scatter_add``), so its centroids follow
-``ordito.config``'s deterministic setting: arrival order off, exact sums on.
-
-A centroid sum by chunks of vertices, then over the chunks in order (reproducible whatever the
-setting, no atomic), read ``K (K + 1) n`` labels a round in two latency-bound serial launches. The
-scattered form reads ``(K + 1) n`` terms in the pass that assigns them: a round costs 0.39-0.52x
-off and 0.48-0.57x on (RTX 5090, eight clusters, 2.5 k-164 k vertices; 0.86x on with the 164 k
-vertices scrambled), and 0.56x / 0.74x on the CPU.
+(``exp(-lambda_i t)`` against a log-normal band filter over ``log lambda_i``). Spectral
+clustering is in ``kernels/clustering.py``.
 """
 
 import warp as wp
 
-from ordito.kernels.array import (
-    LOOP_PROGRESS,
-    LOOP_ROUND,
-    binary_search_index,
-    declare_block_dims,
-    declare_map_signatures,
-    map_probe,
-)
-from ordito.kernels.reduce import (
-    GroupSumPass,
-    block_sum,
-    copy_slot,
-    group_sum_adding_pass,
-    peer_counted_add,
-    take_read_group_sum,
-)
-from ordito.kernels.scatter import ARRIVAL_POOL_PEERS, scatter_add
+from ordito.kernels.array import declare_block_dims, declare_map_signatures, map_probe
+from ordito.kernels.reduce import block_sum
 
 wp.set_module_options({"enable_backward": False})
 
@@ -170,159 +147,6 @@ def spectral_coordinates(
     # 2.5 k / 41 k / 164 k vertices (19 coordinates), more than the upload at the large end.
     v, j = wp.tid()
     out_coordinates[v, j] = scales[j] * vectors[rows[j], v]
-
-
-@wp.func
-def centroid_square_distance(
-    vectors: wp.array2d[wp.float64], v: wp.int32, centroids: wp.array2d[wp.float64], c: wp.int32
-) -> wp.float64:
-    # Squared distance from vertex ``v``'s embedding (the first ``centroids.shape[1]`` eigenvectors)
-    # to centroid ``c``: what the seeding and the assignment both measure.
-    total = wp.float64(0.0)
-    for j in range(centroids.shape[1]):
-        difference = vectors[j, v] - centroids[c, j]
-        total += difference * difference
-    return total
-
-
-@wp.kernel
-def draw_seed(
-    vectors: wp.array2d[wp.float64],
-    cumulative: wp.array[wp.float32],
-    fraction: wp.float32,
-    first: wp.int32,
-    centroid: wp.int32,
-    out_centroids: wp.array2d[wp.float64],
-) -> None:
-    # Seed ``centroid`` of k-means++ becomes a vertex's embedding: vertex ``first`` when it is not
-    # negative (the uniform first draw, made on the host), else the vertex whose share of the
-    # inclusive weight scan holds ``fraction`` of the total, a draw proportional to the weights
-    # made on the device so no seed is read back. A total of zero (all vertices on a seed already)
-    # draws the last vertex. One thread: the draw and its ``k`` coordinates.
-    chosen = first
-    if first < 0:
-        n = cumulative.shape[0]
-        chosen = wp.min(binary_search_index(cumulative, fraction * cumulative[n - 1]), n - 1)
-    for j in range(out_centroids.shape[1]):
-        out_centroids[centroid, j] = vectors[j, chosen]
-
-
-@wp.kernel
-def seed_distances(
-    vectors: wp.array2d[wp.float64],
-    centroids: wp.array2d[wp.float64],
-    centroid: wp.int32,
-    first: wp.int32,
-    out_distance: wp.array[wp.float32],
-) -> None:
-    # k-means++'s weight: each vertex's squared distance to its nearest seed so far, lowered by
-    # seed ``centroid`` (set outright for the first). ``float32``: the weights only steer the
-    # sampling, and their scan is then reproducible (``_launch.array_scan``).
-    v = wp.int32(wp.tid())
-    distance = wp.float32(centroid_square_distance(vectors, v, centroids, centroid))
-    if first == 0:
-        distance = wp.min(distance, out_distance[v])
-    out_distance[v] = distance
-
-
-@wp.func
-def nearest_centroid(
-    vectors: wp.array2d[wp.float64], v: wp.int32, centroids: wp.array2d[wp.float64]
-) -> wp.int32:
-    # Lloyd's assignment rule: the centroid nearest vertex ``v``'s embedding, the lowest index on a
-    # tie.
-    best = wp.int32(0)
-    best_distance = centroid_square_distance(vectors, v, centroids, 0)
-    for c in range(1, centroids.shape[0]):
-        distance = centroid_square_distance(vectors, v, centroids, c)
-        if distance < best_distance:
-            best = c
-            best_distance = distance
-    return best
-
-
-# ``spectral_clustering``'s Lloyd loop runs on ``kernels/array.py``'s publish-at-the-back slot table
-# (a round raises ``LOOP_PROGRESS`` when a label moves, ``loop_advance`` closes it), with this slot
-# appended: the last finished round's progress, which tells a loop that settled on its last allowed
-# round from one that ran out of rounds once ``loop_advance`` has re-armed the flag.
-KMEANS_LAST_PROGRESS = wp.int32(3)
-KMEANS_STATE_SIZE = 4
-
-
-@wp.kernel
-def assign_clusters(
-    vectors: wp.array2d[wp.float64],
-    centroids: wp.array2d[wp.float64],
-    replicas: wp.int32,
-    sums: GroupSumPass,
-    out_sums: wp.array[wp.float64],
-    out_counts: wp.array[wp.int32],
-    out_labels: wp.array[wp.int32],
-    out_state: wp.array[wp.int32],
-) -> None:
-    # Lloyd's assignment and the sums of the next update in one pass: vertex ``v`` takes its
-    # nearest centroid in place, raises the round's progress flag when its label moved (the loop's
-    # stopping test), adds its coordinates to its cluster's slots and a 1 to its member count. Each
-    # slot and count has ``replicas`` copies, a warp adding into one (``reduce.copy_slot``): a
-    # cluster's slots are hot across the launch, so a warp's peers pool (``ARRIVAL_POOL_PEERS``)
-    # and the copies spread what the pooling leaves where a warp holds many labels. The counts
-    # alternate between two halves by round parity (``cluster_centroids`` clears the other).
-    # Copies against 16 (``spectral._KMEANS_REPLICAS``), a round off / on, RTX 5090, eight
-    # clusters: one copy 1.81x / 5.10x on 164 k scrambled vertices (pooling peers leaves ~370 k
-    # ``float64`` atomics on 72 addresses, and the on-mode words pool only uniform warps), 1.01x /
-    # 3.80x in icosphere order; 4 copies 1.18x / 1.58x and 1.00x / 1.41x; 32 at par within 0.89-
-    # 1.12x, 2.5 k vertices included. The CPU is flat in the count.
-    # With the setting on, the first round's field pass repeats the assignment, which writes the
-    # same labels and raises the same flag; the member counts are added in the adding pass alone.
-    v = wp.int32(wp.tid())
-    best = nearest_centroid(vectors, v, centroids)
-    if best != out_labels[v]:
-        out_labels[v] = best
-        out_state[LOOP_PROGRESS] = 1
-    k = centroids.shape[0]
-    dims = centroids.shape[1]
-    for j in range(dims):
-        slot = copy_slot(best * dims + j, k * dims, replicas, v)
-        scatter_add(out_sums, sums, slot, vectors[j, v], ARRIVAL_POOL_PEERS)
-    if group_sum_adding_pass(sums) != 0:
-        parity = out_state[LOOP_ROUND] % 2
-        peer_counted_add(out_counts, parity * replicas * k + copy_slot(best, k, replicas, v))
-
-
-@wp.kernel
-def cluster_centroids(
-    sums: GroupSumPass,
-    cluster_sums: wp.array[wp.float64],
-    replicas: wp.int32,
-    counts: wp.array[wp.int32],
-    out_centroids: wp.array2d[wp.float64],
-    out_state: wp.array[wp.int32],
-) -> None:
-    # Lloyd's update, one thread a centroid coordinate: the mean of the cluster's members, from the
-    # copies ``assign_clusters`` scattered, added in copy order. It takes the coordinate's sums and
-    # leaves them zeroed for the next round; the counts of this round's parity are read by every
-    # coordinate of the cluster, so coordinate 0 clears the other half's, last read a round ago.
-    # An empty cluster keeps its centroid. A round that moved no label ends the loop and leaves the
-    # centroids as they are; thread ``(0, 0)`` records its progress for the host.
-    c, j = wp.tid()
-    progress = out_state[LOOP_PROGRESS]
-    if c == 0 and j == 0:
-        out_state[KMEANS_LAST_PROGRESS] = progress
-    if progress == 0:
-        return
-    k = out_centroids.shape[0]
-    dims = out_centroids.shape[1]
-    parity = out_state[LOOP_ROUND] % 2
-    total = wp.float64(0.0)
-    count = wp.int32(0)
-    for r in range(replicas):
-        total += take_read_group_sum(cluster_sums, sums, (r * k + c) * dims + j)
-        count += counts[(parity * replicas + r) * k + c]
-    if count > 0:
-        out_centroids[c, j] = total / wp.float64(count)
-    if j == 0:
-        for r in range(replicas):
-            counts[((1 - parity) * replicas + r) * k + c] = 0
 
 
 @wp.func

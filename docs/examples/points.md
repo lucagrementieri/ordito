@@ -538,7 +538,7 @@ Modelled on: [Open3D: point cloud filters](https://www.open3d.org/docs/release/p
 
 ## DBSCAN clustering {#pc12}
 
-[`cluster_labels`][ordito.points.cluster_labels] labels each point with its DBSCAN cluster:
+[`dbscan_labels`][ordito.clustering.dbscan_labels] labels each point with its DBSCAN cluster:
 a point with at least `min_points` others within `radius` is a core point, core points
 within reach of each other share a cluster, the points they reach join it, and the rest are
 noise (`-1`). The labels are Open3D's `cluster_dbscan` labels, cluster numbers included, not
@@ -561,7 +561,7 @@ strays = rng.uniform(samples.min(axis=0), samples.max(axis=0), (400, 3)).astype(
 cloud = np.vstack([samples, strays])
 points = wp.array(cloud, dtype=wp.vec3, device=device)
 
-labels = od.points.cluster_labels(points, radius=0.025, min_points=8).numpy()
+labels = od.clustering.dbscan_labels(points, radius=0.025, min_points=8).numpy()
 print(f"{labels.max() + 1} clusters, {np.sum(labels == -1)} noise points")
 print(f"strays labelled noise: {np.mean(labels[len(samples) :] == -1):.0%}")
 

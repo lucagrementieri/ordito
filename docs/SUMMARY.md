@@ -146,6 +146,7 @@ Shelving decisions that are not obvious from the section titles:
         * [metrics](api/ordito/metrics.md)
     * Point clouds, voxels & reconstruction
         * [points](api/ordito/points.md)
+        * [clustering](api/ordito/clustering.md)
         * [sample](api/ordito/sample.md)
         * [voxels](api/ordito/voxels.md)
         * [reconstruction](api/ordito/reconstruction.md)

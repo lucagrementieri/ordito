@@ -6,7 +6,6 @@ from __future__ import annotations
 import igl
 import numpy as np
 import pytest
-import scipy.cluster.vq as vq
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 import trimesh as tm
@@ -14,7 +13,7 @@ import warp as wp
 
 import ordito.spectral as od
 import ordito.typing as odt
-from tests.comparisons import assert_nonconstant, same_partition
+from tests.comparisons import assert_nonconstant
 from tests.conftest import MESHES
 from tests.conversions import mesh_igl
 
@@ -171,76 +170,6 @@ def test_spectral_embedding_drops_every_zero_mode(
     assert np.allclose(coordinates_wp.numpy(), vectors_np[2:].T * scales, rtol=1e-12, atol=0.0)
 
 
-def test_spectral_clustering_separates_components(
-    sphere_irregular_hollow: tuple[tm.Trimesh, wp.Mesh],
-) -> None:
-    """
-    Class A, against trimesh's connected components: two components are two clusters.
-
-    The two zero modes are the components' indicators (mass-normalized), so the embedding has two
-    distinct points and k-means can only split them apart; ``partitions_equal`` makes the label
-    names irrelevant. A clustering by coordinates (the inner sphere is inside the outer) would mix
-    them on no seed; one cutting either sphere fails it.
-    """
-    mesh_tm, mesh_wp = sphere_irregular_hollow
-    labels_tm = tm.graph.connected_component_labels(mesh_tm.face_adjacency, len(mesh_tm.faces))
-    vertex_labels_tm = np.empty(len(mesh_tm.vertices), dtype=np.int64)
-    vertex_labels_tm[mesh_tm.faces.ravel()] = np.repeat(labels_tm, 3)
-    assert np.unique(vertex_labels_tm).size == 2
-    _, vectors_wp, _, _ = _pairs(mesh_wp, 2)
-
-    labels_wp = od.spectral_clustering(vectors_wp, 2)
-
-    assert same_partition(labels_wp.numpy(), vertex_labels_tm)
-
-
-@pytest.mark.parametrize("n_clusters", [2, 5])
-def test_spectral_clustering_iterates_like_scipy_kmeans(
-    saddle_graded: tuple[tm.Trimesh, wp.Mesh], n_clusters: int
-) -> None:
-    """
-    Class A, against ``scipy.cluster.vq.kmeans2`` from the same k-means++ seeds, on one surface.
-
-    The seeds are ordito's (drawn on the device), handed to SciPy as ``minit="matrix"``; from there
-    both run Lloyd's iteration on the same points, which ends at one fixed point, so the partitions
-    must agree exactly. The seeds are checked to be distinct vertices' embeddings.
-    """
-    _, mesh_wp = saddle_graded
-    _, vectors_wp, _, vectors_np = _pairs(mesh_wp, 6)
-    points_np = vectors_np[:n_clusters].T
-    seeds_np = od._kmeans_plus_plus(vectors_wp, n_clusters).numpy()
-    for seed_np in seeds_np:
-        assert np.any(np.all(points_np == seed_np, axis=1))
-    assert np.unique(seeds_np, axis=0).shape[0] == n_clusters
-    _, labels_sp = vq.kmeans2(points_np, seeds_np.copy(), iter=300, minit="matrix")
-    assert np.unique(labels_sp).size == n_clusters
-
-    labels_wp = od.spectral_clustering(vectors_wp, n_clusters)
-
-    assert same_partition(labels_wp.numpy(), labels_sp)
-
-
-def test_spectral_clustering_is_reproducible(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:
-    """Ordito against ordito: the seeds are drawn from a fixed seed, so a call repeats exactly."""
-    _, mesh_wp = saddle_graded
-    _, vectors_wp, _, _ = _pairs(mesh_wp, 6)
-    first_np = od.spectral_clustering(vectors_wp, 4).numpy()
-    assert np.array_equal(first_np, od.spectral_clustering(vectors_wp, 4).numpy())
-    assert np.unique(first_np).size == 4
-
-
-def test_spectral_clustering_warns_when_out_of_iterations(
-    saddle_graded: tuple[tm.Trimesh, wp.Mesh],
-) -> None:
-    """Not a library comparison: one Lloyd iteration leaves labels moving, and the call says so."""
-    _, mesh_wp = saddle_graded
-    _, vectors_wp, _, _ = _pairs(mesh_wp, 6)
-    with pytest.warns(RuntimeWarning, match="still changed"):
-        labels_wp = od.spectral_clustering(vectors_wp, 5, maxiter=1)
-    assert labels_wp.numpy().min() >= 0
-    assert labels_wp.numpy().max() < 5
-
-
 def test_spectral_functions_reject_invalid_arguments(
     saddle_graded: tuple[tm.Trimesh, wp.Mesh],
 ) -> None:
@@ -267,12 +196,3 @@ def test_spectral_functions_reject_invalid_arguments(
         od.wave_kernel_signature(values_wp, vectors_wp, [1.0])
     with pytest.raises(ValueError, match="method"):
         od.spectral_embedding(values_wp, vectors_wp, "diffusion")  # pyright: ignore[reportArgumentType]
-    for n_clusters in (0, 5):
-        with pytest.raises(ValueError, match="outside"):
-            od.spectral_clustering(vectors_wp, n_clusters)
-    with pytest.raises(ValueError, match="maxiter"):
-        od.spectral_clustering(vectors_wp, 2, maxiter=0)
-    single_wp = odt.as_array2d(wp.zeros((2, 3), dtype=wp.float32, device=device), wp.float32)
-    with pytest.raises(ValueError, match="float64"):
-        # The wrong precision is the point: the guard is what stands between it and the kernels.
-        od.spectral_clustering(single_wp, 2)  # pyright: ignore[reportArgumentType]

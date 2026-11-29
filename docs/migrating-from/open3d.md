@@ -26,7 +26,7 @@ import ordito as od  # after
 | `pcd.smooth_laplacian(...)`, `pcd.smooth_taubin(...)` (fixed neighbourhoods) | [`points.smooth_points`][ordito.points.smooth_points] (`mu=` for Taubin) |
 | `pcd.smooth_mls(search)` | [`points.smooth_points_mls`][ordito.points.smooth_points_mls] (also returns the fitted normals) |
 | `pcd.smooth_bilateral(search, sigma_s, sigma_r)` | [`points.smooth_points_bilateral`][ordito.points.smooth_points_bilateral] |
-| `pcd.cluster_dbscan(eps, min_points)` | [`points.cluster_labels(points, radius, min_points)`][ordito.points.cluster_labels] (the same labels, cluster numbers included) |
+| `pcd.cluster_dbscan(eps, min_points)` | [`clustering.dbscan_labels(points, radius, min_points)`][ordito.clustering.dbscan_labels] (the same labels, cluster numbers included) |
 | `pcd.hidden_point_removal(camera, radius)` | [`points.point_visible_mask(points, camera, radius)`][ordito.points.point_visible_mask] (a mask, where Open3D returns a mesh and indices) |
 | `o3d.t.geometry.PointCloud.compute_boundary_points(radius, max_nn)` | [`points.point_boundary_mask(points, normals, neighbor_idx)`][ordito.points.point_boundary_mask] (the angle threshold in radians, `max_gap`) |
 | `pcd.remove_radius_outlier(nb_points, radius)` | [`points.radius_outlier_mask`][ordito.points.radius_outlier_mask] (returns a mask of the outliers; keep the rest with [`array.flatnonzero`][ordito.array.flatnonzero] and a gather) |

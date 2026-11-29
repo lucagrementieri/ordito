@@ -1117,26 +1117,6 @@ def test_cluster_outlier_mask(bench_case: BenchCase) -> None:
     assert mask.shape == (bench_case.n_vertices,)
 
 
-@pytest.mark.benchmark(group="cluster_labels")
-@pytest.mark.benchlibs("ordito", "open3d")
-def test_cluster_labels(bench_case: BenchCase) -> None:
-    """
-    DBSCAN at two mean edges and ``min_points = 6``: a count walk, a hook walk, a label walk.
-
-    open3d's ``cluster_dbscan`` stores every point's radius search and grows its clusters on one
-    thread; the labels are equal (``tests/test_points.py``).
-    """
-    radius = 2.0 * bench_case.mean_edge
-    if bench_case.kind == "open3d":
-        pcd = _pcd(bench_case)
-        labels_o3d = bench_case.run(lambda: pcd.cluster_dbscan(eps=radius, min_points=6))
-        assert len(labels_o3d) == bench_case.n_vertices
-        return
-    points = bench_case.vertices_wp
-    labels = bench_case.run(lambda: od.points.cluster_labels(points, radius, 6))
-    assert labels.shape == (bench_case.n_vertices,)
-
-
 @pytest.mark.benchmark(group="plane_outlier_mask")
 @pytest.mark.benchlibs("ordito", "meshlib")
 def test_plane_outlier_mask(bench_case: BenchCase) -> None:

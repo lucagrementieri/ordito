@@ -31,7 +31,7 @@ import ordito.repair as od_repair
 import ordito.typing as odt
 from ordito.kernels import points as kernel_points
 from tests.comparisons import assert_same_up_to_sign, lexsort_rows
-from tests.conftest import CLOSED_MESHES, MESHES, bounds_checked
+from tests.conftest import CLOSED_MESHES, MESHES
 from tests.conversions import (
     meshlib_bitset_to_numpy,
     meshlib_indices_to_numpy,
@@ -1969,109 +1969,6 @@ def test_cluster_outlier_mask_matches_open3d(device: str, max_cluster_size: int)
     assert pair_wp.numpy().tolist() == [False, False, True]
 
 
-@pytest.mark.parametrize("min_points", [1, 5, 12])
-@pytest.mark.parity("cluster_labels", "open3d")
-def test_cluster_labels_matches_open3d(device: str, min_points: int) -> None:
-    """
-    Class A: Open3D's ``cluster_dbscan`` labels, numbering and border assignment included.
-
-    Open3D seeds clusters in index order and a border point keeps the first cluster to reach it;
-    ordito numbers clusters by their smallest core index and gives a border point the
-    lowest-numbered cluster in reach, which is the same assignment. Two clumps of different density
-    plus uniform noise: ``min_points`` from 1 (every point core, no noise) to 12 (the sparse clump
-    dissolves into noise and border points appear), each answer checked to have several clusters,
-    and above 1 noise and border points (non-vacuity). Open3D's radius search is exclusive at
-    ``eps``; no pair here lies within ``1e-5`` of it.
-    """
-    rng = np.random.default_rng(21)
-    dense_np = 0.3 * rng.standard_normal((600, 3))
-    sparse_np = 0.6 * rng.standard_normal((300, 3)) + [3.0, 0.0, 0.0]
-    noise_np = rng.uniform(-3.0, 6.0, (200, 3))
-    points_np = rng.permutation(np.vstack([dense_np, sparse_np, noise_np])).astype(np.float32)
-    eps = 0.26
-    distances_np = scipy.spatial.distance.pdist(points_np.astype(np.float64))
-    assert np.abs(distances_np - eps).min() > 1e-5
-    pcd = points_to_open3d(points_np.astype(np.float64))
-    labels_o3d = np.asarray(pcd.cluster_dbscan(eps=eps, min_points=min_points))
-    assert labels_o3d.max() >= 1
-    if min_points > 1:
-        counts_np = (scipy.spatial.distance.squareform(distances_np) <= eps).sum(axis=1)
-        border_np = (counts_np < min_points) & (labels_o3d >= 0)
-        assert (labels_o3d == -1).any()
-        assert border_np.any()
-
-    labels_wp = od.cluster_labels(points_to_warp(points_np, device), eps, min_points)
-    assert np.array_equal(labels_wp.numpy(), labels_o3d)
-
-
-def test_cluster_labels_border_point_takes_the_first_cluster(device: str) -> None:
-    """
-    Ordito against ordito: a border point between two clusters joins the lower-numbered one.
-
-    Open3D has the same rule (the parity test above meets it only where borders happen to touch
-    two clusters). Here a lone point sits within ``radius`` of a core point of each of two
-    four-point clusters and is not core itself: it must take cluster ``0``,
-    the one whose smallest core index is lower, whatever order the device visits it in.
-    """
-    points_np = np.array(
-        [
-            [1.45, 0.0, 0.0],  # cluster 0, listed first
-            [1.6, 0.0, 0.0],
-            [1.6, 0.1, 0.0],
-            [1.6, -0.1, 0.0],
-            [1.0, 0.0, 0.0],  # the border point: two core points and itself in reach
-            [0.55, 0.0, 0.0],  # cluster 1
-            [0.4, 0.0, 0.0],
-            [0.4, 0.1, 0.0],
-            [0.4, -0.1, 0.0],
-        ],
-        dtype=np.float32,
-    )
-    labels_wp = od.cluster_labels(points_to_warp(points_np, device), 0.5, 4)
-    labels_o3d = np.asarray(points_to_open3d(points_np.astype(np.float64)).cluster_dbscan(0.5, 4))
-    assert labels_wp.numpy().tolist() == [0, 0, 0, 0, 0, 1, 1, 1, 1]
-    assert labels_wp.numpy().tolist() == labels_o3d.tolist()
-
-
-def test_cluster_labels_reads_no_rank_for_noise(device: str) -> None:
-    """
-    Class A: Open3D's labels on GitHub issue 2's cloud, its kernels bounds-checked.
-
-    Twelve tight clumps and uniform noise at ``min_points=75``: every noise point has no core point
-    in reach, the case where the labelling kernel once read ``cluster_ranks[INT32_MAX]`` in a
-    ``wp.where`` arm (CUDA error 700 on an L4, a silently discarded read on an RTX 5090, so the
-    parity test above never failed here). Under ``bounds_checked`` that read fails an assertion on
-    every device. Non-vacuity: Open3D finds twelve clusters and 200 noise points; no pair lies
-    within ``1e-5`` of ``eps``, where Open3D's exclusive search and the debug build's unfused
-    rounding could part.
-    """
-    rng = np.random.default_rng(0)
-    centers_np = np.stack([np.arange(12) * 6.0, np.zeros(12), np.zeros(12)], axis=1)
-    clumps_np = (centers_np[:, None, :] + rng.normal(0.0, 0.1, (12, 100, 3))).reshape(-1, 3)
-    noise_np = rng.uniform([-5.0, -20.0, -5.0], [75.0, 20.0, 5.0], (200, 3))
-    points_np = np.concatenate([clumps_np, noise_np]).astype(np.float32)
-    eps = 1.0
-    distances_np = scipy.spatial.distance.pdist(points_np.astype(np.float64))
-    assert np.abs(distances_np - eps).min() > 1e-5
-    pcd = points_to_open3d(points_np.astype(np.float64))
-    labels_o3d = np.asarray(pcd.cluster_dbscan(eps=eps, min_points=75))
-    assert labels_o3d.max() == 11
-    assert (labels_o3d == -1).sum() == 200
-
-    with bounds_checked(kernel_points):
-        labels_wp = od.cluster_labels(points_to_warp(points_np, device), eps, 75)
-        assert np.array_equal(labels_wp.numpy(), labels_o3d)
-
-
-def test_cluster_labels_rejects_invalid_arguments(device: str) -> None:
-    """Not a parity assert: each documented ``ValueError`` is raised."""
-    points_wp = points_to_warp(_fibonacci_sphere(20), device)
-    with pytest.raises(ValueError, match="radius"):
-        od.cluster_labels(points_wp, 0.0)
-    with pytest.raises(ValueError, match="min_points"):
-        od.cluster_labels(points_wp, 0.1, 0)
-
-
 @pytest.mark.parametrize("min_height", [0.1, 0.3])
 @pytest.mark.parity("plane_outlier_mask", "meshlib")
 def test_plane_outlier_mask_matches_meshlib(device: str, min_height: float) -> None:
@@ -2154,13 +2051,7 @@ def test_ball_outlier_masks_reject_invalid_arguments(device: str, case: str, mat
 
 @pytest.mark.parametrize(
     "function",
-    [
-        "radius_outlier_mask",
-        "cluster_outlier_mask",
-        "cluster_labels",
-        "plane_outlier_mask",
-        "normal_outlier_mask",
-    ],
+    ["radius_outlier_mask", "cluster_outlier_mask", "plane_outlier_mask", "normal_outlier_mask"],
 )
 def test_ball_outlier_masks_of_an_empty_cloud_are_empty(device: str, function: str) -> None:
     """Not a library comparison: an empty cloud has no point to flag or label."""
@@ -2168,7 +2059,6 @@ def test_ball_outlier_masks_of_an_empty_cloud_are_empty(device: str, function: s
     calls: dict[str, Callable[[], wp.array[wp.bool] | wp.array[wp.int32]]] = {
         "radius_outlier_mask": lambda: od.radius_outlier_mask(points_wp, 0.1, 2),
         "cluster_outlier_mask": lambda: od.cluster_outlier_mask(points_wp, 0.1),
-        "cluster_labels": lambda: od.cluster_labels(points_wp, 0.1),
         "plane_outlier_mask": lambda: od.plane_outlier_mask(points_wp, 0.1, 0.01),
         "normal_outlier_mask": lambda: od.normal_outlier_mask(points_wp, points_wp, 0.1),
     }

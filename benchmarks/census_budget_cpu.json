@@ -977,6 +977,88 @@
    "readback": 2
   }
  },
+ "benchmarks/test_clustering.py::test_dbscan_labels[sphere_small-ordito-cpu]": {
+  "counts": {
+   "launch": 5,
+   "alloc": 5,
+   "scan": 1
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_emeans[sphere_small-ordito-cpu-1024]": {
+  "counts": {
+   "launch": 974,
+   "alloc": 13,
+   "h2h": 2,
+   "sort": 81
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_emeans[sphere_small-ordito-cpu-64]": {
+  "counts": {
+   "launch": 974,
+   "alloc": 13,
+   "h2h": 2,
+   "sort": 81
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_lloyd[sphere_small-ordito-cpu-16]": {
+  "counts": {
+   "launch": 76,
+   "alloc": 6,
+   "h2h": 1,
+   "readback": 1
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_lloyd[sphere_small-ordito-cpu-256]": {
+  "counts": {
+   "launch": 37,
+   "alloc": 6,
+   "h2h": 1,
+   "readback": 1
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_omeans[sphere_small-ordito-cpu-64]": {
+  "counts": {
+   "launch": 134,
+   "alloc": 13,
+   "h2h": 2,
+   "sort": 11
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_plusplus[sphere_small-ordito-cpu-64]": {
+  "counts": {
+   "launch": 127,
+   "alloc": 3,
+   "scan": 63
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_plusplus[sphere_small-ordito-cpu-8]": {
+  "counts": {
+   "launch": 15,
+   "alloc": 3,
+   "scan": 7
+  }
+ },
+ "benchmarks/test_clustering.py::test_nearest_centroid[sphere_small-ordito-cpu-1024]": {
+  "counts": {
+   "launch": 1,
+   "alloc": 2
+  }
+ },
+ "benchmarks/test_clustering.py::test_nearest_centroid[sphere_small-ordito-cpu-64]": {
+  "counts": {
+   "launch": 1,
+   "alloc": 2
+  }
+ },
+ "benchmarks/test_clustering.py::test_spectral_clustering[sphere_small-ordito-cpu]": {
+  "counts": {
+   "launch": 174,
+   "alloc": 8,
+   "h2h": 1,
+   "readback": 1,
+   "scan": 7
+  }
+ },
  "benchmarks/test_combine.py::test_concatenate[sphere_med-ordito-cpu-512]": {
   "counts": {
    "launch": 1,
@@ -5440,13 +5522,6 @@
    "alloc": 1
   }
  },
- "benchmarks/test_points.py::test_cluster_labels[sphere_small-ordito-cpu]": {
-  "counts": {
-   "launch": 5,
-   "alloc": 5,
-   "scan": 1
-  }
- },
  "benchmarks/test_points.py::test_cluster_outlier_mask[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 4,
@@ -8029,14 +8104,6 @@
    "readback": 76,
    "scan": 18,
    "sort": 19
-  }
- },
- "benchmarks/test_spectral.py::test_spectral_clustering[sphere_small-ordito-cpu]": {
-  "counts": {
-   "launch": 174,
-   "alloc": 7,
-   "readback": 1,
-   "scan": 7
   }
  },
  "benchmarks/test_spectral.py::test_spectral_embedding[sphere_small-ordito-cpu]": {

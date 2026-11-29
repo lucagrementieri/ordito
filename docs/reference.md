@@ -94,7 +94,8 @@ Three conventions hold across the whole reference (see [Concepts](concepts.md) f
 | orient or smooth normals | [`points.orient_normals`][ordito.points.orient_normals] (spanning-tree propagation), [`smooth_normals`][ordito.points.smooth_normals] |
 | smooth a point cloud | [`points.smooth_points`][ordito.points.smooth_points] (Laplacian or Taubin), [`smooth_points_mls`][ordito.points.smooth_points_mls] (moving least squares), [`smooth_points_bilateral`][ordito.points.smooth_points_bilateral] |
 | per-point covariances and frames | [`points.point_covariances`][ordito.points.point_covariances], [`point_frames`][ordito.points.point_frames] |
-| cluster a point cloud | [`points.cluster_labels`][ordito.points.cluster_labels] (DBSCAN, Euclidean clusters) |
+| cluster a point cloud by density | [`clustering.dbscan_labels`][ordito.clustering.dbscan_labels] (DBSCAN, Euclidean clusters) |
+| k-means of points in any dimension | [`clustering.kmeans`][ordito.clustering.kmeans] (e-means, o-means for thousands of clusters, Lloyd's iteration), from [`kmeans_plusplus`][ordito.clustering.kmeans_plusplus] seeds or random points; label new points: [`nearest_centroid`][ordito.clustering.nearest_centroid] |
 | boundary points of a cloud | [`points.point_boundary_mask`][ordito.points.point_boundary_mask] |
 | geodesic and signed distance, transport and log map on a cloud | [`heat.PointCloudHeatSolver`][ordito.heat.PointCloudHeatSolver] (heat method on the local triangulations' tufted cover), [`points.local_triangulation`][ordito.points.local_triangulation] |
 | points visible from a viewpoint | [`points.point_visible_mask`][ordito.points.point_visible_mask] (hidden point removal) |
@@ -111,7 +112,7 @@ Three conventions hold across the whole reference (see [Concepts](concepts.md) f
 | solve a constrained quadratic (harmonic, biharmonic fields) | [`linalg.min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed] |
 | eigenvalues and eigenvectors of the Laplacian (the mesh spectrum) | [`spectral.laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs]; any symmetric operator: [`linalg.eigsh`][ordito.linalg.eigsh] |
 | intrinsic per-vertex descriptors for shape matching | [`spectral.heat_kernel_signature`][ordito.spectral.heat_kernel_signature], [`wave_kernel_signature`][ordito.spectral.wave_kernel_signature] |
-| embed vertices in spectral space, or segment a mesh into parts | [`spectral.spectral_embedding`][ordito.spectral.spectral_embedding], [`spectral_clustering`][ordito.spectral.spectral_clustering] |
+| embed vertices in spectral space, or segment a mesh into parts | [`spectral.spectral_embedding`][ordito.spectral.spectral_embedding], [`clustering.spectral_clustering`][ordito.clustering.spectral_clustering] |
 | geodesic distance | [`heat.heat_geodesic`][ordito.heat.heat_geodesic] (approximate, fast), [`heat.fast_marching_distance`][ordito.heat.fast_marching_distance] (first-order front, no solve), [`geodesic_walk.geodesic_path`][ordito.geodesic_walk.geodesic_path] |
 | flatten to the plane (UV parametrization) | [`parametrization`][ordito.parametrization]: [`harmonic`][ordito.parametrization.harmonic], [`lscm`][ordito.parametrization.lscm], [`arap`][ordito.parametrization.arap], [`slim`][ordito.parametrization.slim] (least symmetric Dirichlet distortion from a start, fold-free), [`low_distortion_parametrization`][ordito.parametrization.low_distortion_parametrization] (free boundary, no pins, any topology), [`arap_parametrization`][ordito.parametrization.arap_parametrization] (the same from a classic map, any surface with a boundary), [`slim_parametrization`][ordito.parametrization.slim_parametrization] (the whole unwrap to the least symmetric Dirichlet distortion, from the free chart or a classic map; fold-free on a disk) |
 | bake or sample textures | [`texture`][ordito.texture] |
@@ -159,7 +160,7 @@ Three conventions hold across the whole reference (see [Concepts](concepts.md) f
 | [curvature](api/ordito/curvature.md) | Discrete curvature: principal directions and magnitudes, Gaussian and mean. |
 | [bounds](api/ordito/bounds.md) | Bounding boxes: building them, and selecting or cropping with them. |
 | [visibility](api/ordito/visibility.md) | Ambient occlusion, shape diameter and thickness: how far the surface is from a point. |
-| [spectral](api/ordito/spectral.md) | The Laplacian's eigenpairs, and the heat and wave kernel signatures, spectral embeddings and spectral clustering built on them. |
+| [spectral](api/ordito/spectral.md) | The Laplacian's eigenpairs, and the heat and wave kernel signatures and spectral embeddings built on them. |
 
 ### Mesh editing & repair
 
@@ -189,7 +190,8 @@ Three conventions hold across the whole reference (see [Concepts](concepts.md) f
 
 | Module | Contents |
 |---|---|
-| [points](api/ordito/points.md) | Point-cloud geometry: plane and line fits, covariance, normals and their orientation, local triangulations, smoothing, clustering, outliers, down-sampling, convex hull, visibility. |
+| [points](api/ordito/points.md) | Point-cloud geometry: plane and line fits, covariance, normals and their orientation, local triangulations, smoothing, outliers, down-sampling, convex hull, visibility. |
+| [clustering](api/ordito/clustering.md) | Clustering: k-means in any dimension (e-means, o-means, Lloyd's iteration) and its k-means++ seeding, spectral clustering of a mesh, DBSCAN. |
 | [sample](api/ordito/sample.md) | New points on a mesh surface, inside its volume, or over a sphere. |
 | [voxels](api/ordito/voxels.md) | Sparse voxel grids: voxelize, test membership, morphology, booleans, and mesh the result. |
 | [reconstruction](api/ordito/reconstruction.md) | Surfaces from points: Delaunay, screened Poisson, ball pivoting, uniform resampling. |

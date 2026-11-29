@@ -1050,6 +1050,91 @@
    "d2h": 2
   }
  },
+ "benchmarks/test_clustering.py::test_dbscan_labels[sphere_small-ordito-cuda]": {
+  "counts": {
+   "launch": 5,
+   "alloc": 5,
+   "scan": 1
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_emeans[sphere_small-ordito-cuda-1024]": {
+  "counts": {
+   "launch": 974,
+   "alloc": 13,
+   "memset": 7,
+   "h2d": 2,
+   "sort": 81
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_emeans[sphere_small-ordito-cuda-64]": {
+  "counts": {
+   "launch": 974,
+   "alloc": 13,
+   "memset": 7,
+   "h2d": 2,
+   "sort": 81
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_lloyd[sphere_small-ordito-cuda-16]": {
+  "counts": {
+   "launch": 7,
+   "alloc": 6,
+   "memset": 5,
+   "d2h": 1
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_lloyd[sphere_small-ordito-cuda-256]": {
+  "counts": {
+   "launch": 7,
+   "alloc": 6,
+   "memset": 5,
+   "d2h": 1
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_omeans[sphere_small-ordito-cuda-64]": {
+  "counts": {
+   "launch": 134,
+   "alloc": 13,
+   "memset": 7,
+   "h2d": 2,
+   "sort": 11
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_plusplus[sphere_small-ordito-cuda-64]": {
+  "counts": {
+   "launch": 127,
+   "alloc": 3,
+   "scan": 63
+  }
+ },
+ "benchmarks/test_clustering.py::test_kmeans_plusplus[sphere_small-ordito-cuda-8]": {
+  "counts": {
+   "launch": 15,
+   "alloc": 3,
+   "scan": 7
+  }
+ },
+ "benchmarks/test_clustering.py::test_nearest_centroid[sphere_small-ordito-cuda-1024]": {
+  "counts": {
+   "launch": 1,
+   "alloc": 2
+  }
+ },
+ "benchmarks/test_clustering.py::test_nearest_centroid[sphere_small-ordito-cuda-64]": {
+  "counts": {
+   "launch": 1,
+   "alloc": 2
+  }
+ },
+ "benchmarks/test_clustering.py::test_spectral_clustering[sphere_small-ordito-cuda]": {
+  "counts": {
+   "launch": 21,
+   "alloc": 8,
+   "memset": 5,
+   "d2h": 1,
+   "scan": 7
+  }
+ },
  "benchmarks/test_combine.py::test_concatenate[sphere_med-ordito-cuda-512]": {
   "counts": {
    "launch": 1,
@@ -6016,13 +6101,6 @@
    "memset": 1
   }
  },
- "benchmarks/test_points.py::test_cluster_labels[sphere_small-ordito-cuda]": {
-  "counts": {
-   "launch": 5,
-   "alloc": 5,
-   "scan": 1
-  }
- },
  "benchmarks/test_points.py::test_cluster_outlier_mask[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 4,
@@ -8855,15 +8933,6 @@
    "d2h": 76,
    "scan": 19,
    "sort": 19
-  }
- },
- "benchmarks/test_spectral.py::test_spectral_clustering[sphere_small-ordito-cuda]": {
-  "counts": {
-   "launch": 21,
-   "alloc": 7,
-   "memset": 4,
-   "d2h": 1,
-   "scan": 7
   }
  },
  "benchmarks/test_spectral.py::test_spectral_embedding[sphere_small-ordito-cuda]": {
