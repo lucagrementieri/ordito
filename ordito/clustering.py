@@ -101,6 +101,14 @@ _LANES_MIN_CLUSTERS = 32
 _LANES_MAX_THREADS = 1 << 18
 _LANES_FEW_MAX_THREADS = 1 << 15
 _LANES_GENERIC_FEW_MAX_THREADS = 1 << 17
+# The warp form's block width (``_assign_lanes``): the widest of
+# ``kernels/clustering.ASSIGN_LANE_WIDTHS`` at most half the centroids within
+# ``_LANES_WIDE_MAX_THREADS`` threads, and 64 lanes past that for points of at most
+# ``_LANES_SHORT_ROW_MAX_D`` coordinates from ``max(_LANES_SHORT_ROW_FROM_CLUSTERS, batch / 2)``
+# centroids, where a lane's walk is latency-bound.
+_LANES_WIDE_MAX_THREADS = 1 << 16
+_LANES_SHORT_ROW_MAX_D = 4
+_LANES_SHORT_ROW_FROM_CLUSTERS = 1024
 
 # Below this many centroids each centroid's sums and member counts are kept in ``_SLOT_COPIES``
 # copies, a warp adding into one (``kernels/clustering.commit_row``).
@@ -804,10 +812,13 @@ def _lloyd(
     # weight of zero touches none) share one buffer.
     scratch = _launch.zeros(2 * k, dtype=wp.float64, device=device)
     sums = _batch_sums(rows, k, n)
+    assignment = _exact_assignment(device, rows, k, n)
     update = kernel_clustering.UPDATE_CENTROIDS[rows.dtype]
 
     def lloyd_round() -> None:
-        _assign_exact(device, rows, centroids, steps, n, (0, 0, -1, 0), sums, counts, labels, state)
+        _assign_exact(
+            assignment, rows, centroids, steps, n, (0, 0, -1, 0), sums, counts, labels, state
+        )
         _launch.launch(
             update,
             dim=(k, d),
@@ -896,6 +907,7 @@ def _emeans(
     half_bits = _half_bits(n)
     revival = _Revival(k, device) if schedule.checks.any() else None
     cells = _Cells(rows, centroids, schedule, seed) if _searches_cells(schedule) else None
+    assignment = _exact_assignment(device, rows, k, batch)
     update = kernel_clustering.UPDATE_CENTROIDS[dtype]
 
     def update_step(t: int) -> None:
@@ -911,7 +923,7 @@ def _emeans(
     def exact_step(t: int) -> None:
         # Step ``t``'s exact assignment and update.
         walk = (t, seed, half_bits, schedule.last_epoch)
-        _assign_exact(device, rows, centroids, steps, batch, walk, sums, counts, labels, state)
+        _assign_exact(assignment, rows, centroids, steps, batch, walk, sums, counts, labels, state)
         update_step(t)
 
     def check(t: int) -> None:
@@ -1393,7 +1405,7 @@ def _plusplus_seeds(rows: odt.Array2dFloat, centroids: odt.Array2dFloat, seed: i
 
 
 def _assign_exact(
-    device: wp.Device,
+    assignment: tuple[odt.Kernel, int | None],
     rows: odt.Array2dFloat,
     centroids: odt.Array2dFloat,
     steps: odt.Array2dInt32,
@@ -1405,33 +1417,40 @@ def _assign_exact(
     state: wp.array[wp.int32],
 ) -> None:
     """
-    Launch one step's exact assignment over up to ``batch`` points, a warp or a thread a point.
+    Launch one step's exact assignment over up to ``batch`` points.
 
-    ``walk`` is the step index and the shuffle's ``(seed, half_bits, capture_epoch)``.
+    ``assignment`` is the run's kernel and block width from ``_exact_assignment``; ``walk`` is the
+    step index and the shuffle's ``(seed, half_bits, capture_epoch)``.
     """
-    k = int(centroids.shape[0])
+    kernel, lanes = assignment
     inputs = [rows, centroids, steps, *walk]
     outputs = [counts, labels, state]
-    lanes = kernel_clustering.ASSIGN_LANES
-    if device.is_cuda and _assigns_by_warp(rows, k, batch * lanes):
-        _launch.launch_group_sums(
-            kernel_clustering.ASSIGN_BATCH_LANES[rows.dtype],
-            dim=batch,
-            inputs=inputs,
-            sums=sums,
-            outputs=outputs,
-            device=device,
-            block_dim=lanes,
-        )
-        return
     _launch.launch_group_sums(
-        _row_kernel(rows, kernel_clustering.ASSIGN_BATCH_ROWS, kernel_clustering.ASSIGN_BATCH),
+        kernel,
         dim=batch,
         inputs=inputs,
         sums=sums,
         outputs=outputs,
-        device=device,
+        device=rows.device,
+        block_dim=lanes,
     )
+
+
+def _exact_assignment(
+    device: wp.Device, rows: odt.Array2dFloat, k: int, batch: int
+) -> tuple[odt.Kernel, int | None]:
+    """
+    Return the exact assignment's kernel for a run's steps, and its block width if tiled.
+
+    A warp form at the width ``_assign_lanes`` picks, or a thread a point; decided once a run,
+    since the steps differ only in which rows they read.
+    """
+    if device.is_cuda and _assigns_by_warp(rows, k, batch * kernel_clustering.ASSIGN_LANES):
+        lanes = _assign_lanes(k, batch, int(rows.shape[1]))
+        return kernel_clustering.ASSIGN_BATCH_LANES[lanes][rows.dtype], lanes
+    return _row_kernel(
+        rows, kernel_clustering.ASSIGN_BATCH_ROWS, kernel_clustering.ASSIGN_BATCH
+    ), None
 
 
 def _batch_sums(rows: odt.Array2dFloat, k: int, max_terms: int) -> _launch.GroupSums:
@@ -1477,3 +1496,18 @@ def _assigns_by_warp(rows: odt.Array2dFloat, k: int, threads: int) -> bool:
     if rows.dtype == wp.float32 and kernel_clustering.row_width(int(rows.shape[1])):
         return threads <= (_LANES_FEW_MAX_THREADS if few else _LANES_MAX_THREADS)
     return not few or threads <= _LANES_GENERIC_FEW_MAX_THREADS
+
+
+def _assign_lanes(k: int, batch: int, d: int) -> int:
+    """Return the lanes a block of the exact assignment's warp form walks ``k`` centroids with."""
+    lanes = kernel_clustering.ASSIGN_LANES
+    for width in kernel_clustering.ASSIGN_LANE_WIDTHS:
+        if 2 * width <= k and batch * width <= _LANES_WIDE_MAX_THREADS:
+            lanes = width
+    if (
+        lanes == kernel_clustering.ASSIGN_LANES
+        and d <= _LANES_SHORT_ROW_MAX_D
+        and k >= max(_LANES_SHORT_ROW_FROM_CLUSTERS, batch // 2)
+    ):
+        lanes = 2 * kernel_clustering.ASSIGN_LANES
+    return lanes

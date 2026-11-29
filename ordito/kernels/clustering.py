@@ -443,8 +443,10 @@ def assign_batch(
     )  # fmt: skip
 
 
-# Lanes of ``assign_batch_lanes``: a warp a batch slot.
+# Lanes of ``assign_batch_lanes``: a warp a batch slot, or a wider block (``ASSIGN_BATCH_LANES``,
+# one kernel a width) where few slots walk many centroids (``clustering._assign_lanes``).
 ASSIGN_LANES = 32
+ASSIGN_LANE_WIDTHS = (32, 64, 128, 256)
 
 
 @wp.kernel(module="unique")
@@ -466,7 +468,8 @@ def assign_batch_lanes(
     # take every ``wp.block_dim()``-th centroid, ``reduce.block_argmin`` keeps the nearest (the
     # lowest index on a tie, as the serial rule), and lane 0 commits. A slot past the step's row
     # count returns whole, so every lane of a working block reaches the reduction. Its own module
-    # (``module="unique"``), launched at ``ASSIGN_LANES``.
+    # (``module="unique"``), launched at ``ASSIGN_LANES``; ``ASSIGN_LANE_KERNELS`` holds a copy a
+    # wider width, each in a module of its own.
     # Device time (RTX 5090, ``float32``, 2026-11-29). Against the generic ``assign_batch``:
     # e-means' batches of 32-4 096 points 0.02-0.94x over d = 3-64 and k = 8-1 024, the thread a
     # point waiting on k d dependent loads with the device mostly idle; on 16 384-32 768-point
@@ -475,6 +478,13 @@ def assign_batch_lanes(
     # points (d = 3, k = 32 excepted: 1.43x at 8 192), 0.54-1.23x at 16 384, 0.98-2.43x at 32 768;
     # with 4 centroids 0.70-0.76x on batches of 32-256 points, 0.94-1.28x at 2 048 and 1.3-8.2x
     # from 4 096. Hence ``clustering._assigns_by_warp``'s thresholds.
+    # Wider blocks (RTX 5090, 2026-11-29, one launch's device time replayed from a graph, another
+    # job on the GPU): where few slots walk many centroids the walk is the cost, k = 1 024 on 32
+    # points 10.2 -> 4.4 us at 256 lanes (d = 3), 30.2 -> 9.7 us (d = 16), k = 4 096 on 512 points
+    # 49 -> 8.4 us; on 2 048-8 192 points the grid is already full and wider loses (d = 3,
+    # k = 256 on 2 048: 5.6 us at 32 lanes, 6.5 at 64, 10.5 at 256), but for d = 3 64 lanes still
+    # wins from k = 1 024 on 2 048 points (10.8 -> 9.2 us) and k = 4 096 on 8 192 (118 -> 86 us).
+    # Hence ``clustering._assign_lanes``.
     t, lane = wp.tid()
     current = step_index(step, out_state)
     if t >= steps[current, STEP_COUNT]:
@@ -488,6 +498,21 @@ def assign_batch_lanes(
             points, steps, current, capture_epoch, row, wp.min(label, k - 1), k, t,
             sums, out_sums, out_counts, out_labels, out_state,
         )  # fmt: skip
+
+
+def _assign_batch_lanes_at(width: int) -> wp.Kernel:
+    """``assign_batch_lanes`` launched at ``width`` lanes, in a module of its own."""
+    if width == ASSIGN_LANES:
+        return assign_batch_lanes
+    return wp.kernel(
+        assign_batch_lanes.func,
+        name=f"assign_batch_lanes{width}",
+        enable_backward=False,
+        module="unique",
+    )
+
+
+ASSIGN_LANE_KERNELS = {width: _assign_batch_lanes_at(width) for width in ASSIGN_LANE_WIDTHS}
 
 
 @wp.kernel
@@ -1421,7 +1446,10 @@ def _register_overloads() -> None:
         for d in _DTYPES
     }
     ASSIGN_BATCH = OverloadTable(assign_batch, assign_signatures)
-    ASSIGN_BATCH_LANES = OverloadTable(assign_batch_lanes, assign_signatures)
+    ASSIGN_BATCH_LANES = {
+        width: OverloadTable(kernel, assign_signatures)
+        for width, kernel in ASSIGN_LANE_KERNELS.items()
+    }
     UPDATE_CENTROIDS = OverloadTable(
         update_centroids,
         {
@@ -1506,7 +1534,8 @@ _register_overloads()
 def _declare_block_dims() -> None:
     """Declare the launch widths of this module's tiled kernels (precompile)."""
     declare_block_dims(revival_candidates, (REVIVAL_LANES,))
-    declare_block_dims(assign_batch_lanes, (ASSIGN_LANES,))
+    for width, kernel in ASSIGN_LANE_KERNELS.items():
+        declare_block_dims(kernel, (width,))
     declare_block_dims(plusplus_block, (PLUSPLUS_BLOCK_SMALL, PLUSPLUS_BLOCK_LARGE))
 
 
