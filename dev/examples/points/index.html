@@ -5254,6 +5254,8 @@
       
         
       
+        
+      
     
     
     
@@ -5313,6 +5315,33 @@
     
   
   points
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/ordito/clustering/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  clustering
 
     
   </span>
@@ -6962,7 +6991,7 @@ bilateral: median distance to the surface 0.000272
 <p><a class="glightbox" data-type="image" href="../../assets/examples/pc11.webp"><img alt="Smoothing a noisy cloud" src="../../assets/examples/pc11.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://www.open3d.org/docs/release/python_api/open3d.geometry.PointCloud.html">Open3D: point cloud filters</a> · <a href="https://pcl.readthedocs.io/projects/tutorials/en/latest/resampling.html">PCL: moving least squares</a></p>
 <h2 id="pc12">DBSCAN clustering</h2>
-<p><a class="autorefs autorefs-internal" title="cluster_labels" href="../../api/ordito/points/#ordito.points.cluster_labels"><code>cluster_labels</code></a> labels each point with its DBSCAN cluster:
+<p><a class="autorefs autorefs-internal" title="dbscan_labels" href="../../api/ordito/clustering/#ordito.clustering.dbscan_labels"><code>dbscan_labels</code></a> labels each point with its DBSCAN cluster:
 a point with at least <code>min_points</code> others within <code>radius</code> is a core point, core points
 within reach of each other share a cluster, the points they reach join it, and the rest are
 noise (<code>-1</code>). The labels are Open3D's <code>cluster_dbscan</code> labels, cluster numbers included, not
@@ -6983,7 +7012,7 @@ the radius of a part, where they are border points of its cluster.</p>
 <span class="n">cloud</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">vstack</span><span class="p">([</span><span class="n">samples</span><span class="p">,</span> <span class="n">strays</span><span class="p">])</span>
 <span class="n">points</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">cloud</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
 
-<span class="n">labels</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">cluster_labels</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">radius</span><span class="o">=</span><span class="mf">0.025</span><span class="p">,</span> <span class="n">min_points</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
+<span class="n">labels</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">clustering</span><span class="o">.</span><span class="n">dbscan_labels</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">radius</span><span class="o">=</span><span class="mf">0.025</span><span class="p">,</span> <span class="n">min_points</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">labels</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2"> clusters, </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">labels</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="si">}</span><span class="s2"> noise points"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"strays labelled noise: </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">labels</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">samples</span><span class="p">)</span><span class="w"> </span><span class="p">:]</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="si">:</span><span class="s2">.0%</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 

@@ -5253,6 +5253,8 @@
       
         
       
+        
+      
     
     
     
@@ -5315,6 +5317,33 @@
     
   
   points
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/ordito/clustering/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  clustering
 
     
   </span>
@@ -6826,8 +6855,12 @@ print is checked, so the output shown is the output you will get.</p>
 <td><a class="autorefs autorefs-internal" title="point_covariances" href="../api/ordito/points/#ordito.points.point_covariances"><code>points.point_covariances</code></a>, <a class="autorefs autorefs-internal" title="point_frames" href="../api/ordito/points/#ordito.points.point_frames"><code>point_frames</code></a></td>
 </tr>
 <tr>
-<td>cluster a point cloud</td>
-<td><a class="autorefs autorefs-internal" title="cluster_labels" href="../api/ordito/points/#ordito.points.cluster_labels"><code>points.cluster_labels</code></a> (DBSCAN, Euclidean clusters)</td>
+<td>cluster a point cloud by density</td>
+<td><a class="autorefs autorefs-internal" title="dbscan_labels" href="../api/ordito/clustering/#ordito.clustering.dbscan_labels"><code>clustering.dbscan_labels</code></a> (DBSCAN, Euclidean clusters)</td>
+</tr>
+<tr>
+<td>k-means of points in any dimension</td>
+<td><a class="autorefs autorefs-internal" title="kmeans" href="../api/ordito/clustering/#ordito.clustering.kmeans"><code>clustering.kmeans</code></a> (e-means, o-means for thousands of clusters, Lloyd's iteration), from <a class="autorefs autorefs-internal" title="kmeans_plusplus" href="../api/ordito/clustering/#ordito.clustering.kmeans_plusplus"><code>kmeans_plusplus</code></a> seeds or random points; label new points: <a class="autorefs autorefs-internal" title="nearest_centroid" href="../api/ordito/clustering/#ordito.clustering.nearest_centroid"><code>nearest_centroid</code></a></td>
 </tr>
 <tr>
 <td>boundary points of a cloud</td>
@@ -6895,7 +6928,7 @@ print is checked, so the output shown is the output you will get.</p>
 </tr>
 <tr>
 <td>embed vertices in spectral space, or segment a mesh into parts</td>
-<td><a class="autorefs autorefs-internal" title="spectral_embedding" href="../api/ordito/spectral/#ordito.spectral.spectral_embedding"><code>spectral.spectral_embedding</code></a>, <a class="autorefs autorefs-internal" title="spectral_clustering" href="../api/ordito/spectral/#ordito.spectral.spectral_clustering"><code>spectral_clustering</code></a></td>
+<td><a class="autorefs autorefs-internal" title="spectral_embedding" href="../api/ordito/spectral/#ordito.spectral.spectral_embedding"><code>spectral.spectral_embedding</code></a>, <a class="autorefs autorefs-internal" title="spectral_clustering" href="../api/ordito/clustering/#ordito.clustering.spectral_clustering"><code>clustering.spectral_clustering</code></a></td>
 </tr>
 <tr>
 <td>geodesic distance</td>
@@ -7053,7 +7086,7 @@ print is checked, so the output shown is the output you will get.</p>
 </tr>
 <tr>
 <td><a href="../api/ordito/spectral/">spectral</a></td>
-<td>The Laplacian's eigenpairs, and the heat and wave kernel signatures, spectral embeddings and spectral clustering built on them.</td>
+<td>The Laplacian's eigenpairs, and the heat and wave kernel signatures and spectral embeddings built on them.</td>
 </tr>
 </tbody>
 </table>
@@ -7146,7 +7179,11 @@ print is checked, so the output shown is the output you will get.</p>
 <tbody>
 <tr>
 <td><a href="../api/ordito/points/">points</a></td>
-<td>Point-cloud geometry: plane and line fits, covariance, normals and their orientation, local triangulations, smoothing, clustering, outliers, down-sampling, convex hull, visibility.</td>
+<td>Point-cloud geometry: plane and line fits, covariance, normals and their orientation, local triangulations, smoothing, outliers, down-sampling, convex hull, visibility.</td>
+</tr>
+<tr>
+<td><a href="../api/ordito/clustering/">clustering</a></td>
+<td>Clustering: k-means in any dimension (e-means, o-means, Lloyd's iteration) and its k-means++ seeding, spectral clustering of a mesh, DBSCAN.</td>
 </tr>
 <tr>
 <td><a href="../api/ordito/sample/">sample</a></td>
