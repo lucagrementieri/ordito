@@ -82,6 +82,7 @@ from ordito.kernels.reduce import (
     GroupSumPass,
     block_max,
     block_sum,
+    group_sum_adding_pass,
     group_sum_field,
     group_sum_from_words,
     group_sum_words,
@@ -3889,7 +3890,7 @@ def scatter_normal_and_area_sums(
     normal, area = face_normals_and_area(vertices, faces, f)
     value = normal * area
     add_to_face_corners(out_normal_sums, sums, faces, f, value, value, value)
-    if sums.words.shape[0] == 0 or sums.phase != 0:
+    if group_sum_adding_pass(sums) != 0:
         exact = wp.float64(area)
         add_corner_triple(out_area_sums, faces, f, exact, exact, exact)
 

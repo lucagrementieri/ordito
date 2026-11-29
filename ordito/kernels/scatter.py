@@ -23,6 +23,7 @@ from ordito.kernels.reduce import (
     GroupSumPass,
     add_group_sum_term,
     block_sum,
+    group_sum_adding_pass,
     group_sum_field,
     group_sum_group_field,
     group_sum_term,
@@ -1044,7 +1045,7 @@ def scatter_face_vectors_sum_and_valence(
             vertex = faces[f * 3 + j]
             for c in range(n):
                 group_sum_term(sums, vertex * n + c, wp.float64(value[c]))
-            if sums.phase == 1:
+            if group_sum_adding_pass(sums) != 0:
                 wp.atomic_add(out_valence, vertex, wp.float32(1.0))
 
 
