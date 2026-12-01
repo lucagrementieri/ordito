@@ -7390,7 +7390,12 @@ included. The Warp modules importing ordito creates (sparse, geometry) are liste
 <span class="normal">313</span>
 <span class="normal">314</span>
 <span class="normal">315</span>
-<span class="normal">316</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kernel_variants</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">]]:</span>
+<span class="normal">316</span>
+<span class="normal">317</span>
+<span class="normal">318</span>
+<span class="normal">319</span>
+<span class="normal">320</span>
+<span class="normal">321</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">kernel_variants</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">]]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    List every Warp module ordito launches, with the CUDA launch widths it is built at.</span>
 
@@ -7428,7 +7433,12 @@ included. The Warp modules importing ordito creates (sparse, geometry) are liste
         <span class="n">build</span><span class="p">()</span>
     <span class="n">variants</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">module</span> <span class="ow">in</span> <span class="n">_warp_modules</span><span class="p">()</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-        <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">ordito</span><span class="o">.</span><span class="n">kernels</span><span class="o">.</span><span class="n">WARP_MODULES_BEFORE_ORDITO</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">_compilable</span><span class="p">(</span><span class="n">module</span><span class="p">):</span>
+        <span class="c1"># A module is compiled when it has a kernel: a concrete one, or a generic one with</span>
+        <span class="c1"># overloads.</span>
+        <span class="n">compilable</span> <span class="o">=</span> <span class="nb">any</span><span class="p">(</span>
+            <span class="ow">not</span> <span class="n">kernel</span><span class="o">.</span><span class="n">is_generic</span> <span class="ow">or</span> <span class="n">kernel</span><span class="o">.</span><span class="n">overloads</span> <span class="k">for</span> <span class="n">kernel</span> <span class="ow">in</span> <span class="n">module</span><span class="o">.</span><span class="n">kernels</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">ordito</span><span class="o">.</span><span class="n">kernels</span><span class="o">.</span><span class="n">WARP_MODULES_BEFORE_ORDITO</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">compilable</span><span class="p">:</span>
             <span class="k">continue</span>
         <span class="n">widths</span> <span class="o">=</span> <span class="p">{</span><span class="nb">int</span><span class="p">(</span><span class="n">module</span><span class="o">.</span><span class="n">options</span><span class="p">[</span><span class="s2">"block_dim"</span><span class="p">])}</span>
         <span class="n">widths</span> <span class="o">|=</span> <span class="n">kernel_array</span><span class="o">.</span><span class="n">LAUNCH_BLOCK_DIMS</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="nb">set</span><span class="p">())</span>
