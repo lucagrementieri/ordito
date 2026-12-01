@@ -1560,7 +1560,11 @@ def smoothing_direction(
     norm_slot: wp.int32,
     out_direction: wp.array2d[wp.float64],
 ) -> None:
-    # The next conjugate direction, ``z + beta p`` with ``beta = (r' . z') / (r . z)``.
+    # The next conjugate direction, ``z + beta p`` with ``beta = (r' . z') / (r . z)``. Declined
+    # (2026-12-01): folding it into the next ``smoothing_apply``, which would form ``z + beta p``
+    # at every neighbour it reads (gather-form fusion). Not issuing this launch at all left
+    # ``low_distortion_parametrization`` at 0.999-1.014x on ``hemisphere``, ``saddle``, bunny and
+    # dragon (CUDA): it hides behind the device work around it, so no fold of it can pay.
     v = wp.int32(wp.tid())
     ratio = step_ratio(partials[norm_slot + 1], partials[norm_slot])
     store_chart_point(
