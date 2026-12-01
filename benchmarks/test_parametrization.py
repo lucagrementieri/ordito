@@ -550,6 +550,12 @@ def test_lscm(bench_case: BenchCase) -> None:
     backward error 1.7e-8), so its result is kept. A factorization prepared on a ``Trimesh``
     (``FixedVertexSolver.factor("lscm", pins)``, 11-18 ms once) makes each later call with the same
     pins 0.30-0.39 ms: 22x / 50x / 40x / 114x the one-shot iteration on the four meshes.
+
+    **Declined (2026-12-01): ordering the free vertices and factoring the interleaved ``(u, v)``
+    system as their pattern's 2 x 2 expansion** (``cholesky.sparse_cholesky_expanded``) in place of
+    an ordering of the stacked system's own ``2 n`` rows: the same fill (within 0.5 %), but
+    1.10-1.23x the build on ``saddle_small`` / ``saddle`` / ``hemisphere`` (CUDA): deriving the
+    expansion's analysis costs more than the native ordering of twice the rows saves.
     """
     if bench_case.kind == "pymeshlab":  # MeshLab picks its own pins; there is no pin set to pass
         bench_case.run(

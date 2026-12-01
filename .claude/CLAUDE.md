@@ -977,6 +977,13 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
 
 - **Mesh visuals, atlas packing** (2026-11-24): `Trimesh.__add__` of two meshes with different
   materials drops the material with a warning where trimesh packs the images into one atlas.
+- **The factored solve's phase split** (2026-12-01): five latency-bound phases a level, alike in
+  cost; a whole-row dot a thread on the narrow lower levels would drop their partials' finalize
+  (bound 0.57x for both finalizes, fusing alone ~10 %). Changes every factored solve's rounding:
+  the user's call. Numbers in `reference/component-status.md` (16.16).
+- **`slim_parametrization(init="free")` on a single-level mesh orders one pattern twice**
+  (2026-12-01): `_proximal_arap` built `expandable` (at par) could serve `slim`, ~2.4 ms of
+  `saddle_small`'s 18.6 ms; moves the free chart by rounding.
 - **A Class C pair an option could make Class A**, by porting the reference's algorithm:
   `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported
   (`marching_cubes(method="openvdb")`, Class A) and whose OpenVDB `meshToLevelSet` band field is
