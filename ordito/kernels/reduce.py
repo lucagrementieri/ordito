@@ -745,19 +745,6 @@ def raise_group_sum_field(sums: GroupSumPass, group: wp.int32, field: wp.int32) 
 
 
 @wp.func
-def round_shift_right(mantissa: wp.uint64, shift: wp.int32) -> wp.uint64:
-    # ``rint(mantissa / 2^shift)``, ties to even, for ``shift >= 1`` and ``mantissa < 2^53``; a
-    # shift past 63 is clamped (the quotient is 0 and the remainder below half either way).
-    s = wp.min(shift, 63)
-    quotient = mantissa >> wp.uint64(s)
-    remainder = mantissa & ((wp.uint64(1) << wp.uint64(s)) - wp.uint64(1))
-    half = wp.uint64(1) << wp.uint64(s - 1)
-    if remainder > half or (remainder == half and (quotient & wp.uint64(1)) != wp.uint64(0)):
-        quotient += wp.uint64(1)
-    return quotient
-
-
-@wp.func
 def group_sum_words(
     value: wp.float64, field: wp.int32, headroom: wp.int32, two_words: wp.int32
 ) -> wp.vec2l:
@@ -782,7 +769,14 @@ def group_sum_words(
         high = mantissa >> wp.uint64(width - shift)
         low = (mantissa << wp.uint64(shift)) & mask
     else:
-        rounded = round_shift_right(mantissa, -shift)
+        # ``rint(mantissa / 2^-shift)``, ties to even (``mantissa < 2^53``); a shift past 63 is
+        # clamped (the quotient is 0 and the remainder below half either way).
+        down = wp.min(-shift, 63)
+        rounded = mantissa >> wp.uint64(down)
+        remainder = mantissa & ((wp.uint64(1) << wp.uint64(down)) - wp.uint64(1))
+        half = wp.uint64(1) << wp.uint64(down - 1)
+        if remainder > half or (remainder == half and (rounded & wp.uint64(1)) != wp.uint64(0)):
+            rounded += wp.uint64(1)
         high = rounded >> wp.uint64(width)
         low = rounded & mask
     signed_high = wp.int64(high)
@@ -2869,14 +2863,14 @@ def outer_sum_chunk(
 # The chunked-fold skeleton -- walk ``tile_chunk``/``outer_sum_chunk``'s share, then commit the
 # packed block sum -- recurs at several call sites (``points.centered_covariance``,
 # ``points.neighbor_distance_moments``, ``measures.moment_integrals``,
-# ``registration.accumulate_procrustes_moments`` / ``accumulate_point_to_plane``, ``homology``'s
-# two counters). The commit tail is shared (``commit_block_sum``, one packed reduction per block);
-# the loops are deliberately not. Each folds a different fixed component count, and the bodies
-# differ in more than the count: ``moment_integrals`` takes its chunk width as a launch argument
-# because its per-element arithmetic has a real occupancy crossover, and
-# ``homology.dual_candidate_mask`` and ``points.neighbor_distance_moments`` fold narrower than
-# ``ITEMS_PER_BLOCK_1D`` because they also write per element. What *is* shared is already
-# factored: ``tile_chunk`` and the clamp rule it documents, which is the part that goes wrong.
+# ``registration.accumulate_procrustes_moments`` / ``accumulate_point_to_plane``, ``homology``'s two
+# counters). The commit tail is shared (``commit_block_sum``, one packed reduction per block); the
+# loops are deliberately not. Each folds a different fixed component count, and the bodies differ in
+# more than the count: ``moment_integrals`` takes its chunk width as a launch argument because its
+# per-element arithmetic has a real occupancy crossover, and ``homology.guards_and_dual_candidates``
+# and ``points.neighbor_distance_moments`` fold narrower than ``ITEMS_PER_BLOCK_1D`` because they
+# also write per element. What *is* shared is already factored: ``tile_chunk`` and the clamp rule it
+# documents, which is the part that goes wrong.
 
 
 @wp.func
@@ -3130,25 +3124,6 @@ def radix_select_bin(
 
 
 @wp.func
-def radix_select_close(
-    lane: wp.int32,
-    width: wp.int32,
-    seed_rank: wp.int32,
-    hist: wp.array[wp.int32],
-    state: wp.array[wp.uint64],
-) -> None:
-    # A pass's last block: append the digit holding the rank still sought (``seed_rank`` on the
-    # first pass, a negative one on every later pass, which reads the state's) and keep the rank
-    # within it and its bin's count.
-    rank = wp.where(seed_rank >= 0, seed_rank, wp.int32(state[SELECT_RANK]))
-    digit, within, run = radix_select_digit(lane, rank, hist)
-    if lane == 0:
-        state[SELECT_PREFIX] = (state[SELECT_PREFIX] << wp.uint64(width)) | wp.uint64(digit)
-        state[SELECT_RANK] = wp.uint64(within)
-        state[SELECT_RUN] = wp.uint64(run)
-
-
-@wp.func
 def ordered_int32_key(x: wp.int32) -> wp.uint64:
     return wp.uint64(wp.cast(x, wp.uint32) ^ UINT32_SIGN_BIT)
 
@@ -3197,7 +3172,15 @@ def _radix_select_pass(name: str, dtype: Any, key: wp.Function) -> wp.Kernel:
                 peer_counted_add(hist, b)
         n_blocks = (n + RADIX_SELECT_ITEMS_PER_BLOCK - 1) // RADIX_SELECT_ITEMS_PER_BLOCK
         if last_atomic_block(lane, ticket, n_blocks) != 0:
-            radix_select_close(lane, width, seed_rank, hist, state)
+            # The last block appends the digit holding the rank still sought (``seed_rank`` on the
+            # first pass, a negative one on every later pass, which reads the state's) and keeps
+            # the rank within it and its bin's count.
+            rank = wp.where(seed_rank >= 0, seed_rank, wp.int32(state[SELECT_RANK]))
+            digit, within, run = radix_select_digit(lane, rank, hist)
+            if lane == 0:
+                state[SELECT_PREFIX] = (state[SELECT_PREFIX] << wp.uint64(width)) | wp.uint64(digit)
+                state[SELECT_RANK] = wp.uint64(within)
+                state[SELECT_RUN] = wp.uint64(run)
 
     radix_select_pass.__annotations__["values"] = wp.array[dtype]
     return wp.kernel(radix_select_pass, name=name)

@@ -72,6 +72,7 @@ Not supported inside kernels and `@wp.func`s: lambdas, comprehensions, sets, dic
 - Never let `ruff check --fix` strip the constructor (it rewrites `int(0)` to `0`); legacy spellings carry `# noqa: UP018, RUF046`.
 - An accumulator initialized from a **module-level constant** (`best = wp.float64(_DBL_MAX)`) *is* that constant's codegen variable: the loop rewrites it and a later comparison with the constant reads `best < best`. Initialize from a computed expression: `wp.float64(_DBL_MAX) + wp.float64(0.0)`.
 - Never change a compile-time constant's type in kernel scope (an unrolled `for side in range(6)` variable or a module constant passed to `wp.uint64(...)`): the cast rewrites the constant's variable where it stands and earlier reads see it unset (release builds hide it, `-O0` reads garbage). Cast a variable derived from it (`f = wp.int32(side)`, then `wp.uint64(f)`), or give the other type its own module constant.
+- A module constant first read in both arms of an `if`/`else` nested in another block is merged into a variable computed inside that block; a read of the constant after the block, on a path that skipped it, sees it unset (CPU garbage, CUDA may hide it). Keep the halves of a kernel as `if`/`else` rather than `if ...: return`, or read the constant before the nested branch. Watch for it when inlining a `@wp.func`.
 - When a branch never fires, read the generated `.cpp`.
 
 ---

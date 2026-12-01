@@ -390,8 +390,8 @@ def substitute_panel(
     # Forward substitution of ``target[target_base + j]``, ``j`` in ``[first, last)``, against the
     # factored panel's own lower triangle, in place, the solved entries held in registers. Entries
     # below ``start`` are left alone and enter the later rows as zero: a solve-block column ``c``
-    # of ``L11^-1`` is zero above its diagonal. ``panel_row`` calls it for a row of the front
-    # below the panel (``target`` the front itself) and for a column of the solve block.
+    # of ``L11^-1`` is zero above its diagonal. ``factor_front_panels`` calls it for a row of the
+    # front below the panel (``target`` the front itself) and for a column of the solve block.
     values = panel_vector()
     for q1 in range(PANEL):
         j = first + wp.int32(q1)
@@ -402,41 +402,6 @@ def substitute_panel(
                     total -= values[q2] * fronts[front_index(base, m64, j, first + wp.int32(q2))]
             values[q1] = total / fronts[front_index(base, m64, j, j)]
             target[target_base + wp.int64(j)] = values[q1]
-
-
-@wp.func
-def panel_row(
-    k: wp.int32,
-    panel: wp.int32,
-    rows_below: wp.int32,
-    t: wp.int32,
-    front_offset: wp.array[wp.int64],
-    ncol: wp.array[wp.int32],
-    front_size: wp.array[wp.int32],
-    block_offset: wp.array[wp.int64],
-    fronts: wp.array[wp.float64],
-    blocks: wp.array[wp.float64],
-) -> None:
-    # After front ``k``'s panel ``panel`` is factored, its entry ``t``: a row below the panel's
-    # diagonal block (``L[i, panel] = A[i, panel] L_pp^-T``, forward substitution against the
-    # factored block) and, past ``rows_below``, a solve-block column (the panel rows' own
-    # triangle). Both are ``substitute_panel``; no entry reads another's.
-    first, last = panel_span(ncol[k], panel)
-    if last <= first:
-        return
-    size = front_size[k]
-    base = front_offset[k]
-    m64 = wp.int64(size)
-    if t >= rows_below:
-        c = t - rows_below
-        if c < last:
-            substitute_panel(base, m64, first, last, c, fronts, blocks,
-                             block_offset[k] + wp.int64(c) * m64)  # fmt: skip
-        return
-    row = last + t
-    if row >= size:
-        return
-    substitute_panel(base, m64, first, last, first, fronts, fronts, front_index(base, m64, row, 0))
 
 
 # In a module of its own: its tile solves link MathDx objects from Warp's link-time cache, which
@@ -509,7 +474,7 @@ def panel_rows_inverse(
     fronts: wp.array[wp.float64],
     blocks: wp.array[wp.float64],
 ) -> None:
-    # ``panel_row`` after ``factor_panel_tiled``: a row below the panel is ``A[i, panel]
+    # The panel's rows after ``factor_panel_tiled``: a row below the panel is ``A[i, panel]
     # L_pp^-T`` and a solve-block column's panel rows ``L_pp^-1 x``, both products with the
     # panel's inverse (its upper triangle zero). One lane an entry, ``PANEL`` rows a block of
     # ``PANEL * PANEL`` lanes (launched over ``(front, row group)``): every lane reads its row
@@ -663,15 +628,6 @@ UPDATE_TILES_BLOCK_DIM = 32
 
 
 @wp.func
-def update_tiles(span: wp.int32, last: wp.int32) -> wp.int32:
-    # ``update_panel_tiles``' threads for a front with ``span`` rows below a panel ending at column
-    # ``last``: the tiles of the trailing lower triangle, then the solve block's rows below the
-    # panel by its ``last`` columns (``schedule_work`` sizes a level's launch with it).
-    rows = (span + UPDATE_TILE - 1) // UPDATE_TILE
-    return rows * (rows + 1) // 2 + rows * ((last + UPDATE_TILE - 1) // UPDATE_TILE)
-
-
-@wp.func
 def panel_tile_product(
     a_source: wp.array[wp.float64],
     a_start: wp.int64,
@@ -805,9 +761,18 @@ def factor_front_panels(
         if last > first:
             factor_columns(base, size, last, first, last, lane, wp.block_dim(), out_fronts,
                            out_status)  # fmt: skip
+            # The panel's rows: a row below its diagonal block (``L[i, panel] = A[i, panel]
+            # L_pp^-T``, forward substitution against the factored block) and, past
+            # ``rows_below``, a solve-block column (the panel rows' own triangle). No entry reads
+            # another's.
             for t in range(rows_below + last):
-                panel_row(k, panel, rows_below, t, front_offset, ncol, front_size, block_offset,
-                          out_fronts, out_blocks)  # fmt: skip
+                if t >= rows_below:
+                    c = t - rows_below
+                    substitute_panel(base, m64, first, last, c, out_fronts, out_blocks,
+                                     block + wp.int64(c) * m64)  # fmt: skip
+                elif last + t < size:
+                    substitute_panel(base, m64, first, last, first, out_fronts, out_fronts,
+                                     front_index(base, m64, last + t, 0))  # fmt: skip
             for row in range(last, size):
                 for column in range(last, row + 1):
                     target = front_index(base, m64, row, column)
@@ -836,10 +801,10 @@ def factor_level_panels(
     out_status: wp.array[wp.int32],
 ) -> None:
     # A level's every panel on the CPU device, one block (of one lane there) a front: each panel's
-    # diagonal block (``factor_columns``), its rows (``panel_row``) and its update (the products
-    # ``update_panel_entries`` subtracts, over the trailing lower triangle alone) in turn. A front's
-    # entries of one step neither read nor write another front's, nor read what another entry of
-    # the step writes, so walking them in turn is the CUDA path's step launches
+    # diagonal block (``factor_columns``), its rows (``substitute_panel``) and its update (the
+    # products ``update_panel_entries`` subtracts, over the trailing lower triangle alone) in turn.
+    # A front's entries of one step neither read nor write another front's, nor read what another
+    # entry of the step writes, so walking them in turn is the CUDA path's step launches
     # (``factor_panel_tiled``, ``panel_rows_inverse``, ``update_panel_*``) at one launch a level.
     # ``out_fronts`` and ``out_blocks`` are factored in place.
     b, lane = wp.tid()
@@ -965,16 +930,6 @@ def chunk_dot(
 
 
 @wp.func
-def forward_row_local(
-    target: wp.int32, first: wp.int32, width: wp.int32, row_offset: wp.int32
-) -> wp.int32:
-    # A solve-block row's index in its block, from the target ``forward_row_entry`` wrote: a
-    # column's forward entry ``first + r``, or a lower row's contribution ``-1 - pair`` with
-    # ``pair = row_offset + r - width``.
-    return wp.where(target >= 0, target - first, width + (-1 - target) - row_offset)
-
-
-@wp.func
 def forward_gather_row(
     level_rows: wp.array[wp.int32],
     rhs: wp.array[wp.float64],
@@ -1000,74 +955,6 @@ def forward_gather_row(
     if pinned[i] != 0:
         value = wp.float64(0.0)
     out_gathered[column * n + i] = value
-
-
-@wp.func
-def store_forward_row(
-    value: wp.float64,
-    target: wp.int32,
-    n: wp.int32,
-    n_pairs: wp.int32,
-    column: wp.int32,
-    out_forward: wp.array[wp.float64],
-    out_pair_values: wp.array[wp.float64],
-) -> None:
-    # A solve-block row's sum: a diagonal-block row is the forward solution's entry; a lower row
-    # is a contribution to an ancestor (``-1 - pair``).
-    if target >= 0:
-        out_forward[column * n + target] = value
-    else:
-        out_pair_values[wp.int64(column) * wp.int64(n_pairs) + wp.int64(-1 - target)] = value
-
-
-@wp.func
-def backward_chunk(
-    blocks: wp.array[wp.float64],
-    block: wp.int64,
-    first: wp.int32,
-    ncol: wp.int32,
-    size: wp.int32,
-    start: wp.int32,
-    row_start: wp.int32,
-    rows: wp.array[wp.int32],
-    forward: wp.array[wp.float64],
-    solution: wp.array[wp.float64],
-    offset: wp.int32,
-) -> wp.float64:
-    # ``CHUNK`` entries from ``first`` of one solve-block column, transposed, against its
-    # supernode's forward entries and its ancestors' finished solution entries, in four
-    # independent accumulators.
-    acc = wp.vec4d()
-    for kk in range(CHUNK):
-        k = first + wp.int32(kk)
-        if k < ncol:
-            acc[wp.int32(kk) % 4] += blocks[block + wp.int64(k)] * forward[offset + start + k]
-        elif k < size:
-            acc[wp.int32(kk) % 4] += (
-                blocks[block + wp.int64(k)] * solution[offset + rows[row_start + k - ncol]]
-            )
-    return (acc[0] + acc[1]) + (acc[2] + acc[3])
-
-
-@wp.func
-def store_backward_entry(
-    value: wp.float64,
-    i: wp.int32,
-    pinned: wp.array[wp.int32],
-    perm: wp.array[wp.int32],
-    refined: wp.array[wp.float64],
-    n: wp.int32,
-    column: wp.int32,
-    out_correction: wp.array[wp.float64],
-) -> None:
-    # Entry ``i`` of the correction (in elimination order, which the next level's backward tasks
-    # read), also added to the refined solution at its operator row: every row is finished by
-    # exactly one level, so this is the whole correction's scatter.
-    if pinned[i] != 0:
-        value = wp.float64(0.0)
-    out_correction[column * n + i] = value
-    target = column * n + perm[i]
-    refined[target] = refined[target] + value
 
 
 # The forward sweep's gather a level at a time: one level's rows (``[start, start + count)`` of
@@ -1138,7 +1025,9 @@ def forward_row(
     width = ncol[k]
     first = c0[k]
     target = row_target[t]
-    row = forward_row_local(target, first, width, row_offsets[k])
+    # The row's index in its block, from its target: a column's forward entry ``first + r``, or
+    # a lower row's contribution ``-1 - pair`` with ``pair = row_offset + r - width``.
+    row = wp.where(target >= 0, target - first, width + (-1 - target) - row_offsets[k])
     base = block_offset[k]
     offset = column * n + first
     value = wp.float64(0.0)
@@ -1150,7 +1039,12 @@ def forward_row(
         )  # fmt: skip
     value = warp_group_sum_float(lanes, value)
     if live == 1 and lane == 0:
-        store_forward_row(value, target, n, n_pairs, column, out_forward, out_pair_values)
+        # A diagonal-block row is the forward solution's entry; a lower row is a contribution to
+        # an ancestor (``-1 - pair``).
+        if target >= 0:
+            out_forward[column * n + target] = value
+        else:
+            out_pair_values[wp.int64(column) * wp.int64(n_pairs) + wp.int64(-1 - target)] = value
 
 
 @wp.func
@@ -1188,15 +1082,34 @@ def backward_column(
     size = front_size[k]
     # Column ``i - first`` of the solve block, column-major with ``size`` rows.
     block = block_offset[k] + wp.int64(i - first) * wp.int64(size)
+    offset = column * n
     value = wp.float64(0.0)
     for c in range(row_first[t] + lane, row_count[t] * live, lanes):
-        value += backward_chunk(
-            blocks, block, c * CHUNK, width, size, first, row_offsets[k], rows, forward,
-            out_correction, column * n,
-        )  # fmt: skip
+        # ``CHUNK`` entries of the solve-block column, transposed, against the supernode's
+        # forward entries and its ancestors' finished solution entries, in four independent
+        # accumulators.
+        chunk_first = c * CHUNK
+        acc = wp.vec4d()
+        for kk in range(CHUNK):
+            kc = chunk_first + wp.int32(kk)
+            if kc < width:
+                acc[wp.int32(kk) % 4] += blocks[block + wp.int64(kc)] * forward[offset + first + kc]
+            elif kc < size:
+                acc[wp.int32(kk) % 4] += (
+                    blocks[block + wp.int64(kc)]
+                    * out_correction[offset + rows[row_offsets[k] + kc - width]]
+                )
+        value += (acc[0] + acc[1]) + (acc[2] + acc[3])
     value = warp_group_sum_float(lanes, value)
     if live == 1 and lane == 0:
-        store_backward_entry(value, i, pinned, perm, refined, n, column, out_correction)
+        # Entry ``i`` of the correction (in elimination order, which the next level's backward
+        # tasks read), also added to the refined solution at its operator row: every row is
+        # finished by exactly one level, so this is the whole correction's scatter.
+        if pinned[i] != 0:
+            value = wp.float64(0.0)
+        out_correction[offset + i] = value
+        target = offset + perm[i]
+        refined[target] = refined[target] + value
 
 
 # The triangular solve a level at a time on CUDA: each launch runs one level's rows of one sweep
@@ -1707,58 +1620,6 @@ DISSECTION_DEPTH = wp.int32(1)
 DISSECTION_DENSE_TAG = wp.int32(-2)
 
 
-@wp.func
-def dissection_task(
-    segment_start: wp.array[wp.int32], tasks: wp.array[wp.int32], chunk: wp.int32, t: wp.int32
-) -> tuple[wp.int32, wp.int32, wp.int32]:
-    # Task ``t``'s segment and its ``[begin, end)`` positions: each segment's positions in
-    # ``chunk``-sized tasks, numbered segment by segment. ``tasks`` is the second half of the
-    # depth's table, scanned with the starts, so each entry carries the live count in front.
-    shifted = t + live_count(segment_start)
-    s = offset_owner(tasks, shifted)
-    begin = segment_start[s] + chunk * (shifted - tasks[s])
-    return s, begin, wp.min(begin + chunk, segment_start[s + 1])
-
-
-@wp.func
-def segment_axis(
-    order: wp.array[wp.int32],
-    coordinates: wp.array[wp.vec3],
-    segment_start: wp.array[wp.int32],
-    tasks: wp.array[wp.int32],
-    partials: wp.array[moment_vector],
-    s: wp.int32,
-) -> tuple[wp.vec3d, wp.vec3d]:
-    # A non-empty segment's centroid and the principal axis of its covariance (the eigenvector of
-    # the largest eigenvalue), from its tasks' partial moments summed in task order.
-    live = live_count(segment_start)
-    m = moment_vector()
-    for t in range(tasks[s], tasks[s + 1]):
-        m += partials[t - live]
-    count = wp.float64(segment_start[s + 1] - segment_start[s])
-    mean = wp.vec3d(m[0], m[1], m[2]) / count
-    covariance = wp.mat33d(
-        m[3], m[4], m[5],
-        m[4], m[6], m[7],
-        m[5], m[7], m[8],
-    ) / count - wp.outer(mean, mean)  # fmt: skip
-    # The eigenvectors in ``float32`` from the ``float64`` covariance: the axis only orients the
-    # split, and a ``float64`` ``eig3`` -- an iteration of square roots and divisions at a
-    # sixty-fourth of the ``float32`` rate on this class of device -- was most of a depth.
-    scale = wp.max(wp.max(covariance[0, 0], covariance[1, 1]), covariance[2, 2])
-    reduced = wp.mat33(covariance / wp.where(scale > wp.float64(0.0), scale, wp.float64(1.0)))
-    vectors, values = wp.eig3(reduced)
-    best = wp.int32(0)
-    for q in range(1, 3):
-        if values[q] > values[best]:
-            best = wp.int32(q)
-    centre = segment_reference(order, coordinates, segment_start[s]) + mean
-    axis = wp.vec3d(
-        wp.float64(vectors[0, best]), wp.float64(vectors[1, best]), wp.float64(vectors[2, best])
-    )
-    return centre, axis
-
-
 @wp.kernel
 def dissection_partials(
     order: wp.array[wp.int32],
@@ -1779,12 +1640,19 @@ def dissection_partials(
     #
     # The block storing a segment's last partial (``take_ticket`` on the segment's slot of the
     # zeroed ``tickets``, which it clears again for the next depth) forms the segment's centre and
-    # axis from them in task order (``segment_axis``), so the axes need no launch of their own. An
+    # axis from them in task order, so the axes need no launch of their own. An
     # empty segment slot has no task, so its centre and axis are not written.
     t, lane = wp.tid()
-    if t + live_count(segment_start) >= tasks[tasks.shape[0] - 1]:
+    live = live_count(segment_start)
+    shifted = t + live
+    if shifted >= tasks[tasks.shape[0] - 1]:
         return
-    s, begin, end = dissection_task(segment_start, tasks, chunk, t)
+    # Task ``t``'s segment and its ``[begin, end)`` positions: each segment's positions in
+    # ``chunk``-sized tasks, numbered segment by segment. ``tasks`` is the second half of the
+    # depth's table, scanned with the starts, so each entry carries the live count in front.
+    s = offset_owner(tasks, shifted)
+    begin = segment_start[s] + chunk * (shifted - tasks[s])
+    end = wp.min(begin + chunk, segment_start[s + 1])
     reference = segment_reference(order, coordinates, segment_start[s])
     m = moment_vector()
     p = begin + lane
@@ -1809,9 +1677,33 @@ def dissection_partials(
         return
     tickets[s] = 0
     if segment_start[s + 1] > segment_start[s]:
-        centre, axis = segment_axis(order, coordinates, segment_start, tasks, out_partials, s)
-        out_centre[s] = centre
-        out_axis[s] = axis
+        # The non-empty segment's centroid and the principal axis of its covariance (the
+        # eigenvector of the largest eigenvalue), from its tasks' partial moments summed in task
+        # order.
+        sums = moment_vector()
+        for task in range(tasks[s], tasks[s + 1]):
+            sums += out_partials[task - live]
+        count = wp.float64(segment_start[s + 1] - segment_start[s])
+        mean = wp.vec3d(sums[0], sums[1], sums[2]) / count
+        covariance = wp.mat33d(
+            sums[3], sums[4], sums[5],
+            sums[4], sums[6], sums[7],
+            sums[5], sums[7], sums[8],
+        ) / count - wp.outer(mean, mean)  # fmt: skip
+        # The eigenvectors in ``float32`` from the ``float64`` covariance: the axis only orients
+        # the split, and a ``float64`` ``eig3`` -- an iteration of square roots and divisions at a
+        # sixty-fourth of the ``float32`` rate on this class of device -- was most of a depth.
+        scale = wp.max(wp.max(covariance[0, 0], covariance[1, 1]), covariance[2, 2])
+        reduced = wp.mat33(covariance / wp.where(scale > wp.float64(0.0), scale, wp.float64(1.0)))
+        vectors, values = wp.eig3(reduced)
+        best = wp.int32(0)
+        for q in range(1, 3):
+            if values[q] > values[best]:
+                best = wp.int32(q)
+        out_centre[s] = reference + mean
+        out_axis[s] = wp.vec3d(
+            wp.float64(vectors[0, best]), wp.float64(vectors[1, best]), wp.float64(vectors[2, best])
+        )
 
 
 @wp.kernel
@@ -2597,30 +2489,6 @@ PANEL_WORK_FIELDS = 2
 
 
 @wp.func
-def forward_chunk_start(c: wp.Int, size: wp.Int) -> wp.Int:
-    # Tasks before chunk ``c`` of a supernode's forward product: chunk ``c'`` keeps its rows from
-    # ``CHUNK c'`` (the diagonal block's rows above it are zero in ``L11^-1``). Generic: the task
-    # maps index in ``int32``, the totals ``solve_task_counts`` forms (its value at the chunk
-    # count) in ``int64``.
-    one = type(c)(1)
-    half = type(c)(CHUNK) // type(c)(2)
-    return c * size - half * c * (c - one)
-
-
-@wp.func
-def backward_chunk_start(c: wp.Int, width: wp.Int) -> wp.Int:
-    # Tasks before chunk ``c`` of a supernode's backward product: chunk ``c'`` keeps the columns
-    # below ``CHUNK (c' + 1)``. Generic as ``forward_chunk_start`` is.
-    one = type(c)(1)
-    chunk = type(c)(CHUNK)
-    half = chunk // type(c)(2)
-    full = width // chunk
-    if c <= full:
-        return half * c * (c + one)
-    return half * full * (full + one) + (c - full) * width
-
-
-@wp.func
 def solve_task_counts(
     ncol: wp.int64, size: wp.int64
 ) -> tuple[wp.int64, wp.int64, wp.int64, wp.int64]:
@@ -2628,11 +2496,19 @@ def solve_task_counts(
     # block row times ``CHUNK`` of its columns, a backward one ``CHUNK`` of a column's rows; a
     # chunk skips the rows (forward) or columns (backward) where ``L11^-1`` is zero. The task
     # counts are the chunk-start rules at the chunk counts, so the maps and the totals agree.
+    one = wp.int64(1)
     chunk = wp.int64(CHUNK)
-    f_chunks = (ncol + chunk - wp.int64(1)) // chunk
-    b_chunks = (size + chunk - wp.int64(1)) // chunk
-    f_count = forward_chunk_start(f_chunks, size)
-    b_count = backward_chunk_start(b_chunks, ncol)
+    half = chunk // wp.int64(2)
+    f_chunks = (ncol + chunk - one) // chunk
+    b_chunks = (size + chunk - one) // chunk
+    # Forward: chunk ``c`` keeps its rows from ``CHUNK c`` (the diagonal block's rows above it are
+    # zero in ``L11^-1``).
+    f_count = f_chunks * size - half * f_chunks * (f_chunks - one)
+    # Backward: chunk ``c`` keeps the columns below ``CHUNK (c + 1)``.
+    full = ncol // chunk
+    b_count = half * b_chunks * (b_chunks + one)
+    if b_chunks > full:
+        b_count = half * full * (full + one) + (b_chunks - full) * ncol
     return f_chunks, b_chunks, f_count, b_count
 
 
@@ -2713,32 +2589,6 @@ def level_terms(
     out_terms[r + 1] = terms
 
 
-@wp.func
-def sibling_key(
-    p: wp.int32,
-    child_keys: wp.array[wp.uint64],
-    child_values: wp.array[wp.int32],
-    height: wp.array[wp.int32],
-    sentinel: wp.uint64,
-    out_keys: wp.array[wp.uint64],
-    out_values: wp.array[wp.int32],
-) -> None:
-    # A child's extend-add key: its height, then its slot among its parent's children (in child
-    # order), then the child -- one launch per ``(height, slot)`` group keeps two children of a
-    # launch from sharing a parent.
-    n_sn = child_keys.shape[0]
-    key = child_keys[p]
-    out_values[p] = child_values[p]
-    if key == sentinel:
-        out_keys[p] = sentinel
-        return
-    parent = key // wp.uint64(n_sn)
-    slot = p - binary_search_index_left(child_keys, parent * wp.uint64(n_sn))
-    child = child_values[p]
-    group = wp.uint64(height[child]) * wp.uint64(n_sn + 1) + wp.uint64(slot)
-    out_keys[p] = group * wp.uint64(n_sn) + wp.uint64(child)
-
-
 @wp.kernel
 def split_terms(
     terms: wp.array[front_terms],
@@ -2758,11 +2608,24 @@ def split_terms(
 ) -> None:
     # The scanned terms as the tables the maps read: every supernode's front and solve-block
     # offsets and chunk bases, the four level-major prefixes, and each supernode's first column in
-    # level order. Thread ``i < n_sn`` also writes child ``i``'s extend-add key (``sibling_key``),
-    # which reads none of it: the two share the supernode grid.
+    # level order. Thread ``i < n_sn`` also writes child ``i``'s extend-add key, which reads none
+    # of it: the two share the supernode grid.
     i = wp.int32(wp.tid())
-    if i < child_keys.shape[0]:
-        sibling_key(i, child_keys, child_values, height, sentinel, out_sibling_keys, out_members)
+    n_sn = child_keys.shape[0]
+    if i < n_sn:
+        # The child's height, then its slot among its parent's children (in child order), then
+        # the child -- one launch per ``(height, slot)`` group keeps two children of a launch from
+        # sharing a parent.
+        key = child_keys[i]
+        out_members[i] = child_values[i]
+        if key == sentinel:
+            out_sibling_keys[i] = sentinel
+        else:
+            parent = key // wp.uint64(n_sn)
+            slot = i - binary_search_index_left(child_keys, parent * wp.uint64(n_sn))
+            child = child_values[i]
+            group = wp.uint64(height[child]) * wp.uint64(n_sn + 1) + wp.uint64(slot)
+            out_sibling_keys[i] = group * wp.uint64(n_sn) + wp.uint64(child)
     t = terms[i]
     out_front_offset[i] = t[0]
     out_block_offset[i] = t[1]
@@ -2905,7 +2768,14 @@ def schedule_work(
         span = size - last
         slot = work + PANEL_WORK_FIELDS * p
         wp.atomic_max(out_schedule, slot, span * span + span * last)
-        wp.atomic_max(out_schedule, slot + 1, update_tiles(span, last))
+        # ``update_panel_tiles``' threads: the tiles of the trailing lower triangle, then the
+        # solve block's rows below the panel by its ``last`` columns.
+        tiles = (span + UPDATE_TILE - 1) // UPDATE_TILE
+        wp.atomic_max(
+            out_schedule,
+            slot + 1,
+            tiles * (tiles + 1) // 2 + tiles * ((last + UPDATE_TILE - 1) // UPDATE_TILE),
+        )
 
 
 @wp.kernel
@@ -3204,59 +3074,6 @@ def parent_locals(
     out_parent_local[e] = front_local(p, v, c0, ncol, front_size, row_offsets, rows)
 
 
-@wp.func
-def forward_row_entry(
-    t: wp.int32,
-    level_node: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    ncol: wp.array[wp.int32],
-    c0: wp.array[wp.int32],
-    row_offsets: wp.array[wp.int32],
-    out_count: wp.array[wp.int32],
-    out_target: wp.array[wp.int32],
-    out_node: wp.array[wp.int32],
-) -> None:
-    # Every solve-block row of every level, level-major: its chunk count (a diagonal-block row
-    # stops at its own column's chunk: ``L11^-1`` is lower triangular), where its sum goes (a
-    # column's forward entry, or ``-1 - pair`` for a lower row's contribution; ``forward_row_local``
-    # recovers the row from it) and its supernode.
-    j = offset_owner(offsets, t)
-    k = level_node[j]
-    r = t - offsets[j]
-    width = ncol[k]
-    out_node[t] = k
-    if r >= width:
-        out_count[t] = (width + CHUNK - 1) // CHUNK
-        out_target[t] = -1 - (row_offsets[k] + r - width)
-    else:
-        out_count[t] = r // CHUNK + 1
-        out_target[t] = c0[k] + r
-
-
-@wp.func
-def backward_row_entry(
-    t: wp.int32,
-    level_node: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    front_size: wp.array[wp.int32],
-    c0: wp.array[wp.int32],
-    out_first: wp.array[wp.int32],
-    out_count: wp.array[wp.int32],
-    out_target: wp.array[wp.int32],
-    out_node: wp.array[wp.int32],
-) -> None:
-    # Every column of every level, level-major: its backward chunks (from its own: the transposed
-    # ``L11^-1`` is zero above it), its position (also the forward solve's gather rows, in the same
-    # order) and its supernode.
-    j = offset_owner(offsets, t)
-    k = level_node[j]
-    i = t - offsets[j]
-    out_node[t] = k
-    out_first[t] = i // CHUNK
-    out_count[t] = (front_size[k] + CHUNK - 1) // CHUNK
-    out_target[t] = c0[k] + i
-
-
 @wp.kernel
 def solve_row_maps(
     level_node: wp.array[wp.int32],
@@ -3276,18 +3093,36 @@ def solve_row_maps(
     out_c_node: wp.array[wp.int32],
 ) -> None:
     # Both per-level solve maps of every level in one launch, one item a thread: the forward rows,
-    # then the backward columns (the launch's remainder). Each ``*_entry`` writes its own item.
+    # then the backward columns (the launch's remainder).
     t = wp.int32(wp.tid())
     if t < n_rows:
-        forward_row_entry(
-            t, level_node, forward_row_offsets, ncol, c0, row_offsets, out_r_count, out_r_target,
-            out_r_node,
-        )  # fmt: skip
-        return
-    backward_row_entry(
-        t - n_rows, level_node, backward_column_offsets, front_size, c0, out_c_first,
-        out_c_count, out_c_target, out_c_node,
-    )  # fmt: skip
+        # Every solve-block row of every level, level-major: its chunk count (a diagonal-block row
+        # stops at its own column's chunk: ``L11^-1`` is lower triangular), where its sum goes (a
+        # column's forward entry, or ``-1 - pair`` for a lower row's contribution; ``forward_row``
+        # recovers the row from it) and its supernode.
+        j = offset_owner(forward_row_offsets, t)
+        k = level_node[j]
+        r = t - forward_row_offsets[j]
+        width = ncol[k]
+        out_r_node[t] = k
+        if r >= width:
+            out_r_count[t] = (width + CHUNK - 1) // CHUNK
+            out_r_target[t] = -1 - (row_offsets[k] + r - width)
+        else:
+            out_r_count[t] = r // CHUNK + 1
+            out_r_target[t] = c0[k] + r
+    else:
+        # Every column of every level, level-major: its backward chunks (from its own: the
+        # transposed ``L11^-1`` is zero above it), its position (also the forward solve's gather
+        # rows, in the same order) and its supernode.
+        u = t - n_rows
+        jc = offset_owner(backward_column_offsets, u)
+        kc = level_node[jc]
+        i = u - backward_column_offsets[jc]
+        out_c_node[u] = kc
+        out_c_first[u] = i // CHUNK
+        out_c_count[u] = (front_size[kc] + CHUNK - 1) // CHUNK
+        out_c_target[u] = c0[kc] + i
 
 
 # --------------------------------------------------------------------------------------

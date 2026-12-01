@@ -241,7 +241,24 @@ class SparseCholesky:
         if self._constructing:
             _factor(plan, matrix, self._numeric, sign)
         else:
-            matrix = self._stable_copy(matrix)
+            # ``matrix``'s values into this factorization's own storage of its pattern.
+            stable = self._stable
+            if stable is None:
+                stable = odt.bsr_matrix_t(wp.float64)()
+                stable.nrow, stable.ncol = int(matrix.nrow), int(matrix.ncol)
+                stable.offsets = _launch.clone(matrix.offsets)
+                stable.columns = _launch.clone(matrix.columns)
+                stable.values = _launch.clone(matrix.values)
+                stable.row_counts = None
+                stable.notify_nnz_changed(nnz=int(matrix.nnz))
+                self.nbytes += sum(
+                    held.capacity for held in (stable.offsets, stable.columns, stable.values)
+                )
+                self._stable = stable
+            elif plan.n_stored:
+                # The pattern's entries only: a caller's storage may be larger than the pattern.
+                _launch.copy(stable.values, matrix.values, count=plan.n_stored)
+            matrix = stable
             fronts = self._fronts
             if fronts is None:
                 fronts = self._fronts = _launch.empty(
@@ -267,26 +284,6 @@ class SparseCholesky:
         for solve in self._solves.values():
             solve.matrix = matrix
         self._valid = True
-
-    def _stable_copy(self, matrix: odt.BsrMatrix[wp.float64]) -> odt.BsrMatrix[wp.float64]:
-        """Copy ``matrix``'s values into this factorization's own storage of its pattern."""
-        stable = self._stable
-        if stable is None:
-            stable = odt.bsr_matrix_t(wp.float64)()
-            stable.nrow, stable.ncol = int(matrix.nrow), int(matrix.ncol)
-            stable.offsets = _launch.clone(matrix.offsets)
-            stable.columns = _launch.clone(matrix.columns)
-            stable.values = _launch.clone(matrix.values)
-            stable.row_counts = None
-            stable.notify_nnz_changed(nnz=int(matrix.nnz))
-            self.nbytes += sum(
-                held.capacity for held in (stable.offsets, stable.columns, stable.values)
-            )
-            self._stable = stable
-        elif self._plan.n_stored:
-            # The pattern's entries only: a caller's storage may be larger than the pattern.
-            _launch.copy(stable.values, matrix.values, count=self._plan.n_stored)
-        return stable
 
     def with_operator(
         self, matrix: odt.BsrMatrix[wp.float64], *, negated: bool | None = None
@@ -703,7 +700,21 @@ def _factored(
     """
     if negated is not None:
         return SparseCholesky(plan, matrix, negated=negated)
-    first = plan.leading_negative if analysed else _leading_diagonal_negative(matrix)
+    first = plan.leading_negative
+    if not analysed:
+        # Whether the first rows' diagonal sums below zero: the sign a definite operator has.
+        device = matrix.device
+        total = _launch.empty(1, dtype=wp.float64, device=device)
+        _launch.launch(
+            kernel_cholesky.leading_diagonal_sum,
+            dim=1,
+            inputs=[matrix.offsets, matrix.columns, matrix.values,
+                    wp.int32(min(int(matrix.nrow), _SIGN_PROBE_ROWS))],
+            outputs=[total],
+            device=device,
+        )  # fmt: skip
+        # Read back: which sign to factor first is the host's choice of launch arguments.
+        first = float(read_scalar(total, 0)) < 0.0
     try:
         return SparseCholesky(plan, matrix, negated=first)
     except NotPositiveDefiniteError:
@@ -734,22 +745,6 @@ def _require_plan_pattern(
             f"{caller}: the operator stores fewer entries than the {stored} of "
             "the pattern this factorization was built for"
         )
-
-
-def _leading_diagonal_negative(matrix: odt.BsrMatrix[wp.float64]) -> bool:
-    """Whether the first rows' diagonal sums below zero: the sign a definite operator has."""
-    device = matrix.device
-    total = _launch.empty(1, dtype=wp.float64, device=device)
-    _launch.launch(
-        kernel_cholesky.leading_diagonal_sum,
-        dim=1,
-        inputs=[matrix.offsets, matrix.columns, matrix.values,
-                wp.int32(min(int(matrix.nrow), _SIGN_PROBE_ROWS))],
-        outputs=[total],
-        device=device,
-    )  # fmt: skip
-    # Read back: which sign to factor first is the host's choice of launch arguments.
-    return float(read_scalar(total, 0)) < 0.0
 
 
 def held_nbytes(factorizations: Iterable[SparseCholesky]) -> int:
@@ -1145,19 +1140,29 @@ def _analyse(
     widest = max(int(levels[h][1]) for h in range(n_levels))
     n_components = s.n_components
     chunk_bound = n_components + n // kernel_cholesky.NULL_SPACE_CHUNK
-    nbytes = _analysis_nbytes(
-        n=n,
-        n_sn=n_sn,
-        row_capacity=s.rows.size,
-        n_rows=n_rows,
-        n_entries=n_entries,
-        # The front rows are at most ``front_entries``, refused below long before an ``int32``
-        # level sum could wrap.
-        tasks=(max(n_r, 0), n_c),
-        widest=widest,
-        n_components=n_components,
-        expanded=expanding is not None,
+    # The device memory the plan holds once built, before it allocates it: every array it keeps,
+    # by its own allocation (a view counts its owner's). An expanded plan (``_expanded_structure``)
+    # sorts none of its per-row tables, and sizes columns and first columns by its supernodes.
+    # Labels; the components' rows and the elimination order (both of sort width); owners,
+    # columns and first columns.
+    row_bytes = (
+        4 * n * 4 + 2 * 4 * n_sn if expanding is not None else 4 * n + 8 * n + 8 * n + 3 * 4 * n
     )
+    # Front sizes, parents and first rows; the level order (sort width); the front and solve-block
+    # offsets; the extend-add members (sort width, all in one allocation).
+    supernode_bytes = 3 * 4 * n_sn + 8 * n_sn + 2 * 8 * (n_sn + 1) + 8 * n_sn
+    # The row structure (sized by the structure pairs); the parents' local rows; the forward
+    # gather's pairs and offsets.
+    structure_bytes = 4 * s.rows.size + 4 * (n_rows + 1) + 8 * n_rows + 4 * (n + 1)
+    # The two solve maps (forward rows, backward columns). The front rows are at most
+    # ``front_entries``, refused below long before an ``int32`` level sum could wrap.
+    task_bytes = 12 * max(n_r, 0) + 16 * n_c
+    # The panel inverses and their scratch.
+    panel_bytes = 2 * 8 * widest * kernel_cholesky.PANEL**2
+    # Each component's label, last row and diagonal slot; its offsets and its chunks' offsets.
+    component_bytes = (4 + 4 + 8) * n_components + 2 * 4 * (n_components + 1)
+    nbytes = (row_bytes + supernode_bytes + structure_bytes + 20 * n_entries + task_bytes
+              + panel_bytes + component_bytes)  # fmt: skip
     # The budget is the first factorization's peak: what it holds plus the larger of the
     # transient fronts arena and a one-column solve's scratch. It also bounds every count the
     # maps index in ``int32``: each costs at least 8 bytes an item there, so one past ``2^31``
@@ -1608,47 +1613,6 @@ def _factor(
                         plan.row_offsets, plan.parent_local, fronts],
                 device=device,
             )  # fmt: skip
-
-
-def _analysis_nbytes(
-    *,
-    n: int,
-    n_sn: int,
-    row_capacity: int,
-    n_rows: int,
-    n_entries: int,
-    tasks: tuple[int, int],
-    widest: int,
-    n_components: int,
-    expanded: bool,
-) -> int:
-    """
-    Device memory a ``_Plan`` of these counts holds once built, in bytes, before it allocates it.
-
-    Every array the plan keeps, by its own allocation (a view counts its owner's): the labels and
-    the components' rows, sort width; the supernode tables and the level order, the extend-add
-    members (all in one allocation); the elimination order (sort width), positions'
-    owners, columns and first columns (one a row); the row structure (``row_capacity``, sized by
-    the structure pairs) and each supernode's first row; the entry maps; the parents' local rows;
-    the two solve maps (forward rows, backward columns); the forward gather's offsets and pairs;
-    the panel inverses and their scratch; and the component tables. An ``expanded`` plan
-    (``_expanded_structure``) sorts none of its per-row tables, and sizes columns and first
-    columns by its supernodes.
-    """
-    n_r, n_c = tasks
-    # Labels; the components' rows and the elimination order (both of sort width); owners,
-    # columns and first columns.
-    per_row = 4 * n * 4 + 2 * 4 * n_sn if expanded else 4 * n + 8 * n + 8 * n + 3 * 4 * n
-    # Front sizes, parents and first rows; the level order (sort width); the front and solve-block
-    # offsets; the extend-add members (sort width).
-    per_supernode = 3 * 4 * n_sn + 8 * n_sn + 2 * 8 * (n_sn + 1) + 8 * n_sn
-    # The row structure; the parents' local rows; the forward gather's pairs and offsets.
-    structure = 4 * row_capacity + 4 * (n_rows + 1) + 8 * n_rows + 4 * (n + 1)
-    task_maps = 12 * n_r + 16 * n_c
-    panels = 2 * 8 * widest * kernel_cholesky.PANEL**2
-    # Each component's label, last row and diagonal slot; its offsets and its chunks' offsets.
-    components = (4 + 4 + 8) * n_components + 2 * 4 * (n_components + 1)
-    return per_row + per_supernode + structure + 20 * n_entries + task_maps + panels + components
 
 
 @dataclass
@@ -2527,8 +2491,31 @@ def _landmark_coordinates(
         return coordinates
     if not wp.get_device(device).is_cuda:
         # The CPU device runs a launch grid as one loop, so a search sweeping every row per level
-        # costs ``n`` times the graph's diameter; the host's frontier search is linear.
-        coordinates.numpy()[:] = _host_landmark_coordinates(matrix, labels)
+        # costs ``n`` times the graph's diameter; the host's frontier search is linear. The device
+        # path's sequence, each a single multi-source search over all components: from each
+        # component's lowest row, then from the row farthest from it, from the row farthest from
+        # that, and from the row farthest from the nearer of the last two (the lowest on a tie).
+        offsets_np = read_array(matrix.offsets)[: n + 1].astype(np.int64)
+        columns_np = read_array(matrix.columns)[: int(offsets_np[-1])].astype(np.int64)
+        labels_np = read_array(labels).astype(np.int64)
+        sizes = np.bincount(labels_np, minlength=n)
+        first = np.full(n, n, np.int64)
+        np.minimum.at(first, labels_np, np.arange(n, dtype=np.int64))
+        searched = np.flatnonzero(sizes > CHOLESKY_LEAF_ROWS)
+        if searched.size:
+            inside = sizes[labels_np] > CHOLESKY_LEAF_ROWS
+            hops = _hop_distances(offsets_np, columns_np, n, first[searched])
+            hop_a = _hop_distances(
+                offsets_np, columns_np, n, _farthest_rows(hops, labels_np, inside, searched)
+            )
+            hop_b = _hop_distances(
+                offsets_np, columns_np, n, _farthest_rows(hop_a, labels_np, inside, searched)
+            )
+            nearer = np.minimum(hop_a, hop_b)
+            hop_c = _hop_distances(
+                offsets_np, columns_np, n, _farthest_rows(nearer, labels_np, inside, searched)
+            )
+            coordinates.numpy()[inside] = np.stack([hop_a[inside], hop_b[inside], hop_c[inside]], 1)
         return coordinates
     axes = coordinates.view(wp.float32)
     size = _launch.zeros(n, dtype=wp.int32, device=device)
@@ -2595,38 +2582,6 @@ def _landmark_coordinates(
     return coordinates
 
 
-def _host_landmark_coordinates(
-    matrix: odt.BsrMatrix[wp.float64], labels: wp.array[wp.int32]
-) -> npt.NDArray[np.float32]:
-    """
-    ``_landmark_coordinates`` by frontier searches on the host, every component at once.
-
-    The device path's sequence: a search from each component's lowest row, then from the row
-    farthest from it, from the row farthest from that, and from the row farthest from the nearer
-    of the last two (the lowest row on a tie), each a single multi-source search over all
-    components -- linear in the pattern however many components there are.
-    """
-    n = int(matrix.nrow)
-    offsets = read_array(matrix.offsets)[: n + 1].astype(np.int64)
-    columns = read_array(matrix.columns)[: int(offsets[-1])].astype(np.int64)
-    labels_np = read_array(labels).astype(np.int64)
-    coords = np.zeros((n, 3), np.float32)
-    sizes = np.bincount(labels_np, minlength=n)
-    first = np.full(n, n, np.int64)
-    np.minimum.at(first, labels_np, np.arange(n, dtype=np.int64))
-    searched = np.flatnonzero(sizes > CHOLESKY_LEAF_ROWS)
-    if searched.size == 0:
-        return coords
-    inside = sizes[labels_np] > CHOLESKY_LEAF_ROWS
-    d0 = _hop_distances(offsets, columns, n, first[searched])
-    a = _hop_distances(offsets, columns, n, _farthest_rows(d0, labels_np, inside, searched))
-    b = _hop_distances(offsets, columns, n, _farthest_rows(a, labels_np, inside, searched))
-    nearer = np.minimum(a, b)
-    c = _hop_distances(offsets, columns, n, _farthest_rows(nearer, labels_np, inside, searched))
-    coords[inside] = np.stack([a[inside], b[inside], c[inside]], 1)
-    return coords
-
-
 def _farthest_rows(
     distance: npt.NDArray[np.int64],
     labels: npt.NDArray[np.int64],
@@ -2656,25 +2611,13 @@ def _hop_distances(
     level = 0
     while frontier.size:
         level += 1
-        reached = _neighbors(offsets, columns, frontier)
+        # The pattern's column indices of the frontier rows, concatenated.
+        starts = offsets[frontier]
+        counts = offsets[frontier + 1] - starts
+        reached = columns[
+            np.repeat(starts - (np.cumsum(counts) - counts), counts) + np.arange(int(counts.sum()))
+        ]
         reached = np.unique(reached[distance[reached] < 0])
         distance[reached] = level
         frontier = reached
     return distance
-
-
-def _neighbors(
-    offsets: npt.NDArray[np.int64], columns: npt.NDArray[np.int64], rows: npt.NDArray[np.int64]
-) -> npt.NDArray[np.int64]:
-    """Return the pattern's column indices of ``rows``, concatenated."""
-    return columns[_ranges(offsets[rows], offsets[rows + 1] - offsets[rows])]
-
-
-def _ranges(starts: npt.NDArray[np.int64], counts: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
-    """Concatenated ``arange(starts[i], starts[i] + counts[i])``."""
-    counts = counts.astype(np.int64)
-    total = int(counts.sum())
-    if total == 0:
-        return np.zeros(0, np.int64)
-    first = np.cumsum(counts) - counts
-    return np.repeat(starts.astype(np.int64) - first, counts) + np.arange(total)
