@@ -463,7 +463,10 @@ def nearest_centroid(
     distances = cast("odt.Array1dFloat", _launch.empty(n, dtype=rows.dtype, device=rows.device))
     _launch.launch(
         _row_kernel(
-            rows, kernel_clustering.NEAREST_CENTROIDS_ROWS, kernel_clustering.NEAREST_CENTROIDS
+            rows,
+            kernel_clustering.NEAREST_CENTROIDS_ROWS,
+            kernel_clustering.NEAREST_CENTROIDS,
+            table,
         ),
         dim=n,
         inputs=[rows, table],
@@ -1200,6 +1203,16 @@ class _Cells:
         self.buckets = _launch.empty(nlist * batch, dtype=wp.int32, device=device)
         self.best = _launch.empty(batch, dtype=wp.uint64, device=device)
         self.end_bit = max(1, (nlist - 1).bit_length())
+        # The walks' kernels: a register row's probe keeps a list of exactly ``nprobe`` slots when
+        # it can, and its scan reads quads where the dimension allows.
+        self.probe = kernel_clustering.PROBE_CELLS[rows.dtype]
+        self.scan = kernel_clustering.SCAN_CELLS[rows.dtype]
+        width, quads = _register_walk(rows)
+        if width:
+            short = self.nprobe == kernel_clustering.NPROBE_SHORT
+            length = kernel_clustering.NPROBE_SHORT if short else kernel_clustering.NPROBE_MAX
+            self.probe = kernel_clustering.PROBE_CELLS_ROWS[width, length]
+            self.scan = kernel_clustering.SCAN_CELLS_ROWS[width, quads]
 
     def build(self, iterations: int, *, seeded: bool = False) -> None:
         """
@@ -1268,9 +1281,7 @@ class _Cells:
         dtype = self.rows.dtype
         step, seed, half_bits, capture_epoch = walk
         _launch.launch(
-            _row_kernel(
-                self.rows, kernel_clustering.PROBE_CELLS_ROWS, kernel_clustering.PROBE_CELLS
-            ),
+            self.probe,
             dim=self.batch,
             inputs=[
                 self.rows,
@@ -1286,7 +1297,7 @@ class _Cells:
             device=device,
         )
         _launch.launch(
-            _row_kernel(self.rows, kernel_clustering.SCAN_CELLS_ROWS, kernel_clustering.SCAN_CELLS),
+            self.scan,
             dim=self.nlist * self.batch,
             inputs=[
                 self.rows,
@@ -1476,18 +1487,41 @@ def _slot_copies(k: int) -> int:
 
 
 def _row_kernel(
-    rows: odt.Array2dFloat, by_width: Mapping[int, odt.Kernel], generic: kernel_array.OverloadTable
+    rows: odt.Array2dFloat,
+    by_walk: Mapping[tuple[int, bool], odt.Kernel],
+    generic: kernel_array.OverloadTable,
+    table: odt.Array2dFloat | None = None,
 ) -> odt.Kernel:
     """
     Return a walk's register-row kernel for ``float32`` rows that fit one, else its generic one.
 
-    ``by_width`` is the kernel's ``kernels/clustering.ROW_BUCKETS`` variants; ``float64`` rows and
-    points of more coordinates than the widest take ``generic``.
+    ``by_walk`` is the kernel's variants keyed as ``_register_walk`` returns; ``float64`` rows and
+    points of more coordinates than the widest register row take ``generic``. ``table`` is a
+    caller's table the walk reads (see ``_register_walk``).
     """
-    width = kernel_clustering.row_width(int(rows.shape[1]))
-    if rows.dtype == wp.float32 and width:
-        return by_width[width]
-    return generic[rows.dtype]
+    walk = _register_walk(rows, table)
+    return by_walk[walk] if walk[0] else generic[rows.dtype]
+
+
+def _register_walk(
+    rows: odt.Array2dFloat, table: odt.Array2dFloat | None = None
+) -> tuple[int, bool]:
+    """
+    Return a walk's register-row width (``0`` for the generic kernels) and whether it reads quads.
+
+    The register rows read a table row's coordinates as one contiguous run, and on CUDA in quads
+    of 16 aligned bytes where the dimension is a multiple of 4. ordito's own tables are both; a
+    caller's ``table`` is checked. The CPU reads one coordinate at a time: its quad walks hold the
+    point and two sums past the vector registers and spill on every trip.
+    """
+    width = kernel_clustering.row_width(int(rows.shape[1])) if rows.dtype == wp.float32 else 0
+    quads = wp.get_device(rows.device).is_cuda and int(rows.shape[1]) % 4 == 0
+    if table is not None:
+        if table.strides[1] != 4:
+            width = 0
+        row_bytes = table.strides[0] or 0
+        quads = quads and row_bytes % 16 == 0 and (table.ptr or 0) % 16 == 0
+    return width, quads
 
 
 def _assigns_by_warp(rows: odt.Array2dFloat, k: int, threads: int) -> bool:

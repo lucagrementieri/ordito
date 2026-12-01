@@ -369,6 +369,69 @@ def test_kmeans_two_level_search_is_exact_with_every_cell_probed(
     assert searched_distances.numpy().mean() < 1.02 * exact_distances.numpy().mean()
 
 
+@pytest.mark.parametrize(("d", "nprobe"), [(5, 16), (5, 20), (8, 16), (8, 20)])
+def test_kmeans_two_level_register_rows_match_the_generic_kernels(
+    device: str, monkeypatch: pytest.MonkeyPatch, d: int, nprobe: int
+) -> None:
+    """
+    Ordito against ordito: o-means' register-row walks label as the generic kernels do.
+
+    The register-row probe and scan read the table a row (or a quad) at a time and keep the probe
+    list in registers, but sum the same terms in the same order, so a run with every walk on the
+    generic kernels (``_register_walk`` giving width 0) must give the same labels and centroids
+    bit for bit. 3 000 clusters make 32 cells. Five dimensions take the scan's one member a trip,
+    eight its quads and two members a trip; 16 probes take the probe's short list, 20 its 32 slots
+    with the last 12 skipped. A probe list keeping the wrong cells, a pair compared out of member
+    order or a coordinate read off its row would each move a label. The bucket appends are shared
+    with the generic probe; the every-cell test above pins them to the exact assignment.
+    """
+    points_np = np.random.default_rng(d).random((12_000, d)).astype(np.float32)
+    points_wp = wp.array(points_np, dtype=wp.float32, device=device)
+    original = od._schedule
+
+    def probing(n: int, dim: int, k: int, nepochs: float, method: str) -> od._Schedule:
+        schedule = original(n, dim, k, nepochs, method)
+        assert schedule.nlist == 32
+        return schedule._replace(nprobe=nprobe)
+
+    monkeypatch.setattr(od, "_schedule", probing)
+    row_centroids, row_labels = od.kmeans(points_wp, 3000, method="omeans", nepochs=2, seed=5)
+    monkeypatch.setattr(od, "_register_walk", lambda *_: (0, False))
+    generic_centroids, generic_labels = od.kmeans(
+        points_wp, 3000, method="omeans", nepochs=2, seed=5
+    )
+
+    assert np.unique(generic_labels.numpy()).size > 2000
+    assert np.array_equal(row_labels.numpy(), generic_labels.numpy())
+    assert np.array_equal(row_centroids.numpy(), generic_centroids.numpy())
+
+
+@pytest.mark.parametrize("method", ["emeans", "lloyd"])
+@pytest.mark.parametrize("d", [5, 8])
+def test_kmeans_exact_register_rows_match_the_generic_kernels(
+    device: str, monkeypatch: pytest.MonkeyPatch, method: od.KMeansMethod, d: int
+) -> None:
+    """
+    Ordito against ordito: the exact assignment's register rows label as the generic kernel does.
+
+    A thread a point (the warp form held off) walks every centroid against a register row; five
+    dimensions read one coordinate at a time, eight two centroids a trip in quads. Both sum the
+    terms of ``row_square_distance`` in its order and compare in index order, so the run must give
+    the generic kernel's labels and centroids bit for bit: a pair compared out of order, a
+    trailing centroid of an odd count skipped or a quad read off its row would move a label.
+    """
+    points_np = np.random.default_rng(d).random((6000, d)).astype(np.float32)
+    points_wp = wp.array(points_np, dtype=wp.float32, device=device)
+    monkeypatch.setattr(od, "_assigns_by_warp", lambda *_: False)
+    row_centroids, row_labels = od.kmeans(points_wp, 101, method=method, seed=3)
+    monkeypatch.setattr(od, "_register_walk", lambda *_: (0, False))
+    generic_centroids, generic_labels = od.kmeans(points_wp, 101, method=method, seed=3)
+
+    assert np.unique(generic_labels.numpy()).size > 90
+    assert np.array_equal(row_labels.numpy(), generic_labels.numpy())
+    assert np.array_equal(row_centroids.numpy(), generic_centroids.numpy())
+
+
 def test_kmeans_is_reproducible(device: str) -> None:
     """Ordito against ordito: with the deterministic setting on, a call repeats bit for bit."""
     points_np = _mixture(3000, 5, seed=2)
@@ -553,6 +616,44 @@ def test_nearest_centroid_takes_vec3_points(sphere_irregular: tuple[tm.Trimesh, 
 
     assert np.array_equal(labels_wp.numpy(), labels_sp)
     assert np.allclose(distances_wp.numpy(), distances_sp**2, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("layout", ["contiguous", "transposed", "window"])
+def test_nearest_centroid_register_rows_match_the_generic_kernel(
+    device: str, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    """
+    Ordito against ordito: each layout of a centroid table labels as the generic kernel does.
+
+    Eight dimensions, so a contiguous table takes the register row's quads (two centroids a trip,
+    16-byte loads). A transposed view's coordinates are strided, so it must take the generic
+    kernel; columns ``[1, 9)`` of a wider table are contiguous but start 4 bytes into a quad, so
+    they must take the register row's one-coordinate loads. Each must answer bit for bit as the
+    generic kernel does on the contiguous table: strided coordinates read as contiguous would mix
+    centroids, and a quad load off a 16-byte boundary faults.
+    """
+    points_np = _mixture(2000, 8, seed=8).astype(np.float32)
+    centroids_np = _mixture(40, 8, seed=9).astype(np.float32)
+    points_wp = wp.array(points_np, dtype=wp.float32, device=device)
+    centroids_wp = wp.array(centroids_np, dtype=wp.float32, device=device)
+    if layout == "contiguous":
+        table_wp = centroids_wp
+    elif layout == "transposed":
+        table_wp = wp.array(centroids_np.T.copy(), dtype=wp.float32, device=device).transpose()
+        assert table_wp.strides[1] != 4
+    else:
+        wide_np = np.zeros((40, 12), dtype=np.float32)
+        wide_np[:, 1:9] = centroids_np
+        table_wp = odt.as_dense(wp.array(wide_np, dtype=wp.float32, device=device)[:, 1:9])
+        assert (table_wp.ptr or 0) % 16 != 0
+
+    labels_wp, distances_wp = od.nearest_centroid(points_wp, table_wp)
+    monkeypatch.setattr(od, "_register_walk", lambda *_: (0, False))
+    generic_labels_wp, generic_distances_wp = od.nearest_centroid(points_wp, centroids_wp)
+
+    assert np.unique(generic_labels_wp.numpy()).size > 20
+    assert np.array_equal(labels_wp.numpy(), generic_labels_wp.numpy())
+    assert np.array_equal(distances_wp.numpy(), generic_distances_wp.numpy())
 
 
 def test_nearest_centroid_rejects_mismatches(device: str) -> None:

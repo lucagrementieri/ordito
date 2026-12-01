@@ -874,6 +874,16 @@ return value;
 #endif
 """
 
+# The smallest ``value`` among the warp's active lanes, returned to every one of them: a bound a
+# warp-uniform loop can test. Each thread is its own warp on the CPU device.
+_WARP_MIN = """
+#if defined(__CUDA_ARCH__)
+return __reduce_min_sync(__activemask(), value);
+#else
+return value;
+#endif
+"""
+
 
 @wp.func_native(_WARP_UNIFORM_LANES)
 def warp_uniform_lanes(key: wp.int32) -> wp.int32: ...
@@ -885,6 +895,10 @@ def warp_peer_lanes(key: wp.int32) -> wp.int32: ...
 
 @wp.func_native(_WARP_MIN_AT_LEAD)
 def warp_min_at_lead(value: wp.int32) -> wp.int32: ...
+
+
+@wp.func_native(_WARP_MIN)
+def warp_min(value: wp.int32) -> wp.int32: ...
 
 
 @wp.func_native(_WARP_LANES_SUM)

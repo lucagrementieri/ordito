@@ -39,6 +39,7 @@ from ordito.kernels.array import (
     LOOP_PROGRESS,
     LOOP_ROUND,
     OverloadTable,
+    append_slot_if,
     binary_search_index,
     binary_search_index_left,
     declare_block_dims,
@@ -54,6 +55,7 @@ from ordito.kernels.reduce import (
     group_sum_adding_pass,
     peer_counted_add,
     take_read_group_sum,
+    warp_min,
 )
 from ordito.kernels.scatter import ARRIVAL_POOL_PEERS, scatter_add
 
@@ -815,13 +817,72 @@ def cell_means(
 # The most cells a row probes: the length of the register list ``probe_cells`` keeps them in, fully
 # unrolled (the module raises ``max_unroll`` to this) so no slot is indexed at run time.
 NPROBE_MAX = 32
-_ProbeDistances = wp.types.vector(length=NPROBE_MAX, dtype=wp.float32)
-_ProbeCells = wp.types.vector(length=NPROBE_MAX, dtype=wp.int32)
+# The list of the register-row probes when a row probes exactly this many cells (o-means' ``nprobe``
+# up to 16 384 centroids): no skipped slots past ``nprobe``, and the worst entry read from the last
+# slot instead of a maximum over them. Half the insertion of ``NPROBE_MAX`` slots.
+NPROBE_SHORT = 16
 # The packed ``(distance, label)`` key of a row that has met no centroid yet.
 NO_CANDIDATE = wp.uint64(0xFFFFFFFFFFFFFFFF)
 
 
-@wp.kernel(module="unique", module_options={"max_unroll": NPROBE_MAX})
+class _ProbeList(NamedTuple):
+    """A probe list of one length: its distance and cell vector types and its bucket appends."""
+
+    distances: type
+    cells: type
+    append: wp.Function
+
+
+def _probe_list(length: int) -> _ProbeList:
+    """Generate the probe list of ``length`` slots, a compile-time constant."""
+    distances_type = wp.types.vector(length=length, dtype=wp.float32)
+    cells_type = wp.types.vector(length=length, dtype=wp.int32)
+
+    def _append(
+        top_cell: wp.ref[cells_type],
+        t: wp.int32,
+        out_bucket_counts: wp.array[wp.int32],
+        out_buckets: wp.array[wp.int32],
+    ) -> None:
+        # Append batch slot ``t`` to the bucket of each cell of its list (bucket ``g`` is
+        # ``out_buckets[g * capacity : (g + 1) * capacity]``, one slot a batch row; a ``-1`` slot
+        # holds no cell), consuming the list. The warp walks the union of its lanes' cells in
+        # increasing order (``warp_min``), and the lanes listing each cell take their slots with one
+        # ballot and one atomic (``append_slot_if``); each thread walks its own cells on the CPU.
+        # An atomic an append was 2 M a step on 32 counters at d = 3, n = 2 M, k = 4 096, 85 % of
+        # the probe; this form takes that probe to 0.24x (32-slot list: 0.29x; ``__match_any_sync``
+        # peers at each list slot: 0.47x, a lane's s-th cell seldom being its neighbours').
+        capacity = out_buckets.shape[0] // out_bucket_counts.shape[0]
+        for s in range(length):
+            top_cell[s] = wp.where(top_cell[s] < 0, INT32_MAX_CONSTANT, top_cell[s])
+        while True:
+            mine = top_cell[0]
+            for s in range(1, length):
+                mine = wp.min(mine, top_cell[s])
+            cell = warp_min(mine)
+            if cell == INT32_MAX_CONSTANT:
+                break
+            listed = wp.int32(0)
+            for s in range(length):
+                if top_cell[s] == cell:
+                    listed = wp.int32(1)
+                    top_cell[s] = INT32_MAX_CONSTANT
+            slot = append_slot_if(out_bucket_counts, cell, listed)
+            if listed != 0:
+                out_buckets[cell * capacity + slot] = t
+
+    return _ProbeList(
+        distances_type, cells_type, wp.func(_append, name=f"cluster_probe_append{length}")
+    )
+
+
+_PROBE_LISTS = {length: _probe_list(length) for length in (NPROBE_SHORT, NPROBE_MAX)}
+_ProbeDistances = _PROBE_LISTS[NPROBE_MAX].distances
+_ProbeCells = _PROBE_LISTS[NPROBE_MAX].cells
+_probe_append = _PROBE_LISTS[NPROBE_MAX].append
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"max_unroll": NPROBE_MAX})
 def probe_cells(
     points: wp.array2d[wp.Float],
     cells: wp.array2d[wp.Float],
@@ -840,10 +901,9 @@ def probe_cells(
     # The first level, a thread a batch slot: the slot's row is compared with every non-empty cell
     # centre and keeps its ``nprobe`` nearest in a sorted register list (insertion that carries the
     # displaced entry down, so an equal distance never drops one; the slots past ``nprobe`` hold -1,
-    # which no distance displaces), then appends itself to each of those cells' buckets (bucket
-    # ``g`` is ``out_buckets[g * capacity : (g + 1) * capacity]``, one slot a batch row). Its row
-    # and an empty best key are left for ``scan_cells``. Its own module (``module="unique"``), for
-    # the unroll.
+    # which no distance displaces), then appends itself to each of those cells' buckets
+    # (``_probe_list``'s append). Its row and an empty best key are left for ``scan_cells``. Its
+    # own module (``module="unique"``), for the unroll.
     t = wp.int32(wp.tid())
     current = step_index(step, out_state)
     if t >= steps[current, STEP_COUNT]:
@@ -874,12 +934,7 @@ def probe_cells(
                 worst = wp.float32(-1.0)
                 for s in range(NPROBE_MAX):
                     worst = wp.max(worst, top_distance[s])
-    capacity = out_buckets.shape[0] // cells.shape[0]
-    for s in range(NPROBE_MAX):
-        cell = top_cell[s]
-        if cell >= 0:
-            slot = wp.atomic_add(out_bucket_counts, cell, 1)
-            out_buckets[cell * capacity + slot] = t
+    _probe_append(top_cell, t, out_bucket_counts, out_buckets)
 
 
 @wp.func
@@ -987,6 +1042,13 @@ def closing_centroids(
 # identical. The distance sums the same terms in the same order, so it rounds as
 # ``row_square_distance`` does.
 # ``float64`` rows and wider points keep the generic kernels.
+#
+# The table side is read through ``row_coordinate`` / ``row_quad``, which form a row's address once:
+# ``table[entry, c]`` re-forms it for every coordinate (the descriptor's strides reloaded, the
+# negative-index wrap, a 64-bit multiply-add), nine integer instructions around each load under the
+# coordinate guard, so the walk was issue-bound on address arithmetic. They need the table's
+# coordinates contiguous (``strides[1]`` one ``float32``); ``row_quad`` also 16-byte rows (``d`` a
+# multiple of 4) on a 16-byte aligned buffer.
 ROW_BUCKETS = (4, 8, 16, 32, 64)
 
 
@@ -995,12 +1057,45 @@ def row_width(d: int) -> int:
     return next((width for width in ROW_BUCKETS if d <= width), 0)
 
 
+_ROW_COORDINATE = """
+return reinterpret_cast<const float*>(
+    reinterpret_cast<const char*>(table.data) + (size_t)entry * (size_t)table.strides[0])[c];
+"""
+
+_ROW_QUAD = """
+const char* row =
+    reinterpret_cast<const char*>(table.data) + (size_t)entry * (size_t)table.strides[0];
+#if defined(__CUDA_ARCH__)
+const float4 quad = reinterpret_cast<const float4*>(row)[q];
+return wp::vec4(quad.x, quad.y, quad.z, quad.w);
+#else
+const float* quad = reinterpret_cast<const float*>(row) + 4 * q;
+return wp::vec4(quad[0], quad[1], quad[2], quad[3]);
+#endif
+"""
+
+
+@wp.func_native(_ROW_COORDINATE)
+def row_coordinate(table: wp.array2d[wp.float32], entry: wp.int32, c: wp.int32) -> wp.float32:
+    # ``table[entry, c]`` of a table whose coordinates are contiguous.
+    ...
+
+
+@wp.func_native(_ROW_QUAD)
+def row_quad(table: wp.array2d[wp.float32], entry: wp.int32, q: wp.int32) -> wp.vec4:
+    # Coordinates ``4 q`` to ``4 q + 3`` of row ``entry``, one 16-byte load on CUDA.
+    ...
+
+
 class _RowHelpers(NamedTuple):
-    """One width's register row: its vector type, the point load and the distance."""
+    """One width's register row: its vector type, the point load, the distances and the walks."""
 
     row: type
     load: wp.Function
     distance: wp.Function
+    distance_pair: wp.Function
+    nearest: wp.Function
+    nearest_pairs: wp.Function
 
 
 def _row_helpers(width: int) -> _RowHelpers:
@@ -1021,14 +1116,74 @@ def _row_helpers(width: int) -> _RowHelpers:
         total = wp.float32(0.0)
         for c in range(width):
             if c < table.shape[1]:
-                difference = point[c] - table[entry, c]
+                difference = point[c] - row_coordinate(table, entry, c)
                 total += difference * difference
         return total
+
+    def _distance_pair(
+        point: wp.ref[row_type], table: wp.array2d[wp.float32], first: wp.int32, second: wp.int32
+    ) -> tuple[wp.float32, wp.float32]:
+        # ``_distance`` to two entries at once, read a quad at a time (``row_quad``): two
+        # independent sums, each of the same terms in the same order.
+        first_total = wp.float32(0.0)
+        second_total = wp.float32(0.0)
+        for q in range(width // 4):
+            if 4 * q < table.shape[1]:
+                first_quad = row_quad(table, first, q)
+                second_quad = row_quad(table, second, q)
+                for e in range(4):
+                    first_difference = point[4 * q + e] - first_quad[e]
+                    second_difference = point[4 * q + e] - second_quad[e]
+                    first_total += first_difference * first_difference
+                    second_total += second_difference * second_difference
+        return first_total, second_total
+
+    distance = wp.func(_distance, name=f"cluster_row_distance{width}")
+    distance_pair = wp.func(_distance_pair, name=f"cluster_row_distance_pair{width}")
+
+    def _nearest(
+        point: wp.ref[row_type], table: wp.array2d[wp.float32]
+    ) -> tuple[wp.int32, wp.float32]:
+        # The table's entry nearest the register row and its distance, the lowest index on a tie,
+        # as ``nearest_strided`` from 0 finds it.
+        best = wp.int32(0)
+        best_distance = distance(point, table, 0)
+        for j in range(1, table.shape[0]):
+            candidate = distance(point, table, j)
+            if candidate < best_distance:
+                best = j
+                best_distance = candidate
+        return best, best_distance
+
+    def _nearest_pairs(
+        point: wp.ref[row_type], table: wp.array2d[wp.float32]
+    ) -> tuple[wp.int32, wp.float32]:
+        # ``_nearest`` two entries a trip, read a quad at a time (``_distance_pair``), compared in
+        # index order; the second of an odd count's last trip is its first again, which cannot
+        # displace itself. Device time against ``_nearest`` (``nearest_centroids``, RTX 5090,
+        # 164 k points, 2026-12-01): 0.50x at d = 16, 0.62x at d = 32 (k = 256), 0.63x at d = 8,
+        # 0.90x at d = 4 (k = 1 024).
+        count = table.shape[0]
+        best = wp.int32(0)
+        best_distance = distance(point, table, 0)
+        for j in range(1, count, 2):
+            second = wp.min(j + 1, count - 1)
+            first_distance, second_distance = distance_pair(point, table, j, second)
+            if first_distance < best_distance:
+                best = j
+                best_distance = first_distance
+            if second_distance < best_distance:
+                best = second
+                best_distance = second_distance
+        return best, best_distance
 
     return _RowHelpers(
         row_type,
         wp.func(_load, name=f"cluster_row_load{width}"),
-        wp.func(_distance, name=f"cluster_row_distance{width}"),
+        distance,
+        distance_pair,
+        wp.func(_nearest, name=f"cluster_row_nearest{width}"),
+        wp.func(_nearest_pairs, name=f"cluster_row_nearest_pairs{width}"),
     )
 
 
@@ -1036,10 +1191,16 @@ _ROW_HELPERS = {width: _row_helpers(width) for width in ROW_BUCKETS}
 _ROW_OPTIONS = {"max_unroll": max(ROW_BUCKETS)}
 
 
-def _nearest_centroids_row(width: int) -> wp.Kernel:
-    """``nearest_centroids`` with the point in a register row of ``width`` slots."""
+def _nearest_centroids_row(width: int, quads: bool) -> wp.Kernel:
+    """
+    ``nearest_centroids`` with the point in a register row of ``width`` slots.
+
+    With ``quads`` (a dimension that is a multiple of 4), two centroids a trip, read a quad at a
+    time.
+    """
     helpers = _ROW_HELPERS[width]
-    row_type, load, distance = helpers.row, helpers.load, helpers.distance
+    row_type, load = helpers.row, helpers.load
+    nearest = helpers.nearest_pairs if quads else helpers.nearest
 
     def _kernel(
         points: wp.array2d[wp.float32],
@@ -1051,29 +1212,24 @@ def _nearest_centroids_row(width: int) -> wp.Kernel:
         i = wp.int32(wp.tid())
         point = row_type()
         load(points, i, point)
-        best = wp.int32(0)
-        best_distance = distance(point, centroids, 0)
-        for j in range(1, centroids.shape[0]):
-            candidate = distance(point, centroids, j)
-            if candidate < best_distance:
-                best = j
-                best_distance = candidate
+        best, best_distance = nearest(point, centroids)
         out_labels[i] = best
         out_distances[i] = best_distance
 
     return wp.kernel(
         _kernel,
-        name=f"nearest_centroids_row{width}",
+        name=f"nearest_centroids_{'quads' if quads else 'row'}{width}",
         enable_backward=False,
         module="unique",
         module_options=_ROW_OPTIONS,
     )
 
 
-def _assign_batch_row(width: int) -> wp.Kernel:
-    """``assign_batch`` with the batch point in a register row of ``width`` slots."""
+def _assign_batch_row(width: int, quads: bool) -> wp.Kernel:
+    """``assign_batch`` with the batch point in a register row, walking as ``nearest_centroids``."""
     helpers = _ROW_HELPERS[width]
-    row_type, load, distance = helpers.row, helpers.load, helpers.distance
+    row_type, load = helpers.row, helpers.load
+    nearest = helpers.nearest_pairs if quads else helpers.nearest
 
     def _kernel(
         points: wp.array2d[wp.float32],
@@ -1097,13 +1253,7 @@ def _assign_batch_row(width: int) -> wp.Kernel:
         row = batch_row(steps, current, t, points.shape[0], seed, half_bits)
         point = row_type()
         load(points, row, point)
-        label = wp.int32(0)
-        best_distance = distance(point, centroids, 0)
-        for j in range(1, centroids.shape[0]):
-            candidate = distance(point, centroids, j)
-            if candidate < best_distance:
-                label = j
-                best_distance = candidate
+        label, _ = nearest(point, centroids)
         commit_step_row(
             points, steps, current, capture_epoch, row, label, centroids.shape[0], t,
             sums, out_sums, out_counts, out_labels, out_state,
@@ -1111,17 +1261,22 @@ def _assign_batch_row(width: int) -> wp.Kernel:
 
     return wp.kernel(
         _kernel,
-        name=f"assign_batch_row{width}",
+        name=f"assign_batch_{'quads' if quads else 'row'}{width}",
         enable_backward=False,
         module="unique",
         module_options=_ROW_OPTIONS,
     )
 
 
-def _scan_cells_row(width: int) -> wp.Kernel:
-    """``scan_cells`` with the bucket's point in a register row of ``width`` slots."""
+def _scan_cells_row(width: int, quads: bool) -> wp.Kernel:
+    """
+    ``scan_cells`` with the bucket's point in a register row of ``width`` slots.
+
+    With ``quads`` (a dimension that is a multiple of 4), two members a trip read a quad at a time.
+    """
     helpers = _ROW_HELPERS[width]
     row_type, load, distance = helpers.row, helpers.load, helpers.distance
+    distance_pair = helpers.distance_pair
 
     def _kernel(
         points: wp.array2d[wp.float32],
@@ -1133,7 +1288,12 @@ def _scan_cells_row(width: int) -> wp.Kernel:
         buckets: wp.array[wp.int32],
         out_best: wp.array[wp.uint64],
     ) -> None:
-        # ``scan_cells``: the same slot, cell walk and key.
+        # ``scan_cells``: the same slot, cell walk and key. The quad form compares the two members
+        # of a trip in member order, so it keeps the same nearest; the second of an odd run's last
+        # trip is its first again, which cannot displace itself. Device time against the one
+        # member a trip of ``table[entry, c]`` loads (RTX 5090, k = 4 096, 2026-12-01): 0.24x at
+        # d = 32, 0.28x at d = 16, 0.64x at d = 8; the one member a trip of ``row_coordinate``
+        # 0.82x at d = 3, where two a trip ran 0.93x.
         index = wp.int32(wp.tid())
         capacity = buckets.shape[0] // bucket_counts.shape[0]
         cell = index // capacity
@@ -1143,29 +1303,52 @@ def _scan_cells_row(width: int) -> wp.Kernel:
         point = row_type()
         load(points, rows[t], point)
         start = offsets[cell]
+        stop = offsets[cell + 1]
         best = members[start]
         best_distance = distance(point, centroids, best)
-        for m in range(start + 1, offsets[cell + 1]):
-            member = members[m]
-            candidate = distance(point, centroids, member)
-            if candidate < best_distance or (candidate == best_distance and member < best):
-                best = member
-                best_distance = candidate
+        if wp.static(quads):
+            for m in range(start + 1, stop, 2):
+                first = members[m]
+                second = members[wp.min(m + 1, stop - 1)]
+                first_distance, second_distance = distance_pair(point, centroids, first, second)
+                if first_distance < best_distance or (
+                    first_distance == best_distance and first < best
+                ):
+                    best = first
+                    best_distance = first_distance
+                if second_distance < best_distance or (
+                    second_distance == best_distance and second < best
+                ):
+                    best = second
+                    best_distance = second_distance
+        else:
+            for m in range(start + 1, stop):
+                member = members[m]
+                candidate = distance(point, centroids, member)
+                if candidate < best_distance or (candidate == best_distance and member < best):
+                    best = member
+                    best_distance = candidate
         wp.atomic_min(out_best, t, candidate_key(best_distance, best))
 
     return wp.kernel(
         _kernel,
-        name=f"scan_cells_row{width}",
+        name=f"scan_cells_{'quads' if quads else 'row'}{width}",
         enable_backward=False,
         module="unique",
         module_options=_ROW_OPTIONS,
     )
 
 
-def _probe_cells_row(width: int) -> wp.Kernel:
-    """``probe_cells`` with the batch point in a register row of ``width`` slots."""
+def _probe_cells_row(width: int, length: int) -> wp.Kernel:
+    """
+    ``probe_cells`` with the batch point in a register row of ``width`` slots.
+
+    Its list has ``length`` slots: ``NPROBE_SHORT`` only for rows probing exactly that many cells.
+    """
     helpers = _ROW_HELPERS[width]
     row_type, load, distance = helpers.row, helpers.load, helpers.distance
+    probe_list = _PROBE_LISTS[length]
+    distances_type, cells_type, append = probe_list.distances, probe_list.cells, probe_list.append
 
     def _kernel(
         points: wp.array2d[wp.float32],
@@ -1182,7 +1365,8 @@ def _probe_cells_row(width: int) -> wp.Kernel:
         out_best: wp.array[wp.uint64],
         out_state: wp.array[wp.int32],
     ) -> None:
-        # ``probe_cells``: the same slot, row, ranking and buckets.
+        # ``probe_cells``: the same slot, row, ranking and buckets. A list of exactly ``nprobe``
+        # slots holds its worst entry in its last.
         t = wp.int32(wp.tid())
         current = step_index(step, out_state)
         if t >= steps[current, STEP_COUNT]:
@@ -1192,9 +1376,9 @@ def _probe_cells_row(width: int) -> wp.Kernel:
         out_best[t] = NO_CANDIDATE
         point = row_type()
         load(points, row, point)
-        top_distance = _ProbeDistances()
-        top_cell = _ProbeCells()
-        for s in range(NPROBE_MAX):
+        top_distance = distances_type()
+        top_cell = cells_type()
+        for s in range(length):
             top_distance[s] = wp.where(s < nprobe, wp.float32(3.0e38), wp.float32(-1.0))
             top_cell[s] = -1
         worst = wp.float32(3.0e38)
@@ -1204,7 +1388,7 @@ def _probe_cells_row(width: int) -> wp.Kernel:
                 if candidate < worst:
                     carried_distance = candidate
                     carried_cell = g
-                    for s in range(NPROBE_MAX):
+                    for s in range(length):
                         if carried_distance < top_distance[s]:
                             displaced_distance = top_distance[s]
                             displaced_cell = top_cell[s]
@@ -1212,29 +1396,34 @@ def _probe_cells_row(width: int) -> wp.Kernel:
                             top_cell[s] = carried_cell
                             carried_distance = displaced_distance
                             carried_cell = displaced_cell
-                    worst = wp.float32(-1.0)
-                    for s in range(NPROBE_MAX):
-                        worst = wp.max(worst, top_distance[s])
-        capacity = out_buckets.shape[0] // cells.shape[0]
-        for s in range(NPROBE_MAX):
-            cell = top_cell[s]
-            if cell >= 0:
-                slot = wp.atomic_add(out_bucket_counts, cell, 1)
-                out_buckets[cell * capacity + slot] = t
+                    if wp.static(length == NPROBE_SHORT):
+                        worst = top_distance[length - 1]
+                    else:
+                        worst = wp.float32(-1.0)
+                        for s in range(length):
+                            worst = wp.max(worst, top_distance[s])
+        append(top_cell, t, out_bucket_counts, out_buckets)
 
     return wp.kernel(
         _kernel,
-        name=f"probe_cells_row{width}",
+        name=f"probe_cells_row{width}_list{length}",
         enable_backward=False,
         module="unique",
         module_options=_ROW_OPTIONS,
     )
 
 
-NEAREST_CENTROIDS_ROWS = {width: _nearest_centroids_row(width) for width in ROW_BUCKETS}
-ASSIGN_BATCH_ROWS = {width: _assign_batch_row(width) for width in ROW_BUCKETS}
-SCAN_CELLS_ROWS = {width: _scan_cells_row(width) for width in ROW_BUCKETS}
-PROBE_CELLS_ROWS = {width: _probe_cells_row(width) for width in ROW_BUCKETS}
+# The walks of one point against a whole table, keyed ``(width, quads)``: ``quads`` where the
+# dimension is a multiple of 4 and the table's rows are 16-byte aligned (``row_quad``).
+_ROW_WALK_KEYS = [(width, quads) for width in ROW_BUCKETS for quads in (False, True)]
+NEAREST_CENTROIDS_ROWS = {key: _nearest_centroids_row(*key) for key in _ROW_WALK_KEYS}
+ASSIGN_BATCH_ROWS = {key: _assign_batch_row(*key) for key in _ROW_WALK_KEYS}
+SCAN_CELLS_ROWS = {key: _scan_cells_row(*key) for key in _ROW_WALK_KEYS}
+PROBE_CELLS_ROWS = {
+    (width, length): _probe_cells_row(width, length)
+    for width in ROW_BUCKETS
+    for length in (NPROBE_SHORT, NPROBE_MAX)
+}
 
 
 # --- DBSCAN: density-connected clusters of a radius graph ---------------------------------------

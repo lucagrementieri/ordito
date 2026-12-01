@@ -872,6 +872,8 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
 - **`float64` runs at 1/64 of the `float32` rate**: put a `float32` filter with a rigorous bound ahead of a latency-bound chain (`predicates.orient3d_filtered_f32`); take constant divisions out of a wide integrand's loop (`reduce.store_folded_sum`); table a long row's `float64` transcendentals across the device first.
 - A fused term sum's fold width follows its term's latency: a dependent-load term takes a narrower `TermSum` (`tiles_per_block`), a fold over CSR rows `kernels/reduce.spanned_blocks_1d`.
 - A tile kernel whose reduced extent is under one tile loses ~49x; clamp with `reduce.block_chunk`.
+- A hot unrolled walk over a 2-D array's columns reads them off a row base formed once (`kernels/clustering.row_coordinate`; `arr[i, c]` re-forms the address per element), on CUDA in 16-byte quads two rows a trip (`row_quad`, 0.24x); the CPU keeps scalar loads (quads spill).
+- Lanes appending to a few keyed lists walk the warp's keys in order, one ballot a key (`reduce.warp_min` + `array.append_slot_if`): 0.29x, against 0.47x for `__match_any_sync` peers.
 - Pack same-dtype quantities into one vector tile (`preserve_type=True`) for one barrier.
 - Tuning constants are per-device (CUDA long strided slices, CPU short: `ITEMS_PER_SLICE_CUDA = 128`, `_CPU = 32`). Sweep both devices and more than two values.
 - Reproducibility costs 2-15 µs a launch or scan: over 10 % of a 15-100 µs call, which is why the setting can be switched off.
@@ -975,10 +977,6 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
 
 - **Mesh visuals, atlas packing** (2026-11-24): `Trimesh.__add__` of two meshes with different
   materials drops the material with a warning where trimesh packs the images into one atlas.
-- **k-means speed** (2026-11-29): o-means' second level (`scan_cells`) is ~80 % of a large-k,
-  large-d call (d = 32, k = 4 096), and its probe's insertion most of the rest at d = 3. Leads in
-  `reference/component-status.md` (16.19); the FP16 cell products o-means uses would change which
-  cells are probed.
 - **A Class C pair an option could make Class A**, by porting the reference's algorithm:
   `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported
   (`marching_cubes(method="openvdb")`, Class A) and whose OpenVDB `meshToLevelSet` band field is
