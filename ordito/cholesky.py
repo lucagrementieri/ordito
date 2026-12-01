@@ -233,7 +233,7 @@ class SparseCholesky:
         ```
         """
         require_same_device(matrix=matrix, factor=self)
-        self._require_pattern(matrix, "refactor")
+        _require_plan_pattern(self._plan, matrix, "SparseCholesky.refactor")
         plan = self._plan
         sign = -1.0 if self.negated else 1.0
         # The factor is overwritten from here on: unusable until the pivots are read back good.
@@ -267,28 +267,6 @@ class SparseCholesky:
         for solve in self._solves.values():
             solve.matrix = matrix
         self._valid = True
-
-    def _require_pattern(
-        self, matrix: odt.BsrMatrix[wp.float64], caller: str, expanded: bool = False
-    ) -> None:
-        """
-        Raise unless ``matrix`` has the shape and storage of this factorization's pattern.
-
-        With ``expanded``, of its 2 x 2 block expansion.
-        """
-        n = 2 * self.n if expanded else self.n
-        rows, cols = int(matrix.nrow), int(matrix.ncol)
-        if matrix.values.dtype != wp.float64 or rows != n or cols != n:
-            raise ValueError(
-                f"SparseCholesky.{caller}: expected an ({n}, {n}) scalar float64 operator, got "
-                f"({rows}, {cols}) of {matrix.values.dtype.__name__}"
-            )
-        stored = 4 * self._plan.n_stored if expanded else self._plan.n_stored
-        if matrix.offsets.size < n + 1 or min(matrix.columns.size, matrix.values.size) < stored:
-            raise ValueError(
-                f"SparseCholesky.{caller}: the operator stores fewer entries than the {stored} of "
-                "the pattern this factorization was built for"
-            )
 
     def _stable_copy(self, matrix: odt.BsrMatrix[wp.float64]) -> odt.BsrMatrix[wp.float64]:
         """Copy ``matrix``'s values into this factorization's own storage of its pattern."""
@@ -358,7 +336,7 @@ class SparseCholesky:
         ```
         """
         require_same_device(matrix=matrix, factor=self)
-        self._require_pattern(matrix, "with_operator")
+        _require_plan_pattern(self._plan, matrix, "SparseCholesky.with_operator")
         return _factored(self._plan, matrix, negated, analysed=False)
 
     def with_expanded_operator(
@@ -419,7 +397,9 @@ class SparseCholesky:
         ```
         """
         require_same_device(matrix=matrix, factor=self)
-        self._require_pattern(matrix, "with_expanded_operator", expanded=True)
+        _require_plan_pattern(
+            self._plan, matrix, "SparseCholesky.with_expanded_operator", expanded=True
+        )
         plan = _analyse(matrix, None, None, expanding=self._plan)
         assert isinstance(plan, _Plan)
         return _factored(plan, matrix, negated, analysed=True)
@@ -639,6 +619,85 @@ def sparse_cholesky(
     return _factored(plan, matrix, negated, analysed=True)
 
 
+def sparse_cholesky_expanded(
+    matrix: odt.BsrMatrix[wp.float64],
+    expanded: odt.BsrMatrix[wp.float64],
+    coordinates: wp.array[wp.vec3] | None = None,
+    *,
+    negated: bool | None = None,
+) -> SparseCholesky:
+    """
+    Sparse Cholesky factorization of a 2 x 2 block expansion, ordered by its scalar pattern.
+
+    The factorization ``sparse_cholesky(matrix, coordinates, expandable=True)`` followed by
+    [`with_expanded_operator`][ordito.cholesky.SparseCholesky.with_expanded_operator] would
+    return, without factoring ``matrix``: only its pattern is ordered and analysed, and
+    ``expanded`` alone is factored. For a caller that needs the expansion's factorization and
+    not the scalar one's, such as a ``wp.mat22d`` operator over a mesh's vertex pattern.
+
+    Parameters
+    ----------
+    matrix
+        ``(n, n)`` symmetric scalar ``float64`` operator whose stored pattern is ordered; its
+        values are not read. The pattern must be symmetric, as
+        [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] requires.
+    expanded
+        ``(2 * n, 2 * n)`` symmetric ``float64`` operator stored over the 2 x 2 block expansion of
+        ``matrix``'s pattern, as [`scalar_expansion`][ordito.array.scalar_expansion] presents a
+        ``wp.mat22d`` operator: unknown ``i`` becomes unknowns ``2 * i`` and ``2 * i + 1``.
+    coordinates
+        ``(n,)`` positions of ``matrix``'s rows, for a geometric ordering. When ``None``, the
+        ordering is computed from the pattern alone.
+    negated
+        As [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] takes it: ``None`` factors
+        whichever sign of ``expanded`` is positive definite.
+
+    Returns
+    -------
+    SparseCholesky
+        The factorization of ``expanded``, on ``matrix.device``.
+
+    Raises
+    ------
+    ValueError
+        If ``matrix`` is not square scalar ``float64``, its stored pattern is not symmetric,
+        ``coordinates`` does not have ``n`` rows, ``expanded`` is not ``(2 * n, 2 * n)`` scalar
+        ``float64`` or stores fewer entries than the expanded pattern, or the factorization's
+        peak device memory would exceed
+        [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET].
+    NotPositiveDefiniteError
+        If ``expanded`` (with ``negated=None``: either sign of it) is not positive definite.
+    RuntimeError
+        If ``matrix``, ``expanded`` and ``coordinates`` are not on one device.
+
+    See Also
+    --------
+    [`sparse_cholesky`][ordito.cholesky.sparse_cholesky]
+    [`with_expanded_operator`][ordito.cholesky.SparseCholesky.with_expanded_operator]
+        The same expansion's factorization beside a factorization of ``matrix``.
+
+    Examples
+    --------
+    The vector heat system is stored over the scalar heat system's pattern, by blocks:
+
+    ```python
+    import ordito as od
+
+    vertices, faces = od.creation.icosphere(subdivisions=2)
+    vector_system, scalar_operators = od.heat.vector_heat_operators(vertices, faces)[:2]
+    expanded = od.array.scalar_expansion(vector_system)
+    tangent = od.cholesky.sparse_cholesky_expanded(scalar_operators[0], expanded, vertices)
+    print(tangent.n)  # 324
+    ```
+    """
+    require_same_device(matrix=matrix, expanded=expanded, coordinates=coordinates)
+    scalar = _plan_cholesky(matrix, coordinates, granularity=2)
+    _require_plan_pattern(scalar, expanded, "sparse_cholesky_expanded", expanded=True)
+    plan = _analyse(expanded, None, None, expanding=scalar)
+    assert isinstance(plan, _Plan)
+    return _factored(plan, expanded, negated, analysed=True)
+
+
 def _factored(
     plan: _Plan, matrix: odt.BsrMatrix[wp.float64], negated: bool | None, *, analysed: bool
 ) -> SparseCholesky:
@@ -658,6 +717,29 @@ def _factored(
         # solve blocks and fronts), released once the handler ends, before the second allocates.
         pass
     return SparseCholesky(plan, matrix, negated=not first)
+
+
+def _require_plan_pattern(
+    plan: _Plan, matrix: odt.BsrMatrix[wp.float64], caller: str, expanded: bool = False
+) -> None:
+    """
+    Raise unless ``matrix`` has the shape and storage of ``plan``'s pattern.
+
+    With ``expanded``, of its 2 x 2 block expansion.
+    """
+    n = 2 * plan.n if expanded else plan.n
+    rows, cols = int(matrix.nrow), int(matrix.ncol)
+    if matrix.values.dtype != wp.float64 or rows != n or cols != n:
+        raise ValueError(
+            f"{caller}: expected an ({n}, {n}) scalar float64 operator, got "
+            f"({rows}, {cols}) of {matrix.values.dtype.__name__}"
+        )
+    stored = 4 * plan.n_stored if expanded else plan.n_stored
+    if matrix.offsets.size < n + 1 or min(matrix.columns.size, matrix.values.size) < stored:
+        raise ValueError(
+            f"{caller}: the operator stores fewer entries than the {stored} of "
+            "the pattern this factorization was built for"
+        )
 
 
 def _leading_diagonal_negative(matrix: odt.BsrMatrix[wp.float64]) -> bool:

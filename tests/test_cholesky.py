@@ -647,6 +647,48 @@ def test_with_expanded_operator_rejects_another_operator_shape(
     assert factor.with_expanded_operator(expanded).n == n
 
 
+@pytest.mark.parametrize("mesh_name", ["sphere_irregular", "saddle_graded"])
+def test_sparse_cholesky_expanded_matches_spsolve(
+    request: pytest.FixtureRequest, mesh_name: str
+) -> None:
+    """
+    Class A at 1e-11: the vector heat system, ordered by the scalar pattern, against SciPy.
+
+    Also ordito against ordito: the factorization is the one ``sparse_cholesky(expandable=True)``
+    then ``with_expanded_operator`` derives, so a solve repeats it bit for bit. Mutation probe:
+    ordering at the default granularity (``granularity=1``) moves the solve's last bits and fails
+    the bit-equality.
+    """
+    _, mesh_wp = request.getfixturevalue(mesh_name)
+    heat_system, expanded = _vector_heat_systems(mesh_wp)
+    device = mesh_wp.device
+    n = int(expanded.nrow)
+    factor = od.cholesky.sparse_cholesky_expanded(heat_system, expanded, mesh_wp.points)
+    assert factor.n == n == 2 * int(heat_system.nrow)
+    assert not factor.expandable
+    rhs = wp.array(np.random.default_rng(29).standard_normal(n), dtype=wp.float64, device=device)
+    solution = wp.zeros(n, dtype=wp.float64, device=device)
+    factor.solve(rhs, solution)
+    expected = spla.spsolve(bsr_to_csr(expanded).tocsc(), rhs.numpy())
+    assert np.allclose(solution.numpy(), expected, rtol=1e-11, atol=1e-11 * np.abs(expected).max())
+    heat = od.cholesky.sparse_cholesky(heat_system, mesh_wp.points, expandable=True)
+    derived = wp.zeros(n, dtype=wp.float64, device=device)
+    heat.with_expanded_operator(expanded).solve(rhs, derived)
+    assert np.array_equal(solution.numpy(), derived.numpy())
+
+
+def test_sparse_cholesky_expanded_rejects_another_operator_shape(
+    device: str, sphere_irregular: tuple[tm.Trimesh, wp.Mesh]
+) -> None:
+    """Not a library comparison: an expansion not of the scalar pattern's size is refused."""
+    _, mesh_wp = sphere_irregular
+    heat_system, expanded = _vector_heat_systems(mesh_wp)
+    smaller = scipy_to_bsr(sp.identity(int(expanded.nrow) - 1, format="csr"), device)
+    for operator in (heat_system, smaller):
+        with pytest.raises(ValueError, match="sparse_cholesky_expanded: expected an"):
+            od.cholesky.sparse_cholesky_expanded(heat_system, operator, mesh_wp.points)
+
+
 def _two_component_system(device: str) -> tuple[sp.csr_matrix, np.ndarray]:
     sphere = tm.creation.icosphere(3)
     shell = tm.creation.icosphere(2)

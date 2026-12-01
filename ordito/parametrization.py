@@ -1303,10 +1303,9 @@ def slim(
         wp.copy(out_uv, uv_init)
         return out_uv
 
-    gradients, areas, pattern, held = _slim_system(vertices, faces)
+    gradients, areas, pattern, stiffness = _slim_system(vertices, faces)
     offsets, columns, starts, order, anchor = pattern
     n_keys = _TWO_LEVEL_FACE_KEYS * n_faces + n_vertices
-    analysis: od.cholesky.SparseCholesky | None = held
     face_blocks = kernel_reduce.blocks_1d(n_faces)
     start_areas, _ = _launch.block_partials(face_blocks, 1, wp.vec3d, device)
     _launch.launch_tiled(
@@ -1379,10 +1378,8 @@ def slim(
             )
             expanded = od.array.scalar_expansion(blocks)
             if factorization is None:
-                assert analysis is not None
-                factorization = analysis.with_expanded_operator(expanded)
-                # The scalar analysis has served: the proxy's factorization holds its own.
-                analysis = None
+                # Ordered by the scalar stiffness's pattern, which itself is never factored.
+                factorization = od.cholesky.sparse_cholesky_expanded(stiffness, expanded, vertices)
                 # Every iteration solves into the same two buffers: recorded once, replayed.
                 factorization.records_at_once = True
             else:
@@ -1459,16 +1456,16 @@ def _slim_system(
         wp.array[wp.int32],
         wp.array[wp.float64],
     ],
-    od.cholesky.SparseCholesky,
+    odt.BsrMatrix[wp.float64],
 ]:
     """
-    Return ``slim``'s fixed inputs: the faces' gradients and areas, the pattern and its analysis.
+    Return ``slim``'s fixed inputs: the faces' gradients and areas, the pattern and its stiffness.
 
     The pattern is the proximal stiffness's, ``(offsets, columns, starts, order, anchor)`` from
     ``kernels/parametrization.chart_stiffness_setup`` and ``csr_from_keys``, over which the proxy's
-    ``wp.mat22d`` blocks are stored. The analysis is a factorization of that scalar stiffness
-    built ``expandable``: the proxy's derives its own from it, ordering the vertices rather than
-    their twice as many unknowns.
+    ``wp.mat22d`` blocks are stored. The scalar stiffness over it orders the proxy's factorization
+    (``cholesky.sparse_cholesky_expanded``): the vertices are ordered rather than their twice as
+    many unknowns, and the stiffness itself is never factored.
     """
     device = vertices.device
     n_vertices = vertices.size
@@ -1499,8 +1496,7 @@ def _slim_system(
         device=device,
     )
     stiffness = od.array.bsr_from_csr(n_vertices, n_vertices, offsets, columns, values)
-    analysis = od.cholesky.sparse_cholesky(stiffness, vertices, expandable=True)
-    return gradients, areas, (offsets, columns, starts, order, anchor), analysis
+    return gradients, areas, (offsets, columns, starts, order, anchor), stiffness
 
 
 def low_distortion_parametrization(

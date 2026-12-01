@@ -138,3 +138,26 @@ def test_sparse_cholesky_with_expanded_operator(bench_case: BenchCase) -> None:
     expanded = od.array.scalar_expansion(vector_system)
     derived = bench_case.run(lambda: factor.with_expanded_operator(expanded), rounds=3)
     assert derived.n == 2 * bench_case.n_vertices
+
+
+@pytest.mark.benchmark(group="sparse_cholesky_expanded")
+@pytest.mark.benchmeshes("sphere_small", "sphere_med", "saddle", "saddle_graded")
+@pytest.mark.benchlibs("ordito")
+def test_sparse_cholesky_expanded(bench_case: BenchCase) -> None:
+    """
+    The vector heat system factored over an ordering of the heat system's pattern, in one call.
+
+    Read against ``sparse_cholesky`` (with ``expandable=True``) plus
+    ``sparse_cholesky_with_expanded_operator``: the gap is the scalar factorization it skips.
+    """
+    vector_system, scalar_operators = od.heat.vector_heat_operators(
+        bench_case.vertices_wp, bench_case.faces_wp
+    )[:2]
+    expanded = od.array.scalar_expansion(vector_system)
+    factor = bench_case.run(
+        lambda: od.cholesky.sparse_cholesky_expanded(
+            scalar_operators[0], expanded, bench_case.vertices_wp
+        ),
+        rounds=3,
+    )
+    assert factor.n == 2 * bench_case.n_vertices
