@@ -1753,7 +1753,11 @@ def block_row_dot_partials(
 @wp.kernel
 def block_gram_finish(partials: wp.array3d[wp.float64], out_gram: wp.array2d[wp.float64]) -> None:
     # Sum one Gram entry's chunk partials in chunk order: a fixed order, so the result is
-    # reproducible whatever the launch's scheduling.
+    # reproducible whatever the launch's scheduling. Declined (2026-12-01): this sum in the last
+    # block of the partials' launch (a ticket, one zeroed buffer for Gram, ticket and partials),
+    # bit-identical, a launch and an allocation fewer a call: full Grams 1.02-1.61x (20-40 rows,
+    # 20 k-330 k entries a row; the one block folds every entry's chunks, a serial tail), diagonals
+    # 0.66-1.37x, and a ``laplacian_eigenpairs`` call's ~125 Gram launches are under 0.5 % of it.
     i, j = wp.tid()
     total = wp.float64(0.0)
     for chunk in range(partials.shape[0]):
