@@ -5267,10 +5267,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ordito.clustering.dbscan_labels" class="md-nav__link">
+  <a href="#ordito.clustering.dbscan" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        dbscan_labels
+        dbscan
       </span>
     </span>
   </a>
@@ -6394,10 +6394,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ordito.clustering.dbscan_labels" class="md-nav__link">
+  <a href="#ordito.clustering.dbscan" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        dbscan_labels
+        dbscan
       </span>
     </span>
   </a>
@@ -6459,7 +6459,7 @@ is how new points are labelled after training.</p>
 space (a mesh's leading Laplacian eigenvectors from
 <a class="autorefs autorefs-internal" title="laplacian_eigenpairs" href="../spectral/#ordito.spectral.laplacian_eigenpairs"><code>laplacian_eigenpairs</code></a>, or its
 <a class="autorefs autorefs-internal" title="spectral_embedding" href="../spectral/#ordito.spectral.spectral_embedding"><code>spectral_embedding</code></a>) into parts, and
-<a class="autorefs autorefs-internal" title="dbscan_labels" href="./#ordito.clustering.dbscan_labels"><code>dbscan_labels</code></a> groups points by density (DBSCAN), with no
+<a class="autorefs autorefs-internal" title="dbscan" href="./#ordito.clustering.dbscan"><code>dbscan</code></a> groups points by density (DBSCAN), with no
 cluster count to choose. Every function takes the same points: a <code>wp.vec3</code> cloud or <code>(n, d)</code>
 <code>float32</code> / <code>float64</code> rows.</p>
 
@@ -6515,7 +6515,7 @@ cluster count to choose. Every function takes the same points: a <code>wp.vec3</
               </td>
             </tr>
             <tr class="doc-section-item">
-              <td><code><a class="autorefs autorefs-internal" title="dbscan_labels (ordito.clustering.dbscan_labels)" href="./#ordito.clustering.dbscan_labels">dbscan_labels</a></code></td>
+              <td><code><a class="autorefs autorefs-internal" title="dbscan (ordito.clustering.dbscan)" href="./#ordito.clustering.dbscan">dbscan</a></code></td>
               <td>
                 <div class="doc-md-description">
                   <p>Label each point with its DBSCAN cluster under <code>radius</code> and <code>min_points</code>, <code>-1</code> for noise.</p>
@@ -8334,12 +8334,12 @@ order, and a point all but equidistant from two centroids may change part betwee
 <div class="doc doc-object doc-function">
 
 
-<h2 id="ordito.clustering.dbscan_labels" class="doc doc-heading">
-            <span class="doc doc-object-name doc-function-name">dbscan_labels</span>
+<h2 id="ordito.clustering.dbscan" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">dbscan</span>
 
 
 </h2>
-<div class="doc-signature highlight"><pre><span></span><code><span class="nf">dbscan_labels</span><span class="p">(</span>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">dbscan</span><span class="p">(</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">array</span><span class="p">[</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">Array2dFloat</span><span class="p">,</span>
     <span class="n">radius</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
     <span class="n">min_points</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
@@ -8531,7 +8531,7 @@ is at most the points' own, and decided by the distance in every coordinate.</p>
      <span class="p">[</span><span class="mf">5.0</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">9.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span>
     <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="n">labels</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">clustering</span><span class="o">.</span><span class="n">dbscan_labels</span><span class="p">(</span><span class="n">cloud</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">,</span> <span class="n">min_points</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="n">labels</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">clustering</span><span class="o">.</span><span class="n">dbscan</span><span class="p">(</span><span class="n">cloud</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">,</span> <span class="n">min_points</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">labels</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 0, 1, 1, 1, -1]</span>
 </code></pre></div>
 
@@ -8714,7 +8714,7 @@ is at most the points' own, and decided by the distance in every coordinate.</p>
 <span class="normal">740</span>
 <span class="normal">741</span>
 <span class="normal">742</span>
-<span class="normal">743</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dbscan_labels</span><span class="p">(</span>
+<span class="normal">743</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dbscan</span><span class="p">(</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat</span><span class="p">,</span>
     <span class="n">radius</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
     <span class="n">min_points</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
@@ -8785,7 +8785,7 @@ is at most the points' own, and decided by the distance in every coordinate.</p>
 <span class="sd">         [5.0, 0.1, 0.0], [9.0, 0.0, 0.0]],</span>
 <span class="sd">        dtype=wp.vec3,</span>
 <span class="sd">    )</span>
-<span class="sd">    labels = od.clustering.dbscan_labels(cloud, 0.2, min_points=3)</span>
+<span class="sd">    labels = od.clustering.dbscan(cloud, 0.2, min_points=3)</span>
 <span class="sd">    print(labels.numpy().tolist())  # [0, 0, 0, 1, 1, 1, -1]</span>
 <span class="sd">    ```</span>
 <span class="sd">    """</span>
@@ -8824,7 +8824,7 @@ is at most the points' own, and decided by the distance in every coordinate.</p>
             <span class="n">slack</span> <span class="o">=</span> <span class="mf">2.0</span><span class="o">**-</span><span class="mi">22</span> <span class="o">*</span> <span class="nb">max</span><span class="p">(</span><span class="nb">abs</span><span class="p">(</span><span class="n">low</span><span class="p">),</span> <span class="nb">abs</span><span class="p">(</span><span class="n">high</span><span class="p">))</span>
         <span class="n">grid_radius</span><span class="p">,</span> <span class="n">exact_rows</span> <span class="o">=</span> <span class="p">(</span><span class="n">radius</span> <span class="o">+</span> <span class="n">slack</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">+</span> <span class="mf">2.0</span><span class="o">**-</span><span class="mi">22</span><span class="p">),</span> <span class="mi">1</span>
     <span class="k">if</span> <span class="n">grid</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">exact_rows</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"dbscan_labels: grid holds 3-D points; other rows build their own"</span><span class="p">)</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"dbscan: grid holds 3-D points; other rows build their own"</span><span class="p">)</span>
     <span class="n">accelerator</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">hashgrid_from_points</span><span class="p">(</span>
             <span class="n">positions</span><span class="p">,</span>
