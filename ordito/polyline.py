@@ -154,19 +154,10 @@ def is_closed(polyline: wp.array[wp.vec3]) -> bool:
     n = polyline.size
     if n < 2:
         return False
-    return bool(int(read_scalar(_endpoints_coincide_flag(polyline), 0)) != 0)
-
-
-def _endpoints_coincide_flag(polyline: wp.array[wp.vec3]) -> wp.array[wp.int32]:
-    """
-    One-element device flag, ``1`` when the first and last points coincide.
-
-    [`is_closed`][ordito.polyline.is_closed]'s device half. The kernels that take the closure
-    decision on the device instead evaluate the same predicate themselves, so none of them pays
-    this launch. One launch rather than ``allclose`` over two one-element slices: that spelling is
-    a ``wp.map`` into a mask plus a whole reduction over it, to compare six floats. Needs at least
-    two points.
-    """
+    # A one-element flag, ``1`` when the first and last points coincide. The kernels that take
+    # the closure decision on the device evaluate the same predicate themselves, so none of them
+    # pays this launch. One launch rather than ``allclose`` over two one-element slices: that
+    # spelling is a ``wp.map`` into a mask plus a whole reduction over it, to compare six floats.
     flag = _launch.empty(1, dtype=wp.int32, device=polyline.device)
     _launch.launch(
         kernel_polyline.endpoints_coincide,
@@ -175,7 +166,7 @@ def _endpoints_coincide_flag(polyline: wp.array[wp.vec3]) -> wp.array[wp.int32]:
         outputs=[flag],
         device=polyline.device,
     )
-    return flag
+    return bool(int(read_scalar(flag, 0)) != 0)
 
 
 def polyline_open(polyline: wp.array[wp.vec3]) -> wp.array[wp.vec3]:
@@ -254,17 +245,8 @@ def polyline_close(polyline: wp.array[wp.vec3]) -> wp.array[wp.vec3]:
     n = polyline.size
     if n < 2 or is_closed(polyline):
         return polyline
-    return _append_first_point(polyline)
-
-
-def _append_first_point(polyline: wp.array[wp.vec3]) -> wp.array[wp.vec3]:
-    """
-    Return the polyline with its first point appended: two copies into one allocation.
-
-    What [`array.concatenate`][ordito.array.concatenate] of the polyline and its first point
-    returns, without the segment table that function builds for an arbitrary list.
-    """
-    n = polyline.size
+    # Two copies into one allocation: what ``array.concatenate`` of the polyline and its first
+    # point returns, without the segment table that function builds for an arbitrary list.
     closed = _launch.empty(n + 1, dtype=wp.vec3, device=polyline.device)
     _launch.copy(closed, polyline, count=n)
     _launch.copy(closed, polyline, dest_offset=n, count=1)
@@ -1881,52 +1863,16 @@ def polyline_triangulate_from_offsets(
 
     if n_reserved == 0:
         return odt.empty_2d((0, 3), wp.int32, device=device), face_offsets
-    faces, ends = _triangulate_rings(
-        polylines, offsets, bases, sums, n_reserved, face_offsets, n_long
-    )
-    # Sizes the output: the faces the loops actually wrote.
-    n_rows = scan_count(face_offsets)
-    out_faces = odt.empty_2d((n_rows, 3), wp.int32, device=device)
-    if n_rows > 0:
-        _launch.launch(
-            kernel_polyline.compact_ring_faces,
-            dim=n_reserved,
-            inputs=[faces, bases_scan, ends, face_offsets, out_faces],
-            device=device,
-        )
-        if is_deterministic() and n_rows > 1:
-            # Each loop's tips lie in its own range of ``polylines``, so one sort of every row by
-            # tip keeps the loops in order and lists each loop's rows by ascending tip.
-            return _faces_in_tip_order(out_faces, polylines.size), face_offsets
-    return odt.as_array2d(out_faces, wp.int32), face_offsets
-
-
-def _triangulate_rings(
-    polylines: wp.array[wp.vec3],
-    offsets: wp.array[wp.int32],
-    bases: wp.array[wp.int32],
-    sums: wp.array[wp.float32],
-    n_reserved: int,
-    face_counts: wp.array[wp.int32],
-    n_long: int,
-) -> tuple[odt.Array2dInt32, wp.array[wp.int32]]:
-    """
-    Triangulate every packed loop into reserved rows: ``(reserved faces, end rows)``.
-
-    Loop ``r`` writes its faces from row ``bases[r]`` of the ``(max(n_reserved, 1), 3)`` buffer and
-    ``ends[r]`` is the row after its last; loops shorter than three points write none, and the
-    zeroed ``(n_loops + 1,)`` ``face_counts`` gets each loop's face count in slot ``r + 1``. One
-    block per loop projects it and clips it when it has at most ``EAR_ONE_BLOCK_MAX`` points; the
-    ``n_long`` longer ones are triangulated together by ``_triangulate_long_rings``. ``sums``
-    holds every loop's frame (``kernels/polyline.accumulate_loop_frames``).
-    """
-    device = polylines.device
-    n_loops = offsets.size - 1
+    # Loop ``r`` writes its faces from row ``bases[r]`` of the ``(max(n_reserved, 1), 3)`` buffer
+    # and ``ends[r]`` is the row after its last; loops shorter than three points write none, and
+    # ``face_offsets`` gets each loop's face count in slot ``r + 1``. One block per loop projects it
+    # and clips it when it has at most ``EAR_ONE_BLOCK_MAX`` points; the ``n_long`` longer ones are
+    # triangulated together by ``_triangulate_long_rings``.
     n_points = polylines.size
     rows = kernel_polyline.RING_SCRATCH_ROWS if n_long > 0 else 5
     n_face_rows = max(n_reserved, 1)
-    # The projected points, reserved faces, ring scratch and end rows die with the caller's
-    # compaction, so they are cut from one allocation.
+    # The projected points, reserved faces, ring scratch and end rows die with the compaction
+    # below, so they are cut from one allocation.
     points2d, faces_flat, ring_flat, ends = _launch.carve_typed(
         (
             (wp.vec2, n_points),
@@ -1951,16 +1897,30 @@ def _triangulate_rings(
             faces,
             ring,
             ends,
-            face_counts,
+            face_offsets,
         ],
         block_dim=kernel_polyline.EAR_BLOCK_DIM,
         device=device,
     )
     if n_long > 0:
         _triangulate_long_rings(
-            polylines, offsets, bases, sums, points2d, ring, faces, ends, face_counts
+            polylines, offsets, bases, sums, points2d, ring, faces, ends, face_offsets
         )
-    return odt.as_array2d(faces, wp.int32), ends
+    # Sizes the output: the faces the loops actually wrote.
+    n_rows = scan_count(face_offsets)
+    out_faces = odt.empty_2d((n_rows, 3), wp.int32, device=device)
+    if n_rows > 0:
+        _launch.launch(
+            kernel_polyline.compact_ring_faces,
+            dim=n_reserved,
+            inputs=[faces, bases_scan, ends, face_offsets, out_faces],
+            device=device,
+        )
+        if is_deterministic() and n_rows > 1:
+            # Each loop's tips lie in its own range of ``polylines``, so one sort of every row by
+            # tip keeps the loops in order and lists each loop's rows by ascending tip.
+            return _faces_in_tip_order(out_faces, polylines.size), face_offsets
+    return odt.as_array2d(out_faces, wp.int32), face_offsets
 
 
 def _triangulate_long_rings(

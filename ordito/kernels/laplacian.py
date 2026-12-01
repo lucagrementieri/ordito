@@ -174,21 +174,6 @@ def store_half_cotangents_float64(
     out_cot[f, 2] = c2
 
 
-@wp.func
-def add_face_area_exact(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    f: wp.int32,
-    out_area_sums: wp.array[wp.float64],
-) -> None:
-    # Face ``f``'s ``float32`` area (``face_normals_and_area``'s) added exactly into each corner's
-    # ``float64`` sum: the barycentric mass before its division by three, as
-    # ``scatter.scatter_face_areas_exact`` forms it from the positions.
-    _normal, area = face_normals_and_area(vertices, faces, f)
-    value = wp.float64(area)
-    peer_summed_add_corner_triple(out_area_sums, faces, f, value, value, value)
-
-
 @wp.kernel
 def cotmatrix_entries(
     vertices: wp.array[wp.vec3],
@@ -218,7 +203,11 @@ def cotmatrix_entries_and_area_sums(
     f = wp.int32(wp.tid())
     if write_cot != 0:
         store_half_cotangents(vertices, faces, f, wp.int32(0), out_cot)
-    add_face_area_exact(vertices, faces, f, out_area_sums)
+    # The ``float32`` area (``face_normals_and_area``'s) added exactly into each corner's
+    # ``float64`` sum.
+    _normal, area = face_normals_and_area(vertices, faces, f)
+    value = wp.float64(area)
+    peer_summed_add_corner_triple(out_area_sums, faces, f, value, value, value)
 
 
 @wp.func
@@ -307,28 +296,6 @@ def add_rounding_terms_out_of_line(
     add_rounding_terms(faces, f, bound, weight, sums)
 
 
-@wp.func
-def half_cotangent_sensitivities(
-    l0: wp.float32, l1: wp.float32, l2: wp.float32
-) -> tuple[wp.vec3, wp.vec3]:
-    # A face's ``float32`` half-cotangents ``c_k`` and, beside them, a first-order bound ``S_k``
-    # on ``sum_m |l_m dc_k/dl_m|``: with ``c_k = (l_i^2 + l_j^2 - l_k^2) / 4A`` and
-    # ``l_m dA/dl_m = l_m^2 cot(theta_m) / 2 = l_m^2 c_m``, each term is at most
-    # ``l_m^2 / 2A + |c_k| l_m^2 |c_m| / A``. ``half_cotangent_rounding``'s finite difference
-    # under a relative step ``h`` is ``h S_k`` to first order. A zero area returns infinite bounds.
-    dbl_area = doublearea_from_lengths(l0, l1, l2)
-    c0, c1, c2 = cot_entries_from_edge_lengths(l0, l1, l2)
-    q0 = l0 * l0
-    q1 = l1 * l1
-    q2 = l2 * l2
-    area = wp.float32(0.5) * dbl_area
-    lead = (q0 + q1 + q2) / (wp.float32(2.0) * area)
-    tail = (q0 * wp.abs(c0) + q1 * wp.abs(c1) + q2 * wp.abs(c2)) / area
-    c = wp.vec3(c0, c1, c2)
-    bound = wp.vec3(lead + wp.abs(c0) * tail, lead + wp.abs(c1) * tail, lead + wp.abs(c2) * tail)
-    return c, bound
-
-
 # How far under the warning limit a ``float32`` sensitivity must put a row term for
 # ``flag_rounding_rows`` to leave it unflagged: the margin covers the finite difference's second
 # order and the ``float32`` evaluation, both far below it wherever a term passes.
@@ -346,17 +313,31 @@ def flag_rounding_rows(
     # The rows ``intrinsic_rounding_rows`` must sum exactly. Face ``f`` adds to the row of its
     # corner ``j`` the bounds and weights of its half-cotangents ``j + 1`` and ``j + 2``, and a
     # row's ratio is a mediant of those pairs: it exceeds no pair's ``(b_{j+1} + b_{j+2}) /
-    # (|c_{j+1}| + |c_{j+2}|)``. A pair whose ``float32`` sensitivity (``half_cotangent_
-    # sensitivities``) puts it a ``ROUNDING_FILTER_MARGIN`` under ``limit`` cannot raise its row
-    # past the limit; any other pair (a NaN or infinite bound included) flags its row. A row
-    # nothing flags stays under the limit whatever subset of its terms is summed, so only the faces
-    # touching a flagged row need the ``float64`` pass, and those rows get every term they had.
+    # (|c_{j+1}| + |c_{j+2}|)``. A pair whose ``float32`` sensitivity (below) puts it a
+    # ``ROUNDING_FILTER_MARGIN`` under ``limit`` cannot raise its row past the limit; any other
+    # pair (a NaN or infinite bound included) flags its row. A row nothing flags stays under the
+    # limit whatever subset of its terms is summed, so only the faces touching a flagged row need
+    # the ``float64`` pass, and those rows get every term they had.
     # Thread 0 also zeroes ``out_listed``'s counter for ``list_rounding_faces`` (when listing).
     f = wp.int32(wp.tid())
     if f == 0 and out_listed.shape[0] != 0:
         out_listed[0] = 0
     l0, l1, l2 = row_triple(edge_lengths, f)
-    c, bound = half_cotangent_sensitivities(l0, l1, l2)
+    # The face's ``float32`` half-cotangents ``c_k`` and, beside them, a first-order bound ``S_k``
+    # on ``sum_m |l_m dc_k/dl_m|``: with ``c_k = (l_i^2 + l_j^2 - l_k^2) / 4A`` and
+    # ``l_m dA/dl_m = l_m^2 cot(theta_m) / 2 = l_m^2 c_m``, each term is at most
+    # ``l_m^2 / 2A + |c_k| l_m^2 |c_m| / A``. ``half_cotangent_rounding``'s finite difference
+    # under a relative step ``h`` is ``h S_k`` to first order. A zero area gives infinite bounds.
+    dbl_area = doublearea_from_lengths(l0, l1, l2)
+    c0, c1, c2 = cot_entries_from_edge_lengths(l0, l1, l2)
+    q0 = l0 * l0
+    q1 = l1 * l1
+    q2 = l2 * l2
+    area = wp.float32(0.5) * dbl_area
+    lead = (q0 + q1 + q2) / (wp.float32(2.0) * area)
+    tail = (q0 * wp.abs(c0) + q1 * wp.abs(c1) + q2 * wp.abs(c2)) / area
+    c = wp.vec3(c0, c1, c2)
+    bound = wp.vec3(lead + wp.abs(c0) * tail, lead + wp.abs(c1) * tail, lead + wp.abs(c2) * tail)
     step = wp.float32(LENGTH_ROUNDING)
     for j in range(3):
         a = (j + 1) % 3
@@ -486,17 +467,6 @@ def intrinsic_rounding_rows_listed(
     t = wp.int32(wp.tid())
     for k in range(t, listed[0], width):
         add_intrinsic_rounding_rows(faces, edge_lengths, terms, sums, out_rows, listed[k + 1])
-
-
-@wp.func
-def commit_row_ratio(row: wp.vec2d, limit: wp.float64, out_max: wp.array[wp.float64]) -> None:
-    # One of ``intrinsic_rounding_rows``' rows into the largest ``error / scale`` past ``limit``
-    # (``out_max`` stays ``0`` when no row exceeds it): only a row carrying weight past the limit
-    # takes the one-address atomic, and a maximum is exact in any order.
-    if row[1] > wp.float64(0.0):
-        ratio = row[0] / row[1]
-        if ratio > limit:
-            wp.atomic_max(out_max, 0, ratio)
 
 
 @wp.func
@@ -895,30 +865,6 @@ def mesh_row_start(before: wp.array2d[wp.int32], r: wp.int32) -> wp.int32:
     return before[0, r] + (before[1, r] - before[1, 0]) + (before[2, r] - before[2, 0])
 
 
-@wp.func
-def mesh_place_upper(
-    keys: wp.array[wp.uint64],
-    inclusive: wp.array[wp.int32],
-    sentinel: wp.uint64,
-    n_vertices: wp.int32,
-    tallies: wp.array2d[wp.int32],
-    before: wp.array2d[wp.int32],
-    i: wp.int32,
-    out_columns: wp.array[wp.int32],
-    out_run_start: wp.array[wp.int32],
-) -> None:
-    # Edge ``(lo, hi)`` of sorted key ``i``, in row ``lo``: after the lower half and the diagonal,
-    # at its rank among the edges whose smaller endpoint is ``lo`` -- its global rank less the edges
-    # of earlier rows.
-    if not csr_run_start(keys, i, sentinel):
-        return
-    lo = wp.int32(keys[i] // wp.uint64(n_vertices))
-    rank = inclusive[i] - 1 - before[0, lo]
-    slot = mesh_row_start(before, lo) + tallies[1, lo] + tallies[2, lo] + rank
-    out_columns[slot] = wp.int32(keys[i] % wp.uint64(n_vertices))
-    out_run_start[slot] = i
-
-
 @wp.kernel
 def mesh_place_columns(
     keys: wp.array[wp.uint64],
@@ -936,7 +882,9 @@ def mesh_place_columns(
 ) -> None:
     # Launched over ``max(count, n_vertices)``; every write lands in a slot no other thread writes.
     # As a vertex: its row's offset (the last also closes the total) and its diagonal, which has no
-    # contributors. As a position of the first sort: its upper-half entry (``mesh_place_upper``).
+    # contributors. As a position of the first sort: its upper-half entry, edge ``(lo, hi)`` in
+    # row ``lo`` after the lower half and the diagonal, at its rank among the edges whose smaller
+    # endpoint is ``lo`` -- its global rank less the edges of earlier rows.
     # As a sorted position of the second sort: edge ``(lo, hi)`` in row ``hi``, at its rank among
     # the edges whose larger endpoint is ``hi`` -- stable, so in ascending ``lo``.
     #
@@ -956,9 +904,12 @@ def mesh_place_columns(
             out_columns[slot] = t
             out_run_start[slot] = 0
     if t < count:
-        mesh_place_upper(
-            keys, inclusive, sentinel, n_vertices, tallies, before, t, out_columns, out_run_start
-        )
+        if csr_run_start(keys, t, sentinel):
+            lo = wp.int32(keys[t] // wp.uint64(n_vertices))
+            rank = inclusive[t] - 1 - before[0, lo]
+            slot = mesh_row_start(before, lo) + tallies[1, lo] + tallies[2, lo] + rank
+            out_columns[slot] = wp.int32(keys[t] % wp.uint64(n_vertices))
+            out_run_start[slot] = t
         hi = second_keys[t]
         if hi < n_vertices:
             i = second_order[t]
@@ -1159,14 +1110,20 @@ def cotmatrix_rows_and_rounding_ratio(
     out_max: wp.array[wp.float64],
 ) -> None:
     # ``cotmatrix_rows`` for ``laplacian.robust_laplacian``, which also commits row ``i``'s
-    # rounding ratio (``commit_row_ratio``): the two passes ran over the same vertices. The rows
-    # are read through the consumer-fused finish (``read_group_sum_vector``), so with the setting
-    # on no finish launch or result buffer is needed either.
+    # rounding ratio: the two passes ran over the same vertices. The rows are read through the
+    # consumer-fused finish (``read_group_sum_vector``), so with the setting on no finish launch or
+    # result buffer is needed either. The ratio goes into the largest ``error / scale`` past
+    # ``limit`` (``out_max`` stays ``0`` when no row exceeds it): only a row carrying weight past
+    # the limit takes the one-address atomic, and a maximum is exact in any order.
     i = wp.int32(wp.tid())
     signed_cotmatrix_rows(
         i, offsets, columns, run_start, keys, count, order, cot_entries, 0, out_values
     )
-    commit_row_ratio(read_group_sum_vector(rounding, rounding_sums, i), limit, out_max)
+    row = read_group_sum_vector(rounding, rounding_sums, i)
+    if row[1] > wp.float64(0.0):
+        ratio = row[0] / row[1]
+        if ratio > limit:
+            wp.atomic_max(out_max, 0, ratio)
 
 
 @wp.func

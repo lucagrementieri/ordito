@@ -478,32 +478,10 @@ def emit_sorted_inverse(
 ) -> wp.bool:
     # Sorted position ``i`` of unique index ``r``: its inverse slot, when ``out_inverse`` is not a
     # null descriptor. Returns whether ``i`` starts its run -- where every emit over the sorted runs
-    # (``emit_sorted_run``, ``emit_sorted_unique_rows``) writes its per-class outputs.
+    # (``emit_sorted_unique``, ``emit_sorted_unique_rows``) writes its per-class outputs.
     if out_inverse.shape[0] > 0:
         out_inverse[order[i]] = r
     return sorted_run_start(sorted_keys, i)
-
-
-@wp.func
-def emit_sorted_run(
-    i: wp.int32,
-    r: wp.int32,
-    sorted_keys: wp.array[wp.Int],
-    order: wp.array[wp.int32],
-    out_unique: wp.array[wp.Int],
-    out_inverse: wp.array[wp.int32],
-    out_first: wp.array[wp.int32],
-) -> wp.bool:
-    # The outputs ``emit_sorted_unique`` writes for sorted
-    # position ``i`` of unique index ``r``: its inverse slot, and at a run's first position the
-    # value and the input index sorted there. Returns whether ``i`` starts its run.
-    start = emit_sorted_inverse(i, r, sorted_keys, order, out_inverse)
-    if start:
-        if out_unique.shape[0] > 0:
-            out_unique[r] = sorted_keys[i]
-        if out_first.shape[0] > 0:
-            out_first[r] = order[i]
-    return start
 
 
 @wp.func
@@ -545,9 +523,14 @@ def emit_sorted_unique(
     # may be a null descriptor (``None`` at the launch).
     i = wp.int32(wp.tid())
     r = ranks[i] - 1
-    start = emit_sorted_run(i, r, sorted_keys, order, out_unique, out_inverse, out_first)
-    if start and out_starts.shape[0] > 0:
-        out_starts[r] = i
+    start = emit_sorted_inverse(i, r, sorted_keys, order, out_inverse)
+    if start:
+        if out_unique.shape[0] > 0:
+            out_unique[r] = sorted_keys[i]
+        if out_first.shape[0] > 0:
+            out_first[r] = order[i]
+        if out_starts.shape[0] > 0:
+            out_starts[r] = i
     if i == ranks.shape[0] - 1 and out_starts.shape[0] > 0:
         out_starts[r + 1] = i + 1
     if out_counts.shape[0] > 0:

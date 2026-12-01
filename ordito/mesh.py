@@ -3314,6 +3314,9 @@ class Trimesh:
         print(duplicate.vertices is mesh.vertices, duplicate.n_faces)  # False 12
         ```
         """
+        material = self._material
+        if material is not None and material.image is not None:
+            material = dataclasses.replace(material, image=_launch.clone(material.image))
         return Trimesh(
             _launch.clone(self._vertices),
             _launch.clone(self._faces),
@@ -3323,7 +3326,7 @@ class Trimesh:
             face_attributes={
                 name: _launch.clone(values) for name, values in self._face_attributes.items()
             },
-            material=_copied_material(self._material),
+            material=material,
         )
 
     def __add__(self, other: Trimesh) -> Trimesh:
@@ -3564,13 +3567,6 @@ def _attribute_table(
         require_same_device(vertices=vertices, **{f"{element} attribute {name!r}": values})
         table[name] = values.contiguous()
     return MappingProxyType(table)
-
-
-def _copied_material(material: od.texture.Material | None) -> od.texture.Material | None:
-    """``material`` on a copy of its image (``Trimesh.copy``); ``None`` stays ``None``."""
-    if material is None or material.image is None:
-        return material
-    return dataclasses.replace(material, image=_launch.clone(material.image))
 
 
 def _updated_attributes(

@@ -156,8 +156,13 @@ def face_adjacency(
     # so no edge table is built just to be gathered from. Unpaired, that kernel also compacts the
     # pairs off the sorted keys, so no intermediate group table is written.
     if edges_paired:
-        edge_groups = _paired_edge_groups(faces, n_vertices)
-        n_pairs = int(edge_groups.shape[0])
+        # Every key then occurs exactly twice, so each run of the stable sort starts at an even
+        # position and the run detection of [`group`][ordito.grouping.group] would emit sorted
+        # slots ``2k, 2k + 1`` as row ``k``: the sort's permutation, read two to a row, is that
+        # answer already.
+        _, order, n = _sorted_face_edge_buffers(faces, n_vertices)
+        n_pairs = n // 2
+        edge_groups = _launch.view(order, 0, n).reshape((n_pairs, 2))
         kernel, dim, sources = kernel_adjacency.edge_pairs_to_face_pairs, n_pairs, [edge_groups]
     else:
         order, inclusive, n_pairs = _sorted_pair_scan(faces, n_vertices)
@@ -243,18 +248,6 @@ def require_paired_adjacency(
         raise ValueError(
             "face_adjacency and face_adjacency_edges must both be provided or both omitted"
         )
-
-
-def _paired_edge_groups(faces: wp.array[wp.int32], n_vertices: int | None) -> odt.Array2dInt32:
-    """
-    Pair the halfedges of a mesh whose every edge is shared by exactly two faces, as ``(m, 2)``.
-
-    Every key then occurs exactly twice, so each run of the stable sort starts at an even
-    position and the run detection of [`group`][ordito.grouping.group] would emit sorted slots
-    ``2k, 2k + 1`` as row ``k``: the sort's permutation, read two to a row, is that answer already.
-    """
-    _, order, n = _sorted_face_edge_buffers(faces, n_vertices)
-    return odt.as_array2d(_launch.view(order, 0, n).reshape((n // 2, 2)), wp.int32)
 
 
 def _sorted_pair_scan(
@@ -1162,8 +1155,28 @@ def _face_component_forest(
     n_faces = faces.size // 3
     spare: wp.array[wp.int32] | None = None
     if mates is None:
-        # Paired by the edge-key sort, the mates and the forest take the sort's free upper halves.
-        mates, spare = _mates_and_spare(faces, n_vertices)
+        # Where the pairing sorts, the mates are formed into the sort payload's free upper half
+        # and the forest takes the keys' free upper half as scratch, so neither is an allocation
+        # of its own; the mates then hold the sort's buffer alive. Where it buckets, the mates are
+        # allocated and so is the forest.
+        sorted_pairing = od.halfedge._sorted_pairing(faces, n_vertices)  # pyright: ignore[reportPrivateUsage]
+        if sorted_pairing is None:
+            mates = od.halfedge.halfedge_mates(faces, n_vertices)
+        else:
+            keys, order = sorted_pairing
+            n_halfedges = 3 * n_faces
+            mates = _launch.view(order, n_halfedges, 2 * n_halfedges)
+            _launch.launch(
+                kernel_halfedge.sorted_halfedge_mates,
+                dim=n_halfedges,
+                inputs=[
+                    _launch.view(keys, 0, n_halfedges),
+                    _launch.view(order, 0, n_halfedges),
+                    mates,
+                ],
+                device=device,
+            )
+            spare = _launch.view_as(_launch.view(keys, n_halfedges, 2 * n_halfedges), wp.int32)
     n = mates.size
     if spare is not None:
         parents = _launch.view(spare, 0, n_faces)
@@ -1178,33 +1191,6 @@ def _face_component_forest(
         )
     _launch.launch(kernel_adjacency.mate_pair_hook, dim=n, inputs=[mates, parents], device=device)
     return parents
-
-
-def _mates_and_spare(
-    faces: wp.array[wp.int32], n_vertices: int | None
-) -> tuple[wp.array[wp.int32], wp.array[wp.int32] | None]:
-    """
-    ``halfedge_mates(faces, n_vertices)`` for a caller that also needs scratch, and that scratch.
-
-    Where the pairing sorts, the mates are formed into the sort payload's free upper half and the
-    keys' free upper half comes back as ``(2 * 3 * n_faces,)`` ``int32`` scratch, so neither is an
-    allocation of its own; the mates then hold the sort's buffer alive, so they are for this
-    module's own use, not a return. ``None`` scratch where the pairing buckets or there are no
-    halfedges.
-    """
-    sorted_pairing = od.halfedge._sorted_pairing(faces, n_vertices)  # pyright: ignore[reportPrivateUsage]
-    if sorted_pairing is None:
-        return od.halfedge.halfedge_mates(faces, n_vertices), None
-    keys, order = sorted_pairing
-    n = faces.size // 3 * 3
-    mates = _launch.view(order, n, 2 * n)
-    _launch.launch(
-        kernel_halfedge.sorted_halfedge_mates,
-        dim=n,
-        inputs=[_launch.view(keys, 0, n), _launch.view(order, 0, n), mates],
-        device=faces.device,
-    )
-    return mates, _launch.view_as(_launch.view(keys, n, 2 * n), wp.int32)
 
 
 def sorted_face_edge_keys(
@@ -1276,7 +1262,17 @@ def _sorted_face_edge_buffers(
     """
     device = faces.device
     n = faces.size // 3 * 3
-    radix = _hash_radix(n_vertices)
+    # Any base above every index packs a sorted pair injectively and in lexicographic order, so the
+    # radix sort orders the keys -- and ``group`` emits the pairs -- identically whichever base is
+    # used. ``INDEX_RADIX_PAIR`` exceeds every ``int32`` reinterpreted as ``uint32``, which is what
+    # ``pack_edge_key`` packs, so no reduction has to find the bound and no host readback
+    # serialises the call.
+    if n_vertices is None:
+        radix = INDEX_RADIX_PAIR
+    elif n_vertices <= 0:
+        raise ValueError(f"n_vertices must be positive, got {n_vertices}")
+    else:
+        radix = n_vertices
     # The keys and the identity payload are written straight into the leading halves of the radix
     # sort's double-width buffers in one launch, so no staging copy of every halfedge key is made
     # and the scratch halves are never filled; a known radix bounds the sorted bits.
@@ -1291,20 +1287,3 @@ def _sorted_face_edge_buffers(
     )
     _launch.radix_sort_pairs(keys, order, count=n, end_bit=_launch.key_bits(radix * radix))
     return keys, order, n
-
-
-def _hash_radix(n_vertices: int | None) -> int:
-    """
-    Resolve the row-hash base for the edge keys: ``n_vertices``, or ``INDEX_RADIX_PAIR``.
-
-    Any base above every index packs a sorted pair injectively and in lexicographic order, so the
-    radix sort orders the keys -- and ``group`` emits the pairs -- identically whichever base is
-    used. ``INDEX_RADIX_PAIR`` exceeds every ``int32`` reinterpreted as ``uint32``, which is what
-    ``pack_edge_key`` packs, so no reduction has to find the bound and no host readback serialises
-    the call.
-    """
-    if n_vertices is None:
-        return INDEX_RADIX_PAIR
-    if n_vertices <= 0:
-        raise ValueError(f"n_vertices must be positive, got {n_vertices}")
-    return n_vertices

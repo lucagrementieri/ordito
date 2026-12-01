@@ -383,16 +383,6 @@ def unit_axis(axis: wp.int32) -> wp.vec3:
 
 
 @wp.func
-def plane_box_overlap(normal: wp.vec3, offset: wp.float32, half: wp.vec3) -> wp.bool:
-    # Moller's ``planeBoxOverlap``: the plane ``dot(normal, x) == offset`` meets the box
-    # ``[-half, half]`` iff ``|offset|`` is within the box's support along ``normal``.
-    support = (
-        wp.abs(normal[0]) * half[0] + wp.abs(normal[1]) * half[1] + wp.abs(normal[2]) * half[2]
-    )
-    return wp.abs(offset) <= support
-
-
-@wp.func
 def edge_axes_separate(
     edge: wp.vec3, half: wp.vec3, a0: wp.vec3, a1: wp.vec3, a2: wp.vec3
 ) -> wp.bool:
@@ -444,8 +434,13 @@ def triangle_aabb_overlap(
     if edge_axes_separate(edge2, half, a0, a1, a2):
         return False
 
+    # Moller's ``planeBoxOverlap``: the triangle's plane ``dot(normal, x) == offset`` meets the box
+    # ``[-half, half]`` iff ``|offset|`` is within the box's support along ``normal``.
     normal = wp.cross(edge0, edge1)
-    return plane_box_overlap(normal, wp.dot(normal, a0), half)
+    support = (
+        wp.abs(normal[0]) * half[0] + wp.abs(normal[1]) * half[1] + wp.abs(normal[2]) * half[2]
+    )
+    return wp.abs(wp.dot(normal, a0)) <= support
 
 
 @wp.func
@@ -466,9 +461,10 @@ def vector_angle(a: Any, b: Any) -> wp.Float:
     # product carries the small angle directly. Against a float64 reference on float32 face normals
     # the acos form's worst error over a coplanar cap fan lands *past* the 1e-5 the parity tests
     # compare at, so the old spelling was one fixture away from failing rather than merely less
-    # tidy. It is also scale-free, so callers may pass unnormalized vectors (``tris_angle_profit``
-    # passes raw cross products) and a zero-length input gives ``atan2(0, 0) == 0`` rather than the
-    # spurious pi/2 that ``acos`` of a zeroed ``normalize`` returns.
+    # tidy. It is also scale-free, so callers may pass unnormalized vectors
+    # (``reconstruction.edge_removal_weight`` passes raw cross products) and a zero-length input
+    # gives ``atan2(0, 0) == 0`` rather than the spurious pi/2 that ``acos`` of a zeroed
+    # ``normalize`` returns.
     return wp.atan2(wp.length(wp.cross(a, b)), wp.dot(a, b))
 
 
@@ -731,42 +727,6 @@ def angle_defect(angle_sum: wp.Float) -> wp.Float:
 
 
 @wp.func
-def barycentric_gram(a: Any, b: Any, c: Any, p: Any) -> tuple[wp.Float, wp.Float, wp.Float]:
-    """
-    Cramer's rule on the Gram system of triangle ABC's two edge vectors, undivided.
-
-    Returns ``(numerator_1, numerator_2, determinant)``: the barycentric coordinates of ``p`` are
-    ``(det - n1 - n2, n1, n2) / det``, and when ``p`` is out of plane they are those of its
-    orthogonal projection into the triangle's plane. **Dimension-generic** -- ``wp.length_sq`` and
-    ``wp.dot`` say nothing about the ambient dimension, so this serves ``wp.vec2`` and ``wp.vec3``
-    from one body, which is why it exists.
-
-    Undivided, and therefore guard-free, so that a caller can apply its own degenerate policy:
-    [`barycentric_2d`][ordito.kernels.predicates.barycentric_2d], its one caller today, wants a
-    definite answer for a degenerate triangle so that ``min(b) >= -eps`` rejects it without a
-    separate area check.
-
-    **Do not reach for this to build a 3-D barycentric solve.** The Gram determinant is the
-    ill-conditioned way to write a triangle's squared area: its two terms agree to more digits as
-    the corner angle closes, so the subtraction loses them and the coordinates come back ``nan`` on
-    a sliver that still has positive area.
-    [`point_barycentric`][ordito.kernels.triangles.point_barycentric] forms the same quantity as
-    ``|e0 x e1|^2`` instead. The 2-D containment test is a different use, where ``p`` and the
-    triangle are coplanar by construction and the degenerate case is one the caller wants reported
-    rather than conditioned away.
-    """
-    e0 = b - a
-    e1 = c - a
-    w = p - a
-    d00 = wp.length_sq(e0)
-    d01 = wp.dot(e0, e1)
-    d11 = wp.length_sq(e1)
-    d20 = wp.dot(w, e0)
-    d21 = wp.dot(w, e1)
-    return d11 * d20 - d01 * d21, d00 * d21 - d01 * d20, d00 * d11 - d01 * d01
-
-
-@wp.func
 def barycentric_2d(q0: wp.vec2, q1: wp.vec2, q2: wp.vec2, p: wp.vec2) -> wp.vec3:
     """
     Barycentric coordinates ``(b0, b1, b2)`` of ``p`` in the 2D triangle ``(q0, q1, q2)``.
@@ -774,7 +734,22 @@ def barycentric_2d(q0: wp.vec2, q1: wp.vec2, q2: wp.vec2, p: wp.vec2) -> wp.vec3
     Returns a vector with a negative component for degenerate triangles, so a caller testing
     ``min(b) >= -eps`` for containment rejects them without a separate area check.
     """
-    n1, n2, denom = barycentric_gram(q0, q1, q2, p)
+    # Cramer's rule on the Gram system of the triangle's two edge vectors. Not a 3-D barycentric
+    # solve: the Gram determinant is the ill-conditioned form of the squared area (its two terms
+    # cancel as a corner angle closes), which ``triangles.point_barycentric`` forms as
+    # ``|e0 x e1|^2`` instead. Here ``p`` and the triangle are coplanar by construction and the
+    # degenerate case is one the caller wants reported.
+    e0 = q1 - q0
+    e1 = q2 - q0
+    w = p - q0
+    d00 = wp.length_sq(e0)
+    d01 = wp.dot(e0, e1)
+    d11 = wp.length_sq(e1)
+    d20 = wp.dot(w, e0)
+    d21 = wp.dot(w, e1)
+    n1 = d11 * d20 - d01 * d21
+    n2 = d00 * d21 - d01 * d20
+    denom = d00 * d11 - d01 * d01
     if wp.abs(denom) < wp.float32(1e-20):
         return wp.vec3(-1.0, -1.0, -1.0)
     inverse_denominator = 1.0 / denom

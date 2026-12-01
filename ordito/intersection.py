@@ -672,11 +672,34 @@ def _link_on_device(
         inputs=[link, state, n, weights, head_of_tail],
         device=device,
     )
-    bounds_view = weights[:m]
+    bounds_view = odt.as_dense(weights[:m])
     if m >= _LINK_HEADS_ON_DEVICE_FROM:
-        return _emit_linked_curves(
-            hit_segments, link, state, weights, head_of_tail, n, m, endpoints, keys
+        # Many segments: the curve heads found on the device. A curve's head is its one nonzero
+        # weight, so its slots are the weights' nonzero entries, compacted before the scan, and its
+        # bounds the scan at them: the host reads the curves and the pairing flag, not the
+        # ``2 n + 1`` scanned weights, whose read and host walk cost most of a large level set's
+        # call. The pairing flag first: a level set the device cannot pair is the host link's.
+        if int(read_scalar(weights, m)) != 0:
+            edges_np = np.empty(m, dtype=np.int64)
+            np.put(
+                edges_np,
+                cast("npt.NDArray[np.int32]", read_array(odt.as_dense(endpoints[:m]))),
+                read_array(odt.as_dense(keys[:m])),
+            )
+            return _link_on_host(read_array(hit_segments).reshape(m, 3), edges_np.reshape(n, 2))
+        heads = od.array.flatnonzero(bounds_view)
+        _launch.array_scan(bounds_view, out_array=bounds_view, inclusive=True)
+        # The curves' bounds and heads: two reads of a few entries each.
+        ends = read_array(od.array.gather(bounds_view, heads))
+        heads_np = read_array(heads)
+        points = _launch.empty(int(ends[-1]), dtype=wp.vec3, device=device)
+        _launch.launch(
+            kernel_intersections.emit_linked_curves,
+            dim=n,
+            inputs=[hit_segments, link, state, weights, head_of_tail, n, points],
+            device=device,
         )
+        return points, [0, *ends.tolist()], (heads_np >= n).tolist()
     _launch.array_scan(bounds_view, out_array=bounds_view, inclusive=True)
     # The one readback of the device link: the scanned weights size the output and bound every
     # curve, and the last slot says whether the pairing was clean.
@@ -701,51 +724,6 @@ def _link_on_device(
         device=device,
     )
     return points, [0, *scan[names].tolist()], (names >= n).tolist()
-
-
-def _emit_linked_curves(
-    hit_segments: odt.Array2dVec3,
-    link: wp.array[wp.int32],
-    state: wp.array[wp.vec4i],
-    weights: wp.array[wp.int32],
-    head_of_tail: wp.array[wp.int32],
-    n: int,
-    m: int,
-    endpoints: wp.array[wp.int32],
-    keys: wp.array[wp.int64],
-) -> tuple[wp.array[wp.vec3] | np.ndarray, list[int], list[bool]]:
-    """
-    ``_link_on_device``'s ending for many segments: the curve heads found on the device.
-
-    A curve's head is its one nonzero weight, so its slots are the weights' nonzero entries,
-    compacted before the scan, and its bounds the scan at them: the host reads the curves and the
-    pairing flag, not the ``2 n + 1`` scanned weights, whose read and host walk cost most of a
-    large level set's call.
-    """
-    device = weights.device
-    # The pairing flag first: a level set the device cannot pair is the host link's.
-    if int(read_scalar(weights, m)) != 0:
-        edges_np = np.empty(m, dtype=np.int64)
-        np.put(
-            edges_np,
-            cast("npt.NDArray[np.int32]", read_array(odt.as_dense(endpoints[:m]))),
-            read_array(odt.as_dense(keys[:m])),
-        )
-        return _link_on_host(read_array(hit_segments).reshape(m, 3), edges_np.reshape(n, 2))
-    bounds_view = odt.as_dense(weights[:m])
-    heads = od.array.flatnonzero(bounds_view)
-    _launch.array_scan(bounds_view, out_array=bounds_view, inclusive=True)
-    # The curves' bounds and heads: two reads of a few entries each.
-    ends = read_array(od.array.gather(bounds_view, heads))
-    heads_np = read_array(heads)
-    points = _launch.empty(int(ends[-1]), dtype=wp.vec3, device=device)
-    _launch.launch(
-        kernel_intersections.emit_linked_curves,
-        dim=n,
-        inputs=[hit_segments, link, state, weights, head_of_tail, n, points],
-        device=device,
-    )
-    return points, [0, *ends.tolist()], (heads_np >= n).tolist()
 
 
 def _link_on_host(
@@ -1288,21 +1266,10 @@ def collision_masks(
     if candidates is None:
         return mask_a, mask_b
     mask_query, mask_target = (mask_b, mask_a) if candidates.swapped else (mask_a, mask_b)
-    _mark_crossing_faces(candidates, mask_query, mask_target)
-    return mask_a, mask_b
-
-
-def _mark_crossing_faces(
-    candidates: _Candidates, out_mask_query: wp.array[wp.bool], out_mask_target: wp.array[wp.bool]
-) -> None:
-    """
-    Mark both faces of every crossing pair, from a ``_candidate_face_pairs(grow=False)`` table.
-
-    One launch tests every live slot and one more re-walks only the faces whose candidates the
-    stride could not hold, so the masks are complete with no host read.
-    """
-    device = candidates.query_vertices.device
-    marks = [False, out_mask_query, out_mask_target]
+    # Both faces of every crossing pair: one launch tests every live slot and one more re-walks
+    # only the faces whose candidates the stride could not hold, so the masks are complete with no
+    # host read.
+    marks = [False, mask_query, mask_target]
     _launch.launch(
         kernel_intersections.mark_crossing_slot_masks,
         dim=candidates.targets.size,
@@ -1316,6 +1283,7 @@ def _mark_crossing_faces(
                 *marks],
         device=device,
     )  # fmt: skip
+    return mask_a, mask_b
 
 
 class _Candidates(NamedTuple):
@@ -2300,21 +2268,15 @@ def _capped_clip(
         capped = _cap_section_loops(new_vertices, new_faces, cycles, offsets)
         assert capped is not None
     if provenance is not None:
-        provenance = _with_sourceless_faces(provenance, capped.size // 3)
+        # The face map extended over the cap faces, which have no source.
+        n_kept = provenance.face_index.size
+        n_capped = capped.size // 3
+        if n_capped != n_kept:
+            face_index = _launch.full(n_capped, -1, dtype=wp.int32, device=device)
+            if n_kept > 0:
+                _launch.copy(face_index, provenance.face_index, count=n_kept)
+            provenance = provenance._replace(face_index=face_index)
     return new_vertices, capped, provenance
-
-
-def _with_sourceless_faces(
-    provenance: od.interpolation.Provenance, n_out_faces: int
-) -> od.interpolation.Provenance:
-    """Return ``provenance`` with its face map extended to ``n_out_faces`` by sourceless faces."""
-    n_kept = provenance.face_index.size
-    if n_out_faces == n_kept:
-        return provenance
-    face_index = _launch.full(n_out_faces, -1, dtype=wp.int32, device=provenance.face_index.device)
-    if n_kept > 0:
-        _launch.copy(face_index, provenance.face_index, count=n_kept)
-    return provenance._replace(face_index=face_index)
 
 
 def _section_cycles_on_host(

@@ -367,21 +367,6 @@ COMPOSED_SHORT_ENTRIES = 32
 
 
 @wp.func
-def expanded_length(
-    first_offsets: wp.array[wp.int32],
-    second_offsets: wp.array[wp.int32],
-    second_columns: wp.array[wp.int32],
-    row: wp.int32,
-) -> wp.int32:
-    # Row ``row`` of ``second`` expanded through ``first``: one entry per pair of entries.
-    count = wp.int32(0)
-    for k in range(second_offsets[row], second_offsets[row + 1]):
-        middle = second_columns[k]
-        count += first_offsets[middle + 1] - first_offsets[middle]
-    return count
-
-
-@wp.func
 def expanded_column_seen(
     first_offsets: wp.array[wp.int32],
     first_columns: wp.array[wp.int32],
@@ -416,7 +401,11 @@ def count_composed_rows(
     # ``out_counts[row + 1]``; a long row's expanded length into ``out_long_counts[row + 1]``, its
     # distinct count left for ``compose_long_rows``.
     row = wp.int32(wp.tid())
-    length = expanded_length(first_offsets, second_offsets, second_columns, row)
+    # The row of ``second`` expanded through ``first``: one entry per pair of entries.
+    length = wp.int32(0)
+    for k in range(second_offsets[row], second_offsets[row + 1]):
+        middle = second_columns[k]
+        length += first_offsets[middle + 1] - first_offsets[middle]
     if length > COMPOSED_SHORT_ENTRIES:
         out_long_counts[row + 1] = length
         return
@@ -459,25 +448,6 @@ def sift_down_segment(
         node = child
 
 
-@wp.func
-def heap_sort_segment(
-    columns: wp.array[wp.int32], weights: wp.array[wp.float32], start: wp.int32, stop: wp.int32
-) -> None:
-    # In place, O(L log L); not stable, but a fixed sequence of swaps, so reproducible.
-    count = stop - start
-    for k in range(count // 2):
-        sift_down_segment(columns, weights, start, count // 2 - 1 - k, count)
-    for k in range(count - 1):
-        last = count - 1 - k
-        column = columns[start]
-        weight = weights[start]
-        columns[start] = columns[start + last]
-        weights[start] = weights[start + last]
-        columns[start + last] = column
-        weights[start + last] = weight
-        sift_down_segment(columns, weights, start, wp.int32(0), last)
-
-
 @wp.kernel
 def compose_long_rows(
     first_offsets: wp.array[wp.int32],
@@ -506,7 +476,20 @@ def compose_long_rows(
             out_columns[slot] = first_columns[j]
             out_weights[slot] = second_weights[k] * first_weights[j]
             slot += 1
-    heap_sort_segment(out_columns, out_weights, start, stop)
+    # Heapsort the segment by column in place, O(L log L): not stable, but a fixed sequence of
+    # swaps, so reproducible.
+    count = stop - start
+    for k in range(count // 2):
+        sift_down_segment(out_columns, out_weights, start, count // 2 - 1 - k, count)
+    for k in range(count - 1):
+        last = count - 1 - k
+        swap_column = out_columns[start]
+        swap_weight = out_weights[start]
+        out_columns[start] = out_columns[start + last]
+        out_weights[start] = out_weights[start + last]
+        out_columns[start + last] = swap_column
+        out_weights[start + last] = swap_weight
+        sift_down_segment(out_columns, out_weights, start, wp.int32(0), last)
     written = start
     i = start
     while i < stop:
@@ -594,15 +577,6 @@ def interpolate_barycentric(
 
 
 @wp.func
-def gaussian_kernel_weight(distance: wp.float32, inverse_scale: wp.float32) -> wp.float32:
-    # ``exp(-(sharpness * d / radius) ** 2)``, VTK's ``vtkGaussianKernel``, with the caller having
-    # folded ``sharpness / radius`` into one reciprocal length. An unused neighbour slot arrives at
-    # distance ``inf`` and weighs exactly 0.
-    scaled = distance * inverse_scale
-    return wp.exp(-scaled * scaled)
-
-
-@wp.func
 def accumulate_gaussian_neighbor(
     source_values: wp.array[Any],
     index: wp.int32,
@@ -617,7 +591,11 @@ def accumulate_gaussian_neighbor(
     # to the bit whenever they visit the same neighbours in the same order.
     if distance <= wp.float32(0.0):
         coincident = index
-    weight = gaussian_kernel_weight(distance, inverse_scale)
+    # ``exp(-(sharpness * d / radius) ** 2)``, VTK's ``vtkGaussianKernel``, with the caller having
+    # folded ``sharpness / radius`` into one reciprocal length. An unused neighbour slot arrives at
+    # distance ``inf`` and weighs exactly 0.
+    scaled = distance * inverse_scale
+    weight = wp.exp(-scaled * scaled)
     return accumulated + source_values[index] * weight, total + weight, coincident
 
 

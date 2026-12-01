@@ -1302,10 +1302,14 @@ def _run_hole_dp(
     # it keeps the one width.
     span_blocks = None
     if tiled and not captured and loops.max_size - 2 > kernel_holes.HOLE_DP_BLOCK:
-        span_blocks = [
-            kernel_holes.hole_dp_span_block(intervals)
-            for intervals in _span_interval_counts(loops.sizes_np, loops.max_size)
-        ]
+        # Each span's intervals over all loops, ``sum(max(B - span, 0))``: how many blocks that
+        # span's launch has work for. The loops longer than each span, and the sum of their lengths.
+        spans = np.arange(loops.max_size + 1)
+        sorted_np = np.sort(loops.sizes_np)
+        first_longer = np.searchsorted(sorted_np, spans, "right")
+        longer_sums = np.append(np.cumsum(sorted_np[::-1])[::-1], 0)[first_longer]
+        span_intervals = longer_sums - spans * (sorted_np.size - first_longer)
+        span_blocks = [kernel_holes.hole_dp_span_block(intervals) for intervals in span_intervals]
 
     def issue(offset: int, width: int) -> None:
         inputs = [tables, wp.int32(offset)]
@@ -1346,20 +1350,6 @@ def _run_hole_dp(
     assert graph is not None
     for _ in range((n_spans + group - 1) // group):
         wp.capture_launch(graph)
-
-
-def _span_interval_counts(sizes_np: np.ndarray, max_size: int) -> np.ndarray:
-    """
-    ``(max_size + 1,)`` the intervals of each span over all loops, ``sum(max(B - span, 0))``.
-
-    Entry ``span`` is how many blocks a span launch of ``fill_dp_span_tiled`` has work for.
-    """
-    spans = np.arange(max_size + 1)
-    sorted_np = np.sort(sizes_np)
-    # The loops longer than each span, and the sum of their lengths.
-    first_longer = np.searchsorted(sorted_np, spans, "right")
-    longer_sums = np.append(np.cumsum(sorted_np[::-1])[::-1], 0)[first_longer]
-    return longer_sums - spans * (sorted_np.size - first_longer)
 
 
 def _pack_loops(loops: list[wp.array[wp.int32]]) -> _PackedLoops:
@@ -1901,7 +1891,18 @@ def fill_smooth(
     vertices_filled = vertices
     blocked = None
     if filled_loops.blocked_np.size > 0:
-        blocked = _subset_loops(packed, filled_loops.blocked_np)
+        # The loops the fill left whole, in that order, packed into loops of their own.
+        starts_np = np.concatenate([[0], np.cumsum(packed.sizes_np)[:-1]]).astype(np.int64)
+        positions_np = np.concatenate(
+            [
+                np.arange(int(starts_np[ell]), int(starts_np[ell] + packed.sizes_np[ell]))
+                for ell in filled_loops.blocked_np
+            ]
+        )
+        positions = _launch.array(positions_np.astype(np.int32), dtype=wp.int32, device=device)
+        blocked = _packed_loops(
+            od.array.gather(packed.flat_loops, positions), packed.sizes_np[filled_loops.blocked_np]
+        )
         vertices_filled, faces_filled = _cone_packed_loops(vertices, faces_filled, blocked)
     n_faces_after = faces_filled.size // 3
     patch_mask = _patch_mask(n_faces_before, n_faces_after, device)
@@ -1941,20 +1942,6 @@ def fill_smooth(
         return_patch,
         filled,
     )
-
-
-def _subset_loops(loops: _PackedLoops, selected_np: np.ndarray) -> _PackedLoops:
-    """Pack the loops ``selected_np`` names, in that order, into loops of their own."""
-    starts_np = np.concatenate([[0], np.cumsum(loops.sizes_np)[:-1]]).astype(np.int64)
-    positions_np = np.concatenate(
-        [
-            np.arange(int(starts_np[ell]), int(starts_np[ell] + loops.sizes_np[ell]))
-            for ell in selected_np
-        ]
-    )
-    device = loops.flat_loops.device
-    positions = _launch.array(positions_np.astype(np.int32), dtype=wp.int32, device=device)
-    return _packed_loops(od.array.gather(loops.flat_loops, positions), loops.sizes_np[selected_np])
 
 
 def _cone_packed_loops(
@@ -4018,33 +4005,23 @@ def _non_increasing_indices(numbers: np.ndarray) -> np.ndarray:
     cut = np.flatnonzero(np.diff(sorted_values)) + 1
     for group in np.split(order, cut):
         different[group] += np.linspace(0.0, 1.0, num=len(group), endpoint=False)
-    subsequence = _longest_increasing_subsequence(different)
+    # The longest strictly increasing subsequence, by patience sorting (O(N log N)): ties would
+    # break it, which the perturbation rules out.
+    previous = np.zeros_like(different, dtype=np.int64)
+    tails = -np.ones(different.size + 1, dtype=np.int64)
+    size = 0
+    for i, x in enumerate(different):
+        subseq_size = int(np.searchsorted(different[tails[1 : size + 1]], x))
+        previous[i] = tails[subseq_size]
+        tails[subseq_size + 1] = i
+        size = max(subseq_size + 1, size)
+    subsequence = np.empty(size, different.dtype)
+    k = tails[size]
+    for i in range(size - 1, -1, -1):
+        subsequence[i] = different[k]
+        k = previous[k]
     absence_mask = np.isin(different, subsequence, assume_unique=True, invert=True)
     return np.flatnonzero(absence_mask)
-
-
-def _longest_increasing_subsequence(numbers: np.ndarray) -> np.ndarray:
-    """
-    Longest strictly increasing subsequence of ``numbers`` (patience-sorting, O(N log N)).
-
-    Repeated values must be pre-perturbed to distinct values (see
-    [`_non_increasing_indices`][ordito.holes._non_increasing_indices]); the algorithm does
-    not handle ties.
-    """
-    p = np.zeros_like(numbers, dtype=np.int64)
-    m = -np.ones(numbers.size + 1, dtype=np.int64)
-    size = 0
-    for i, x in enumerate(numbers):
-        subseq_size = int(np.searchsorted(numbers[m[1 : size + 1]], x))
-        p[i] = m[subseq_size]
-        m[subseq_size + 1] = i
-        size = max(subseq_size + 1, size)
-    subseq = np.empty(size, numbers.dtype)
-    k = m[size]
-    for i in range(size - 1, -1, -1):
-        subseq[i] = numbers[k]
-        k = p[k]
-    return subseq
 
 
 # Stitch-metric name -> kernel selector (must match the METRIC_*_STITCH constants in
@@ -4243,7 +4220,29 @@ def stitch_loops_min_weight(
         outputs=[a_pos, b_pos, None, None],
         device=device,
     )
-    _closest_loop_pair(a_pos, b_pos, _launch.view(pair_and_count, 0, 3), col_min)
+    # The closest vertex pair ``(i, j)`` between the two rims, the band start, into the first two
+    # slots of ``pair_and_count``, the third cleared (``kernels/holes.global_argmin``): each rim-A
+    # vertex's nearest rim-B vertex into ``col_min``, then the argmin over those -- the same
+    # ``row_argmin`` / ``global_argmin`` reduction the greedy zippering uses, at the squared
+    # distance rather than the perimeter. Ties resolve to the smallest ``i`` then smallest ``j``,
+    # matching ``numpy.argmin`` on the flattened squared-distance matrix, which is never built.
+    # ``kernels/holes.join_round`` answers the same question in one kernel, over labelled rim rows
+    # of a shared vertex buffer rather than two position arrays.
+    val_min = _launch.empty(n_a, dtype=wp.float32, device=device)
+    _launch.launch_tiled(
+        kernel_holes.row_argmin,
+        dim=[n_a],
+        inputs=[a_pos, b_pos, wp.int32(n_a), wp.int32(n_b), kernel_holes.LOOP_PAIR_SQ_DISTANCE],
+        outputs=[col_min, val_min],
+        block_dim=kernel_holes.ROW_ARGMIN_BLOCK,
+        device=device,
+    )
+    _launch.launch(
+        kernel_holes.global_argmin,
+        dim=1,
+        inputs=[col_min, val_min, wp.int32(n_a), _launch.view(pair_and_count, 0, 3)],
+        device=device,
+    )
     # The rolled rims: their positions, their vertex ids (the traceback's loops) and each rim's
     # edge keys for its rim-opposite probe, written by the pass that already holds both ends.
     keys = _launch.empty(2 * n_ab, dtype=wp.uint64, device=device)
@@ -4509,51 +4508,6 @@ def _run_stitch_dp(
 def _stitch_stripe_count(n_a: int) -> int:
     """Return how many ``WARP_LANES``-row stripes cover the band grid's ``n_a + 1`` rows."""
     return -(-(n_a + 1) // kernel_holes.WARP_LANES)
-
-
-def _closest_loop_pair(
-    a_pos: wp.array[wp.vec3],
-    b_pos: wp.array[wp.vec3],
-    out_pair: wp.array[wp.int32],
-    col_min: wp.array[wp.int32],
-) -> None:
-    """
-    Write the closest vertex pair ``(i, j)`` between the two rims (the band start) to ``out_pair``.
-
-    Any slot of ``out_pair`` past the pair is cleared (``kernels/holes.global_argmin``).
-    ``col_min`` is a ``(n_a,)`` view of the caller's scratch for each row's nearest column.
-
-    Each rim-A vertex's nearest rim-B vertex and the argmin over those run in Warp kernels (the
-    same ``row_argmin`` / ``global_argmin`` reduction the greedy zippering uses, at the squared
-    distance rather than the perimeter); the caller reads the two winning indices back with
-    whatever else it needs. Ties
-    resolve to the smallest ``i`` then smallest ``j``, matching ``numpy.argmin`` on the flattened
-    squared-distance matrix, which is never built.
-
-    ``kernels/holes.join_round`` answers the same question in **one** kernel by reducing a
-    ``pack_nearest_key`` atomic over labelled rim rows, but the two are not one function wearing
-    two hats: that kernel takes rows and labels over a shared vertex buffer,
-    this takes two separate position arrays, and the launches here reuse ``row_argmin`` /
-    ``global_argmin``, which the caller needs anyway for its *perimeter* objective.
-    """
-    device = a_pos.device
-    n_a = a_pos.size
-    n_b = b_pos.size
-    val_min = _launch.empty(n_a, dtype=wp.float32, device=device)
-    _launch.launch_tiled(
-        kernel_holes.row_argmin,
-        dim=[n_a],
-        inputs=[a_pos, b_pos, wp.int32(n_a), wp.int32(n_b), kernel_holes.LOOP_PAIR_SQ_DISTANCE],
-        outputs=[col_min, val_min],
-        block_dim=kernel_holes.ROW_ARGMIN_BLOCK,
-        device=device,
-    )
-    _launch.launch(
-        kernel_holes.global_argmin,
-        dim=1,
-        inputs=[col_min, val_min, wp.int32(n_a), out_pair],
-        device=device,
-    )
 
 
 @overload

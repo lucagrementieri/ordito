@@ -1380,31 +1380,10 @@ def heat_signed_distance(
     bound, owned, arguments = mesh_arguments(
         "heat_signed_distance", mesh, vertices, faces, (curve_vertices, curve_offsets, t), 1
     )
-    return _heat_signed_distance(
-        bound,
-        owned,
-        cast("wp.array[wp.int32]", arguments[0]),
-        cast("wp.array[wp.int32] | None", arguments[1]),
-        cast("float | None", arguments[2]),
-        closed=closed,
-        level_set_constraint=level_set_constraint,
-        method=method,
-    )
-
-
-def _heat_signed_distance(
-    mesh: Trimesh,
-    owned: bool,
-    curve_vertices: wp.array[wp.int32],
-    curve_offsets: wp.array[wp.int32] | None,
-    t: float | None,
-    *,
-    closed: bool,
-    level_set_constraint: str,
-    method: str,
-) -> wp.array[wp.float64]:
-    """``heat_signed_distance`` on a `Trimesh`; ``owned`` is whether the caller passed it."""
-    vertices, faces = mesh.vertices, mesh.faces
+    curve_vertices = cast("wp.array[wp.int32]", arguments[0])
+    curve_offsets = cast("wp.array[wp.int32] | None", arguments[1])
+    t = cast("float | None", arguments[2])
+    vertices, faces = bound.vertices, bound.faces
     require_same_device(
         vertices=vertices, faces=faces, curve_vertices=curve_vertices, curve_offsets=curve_offsets
     )
@@ -1421,17 +1400,17 @@ def _heat_signed_distance(
         return _launch.zeros(n_vertices, dtype=wp.float64, device=device)
     if method == "potpourri3d":
         field = _edge_signed_distance(
-            mesh,
+            bound,
             curve_vertices,
             curve_offsets,
             t,
             closed=closed,
             zero_set=level_set_constraint == "zero_set",
         )
-        _log_discarded("heat_signed_distance", owned, mesh.heat_solver(t))
+        _log_discarded("heat_signed_distance", owned, bound.heat_solver(t))
         return field
 
-    solver = mesh.heat_solver(t)
+    solver = bound.heat_solver(t)
     _, scalar, frames, _ = solver.vector_operators
     basis_x, basis_y, vertex_normals = frames
     poisson_system = scalar[3]
@@ -1477,7 +1456,7 @@ def _heat_signed_distance(
     # Stage 3: integrate the unit field back into a scalar with a Poisson solve. The cotangent
     # weights and face normals come from the same bundle, so the Poisson stage and the diffusion
     # cannot drift apart.
-    order = _corner_order(mesh, solver)
+    order = _corner_order(bound, solver)
     divergence, corner_divergence = _corner_outputs(
         order, n_vertices, n_faces, wp.float64, device, sums=scratch
     )
@@ -1495,7 +1474,32 @@ def _heat_signed_distance(
             poisson_system, divergence, fixed_mask, vertices, solver.ill_conditioned
         )
     else:
-        field = _solve_poisson_shifted(solver, divergence, curve_vertices, vertices)
+        # Unconstrained, then shifted so the curve's mean value is zero. The system is singular up
+        # to a constant (a pure Neumann problem), which conjugate gradient handles while the
+        # right-hand side is consistent; the shift picks that constant, and putting the curve at
+        # zero is the choice that makes the result a distance. ``divergence`` is already the -div
+        # right-hand side the -L operator takes.
+        field = _launch.zeros(n_vertices, dtype=wp.float64, device=device)
+        solver.solve_poisson(divergence, field)
+        # ``heat_geodesic``'s device-side shift onto the sources, without its orientation: one
+        # launch sized to the curve for the mean, one to apply it, and nothing read back.
+        n_sources = curve_vertices.size
+        blocks = kernel_reduce.blocks_1d(n_sources)
+        sums, stride = _launch.block_partials(blocks, 2, wp.float64, device)
+        _launch.launch_tiled(
+            kernel_heat.source_and_global_sums,
+            dim=[blocks],
+            inputs=[field, curve_vertices, stride],
+            outputs=[sums],
+            block_dim=TILE_1D,
+            device=device,
+        )
+        _launch.launch(
+            kernel_heat.shift_and_orient,
+            dim=n_vertices,
+            inputs=[sums, wp.int32(n_sources), wp.int32(0), field],
+            device=device,
+        )
     _log_discarded("heat_signed_distance", owned, solver)
     return field
 
@@ -1558,46 +1562,6 @@ def _solve_poisson_zero_set(
         kernel_heat.gather_free_solution,
         dim=n_vertices,
         inputs=[fixed_mask, free_map, solution, field],
-        device=device,
-    )
-    return field
-
-
-def _solve_poisson_shifted(
-    solver: HeatSolver,
-    divergence: wp.array[wp.float64],
-    curve_vertices: wp.array[wp.int32],
-    vertices: wp.array[wp.vec3],
-) -> wp.array[wp.float64]:
-    """
-    Solve the Poisson problem unconstrained, then shift so the curve's mean value is zero.
-
-    The unconstrained system is singular up to a constant (a pure Neumann problem), which conjugate
-    gradient handles while the right-hand side is consistent; the shift afterwards picks that
-    constant, and putting the curve at zero is the choice that makes the result a distance.
-    """
-    device = vertices.device
-    n_vertices = vertices.size
-    # ``divergence`` is already the -div right-hand side the -L operator takes.
-    field = _launch.zeros(n_vertices, dtype=wp.float64, device=device)
-    solver.solve_poisson(divergence, field)
-    # ``heat_geodesic``'s device-side shift onto the sources, without its orientation: one launch
-    # sized to the curve for the mean, one to apply it, and nothing read back.
-    n_sources = curve_vertices.size
-    blocks = kernel_reduce.blocks_1d(n_sources)
-    sums, stride = _launch.block_partials(blocks, 2, wp.float64, device)
-    _launch.launch_tiled(
-        kernel_heat.source_and_global_sums,
-        dim=[blocks],
-        inputs=[field, curve_vertices, stride],
-        outputs=[sums],
-        block_dim=TILE_1D,
-        device=device,
-    )
-    _launch.launch(
-        kernel_heat.shift_and_orient,
-        dim=n_vertices,
-        inputs=[sums, wp.int32(n_sources), wp.int32(0), field],
         device=device,
     )
     return field
@@ -1704,7 +1668,7 @@ def _edge_signed_distance(
             "(potpourri3d.MeshSignedHeatSolver is wrong there too); the default time lengthens on "
             "such meshes, but not enough on this one, or t was passed. Pass a larger t, or use "
             'the default method="vertex_connection", which is more accurate.',
-            stacklevel=4,
+            stacklevel=3,
         )
     return field
 
@@ -1866,10 +1830,28 @@ def vector_heat_operators(
     # transport angles when they are formed here, or from the caller's.
     rotations = None
     if pattern is not None and transport_angles is None:
-        rotations, rings = _transport_rotations_and_rings(vertices, faces)
+        # The rotations of ``halfedge_transport_angles(vertices, faces)``. The rings and the twins
+        # come from one ``vertex_one_rings`` build, which is the table ``halfedge_transport_angles``
+        # would form itself; the transport kernel is launched here because the public function,
+        # handed those twins back, verifies them with a launch and a readback that a table this
+        # build produced cannot fail.
+        ring_halfedges, ring_offsets, is_boundary, twins = vertex_one_rings(
+            faces, n_vertices=n_vertices, return_twins=True
+        )
+        rings = (ring_halfedges, ring_offsets, is_boundary)
+        tangent_angles = halfedge_tangent_angles(vertices, faces, rings=rings)
+        rotations = _launch.empty(twins.size, dtype=wp.vec2d, device=device)
+        _launch.launch(
+            kernel_tangent_space.halfedge_transport_rotations,
+            dim=twins.size,
+            inputs=[twins, tangent_angles, rotations],
+            device=device,
+        )
     elif pattern is not None:
         assert transport_angles is not None
-        rotations = _transport_rotations(transport_angles)
+        # ``(cos, sin)`` of the caller's transport angles.
+        rotations = _launch.empty(transport_angles.size, dtype=wp.vec2d, device=device)
+        _launch.map(kernel_predicates.polar_unit, transport_angles, out=rotations)
     # A bundle ``_heat_operators`` built carries the mass and timestep sums it assembled from.
     built = None if scalar_operators is None else _SCALAR_BUILDS.get(scalar_operators[0])
     edge_sums = None
@@ -1953,39 +1935,6 @@ def vector_heat_operators(
         frames = vertex_tangent_frames(vertices, faces, rings=rings)
     preconditioner = twl.jacobi_preconditioner(vector_system)
     return vector_system, scalar_operators, frames, preconditioner
-
-
-def _transport_rotations(transport_angles: wp.array[wp.float64]) -> wp.array[wp.vec2d]:
-    """Each halfedge's transport rotation ``(cos, sin)`` from a caller's transport angles."""
-    rotations = _launch.empty(transport_angles.size, dtype=wp.vec2d, device=transport_angles.device)
-    _launch.map(kernel_predicates.polar_unit, transport_angles, out=rotations)
-    return rotations
-
-
-def _transport_rotations_and_rings(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
-) -> tuple[wp.array[wp.vec2d], tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.bool]]]:
-    """
-    Rotations of ``halfedge_transport_angles(vertices, faces)``, and the one-rings it walked.
-
-    The rings and the twins come from one ``vertex_one_rings`` build, which is the table
-    ``halfedge_transport_angles`` would form itself; the transport kernel is launched here because
-    the public function, handed those twins back, verifies them with a launch and a readback that a
-    table this build produced cannot fail.
-    """
-    ring_halfedges, ring_offsets, is_boundary, twins = vertex_one_rings(
-        faces, n_vertices=vertices.size, return_twins=True
-    )
-    rings = (ring_halfedges, ring_offsets, is_boundary)
-    tangent_angles = halfedge_tangent_angles(vertices, faces, rings=rings)
-    rotations = _launch.empty(twins.size, dtype=wp.vec2d, device=vertices.device)
-    _launch.launch(
-        kernel_tangent_space.halfedge_transport_rotations,
-        dim=twins.size,
-        inputs=[twins, tangent_angles, rotations],
-        device=vertices.device,
-    )
-    return rotations, rings
 
 
 def _require_cotmatrix_pattern(pattern: MeshOperatorPattern | None, n_vertices: int) -> None:
@@ -2486,23 +2435,20 @@ def _extend_scalar(
     )
     _log_discarded("extend_scalar", owned, solver)
     # Host readback: the overshoot decides the warning; the three values are one copy.
-    low, negative_high, negative_excess = read_values(value_range, 0, 3)
-    _warn_if_out_of_range(float(low), -float(negative_high), -float(negative_excess))
+    low_value, negative_high, negative_excess = read_values(value_range, 0, 3)
+    low, high, excess = float(low_value), -float(negative_high), -float(negative_excess)
+    # Warn when the field leaves its source values' range by more than rounding; an infinite
+    # excess means no vertex had a non-zero indicator to measure.
+    if not math.isinf(excess):
+        scale = max(high - low, abs(low), abs(high))
+        if excess > _EXTEND_RANGE_TOLERANCE * scale:
+            warnings.warn(
+                f"extend_scalar: the extended field leaves the source values' range "
+                f"[{low:.6g}, {high:.6g}] by {excess:.3g}. The cotangent weights of obtuse "
+                "triangles are negative here, so the diffusion is not a convex average; see Notes.",
+                stacklevel=3,
+            )
     return extended
-
-
-def _warn_if_out_of_range(low: float, high: float, excess: float) -> None:
-    """Warn when ``extend_scalar``'s field leaves its source values' range by more than rounding."""
-    if math.isinf(excess):  # no vertex had a non-zero indicator to measure
-        return
-    scale = max(high - low, abs(low), abs(high))
-    if excess > _EXTEND_RANGE_TOLERANCE * scale:
-        warnings.warn(
-            f"extend_scalar: the extended field leaves the source values' range "
-            f"[{low:.6g}, {high:.6g}] by {excess:.3g}. The cotangent weights of obtuse triangles "
-            "are negative here, so the diffusion is not a convex average; see Notes.",
-            stacklevel=4,
-        )
 
 
 @overload
@@ -2863,16 +2809,9 @@ def log_map(
             f"log_map: method must be 'heat_geodesic' or 'potpourri3d', got {method!r}"
         )
     bound, owned, arguments = mesh_arguments("log_map", mesh, vertices, faces, (source, t), 1)
-    return _log_map(
-        bound, owned, cast("int", arguments[0]), cast("float | None", arguments[1]), method
-    )
-
-
-def _log_map(
-    mesh: Trimesh, owned: bool, source: int, t: float | None, method: LogMapMethod
-) -> wp.array[wp.vec2]:
-    """``log_map`` on a `Trimesh`; ``owned`` is whether the caller passed it."""
-    vertices, faces = mesh.vertices, mesh.faces
+    source = cast("int", arguments[0])
+    t = cast("float | None", arguments[1])
+    vertices, faces = bound.vertices, bound.faces
     require_same_device(vertices=vertices, faces=faces)
     device = vertices.device
     n_vertices = vertices.size
@@ -2883,9 +2822,9 @@ def _log_map(
             f"log_map: source must be a vertex index in [0, {n_vertices}), got {source}"
         )
 
-    solver = mesh.heat_solver(t)
+    solver = bound.heat_solver(t)
     if method == "potpourri3d":
-        logarithm = _log_map_vector_heat(mesh, solver, source)
+        logarithm = _log_map_vector_heat(bound, solver, source)
         _log_discarded("log_map", owned, solver)
         return logarithm
     _, scalar, frames, _ = solver.vector_operators
@@ -2914,9 +2853,9 @@ def _log_map(
 
     # Radial direction: the unit gradient of the distance field, averaged onto vertices and
     # expressed in each vertex's frame.
-    order = _corner_order(mesh, solver)
+    order = _corner_order(bound, solver)
     distance = _distance_from_heat(
-        mesh,
+        bound,
         solver,
         sources,
         _launch.view(diffused, 2 * n_vertices, rows),
@@ -2963,8 +2902,16 @@ def _log_map_vector_heat(mesh: Trimesh, solver: HeatSolver, source: int) -> wp.a
     device = vertices.device
     n_vertices = vertices.size
     n_faces = faces.size // 3
-    ring_halfedges, ring_offsets, _ = mesh.vertex_one_rings
-    tangent_angles = _halfedge_tangent_angles(mesh, solver)
+    rings = mesh.vertex_one_rings
+    ring_halfedges, ring_offsets, _ = rings
+    # Every halfedge's polar angle in its origin's frame, over the mesh's cached rings (the gauge
+    # its frames and connection are in), kept for ``solver``'s lifetime as ``_corner_order`` keeps
+    # its sort.
+    tangent_angles = _TANGENT_ANGLES.get(solver)
+    if tangent_angles is None:
+        tangent_angles = _TANGENT_ANGLES[solver] = halfedge_tangent_angles(
+            vertices, faces, rings=rings
+        )
     transport_angles = mesh.halfedge_transport_angles
     cot_entries = solver.vector_operators[1][5]
 
@@ -3027,22 +2974,7 @@ def _log_map_vector_heat(mesh: Trimesh, solver: HeatSolver, source: int) -> wp.a
     return logarithm
 
 
-def _halfedge_tangent_angles(mesh: Trimesh, solver: HeatSolver) -> wp.array[wp.float64]:
-    """
-    Every halfedge's polar angle in its origin's frame, kept for ``solver``'s lifetime.
-
-    [`halfedge_tangent_angles`][ordito.tangent_space.halfedge_tangent_angles] over the mesh's
-    cached rings, the gauge its frames and connection are in, as ``_corner_order`` keeps its sort.
-    """
-    angles = _TANGENT_ANGLES.get(solver)
-    if angles is None:
-        angles = _TANGENT_ANGLES[solver] = halfedge_tangent_angles(
-            mesh.vertices, mesh.faces, rings=mesh.vertex_one_rings
-        )
-    return angles
-
-
-# Each solver's halfedge polar angles (``_halfedge_tangent_angles``), keyed weakly as
+# Each solver's halfedge polar angles (``_log_map_vector_heat``), keyed weakly as
 # ``_CORNER_ORDERS`` is.
 _TANGENT_ANGLES: weakref.WeakKeyDictionary[HeatSolver, wp.array[wp.float64]] = (
     weakref.WeakKeyDictionary()
@@ -3433,35 +3365,23 @@ def diffuse_tangent_field(
     if isinstance(mesh, Trimesh):
         if system is not None or preconditioner is not None:
             raise TypeError("diffuse_tangent_field: a Trimesh takes no system or preconditioner")
-        return _diffuse_tangent_field_on(mesh, source, t)
+        # The `Trimesh`'s vector heat system at ``t``.
+        require_same_device(vertices=mesh.vertices, faces=mesh.faces, source=source)
+        if source.size == 0:
+            return _launch.zeros(0, dtype=wp.vec2d, device=source.device)
+        # Before the solver is reached: a rejected call must not count as one of its solves.
+        n_vertices = mesh.n_vertices
+        _require_same_length(source, n_vertices, "diffuse_tangent_field", "source")
+        diffused = _launch.zeros(n_vertices, dtype=wp.vec2d, device=source.device)
+        mesh.heat_solver(t).diffuse_tangent(source, diffused)
+        return diffused
     if mesh is not None:
         if system is not None:
             raise TypeError("diffuse_tangent_field: system given by position and by keyword")
         system = mesh
     if system is None or t is not None:
         raise TypeError("diffuse_tangent_field: pass a Trimesh (and t), or a system")
-    return _diffuse_tangent_field(system, source, preconditioner)
-
-
-def _diffuse_tangent_field_on(
-    mesh: Trimesh, source: wp.array[wp.vec2d], t: float | None
-) -> wp.array[wp.vec2d]:
-    """``diffuse_tangent_field`` on a `Trimesh`'s vector heat system at ``t``."""
-    require_same_device(vertices=mesh.vertices, faces=mesh.faces, source=source)
-    if source.size == 0:
-        return _launch.zeros(0, dtype=wp.vec2d, device=source.device)
-    # Before the solver is reached: a rejected call must not count as one of its solves.
-    n_vertices = mesh.n_vertices
-    _require_same_length(source, n_vertices, "diffuse_tangent_field", "source")
-    diffused = _launch.zeros(n_vertices, dtype=wp.vec2d, device=source.device)
-    mesh.heat_solver(t).diffuse_tangent(source, diffused)
-    return diffused
-
-
-def _diffuse_tangent_field(
-    system: odt.SparseMatrix, source: wp.array[wp.vec2d], preconditioner: wpl.LinearOperator | None
-) -> wp.array[wp.vec2d]:
-    """``diffuse_tangent_field`` against a given ``system``, keeping no factorization."""
+    # The given ``system``, keeping no factorization.
     require_same_device(system=system, source=source, preconditioner=preconditioner)
     if source.size == 0:
         return _launch.zeros(0, dtype=wp.vec2d, device=source.device)
@@ -3656,8 +3576,13 @@ class HeatSolver:
         """
         if self._operators is None:
             mesh = self._bound_mesh()
-            if self._is_default():
-                # The mesh's own cached bundle, so the property and this solver share one assembly.
+            if (
+                not self.use_robust
+                and self.method == "potpourri3d"
+                and self._vertex_time()[0] is None
+            ):
+                # The default solver: the mesh's own cached bundle, so the property and this solver
+                # share one assembly.
                 self._operators = mesh.heat_operators
             elif self.method == "potpourri3d" and self.use_robust:
                 self._operators = self._cover_operators()
@@ -3704,12 +3629,6 @@ class HeatSolver:
                 )
             self._operators = self._vector_operators[1]
         return self._vector_operators
-
-    def _is_default(self) -> bool:
-        """Whether this solver's scalar operators are the mesh's own cached bundle."""
-        return (
-            not self.use_robust and self.method == "potpourri3d" and self._vertex_time()[0] is None
-        )
 
     def _vertex_time(self) -> tuple[float | None, int]:
         """
@@ -5125,7 +5044,30 @@ def _tufted_intrinsic_delaunay(
     # Readback: an edge of three or more faces takes a sort to chain its faces, which a manifold
     # mesh, the common case, skips.
     if int(read_scalar(nonmanifold, 0)) != 0:
-        _glue_nonmanifold_cover_edges(faces, mates, twin)
+        # Write the cover twins of every edge of three or more faces: sort those edges' halfedges
+        # by edge and index (``kernels/heat.nonmanifold_cover_keys``), the order geometry-central
+        # chains their faces in, and glue each chain.
+        n_halfedges = faces.size
+        sentinel = n_halfedges << 32
+        keys = _launch.empty(2 * n_halfedges, dtype=wp.uint64, device=device)
+        order = _launch.empty(2 * n_halfedges, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_heat.nonmanifold_cover_keys,
+            dim=n_halfedges,
+            inputs=[mates, wp.uint64(sentinel)],
+            outputs=[keys, order],
+            device=device,
+        )
+        sorted_keys, sorted_order = od.array.sort_and_argsort_in_place(
+            keys, order, end_bit=sentinel.bit_length()
+        )
+        _launch.launch(
+            kernel_heat.glue_nonmanifold_cover_edges,
+            dim=n_halfedges,
+            inputs=[faces, sorted_keys, sorted_order, wp.uint64(sentinel)],
+            outputs=[twin],
+            device=device,
+        )
     # The mollification's mean length and worst triangle over the front copies, which are every
     # cover face's lengths once; its constant is formed and added on the device.
     sums, violation = _cover_length_sums(
@@ -5164,40 +5106,6 @@ def _tufted_intrinsic_delaunay(
         if int(read_scalar(count, 0)) == 0:
             break
     return cover_faces, lengths
-
-
-def _glue_nonmanifold_cover_edges(
-    faces: wp.array[wp.int32], mates: wp.array[wp.int32], twin: wp.array[wp.int32]
-) -> None:
-    """
-    Write the cover twins of every edge of three or more faces into ``twin``.
-
-    Sorts those edges' halfedges by edge and index (``kernels/heat.nonmanifold_cover_keys``), the
-    order geometry-central chains their faces in, and glues each chain
-    (``kernels/heat.glue_nonmanifold_cover_edges``).
-    """
-    device = faces.device
-    n_halfedges = faces.size
-    sentinel = n_halfedges << 32
-    keys = _launch.empty(2 * n_halfedges, dtype=wp.uint64, device=device)
-    order = _launch.empty(2 * n_halfedges, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_heat.nonmanifold_cover_keys,
-        dim=n_halfedges,
-        inputs=[mates, wp.uint64(sentinel)],
-        outputs=[keys, order],
-        device=device,
-    )
-    sorted_keys, sorted_order = od.array.sort_and_argsort_in_place(
-        keys, order, end_bit=sentinel.bit_length()
-    )
-    _launch.launch(
-        kernel_heat.glue_nonmanifold_cover_edges,
-        dim=n_halfedges,
-        inputs=[faces, sorted_keys, sorted_order, wp.uint64(sentinel)],
-        outputs=[twin],
-        device=device,
-    )
 
 
 def _cover_length_sums(
@@ -5325,7 +5233,21 @@ class _StackedFactorization(twl.OperatorFactorization):
             return True
         if not self._by_blocks():
             if self._vertices is not None:
-                self._coordinates = _stacked_positions(self._vertices, self._n_scalars)
+                # The vertex of every row of the stack, the ordering of its whole factorization: a
+                # vector system's two rows, then each scalar system's one.
+                vertices = self._vertices
+                n_vertices = vertices.size
+                positions = _launch.empty(
+                    (2 + self._n_scalars) * n_vertices, dtype=wp.vec3, device=vertices.device
+                )
+                _launch.launch(
+                    kernel_linalg.stacked_positions,
+                    dim=n_vertices,
+                    inputs=[vertices, wp.int32(self._n_scalars)],
+                    outputs=[positions],
+                    device=vertices.device,
+                )
+                self._coordinates = positions
                 self._vertices = None
             return super().factor()
         # The heat system first, built for the vector system (stored over its pattern by blocks)
@@ -5446,25 +5368,6 @@ def _held_factorizations(holder: twl.OperatorFactorization) -> list[SparseCholes
         return [] if holder.factorization is None else [holder.factorization]
     held = [] if holder.whole is None else [holder.whole]
     return held + [h.factorization for h in holder.blocks if h.factorization is not None]
-
-
-def _stacked_positions(vertices: wp.array[wp.vec3], n_scalars: int) -> wp.array[wp.vec3]:
-    """
-    Return the vertex of every row of a stacked field (`_zeroed_fields`).
-
-    A vector system's two rows, then each scalar system's one: the ordering of the stack's
-    factorization when it is factored whole.
-    """
-    n_vertices = vertices.size
-    positions = _launch.empty((2 + n_scalars) * n_vertices, dtype=wp.vec3, device=vertices.device)
-    _launch.launch(
-        kernel_linalg.stacked_positions,
-        dim=n_vertices,
-        inputs=[vertices, wp.int32(n_scalars)],
-        outputs=[positions],
-        device=vertices.device,
-    )
-    return positions
 
 
 def _log_discarded(name: str, owned: bool, solver: HeatSolver) -> None:

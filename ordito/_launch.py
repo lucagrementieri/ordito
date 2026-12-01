@@ -542,7 +542,14 @@ def launch(
     hooks = entry.hooks
     current: Any = device._stream  # always set on a CUDA device; Warp types it optional for the CPU
     if runtime.captures:
-        _retain_for_capture(runtime, device, entry)
+        # A CUDA graph capture records the launch itself (and copies its parameters into the
+        # graph node), so the only thing ``wp.launch`` adds is keeping the module executable alive
+        # until the graph is released.
+        handle = current.cuda_stream
+        if runtime.core.wp_cuda_stream_is_capturing(handle):
+            graph = runtime.captures.get(runtime.core.wp_cuda_stream_get_capture_id(handle))
+            if graph is not None:
+                graph._retain_module_exec(entry.exec_)
     pool = entry.pool
     if pool:
         try:
@@ -612,21 +619,6 @@ def launch(
     ):
         _ctx._raise_cuda_launch_error(kernel_any, device, hooks, False)
     return None
-
-
-def _retain_for_capture(runtime: Any, device: Any, entry: _Entry) -> None:
-    """
-    Register the kernel's module executable with a graph recording ``device``'s stream.
-
-    A CUDA graph capture records the launch itself (and copies its parameters into the graph node),
-    so the only thing ``wp.launch`` adds is keeping the executable alive until the graph is
-    released; this is that step.
-    """
-    stream = device._stream.cuda_stream
-    if runtime.core.wp_cuda_stream_is_capturing(stream):
-        graph = runtime.captures.get(runtime.core.wp_cuda_stream_get_capture_id(stream))
-        if graph is not None:
-            graph._retain_module_exec(entry.exec_)
 
 
 def _extent(dim: Any, entry: _Entry) -> tuple[tuple[int, ...], int, int] | None:

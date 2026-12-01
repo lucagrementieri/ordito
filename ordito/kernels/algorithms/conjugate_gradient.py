@@ -1108,25 +1108,6 @@ def one_block_chebyshev_store(
 
 
 @wp.func
-def csr_row_dot_warp(
-    row: wp.int32,
-    x_offset: wp.int32,
-    offsets: wp.array[wp.int32],
-    columns: wp.array[wp.int32],
-    values: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    rank: wp.int32,
-) -> wp.float32:
-    # ``linalg.csr_row_dot`` by a whole warp, every lane of which calls it with its ``rank``: each
-    # strides the row from its rank and the partial sums take ``reduce.warp_lanes_sum_float32``'s
-    # fixed tree, which leaves the row's sum in the warp's first lane only.
-    part = wp.float32(0.0)
-    for k in range(offsets[row] + rank, offsets[row + 1], 32):
-        part += values[k] * x[x_offset + columns[k]]
-    return warp_lanes_sum_float32(-1, part)
-
-
-@wp.func
 def one_block_chebyshev(
     n: wp.int32,
     column_base: wp.int32,
@@ -1217,9 +1198,13 @@ def one_block_chebyshev(
                 long_rows = warp_ballot(-1, wp.where(long_row, 1, 0))
                 while long_rows != 0:
                     walked = warp_broadcast(-1, row, warp_lowest_lane(long_rows))
-                    ax = csr_row_dot_warp(
-                        walked, current_base, offsets, columns, values, narrow, rank
-                    )
+                    # ``linalg.csr_row_dot`` by the whole warp: each lane strides the row from its
+                    # ``rank`` and the partial sums take ``reduce.warp_lanes_sum_float32``'s fixed
+                    # tree, which leaves the row's sum in the warp's first lane only.
+                    part = wp.float32(0.0)
+                    for entry in range(offsets[walked] + rank, offsets[walked + 1], 32):
+                        part += values[entry] * narrow[current_base + columns[entry]]
+                    ax = warp_lanes_sum_float32(-1, part)
                     if rank == 0:
                         one_block_chebyshev_store(
                             coefficients,

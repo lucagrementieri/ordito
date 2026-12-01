@@ -708,33 +708,8 @@ def icosphere(
     device = wp.get_device(device)
     vertices = _launch.empty(n_vertices, dtype=wp.vec3, device=device)
     faces = _launch.empty(3 * n_faces, dtype=wp.int32, device=device)
-    _icosphere_into(levels, float(radius), None, vertices, faces)
-    return vertices, faces
-
-
-def _icosphere_sizes(levels: int) -> tuple[int, int]:
-    """``(n_vertices, n_faces)`` of an icosphere refined ``levels`` times."""
-    return 10 * 4**levels + 2, 20 * 4**levels
-
-
-def _icosphere_into(
-    levels: int,
-    radius: float,
-    transform: wp.mat44 | None,
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-) -> None:
-    """
-    Write an icosphere into ``vertices`` and ``faces``, placed by ``transform``.
-
-    A placement is applied at write time, which only a single-launch build allows (a later launch
-    reads the coarser vertices back), so ``transform`` requires at most
-    ``_ICOSPHERE_LEVELS_PER_LAUNCH`` levels.
-    """
     n = 1 << levels
-    table, corners = _icosphere_tables(wp.get_device(vertices.device).alias)
-    matrix, transform_mode = _placement(transform)
-    assert transform is None or levels <= _ICOSPHERE_LEVELS_PER_LAUNCH
+    table, corners = _icosphere_tables(device.alias)
     # One launch for the first ``_ICOSPHERE_LEVELS_PER_LAUNCH`` levels, then one per level; the
     # last one writes the faces too.
     coarse = n
@@ -749,18 +724,24 @@ def _icosphere_into(
                 n,
                 coarse,
                 stride,
-                radius,
-                matrix,
-                transform_mode,
+                float(radius),
+                _IDENTITY_MATRIX,
+                kernel_creation.TRANSFORM_NONE,
                 vertices,
                 faces,
             ],
-            device=vertices.device,
+            device=device,
         )
         if stride == 1:
             break
         coarse = stride
         stride = coarse >> 1
+    return vertices, faces
+
+
+def _icosphere_sizes(levels: int) -> tuple[int, int]:
+    """``(n_vertices, n_faces)`` of an icosphere refined ``levels`` times."""
+    return 10 * 4**levels + 2, 20 * 4**levels
 
 
 @functools.cache
@@ -1155,10 +1136,27 @@ def cylinder(
     """
     transform, half = _resolve_cylinder_axis(height, segment, transform)
     n_sections = _resolve_sections(sections)
-    template = _cylinder_template(float(radius), half, n_sections)
+    radius, half, n_sections, keep_caps, keep_sides = _cylinder_template(
+        float(radius), half, n_sections
+    )
+    n_faces = (2 * keep_caps + 2 * keep_sides) * n_sections
     vertices = _launch.empty(2 * n_sections + 2, dtype=wp.vec3, device=device)
-    faces = _launch.empty(3 * _cylinder_face_count(template), dtype=wp.int32, device=device)
-    _cylinder_into(template, transform, vertices, faces)
+    faces = _launch.empty(3 * n_faces, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_creation.cylinder_mesh,
+        dim=n_sections,
+        inputs=[
+            wp.float32(radius),
+            wp.float32(half),
+            wp.int32(n_sections),
+            _FULL_TURN,
+            wp.int32(keep_caps),
+            wp.int32(keep_sides),
+            *_placement(transform),
+        ],
+        outputs=[vertices, faces],
+        device=vertices.device,
+    )
     return vertices, faces
 
 
@@ -1176,37 +1174,6 @@ def _cylinder_template(
     )
     keep_caps, keep_sides = _closed_form_template(profile, n_sections)
     return radius, half, n_sections, keep_caps, keep_sides
-
-
-def _cylinder_face_count(template: tuple[float, float, int, int, int]) -> int:
-    """Face count of the cylinder ``template`` describes."""
-    _, _, n_sections, keep_caps, keep_sides = template
-    return (2 * keep_caps + 2 * keep_sides) * n_sections
-
-
-def _cylinder_into(
-    template: tuple[float, float, int, int, int],
-    transform: wp.mat44 | None,
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-) -> None:
-    """Write the cylinder ``template`` describes into ``vertices`` and ``faces``."""
-    radius, half, n_sections, keep_caps, keep_sides = template
-    _launch.launch(
-        kernel_creation.cylinder_mesh,
-        dim=n_sections,
-        inputs=[
-            wp.float32(radius),
-            wp.float32(half),
-            wp.int32(n_sections),
-            _FULL_TURN,
-            wp.int32(keep_caps),
-            wp.int32(keep_sides),
-            *_placement(transform),
-        ],
-        outputs=[vertices, faces],
-        device=vertices.device,
-    )
 
 
 def cone(
@@ -1619,9 +1586,22 @@ def _revolve_profile(
     # the kernel then writes into -- so it is computed once and passed to both.
     n_kept_slices = n_slices if closed else n_points
     keep_np = _revolve_kept_template(profile_np, span / float(n_slices))
-    column_np, offsets_np, on_axis_np, n_vertices = _revolve_vertex_layout(
-        profile_np, n_kept_slices
-    )
+    # Per-profile-point tables placing each revolved vertex at its final, already-merged index.
+    # ``column[i]`` is the profile point ``i`` shares its position with (itself, except that a
+    # profile repeating its first point as its last folds that column onto ``0``), ``on_axis[j]``
+    # marks a point within ``1e-8`` of the revolution axis -- one vertex for the whole revolution
+    # rather than one per slice -- and ``offsets[j]`` is where the owning column's block starts.
+    # This replaces the position-hash vertex merge trimesh gets from ``Trimesh(process=True)``. It
+    # is exact and scale independent, where a position hash both misses ``+0.0``/``-0.0`` pole
+    # pairs and starts merging genuinely distinct vertices at high section counts.
+    on_axis_np = np.abs(profile_np[:, 0]) <= TOLERANCE_MERGE
+    column_np = np.arange(per, dtype=np.int32)
+    if per > 2 and _repeats_first_point(profile_np):
+        column_np[per - 1] = 0
+    owns_np = column_np == np.arange(per)
+    counts_np = np.where(on_axis_np, 1, n_kept_slices) * owns_np
+    offsets_np = np.concatenate(([0], np.cumsum(counts_np)[:-1])).astype(np.int32)
+    n_vertices = int(counts_np.sum())
     n_keep = keep_np.size
     # One upload: the three per-point tables and the kept template, in the order ``revolve_mesh``
     # reads them.
@@ -1685,10 +1665,38 @@ def _revolve_kept_template(profile_np: np.ndarray, step: float) -> np.ndarray:
         base_np[1::2] = radii_np[1:]
         return np.flatnonzero(base_np != 0.0).astype(np.int32)
     if per <= _KEPT_TEMPLATE_LOOP_MAX:
-        return _revolve_kept_template_scalar(profile_np, step)
-    # ``_revolve_kept_template_scalar``'s operations, elementwise over the segments: the corner
-    # differences written out per triangle rather than gathered from a corner grid, which is what
-    # a cross product and a norm over an index table cost (8.7x this at 8 192 points).
+        # In Python floats: the same IEEE operations in the same order as the array form below --
+        # the template's corner differences, the cross product's ``a1 * b2 - a2 * b1`` components,
+        # and a left-to-right sum of squares (``trimesh``'s ``numpy.cross`` and
+        # ``numpy.linalg.norm`` over the corner grid) -- so the verdict is identical bit for bit.
+        # On a profile of a handful of points the array form's cost is its per-call NumPy
+        # overhead, which this avoids.
+        cos_step = float(np.cos(step))
+        sin_step = float(np.sin(step))
+        rows = profile_np.tolist()
+        kept: list[int] = []
+        for s in range(len(rows) - 1):
+            r0, h0 = rows[s]
+            r1, h1 = rows[s + 1]
+            # Corners: slice 0 at ``(r, 0, h)`` and slice 1 at ``(cos * r, sin * r, h)``.
+            qx, qy = cos_step * r0, sin_step * r0
+            # Triangle ``(s, s + per, s + 1)``, then ``(s + 1, s + per, s + per + 1)``.
+            for t, (ox, oz, bx, by, bz) in enumerate(
+                (
+                    (r0, h0, r1 - r0, 0.0 - 0.0, h1 - h0),
+                    (r1, h1, cos_step * r1 - r1, sin_step * r1 - 0.0, h1 - h1),
+                )
+            ):
+                ax, ay, az = qx - ox, qy - 0.0, h0 - oz
+                cx = ay * bz - az * by
+                cy = az * bx - ax * bz
+                cz = ax * by - ay * bx
+                if 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz) > TOLERANCE_MERGE:
+                    kept.append(2 * s + t)
+        return np.array(kept, dtype=np.int32)
+    # The loop's operations, elementwise over the segments: the corner differences written out per
+    # triangle rather than gathered from a corner grid, which is what a cross product and a norm
+    # over an index table cost (8.7x this at 8 192 points).
     cos_step = np.cos(step)
     sin_step = np.sin(step)
     r0_np, h0_np = profile_np[:-1, 0], profile_np[:-1, 1]
@@ -1717,68 +1725,6 @@ def _template_area_exceeds(
     cy = az * bx - ax * bz
     cz = ax * by - ay * bx
     return 0.5 * np.sqrt(cx * cx + cy * cy + cz * cz) > TOLERANCE_MERGE
-
-
-def _revolve_kept_template_scalar(profile_np: np.ndarray, step: float) -> np.ndarray:
-    """
-    [`_revolve_kept_template`][ordito.creation._revolve_kept_template] in Python floats.
-
-    The same IEEE operations in the same order as the array form -- the template's corner
-    differences, the cross product's ``a1 * b2 - a2 * b1`` components, and a left-to-right sum of
-    squares (``trimesh``'s ``numpy.cross`` and ``numpy.linalg.norm`` over the corner grid) -- so
-    the verdict is identical bit for bit. On a profile of a handful of points the array form's cost
-    is its per-call NumPy overhead, which this avoids.
-    """
-    cos_step = float(np.cos(step))
-    sin_step = float(np.sin(step))
-    rows = profile_np.tolist()
-    kept: list[int] = []
-    for s in range(len(rows) - 1):
-        r0, h0 = rows[s]
-        r1, h1 = rows[s + 1]
-        # Corners: slice 0 at ``(r, 0, h)`` and slice 1 at ``(cos * r, sin * r, h)``.
-        qx, qy = cos_step * r0, sin_step * r0
-        # Triangle ``(s, s + per, s + 1)``, then ``(s + 1, s + per, s + per + 1)``.
-        for t, (ox, oz, bx, by, bz) in enumerate(
-            (
-                (r0, h0, r1 - r0, 0.0 - 0.0, h1 - h0),
-                (r1, h1, cos_step * r1 - r1, sin_step * r1 - 0.0, h1 - h1),
-            )
-        ):
-            ax, ay, az = qx - ox, qy - 0.0, h0 - oz
-            cx = ay * bz - az * by
-            cy = az * bx - ax * bz
-            cz = ax * by - ay * bx
-            if 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz) > TOLERANCE_MERGE:
-                kept.append(2 * s + t)
-    return np.array(kept, dtype=np.int32)
-
-
-def _revolve_vertex_layout(
-    profile_np: np.ndarray, n_kept_slices: int
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """
-    Per-profile-point tables placing each revolved vertex at its final, already-merged index.
-
-    Returns ``(column, offsets, on_axis, n_vertices)``. ``column[i]`` is the profile point ``i``
-    shares its position with (itself, except that a profile repeating its first point as its last
-    folds that column onto ``0``), ``on_axis[j]`` marks a point within ``1e-8`` of the revolution
-    axis — one vertex for the whole revolution rather than one per slice — and ``offsets[j]`` is
-    where the owning column's block starts.
-
-    This replaces the position-hash vertex merge trimesh gets from ``Trimesh(process=True)``. It is
-    exact and scale independent, where a position hash both misses ``+0.0``/``-0.0`` pole pairs and
-    starts merging genuinely distinct vertices at high section counts.
-    """
-    per = profile_np.shape[0]
-    on_axis_np = np.abs(profile_np[:, 0]) <= TOLERANCE_MERGE
-    column_np = np.arange(per, dtype=np.int32)
-    if per > 2 and _repeats_first_point(profile_np):
-        column_np[per - 1] = 0
-    owns_np = column_np == np.arange(per)
-    counts_np = np.where(on_axis_np, 1, n_kept_slices) * owns_np
-    offsets_np = np.concatenate(([0], np.cumsum(counts_np)[:-1])).astype(np.int32)
-    return column_np, offsets_np, on_axis_np, int(counts_np.sum())
 
 
 def _repeats_first_point(profile_np: np.ndarray) -> bool:
@@ -2247,7 +2193,11 @@ def truncated_prisms(
     else:
         if normal is None:
             raise ValueError("normal is required when origin is given")
-        transform_np = _plane_transform(np.array(origin), np.array(normal))
+        # The transform moving the plane through ``origin`` with ``normal`` onto the XY plane.
+        transform_np = _align_vectors(np.asanyarray(normal, dtype=np.float64).reshape(3), _UNIT_Z)
+        transform_np[:3, 3] = -transform_np.dot(
+            np.append(np.asanyarray(origin, dtype=np.float64).reshape(3), 1.0)
+        )[:3]
 
     out_vertices = _launch.empty(6 * n_faces, dtype=wp.vec3, device=device)
     out_faces = _launch.empty(24 * n_faces, dtype=wp.int32, device=device)
@@ -2264,15 +2214,6 @@ def truncated_prisms(
         device=device,
     )
     return out_vertices, out_faces
-
-
-def _plane_transform(origin: np.ndarray, normal: np.ndarray) -> np.ndarray:
-    """Transform moving the plane through ``origin`` with ``normal`` onto the XY plane."""
-    transform = _align_vectors(np.asanyarray(normal, dtype=np.float64).reshape(3), _UNIT_Z)
-    transform[:3, 3] = -transform.dot(
-        np.append(np.asanyarray(origin, dtype=np.float64).reshape(3), 1.0)
-    )[:3]
-    return transform
 
 
 def axis(
@@ -3049,7 +2990,28 @@ def _parametric_surface(
     if spec.v_wrap and not spec.v_twist and n_v < 3:
         raise ValueError(f"v_resolution must be at least 3 on a wrapped axis, got {n_v}")
 
-    gluing = _parametric_gluing(spec)
+    # The ``kernels/creation.GLUE_*`` bitmask of the surface's gluing rule. A pole is a boundary row
+    # the map collapses to a single point. A *wrapped* boundary has already identified its two
+    # extreme rows, so a pole on either of them is one pole on the surviving row -- which is why
+    # Boy and the cross-cap keep 1 483 vertices rather than losing a second row's worth. The mask
+    # carries the four resolved pole rows, not the four spec flags.
+    pole_j_lo = (spec.pole_v_min or spec.pole_v_max) if spec.v_wrap else spec.pole_v_min
+    pole_j_hi = False if spec.v_wrap else spec.pole_v_max
+    pole_i_lo = (spec.pole_u_min or spec.pole_u_max) if spec.u_wrap else spec.pole_u_min
+    pole_i_hi = False if spec.u_wrap else spec.pole_u_max
+    gluing = 0
+    for on, flag in (
+        (spec.u_wrap, kernel_creation.GLUE_U_WRAP),
+        (spec.u_twist, kernel_creation.GLUE_U_TWIST),
+        (spec.v_wrap, kernel_creation.GLUE_V_WRAP),
+        (spec.v_twist, kernel_creation.GLUE_V_TWIST),
+        (pole_j_lo, kernel_creation.GLUE_POLE_J_LO),
+        (pole_j_hi, kernel_creation.GLUE_POLE_J_HI),
+        (pole_i_lo, kernel_creation.GLUE_POLE_I_LO),
+        (pole_i_hi, kernel_creation.GLUE_POLE_I_HI),
+    ):
+        if on:
+            gluing |= int(flag)
     head_np, dead_np, n_vertices, n_dead = _parametric_tables(spec, gluing, n_u, n_v)
     amplitude, x_variance, y_variance, centers_np = (
         (0.0, 1.0, 1.0, np.empty((0, 2))) if hills is None else hills
@@ -3112,35 +3074,6 @@ def _parametric_tables(
     return head_np, dead_np, n_vertices, n_dead
 
 
-def _parametric_gluing(spec: _ParametricSpec) -> int:
-    """
-    Return the ``kernels/creation.GLUE_*`` bitmask of one surface's gluing rule.
-
-    A pole is a boundary row the map collapses to a single point. A *wrapped* boundary has already
-    identified its two extreme rows, so a pole on either of them is one pole on the surviving row
-    -- which is why Boy and the cross-cap keep 1 483 vertices rather than losing a second row's
-    worth. The mask carries the four resolved pole rows, not the four spec flags.
-    """
-    pole_j_lo = (spec.pole_v_min or spec.pole_v_max) if spec.v_wrap else spec.pole_v_min
-    pole_j_hi = False if spec.v_wrap else spec.pole_v_max
-    pole_i_lo = (spec.pole_u_min or spec.pole_u_max) if spec.u_wrap else spec.pole_u_min
-    pole_i_hi = False if spec.u_wrap else spec.pole_u_max
-    gluing = 0
-    for on, flag in (
-        (spec.u_wrap, kernel_creation.GLUE_U_WRAP),
-        (spec.u_twist, kernel_creation.GLUE_U_TWIST),
-        (spec.v_wrap, kernel_creation.GLUE_V_WRAP),
-        (spec.v_twist, kernel_creation.GLUE_V_TWIST),
-        (pole_j_lo, kernel_creation.GLUE_POLE_J_LO),
-        (pole_j_hi, kernel_creation.GLUE_POLE_J_HI),
-        (pole_i_lo, kernel_creation.GLUE_POLE_I_LO),
-        (pole_i_hi, kernel_creation.GLUE_POLE_I_HI),
-    ):
-        if on:
-            gluing |= int(flag)
-    return gluing
-
-
 def _parametric_layout(gluing: int, n_u: int, n_v: int) -> tuple[list[int], np.ndarray, int, int]:
     """
     ``(meta, dead, n_vertices, n_dead)``: the host half of one surface's single launch.
@@ -3192,7 +3125,10 @@ def _parametric_layout(gluing: int, n_u: int, n_v: int) -> tuple[list[int], np.n
         n_u,
         n_v,
     ).tolist()
-    first_dead, second_dead = _corner_dead(*np.split(np.asarray(keys[12:]), 4))
+    # Whether each cell's ``(a, c, b)`` and ``(a, d, c)`` triangles repeat a corner key.
+    corner_a, corner_b, corner_c, corner_d = np.split(np.asarray(keys[12:]), 4)
+    first_dead = (corner_a == corner_c) | (corner_c == corner_b) | (corner_b == corner_a)
+    second_dead = (corner_a == corner_d) | (corner_d == corner_c) | (corner_c == corner_a)
     dead = np.concatenate((np.sort(cells[first_dead]), n_cells + np.sort(cells[second_dead])))
 
     # Lowest lattice index reaching each anchor: a corner, or a side's first inner sample.
@@ -3221,15 +3157,6 @@ def _parametric_layout(gluing: int, n_u: int, n_v: int) -> tuple[list[int], np.n
                 n_side_dead += count
     meta = [int(sum(1 << k for k, reached in enumerate(hit) if reached)), *first, sides, dead.size]
     return meta, dead.astype(np.int32), n_vertices, n_side_dead + int(dead.size)
-
-
-def _corner_dead(
-    corner_a: np.ndarray, corner_b: np.ndarray, corner_c: np.ndarray, corner_d: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Whether each cell's ``(a, c, b)`` and ``(a, d, c)`` triangles repeat a corner key."""
-    first_dead = (corner_a == corner_c) | (corner_c == corner_b) | (corner_b == corner_a)
-    second_dead = (corner_a == corner_d) | (corner_d == corner_c) | (corner_c == corner_a)
-    return first_dead, second_dead
 
 
 def _parametric_keys(gluing: int, i: np.ndarray, j: np.ndarray, n_u: int, n_v: int) -> np.ndarray:
@@ -3287,23 +3214,19 @@ def _resolve_cylinder_axis(
         If neither ``height`` nor ``segment`` is given, or ``segment`` is not ``(2, 3)``.
     """
     if segment is not None:
-        transform, height = _segment_to_cylinder(segment)
+        # trimesh's ``_segment_to_cylinder``: the transform and height of a Z-extruded origin
+        # cylinder, rotated onto the segment and translated to its midpoint.
+        segment_np = np.asanyarray(segment, dtype=np.float64)
+        if segment_np.shape != (2, 3):
+            raise ValueError(f"segment must be (2, 3) float, got {segment_np.shape}")
+        vector = segment_np[1] - segment_np[0]
+        height = float(np.linalg.norm(vector))
+        matrix = _align_vectors(np.array([0.0, 0.0, 1.0]), vector)
+        matrix[:3, 3] = segment_np[0] + vector * 0.5
+        transform = _launch.matrix(wp.mat44, matrix)
     if height is None:
         raise ValueError("either height or segment must be passed")
     return transform, abs(float(height)) / 2.0
-
-
-def _segment_to_cylinder(segment: Sequence[Sequence[float]]) -> tuple[wp.mat44, float]:
-    """Convert a 3D line segment to the transform and height of a Z-extruded origin cylinder."""
-    segment_np = np.asanyarray(segment, dtype=np.float64)
-    if segment_np.shape != (2, 3):
-        raise ValueError(f"segment must be (2, 3) float, got {segment_np.shape}")
-    vector = segment_np[1] - segment_np[0]
-    height = float(np.linalg.norm(vector))
-    matrix = _align_vectors(np.array([0.0, 0.0, 1.0]), vector)
-    # Compose translation-to-midpoint with the rotation.
-    matrix[:3, 3] = segment_np[0] + vector * 0.5
-    return _launch.matrix(wp.mat44, matrix), height
 
 
 def _resolve_sections(sections: int | None) -> int:

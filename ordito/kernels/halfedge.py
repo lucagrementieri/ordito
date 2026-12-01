@@ -276,19 +276,26 @@ def bucketed_halfedge_mates(
     out_mates[h] = bucketed_halfedge_mate(faces, degrees, ends, buckets, h)
 
 
-@wp.func
-def vertex_face_halfedge_mate(
+@wp.kernel
+def vertex_face_halfedge_mates(
     faces: wp.array[wp.int32],
     vertex_faces: wp.array[wp.int32],
     offsets: wp.array[wp.int32],
-    h: wp.int32,
-) -> wp.int32:
+    out_mates: wp.array[wp.int32],
+) -> None:
+    # ``halfedge.halfedge_mates(vertex_faces=)``: the table ``sorted_halfedge_mates`` and
+    # ``bucketed_halfedge_mates`` write, from a vertex-face CSR the caller already built, so
+    # neither the edge-key sort nor the buckets' counting sort is made. Against the sort on
+    # scrambled icospheres, CUDA: 0.23x at 5 k faces, 0.44x at 82 k, 1.39x at 0.33 M, 1.55x at
+    # 1.3 M (``halfedge._ROW_MATES_BELOW_HALFEDGES``); CPU 5.7-8.3x at every size, so the CPU sorts.
+    #
     # ``bucketed_halfedge_mate`` from a vertex-face CSR (``adjacency.vertex_face_adjacency``) the
     # caller holds: every face on the undirected edge of ``h`` lies in both endpoints' rows, so the
     # smaller row (``edge_bucket_owner``'s choice: the row length is the corner count) is scanned
     # for the face halfedges on the edge. A row names a face once per corner it has at the owner,
     # so a degenerate face is visited up to three times: each visit adds ``6 / m`` per halfedge
     # found, ``m`` the face's corners at the owner, and the sum is six times the count.
+    h = wp.int32(wp.tid())
     a, b = halfedge_endpoints(faces, h)
     owner = a
     other = b
@@ -314,23 +321,7 @@ def vertex_face_halfedge_mate(
                     sixths += 6 // visits
                     partner = j
                     lowest = wp.min(lowest, j)
-    return mate_from_run(sixths // 6, partner, lowest)
-
-
-@wp.kernel
-def vertex_face_halfedge_mates(
-    faces: wp.array[wp.int32],
-    vertex_faces: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    out_mates: wp.array[wp.int32],
-) -> None:
-    # ``halfedge.halfedge_mates(vertex_faces=)``: the table ``sorted_halfedge_mates`` and
-    # ``bucketed_halfedge_mates`` write, from a vertex-face CSR the caller already built, so
-    # neither the edge-key sort nor the buckets' counting sort is made. Against the sort on
-    # scrambled icospheres, CUDA: 0.23x at 5 k faces, 0.44x at 82 k, 1.39x at 0.33 M, 1.55x at
-    # 1.3 M (``halfedge._ROW_MATES_BELOW_HALFEDGES``); CPU 5.7-8.3x at every size, so the CPU sorts.
-    h = wp.int32(wp.tid())
-    out_mates[h] = vertex_face_halfedge_mate(faces, vertex_faces, offsets, h)
+    out_mates[h] = mate_from_run(sixths // 6, partner, lowest)
 
 
 @wp.func
@@ -362,7 +353,7 @@ def sorted_halfedge_mates(
     sorted_keys: wp.array[wp.uint64], order: wp.array[wp.int32], out_mates: wp.array[wp.int32]
 ) -> None:
     # ``halfedge.halfedge_mates`` from the edge-key sort, one thread per sorted position. The twin
-    # builds read the same code in ``pair_sorted_halfedge`` rather than through this table.
+    # builds read the same code in ``pair_sorted_halfedges`` rather than through this table.
     i = wp.int32(wp.tid())
     out_mates[order[i]] = sorted_run_mate(sorted_keys, order, i)
 
@@ -451,26 +442,6 @@ def store_mate_twin(
 
 
 @wp.func
-def pair_bucketed_halfedge(
-    faces: wp.array[wp.int32],
-    degrees: wp.array[wp.int32],
-    ends: wp.array[wp.int32],
-    buckets: wp.array[wp.vec2i],
-    h: wp.int32,
-    out_twins: wp.array[wp.int32],
-    out_defect_counts: wp.array[wp.int32],
-) -> wp.int32:
-    # Halfedge ``h``'s twin from the per-vertex edge buckets (``store_mate_twin``).
-    return store_mate_twin(
-        faces,
-        bucketed_halfedge_mate(faces, degrees, ends, buckets, h),
-        h,
-        out_twins,
-        out_defect_counts,
-    )
-
-
-@wp.func
 def record_ring_start(
     faces: wp.array[wp.int32], h: wp.int32, twin: wp.int32, out_starts: wp.array[wp.int32]
 ) -> None:
@@ -516,29 +487,15 @@ def pair_bucketed_halfedges(
     # ``halfedge.vertex_one_rings``): the ``ring_degrees_and_starts`` pass the walk would otherwise
     # take, whose ring degrees are the buckets' own ``degrees``.
     h = wp.int32(wp.tid())
-    twin = pair_bucketed_halfedge(faces, degrees, ends, buckets, h, out_twins, out_defect_counts)
+    twin = store_mate_twin(
+        faces,
+        bucketed_halfedge_mate(faces, degrees, ends, buckets, h),
+        h,
+        out_twins,
+        out_defect_counts,
+    )
     if out_ring_starts.shape[0] > 0:
         record_ring_start(faces, h, twin, out_ring_starts)
-
-
-@wp.func
-def pair_sorted_halfedge(
-    sorted_keys: wp.array[wp.uint64],
-    order: wp.array[wp.int32],
-    faces: wp.array[wp.int32],
-    i: wp.int32,
-    out_twins: wp.array[wp.int32],
-    out_defect_counts: wp.array[wp.int32],
-) -> tuple[wp.int32, wp.int32]:
-    # The twin of halfedge ``h = order[i]`` from the edge-key sort under ``mate_twin_defect``, the
-    # sort path's sibling of ``pair_bucketed_halfedge``: the mate code ``sorted_halfedge_mates``
-    # would write, turned into the twin by the same thread, so no mate table is stored and read
-    # back. Returns ``(h, twin)``; the twin is written to ``out_twins[h]``, its defect counted.
-    h = order[i]
-    twin = store_mate_twin(
-        faces, sorted_run_mate(sorted_keys, order, i), h, out_twins, out_defect_counts
-    )
-    return h, twin
 
 
 @wp.func
@@ -576,8 +533,14 @@ def pair_sorted_halfedges(
     # halfedge's ring degree and walk-start bid as soon as its twin is known
     # (``record_ring_degree_and_start``, for ``halfedge.vertex_one_rings``): the
     # ``ring_degrees_and_starts`` pass the walk would otherwise take over the finished table.
+    #
+    # The twin of halfedge ``h = order[i]`` is the mate code ``sorted_halfedge_mates`` would write,
+    # turned into the twin by the same thread, so no mate table is stored and read back.
     i = wp.int32(wp.tid())
-    h, twin = pair_sorted_halfedge(sorted_keys, order, faces, i, out_twins, out_defect_counts)
+    h = order[i]
+    twin = store_mate_twin(
+        faces, sorted_run_mate(sorted_keys, order, i), h, out_twins, out_defect_counts
+    )
     if out_ring_starts.shape[0] > 0:
         record_ring_degree_and_start(faces, h, twin, out_degrees, out_ring_starts)
 

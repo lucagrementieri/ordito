@@ -1295,7 +1295,23 @@ def resolve_duplicated_faces(
     _launch.array_scan(ranks, out_array=ranks, inclusive=True)
     n_kept, error_word = read_values(flags, n_faces - 1, 2)
     if error_word != 0:
-        _raise_duplicate_group(faces, keys, order, n_faces - error_word)
+        # The group whose run starts at sorted ``start``, numbered by its rank in key order, the
+        # lexicographic order of its sorted corners (the index ``np.unique`` of the sorted rows
+        # gives it); its signed count is the run's. Readbacks on the error path only: the group's
+        # rank and its members.
+        start = n_faces - error_word
+        keys_np = read_array(keys)[:n_faces]
+        order_np = read_array(order)[:n_faces]
+        rows_np = read_array(faces).reshape(-1, 3)
+        group = int(np.count_nonzero(keys_np[1 : start + 1] != keys_np[:start]))
+        stop = start + int(np.count_nonzero(keys_np[start:] == keys_np[start]))
+        representative = rows_np[order_np[start]].tolist()
+        rotations = [representative[k:] + representative[:k] for k in range(3)]
+        signs = [1 if rows_np[f].tolist() in rotations else -1 for f in order_np[start:stop]]
+        raise ValueError(
+            f"resolve_duplicated_faces: non-orientable duplicate face group {group} "
+            f"with signed count {sum(signs)}"
+        )
 
     resolved = _launch.empty(3 * n_kept, dtype=wp.int32, device=device)
     kept_wp = _launch.empty(n_kept, dtype=wp.int32, device=device)
@@ -1525,32 +1541,6 @@ def _first_occurrence_faces(
         device=device,
     )
     return resolved, kept
-
-
-def _raise_duplicate_group(
-    faces: wp.array[wp.int32], keys: wp.array[wp.uint64], order: wp.array[wp.int32], start: int
-) -> None:
-    """
-    Raise ``resolve_duplicated_faces``' error for the group whose run starts at sorted ``start``.
-
-    The group is numbered by its rank in key order, the lexicographic order of its sorted corners
-    (the index ``np.unique`` of the sorted rows gives it), and its signed count is the run's, both
-    recovered on the host: readbacks paid only on the way to the raise.
-    """
-    n_faces = faces.size // 3
-    # Readbacks on the error path only: the group's rank and its members.
-    keys_np = read_array(keys)[:n_faces]
-    order_np = read_array(order)[:n_faces]
-    rows_np = read_array(faces).reshape(-1, 3)
-    group = int(np.count_nonzero(keys_np[1 : start + 1] != keys_np[:start]))
-    stop = start + int(np.count_nonzero(keys_np[start:] == keys_np[start]))
-    representative = rows_np[order_np[start]].tolist()
-    rotations = [representative[k:] + representative[:k] for k in range(3)]
-    signs = [1 if rows_np[f].tolist() in rotations else -1 for f in order_np[start:stop]]
-    raise ValueError(
-        f"resolve_duplicated_faces: non-orientable duplicate face group {group} "
-        f"with signed count {sum(signs)}"
-    )
 
 
 @overload
@@ -2062,7 +2052,15 @@ def _edge_manifold_survivors(
         # Readback: the kept count decides whether the prefilter dropped anything to compact out.
         n_kept = scan_count(keep_flags)
         if n_kept != faces.size // 3:
-            tested = _compact_scanned_faces(faces, keep_flags, n_kept)
+            # The kept faces, in face order.
+            tested = _launch.empty(3 * n_kept, dtype=wp.int32, device=faces.device)
+            if n_kept > 0:
+                _launch.launch(
+                    kernel_repair.compact_scanned_faces,
+                    dim=keep_flags.size,
+                    inputs=[keep_flags, faces, tested],
+                    device=faces.device,
+                )
     n_faces = tested.size // 3
     if max_iter < 1 or n_faces == 0:
         return faces, keep
@@ -2090,21 +2088,6 @@ def _edge_manifold_survivors(
     if scan_count(flags) == n_faces:
         return faces, None
     return tested, manifold
-
-
-def _compact_scanned_faces(
-    faces: wp.array[wp.int32], inclusive: wp.array[wp.int32], n_kept: int
-) -> wp.array[wp.int32]:
-    """Return the ``n_kept`` faces whose flags ``scan_count`` scanned, in face order."""
-    kept = _launch.empty(3 * n_kept, dtype=wp.int32, device=faces.device)
-    if n_kept > 0:
-        _launch.launch(
-            kernel_repair.compact_scanned_faces,
-            dim=inclusive.size,
-            inputs=[inclusive, faces, kept],
-            device=faces.device,
-        )
-    return kept
 
 
 @overload
@@ -3516,7 +3499,17 @@ def remove_degree3_vertices(
     # count, which skips the pass that would only learn it finds nothing. Pass 0's also carries the
     # input validation, whose failure discards that pass.
     removed, n_nonmanifold, n_misoriented, n_referenced, n_next = read_values(state, tail, 5)
-    _raise_degree3_defects(n_nonmanifold, n_misoriented)
+    if n_nonmanifold > 0:
+        raise ValueError(
+            f"remove_degree3_vertices requires an edge-manifold mesh: {n_nonmanifold} edge(s) are "
+            f"shared by three or more faces."
+        )
+    if n_misoriented > 0:
+        raise ValueError(
+            f"remove_degree3_vertices requires a consistently wound mesh: {n_misoriented} edge(s) "
+            f"are traversed in the same direction by both of their halfedges. Run "
+            f"make_winding_consistent first."
+        )
     if removed == 0:
         unchanged = (
             od.interpolation.Provenance.identity(n_vertices, n_input, device)
@@ -3599,21 +3592,6 @@ def _degree3_result(
     if return_count:
         return vertices, faces, removed, provenance
     return vertices, faces, provenance
-
-
-def _raise_degree3_defects(n_nonmanifold: int, n_misoriented: int) -> None:
-    """Raise ``remove_degree3_vertices``' two input rejections from pass 0's defect counts."""
-    if n_nonmanifold > 0:
-        raise ValueError(
-            f"remove_degree3_vertices requires an edge-manifold mesh: {n_nonmanifold} edge(s) are "
-            f"shared by three or more faces."
-        )
-    if n_misoriented > 0:
-        raise ValueError(
-            f"remove_degree3_vertices requires a consistently wound mesh: {n_misoriented} edge(s) "
-            f"are traversed in the same direction by both of their halfedges. Run "
-            f"make_winding_consistent first."
-        )
 
 
 def flatten_degree3_vertices(
@@ -4805,9 +4783,29 @@ def remove_tunnels(
     require_same_device(vertices=vertices, faces=faces)
     if max_length < 0.0:
         raise ValueError(f"max_length must be non-negative, got {max_length}")
-    basis = _shortened_basis(vertices, faces, max_iter)
-    if basis is None:
+    # The homology basis, shortened and measured; a sphere has none. The basis stays packed from
+    # the generators through the shortening to the measuring, so no per-loop array is built and
+    # split again on the way; a basis has ``2 * genus`` loops of a handful of indices each, so
+    # everything after the measuring runs on the host, over one readback of them all. The
+    # one-rings the shortening walks are built here, once, so the search through the basis
+    # vertices reuses them.
+    loops, loop_offsets = od.homology.homology_generators_with_offsets(vertices, faces)
+    if loop_offsets.size == 1:
         return vertices, faces, 0
+    ring_halfedges, ring_offsets, is_boundary, twins = od.halfedge.vertex_one_rings(
+        faces, n_vertices=vertices.size, return_twins=True
+    )
+    shortened, shortened_offsets, _sweeps = od.geodesic_walk.shorten_loop_with_offsets(
+        vertices,
+        faces,
+        loops,
+        loop_offsets,
+        max_iter=max_iter,
+        rings=(ring_halfedges, ring_offsets, is_boundary),
+    )
+    lengths, loops_np = _measure_loops(vertices, shortened, shortened_offsets)
+    short = sorted(zip(lengths, loops_np, strict=True), key=lambda pair: pair[0])
+    basis = _TunnelBasis(short, loops, loop_offsets, ring_halfedges, ring_offsets, twins)
     selected = _disjoint_loops([loop for length, loop in basis.short if length <= max_length])
     if not selected:
         # The basis is the greedy one through its root, so a handle far from the root can appear
@@ -4851,37 +4849,6 @@ class _TunnelBasis(NamedTuple):
     ring_halfedges: wp.array[wp.int32]
     ring_offsets: wp.array[wp.int32]
     twins: wp.array[wp.int32]
-
-
-def _shortened_basis(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], max_iter: int
-) -> _TunnelBasis | None:
-    """
-    Shorten and measure the homology basis, or ``None`` for a sphere.
-
-    The basis stays packed from the generators through the shortening to the measuring, so no
-    per-loop array is built and split again on the way; a basis has ``2 * genus`` loops of a
-    handful of indices each, so everything after the measuring runs on the host, over one readback
-    of them all. The one-rings the shortening walks are built here, once, so the search through
-    the basis vertices reuses them.
-    """
-    loops, loop_offsets = od.homology.homology_generators_with_offsets(vertices, faces)
-    if loop_offsets.size == 1:
-        return None
-    ring_halfedges, ring_offsets, is_boundary, twins = od.halfedge.vertex_one_rings(
-        faces, n_vertices=vertices.size, return_twins=True
-    )
-    shortened, shortened_offsets, _sweeps = od.geodesic_walk.shorten_loop_with_offsets(
-        vertices,
-        faces,
-        loops,
-        loop_offsets,
-        max_iter=max_iter,
-        rings=(ring_halfedges, ring_offsets, is_boundary),
-    )
-    lengths, loops_np = _measure_loops(vertices, shortened, shortened_offsets)
-    short = sorted(zip(lengths, loops_np, strict=True), key=lambda pair: pair[0])
-    return _TunnelBasis(short, loops, loop_offsets, ring_halfedges, ring_offsets, twins)
 
 
 def _short_loops_through_basis(

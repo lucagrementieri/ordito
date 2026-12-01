@@ -220,14 +220,6 @@ def beyond_face(
 
 
 @wp.func
-def farthest_key(distance: wp.float32, index: wp.int32) -> wp.int64:
-    # A point's bid for its face: largest distance proxy, lowest index on a tie. A point decided
-    # beyond only by a later stage can carry a non-positive proxy; it bids as zero, still above
-    # the ``-1`` an unclaimed face holds.
-    return kernel_array.pack_farthest_key(wp.max(distance, wp.float32(0.0)), index)
-
-
-@wp.func
 def commit_beyond(
     i: wp.int32,
     face: wp.int32,
@@ -248,8 +240,12 @@ def commit_beyond(
         return
     # A bid below the face's current best changes nothing, so it skips the atomic
     # (``array.atomic_max_unless_above``): the first pass has four faces for the whole cloud, and
-    # every bid serialized on them.
-    kernel_array.atomic_max_unless_above(best, face, farthest_key(proxy, i))
+    # every bid serialized on them. A point's bid for its face: largest distance proxy, lowest
+    # index on a tie. A point decided beyond only by a later stage can carry a non-positive proxy;
+    # it bids as zero, still above the ``-1`` an unclaimed face holds.
+    kernel_array.atomic_max_unless_above(
+        best, face, kernel_array.pack_farthest_key(wp.max(proxy, wp.float32(0.0)), i)
+    )
     flags[face] = 1
 
 

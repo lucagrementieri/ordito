@@ -412,7 +412,7 @@ def emit_sorted_vertex_faces(
     # lists every row in ascending face order, and row ``v`` starts at the first sorted position
     # whose vertex reaches ``v``. Launched over ``max(3 * n_faces, n_vertices + 1)``, so the corner
     # counts, their scan and a separate payload map are never needed. Each start is searched: a
-    # fill from the sorted side (``polyline.write_cell_starts``) writes a run of unreferenced
+    # fill from the sorted side (``polyline.init_ear_clip``) writes a run of unreferenced
     # vertices from one thread.
     #
     # Not on the CPU, which keeps the counts, their scan and the ``corner_face`` map: there the

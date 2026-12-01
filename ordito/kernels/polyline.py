@@ -65,27 +65,8 @@ def project_point_to_plane(p: wp.vec3, origin: wp.vec3, unit_normal: wp.vec3) ->
 
 
 @wp.func
-def line_squared_distance(p: wp.vec3, s: wp.vec3, d: wp.vec3, seg_sq_len: wp.float32) -> wp.float32:
-    """
-    Squared perpendicular distance from ``p`` to the infinite line ``s -> d``.
-
-    Mirrors ``igl::project_to_line`` with an **unclamped** parameter ``t`` (distance to the
-    line, not the segment). ``seg_sq_len`` is the precomputed ``dot(d - s, d - s)``.
-    """
-    dms = d - s
-    smp = s - p
-    t = -wp.dot(dms, smp) / seg_sq_len
-    return wp.length_sq(p - wp.lerp(s, d, t))
-
-
-@wp.func
 def segment_length(start: wp.vec3, end: wp.vec3) -> wp.float32:
     return wp.length(end - start)
-
-
-@wp.func
-def segment_midpoint_and_length(start: wp.vec3, end: wp.vec3) -> tuple[wp.vec3, wp.float32]:
-    return wp.lerp(start, end, 0.5), wp.length(end - start)
 
 
 @wp.func
@@ -979,21 +960,6 @@ RDP_SETTLED = wp.int32(-1)  # ``span_lo`` sentinel: this point's fate is decided
 
 
 @wp.func
-def rdp_chord_squared_distance(
-    polyline: wp.array[wp.vec3], i: wp.int32, lo: wp.int32, hi: wp.int32
-) -> wp.float32:
-    """Squared distance from ``polyline[i]`` to the chord ``polyline[lo] -> polyline[hi]``."""
-    # ``hi`` may be entry ``n`` of a ``closed=True`` loop, the first point again (``loop_point``);
-    # ``lo`` and ``i`` lie strictly before it.
-    start = polyline[lo]
-    end = polyline[loop_point(hi, polyline.shape[0])]
-    seg_sq_len = wp.length_sq(end - start)
-    if seg_sq_len <= RDP_LINE_EPS:
-        return wp.length_sq(polyline[i] - start)  # degenerate chord: distance to the shared point
-    return line_squared_distance(polyline[i], start, end, seg_sq_len)
-
-
-@wp.func
 def rdp_loop_length(polyline: wp.array[wp.vec3], wrap_open: wp.int32) -> wp.int32:
     # Entries of the polyline the recursion runs over: ``n``, plus the closing point ``closed=True``
     # adds when the input does not already repeat its first (``closing_segment_flag``).
@@ -1096,7 +1062,22 @@ def rdp_measure_point(
     # shape the level has -- which is what makes the depth, and not the span sizes, the cost model.
     lo = span_lo[i]
     if lo >= 0:
-        squared_distance = rdp_chord_squared_distance(polyline, i, lo, span_hi[i])
+        # Squared distance from ``polyline[i]`` to the chord ``polyline[lo] -> polyline[hi]``.
+        # ``hi`` may be entry ``n`` of a ``closed=True`` loop, the first point again
+        # (``loop_point``); ``lo`` and ``i`` lie strictly before it.
+        start = polyline[lo]
+        end = polyline[loop_point(span_hi[i], polyline.shape[0])]
+        seg_sq_len = wp.length_sq(end - start)
+        squared_distance = wp.float32(0.0)
+        if seg_sq_len <= RDP_LINE_EPS:
+            # Degenerate chord: distance to the shared point.
+            squared_distance = wp.length_sq(polyline[i] - start)
+        else:
+            # ``igl::project_to_line`` with an unclamped parameter ``t``: the distance to the
+            # line, not the segment.
+            point = polyline[i]
+            t = -wp.dot(end - start, start - point) / seg_sq_len
+            squared_distance = wp.length_sq(point - wp.lerp(start, end, t))
         squared_distances[i] = squared_distance
         # A span's points are contiguous, so a warp mostly shares one: its lanes commit their
         # largest once (a NaN lane keys apart, and its warp commits lane by lane). On the first
@@ -1224,36 +1205,6 @@ def rdp_split_spans(
         state[LOOP_CONDITION] = 1
 
 
-@wp.func
-def compact_kept_block(
-    flags: wp.array[wp.int32],
-    polyline: wp.array[wp.vec3],
-    lane: wp.int32,
-    out_indices: wp.array[wp.int32],
-    out_points: wp.array[wp.vec3],
-) -> wp.int32:
-    # ``gather_kept_points`` run by one block over its own final ``0`` / ``1`` flags: a block-wide
-    # chunk at a time, each lane's flag ranked by an exclusive tile scan carried across chunks, so
-    # the kept entries land in input order -- the inclusive scan's order -- with no scan launch
-    # and no readback before the gather. Every lane must call it (the scans are block barriers);
-    # returns the kept count, block-uniform. Entry ``n`` of a ``closed=True`` table is the first
-    # point again (``loop_point``). ``out_indices`` may alias a row of the caller's scratch that
-    # the flags do not live in.
-    lanes = wp.block_dim()
-    carry = wp.int32(0)
-    for start in range(0, flags.shape[0], lanes):
-        i = start + lane
-        flag = wp.int32(0)
-        if i < flags.shape[0]:
-            flag = flags[i]
-        before = carry + wp.untile(wp.tile_scan_exclusive(wp.tile(flag)))
-        if flag != 0:
-            out_indices[before] = i
-            out_points[before] = polyline[loop_point(i, polyline.shape[0])]
-        carry += block_sum(flag)
-    return carry
-
-
 # Polylines up to this many points are simplified by ``rdp_simplify_block`` -- the whole round loop
 # as one block -- rather than by the captured four-launch round, on CUDA; the CPU device takes the
 # block form at every size, where a launch grid is a serial loop anyway (1.5-5.4x from 64 to 8 192
@@ -1286,9 +1237,9 @@ def rdp_simplify_block(
     # ``out_spans`` is ``(4, n_entries)``: rows ``span_lo``, ``span_hi``, ``span_argmax`` and the
     # kept flags; ``out_span_values`` is ``(2, n_entries)``: ``span_max`` and the squared
     # distances. Two allocations rather than six. After the last round the same block compacts the
-    # kept entries (``compact_kept_block``): their indices into row 0, their points into
-    # ``out_points``, and the kept count into row 1's first slot -- the scan, its readback and the
-    # gather launch a mask would need, done by lanes that already hold the flags.
+    # kept entries: their indices into row 0, their points into ``out_points``, and the kept count
+    # into row 1's first slot -- the scan, its readback and the gather launch a mask would need,
+    # done by lanes that already hold the flags.
     _block, lane = wp.tid()
     span_lo = out_spans[0]
     span_hi = out_spans[1]
@@ -1318,8 +1269,23 @@ def rdp_simplify_block(
             )
         open_points = block_sum(survivors)
     # The last ``block_sum`` was a barrier, so every flag is final; ``span_lo`` and ``span_hi`` are
-    # not read again and take the compacted indices and the count.
-    n_kept = compact_kept_block(keep, polyline, lane, span_lo, out_points)
+    # not read again and take the compacted indices and the count. ``gather_kept_points`` run by
+    # the block over its own flags: a block-wide chunk at a time, each lane's flag ranked by an
+    # exclusive tile scan carried across chunks, so the kept entries land in input order -- the
+    # inclusive scan's order -- with no scan launch and no readback before the gather. Every lane
+    # runs it (the scans are block barriers), so the kept count is block-uniform. Entry ``n`` of a
+    # ``closed=True`` table is the first point again (``loop_point``).
+    n_kept = wp.int32(0)
+    for chunk_start in range(0, n_entries, wp.block_dim()):
+        entry = chunk_start + lane
+        flag = wp.int32(0)
+        if entry < n_entries:
+            flag = keep[entry]
+        before = n_kept + wp.untile(wp.tile_scan_exclusive(wp.tile(flag)))
+        if flag != 0:
+            span_lo[before] = entry
+            out_points[before] = polyline[loop_point(entry, polyline.shape[0])]
+        n_kept += block_sum(flag)
     if lane == 0:
         span_hi[0] = n_kept
 
@@ -1432,8 +1398,9 @@ def radius_frame_terms(
         i = offset + k
         start = polyline[i]
         if i < segments:
-            midpoint, length = segment_midpoint_and_length(start, polyline[loop_point(i + 1, n)])
-            weighted += midpoint * length
+            end = polyline[loop_point(i + 1, n)]
+            length = wp.length(end - start)
+            weighted += wp.lerp(start, end, 0.5) * length
             total += length
         if i < n_pairs:
             normal += newell_term(start, polyline[loop_point(i + 1, n)], polyline[0])
@@ -1783,14 +1750,20 @@ def unblocked_grade(corner: wp.int32) -> wp.int32:
 
 
 @wp.func
-def ring_blocks_ear(
+def ear_grade(
     points2d: wp.array[wp.vec2],
     left: wp.array[wp.int32],
     right: wp.array[wp.int32],
     active: wp.array[wp.int32],
     i: wp.int32,
     mirror: wp.int32,
-) -> wp.bool:
+    check_thin: wp.int32,
+) -> wp.int32:
+    # ``EAR_GOOD`` / ``EAR_THIN`` / ``EAR_NONE`` for corner (a, i, b). It is an ear iff it is
+    # strictly convex (``ear_corner``) and no other active vertex lies inside triangle (a, i, b).
+    corner = ear_corner(points2d, left, right, i, mirror, check_thin)
+    if corner < EAR_TEST_THIN:
+        return corner
     # Whether an active vertex other than the corner's own lies in triangle (a, i, b): a walk of
     # the remaining ring from R[b] up to a. Equivalent to libigl's edge-intersection walk for a
     # simple polygon, but simpler to evaluate in parallel per corner.
@@ -1811,29 +1784,8 @@ def ring_blocks_ear(
             and j != i
             and point_in_triangle(pa, pi, pb, ring_point(points2d, j, mirror))
         ):
-            return True
+            return EAR_NONE
         j = right[j]
-    return False
-
-
-@wp.func
-def ear_grade(
-    points2d: wp.array[wp.vec2],
-    left: wp.array[wp.int32],
-    right: wp.array[wp.int32],
-    active: wp.array[wp.int32],
-    i: wp.int32,
-    mirror: wp.int32,
-    check_thin: wp.int32,
-) -> wp.int32:
-    # ``EAR_GOOD`` / ``EAR_THIN`` / ``EAR_NONE`` for corner (a, i, b). It is an ear iff it is
-    # strictly convex (``ear_corner``) and no other active vertex lies inside triangle (a, i, b)
-    # (``ring_blocks_ear``).
-    corner = ear_corner(points2d, left, right, i, mirror, check_thin)
-    if corner < EAR_TEST_THIN:
-        return corner
-    if ring_blocks_ear(points2d, left, right, active, i, mirror):
-        return EAR_NONE
     return unblocked_grade(corner)
 
 
@@ -1998,7 +1950,10 @@ def project_to_stored_frame(p: wp.vec3, frame: wp.mat33d) -> wp.vec2:
 
 @wp.func
 def corner_turn_terms(current: wp.vec2, nxt: wp.vec2, after: wp.vec2) -> wp.vec3:
-    # ``corner_turn`` of the corner at ``nxt``, from its three ring points.
+    # The corner at ``nxt``'s terms of ``accumulate_turning_angle``'s three sums, from its three
+    # ring points: the signed exterior angle between segments ``current -> nxt`` and
+    # ``nxt -> after``, and whether the turn at ``nxt`` is reflex in the loop as it stands and in
+    # its mirror image (see ``accumulate_turning_angle``).
     d1 = nxt - current
     d2 = after - nxt
     # The turn at vertex ``i + 1``, whose ring neighbours are ``current`` and ``after``.
@@ -2011,22 +1966,6 @@ def corner_turn_terms(current: wp.vec2, nxt: wp.vec2, after: wp.vec2) -> wp.vec3
         wp.float32(0.0),
     )
     return wp.vec3(wp.atan2(cross2(d1, d2), wp.dot(d1, d2)), reflex, reflex_mirrored)
-
-
-@wp.func
-def corner_turn(
-    points2d: wp.array[wp.vec2], start: wp.int32, i: wp.int32, n_ring: wp.int32
-) -> wp.vec3:
-    # Ring entry ``i``'s terms of ``accumulate_turning_angle``'s three sums, the ring being
-    # ``points2d[start : start + n_ring]``: the signed exterior angle between segments ``i`` and
-    # ``i + 1``, and whether the turn at vertex ``i + 1`` is reflex in the loop as it stands and in
-    # its mirror image (see ``accumulate_turning_angle``).
-    i_next = loop_point(i + 1, n_ring)
-    return corner_turn_terms(
-        points2d[start + i],
-        points2d[start + i_next],
-        points2d[start + loop_point(i_next + 1, n_ring)],
-    )
 
 
 @wp.func
@@ -2308,24 +2247,6 @@ def ear_grid_cells(
     out_order[i] = i
 
 
-@wp.func
-def write_cell_starts(
-    keys: wp.array[wp.int32], n_ring: wp.int32, k: wp.int32, out_starts: wp.array[wp.int32]
-) -> None:
-    # Sorted position ``k``'s share of the cell starts over the sorted cell keys: ``out_starts[c]``
-    # is the first sorted position of cell ``c`` (``n_cells + 1`` entries, the last ``n_ring``).
-    # Position ``k`` writes every cell in ``(keys[k - 1], keys[k]]``, the first the cells up to its
-    # key and the last the cells after its key, so each entry is written exactly once and empty
-    # cells need no pass of their own.
-    key = keys[k]
-    previous = wp.where(k == 0, wp.int32(-1), keys[wp.max(k - 1, 0)])
-    for c in range(previous + 1, key + 1):
-        out_starts[c] = k
-    if k == n_ring - 1:
-        for c in range(key + 1, out_starts.shape[0]):
-            out_starts[c] = n_ring
-
-
 @wp.kernel
 def init_ear_clip(
     keys: wp.array[wp.int32],
@@ -2337,7 +2258,7 @@ def init_ear_clip(
     out_state: wp.array[wp.int32],
 ) -> None:
     # dim == n_ring, the multi-launch clip's set-up in one pass: the ear grid's cell starts over the
-    # radix-sorted keys (``write_cell_starts``), the ring linked as before any clip
+    # radix-sorted keys, the ring linked as before any clip
     # (``init_ring_slot``, ``left`` / ``right`` / ``active`` being ``n_ring`` long), and the loop
     # state seeded. The two halves touch disjoint buffers and are each own-index, so one launch
     # serves both.
@@ -2351,7 +2272,18 @@ def init_ear_clip(
         out_state[EAR_LAST_COUNT] = wp.int32(0)
         out_state[EAR_TAIL_HOLD] = wp.int32(0)
     init_ring_slot(left, right, active, 0, k, n_ring)
-    write_cell_starts(keys, n_ring, k, out_starts)
+    # Sorted position ``k``'s share of the cell starts over the sorted cell keys: ``out_starts[c]``
+    # is the first sorted position of cell ``c`` (``n_cells + 1`` entries, the last ``n_ring``).
+    # Position ``k`` writes every cell in ``(keys[k - 1], keys[k]]``, the first the cells up to its
+    # key and the last the cells after its key, so each entry is written exactly once and empty
+    # cells need no pass of their own.
+    key = keys[k]
+    previous = wp.where(k == 0, wp.int32(-1), keys[wp.max(k - 1, 0)])
+    for c in range(previous + 1, key + 1):
+        out_starts[c] = k
+    if k == n_ring - 1:
+        for c in range(key + 1, out_starts.shape[0]):
+            out_starts[c] = n_ring
 
 
 @wp.func
@@ -2522,9 +2454,8 @@ def ear_flag(
     mirror: wp.int32,
     check_thin: wp.int32,
 ) -> wp.int32:
-    # Corner ``i``'s ``ear_grade``, ``EAR_NONE`` when it is inactive. One round's first step,
-    # shared by ``compute_ears``
-    # (one thread per corner) and ``ear_clip_block`` (one block walks every corner).
+    # Corner ``i``'s ``ear_grade``, ``EAR_NONE`` when it is inactive: one round's first step in
+    # ``ear_clip_block`` (one block walks every corner).
     # Nested rather than ``and``-joined: an inactive corner's ``left`` / ``right`` are stale, so
     # its ring walk must never run.
     flag = EAR_NONE
@@ -3507,36 +3438,6 @@ def ear_grid_shape(extent: wp.vec4, n_ring: wp.int32) -> tuple[wp.float32, wp.ve
 
 
 @wp.func
-def seed_ring_round_loop(
-    ring_id: wp.int32,
-    n_ring: wp.int32,
-    mirror: wp.int32,
-    extent: wp.vec4,
-    face_base: wp.int32,
-    out_rounds: wp.array[wp.int32],
-    out_grid: wp.array[wp.float32],
-) -> None:
-    # Loop ``ring_id``'s state and grid rows for the packed round loop, from its orientation and
-    # ring box, raising the loop condition: the zeroed ``out_rounds`` holds round 0 and no good
-    # ear yet, as ``init_ear_clip`` seeds the one-ring loop. The grid's ``shift`` is the box below
-    # the first point, as the host passes it to the one-ring kernels. The loop's clips append from
-    # its face base through ``RING_FACE_END``, the counter beside the rest of its state.
-    inv_cell, dims = ear_grid_shape(extent, n_ring)
-    row = ring_state_row(ring_id)
-    out_rounds[row + RING_LIVE] = wp.int32(1)
-    out_rounds[row + RING_MIRROR] = mirror
-    out_rounds[row + RING_N_RING] = n_ring
-    out_rounds[row + RING_DIMS] = dims[0]
-    out_rounds[row + RING_DIMS + 1] = dims[1]
-    out_rounds[row + RING_FACE_BASE] = face_base
-    out_rounds[row + RING_FACE_END] = face_base
-    out_grid[RING_GRID_SIZE * ring_id] = extent[2]
-    out_grid[RING_GRID_SIZE * ring_id + 1] = extent[3]
-    out_grid[RING_GRID_SIZE * ring_id + 2] = inv_cell
-    out_rounds[LOOP_CONDITION] = wp.int32(1)
-
-
-@wp.func
 def project_ring(
     polylines: wp.array[wp.vec3],
     sums: wp.array[wp.float32],
@@ -3565,7 +3466,14 @@ def ring_orientation(
     # fan triangulates it. Shared by ``triangulate_rings`` and ``seed_long_rings``.
     local = wp.vec3()
     for k in range(lane, n_ring, wp.block_dim()):
-        local += corner_turn(points2d, start, k, n_ring)
+        # Ring entry ``k``'s terms, the ring being ``points2d[start : start + n_ring]``: the turn
+        # at vertex ``k + 1``.
+        k_next = loop_point(k + 1, n_ring)
+        local += corner_turn_terms(
+            points2d[start + k],
+            points2d[start + k_next],
+            points2d[start + loop_point(k_next + 1, n_ring)],
+        )
     turn = block_sum(local)
     mirror = wp.where(turn[0] < wp.float32(0.0), wp.int32(1), wp.int32(0))
     return mirror, wp.where(mirror != 0, turn[2], turn[1])
@@ -3697,14 +3605,31 @@ def seed_long_rings(
         below = wp.max(below, origin - current)
     extent = block_ring_box(above, below)
     if lane == 0:
-        seed_ring_round_loop(ring_id, n_ring, mirror, extent, face_base, out_rounds, out_grid)
+        # Loop ``ring_id``'s state and grid rows for the packed round loop, raising the loop
+        # condition: the zeroed ``out_rounds`` holds round 0 and no good ear yet, as
+        # ``init_ear_clip`` seeds the one-ring loop. The grid's ``shift`` is the box below the first
+        # point, as the host passes it to the one-ring kernels. The loop's clips append from its
+        # face base through ``RING_FACE_END``, the counter beside the rest of its state.
+        inv_cell, dims = ear_grid_shape(extent, n_ring)
+        row = ring_state_row(ring_id)
+        out_rounds[row + RING_LIVE] = wp.int32(1)
+        out_rounds[row + RING_MIRROR] = mirror
+        out_rounds[row + RING_N_RING] = n_ring
+        out_rounds[row + RING_DIMS] = dims[0]
+        out_rounds[row + RING_DIMS + 1] = dims[1]
+        out_rounds[row + RING_FACE_BASE] = face_base
+        out_rounds[row + RING_FACE_END] = face_base
+        out_grid[RING_GRID_SIZE * ring_id] = extent[2]
+        out_grid[RING_GRID_SIZE * ring_id + 1] = extent[3]
+        out_grid[RING_GRID_SIZE * ring_id + 2] = inv_cell
+        out_rounds[LOOP_CONDITION] = wp.int32(1)
 
 
 @wp.func
 def ring_grid(
     rounds: wp.array[wp.int32], grid: wp.array[wp.float32], ring_id: wp.int32
 ) -> tuple[wp.vec2, wp.float32, wp.vec2i]:
-    # Loop ``ring_id``'s ``(shift, inv_cell, dims)``, as ``seed_ring_round_loop`` stored them.
+    # Loop ``ring_id``'s ``(shift, inv_cell, dims)``, as ``seed_long_rings`` stored them.
     g = RING_GRID_SIZE * ring_id
     row = ring_state_row(ring_id)
     return (
@@ -3763,8 +3688,8 @@ def init_ring_ear_clips(
     # (``n_cells + 1``, more than the packed point count): cell ``c``'s start is the first sorted
     # position whose key reaches it, so a loop's cells are a range of the table and the cells
     # between two loops' ranges are empty; and each ring point (the first ``n_points`` threads) is
-    # linked within its loop (``init_ring_slot``). ``seed_ring_round_loop`` seeded the state rows.
-    # The search, not ``write_cell_starts``' fill from the sorted side: the bound leaves runs of
+    # linked within its loop (``init_ring_slot``). ``seed_long_rings`` seeded the state rows.
+    # The search, not ``init_ear_clip``'s fill from the sorted side: the bound leaves runs of
     # several thousand empty cells between loops, which that fill writes from one thread.
     c = wp.int32(wp.tid())
     out_starts[c] = binary_search_index_left(sorted_keys, c)
@@ -4088,14 +4013,6 @@ def ccw(p0: wp.vec2d, p1: wp.vec2d, p2: wp.vec2d, tol: wp.float64) -> wp.int32:
     return wp.where(area > wp.float64(0.0), wp.int32(1), wp.int32(-1))
 
 
-@wp.func
-def safe_normalize2(v: wp.vec2d) -> wp.vec2d:
-    n = v / wp.length(v)
-    if wp.isfinite(n[0]):
-        return n
-    return wp.vec2d()
-
-
 @wp.struct
 class EarClipState:
     """One face's ear clipper: its circular list and the work lists, cut at the face's offset."""
@@ -4125,7 +4042,10 @@ class EarClipState:
 def ec_link(ec: EarClipState, left: wp.int32, right: wp.int32):
     ec.right[left] = right
     ec.left[right] = left
-    ec.right_dir[left] = safe_normalize2(ec.pos[right] - ec.pos[left])
+    # The edge's unit direction, zero for a zero-length edge.
+    edge = ec.pos[right] - ec.pos[left]
+    unit = edge / wp.length(edge)
+    ec.right_dir[left] = wp.where(wp.isfinite(unit[0]), unit, wp.vec2d())
 
 
 @wp.func
@@ -4199,11 +4119,6 @@ def ec_inside_edge(
             next_r = ec.right[next_r]
         last = center
     return True
-
-
-@wp.func
-def ec_is_convex(ec: EarClipState, v: wp.int32, eps: wp.float64) -> wp.bool:
-    return ccw(ec.pos[ec.left[v]], ec.pos[v], ec.pos[ec.right[v]], eps) >= 0
 
 
 @wp.func
@@ -4509,19 +4424,6 @@ def ec_tree_beyond(q: wp.vec2d, open_side: wp.vec2d, right: wp.vec2d, eps: wp.fl
 
 
 @wp.func
-def ec_tree_node_beyond(
-    box: wp.vec4d, open_side: wp.vec2d, right: wp.vec2d, eps: wp.float64
-) -> wp.bool:
-    # Whether a node's whole box is certainly beyond the open side (the term is linear).
-    return (
-        ec_tree_beyond(wp.vec2d(box[0], box[1]), open_side, right, eps)
-        and ec_tree_beyond(wp.vec2d(box[2], box[1]), open_side, right, eps)
-        and ec_tree_beyond(wp.vec2d(box[0], box[3]), open_side, right, eps)
-        and ec_tree_beyond(wp.vec2d(box[2], box[3]), open_side, right, eps)
-    )
-
-
-@wp.func
 def ec_tree_push(
     ec: EarClipState, base: wp.int32, top: wp.int32, lo: wp.int32, hi: wp.int32
 ) -> wp.int32:
@@ -4565,7 +4467,13 @@ def ec_tree_ear_cost(
         if box[2] < box_lo[0] or box[0] > box_hi[0] or box[3] < box_lo[1] or box[1] > box_hi[1]:
             continue
         if ec_tree_gap(box, center) > best + EC_TREE_SLACK * best:
-            if ec_tree_node_beyond(box, open_side, right, eps):
+            # Skip a node whose whole box is certainly beyond the open side (the term is linear).
+            if (
+                ec_tree_beyond(wp.vec2d(box[0], box[1]), open_side, right, eps)
+                and ec_tree_beyond(wp.vec2d(box[2], box[1]), open_side, right, eps)
+                and ec_tree_beyond(wp.vec2d(box[0], box[3]), open_side, right, eps)
+                and ec_tree_beyond(wp.vec2d(box[2], box[3]), open_side, right, eps)
+            ):
                 continue
         # A leaf's vertices, or an inner node's own (its median).
         first = mid
@@ -4729,7 +4637,7 @@ def ec_process_ear(
         ec.cost[v] = wp.float64(-1.0e308) * wp.float64(10.0)
         ec.seq[v] = next_seq
         return next_seq + 1
-    if ec_is_convex(ec, v, wp.float64(2.0) * eps):
+    if ccw(ec.pos[ec.left[v]], ec.pos[v], ec.pos[ec.right[v]], wp.float64(2.0) * eps) >= 0:
         ec.cost[v] = ec_ear_cost(ec, v, eps, collider_base, n_collider, tree)
         ec.seq[v] = next_seq
         return next_seq + 1

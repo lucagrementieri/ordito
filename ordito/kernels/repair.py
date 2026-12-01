@@ -679,17 +679,32 @@ def flag_first_face_occurrences(
     out_flags[f] = first
 
 
-@wp.func
-def face_ring_group(
+@wp.kernel
+def decide_face_ring_groups(
     faces: wp.array[wp.int32],
     ring_offsets: wp.array[wp.int32],
     ring: wp.array[wp.int32],
-    f: wp.int32,
-) -> wp.vec4i:
-    # Face ``f``'s duplicate group walked over its ring: ``(member_count, signed_count,
-    # first_same, first_opposite)``, the signs counted against ``f``'s own winding and each
-    # ``first`` the lowest member wound as ``f`` (``f`` included) or reversed (``-1`` for none).
-    # None of it depends on the walk's order. A long ring's empty span gives ``member_count`` 0.
+    drop_unorientable: wp.int32,
+    input_order: wp.int32,
+    error_index: wp.int32,
+    out_keep: wp.array[wp.int32],
+    out_error: wp.array[wp.int32],
+) -> None:
+    # ``resolve_duplicate_runs``' decision over each face's ring. The group's
+    # representative is its lowest member; the counts are taken against ``f``'s winding, so they
+    # flip sign when the representative is wound the other way. The two orders differ by what
+    # ``out_keep`` holds (a warp-uniform selector): with ``input_order`` every face writes ``1``
+    # when it is itself its group's kept face and ``0`` otherwise, the flags whose scan numbers
+    # kept faces in input order; without, the kept face at a kept group's representative and -1 at
+    # every other face, for ``rank_kept_face_groups``' sorted-corner order. A non-orientable group,
+    # unless dropped, counts once (at its representative) into ``out_error[error_index]``, and the
+    # host then re-runs the sorted form, which names the group. A face of a long ring writes
+    # nothing: the host takes the sorted form.
+    f = wp.int32(wp.tid())
+    # Face ``f``'s duplicate group walked over its ring: the member count, the signed count against
+    # ``f``'s own winding, and each ``first`` the lowest member wound as ``f`` (``f`` included) or
+    # reversed (``-1`` for none). None of it depends on the walk's order. A long ring's empty span
+    # gives no members.
     span = ring_span(ring_offsets, face_ring(faces, f))
     key = face_ring_key(faces, f, 0)
     r0, r1, r2 = corner_triple(faces, f)
@@ -709,38 +724,9 @@ def face_ring_group(
                 signed_count -= 1
                 if first_opposite < 0 or g < first_opposite:
                     first_opposite = g
-    return wp.vec4i(member_count, signed_count, first_same, first_opposite)
-
-
-@wp.kernel
-def decide_face_ring_groups(
-    faces: wp.array[wp.int32],
-    ring_offsets: wp.array[wp.int32],
-    ring: wp.array[wp.int32],
-    drop_unorientable: wp.int32,
-    input_order: wp.int32,
-    error_index: wp.int32,
-    out_keep: wp.array[wp.int32],
-    out_error: wp.array[wp.int32],
-) -> None:
-    # ``resolve_duplicate_runs``' decision over each face's ring (``face_ring_group``). The group's
-    # representative is its lowest member; the counts are taken against ``f``'s winding, so they
-    # flip sign when the representative is wound the other way. The two orders differ by what
-    # ``out_keep`` holds (a warp-uniform selector): with ``input_order`` every face writes ``1``
-    # when it is itself its group's kept face and ``0`` otherwise, the flags whose scan numbers
-    # kept faces in input order; without, the kept face at a kept group's representative and -1 at
-    # every other face, for ``rank_kept_face_groups``' sorted-corner order. A non-orientable group,
-    # unless dropped, counts once (at its representative) into ``out_error[error_index]``, and the
-    # host then re-runs the sorted form, which names the group. A face of a long ring writes
-    # nothing: the host takes the sorted form.
-    f = wp.int32(wp.tid())
-    group = face_ring_group(faces, ring_offsets, ring, f)
-    if group[0] == 0:
+    if member_count == 0:
         return
-    first_same = group[2]
-    first_opposite = group[3]
     representative = first_same
-    signed_count = group[1]
     first_positive = first_same
     first_negative = first_opposite
     if first_opposite >= 0 and first_opposite < first_same:
@@ -749,7 +735,7 @@ def decide_face_ring_groups(
         first_positive = first_opposite
         first_negative = first_same
     keep = duplicate_group_keep(
-        group[0], signed_count, representative, first_positive, first_negative
+        member_count, signed_count, representative, first_positive, first_negative
     )
     if keep == -2:
         if drop_unorientable == 0 and representative == f:
@@ -1248,30 +1234,6 @@ def flipped_halfedge(h: wp.int32, flipped: wp.bool) -> wp.int32:
     return base + wp.where(k == 2, 2, 1 - k)
 
 
-@wp.func
-def mate_code_face(mate: wp.int32) -> wp.int32:
-    # The face whose flip moves halfedge mate code ``mate`` (``flipped_mate_code``): the mate's own,
-    # or a ``-2 - lowest`` code's lowest halfedge's. Face 0 for a boundary ``-1``, which no flip
-    # moves, so a caller reads that face's flip unguarded and ``flipped_mate_code`` ignores it.
-    if mate == -1:
-        return 0
-    return mate_halfedge(mate) // 3
-
-
-@wp.func
-def flipped_mate_code(mate: wp.int32, flipped: wp.bool) -> wp.int32:
-    # Mate code ``mate`` once ``write_face_winding`` has reversed the face it names
-    # (``mate_code_face``) when ``flipped``. A flip moves halfedges within their own face
-    # (``flipped_halfedge``) and pairs the same undirected edges, so a mate is the old one moved
-    # with its face. A ``-2 - lowest`` code moves its halfedge too, which then still names a
-    # halfedge of the edge but no longer always its lowest; a ``-1`` stays.
-    if mate >= 0:
-        return flipped_halfedge(mate, flipped)
-    if mate <= -2:
-        return -2 - flipped_halfedge(-2 - mate, flipped)
-    return mate
-
-
 @wp.kernel
 def flip_faces_and_mates_by_parity(
     faces: wp.array[wp.int32],
@@ -1280,16 +1242,31 @@ def flip_faces_and_mates_by_parity(
     out_faces: wp.array[wp.int32],
     out_mates: wp.array[wp.int32],
 ) -> None:
-    # ``flip_faces_by_parity``, also carrying ``faces``' halfedge mates over to the flipped faces
-    # (``flipped_mate_code``), so a consumer of the wound mesh pairs no halfedges again.
+    # ``flip_faces_by_parity``, also carrying ``faces``' halfedge mates over to the flipped faces,
+    # so a consumer of the wound mesh pairs no halfedges again.
     f = wp.int32(wp.tid())
     flip = face_parity_flip(words, f)
     write_face_winding(faces, f, flip, out_faces)
     for k in range(3):
         h = 3 * f + k
         mate = mates[h]
-        mate_flip = face_parity_flip(words, mate_code_face(mate))
-        out_mates[flipped_halfedge(h, flip)] = flipped_mate_code(mate, mate_flip)
+        # The face whose flip moves mate code ``mate``: the mate's own, or a ``-2 - lowest`` code's
+        # lowest halfedge's. Face 0 for a boundary ``-1``, which no flip moves, so that face's flip
+        # is read unguarded and ignored below.
+        mate_flip = face_parity_flip(
+            words, wp.where(mate == -1, wp.int32(0), mate_halfedge(mate) // 3)
+        )
+        # The mate code once ``write_face_winding`` has reversed that face when ``mate_flip``. A
+        # flip moves halfedges within their own face (``flipped_halfedge``) and pairs the same
+        # undirected edges, so a mate is the old one moved with its face. A ``-2 - lowest`` code
+        # moves its halfedge too, which then still names a halfedge of the edge but no longer
+        # always its lowest; a ``-1`` stays.
+        moved = mate
+        if mate >= 0:
+            moved = flipped_halfedge(mate, mate_flip)
+        elif mate <= -2:
+            moved = -2 - flipped_halfedge(-2 - mate, mate_flip)
+        out_mates[flipped_halfedge(h, flip)] = moved
 
 
 # The per-face measure a component sums (``face_group_measure``): ``remove_small_components``'
@@ -1402,17 +1379,6 @@ def mark_kept_components(
     mark_face_fate(faces, f, keep, out_keep, out_flags)
 
 
-@wp.func
-def component_sign_flip(
-    labels: wp.array[wp.int32],
-    component_sum: wp.array[wp.float32],
-    component_sums: GroupSumPass,
-    f: wp.int32,
-) -> wp.bool:
-    # Whether face ``f`` is reversed: its component's sum, read through its own label, is negative.
-    return read_group_sum(component_sum, component_sums, labels[f]) < wp.float32(0.0)
-
-
 @wp.kernel
 def flip_faces_by_component_sign(
     faces: wp.array[wp.int32],
@@ -1433,7 +1399,10 @@ def flip_faces_by_component_sign(
     # finish launch.
     f = wp.int32(wp.tid())
     write_face_winding(
-        faces, f, component_sign_flip(labels, component_sum, component_sums, f), out_faces
+        faces,
+        f,
+        read_group_sum(component_sum, component_sums, labels[f]) < wp.float32(0.0),
+        out_faces,
     )
 
 
@@ -1991,19 +1960,13 @@ def sever_barrier_twins(
 # the left counted twice) is one: a face meets ``b``'s left side in two such edges or none. Its sum
 # around a loop ``g`` is the parity of ``g`` crossing ``b``, and the crossing parities with a basis
 # of loops determine ``g``'s class, since the intersection form of a closed orientable surface is
-# non-degenerate. So every basis loop ``i`` adds its own 64-bit word ``tunnel_loop_word(i)`` to the
-# edges it marks, xor being addition mod 2, and a loop's class is non-zero exactly when the xor of
-# its edges' words is (but for a 2**-64 chance per class that a non-empty set of words xors to
-# zero, which can only hide a loop, never present a separating one as non-separating).
+# non-degenerate. So every basis loop ``i`` adds its own 64-bit word (``splitmix64`` of ``i + 1``)
+# to the edges it marks, xor being addition mod 2, and a loop's class is non-zero exactly when the
+# xor of its edges' words is (but for a 2**-64 chance per class that a non-empty set of words xors
+# to zero, which can only hide a loop, never present a separating one as non-separating).
 
 # ``splitmix64``'s increment: distinct well-mixed words for consecutive loop indices.
 _LOOP_WORD_INCREMENT = wp.uint64(0x9E3779B97F4A7C15)
-
-
-@wp.func
-def tunnel_loop_word(i: wp.int32) -> wp.uint64:
-    """Return basis loop ``i``'s cocycle word: ``splitmix64`` of ``i + 1``."""
-    return splitmix64_finalize(wp.uint64(i + 1) * _LOOP_WORD_INCREMENT)
 
 
 @wp.func
@@ -2050,7 +2013,8 @@ def tunnel_loop_cocycle(
     toward_before = ring_slot_toward(faces, ring_halfedges, ring_start, ring_start + degree, before)
     if toward_after < 0 or toward_before < 0:
         return
-    word = tunnel_loop_word(i)
+    # Basis loop ``i``'s cocycle word: ``splitmix64`` of ``i + 1``.
+    word = splitmix64_finalize(wp.uint64(i + 1) * _LOOP_WORD_INCREMENT)
     slot = ring_start + (toward_after - ring_start + 1) % degree
     while slot != toward_before:
         h = ring_halfedges[slot]

@@ -24,30 +24,6 @@ SIGNATURE_HEAT = wp.int32(0)
 SIGNATURE_WAVE = wp.int32(1)
 
 
-@wp.func
-def signature_sample(
-    samples: wp.array[wp.float64],
-    first: wp.float64,
-    last: wp.float64,
-    kind: wp.int32,
-    t: wp.int32,
-    count: wp.int32,
-) -> wp.float64:
-    # Sample ``t`` of ``count``: the caller's ``samples[t]`` when it passed any, else the default
-    # spacing from ``first`` to ``last`` (both exact), as NumPy spaces them: geometric for the
-    # heat kernel's times (``np.geomspace``), even for the wave kernel's log-energies
-    # (``np.linspace``).
-    if samples.shape[0] > 0:
-        return samples[t]
-    if t == 0:
-        return first
-    if t == count - 1:
-        return last
-    if kind == SIGNATURE_HEAT:
-        return first * wp.exp(wp.float64(t) * wp.log(last / first) / wp.float64(count - 1))
-    return wp.float64(t) * ((last - first) / wp.float64(count - 1)) + first
-
-
 # Lanes of a ``signature_coefficients`` block, one sample a block: the modes are split across them,
 # so each lane forms one or two of a column's ``float64`` exponentials (and logarithms) where a
 # thread a sample formed all ``k`` in turn. Device time 0.15x for the wave kernel's table (100
@@ -74,7 +50,20 @@ def signature_coefficients(
     # is one lane, which walks every mode). Its own module (``module="unique"``), launched at
     # ``SIGNATURE_COEFFICIENT_LANES``.
     t, lane = wp.tid()
-    sample = signature_sample(samples, first, last, kind, t, out_coefficients.shape[1])
+    # Sample ``t``: the caller's ``samples[t]`` when it passed any, else the default spacing from
+    # ``first`` to ``last`` (both exact), as NumPy spaces them: geometric for the heat kernel's
+    # times (``np.geomspace``), even for the wave kernel's log-energies (``np.linspace``).
+    count = out_coefficients.shape[1]
+    sample = first
+    if samples.shape[0] > 0:
+        sample = samples[t]
+    elif t > 0:
+        if t == count - 1:
+            sample = last
+        elif kind == SIGNATURE_HEAT:
+            sample = first * wp.exp(wp.float64(t) * wp.log(last / first) / wp.float64(count - 1))
+        else:
+            sample = wp.float64(t) * ((last - first) / wp.float64(count - 1)) + first
     partial = wp.float64(0.0)
     i = lane
     while i < eigenvalues.shape[0]:

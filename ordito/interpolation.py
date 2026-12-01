@@ -222,7 +222,44 @@ def average_onto_vertices(
             f"face_values must have one entry per face, got {face_values.size} for {n_faces} faces"
         )
     if face_values.dtype is not wp.float32:
-        return _vertex_vector_mean(n_vertices, faces, face_values)
+        # A vector field. Off: one arrival-order vector accumulator, divided in place. On: an
+        # exact group sum for each component of each vertex (``n_vertices * width`` scalar groups),
+        # so every component takes its own precision, read and divided by the means kernel itself
+        # (no finish launch, no result buffer). See
+        # ``kernels/scatter.scatter_face_vectors_sum_and_valence`` for why not the shared vector
+        # group sum or the scalar path's ``float64`` accumulator.
+        dtype = face_values.dtype
+        if is_deterministic():
+            width = int(dtype._length_)
+            # A vertex takes at most three terms a face (a degenerate face naming it thrice).
+            sums = _launch.group_sums(
+                n_vertices * width, wp.float32, max(3 * n_faces, 1), device, fused=True
+            )
+            out_means = _launch.empty(n_vertices, dtype=dtype, device=device)
+        else:
+            accumulator = _launch.zeros(n_vertices, dtype=dtype, device=device)
+            sums = _launch.GroupSums(accumulator, _launch.empty_group_sum_pass(), (0,), None)
+            # The means overwrite the accumulator they are read from, a vertex a thread.
+            out_means = accumulator
+        valence = _launch.zeros(n_vertices, dtype=wp.float32, device=device)
+        if n_faces > 0 and n_vertices > 0:
+            _launch.launch_group_sums(
+                kernel_scatter.SCATTER_FACE_VECTORS_SUM_AND_VALENCE[dtype],
+                n_faces,
+                [faces, face_values],
+                sums,
+                outputs=[valence],
+                device=device,
+            )
+        if n_vertices > 0:
+            _launch.launch(
+                kernel_interpolation.VECTOR_MEANS_OF_SUMS[dtype],
+                dim=n_vertices,
+                inputs=[sums.launch_pass, sums.out, valence],
+                outputs=[out_means],
+                device=device,
+            )
+        return cast("wp.array[DType]", out_means)
 
     return cast(
         "wp.array[DType]",
@@ -245,54 +282,6 @@ def _require_field_dtype(values: wp.array[DType], name: str) -> None:
             f"{name} must be wp.float32, wp.vec2, wp.vec3 or wp.vec4, got "
             f"{wp.types.type_repr(values.dtype)}"
         )
-
-
-def _vertex_vector_mean(
-    n_vertices: int, faces: wp.array[wp.int32], face_values: wp.array[DType]
-) -> wp.array[DType]:
-    """
-    ``average_onto_vertices`` of a vector field, per the deterministic setting.
-
-    Off: one arrival-order vector accumulator, divided in place. On: an exact group sum for each
-    component of each vertex (``n_vertices * width`` scalar groups), so every component takes its
-    own precision, read and divided by the means kernel itself (no finish launch, no result
-    buffer). See ``kernels/scatter.scatter_face_vectors_sum_and_valence`` for why not the shared
-    vector group sum or the scalar path's ``float64`` accumulator.
-    """
-    device = faces.device
-    n_faces = faces.size // 3
-    dtype = face_values.dtype
-    if is_deterministic():
-        width = int(dtype._length_)
-        # A vertex takes at most three terms a face (a degenerate face naming it thrice).
-        sums = _launch.group_sums(
-            n_vertices * width, wp.float32, max(3 * n_faces, 1), device, fused=True
-        )
-        out_means = _launch.empty(n_vertices, dtype=dtype, device=device)
-    else:
-        accumulator = _launch.zeros(n_vertices, dtype=dtype, device=device)
-        sums = _launch.GroupSums(accumulator, _launch.empty_group_sum_pass(), (0,), None)
-        # The means overwrite the accumulator they are read from, a vertex a thread.
-        out_means = accumulator
-    valence = _launch.zeros(n_vertices, dtype=wp.float32, device=device)
-    if n_faces > 0 and n_vertices > 0:
-        _launch.launch_group_sums(
-            kernel_scatter.SCATTER_FACE_VECTORS_SUM_AND_VALENCE[dtype],
-            n_faces,
-            [faces, face_values],
-            sums,
-            outputs=[valence],
-            device=device,
-        )
-    if n_vertices > 0:
-        _launch.launch(
-            kernel_interpolation.VECTOR_MEANS_OF_SUMS[dtype],
-            dim=n_vertices,
-            inputs=[sums.launch_pass, sums.out, valence],
-            outputs=[out_means],
-            device=device,
-        )
-    return cast("wp.array[DType]", out_means)
 
 
 def average_from_edges_onto_vertices(

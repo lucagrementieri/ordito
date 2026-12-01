@@ -137,7 +137,45 @@ def edge_length_loss(
     require_same_device(vertices=vertices, faces=faces, unique_edges=unique_edges)
     device = faces.device
     if not wp.get_device(device).is_cpu:
-        return _edge_length_loss_over_halfedges(vertices, faces, target_length, unique_edges)
+        # CUDA sums over the sorted halfedges: each unique edge's deviation and count sit at its
+        # rank in ``edges_unique``'s order, over ``3 * n_faces`` slots, one pass summing both, so no
+        # length table or count readback exists. Without ``unique_edges`` an edge's slot finds its
+        # run among the sorted halfedges by its run rank; with them, it reads its row: the same
+        # terms in the same slots, so the same bits.
+        n = faces.size // 3 * 3
+        if n == 0:
+            return 0.0
+        if unique_edges is None:
+            terms = kernel_energies.EdgeDeviationRunTerms()
+            keys, terms.order = od.adjacency.sorted_face_edge_keys(
+                faces, n_vertices=max(vertices.size, 1)
+            )
+            # Each sorted halfedge's run rank: its run-start flag, scanned in place.
+            terms.ranks = _launch.empty(n, dtype=wp.int32, device=device)
+            _launch.launch(
+                kernel_array.csr_run_flags,
+                dim=n,
+                inputs=[keys, wp.uint64(2**64 - 1)],
+                outputs=[terms.ranks],
+                device=device,
+            )
+            _launch.array_scan(terms.ranks, out_array=terms.ranks, inclusive=True)
+            terms.faces = faces
+            kernels = kernel_energies.EDGE_DEVIATION_RUN_SUM
+        else:
+            if int(unique_edges.shape[0]) == 0:
+                return 0.0
+            terms = kernel_energies.EdgeDeviationRowTerms()
+            terms.unique_edges = unique_edges
+            kernels = kernel_energies.EDGE_DEVIATION_ROW_SUM
+        terms.n = n
+        terms.vertices = vertices
+        terms.target = float(target_length)
+        # The mean is a host scalar: the sum and the edge count are read back together.
+        total, n_edges_summed = read_scalar(
+            od.reduce.sum_of_terms(kernels, [terms], n, device=device), 0
+        )
+        return float(total) / float(n_edges_summed)
     # The CPU sums a length table. The bound is supplied and the range check skipped: both are
     # host readbacks that serialise the pipeline, and this wrapper trusts its connectivity as its
     # per-edge kernels do.
@@ -151,57 +189,6 @@ def edge_length_loss(
     terms.lengths = lengths
     terms.target = float(target_length)
     return _mean_of_terms(kernel_energies.EDGE_DEVIATION_SUM, terms, lengths.size, lengths.device)
-
-
-def _edge_length_loss_over_halfedges(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    target_length: float,
-    unique_edges: odt.Array2dInt32 | None,
-) -> float:
-    """
-    [`edge_length_loss`][ordito.energies.edge_length_loss] on CUDA, over the sorted halfedges.
-
-    Each unique edge's deviation and count sit at its rank in ``edges_unique``'s order, over
-    ``3 * n_faces`` slots, one pass summing both, so no length table or count readback exists.
-    Without ``unique_edges`` an edge's slot finds its run among the sorted halfedges by its run
-    rank; with them, it reads its row: the same terms in the same slots, so the same bits.
-    """
-    device = faces.device
-    n = faces.size // 3 * 3
-    if n == 0:
-        return 0.0
-    if unique_edges is None:
-        terms = kernel_energies.EdgeDeviationRunTerms()
-        keys, terms.order = od.adjacency.sorted_face_edge_keys(
-            faces, n_vertices=max(vertices.size, 1)
-        )
-        # Each sorted halfedge's run rank: its run-start flag, scanned in place.
-        terms.ranks = _launch.empty(n, dtype=wp.int32, device=device)
-        _launch.launch(
-            kernel_array.csr_run_flags,
-            dim=n,
-            inputs=[keys, wp.uint64(2**64 - 1)],
-            outputs=[terms.ranks],
-            device=device,
-        )
-        _launch.array_scan(terms.ranks, out_array=terms.ranks, inclusive=True)
-        terms.faces = faces
-        kernels = kernel_energies.EDGE_DEVIATION_RUN_SUM
-    else:
-        if int(unique_edges.shape[0]) == 0:
-            return 0.0
-        terms = kernel_energies.EdgeDeviationRowTerms()
-        terms.unique_edges = unique_edges
-        kernels = kernel_energies.EDGE_DEVIATION_ROW_SUM
-    terms.n = n
-    terms.vertices = vertices
-    terms.target = float(target_length)
-    # The mean is a host scalar: the sum and the edge count are read back together.
-    total, n_edges_summed = read_scalar(
-        od.reduce.sum_of_terms(kernels, [terms], n, device=device), 0
-    )
-    return float(total) / float(n_edges_summed)
 
 
 def normal_consistency_loss(
@@ -1002,7 +989,8 @@ def curved_hessian_energy(
     angles = odt.as_array2d(angle_entries.reshape((n_faces, 3)), wp.float64)
     # Summed atomically by the angle pass, or afterwards in a fixed order (see
     # ``_sorted_vertex_corner_sums``) under ``ordito.config``'s deterministic mode; and
-    # ``_cr_mass_diagonal``'s edge mass, summed by the same face pass.
+    # the lumped edge mass of ``crouzeix_raviart_massmatrix``, which the derivation assumes is the
+    # same one, summed by the same face pass.
     deterministic = is_deterministic()
     angle_sums, mass = _launch.carve(
         wp.float64, (0 if deterministic else n_vertices, n_edges), device, zeroed=True
@@ -1330,8 +1318,17 @@ def crouzeix_raviart_massmatrix(
     device = faces.device
     if n_edges == 0:
         return od.array.empty_square_bsr(0, dtype, device)
-    # The diagonal is the matrix's value array as it stands, under a diagonal pattern.
-    values = _cr_mass_diagonal(vertices, faces, edge_map, n_edges, dtype)
+    # The diagonal is the matrix's value array as it stands, under a diagonal pattern: the lumped
+    # mass, each face giving a third of its area to each of its three edges.
+    n_faces = faces.size // 3
+    values = _launch.zeros(n_edges, dtype=dtype, device=device)
+    if n_faces > 0:
+        _launch.launch(
+            kernel_energies.CROUZEIX_RAVIART_MASS_DIAG[dtype],
+            dim=n_faces,
+            inputs=[vertices, faces, edge_map, values],
+            device=device,
+        )
     offsets = _launch.empty(n_edges + 1, dtype=wp.int32, device=device)
     columns = _launch.empty(n_edges, dtype=wp.int32, device=device)
     _launch.launch(
@@ -1345,33 +1342,6 @@ def crouzeix_raviart_massmatrix(
         "odt.BsrMatrix[wp.float32]",
         od.array.bsr_from_csr(n_edges, n_edges, offsets, columns, values, nnz=n_edges),
     )
-
-
-def _cr_mass_diagonal(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    edge_map: wp.array[wp.int32],
-    n_edges: int,
-    dtype: type,
-) -> wp.array[wp.Float]:
-    """
-    Lumped Crouzeix-Raviart mass, one entry per edge, as a dense diagonal.
-
-    Each face gives a third of its area to each of its three edges. Shared so that
-    [`crouzeix_raviart_massmatrix`][ordito.energies.crouzeix_raviart_massmatrix] and
-    [`curved_hessian_energy`][ordito.energies.curved_hessian_energy] cannot drift onto different
-    masses -- the latter's derivation assumes they are the same one.
-    """
-    n_faces = faces.size // 3
-    mass = _launch.zeros(n_edges, dtype=dtype, device=faces.device)
-    if n_faces > 0:
-        _launch.launch(
-            kernel_energies.CROUZEIX_RAVIART_MASS_DIAG[dtype],
-            dim=n_faces,
-            inputs=[vertices, faces, edge_map, mass],
-            device=faces.device,
-        )
-    return mass
 
 
 def lscm_hessian(

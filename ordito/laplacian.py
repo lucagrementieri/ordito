@@ -693,7 +693,16 @@ def robust_laplacian(
         device=device,
     )
     laplacian = od.array.bsr_from_csr(n_vertices, n_vertices, offsets, columns, values)
-    _warn_if_lengths_undetermined(worst)
+    # Warn when rounding the ``float32`` lengths alone can move an operator row noticeably.
+    # Host readback: the one number the warning decides on.
+    ratio = float(read_scalar(worst))
+    if ratio > _INTRINSIC_ROUNDING_LIMIT:
+        warnings.warn(
+            f"robust_laplacian: rounding the float32 edge lengths alone can move an operator row "
+            f"by {ratio:.2g} of its scale: needle triangles are not determined by their lengths "
+            "to float32 precision. cotmatrix, built from positions, does not have this limit.",
+            stacklevel=2,
+        )
     return laplacian
 
 
@@ -761,19 +770,6 @@ def _intrinsic_rounding_rows(
         device=device,
     )
     return rows
-
-
-def _warn_if_lengths_undetermined(worst: wp.array[wp.float64]) -> None:
-    """Warn when rounding the ``float32`` lengths alone can move an operator row noticeably."""
-    # Host readback: the one number the warning decides on.
-    ratio = float(read_scalar(worst))
-    if ratio > _INTRINSIC_ROUNDING_LIMIT:
-        warnings.warn(
-            f"robust_laplacian: rounding the float32 edge lengths alone can move an operator row "
-            f"by {ratio:.2g} of its scale: needle triangles are not determined by their lengths "
-            "to float32 precision. cotmatrix, built from positions, does not have this limit.",
-            stacklevel=3,
-        )
 
 
 def mollify_intrinsic(

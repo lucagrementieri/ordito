@@ -228,29 +228,6 @@ def write_four_children(
     write_corner_triple(out_faces, 4 * f + 3, t3[0], t3[1], t3[2])
 
 
-@wp.func
-def write_split_child(
-    faces: wp.array[wp.int32],
-    corner_edge: wp.array[wp.int32],
-    vertex_offset: wp.int32,
-    row: wp.int32,
-    out_faces: wp.array[wp.int32],
-) -> None:
-    # Child ``row % 4`` of face ``row // 4`` alone, into row ``row``: ``write_four_children`` a
-    # thread a child, so consecutive threads write consecutive rows.
-    fv, mv = face_split_corners(faces, corner_edge, vertex_offset, row // 4)
-    t0, t1, t2, t3 = split_face_four(fv, mv)
-    k = row % 4
-    child = t3
-    if k == 0:
-        child = t0
-    elif k == 1:
-        child = t1
-    elif k == 2:
-        child = t2
-    write_corner_triple(out_faces, row, child[0], child[1], child[2])
-
-
 @wp.kernel
 def subdivide_mesh(
     vertices: wp.array[wp.vec3],
@@ -277,7 +254,18 @@ def subdivide_mesh(
         if t < n_faces:
             write_four_children(faces, corner_edge, n_vertices, t, out_faces)
     elif t < 4 * n_faces:
-        write_split_child(faces, corner_edge, n_vertices, t, out_faces)
+        # Child ``t % 4`` of face ``t // 4`` alone, into row ``t``.
+        fv, mv = face_split_corners(faces, corner_edge, n_vertices, t // 4)
+        t0, t1, t2, t3 = split_face_four(fv, mv)
+        k = t % 4
+        child = t3
+        if k == 0:
+            child = t0
+        elif k == 1:
+            child = t1
+        elif k == 2:
+            child = t2
+        write_corner_triple(out_faces, t, child[0], child[1], child[2])
 
 
 @wp.kernel
@@ -539,31 +527,6 @@ def split_edge_rank(
     return offsets[e]
 
 
-@wp.func
-def split_corner_midpoints(
-    corner_edge: wp.array[wp.int32],
-    split_mask: wp.array[wp.bool],
-    offsets: wp.array[wp.int32],
-    words: wp.array[wp.uint32],
-    word_ranks: wp.array[wp.int32],
-    vertex_offset: wp.int32,
-    f: wp.int32,
-) -> wp.vec3i:
-    # The new-vertex index on each of face ``f``'s three edges, ``-1`` where the edge is not split.
-    # Corner ``k`` spans the edge ``corner_edge[3f + k]``, and a split edge's new vertex is appended
-    # at ``vertex_offset`` plus its rank among the split edges (``split_edge_rank``).
-    #
-    # Read per corner rather than tabulated per edge and gathered: the table would be one launch
-    # over the edges plus a ``3 * n_faces`` gather, both only to hand ``emit_size_faces`` three
-    # values it can look up itself.
-    mv = wp.vec3i(-1, -1, -1)
-    for k in range(3):
-        e = corner_edge[f * 3 + k]
-        if split_mask[e]:
-            mv[k] = vertex_offset + split_edge_rank(offsets, words, word_ranks, e)
-    return mv
-
-
 @wp.kernel
 def split_child_counts_and_midpoints(
     corner_edge: wp.array[wp.int32],
@@ -587,7 +550,7 @@ def split_child_counts_and_midpoints(
     #   buffer directly rather than four fixed slots and a compaction;
     # - vertex ``t`` copied into the prefix of the grown vertex buffer;
     # - the new vertices in its tail: with an empty ``split_positions`` (``None`` at launch), each
-    #   split edge ``t``'s midpoint at its rank -- the rule ``split_corner_midpoints`` reads from
+    #   split edge ``t``'s midpoint at its rank -- the rule ``emit_size_face`` reads from
     #   the face side, naming the index the rank gives it -- and otherwise the caller's position
     #   ``t``, one per split edge in rank order.
     #
@@ -619,19 +582,11 @@ def split_child_counts_and_midpoints(
 
 @wp.func
 def endpoints_mean_sizing(sizing: wp.array[wp.float32], lo: wp.int32, hi: wp.int32) -> wp.float32:
-    # ``edge_mean_sizing`` of the edge whose sorted endpoints are ``lo < hi``.
+    # The sizing target of the edge whose sorted endpoints are ``lo < hi``: the mean of its
+    # endpoints' values, the standard reading of a vertex-sampled sizing function and symmetric in
+    # the edge's orientation. One definition for the target ``mark_long_edges`` tests the edge
+    # against and the value ``extend_edge_mean_sizing`` carries to the midpoint that splits it.
     return wp.float32(0.5) * (sizing[lo] + sizing[hi])
-
-
-@wp.func
-def edge_mean_sizing(
-    sizing: wp.array[wp.float32], unique_edges: wp.array2d[wp.int32], e: wp.int32
-) -> wp.float32:
-    # The sizing target of unique edge ``e``: the mean of its endpoints' values, the standard
-    # reading of a vertex-sampled sizing function and symmetric in the edge's orientation. One
-    # definition for the target ``mark_long_edges`` tests the edge against and the value
-    # ``extend_edge_mean_sizing`` carries to the midpoint that splits it.
-    return endpoints_mean_sizing(sizing, unique_edges[e, 0], unique_edges[e, 1])
 
 
 @wp.kernel
@@ -653,8 +608,8 @@ def extend_edge_mean_sizing(
         out_sizing[t] = sizing[t]
     if t < split_mask.shape[0]:
         if split_mask[t]:
-            out_sizing[n_vertices + bit_rank(words, word_ranks, t)] = edge_mean_sizing(
-                sizing, unique_edges, t
+            out_sizing[n_vertices + bit_rank(words, word_ranks, t)] = endpoints_mean_sizing(
+                sizing, unique_edges[t, 0], unique_edges[t, 1]
             )
 
 
@@ -709,7 +664,7 @@ def mark_long_edges(
 ) -> None:
     # ``length > target`` per unique edge, with the length computed here rather than read from a
     # separate length pass whose only consumer this is. The target is ``max_edge`` or, against a
-    # per-vertex sizing field, ``edge_mean_sizing``. One warp-uniform
+    # per-vertex sizing field, ``endpoints_mean_sizing``. One warp-uniform
     # branch rather than two kernels, since the two differ by a parameter; ``sizing`` is not read
     # (and may be a null array) when ``use_sizing`` is false. The verdict is written twice: as the
     # mask the split reads, and as bit ``e`` of the zeroed bitmask whose word counts the caller
@@ -898,9 +853,17 @@ def emit_size_face(
     # ``out_index`` (``None`` at launch) carries no provenance.
     c0, c1, c2 = corner_triple(faces, f)
     fv = wp.vec3i(c0, c1, c2)
-    mv = split_corner_midpoints(
-        corner_edge, split_mask, offsets, words, word_ranks, vertex_offset, f
-    )
+    # The new-vertex index on each of the face's three edges, ``-1`` where the edge is not split:
+    # corner ``k`` spans the edge ``corner_edge[3f + k]``, and a split edge's new vertex is appended
+    # at ``vertex_offset`` plus its rank among the split edges (``split_edge_rank``). Read per
+    # corner rather than tabulated per edge and gathered: the table would be one launch over the
+    # edges plus a ``3 * n_faces`` gather, both only to hand this pass three values it can look up
+    # itself.
+    mv = wp.vec3i(-1, -1, -1)
+    for k in range(3):
+        e = corner_edge[f * 3 + k]
+        if split_mask[e]:
+            mv[k] = vertex_offset + split_edge_rank(offsets, words, word_ranks, e)
 
     write_split_children(fv, mv, vertices, face_offsets[f], src, out_faces, out_index)
 
@@ -1009,7 +972,7 @@ def emit_size_faces_checked(
 # ``subdivide_region_to_size``'s region flag bit for a face whose every flip row was a final "no"
 # when the last flip pass ended, carried by the split onto the face it leaves unchanged
 # (``emit_size_faces_settling``) and read by the next flip pass's first round
-# (``flip_row_carried_settled``). Set only on region faces, beside their ``1``, so every test of a
+# (``delone_flip_candidates``). Set only on region faces, beside their ``1``, so every test of a
 # region flag against zero reads it as it did.
 REGION_FLIP_SETTLED = wp.int32(2)
 
@@ -1241,41 +1204,6 @@ def scatter_scale_attribute(
 
 
 @wp.func
-def density_split_wanted(
-    a: wp.vec3,
-    b: wp.vec3,
-    c: wp.vec3,
-    scale_a: wp.float32,
-    scale_b: wp.float32,
-    scale_c: wp.float32,
-    alpha: wp.float32,
-) -> wp.bool:
-    # Liepa's density criterion for splitting a patch triangle at its centroid. Each vertex carries
-    # a *scale attribute* -- the average length of the edges incident to it in the surrounding mesh
-    # -- and the centroid inherits the mean of its three. The triangle is split when, for **every**
-    # corner ``m``, the centroid is far from ``m`` relative to the centroid's own scale *and* the
-    # centroid's scale is coarse relative to ``m``'s:
-    #
-    #     alpha * |centroid - v_m| > scale(centroid)   and   alpha * scale(centroid) > scale(v_m)
-    #
-    # The first clause is what refines; the second is what stops the recursion at the surrounding
-    # sampling instead of running to the tolerance. Both must hold at all three corners, so a
-    # triangle already matching its neighbourhood's density is left alone and the pass converges.
-    #
-    # ``alpha`` is the paper's ``sqrt(2)``, exposed because it is the one real knob: raising it
-    # refines further, lowering it stops sooner.
-    centroid = (a + b + c) / wp.float32(3.0)
-    scale = (scale_a + scale_b + scale_c) / wp.float32(3.0)
-    if alpha * scale <= wp.max(scale_a, wp.max(scale_b, scale_c)):
-        return False
-    return (
-        alpha * wp.length(centroid - a) > scale
-        and alpha * wp.length(centroid - b) > scale
-        and alpha * wp.length(centroid - c) > scale
-    )
-
-
-@wp.func
 def vertex_scale(
     scale: wp.array[wp.float32], valence: wp.array[wp.float32], v: wp.int32
 ) -> wp.float32:
@@ -1309,14 +1237,35 @@ def mark_density_splits(
         out_split[f + 1] = wp.int32(0)
         return
     i, j, k = corner_triple(faces, f)
-    wanted = density_split_wanted(
-        vertices[i],
-        vertices[j],
-        vertices[k],
-        vertex_scale(scale, valence, i),
-        vertex_scale(scale, valence, j),
-        vertex_scale(scale, valence, k),
-        alpha,
+    # Liepa's density criterion for splitting a patch triangle at its centroid. Each vertex carries
+    # a *scale attribute* -- the average length of the edges incident to it in the surrounding mesh
+    # -- and the centroid inherits the mean of its three. The triangle is split when, for **every**
+    # corner ``m``, the centroid is far from ``m`` relative to the centroid's own scale *and* the
+    # centroid's scale is coarse relative to ``m``'s:
+    #
+    #     alpha * |centroid - v_m| > scale(centroid)   and   alpha * scale(centroid) > scale(v_m)
+    #
+    # The first clause is what refines; the second is what stops the recursion at the surrounding
+    # sampling instead of running to the tolerance. Both must hold at all three corners, so a
+    # triangle already matching its neighbourhood's density is left alone and the pass converges.
+    #
+    # ``alpha`` is the paper's ``sqrt(2)``, exposed because it is the one real knob: raising it
+    # refines further, lowering it stops sooner.
+    a = vertices[i]
+    b = vertices[j]
+    c = vertices[k]
+    scale_a = vertex_scale(scale, valence, i)
+    scale_b = vertex_scale(scale, valence, j)
+    scale_c = vertex_scale(scale, valence, k)
+    centroid = (a + b + c) / wp.float32(3.0)
+    centroid_scale = (scale_a + scale_b + scale_c) / wp.float32(3.0)
+    if alpha * centroid_scale <= wp.max(scale_a, wp.max(scale_b, scale_c)):
+        out_split[f + 1] = wp.int32(0)
+        return
+    wanted = (
+        alpha * wp.length(centroid - a) > centroid_scale
+        and alpha * wp.length(centroid - b) > centroid_scale
+        and alpha * wp.length(centroid - c) > centroid_scale
     )
     out_split[f + 1] = wp.where(wanted, wp.int32(1), wp.int32(0))
 
@@ -1567,29 +1516,6 @@ def _delone_angle_verdict_d(
     opposite = vector_angle(a - b, c - b) + vector_angle(a - d, c - d)
     keep = opposite <= wp.float64(3.141592653589793) + DELONE_ANGLE_EPS
     return wp.where(keep, DELONE_KEEP, DELONE_FLIP_UNLESS_TURNED)
-
-
-# ---------------------------------------------------------------------------
-# 2D orientation / incircle predicate (for delaunay_triangulation)
-# ---------------------------------------------------------------------------
-
-
-@wp.func
-def _incircle_d(a: wp.vec2d, b: wp.vec2d, c: wp.vec2d, d: wp.vec2d) -> wp.float64:
-    # Positive iff d is inside the circumcircle of CCW triangle (a, b, c). The 3x3 determinant is
-    # kept expanded in components (as in ``predicates.orient2d``) because the term order is what
-    # makes the sign reliable near cocircularity; only the squared radii go through ``length_sq``.
-    ad = a - d
-    bd = b - d
-    cd = c - d
-    a2 = wp.length_sq(ad)
-    b2 = wp.length_sq(bd)
-    c2 = wp.length_sq(cd)
-    return (
-        ad[0] * (bd[1] * c2 - b2 * cd[1])
-        - ad[1] * (bd[0] * c2 - b2 * cd[0])
-        + a2 * (bd[0] * cd[1] - bd[1] * cd[0])
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -1891,25 +1817,6 @@ def flip_row_settled(
         return False
     m = adjacency.shape[0]
     return settled[m + adjacency[k, 0]] < row_state and settled[m + adjacency[k, 1]] < row_state
-
-
-@wp.func
-def flip_row_carried_settled(
-    round_state: wp.array[wp.int32],
-    carried_flags: wp.array[wp.int32],
-    adjacency: wp.array2d[wp.int32],
-    k: wp.int32,
-) -> wp.bool:
-    # Whether row ``k``'s verdict was settled before this flip loop began: in its first round (a
-    # zero flip total), both its faces carry ``REGION_FLIP_SETTLED`` in ``carried_flags``. Such a
-    # face is one the split before this loop left unchanged, every row of which was a final "no"
-    # when the last loop ended, so the row is the same edge between the same two faces, apexes,
-    # positions and region, and its verdict stands. Empty, nothing is carried.
-    if carried_flags.shape[0] == 0 or round_state[FLIP_TOTAL] != 0:
-        return False
-    return (carried_flags[adjacency[k, 0]] & REGION_FLIP_SETTLED) != 0 and (
-        carried_flags[adjacency[k, 1]] & REGION_FLIP_SETTLED
-    ) != 0
 
 
 @wp.func
@@ -2245,17 +2152,25 @@ def delone_flip_candidates(
     out_flip: wp.array[wp.bool],
     out_quad: wp.array2d[wp.int32],
 ) -> None:
-    # ``carried_flags`` is the region flags as the split before this loop left them, for
-    # ``flip_row_carried_settled``; ``None`` (empty) for a loop no such split precedes.
+    # ``carried_flags`` is the region flags as the split before this loop left them, read below;
+    # ``None`` (empty) for a loop no such split precedes.
     k = wp.int32(wp.tid())
     if flip_round_idle(round_state):
         return
     out_flip[k] = wp.bool(False)
     if flip_row_settled(round_state, settled, adjacency, k):
         return
-    if flip_row_carried_settled(round_state, carried_flags, adjacency, k):
-        settle_flip_row(round_state, settled, adjacency, wp.int32(-1), wp.bool(False), k)
-        return
+    # Row ``k``'s verdict was settled before this flip loop began when, in its first round (a zero
+    # flip total), both its faces carry ``REGION_FLIP_SETTLED`` in ``carried_flags``. Such a face is
+    # one the split before this loop left unchanged, every row of which was a final "no" when the
+    # last loop ended, so the row is the same edge between the same two faces, apexes, positions
+    # and region, and its verdict stands. Empty, nothing is carried.
+    if carried_flags.shape[0] > 0 and round_state[FLIP_TOTAL] == 0:
+        if (carried_flags[adjacency[k, 0]] & REGION_FLIP_SETTLED) != 0 and (
+            carried_flags[adjacency[k, 1]] & REGION_FLIP_SETTLED
+        ) != 0:
+            settle_flip_row(round_state, settled, adjacency, wp.int32(-1), wp.bool(False), k)
+            return
     a, b, c, d = _resolve_flip_quad_in_region(
         faces,
         adjacency,
@@ -2276,22 +2191,6 @@ def delone_flip_candidates(
         )
     out_flip[k] = wanted
     settle_flip_row(round_state, settled, adjacency, a, wanted, k)
-
-
-@wp.func
-def _incircle_flip_wanted(
-    points: wp.array[wp.vec2], a: wp.int32, b: wp.int32, c: wp.int32, d: wp.int32
-) -> wp.bool:
-    # ``incircle_flip_candidates``' verdict on the resolved quad ``(a, b, c, d)``.
-    ap = to_vec2d(points[a])
-    bp = to_vec2d(points[b])
-    cp = to_vec2d(points[c])
-    dp = to_vec2d(points[d])
-    # Post-flip triangles (a, b, d) and (d, b, c) must both be positively oriented (convex quad).
-    if orient2d(ap, bp, dp) <= wp.float64(0.0) or orient2d(dp, bp, cp) <= wp.float64(0.0):
-        return False
-    # f0 = (a, c, d) is CCW; flip iff the opposite apex b lies inside its circumcircle.
-    return _incircle_d(ap, cp, dp, bp) > wp.float64(0.0)
 
 
 @wp.kernel
@@ -2331,7 +2230,28 @@ def incircle_flip_candidates(
     )
     wanted = wp.bool(False)
     if a >= 0:
-        wanted = _incircle_flip_wanted(points, a, b, c, d)
+        ap = to_vec2d(points[a])
+        bp = to_vec2d(points[b])
+        cp = to_vec2d(points[c])
+        dp = to_vec2d(points[d])
+        # Post-flip triangles (a, b, d) and (d, b, c) must both be positively oriented (convex
+        # quad); then, f0 = (a, c, d) being CCW, flip iff the opposite apex b lies inside its
+        # circumcircle: the incircle determinant below is positive. It is kept expanded in
+        # components (as in ``predicates.orient2d``) because the term order is what makes the sign
+        # reliable near cocircularity; only the squared radii go through ``length_sq``.
+        if not (orient2d(ap, bp, dp) <= wp.float64(0.0) or orient2d(dp, bp, cp) <= wp.float64(0.0)):
+            ab = ap - bp
+            cb = cp - bp
+            db = dp - bp
+            a2 = wp.length_sq(ab)
+            c2 = wp.length_sq(cb)
+            d2 = wp.length_sq(db)
+            incircle = (
+                ab[0] * (cb[1] * d2 - c2 * db[1])
+                - ab[1] * (cb[0] * d2 - c2 * db[0])
+                + a2 * (cb[0] * db[1] - cb[1] * db[0])
+            )
+            wanted = incircle > wp.float64(0.0)
     out_flip[k] = wanted
     settle_flip_row(round_state, settled, adjacency, a, wanted, k)
 
@@ -2352,35 +2272,8 @@ def new_diagonal_claim_slot(
     quad: wp.array2d[wp.int32], key_base: wp.uint64, edge_claim_mask: wp.int32, k: wp.int32
 ) -> wp.int32:
     # The edge-claim slot of candidate ``k``'s new diagonal ``b-d``: the one address ``claim_flips``
-    # writes and ``flip_claim_won`` reads it back from, so the two cannot disagree on it.
+    # writes and ``commit_flips_at`` reads it back from, so the two cannot disagree on it.
     return hash_slot(pack_edge_key(quad[k, 1], quad[k, 3], key_base), edge_claim_mask)
-
-
-@wp.func
-def flip_claim_won(
-    flip: wp.array[wp.bool],
-    quad: wp.array2d[wp.int32],
-    adjacency: wp.array2d[wp.int32],
-    adjacency_edges: wp.array2d[wp.int32],
-    face_claim: wp.array[wp.uint64],
-    edge_claim: wp.array[wp.uint64],
-    edge_claim_mask: wp.int32,
-    key_base: wp.uint64,
-    k: wp.int32,
-) -> tuple[wp.int32, wp.int32, wp.bool]:
-    # Did candidate ``k`` win every claim ``claim_flips`` below wrote -- both its faces and the
-    # hashed slot of the new diagonal it would create? Returns the two face indices alongside the
-    # verdict because the caller needs them straight afterwards, and both are already loaded here.
-    if not flip[k]:
-        return wp.int32(-1), wp.int32(-1), False
-    f0 = adjacency[k, 0]
-    f1 = adjacency[k, 1]
-    priority = flip_priority(adjacency_edges, key_base, k)
-    if face_claim[f0] != priority or face_claim[f1] != priority:
-        return f0, f1, False
-    if edge_claim[new_diagonal_claim_slot(quad, key_base, edge_claim_mask, k)] != priority:
-        return f0, f1, False
-    return f0, f1, True
 
 
 @wp.func
@@ -2534,10 +2427,17 @@ def commit_flips_at(
     # ``d-a`` are ``f0``'s, ``c-d`` and ``b-c`` ``f1``'s. Shared by ``commit_flips`` (a thread a
     # row) and ``claim_and_commit_flips``. Both faces are stamped in ``settled`` with the flip's
     # place in the running total (``stamp_flipped_faces``).
-    f0, f1, won = flip_claim_won(
-        flip, quad, adjacency, adjacency_edges, face_claim, edge_claim, edge_claim_mask, key_base, k
-    )
-    if not won:
+    #
+    # A row commits only when it won every claim ``claim_flips`` wrote: both its faces and the
+    # hashed slot of the new diagonal it would create.
+    if not flip[k]:
+        return
+    f0 = adjacency[k, 0]
+    f1 = adjacency[k, 1]
+    priority = flip_priority(adjacency_edges, key_base, k)
+    if face_claim[f0] != priority or face_claim[f1] != priority:
+        return
+    if edge_claim[new_diagonal_claim_slot(quad, key_base, edge_claim_mask, k)] != priority:
         return
     a = quad[k, 0]
     b = quad[k, 1]
@@ -2719,10 +2619,17 @@ def finalize_vertex_codes(feature_count: wp.int32) -> wp.int32:
 
 
 @wp.func
-def collapse_survivor_of_codes(
-    cu: wp.int32, cv: wp.int32, u: wp.int32, v: wp.int32, is_boundary: wp.bool
+def collapse_survivor(
+    feature_count: wp.array[wp.int32], u: wp.int32, v: wp.int32, is_boundary: wp.bool
 ) -> tuple[wp.int32, wp.int32, wp.int32]:
-    # ``collapse_survivor`` with the two endpoint codes already in hand.
+    # Which endpoint of edge ``(u, v)`` survives the collapse, which one is removed, and whether
+    # the survivor's position is pinned or free -- the feature rule alone, with no geometry in it.
+    #
+    # One rule, two decimators: ``collapse_candidates`` and ``quadric_collapse_candidates`` differ
+    # only in what they do with ``COLLAPSE_FREE`` -- one takes the midpoint, the other minimizes the
+    # summed quadric.
+    cu = finalize_vertex_codes(feature_count[u])
+    cv = finalize_vertex_codes(feature_count[v])
     if cu == CORNER_VERTEX and cv == CORNER_VERTEX:
         # Two corners: the edge between two fixed points cannot shorten.
         return u, v, COLLAPSE_REJECTED
@@ -2737,25 +2644,6 @@ def collapse_survivor_of_codes(
     if cv >= CREASE_VERTEX:
         return v, u, COLLAPSE_PINNED
     return u, v, COLLAPSE_FREE
-
-
-@wp.func
-def collapse_survivor(
-    feature_count: wp.array[wp.int32], u: wp.int32, v: wp.int32, is_boundary: wp.bool
-) -> tuple[wp.int32, wp.int32, wp.int32]:
-    # Which endpoint of edge ``(u, v)`` survives the collapse, which one is removed, and whether
-    # the survivor's position is pinned or free -- the feature rule alone, with no geometry in it.
-    #
-    # One rule, two decimators: ``collapse_candidates`` and ``quadric_collapse_candidates`` differ
-    # only in what they do with ``COLLAPSE_FREE`` -- one takes the midpoint, the other minimizes the
-    # summed quadric.
-    return collapse_survivor_of_codes(
-        finalize_vertex_codes(feature_count[u]),
-        finalize_vertex_codes(feature_count[v]),
-        u,
-        v,
-        is_boundary,
-    )
 
 
 @wp.func
@@ -3053,20 +2941,6 @@ def fill_edge_topology(
 
 
 @wp.func
-def csr_common_neighbor_count(
-    offsets: wp.array[wp.int32], columns: wp.array[wp.int32], a: wp.int32, b: wp.int32
-) -> wp.int32:
-    # Number of vertices adjacent to both a and b (two nested scans; degrees are tiny).
-    count = wp.int32(0)
-    for i in range(offsets[a], offsets[a + 1]):
-        w = columns[i]
-        for j in range(offsets[b], offsets[b + 1]):
-            if columns[j] == w:
-                count += 1
-    return count
-
-
-@wp.func
 def satisfies_link_condition(
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
@@ -3084,7 +2958,14 @@ def satisfies_link_condition(
     required = 2
     if is_boundary:
         required = 1
-    return csr_common_neighbor_count(offsets, columns, u, v) == required
+    # The shared neighbours by two nested scans: degrees are tiny.
+    count = wp.int32(0)
+    for i in range(offsets[u], offsets[u + 1]):
+        w = columns[i]
+        for j in range(offsets[v], offsets[v + 1]):
+            if columns[j] == w:
+                count += 1
+    return count == required
 
 
 @wp.func
@@ -3271,24 +3152,6 @@ def collapse_degrades_a_face(
     return move_degrades_a_face(
         vertices, faces, vertex_face_offsets, vertex_faces, s, r, p, min_quality
     )
-
-
-@wp.func
-def collapse_folds_a_face(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    vertex_face_offsets: wp.array[wp.int32],
-    vertex_faces: wp.array[wp.int32],
-    s: wp.int32,
-    r: wp.int32,
-    p: wp.vec3,
-) -> wp.bool:
-    # The fold veto alone (``collapse_fold_and_sheets``). One decision rule for both decimators:
-    # ``collapse_candidates`` reads only this, ``quadric_collapse_candidates`` the sheet test too.
-    folds, _joins = collapse_fold_and_sheets(
-        vertices, faces, vertex_face_offsets, vertex_faces, s, r, p
-    )
-    return folds
 
 
 # ---------------------------------------------------------------------------
@@ -3528,16 +3391,18 @@ def collapse_candidates_at(
                 if w != r and wp.length(p - vertices[w]) > vertex_band(high, high_uniform, w):
                     return
 
-    # The fold veto (``collapse_folds_a_face``), last because every test above rejects more
-    # cheaply.
+    # The fold veto (``collapse_fold_and_sheets``' fold half, where ``quadric_collapse_candidates``
+    # reads the sheet test too), last because every test above rejects more cheaply.
     #
     # Nothing else here notices a collapse that inverts an incident face: the link condition is
     # topological and the band walks above bound *lengths*. It is effectively free, because
     # rejecting a collapse early removes more downstream work than the vertex-face CSR costs.
-    if check_folds and collapse_folds_a_face(
-        vertices, faces, vertex_face_offsets, vertex_faces, s, r, p
-    ):
-        return
+    if check_folds:
+        folds, _joins = collapse_fold_and_sheets(
+            vertices, faces, vertex_face_offsets, vertex_faces, s, r, p
+        )
+        if folds:
+            return
 
     out_survivor[k] = s
     out_removed[k] = r
@@ -3963,27 +3828,6 @@ def gather_one_ring(
 
 
 @wp.func
-def tangential_smooth_step(
-    vertex: wp.vec3,
-    code: wp.int32,
-    normal: wp.vec3,
-    ring_sum: wp.vec3,
-    ring_weight: wp.float32,
-    lam: wp.float32,
-) -> wp.vec3:
-    # Move a free vertex toward its area-weighted one-ring centroid, but only within the tangent
-    # plane, so the surface is smoothed without being shrunk. Pinned vertices, isolated ones and
-    # any vertex whose whole ring is degenerate (zero total area) stay put.
-    p = vertex
-    if code != FREE_VERTEX or ring_weight <= 0.0:
-        return p
-    centroid = ring_sum / ring_weight
-    delta = centroid - p
-    tangential = project_out_normal(delta, normal)
-    return p + lam * tangential
-
-
-@wp.func
 def reproject_vertices(
     vertex: wp.vec3, feature_count: wp.int32, mesh_id: wp.uint64, max_dist: wp.float32
 ) -> wp.vec3:
@@ -4063,15 +3907,17 @@ def smooth_free_vertices(
     # geometry it was computed from, which is what an explicit relaxation can promise. A rejected
     # vertex simply keeps its position, so the pass can never do worse than not running.
     v = wp.int32(wp.tid())
+    # Move a free vertex toward its area-weighted one-ring centroid, but only within the tangent
+    # plane, so the surface is smoothed without being shrunk. Pinned vertices, isolated ones and
+    # any vertex whose whole ring is degenerate (zero total area) stay put.
     ring_v = ring[v]
-    proposed = tangential_smooth_step(
-        vertices[v],
-        finalize_vertex_codes(feature_count[v]),
-        accumulated_row_normal(normal_sums, sums, v),
-        wp.vec3(ring_v[0], ring_v[1], ring_v[2]),
-        ring_v[3],
-        lam,
-    )
+    proposed = vertices[v]
+    if finalize_vertex_codes(feature_count[v]) == FREE_VERTEX and not (ring_v[3] <= 0.0):
+        centroid = wp.vec3(ring_v[0], ring_v[1], ring_v[2]) / ring_v[3]
+        tangential = project_out_normal(
+            centroid - proposed, accumulated_row_normal(normal_sums, sums, v)
+        )
+        proposed = proposed + lam * tangential
     if move_flips_normal(vertices, faces, vertex_face_offsets, vertex_faces, v, -1, proposed):
         proposed = vertices[v]
     if reproject != 0:
@@ -4234,21 +4080,6 @@ def intrinsic_delaunay_candidates(
     wp.atomic_min(out_face_claim, f1, h)
 
 
-@wp.func
-def intrinsic_flip_claim_won(
-    flip: wp.array[wp.bool], twin: wp.array[wp.int32], face_claim: wp.array[wp.int32], h: wp.int32
-) -> tuple[wp.int32, wp.int32, wp.bool]:
-    # ``flip_claim_won``'s counterpart for the halfedge-twin engine, minus the new-edge hash claim
-    # that engine also checks -- see the claim at the end of ``intrinsic_delaunay_candidates``.
-    if not flip[h]:
-        return wp.int32(-1), wp.int32(-1), False
-    f0 = h // 3
-    f1 = twin[h] // 3
-    if face_claim[f0] != h or face_claim[f1] != h:
-        return f0, f1, False
-    return f0, f1, True
-
-
 @wp.kernel
 def commit_intrinsic_flips(
     flip: wp.array[wp.bool],
@@ -4271,17 +4102,23 @@ def commit_intrinsic_flips(
     # round: if it is, that flip's own commit is concurrently overwriting *its* three halfedge
     # slots, including the one this thread would otherwise read to learn "my new slot number" or
     # write to redirect it -- a genuine cross-thread race, not merely a stale value. So this thread
-    # writes only into cells it exclusively owns (its own two faces' six slots, all locked by
-    # ``intrinsic_flip_claim_won``): ``twin[f0 * 3 + 1] = neighbors[h, 3]`` places the *pre-round*
+    # writes only into cells it exclusively owns (its own two faces' six slots, all locked by the
+    # claim test below): ``twin[f0 * 3 + 1] = neighbors[h, 3]`` places the *pre-round*
     # neighbor halfedge (captured back in ``intrinsic_delaunay_candidates``, before any commit in
     # this round ran) as a placeholder, and ``out_remap[old_slot] = new_slot`` -- keyed by this
     # face's own *old* slot number, also exclusively owned -- is what a neighbor reads, in
     # ``fixup_twin_remap``, to learn that old slot became this one. Two such placeholders can point
     # at each other (both across the same unaffected edge) and each is corrected by the *other*
     # side's remap entry, independent of whether either, both, or neither side actually flipped.
+    #
+    # A row commits once it won both its faces' claims: ``commit_flips_at``'s test minus the
+    # new-edge hash claim, which this engine checks at the end of ``intrinsic_delaunay_candidates``.
     h = wp.int32(wp.tid())
-    f0, f1, won = intrinsic_flip_claim_won(flip, twin, face_claim, h)
-    if not won:
+    if not flip[h]:
+        return
+    f0 = h // 3
+    f1 = twin[h] // 3
+    if face_claim[f0] != h or face_claim[f1] != h:
         return
 
     a = quad[h, 0]
@@ -4605,7 +4442,7 @@ def cluster_corner_weights(
 # How ``cluster_decimate`` places each output vertex: a warp-uniform selector for the two kernels
 # below, which differ by it only in the per-vertex half of their work. ``CLUSTER_AVERAGE_SORTED``
 # is the mean under the deterministic setting: the vertices are staged for a stable sort by cluster
-# (``stage_cluster_vertex``) and each cluster's run is added in one fixed order
+# (``cluster_gather_and_face_flags``) and each cluster's run is added in one fixed order
 # (``scatter.sorted_run_sums`` and ``scatter.heavy_run_sums``, which write the output positions),
 # where ``CLUSTER_AVERAGE``'s atomics add them in arrival order. ``CLUSTER_CLOSEST_UNFUSED`` is
 # ``CLUSTER_CLOSEST`` with the distance to the cell centre rounded one operation at a time
@@ -4616,41 +4453,6 @@ CLUSTER_AVERAGE = wp.int32(0)
 CLUSTER_CLOSEST = wp.int32(1)
 CLUSTER_AVERAGE_SORTED = wp.int32(2)
 CLUSTER_CLOSEST_UNFUSED = wp.int32(3)
-
-
-@wp.func
-def accumulate_cluster_vertex(
-    vertex_cell: wp.array[wp.int32],
-    cell_rank: wp.array[wp.int32],
-    vertices: wp.array[wp.vec3],
-    v: wp.int32,
-    out_sum: wp.array[wp.vec3],
-    out_count: wp.array[wp.int32],
-) -> None:
-    # Vertex ``v`` into the sum and count of its kept cluster, indexed by output vertex. A cluster
-    # no face keeps has no output slot and contributes nothing. A scan's consecutive vertices
-    # crowd a cell, so a warp's peers commit once (``scatter.peer_summed_add_vec3_counted``).
-    r = vertex_cluster_rank(vertex_cell, cell_rank, v)
-    if r >= 0:
-        peer_summed_add_vec3_counted(out_sum, out_count, r, vertices[v])
-
-
-@wp.func
-def stage_cluster_vertex(
-    vertex_cell: wp.array[wp.int32],
-    cell_rank: wp.array[wp.int32],
-    item: wp.int32,
-    v: wp.int32,
-    n_kept: wp.int32,
-    out_staged: wp.array[wp.int32],
-) -> None:
-    # Item ``item`` (vertex ``v`` itself, or a face corner on it) as a key and payload of the stable
-    # sort ``scatter.sorted_run_sums`` reads: its kept cluster's output vertex (``n_kept``, past
-    # every kept one, when none keeps it) at ``item`` and ``v`` at ``half + item``, the two halves
-    # of ``out_staged`` being the sort's double-width keys and payload.
-    r = vertex_cluster_rank(vertex_cell, cell_rank, v)
-    out_staged[item] = wp.where(r >= 0, r, n_kept)
-    out_staged[out_staged.shape[0] // 2 + item] = v
 
 
 # The squared distance from ``position`` to the centre of ``cell`` (``origin + (cell + 0.5) *
@@ -4691,54 +4493,6 @@ def unfused_cell_center_distance_sq(
 ) -> wp.float32: ...
 
 
-@wp.func
-def pick_closest_cluster_vertex(
-    vertex_cell: wp.array[wp.int32],
-    cell_rank: wp.array[wp.int32],
-    vertices: wp.array[wp.vec3],
-    origin: wp.vec3,
-    inverse_size: wp.vec3,
-    cell_max: wp.vec3i,
-    voxel_size: wp.vec3,
-    unfused: wp.bool,
-    v: wp.int32,
-    out_closest: wp.array[wp.int64],
-) -> None:
-    # Vertex ``v`` as a candidate for the "closest to the cell centre" representative of its kept
-    # cluster, in one ``atomic_min`` of ``pack_nearest_key``: the squared distance's bits above the
-    # vertex index. A non-negative ``float32`` orders as its bit pattern does, so the minimum is the
-    # winning distance and, among the vertices tying for it, the lowest index -- a deterministic
-    # pick whatever the arrival order. ``out_closest`` arrives holding ``INT64_MAX``.
-    r = vertex_cluster_rank(vertex_cell, cell_rank, v)
-    if r >= 0:
-        # The centre of the cell ``v`` was binned into, clamp included, so a vertex on the
-        # box-fitted grid's maximum is measured against the last cell's centre.
-        # ``unfused`` is ``CLUSTER_CLOSEST_UNFUSED``'s rounding.
-        cell = cluster_cell(vertices[v], origin, inverse_size, cell_max)
-        d = wp.where(
-            unfused,
-            unfused_cell_center_distance_sq(vertices[v], origin, voxel_size, cell),
-            wp.length_sq(vertices[v] - voxel_cell_center(cell, origin, voxel_size)),
-        )
-        wp.atomic_min(out_closest, r, pack_nearest_key(d, v))
-
-
-@wp.func
-def ranked_face_corners(
-    faces: wp.array[wp.int32],
-    vertex_cell: wp.array[wp.int32],
-    cell_rank: wp.array[wp.int32],
-    f: wp.int32,
-) -> tuple[wp.int32, wp.int32, wp.int32]:
-    # Face ``f``'s corners as output vertices, in its own winding.
-    a, b, c = corner_triple(faces, f)
-    return (
-        vertex_cluster_rank(vertex_cell, cell_rank, a),
-        vertex_cluster_rank(vertex_cell, cell_rank, b),
-        vertex_cluster_rank(vertex_cell, cell_rank, c),
-    )
-
-
 @wp.kernel
 def cluster_gather_and_face_flags(
     faces: wp.array[wp.int32],
@@ -4763,10 +4517,10 @@ def cluster_gather_and_face_flags(
     # Two independent halves of the pass after the clusters are ranked, over ``max(n_items,
     # n_unique)`` threads:
     #
-    # - item ``t`` into its cluster's representative: ``accumulate_cluster_vertex`` under
-    #   ``CLUSTER_AVERAGE`` (``out_sum`` / ``out_count`` zeroed), staged for the ordered mean's sort
-    #   under ``CLUSTER_AVERAGE_SORTED``, or ``pick_closest_cluster_vertex`` under
-    #   ``CLUSTER_CLOSEST`` and ``CLUSTER_CLOSEST_UNFUSED``; the other contractions' outputs are
+    # - item ``t`` into its cluster's representative: summed under ``CLUSTER_AVERAGE`` (``out_sum``
+    #   / ``out_count`` zeroed), staged for the ordered mean's sort under
+    #   ``CLUSTER_AVERAGE_SORTED``, or a closest-vertex candidate under ``CLUSTER_CLOSEST`` and
+    #   ``CLUSTER_CLOSEST_UNFUSED``; the other contractions' outputs are
     #   empty. An item is a vertex (Open3D's mean, over every vertex of the cell) or, with
     #   ``corner_items`` set, a face corner (MeshLab's, over every face corner in the cell, so a
     #   vertex counts once per face on it; the box-fitted grid's, whose candidates are on a face);
@@ -4781,23 +4535,37 @@ def cluster_gather_and_face_flags(
         v = t
         if corner_items != 0:
             v = faces[t]
+        # The item's kept cluster, as its output vertex: ``-1`` for a cluster no face keeps, which
+        # has no output slot and contributes nothing.
+        r = vertex_cluster_rank(vertex_cell, cell_rank, v)
         if contraction == CLUSTER_AVERAGE:
-            accumulate_cluster_vertex(vertex_cell, cell_rank, vertices, v, out_sum, out_count)
+            # Into the sum and count of its kept cluster. A scan's consecutive vertices crowd a
+            # cell, so a warp's peers commit once (``scatter.peer_summed_add_vec3_counted``).
+            if r >= 0:
+                peer_summed_add_vec3_counted(out_sum, out_count, r, vertices[v])
         elif contraction == CLUSTER_AVERAGE_SORTED:
-            stage_cluster_vertex(vertex_cell, cell_rank, t, v, n_kept, out_count)
-        else:
-            pick_closest_cluster_vertex(
-                vertex_cell,
-                cell_rank,
-                vertices,
-                origin,
-                inverse_size,
-                cell_max,
-                voxel_size,
+            # As a key and payload of the stable sort ``scatter.sorted_run_sums`` reads: its kept
+            # cluster's output vertex (``n_kept``, past every kept one, when none keeps it) at
+            # ``t`` and ``v`` at ``half + t``, the two halves of ``out_count`` being the sort's
+            # double-width keys and payload.
+            out_count[t] = wp.where(r >= 0, r, n_kept)
+            out_count[out_count.shape[0] // 2 + t] = v
+        elif r >= 0:
+            # As a candidate for the "closest to the cell centre" representative of its kept
+            # cluster, in one ``atomic_min`` of ``pack_nearest_key``: the squared distance's bits
+            # above the vertex index. A non-negative ``float32`` orders as its bit pattern does, so
+            # the minimum is the winning distance and, among the vertices tying for it, the lowest
+            # index -- a deterministic pick whatever the arrival order. ``out_closest`` arrives
+            # holding ``INT64_MAX``. The centre is that of the cell ``v`` was binned into, clamp
+            # included, so a vertex on the box-fitted grid's maximum is measured against the last
+            # cell's centre.
+            cell = cluster_cell(vertices[v], origin, inverse_size, cell_max)
+            d = wp.where(
                 contraction == CLUSTER_CLOSEST_UNFUSED,
-                v,
-                out_closest,
+                unfused_cell_center_distance_sq(vertices[v], origin, voxel_size, cell),
+                wp.length_sq(vertices[v] - voxel_cell_center(cell, origin, voxel_size)),
             )
+            wp.atomic_min(out_closest, r, pack_nearest_key(d, v))
     if t < n_unique and out_face_flags.shape[0] > 0:
         out_face_flags[face_table[face_slots[t]]] = 1
 
@@ -4822,11 +4590,11 @@ def cluster_emit(
 ) -> None:
     # The output mesh, over ``max(n_kept, n_unique)`` threads: output vertex ``t`` -- its cluster's
     # mean (``mean_from_sum``) or its representative vertex's own position, the index the low half
-    # of ``pick_closest_cluster_vertex``'s key -- and unique face ``t`` in its representative's
-    # winding. The face lands at its arrival slot ``t``, or under the deterministic setting
-    # (``scanned_face_flags`` non-empty, the representatives' flags scanned inclusively) at its
-    # representative's rank among the representatives. ``out_face_sources`` (empty unless the
-    # caller wants provenance) takes each output face's representative. Under
+    # of ``cluster_gather_and_face_flags``' closest key -- and unique face ``t`` in its
+    # representative's winding. The face lands at its arrival slot ``t``, or under the
+    # deterministic setting (``scanned_face_flags`` non-empty, the representatives' flags scanned
+    # inclusively) at its representative's rank among the representatives. ``out_face_sources``
+    # (empty unless the caller wants provenance) takes each output face's representative. Under
     # ``CLUSTER_AVERAGE_SORTED`` the vertices are ``scatter.sorted_run_sums``' and only the faces
     # are written here.
     t = wp.int32(wp.tid())
@@ -4840,7 +4608,11 @@ def cluster_emit(
         row = t
         if scanned_face_flags.shape[0] > 0:
             row = scanned_face_flags[g] - 1
-        r0, r1, r2 = ranked_face_corners(faces, vertex_cell, cell_rank, g)
+        # The face's corners as output vertices, in its own winding.
+        a, b, c = corner_triple(faces, g)
+        r0 = vertex_cluster_rank(vertex_cell, cell_rank, a)
+        r1 = vertex_cluster_rank(vertex_cell, cell_rank, b)
+        r2 = vertex_cluster_rank(vertex_cell, cell_rank, c)
         write_corner_triple(out_faces, row, r0, r1, r2)
         if out_face_sources.shape[0] > 0:
             out_face_sources[row] = g
@@ -5411,8 +5183,8 @@ SymmetricQuadric = wp.types.vector(length=10, dtype=wp.float64)
 @wp.func
 def plane_quadric(normal: wp.vec3d, offset: wp.float64, weight: wp.float64) -> SymmetricQuadric:
     # Garland-Heckbert fundamental quadric of the plane ``dot(normal, x) + offset = 0``, scaled by
-    # ``weight``, so that ``quadric_error`` is the weighted squared distance to the plane: ``A`` is
-    # ``n n^T``, ``b`` is ``offset * n`` and ``c`` is ``offset^2``.
+    # ``weight``, so that its error ``[p, 1]^T Q [p, 1]`` is the weighted squared distance to the
+    # plane: ``A`` is ``n n^T``, ``b`` is ``offset * n`` and ``c`` is ``offset^2``.
     a = weight * normal[0]
     b = weight * normal[1]
     c = weight * normal[2]
@@ -5429,66 +5201,6 @@ def plane_quadric(normal: wp.vec3d, offset: wp.float64, weight: wp.float64) -> S
         c * offset,
         d * offset,
     )
-
-
-@wp.func
-def quadric_error(quadric: SymmetricQuadric, p: wp.vec3d) -> wp.float64:
-    # ``[p, 1]^T Q [p, 1]``: the accumulated squared distance from ``p`` to every plane folded into
-    # ``Q``. Clamped at zero, since a float64 sum of positive-semidefinite terms can still land a
-    # hair below it and a negative "error" would sort ahead of every real candidate.
-    x = p[0]
-    y = p[1]
-    z = p[2]
-    two = wp.float64(2.0)
-    quadratic = (
-        quadric[0] * x * x
-        + quadric[3] * y * y
-        + quadric[5] * z * z
-        + two * (quadric[1] * x * y + quadric[2] * x * z + quadric[4] * y * z)
-    )
-    linear = two * (quadric[6] * x + quadric[7] * y + quadric[8] * z)
-    return wp.max(wp.float64(0.0), quadratic + linear + quadric[9])
-
-
-@wp.func
-def quadric_optimum(quadric: SymmetricQuadric, fallback: wp.vec3d) -> wp.vec3d:
-    # Position minimizing the quadric: solve ``A p = -b``. ``fallback`` (the edge midpoint) is
-    # returned when ``A`` is singular relative to its own scale, which is the planar case -- there
-    # the minimum is a whole plane and inverting a near-singular matrix would place the vertex
-    # arbitrarily far away.
-    a = wp.mat33d(
-        quadric[0],
-        quadric[1],
-        quadric[2],
-        quadric[1],
-        quadric[3],
-        quadric[4],
-        quadric[2],
-        quadric[4],
-        quadric[5],
-    )
-    scale = wp.abs(quadric[0]) + wp.abs(quadric[3]) + wp.abs(quadric[5])
-    if scale <= wp.float64(0.0):
-        return fallback
-    if wp.abs(wp.determinant(a)) <= QUADRIC_SINGULAR_EPS * scale * scale * scale:
-        return fallback
-    b = wp.vec3d(quadric[6], quadric[7], quadric[8])
-    return -(wp.inverse(a) * b)
-
-
-@wp.func
-def face_quadric(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32
-) -> SymmetricQuadric:
-    # Area-weighted plane quadric of face ``f``; zero for a degenerate face. Area weighting is
-    # Garland-Heckbert's: a large triangle constrains its vertices more than a sliver does.
-    v0, v1, v2 = face_vertices_vec3d(vertices, faces, f)
-    cross = wp.cross(v1 - v0, v2 - v0)
-    double_area = wp.length(cross)
-    if double_area <= wp.float64(0.0):
-        return SymmetricQuadric()
-    normal = cross / double_area
-    return plane_quadric(normal, -wp.dot(normal, v0), double_area * wp.float64(0.5))
 
 
 @wp.func
@@ -5602,7 +5314,18 @@ def begin_decimation_pass(
             out_keys[c + 2] = EDGE_KEY_PAD
         else:
             write_face_edge_keys(faces, t, c, base, out_keys)
-            out_face_quadrics[t] = face_quadric(vertices, faces, t)
+            # The face's area-weighted plane quadric, zero for a degenerate face. Area weighting
+            # is Garland-Heckbert's: a large triangle constrains its vertices more than a sliver.
+            v0, v1, v2 = face_vertices_vec3d(vertices, faces, t)
+            cross = wp.cross(v1 - v0, v2 - v0)
+            double_area = wp.length(cross)
+            if double_area <= wp.float64(0.0):
+                out_face_quadrics[t] = SymmetricQuadric()
+            else:
+                normal = cross / double_area
+                out_face_quadrics[t] = plane_quadric(
+                    normal, -wp.dot(normal, v0), double_area * wp.float64(0.5)
+                )
         out_order[c + 0] = c + 0
         out_order[c + 1] = c + 1
         out_order[c + 2] = c + 2
@@ -5644,27 +5367,6 @@ SCAN_BLOCK_DIM = 256
 
 
 @wp.func
-def scan_chunk_totals(
-    lane: wp.int32, chunk_totals: wp.array[wp.int32], out_chunk_offsets: wp.array[wp.int32]
-) -> None:
-    # Every chunk total's exclusive scan, by the whole block. Each lane owns a contiguous run sized
-    # by ``wp.block_dim()``, so on the CPU device the one lane walks them all and the tile scan over
-    # its single element is its own zero.
-    lanes = wp.block_dim()
-    n = chunk_totals.shape[0]
-    per = (n + lanes - 1) // lanes
-    lo = wp.min(lane * per, n)
-    hi = wp.min(lo + per, n)
-    total = wp.int32(0)
-    for i in range(lo, hi):
-        total += chunk_totals[i]
-    running = wp.untile(wp.tile_scan_exclusive(wp.tile(total)))
-    for i in range(lo, hi):
-        out_chunk_offsets[i] = running
-        running += chunk_totals[i]
-
-
-@wp.func
 def finish_chunk_scan(
     chunk: wp.int32,
     lane: wp.int32,
@@ -5674,13 +5376,27 @@ def finish_chunk_scan(
     ticket: wp.array[wp.int32],
 ) -> None:
     # A chunk block's tail: lane 0 publishes the chunk's ``total`` and draws a ticket, and the block
-    # that draws the last one scans every chunk's total (``scan_chunk_totals``) and re-arms the
+    # that draws the last one scans every chunk's total and re-arms the
     # ticket, so one launch is the whole scan (the ``kernels/reduce`` last-block pattern; on the CPU
     # device the blocks run in turn and the fences compile to nothing).
     if lane == 0:
         out_chunk_totals[chunk] = total
     if last_atomic_block(lane, ticket, out_chunk_totals.shape[0]) != 0:
-        scan_chunk_totals(lane, out_chunk_totals, out_chunk_offsets)
+        # Every chunk total's exclusive scan, by the whole block. Each lane owns a contiguous run
+        # sized by ``wp.block_dim()``, so on the CPU device the one lane walks them all and the
+        # tile scan over its single element is its own zero.
+        lanes = wp.block_dim()
+        n = out_chunk_totals.shape[0]
+        per = (n + lanes - 1) // lanes
+        lo = wp.min(lane * per, n)
+        hi = wp.min(lo + per, n)
+        run_total = wp.int32(0)
+        for i in range(lo, hi):
+            run_total += out_chunk_totals[i]
+        running = wp.untile(wp.tile_scan_exclusive(wp.tile(run_total)))
+        for i in range(lo, hi):
+            out_chunk_offsets[i] = running
+            running += out_chunk_totals[i]
 
 
 @wp.kernel
@@ -6178,68 +5894,6 @@ def gather_vertex_quadrics(
     )
 
 
-@wp.func
-def boundary_edge_at(
-    unique_edges: wp.array2d[wp.int32],
-    edge_face_count: wp.array[wp.int32],
-    n_edges: wp.int32,
-    base: wp.uint64,
-    v: wp.int32,
-    w: wp.int32,
-) -> wp.int32:
-    # The row of edge ``(v, w)`` when it is a boundary edge ``count_pass_edges`` adds a plane for
-    # (one face, two distinct ends), else ``-1``.
-    if w == v:
-        return wp.int32(-1)
-    e = unique_edge_row(unique_edges, n_edges, v, w, base)
-    if e < 0:
-        return wp.int32(-1)
-    if edge_face_count[e] != 1:
-        return wp.int32(-1)
-    return e
-
-
-@wp.func
-def edge_boundary_quadric(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    unique_edges: wp.array2d[wp.int32],
-    edge_faces: wp.array2d[wp.int32],
-    e: wp.int32,
-) -> SymmetricQuadric:
-    # Boundary edge ``e``'s plane, bit for bit the one ``count_pass_edges`` adds.
-    return boundary_quadric(
-        vertices, faces, edge_faces[e, 0], unique_edges[e, 0], unique_edges[e, 1]
-    )
-
-
-@wp.func
-def sorted_boundary_quadric_sum(
-    neighbor_offsets: wp.array[wp.int32],
-    neighbors: wp.array[wp.int32],
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    unique_edges: wp.array2d[wp.int32],
-    edge_face_count: wp.array[wp.int32],
-    edge_faces: wp.array2d[wp.int32],
-    n_edges: wp.int32,
-    base: wp.uint64,
-    v: wp.int32,
-) -> SymmetricQuadric:
-    # The planes of vertex ``v``'s boundary edges, each found from its vertex-vertex row
-    # (``boundary_edge_at``) and recomputed bit for bit, summed in ascending neighbour order: the
-    # row is sorted in place first, which no later reader of it minds (the link condition counts,
-    # the lock and the claim take unions and minima). The table ``count_pass_edges`` filled holds
-    # the same planes in arrival order.
-    sort_segment(neighbor_offsets, neighbors, v)
-    q = SymmetricQuadric()
-    for j in range(neighbor_offsets[v], neighbor_offsets[v + 1]):
-        e = boundary_edge_at(unique_edges, edge_face_count, n_edges, base, v, neighbors[j])
-        if e >= 0:
-            q = q + edge_boundary_quadric(vertices, faces, unique_edges, edge_faces, e)
-    return q
-
-
 @wp.kernel
 def gather_vertex_quadrics_exact(
     face_quadrics: wp.array[SymmetricQuadric],
@@ -6264,8 +5918,8 @@ def gather_vertex_quadrics_exact(
     # deterministic setting's form. A row longer than ``QUADRIC_ORDERED_ROW_MAX`` is listed in
     # ``out_hubs`` and left to ``gather_hub_quadrics``, which adds its faces' planes exactly; and a
     # vertex where three or more boundary edges meet -- the count ``count_pass_edges_exact`` left
-    # in its flag -- sums their planes in ascending neighbour order
-    # (``sorted_boundary_quadric_sum``) in place of the table filled in arrival order. Every other
+    # in its flag -- sums their planes in ascending neighbour order in place of the table filled in
+    # arrival order. Every other
     # vertex gets ``gather_vertex_quadrics``' bits: two planes added to zero are the same sum in
     # either order. The table is still taken and reset, for the next pass. The list's order is
     # arrival order, which no sum reads.
@@ -6281,18 +5935,27 @@ def gather_vertex_quadrics_exact(
     if count != 0:
         planes = take_boundary_quadric(boundary_quadrics, boundary_flags, v)
         if count >= 3:
-            planes = sorted_boundary_quadric_sum(
-                neighbor_offsets,
-                neighbors,
-                vertices,
-                faces,
-                unique_edges,
-                edge_face_count,
-                edge_faces,
-                state[DECIMATION_EDGES],
-                base,
-                v,
-            )
+            # The planes of the vertex's boundary edges, each found from its vertex-vertex row (a
+            # boundary edge ``count_pass_edges`` adds a plane for: one face, two distinct ends) and
+            # recomputed bit for bit, summed in ascending neighbour order: the row is sorted in
+            # place first, which no later reader of it minds (the link condition counts, the lock
+            # and the claim take unions and minima). The table ``count_pass_edges`` filled holds
+            # the same planes in arrival order.
+            n_edges = state[DECIMATION_EDGES]
+            sort_segment(neighbor_offsets, neighbors, v)
+            planes = SymmetricQuadric()
+            for j in range(neighbor_offsets[v], neighbor_offsets[v + 1]):
+                w = neighbors[j]
+                if w == v:
+                    continue
+                e = unique_edge_row(unique_edges, n_edges, v, w, base)
+                if e < 0:
+                    continue
+                if edge_face_count[e] != 1:
+                    continue
+                planes = planes + boundary_quadric(
+                    vertices, faces, edge_faces[e, 0], unique_edges[e, 0], unique_edges[e, 1]
+                )
         q = q + planes
     out_quadrics[v] = q
 
@@ -6312,39 +5975,6 @@ def gather_vertex_quadrics_exact(
 QuadricWords = wp.types.vector(length=10, dtype=wp.int64)
 HUB_BLOCKS = 64
 HUB_BLOCK_DIM = 128
-
-
-@wp.func
-def quadric_field(q: SymmetricQuadric) -> wp.int32:
-    field = wp.int32(0)
-    for c in range(10):
-        field = wp.max(field, group_sum_field(q[c]))
-    return field
-
-
-@wp.func
-def quadric_words(
-    q: SymmetricQuadric, field: wp.int32, headroom: wp.int32
-) -> tuple[QuadricWords, QuadricWords]:
-    high = QuadricWords()
-    low = QuadricWords()
-    for c in range(10):
-        words = group_sum_words(q[c], field, headroom, 1)
-        high[c] = words[0]
-        low[c] = words[1]
-    return high, low
-
-
-@wp.func
-def quadric_from_words(
-    high: QuadricWords, low: QuadricWords, field: wp.int32, headroom: wp.int32
-) -> SymmetricQuadric:
-    # The words read back as the ``float64`` sum, component by component, as
-    # ``reduce.group_sum_value`` reads a buffer's (``reduce.group_sum_from_words``).
-    q = SymmetricQuadric()
-    for c in range(10):
-        q[c] = group_sum_from_words(high[c], low[c], field, headroom, 1)
-    return q
 
 
 @wp.kernel
@@ -6369,7 +5999,9 @@ def gather_hub_quadrics(
         hi = vertex_face_offsets[v + 1]
         field = wp.int32(0)
         for j in range(lo + lane, hi, lanes):
-            field = wp.max(field, quadric_field(face_quadrics[vertex_faces[j]]))
+            term = face_quadrics[vertex_faces[j]]
+            for c in range(10):
+                field = wp.max(field, group_sum_field(term[c]))
         field = block_max(field)
         headroom = wp.int32(0)
         while (wp.int32(1) << headroom) < hi - lo:
@@ -6378,7 +6010,13 @@ def gather_hub_quadrics(
         low = QuadricWords()
         if field != GROUP_SUM_NONFINITE:
             for j in range(lo + lane, hi, lanes):
-                term_high, term_low = quadric_words(face_quadrics[vertex_faces[j]], field, headroom)
+                term = face_quadrics[vertex_faces[j]]
+                term_high = QuadricWords()
+                term_low = QuadricWords()
+                for c in range(10):
+                    words = group_sum_words(term[c], field, headroom, 1)
+                    term_high[c] = words[0]
+                    term_low[c] = words[1]
                 high = high + term_high
                 low = low + term_low
         high = block_sum(high)
@@ -6389,7 +6027,10 @@ def gather_hub_quadrics(
                 for c in range(10):
                     faces_sum[c] = wp.float64(wp.nan)
             else:
-                faces_sum = quadric_from_words(high, low, field, headroom)
+                # The words read back as the ``float64`` sum, component by component, as
+                # ``reduce.group_sum_value`` reads a buffer's (``reduce.group_sum_from_words``).
+                for c in range(10):
+                    faces_sum[c] = group_sum_from_words(high[c], low[c], field, headroom, 1)
             quadrics[v] = faces_sum + quadrics[v]
         h += HUB_BLOCKS
 
@@ -6444,7 +6085,26 @@ def quadric_collapse_candidate_at(
     midpoint = (to_vec3d(vertices[u]) + to_vec3d(vertices[v])) * wp.float64(0.5)
     optimum = midpoint
     if free_position:
-        optimum = quadric_optimum(quadric, midpoint)
+        # The position minimizing the quadric: solve ``A p = -b``. The midpoint stays when ``A`` is
+        # singular relative to its own scale, which is the planar case -- there the minimum is a
+        # whole plane and inverting a near-singular matrix would place the vertex arbitrarily far
+        # away.
+        system = wp.mat33d(
+            quadric[0],
+            quadric[1],
+            quadric[2],
+            quadric[1],
+            quadric[3],
+            quadric[4],
+            quadric[2],
+            quadric[4],
+            quadric[5],
+        )
+        scale = wp.abs(quadric[0]) + wp.abs(quadric[3]) + wp.abs(quadric[5])
+        if not (scale <= wp.float64(0.0)):
+            if not (wp.abs(wp.determinant(system)) <= QUADRIC_SINGULAR_EPS * scale * scale * scale):
+                rhs = wp.vec3d(quadric[6], quadric[7], quadric[8])
+                optimum = -(wp.inverse(system) * rhs)
     else:
         optimum = to_vec3d(vertices[s])
     target = to_vec3(optimum)
@@ -6461,7 +6121,21 @@ def quadric_collapse_candidate_at(
         ):
             return
 
-    cost = wp.float32(quadric_error(quadric, optimum))
+    # ``[p, 1]^T Q [p, 1]`` at the optimum: the accumulated squared distance to every plane folded
+    # into ``Q``. Clamped at zero, since a float64 sum of positive-semidefinite terms can still land
+    # a hair below it and a negative "error" would sort ahead of every real candidate.
+    x = optimum[0]
+    y = optimum[1]
+    z = optimum[2]
+    two = wp.float64(2.0)
+    quadratic = (
+        quadric[0] * x * x
+        + quadric[3] * y * y
+        + quadric[5] * z * z
+        + two * (quadric[1] * x * y + quadric[2] * x * z + quadric[4] * y * z)
+    )
+    linear = two * (quadric[6] * x + quadric[7] * y + quadric[8] * z)
+    cost = wp.float32(wp.max(wp.float64(0.0), quadratic + linear + quadric[9]))
     out_survivor[k] = s
     out_removed[k] = r
     out_pos[k] = target

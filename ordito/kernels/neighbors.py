@@ -344,18 +344,6 @@ def aabb_count_in_bounds(bvh_id: wp.uint64, lower: wp.vec3, upper: wp.vec3) -> w
     return bvh_walk_count(wp.bvh_query_aabb(bvh_id, lower, upper, root=-1))
 
 
-@wp.func
-def aabb_collect_in_bounds(
-    bvh_id: wp.uint64,
-    lower: wp.vec3,
-    upper: wp.vec3,
-    base: wp.int32,
-    out_indices: wp.array[wp.int32],
-) -> None:
-    # Emit the same hits ``aabb_count_in_bounds`` counted; the emit protocol is ``bvh_walk_emit``'s.
-    bvh_walk_emit(wp.bvh_query_aabb(bvh_id, lower, upper, root=-1), base, out_indices)
-
-
 @wp.kernel
 def query_bvh_box_neighbors(
     query_lower: wp.array[wp.vec3],
@@ -364,8 +352,10 @@ def query_bvh_box_neighbors(
     offsets: wp.array[wp.int32],
     out_indices: wp.array[wp.int32],
 ) -> None:
+    # Emit the same hits ``aabb_count_in_bounds`` counted; the emit protocol is ``bvh_walk_emit``'s.
     tid = wp.int32(wp.tid())
-    aabb_collect_in_bounds(bvh_id, query_lower[tid], query_upper[tid], offsets[tid], out_indices)
+    query = wp.bvh_query_aabb(bvh_id, query_lower[tid], query_upper[tid], root=-1)
+    bvh_walk_emit(query, offsets[tid], out_indices)
 
 
 @wp.func
@@ -2099,37 +2089,43 @@ def edge_path_hash_find(table: wp.array[wp.vec2i], vertex: wp.int32) -> tuple[wp
     return slot, entry
 
 
-@wp.func
-def per_source_edge_path_collect(
-    i: wp.int32,
+@wp.kernel
+def query_edge_path_ball_collect(
     positions: wp.array[wp.vec3],
     adj_offsets: wp.array[wp.int32],
     adj_columns: wp.array[wp.int32],
     radius: wp.float32,
-    row: wp.array[wp.int32],
-    pending: wp.array[wp.int32],
-    table: wp.array[wp.vec2i],
+    chunk_start: wp.int32,
+    rows: wp.array2d[wp.int32],
+    pending_pool: wp.array2d[wp.int32],
+    table_pool: wp.array2d[wp.vec2i],
+    out_counts: wp.array[wp.int32],
     out_overflow: wp.array[wp.int32],
-) -> wp.int32:
-    """
-    Collect the shortest-edge-path ball of ``i`` within ``radius``; return its size.
-
-    The ball is every vertex whose shortest path along edges from ``i`` -- edge lengths summed in
-    ``float32`` from the source outward -- is at most ``radius``, inclusive. Label correcting in
-    first-in first-out order: a vertex whose distance falls is queued again unless it is queued
-    already, so the walk ends at the distances no edge can lower, which are the shortest-path
-    ones (a rounded ``d + length`` is never below ``d`` and rises with it, so the float sums keep
-    the order a settle-by-distance walk relies on). Only a distance within the radius is recorded
-    and a recorded one only falls, so ``row[:count]`` is exactly the ball, in discovery order.
-
-    ``table`` is an open-addressing table of ``(key, distance bits)`` pairs, so one read answers a
-    probe: the key is the vertex, or ``edge_path_queued_key`` of it while the vertex waits in
-    ``pending``, a ring of table slots (a vertex is queued at most once at a time, so the ring
-    never holds more than the row). Every relaxation probes, and on the meshes measured each ball
-    vertex is expanded once, so the probe's dependent reads are the walk's cost. ``table`` arrives
-    with every key ``-1`` and is left so. A ball past the row's capacity keeps its
-    first-discovered vertices and adds one to ``out_overflow``.
-    """
+) -> None:
+    # One chunk of edge-path balls, in ``query_geodesic_ball_collect``'s layout: thread ``t``'s row
+    # of ``rows`` holds source ``chunk_start + t``'s ball, ``out_counts`` its size. The two differ
+    # by the ball (a breadth-first walk inside a Euclidean ball there, shortest paths here).
+    #
+    # The ball is every vertex whose shortest path along edges from ``i`` -- edge lengths summed in
+    # ``float32`` from the source outward -- is at most ``radius``, inclusive. Label correcting in
+    # first-in first-out order: a vertex whose distance falls is queued again unless it is queued
+    # already, so the walk ends at the distances no edge can lower, which are the shortest-path
+    # ones (a rounded ``d + length`` is never below ``d`` and rises with it, so the float sums keep
+    # the order a settle-by-distance walk relies on). Only a distance within the radius is recorded
+    # and a recorded one only falls, so ``row[:count]`` is exactly the ball, in discovery order.
+    #
+    # ``table`` is an open-addressing table of ``(key, distance bits)`` pairs, so one read answers a
+    # probe: the key is the vertex, or ``edge_path_queued_key`` of it while the vertex waits in
+    # ``pending``, a ring of table slots (a vertex is queued at most once at a time, so the ring
+    # never holds more than the row). Every relaxation probes, and on the meshes measured each ball
+    # vertex is expanded once, so the probe's dependent reads are the walk's cost. ``table`` arrives
+    # with every key ``-1`` and is left so. A ball past the row's capacity keeps its
+    # first-discovered vertices and adds one to ``out_overflow``.
+    t = wp.int32(wp.tid())
+    i = chunk_start + t
+    row = rows[t]
+    pending = pending_pool[t]
+    table = table_pool[t]
     capacity = row.shape[0]
     home, _vacant = edge_path_hash_find(table, i)
     table[home] = wp.vec2i(edge_path_queued_key(i), wp.cast(wp.float32(0.0), wp.int32))
@@ -2172,38 +2168,7 @@ def per_source_edge_path_collect(
                 queued += wp.int32(1)
     if clipped:
         wp.atomic_add(out_overflow, 0, 1)
-    return count
-
-
-@wp.kernel
-def query_edge_path_ball_collect(
-    positions: wp.array[wp.vec3],
-    adj_offsets: wp.array[wp.int32],
-    adj_columns: wp.array[wp.int32],
-    radius: wp.float32,
-    chunk_start: wp.int32,
-    rows: wp.array2d[wp.int32],
-    pending_pool: wp.array2d[wp.int32],
-    table_pool: wp.array2d[wp.vec2i],
-    out_counts: wp.array[wp.int32],
-    out_overflow: wp.array[wp.int32],
-) -> None:
-    # One chunk of edge-path balls, in ``query_geodesic_ball_collect``'s layout: thread ``t``'s row
-    # of ``rows`` holds source ``chunk_start + t``'s ball, ``out_counts`` its size. The two differ
-    # by the ball (a breadth-first walk inside a Euclidean ball there, shortest paths here).
-    t = wp.int32(wp.tid())
-    i = chunk_start + t
-    out_counts[i] = per_source_edge_path_collect(
-        i,
-        positions,
-        adj_offsets,
-        adj_columns,
-        radius,
-        rows[t],
-        pending_pool[t],
-        table_pool[t],
-        out_overflow,
-    )
+    out_counts[i] = count
 
 
 def _declare_map_kernels() -> None:

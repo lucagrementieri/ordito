@@ -93,35 +93,12 @@ def cell_key(w: wp.int64, x: wp.int64, y: wp.int64, z: wp.int64) -> wp.int64:
 
 
 @wp.func
-def lookup_cell(sorted_unique_keys: wp.array[wp.int64], nk: wp.int64) -> wp.int32:
-    if sorted_unique_keys.shape[0] == 0:
-        return INVALID
-    idx = kernel_array.binary_search_index(sorted_unique_keys, nk)
-    if idx > wp.int32(0) and sorted_unique_keys[idx - wp.int32(1)] == nk:
-        return idx - wp.int32(1)
-    return INVALID
-
-
-@wp.func
 def grid_coord(point: wp.vec3, bbox_min: wp.vec3, inv_cell_size: wp.float32) -> wp.vec3i:
     p = point - bbox_min
     gx = wp.int32(p.x * inv_cell_size)
     gy = wp.int32(p.y * inv_cell_size)
     gz = wp.int32(p.z * inv_cell_size)
     return wp.vec3i(gx, gy, gz)
-
-
-@wp.func
-def point_cell_key(
-    point: wp.vec3, bbox_min: wp.vec3, inv_cell_size: wp.float32, grid_w: wp.int32
-) -> wp.int64:
-    # The background grid's cell key of ``point``: its ``grid_coord``, packed at ``grid_w`` cells a
-    # side. One pass over the points, because ``grid_w`` is known before any coordinate is: every
-    # step of ``grid_coord`` is monotone in the point, so the largest coordinate is the one at the
-    # bounding box's upper corner, which the caller evaluates in the same float32 arithmetic.
-    coord = grid_coord(point, bbox_min, inv_cell_size)
-    w64 = wp.int64(grid_w)
-    return cell_key(w64, wp.int64(coord.x), wp.int64(coord.y), wp.int64(coord.z))
 
 
 @wp.kernel
@@ -133,7 +110,8 @@ def pool_cell_keys_and_order(
     out_keys: wp.array[wp.int64],
     out_order: wp.array[wp.int32],
 ) -> None:
-    # Every pool point's ``point_cell_key`` and the identity payload, written straight into the
+    # Every pool point's background-grid cell key (its ``grid_coord``, packed at ``grid_w`` cells a
+    # side) and the identity payload, written straight into the
     # leading halves of the radix sort's double-width buffers (``grouping.keys_and_identity``'s
     # shape): no key buffer copied into the sort's, and no separate identity fill. Bucketing the
     # pool by cell is then one sort, and the distinct cells and their sentinel-terminated bounds are
@@ -145,8 +123,14 @@ def pool_cell_keys_and_order(
     # priorities fit them exactly (``16 n`` bytes); aliasing them there (and the survivor flags in
     # the dead cell ranks) left the call's peak unchanged on ``dragon`` and ``lucy``: it is the
     # pool's generation, before this sort (2026-11-02, declined).
+    #
+    # One pass over the points, because ``grid_w`` is known before any coordinate is: every step of
+    # ``grid_coord`` is monotone in the point, so the largest coordinate is the one at the bounding
+    # box's upper corner, which the caller evaluates in the same float32 arithmetic.
     p = wp.int32(wp.tid())
-    out_keys[p] = point_cell_key(points[p], bbox_min, inv_cell_size, grid_w)
+    coord = grid_coord(points[p], bbox_min, inv_cell_size)
+    w64 = wp.int64(grid_w)
+    out_keys[p] = cell_key(w64, wp.int64(coord.x), wp.int64(coord.y), wp.int64(coord.z))
     out_order[p] = p
 
 
@@ -176,24 +160,12 @@ def dart_cell_neighbors(
         return
     if cz < wp.int32(0) or cz >= grid_w:
         return
-    out_cell_neighbors[c, s] = lookup_cell(
-        unique_keys, cell_key(w64, wp.int64(cx), wp.int64(cy), wp.int64(cz))
-    )
-
-
-@wp.func
-def summarize_min_priority(
-    priority: wp.array[wp.uint32],
-    point_cell: wp.array[wp.int32],
-    i: wp.int32,
-    out_cell_min_priority: wp.array[wp.uint32],
-) -> None:
-    # Fold one alive point into its cell's minimum-priority summary: ``dart_compact_alive`` builds
-    # every later round's summary over the survivors it is compacting, as ``dart_point_setup``
-    # builds the first round's; ``wp.atomic_min`` is order-independent, so the two give the same
-    # summary for the same alive set. A read before the atomic (``atomic_min_unless_below``, here
-    # and in ``dart_point_setup``) measured 0.98-1.00x on dragon: a cell holds few points.
-    wp.atomic_min(out_cell_min_priority, point_cell[i], priority[i])
+    # The neighbour's compacted index: a binary search of the distinct keys (the launch's
+    # ``dim`` guarantees at least one).
+    neighbor_key = cell_key(w64, wp.int64(cx), wp.int64(cy), wp.int64(cz))
+    idx = kernel_array.binary_search_index(unique_keys, neighbor_key)
+    if idx > wp.int32(0) and unique_keys[idx - wp.int32(1)] == neighbor_key:
+        out_cell_neighbors[c, s] = idx - wp.int32(1)
 
 
 @wp.kernel
@@ -461,7 +433,12 @@ def dart_compact_alive_at(
     state_i = state[i]
     if state_i == DART_ALIVE:
         out_next[positions[t] - 1] = i
-        summarize_min_priority(priority, point_cell, i, out_cell_min_priority)
+        # Fold the survivor into its cell's minimum-priority summary, as ``dart_point_setup``
+        # builds the first round's; ``wp.atomic_min`` is order-independent, so the two give the
+        # same summary for the same alive set. A read before the atomic
+        # (``atomic_min_unless_below``, here and in ``dart_point_setup``) measured 0.98-1.00x on
+        # dragon: a cell holds few points.
+        wp.atomic_min(out_cell_min_priority, point_cell[i], priority[i])
     elif state_i == DART_ACCEPTED:
         out_cell_accepted[point_cell[i]] = False
 

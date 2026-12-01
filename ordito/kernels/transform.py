@@ -114,18 +114,6 @@ def transform_mesh_buffers(
     transform_mesh_row(vertices, faces, matrix, face_mode, i, out_vertices, out_faces)
 
 
-@wp.func
-def mirrors_mat44(matrix: wp.mat44) -> wp.bool:
-    # ``transform.reverses_orientation`` on the device: the linear block's determinant is negative,
-    # as the exact sign of ``orient3d(0, r0, r1, r2) = det(r0, r1, r2)`` (``float32`` filter first,
-    # so nearly every thread decides in a few ``float32`` operations). The host's ``np.linalg.det``
-    # is rounded, so the two can part only for a block singular to within rounding.
-    r0 = wp.vec3(matrix[0, 0], matrix[0, 1], matrix[0, 2])
-    r1 = wp.vec3(matrix[1, 0], matrix[1, 1], matrix[1, 2])
-    r2 = wp.vec3(matrix[2, 0], matrix[2, 1], matrix[2, 2])
-    return orient3d_sign_f32(wp.vec3(0.0, 0.0, 0.0), r0, r1, r2) < 0
-
-
 @wp.kernel
 def transform_mesh_buffers_device(
     vertices: wp.array[wp.vec3],
@@ -145,7 +133,15 @@ def transform_mesh_buffers_device(
     # (``CPU_TWO_PASS_FROM_FACES``), so the CPU keeps them.
     i = wp.int32(wp.tid())
     m = matrix[0]
-    mode = wp.where(mirrors_mat44(m), FACES_REVERSE, face_mode)
+    # ``transform.reverses_orientation`` on the device: the linear block's determinant is negative,
+    # as the exact sign of ``orient3d(0, r0, r1, r2) = det(r0, r1, r2)`` (``float32`` filter first,
+    # so nearly every thread decides in a few ``float32`` operations). The host's ``np.linalg.det``
+    # is rounded, so the two can part only for a block singular to within rounding.
+    r0 = wp.vec3(m[0, 0], m[0, 1], m[0, 2])
+    r1 = wp.vec3(m[1, 0], m[1, 1], m[1, 2])
+    r2 = wp.vec3(m[2, 0], m[2, 1], m[2, 2])
+    mirrors = orient3d_sign_f32(wp.vec3(0.0, 0.0, 0.0), r0, r1, r2) < 0
+    mode = wp.where(mirrors, FACES_REVERSE, face_mode)
     transform_mesh_row(vertices, faces, m, mode, i, out_vertices, out_faces)
 
 

@@ -98,9 +98,9 @@ def find_unique_sign_vertex(s0: wp.int32, s1: wp.int32, s2: wp.int32) -> wp.int3
 
 @wp.func
 def vertex_at(local_index: wp.int32, v0: Any, v1: Any, v2: Any) -> Any:
-    # Generic over the vector's precision: called on ``wp.vec3`` throughout
-    # ``mesh_with_plane_segment_for_face`` and on ``wp.vec3d`` inside
-    # ``triangle_intersection_segment``, which does its own arithmetic in float64 (see there).
+    # Generic over the vector's precision: called on ``wp.vec3`` throughout ``plane_face_segment``
+    # and on ``wp.vec3d`` inside ``triangle_intersection_segment``, which does its own arithmetic
+    # in float64 (see there).
     if local_index == wp.int32(0):
         return v0
     if local_index == wp.int32(1):
@@ -131,50 +131,6 @@ def find_corner_with_sign(s0: wp.int32, s1: wp.int32, s2: wp.int32, sign: wp.int
 
 
 @wp.func
-def mesh_with_plane_segment_for_face(
-    plane_normal: wp.vec3,
-    plane_origin: wp.vec3,
-    v0: wp.vec3,
-    v1: wp.vec3,
-    v2: wp.vec3,
-    s0: wp.int32,
-    s1: wp.int32,
-    s2: wp.int32,
-) -> tuple[wp.bool, wp.vec3, wp.vec3]:
-    case_code = triangle_case_code(s0, s1, s2)
-
-    if case_code == CASE_BASIC:
-        unique_v, va, vb = corner_and_successors(find_unique_sign_vertex(s0, s1, s2), v0, v1, v2)
-        p_a, valid_a = plane_with_line(plane_normal, plane_origin, unique_v, va, False)
-        p_b, valid_b = plane_with_line(plane_normal, plane_origin, unique_v, vb, False)
-        if valid_a and valid_b:
-            return True, p_a, p_b
-        return False, wp.vec3(0.0, 0.0, 0.0), wp.vec3(0.0, 0.0, 0.0)
-
-    if case_code == CASE_ONE_VERTEX:
-        on_plane_i = find_corner_with_sign(s0, s1, s2, SLICE_SIGN_ON_PLANE)
-        on_plane_v, va, vb = corner_and_successors(on_plane_i, v0, v1, v2)
-        hit, valid = plane_with_line(plane_normal, plane_origin, va, vb, False)
-        if valid:
-            return True, on_plane_v, hit
-        return False, wp.vec3(0.0, 0.0, 0.0), wp.vec3(0.0, 0.0, 0.0)
-
-    if case_code == CASE_ONE_EDGE:
-        if s0 == wp.int32(0) and s1 == wp.int32(0):
-            i0 = wp.int32(0)
-            i1 = wp.int32(1)
-        elif s0 == wp.int32(0) and s2 == wp.int32(0):
-            i0 = wp.int32(0)
-            i1 = wp.int32(2)
-        else:
-            i0 = wp.int32(1)
-            i1 = wp.int32(2)
-        return True, vertex_at(i0, v0, v1, v2), vertex_at(i1, v0, v1, v2)
-
-    return False, wp.vec3(0.0, 0.0, 0.0), wp.vec3(0.0, 0.0, 0.0)
-
-
-@wp.func
 def plane_face_segment(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -199,7 +155,37 @@ def plane_face_segment(
     s2 = kernel_array.sign_with_tolerance(
         point_plane_dot(v2, plane_normal, plane_origin), TOLERANCE_MERGE_CONSTANT
     )
-    return mesh_with_plane_segment_for_face(plane_normal, plane_origin, v0, v1, v2, s0, s1, s2)
+    case_code = triangle_case_code(s0, s1, s2)
+
+    if case_code == CASE_BASIC:
+        unique_v, va, vb = corner_and_successors(find_unique_sign_vertex(s0, s1, s2), v0, v1, v2)
+        p_a, valid_a = plane_with_line(plane_normal, plane_origin, unique_v, va, False)
+        p_b, valid_b = plane_with_line(plane_normal, plane_origin, unique_v, vb, False)
+        if valid_a and valid_b:
+            return True, p_a, p_b
+        return False, wp.vec3(0.0, 0.0, 0.0), wp.vec3(0.0, 0.0, 0.0)
+
+    if case_code == CASE_ONE_VERTEX:
+        on_plane_i = find_corner_with_sign(s0, s1, s2, SLICE_SIGN_ON_PLANE)
+        on_plane_v, va, vb = corner_and_successors(on_plane_i, v0, v1, v2)
+        hit, valid = plane_with_line(plane_normal, plane_origin, va, vb, False)
+        if valid:
+            return True, on_plane_v, hit
+        return False, wp.vec3(0.0, 0.0, 0.0), wp.vec3(0.0, 0.0, 0.0)
+
+    if case_code == CASE_ONE_EDGE:
+        if s0 == wp.int32(0) and s1 == wp.int32(0):
+            k0 = wp.int32(0)
+            k1 = wp.int32(1)
+        elif s0 == wp.int32(0) and s2 == wp.int32(0):
+            k0 = wp.int32(0)
+            k1 = wp.int32(2)
+        else:
+            k0 = wp.int32(1)
+            k1 = wp.int32(2)
+        return True, vertex_at(k0, v0, v1, v2), vertex_at(k1, v0, v1, v2)
+
+    return False, wp.vec3(0.0, 0.0, 0.0), wp.vec3(0.0, 0.0, 0.0)
 
 
 @wp.kernel
@@ -271,11 +257,6 @@ def vec3_argsort(a: wp.vec3d) -> tuple[wp.int32, wp.int32, wp.int32]:
 
 
 @wp.func
-def interval_intersect(a: wp.vec2d, b: wp.vec2d) -> wp.vec2d:
-    return wp.vec2d(wp.max(a[0], b[0]), wp.min(a[1], b[1]))
-
-
-@wp.func
 def intersection_line_coordinate(
     start1: wp.vec3d, direction1: wp.vec3d, start2: wp.vec3d, direction2: wp.vec3d
 ) -> wp.float64:
@@ -292,23 +273,6 @@ def intersection_line_coordinate(
     numerator = offset_minors[i]
     denominator = minors[i]
     return numerator / denominator
-
-
-@wp.func
-def triangles_share_vertex(
-    a0: wp.vec3, a1: wp.vec3, a2: wp.vec3, b0: wp.vec3, b1: wp.vec3, b2: wp.vec3
-) -> wp.bool:
-    return (
-        vec3_equal(a0, b0)
-        or vec3_equal(a0, b1)
-        or vec3_equal(a0, b2)
-        or vec3_equal(a1, b0)
-        or vec3_equal(a1, b1)
-        or vec3_equal(a1, b2)
-        or vec3_equal(a2, b0)
-        or vec3_equal(a2, b1)
-        or vec3_equal(a2, b2)
-    )
 
 
 @wp.func
@@ -386,7 +350,9 @@ def triangle_intersection_segment(
     else:
         other_interval = wp.vec2d(s2, s1)
 
-    interval = interval_intersect(interval, other_interval)
+    interval = wp.vec2d(
+        wp.max(interval[0], other_interval[0]), wp.min(interval[1], other_interval[1])
+    )
 
     p0 = line_origin + interval[0] * line_direction
     p1 = line_origin + interval[1] * line_direction
@@ -400,7 +366,17 @@ def corners_intersect(
     # The narrow phase on two faces' corners: two faces that share a vertex are adjacent, not
     # intersecting, and every other pair is decided by the triangle-triangle test. The one spelling
     # of that rule; ``crossing_slot_flags`` calls it on corners it goes on to reuse.
-    if triangles_share_vertex(qa, qb, qc, ta, tb, tc):
+    if (
+        vec3_equal(qa, ta)
+        or vec3_equal(qa, tb)
+        or vec3_equal(qa, tc)
+        or vec3_equal(qb, ta)
+        or vec3_equal(qb, tb)
+        or vec3_equal(qb, tc)
+        or vec3_equal(qc, ta)
+        or vec3_equal(qc, tb)
+        or vec3_equal(qc, tc)
+    ):
         return False
     return triangles_intersect(qa, qb, qc, ta, tb, tc)
 
@@ -772,18 +748,6 @@ def compact_crossing_slots(
         out_segments[k, 1] = p1
 
 
-@wp.func
-def edge_level_parameter(value_origin: wp.float32, value_dest: wp.float32) -> wp.float32:
-    # Where the field crosses zero along one edge, as the fraction of the way from origin to
-    # destination, from the two endpoint values. For a plane's signed distance this is
-    # ``edge_plane_intersection``'s algebra with the dot products already taken:
-    # ``dot(o - a, n) / dot(b - a, n)`` is ``va / (va - vb)``.
-    denominator = value_origin - value_dest
-    if denominator == wp.float32(0.0):
-        denominator = EDGE_DENOM_EPSILON
-    return value_origin / denominator
-
-
 # How a face meets the level set. The three kept classes are numbered in the order the fused
 # compaction below lays them out, so a class is also its block index plus one. ``ON_PLANE`` is a
 # provisional answer that ``resolve_on_plane_faces`` turns into ``INSIDE`` or ``DROP``.
@@ -886,27 +850,6 @@ ClipRanks = wp.types.vector(length=5, dtype=wp.int32)
 
 
 @wp.func
-def slice_face_class(s0: wp.int32, s1: wp.int32, s2: wp.int32) -> wp.int32:
-    # How a face meets the level set, from its three ``level_set_signs``. A face lying in the level
-    # set also satisfies the "wholly inside" test (both sums are zero), so it has to be tested
-    # first: its side is decided from its normal, not from its vertices, and only the plane clip
-    # has one (``ON_PLANE``, resolved by ``classify_clip_faces``).
-    signs_sum = s0 + s1 + s2
-    signs_asum = wp.abs(s0) + wp.abs(s1) + wp.abs(s2)
-    face_class = SLICE_CLASS_DROP
-    if signs_asum == wp.int32(0):
-        face_class = SLICE_CLASS_ON_PLANE
-    elif signs_sum == -signs_asum:
-        face_class = SLICE_CLASS_INSIDE
-    elif signs_asum >= wp.int32(2) and wp.abs(signs_sum) <= wp.int32(1):
-        if signs_sum < wp.int32(0):
-            face_class = SLICE_CLASS_CUT_QUAD
-        else:
-            face_class = SLICE_CLASS_CUT_TRI
-    return face_class
-
-
-@wp.func
 def tri_cut_level_corner(s0: wp.int32, s1: wp.int32, s2: wp.int32) -> wp.int32:
     # A ``CUT_TRI`` face's corner exactly on the level set, or -1. The class holds both a genuine
     # two-crossing cut (both corners after the kept one strictly outside) and "one of them sits on
@@ -950,7 +893,21 @@ def classify_clip_faces(
     # such a face is dropped.
     f = wp.int32(wp.tid())
     s0, s1, s2 = level_set_signs_at(vertices, faces, vertex_dots, plane_normal, plane_origin, f)
-    face_class = slice_face_class(s0, s1, s2)
+    # A face lying in the level set also satisfies the "wholly inside" test (both sums are zero),
+    # so it has to be tested first: its side is decided from its normal, not from its vertices,
+    # and only the plane clip has one (``ON_PLANE``, resolved below).
+    signs_sum = s0 + s1 + s2
+    signs_asum = wp.abs(s0) + wp.abs(s1) + wp.abs(s2)
+    face_class = SLICE_CLASS_DROP
+    if signs_asum == wp.int32(0):
+        face_class = SLICE_CLASS_ON_PLANE
+    elif signs_sum == -signs_asum:
+        face_class = SLICE_CLASS_INSIDE
+    elif signs_asum >= wp.int32(2) and wp.abs(signs_sum) <= wp.int32(1):
+        if signs_sum < wp.int32(0):
+            face_class = SLICE_CLASS_CUT_QUAD
+        else:
+            face_class = SLICE_CLASS_CUT_TRI
     if face_class == SLICE_CLASS_ON_PLANE:
         face_class = SLICE_CLASS_DROP
         if resolve_on_plane:
@@ -1009,51 +966,16 @@ def canonical_edge_crossing_row(
     if swap:
         a = j
         b = i
-    s = edge_level_parameter(
-        vertex_level(vertices, values, plane_normal, plane_origin, a),
-        vertex_level(vertices, values, plane_normal, plane_origin, b),
-    )
-    return a, b, s
-
-
-@wp.func
-def canonical_edge_crossing_at(
-    vertices: wp.array[wp.vec3],
-    values: wp.array[wp.float32],
-    plane_normal: wp.vec3,
-    plane_origin: wp.vec3,
-    i: wp.int32,
-    j: wp.int32,
-) -> wp.vec3:
-    # The point of ``canonical_edge_crossing_row``.
-    a, b, s = canonical_edge_crossing_row(vertices, values, plane_normal, plane_origin, i, j)
-    origin = vertices[a]
-    return origin + (vertices[b] - origin) * s
-
-
-@wp.func
-def face_edge_crossing(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    vertex_values: wp.array[wp.float32],
-    plane_normal: wp.vec3,
-    plane_origin: wp.vec3,
-    face_index: wp.int32,
-    edge: wp.int32,
-) -> tuple[wp.int32, wp.int32, wp.float32]:
-    # Where the level set crosses edge ``edge`` of a face (``canonical_edge_crossing_row``), from
-    # the per-vertex field the classifier already signed -- so the plane case reuses those dot
-    # products rather than recomputing them. Edge ``e`` joins corner ``e`` to corner ``e + 1``,
-    # which is the numbering the two emit kernels' ``edge_a`` / ``edge_b`` are expressed in.
-    base = face_index * wp.int32(3)
-    return canonical_edge_crossing_row(
-        vertices,
-        vertex_values,
-        plane_normal,
-        plane_origin,
-        faces[base + edge],
-        faces[base + (edge + wp.int32(1)) % 3],
-    )
+    # Where the field crosses zero along the edge, as the fraction of the way from ``a`` to ``b``,
+    # from the two endpoint values. For a plane's signed distance this is
+    # ``edge_plane_intersection``'s algebra with the dot products already taken:
+    # ``dot(o - a, n) / dot(b - a, n)`` is ``va / (va - vb)``.
+    value_a = vertex_level(vertices, values, plane_normal, plane_origin, a)
+    value_b = vertex_level(vertices, values, plane_normal, plane_origin, b)
+    denominator = value_a - value_b
+    if denominator == wp.float32(0.0):
+        denominator = EDGE_DENOM_EPSILON
+    return a, b, value_a / denominator
 
 
 @wp.func
@@ -1102,7 +1024,18 @@ def write_clip_crossing(
     # own: ``canonical_edge_crossing_row`` makes every evaluation of an edge bitwise equal. With
     # provenance rows (``out_sources`` non-empty) the crossing's row holds its edge's endpoints and
     # their weights, which carry the input positions onto the point within rounding.
-    a, b, s = face_edge_crossing(vertices, faces, vertex_dots, plane_normal, plane_origin, f, edge)
+    # Edge ``e`` joins corner ``e`` to corner ``e + 1``, the numbering the two emit kernels'
+    # ``edge_a`` / ``edge_b`` are expressed in; the per-vertex field is the one the classifier
+    # already signed, so the plane case reuses those dot products rather than recomputing them.
+    base = f * wp.int32(3)
+    a, b, s = canonical_edge_crossing_row(
+        vertices,
+        vertex_dots,
+        plane_normal,
+        plane_origin,
+        faces[base + edge],
+        faces[base + (edge + wp.int32(1)) % 3],
+    )
     origin = vertices[a]
     out_vertices[index] = origin + (vertices[b] - origin) * s
     if out_sources.shape[0] > 0:
@@ -1314,8 +1247,14 @@ SPLIT_CLASS_CUT_EDGES = wp.int32(2)
 SPLIT_CLASS_CUT_CORNER = wp.int32(3)
 
 
-@wp.func
-def split_face_class(s0: wp.int32, s1: wp.int32, s2: wp.int32) -> wp.int32:
+@wp.kernel
+def classify_faces_for_split(
+    faces: wp.array[wp.int32], vertex_dots: wp.array[wp.float32], out_ranks: wp.array[wp.vec4i]
+) -> None:
+    # Each face's class as a one-hot ``wp.vec4i``, which the caller scans in place: the scan is the
+    # whole partition (``split_face_rank``), with no index compaction and no counts pass.
+    f = wp.int32(wp.tid())
+    s0, s1, s2 = level_set_signs(faces, vertex_dots, f)
     # Four classes rather than the clip's three, because a split keeps both sides and so has to
     # tell the two *uncut* sides apart -- and because a face with one corner exactly on the level
     # set splits into two triangles, not three. The signs are ``level_set_signs``'.
@@ -1332,19 +1271,8 @@ def split_face_class(s0: wp.int32, s1: wp.int32, s2: wp.int32) -> wp.int32:
         face_class = SPLIT_CLASS_CUT_EDGES
     # Otherwise one corner is exactly on the level set and the other two on opposite sides: a
     # single edge crossing, joined to that corner -- the ``CUT_CORNER`` default above.
-    return face_class
-
-
-@wp.kernel
-def classify_faces_for_split(
-    faces: wp.array[wp.int32], vertex_dots: wp.array[wp.float32], out_ranks: wp.array[wp.vec4i]
-) -> None:
-    # Each face's class as a one-hot ``wp.vec4i``, which the caller scans in place: the scan is the
-    # whole partition (``split_face_rank``), with no index compaction and no counts pass.
-    f = wp.int32(wp.tid())
-    s0, s1, s2 = level_set_signs(faces, vertex_dots, f)
     one_hot = wp.vec4i(0, 0, 0, 0)
-    one_hot[split_face_class(s0, s1, s2)] = 1
+    one_hot[face_class] = 1
     out_ranks[f] = one_hot
 
 
@@ -1361,18 +1289,6 @@ def split_face_rank(ranks: wp.array[wp.vec4i], f: wp.int32) -> tuple[wp.int32, w
         if current[c] != previous[c]:
             face_class = wp.int32(c)
     return face_class, previous[face_class]
-
-
-@wp.func
-def split_cut_slot(face_class: wp.int32, rank: wp.int32, n_edges: wp.int32) -> wp.int32:
-    # A cut face's slot among the cut faces -- the edge cuts, then the corner cuts, each ascending
-    # -- or -1 for an uncut face.
-    slot = wp.int32(-1)
-    if face_class == SPLIT_CLASS_CUT_EDGES:
-        slot = rank
-    elif face_class == SPLIT_CLASS_CUT_CORNER:
-        slot = n_edges + rank
-    return slot
 
 
 @wp.func
@@ -1398,10 +1314,16 @@ def split_crossed_halfedge_keys(
     # buffer with the cut-local halfedge ``3 j + k`` as payload, so equal keys -- the two faces
     # sharing a crossed edge -- land next to each other, in the order a mesh-wide unique-edge
     # table lists the edges. Launched over every face, ``(n_faces, 3)``: an uncut face returns,
-    # and cut face ``j`` (``split_cut_slot``) writes its three halfedges at ``3 j``.
+    # and cut face ``j`` writes its three halfedges at ``3 j``.
     face_index, k = wp.tid()
     face_class, rank = split_face_rank(ranks, face_index)
-    j = split_cut_slot(face_class, rank, n_edges)
+    # The face's slot among the cut faces -- the edge cuts, then the corner cuts, each ascending --
+    # or -1 for an uncut face.
+    j = wp.int32(-1)
+    if face_class == SPLIT_CLASS_CUT_EDGES:
+        j = rank
+    elif face_class == SPLIT_CLASS_CUT_CORNER:
+        j = n_edges + rank
     if j < 0:
         return
     a, b = halfedge_endpoints(faces, 3 * face_index + k)
@@ -1440,7 +1362,7 @@ def split_crossed_edge_vertices(
     out_points: wp.array[wp.vec3],
 ) -> None:
     # Give every crossed cut-face halfedge its edge's new vertex, and have the first halfedge of
-    # each edge write the crossing point. ``canonical_edge_crossing_at`` interpolates from a
+    # each edge write the crossing point. ``canonical_edge_crossing_row`` interpolates from a
     # canonical endpoint, so both faces' views of the edge agree. ``out_points`` is the whole
     # output vertex buffer: the input's ``vertex_base`` positions, copied by the first threads of
     # this launch (it runs over ``max(n_halfedges, vertex_base)``), then the crossings. An empty
@@ -1459,9 +1381,11 @@ def split_crossed_edge_vertices(
     if first != 0:
         high = wp.int32(key // key_base)
         low = wp.int32(key % key_base)
-        out_points[vertex_base + slot] = canonical_edge_crossing_at(
+        a, b, s = canonical_edge_crossing_row(
             vertices, vertex_dots, plane_normal, plane_origin, low, high
         )
+        origin = vertices[a]
+        out_points[vertex_base + slot] = origin + (vertices[b] - origin) * s
 
 
 @wp.kernel
@@ -1862,19 +1786,6 @@ def emit_section_faces(
             out_faces[3 * (rank - 1) + k] = faces[3 * f + k]
 
 
-@wp.func
-def holds_first_ring_edge(
-    loop_faces: wp.array2d[wp.int32], row: wp.int32, start: wp.int32
-) -> wp.int32:
-    # 1 when triangulation row ``row`` of the loop at packed point ``start`` runs along the loop's
-    # first edge, from its point 0 to its point 1, else 0.
-    held = wp.int32(0)
-    for c in range(3):
-        if loop_faces[row, c] - start == 0 and loop_faces[row, (c + 1) % 3] - start == 1:
-            held = wp.int32(1)
-    return held
-
-
 @wp.kernel
 def emit_cap_faces(
     loop_faces: wp.array2d[wp.int32],
@@ -1890,7 +1801,7 @@ def emit_cap_faces(
     # ``cycles`` lists) as mesh faces from cap row ``cap_rows[r]`` on, after ``face_base`` flat
     # entries, or nothing when ``cap_rows[r]`` is ``-1``. The loop runs the way its boundary edges
     # do, so the cap must hold each ring edge the other way round: a triangulation that holds the
-    # edge from point 0 to point 1 (``holds_first_ring_edge``, any row of the loop) is written
+    # edge from point 0 to point 1 (any row of the loop) is written
     # reversed. Rows keep their order, loop after loop.
     loop, lane = wp.tid()
     row_base = cap_rows[loop]
@@ -1901,7 +1812,15 @@ def emit_cap_faces(
     count = face_offsets[loop + 1] - first
     held = wp.int32(0)
     for k in range(lane, count, wp.block_dim()):
-        held = wp.max(held, holds_first_ring_edge(loop_faces, first + k, start))
+        # Whether triangulation row ``first + k`` runs along the loop's first edge, from its point
+        # 0 to its point 1.
+        row = first + k
+        for corner in range(3):
+            if (
+                loop_faces[row, corner] - start == 0
+                and loop_faces[row, (corner + 1) % 3] - start == 1
+            ):
+                held = wp.int32(1)
     flip = block_sum(held) > 0
     for k in range(lane, count, wp.block_dim()):
         a = cycles[loop_faces[first + k, 0]]

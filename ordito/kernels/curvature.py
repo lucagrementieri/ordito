@@ -42,24 +42,6 @@ mat55d = wp.types.matrix(shape=(5, 5), dtype=wp.float64)
 
 
 @wp.func
-def _build_reference_frame(
-    vertex: wp.vec3, normal: wp.vec3, first_neighbor: wp.vec3
-) -> tuple[wp.vec3, wp.vec3]:
-    """Return (t1, t2) orthonormal tangent frame with t1 pointing toward first_neighbor."""
-    # The reference direction is the neighbour projected into the tangent plane, falling back to an
-    # arbitrary perpendicular when that projection vanishes (the neighbour sits on the normal line
-    # through the vertex).
-    t1, _length = reference_tangent(first_neighbor - vertex, normal, TOLERANCE_ZERO_CONSTANT)
-    # The ``normalize`` is *not* redundant, though the arithmetic says it is: ``normal`` is unit
-    # and ``t1`` is orthogonal to it, so the cross product is unit in exact arithmetic and 1 +- an
-    # ULP or so in float32. Dropping it was measured and reverted -- that residual is enough to flip
-    # which of two nearly equal principal curvatures is the larger, which moves ``PV1`` visibly at
-    # exactly the vertices where the pair is close. With it, the whole family is bit-identical on
-    # the CPU device across every fixture, both ``frame_independent`` modes and both fit radii.
-    return t1, wp.normalize(wp.cross(normal, t1))
-
-
-@wp.func
 def _eigvec_2x2(
     m00: wp.float32, m01: wp.float32, m10: wp.float32, m11: wp.float32, lam: wp.float32
 ) -> wp.vec2:
@@ -93,75 +75,6 @@ def _eigvec_2x2(
     if wp.length_sq(v) <= floor * floor:
         return wp.vec2(1.0, 0.0)
     return wp.normalize(v)
-
-
-@wp.func
-def _principal_curvatures_from_monge(
-    first_form: wp.vec3, second_form: wp.vec3, frame_independent: wp.bool
-) -> tuple[wp.float32, wp.float32, wp.vec2]:
-    """
-    Extract principal curvatures and directions from the fundamental forms (Monge patch).
-
-    Takes the first fundamental form ``first_form = (E, F, G)`` and second fundamental form
-    ``second_form = (L, M, N)`` and builds the shape operator (Weingarten map) as a 2x2 matrix whose
-    (real) eigenvalues are the principal curvatures. The two formulations share ``m00``, ``m10`` and
-    ``m11`` and differ only in the upper-right entry:
-
-        m = [[L*G - M*F,  m01      ],
-             [M*E - L*F,  N*E - M*F]] / (E*G - F*F)
-
-    * ``frame_independent=True`` (textbook): ``m01 = (M*G - N*F) / (E*G - F*F)`` -- the true
-      generalized eigenvalue problem ``II*v = lam*I*v``. The eigenvalues are surface invariants and
-      do not depend on the chosen tangent frame.
-    * ``frame_independent=False``: ``m01 = M*E - L*F`` (reuses the lower-left term), reproducing
-      ``igl::principal_curvature``'s ``finalEigenStuff`` verbatim. libigl forces this symmetry,
-      which keeps the trace (mean curvature) exact but alters the determinant (eigenvalue spread)
-      and makes the result depend on the reference frame.
-
-    Returns (lam0, lam1, ev0) where lam0 <= lam1 are eigenvalues of ``m``. The caller negates them
-    (libigl's ``c_val = -c_val``). ``ev0`` is ``lam0``'s unit eigenvector as a ``wp.vec2`` in the
-    (t1, t2) tangent-frame 2D basis.
-
-    **Only the first eigenvector is returned, deliberately.** Principal directions are orthogonal
-    -- the shape operator is self-adjoint with respect to the first fundamental form -- so the
-    second is the first rotated a quarter turn in the tangent plane, and the caller gets it from a
-    cross product with the vertex normal. Solving for it separately instead costs the guarantee:
-    the two solves see the same numerically degenerate matrix at an umbilic point and can land on
-    the *same* direction, which is the one answer that is wrong however arbitrary the choice is
-    allowed to be. On a sphere, umbilic everywhere, that returns exactly parallel principal
-    directions at a handful of vertices. The non-symmetric ``frame_independent=True`` branch is
-    worse, because its eigenvectors are orthogonal under the first fundamental form rather than in
-    the frame's own coordinates: on a torus it puts half the pairs visibly off perpendicular at
-    eigenvalue gaps where nothing is degenerate at all.
-    """
-    e_ff = first_form[0]
-    f_ff = first_form[1]
-    g_ff = first_form[2]
-    l_ff = second_form[0]
-    m_ff = second_form[1]
-    n_ff = second_form[2]
-
-    inv_denom = wp.float32(1.0) / (e_ff * g_ff - f_ff * f_ff)
-    m00 = (l_ff * g_ff - m_ff * f_ff) * inv_denom
-    m10 = (m_ff * e_ff - l_ff * f_ff) * inv_denom
-    m11 = (n_ff * e_ff - m_ff * f_ff) * inv_denom
-    # Upper-right entry: the textbook Weingarten map uses (M*G - N*F); libigl forces symmetry by
-    # reusing the lower-left (M*E - L*F), which is what makes its eigenvalues frame-dependent.
-    if frame_independent:
-        m01 = (m_ff * g_ff - n_ff * f_ff) * inv_denom
-    else:
-        m01 = m10
-
-    # Eigenvalues of [[m00, m01], [m10, m11]] (ascending). The discriminant argument is
-    # mathematically >= 0 for the Weingarten map; wp.max guards numerical dips near umbilics.
-    half_trace = (m00 + m11) * wp.float32(0.5)
-    half_diff = (m00 - m11) * wp.float32(0.5)
-    disc = wp.sqrt(wp.max(half_diff * half_diff + m01 * m10, wp.float32(0.0)))
-    lam0 = half_trace - disc
-    lam1 = half_trace + disc
-
-    # Eigenvector of (m - lam0*I)v = 0. lam1's is the caller's cross product -- see the docstring.
-    return lam0, lam1, _eigvec_2x2(m00, m01, m10, m11, lam0)
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +151,20 @@ def monge_principal_curvature(
     # igl::principal_curvature when this exact reference direction is used. When frame_independent
     # is True the eigenvalues are surface invariants, so the exact frame is irrelevant (any
     # orthonormal tangent basis yields the same result).
-    t1, t2 = _build_reference_frame(vertex, normal, vertices[reference])
+    #
+    # The reference direction is the neighbour projected into the tangent plane, falling back to an
+    # arbitrary perpendicular when that projection vanishes (the neighbour sits on the normal line
+    # through the vertex). The ``normalize`` of ``t2`` is *not* redundant, though the arithmetic
+    # says it is: ``normal`` is unit and ``t1`` is orthogonal to it, so the cross product is unit in
+    # exact arithmetic and 1 +- an ULP or so in float32. Dropping it was measured and reverted --
+    # that residual is enough to flip which of two nearly equal principal curvatures is the larger,
+    # which moves ``PV1`` visibly at exactly the vertices where the pair is close. With it, the
+    # whole family is bit-identical on the CPU device across every fixture, both
+    # ``frame_independent`` modes and both fit radii.
+    t1, _reference_length = reference_tangent(
+        vertices[reference] - vertex, normal, TOLERANCE_ZERO_CONSTANT
+    )
+    t2 = wp.normalize(wp.cross(normal, t1))
 
     # Mirror libigl: only apply the filter if it leaves at least 6 neighbours. libigl also requires
     # the filtered set to be strictly smaller than the full one, which is not repeated here because
@@ -283,8 +209,8 @@ def monge_principal_curvature(
     e = wp.float32(solution[4])
 
     # First fundamental form coefficients. Its determinant needs no degeneracy guard: it expands
-    # to (1 + d*d)(1 + e*e) - (d*e)^2 = 1 + d*d + e*e, which is >= 1 for every finite fit, so
-    # ``_principal_curvatures_from_monge`` can divide by it unconditionally.
+    # to (1 + d*d)(1 + e*e) - (d*e)^2 = 1 + d*d + e*e, which is >= 1 for every finite fit, so the
+    # shape operator below can divide by it unconditionally.
     E_ff = wp.float32(1.0) + d * d  # noqa: N806
     F_ff = d * e  # noqa: N806
     G_ff = wp.float32(1.0) + e * e  # noqa: N806
@@ -297,9 +223,39 @@ def monge_principal_curvature(
     M_ff = b * nz  # noqa: N806
     N_ff = wp.float32(2.0) * c * nz  # noqa: N806
 
-    first_form = wp.vec3(E_ff, F_ff, G_ff)
-    second_form = wp.vec3(L_ff, M_ff, N_ff)
-    lam0, lam1, ev0 = _principal_curvatures_from_monge(first_form, second_form, frame_independent)
+    # The shape operator (Weingarten map) as a 2x2 matrix whose (real) eigenvalues are the
+    # principal curvatures. The two formulations share ``m00``, ``m10`` and ``m11`` and differ only
+    # in the upper-right entry:
+    #
+    #     m = [[L*G - M*F,  m01      ],
+    #          [M*E - L*F,  N*E - M*F]] / (E*G - F*F)
+    #
+    # * ``frame_independent=True`` (textbook): ``m01 = (M*G - N*F) / (E*G - F*F)`` -- the true
+    #   generalized eigenvalue problem ``II*v = lam*I*v``. The eigenvalues are surface invariants
+    #   and do not depend on the chosen tangent frame.
+    # * ``frame_independent=False``: ``m01 = M*E - L*F`` (reuses the lower-left term), reproducing
+    #   ``igl::principal_curvature``'s ``finalEigenStuff`` verbatim. libigl forces this symmetry,
+    #   which keeps the trace (mean curvature) exact but alters the determinant (eigenvalue spread)
+    #   and makes the result depend on the reference frame.
+    inv_denom = wp.float32(1.0) / (E_ff * G_ff - F_ff * F_ff)
+    m00 = (L_ff * G_ff - M_ff * F_ff) * inv_denom
+    m10 = (M_ff * E_ff - L_ff * F_ff) * inv_denom
+    m11 = (N_ff * E_ff - M_ff * F_ff) * inv_denom
+    if frame_independent:
+        m01 = (M_ff * G_ff - N_ff * F_ff) * inv_denom
+    else:
+        m01 = m10
+
+    # Eigenvalues of [[m00, m01], [m10, m11]] (ascending). The discriminant argument is
+    # mathematically >= 0 for the Weingarten map; wp.max guards numerical dips near umbilics.
+    half_trace = (m00 + m11) * wp.float32(0.5)
+    half_diff = (m00 - m11) * wp.float32(0.5)
+    disc = wp.sqrt(wp.max(half_diff * half_diff + m01 * m10, wp.float32(0.0)))
+    lam0 = half_trace - disc
+    lam1 = half_trace + disc
+    # ``lam0``'s unit eigenvector in the (t1, t2) basis. Only the first eigenvector is solved for,
+    # deliberately: see the quarter turn below.
+    ev0 = _eigvec_2x2(m00, m01, m10, m11, lam0)
 
     # Negate: the Monge patch height function curves downward for convex surfaces,
     # giving negative eigenvalues; convention is positive curvature for convex.
@@ -309,7 +265,14 @@ def monge_principal_curvature(
     # Reconstruct the global direction from the local eigenvector, and take the second as its
     # quarter turn in the tangent plane. (t1, t2, normal) is orthonormal, so the cross product is
     # already unit; it is also what guarantees the pair is a *frame* rather than two independently
-    # solved vectors that can coincide -- see ``_principal_curvatures_from_monge``.
+    # solved vectors that can coincide. Principal directions are orthogonal -- the shape operator
+    # is self-adjoint with respect to the first fundamental form -- but solving for the second
+    # separately sees the same numerically degenerate matrix at an umbilic point and can land on
+    # the *same* direction: on a sphere, umbilic everywhere, that returns exactly parallel
+    # principal directions at a handful of vertices. The non-symmetric ``frame_independent=True``
+    # matrix is worse, its eigenvectors orthogonal under the first fundamental form rather than in
+    # the frame's own coordinates: on a torus it puts half the pairs visibly off perpendicular at
+    # eigenvalue gaps where nothing is degenerate at all.
     dir0 = wp.normalize(t1 * ev0[0] + t2 * ev0[1])
     dir1 = wp.cross(normal, dir0)
 
@@ -1072,15 +1035,6 @@ def segment_ball_params(
     return d1, d2
 
 
-@wp.func
-def line_ball_intersection_segment(
-    start_point: wp.vec3, end_point: wp.vec3, center: wp.vec3, radius: wp.float32
-) -> wp.float32:
-    # The length of the segment inside the ball.
-    d1, d2 = segment_ball_params(start_point, end_point, center, radius)
-    return (d2 - d1) * wp.length(end_point - start_point)
-
-
 @wp.kernel
 def face_pair_dihedrals(
     vertices: wp.array[wp.vec3],
@@ -1173,7 +1127,9 @@ def ball_mean_curvature(
     while wp.bvh_query_next(query, k):
         start_point = vertices[face_adjacency_edges[k, 0]]
         end_point = vertices[face_adjacency_edges[k, 1]]
-        length = line_ball_intersection_segment(start_point, end_point, center, radius)
+        # The length of the edge's segment inside the ball.
+        d1, d2 = segment_ball_params(start_point, end_point, center, radius)
+        length = (d2 - d1) * wp.length(end_point - start_point)
         # Positive across a convex edge, negative across a concave one; see ``face_pair_dihedrals``.
         total = total + length * signed_angles[k] * wp.float32(0.5)
     out_mean_curvature[q] = total

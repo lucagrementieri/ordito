@@ -2480,7 +2480,14 @@ def isin(
     if span <= _ISIN_MASK_SIZE_FACTOR * k:
         out_flat = _isin_lookup_mask(elements_flat, tests, span, offset)
     else:
-        out_flat = _isin_lookup_sorted(elements_flat, tests)
+        sorted_tests = _sorted_copy(tests)
+        out_flat = _launch.empty(elements_flat.shape, dtype=wp.bool, device=device)
+        _launch.launch(
+            kernel_array.ISIN_LOOKUP_SORTED[elements_flat.dtype],
+            dim=elements_flat.size,
+            inputs=[elements_flat, sorted_tests, out_flat],
+            device=device,
+        )
 
     return _reshaped(out_flat, elements)
 
@@ -2527,21 +2534,6 @@ def _isin_lookup_mask(
         device=device,
     )
     return out_mask
-
-
-def _isin_lookup_sorted(
-    elements_flat: wp.array[wp.Scalar], test_elements: wp.array[wp.Scalar]
-) -> wp.array[wp.bool]:
-    device = elements_flat.device
-    sorted_test_wp = _sorted_copy(test_elements)
-    out_wp = _launch.empty(elements_flat.shape, dtype=wp.bool, device=device)
-    _launch.launch(
-        kernel_array.ISIN_LOOKUP_SORTED[elements_flat.dtype],
-        dim=elements_flat.size,
-        inputs=[elements_flat, sorted_test_wp, out_wp],
-        device=device,
-    )
-    return out_wp
 
 
 def _sorted_copy(values: _ArrayT) -> _ArrayT:
@@ -2611,7 +2603,31 @@ def flatnonzero(values: wp.array[wp.bool] | wp.array[wp.Scalar]) -> wp.array[wp.
         return _launch.empty(0, dtype=wp.int32, device=device)
 
     if values.dtype == wp.bool and wp.get_device(device).is_cuda and n >= _FLATNONZERO_BITS_FROM:
-        return _flatnonzero_bits(cast("wp.array[wp.bool]", values))
+        # The mask through its ranked bitmask: a 32nd of the flags' bytes.
+        n_words = (n + 31) // 32
+        buffer = _launch.zeros(2 * n_words, dtype=wp.int32, device=device)
+        words = _launch.view_as(_launch.view(buffer, 0, n_words), wp.uint32)
+        ranks = _launch.view(buffer, n_words, 2 * n_words)
+        _launch.launch(
+            kernel_array.mask_ballot_bits,
+            dim=n,
+            inputs=[values],
+            outputs=[words, ranks],
+            device=device,
+        )
+        # The set-bit count sizes the output.
+        count = scan_count(ranks)
+        out_indices = _launch.empty(count, dtype=wp.int32, device=device)
+        if count > 0:
+            dim, by_rank = _launch.set_bit_launch(n, count, device)
+            _launch.launch(
+                kernel_array.set_bit_positions,
+                dim=dim,
+                inputs=[words, ranks, by_rank],
+                outputs=[out_indices],
+                device=device,
+            )
+        return out_indices
     # One buffer for the flags and their scan: the flags are written into it and scanned in place.
     inclusive = _launch.empty(n, dtype=wp.int32, device=device)
     if values.dtype == wp.bool:
@@ -2634,32 +2650,6 @@ def flatnonzero(values: wp.array[wp.bool] | wp.array[wp.Scalar]) -> wp.array[wp.
 # 50 % and 1 % selected. The CPU device keeps the flags: its bits cost 1.05-1.39x from 64 k to
 # 4 M (an ``atomic_or`` and an ``atomic_add`` a position).
 _FLATNONZERO_BITS_FROM = 1 << 20
-
-
-def _flatnonzero_bits(mask: wp.array[wp.bool]) -> wp.array[wp.int32]:
-    """``flatnonzero`` of a mask through its ranked bitmask: a 32nd of the flags' bytes."""
-    device = mask.device
-    n = mask.size
-    n_words = (n + 31) // 32
-    buffer = _launch.zeros(2 * n_words, dtype=wp.int32, device=device)
-    words = _launch.view_as(_launch.view(buffer, 0, n_words), wp.uint32)
-    ranks = _launch.view(buffer, n_words, 2 * n_words)
-    _launch.launch(
-        kernel_array.mask_ballot_bits, dim=n, inputs=[mask], outputs=[words, ranks], device=device
-    )
-    # The set-bit count sizes the output.
-    count = scan_count(ranks)
-    out_indices = _launch.empty(count, dtype=wp.int32, device=device)
-    if count > 0:
-        dim, by_rank = _launch.set_bit_launch(n, count, device)
-        _launch.launch(
-            kernel_array.set_bit_positions,
-            dim=dim,
-            inputs=[words, ranks, by_rank],
-            outputs=[out_indices],
-            device=device,
-        )
-    return out_indices
 
 
 def flatnonzero_in_place(flags: wp.array[wp.int32]) -> wp.array[wp.int32]:

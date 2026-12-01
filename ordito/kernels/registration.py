@@ -408,29 +408,6 @@ def build_procrustes_matrix(
 
 
 @wp.func
-def set_order_statistic(
-    values: wp.array[wp.float32], start: wp.int32, count: wp.int32, lane: wp.int32, rank: wp.int32
-) -> wp.float32:
-    # The ``rank``-th smallest (from 0) of the non-negative ``values[start:start + count]``, the
-    # block's lanes striding the set: a bisection over the values' bits, which order a non-negative
-    # float as its value, one block count a step. 31 steps cover every finite float and ``inf``,
-    # with no sort, scratch or ordering of the set, so the set's points can stay where they are.
-    lo = wp.uint32(0)
-    hi = wp.uint32(0x7F800000)
-    while lo < hi:
-        mid = lo + (hi - lo) // wp.uint32(2)
-        below = wp.int32(0)
-        for k in range(lane, count, wp.block_dim()):
-            if wp.cast(values[start + k], wp.uint32) <= mid:
-                below += 1
-        if block_sum(below) > rank:
-            hi = mid
-        else:
-            lo = mid + wp.uint32(1)
-    return wp.cast(lo, wp.float32)
-
-
-@wp.func
 def set_median(
     values: wp.array[wp.float32],
     start: wp.int32,
@@ -441,8 +418,25 @@ def set_median(
     # The median of a non-empty set as ``numpy.median`` forms it, or the lower middle value of an
     # even count. The upper middle value is the lower one when enough values tie with it, and
     # otherwise the least value above it: one count and one block minimum, not a second bisection.
+    #
+    # The lower middle value is the ``lower_rank``-th smallest (from 0) of the non-negative set,
+    # the block's lanes striding it: a bisection over the values' bits, which order a non-negative
+    # float as its value, one block count a step. 31 steps cover every finite float and ``inf``,
+    # with no sort, scratch or ordering of the set, so the set's points can stay where they are.
     lower_rank = (count - 1) // 2
-    lower = set_order_statistic(values, start, count, lane, lower_rank)
+    lo = wp.uint32(0)
+    hi = wp.uint32(0x7F800000)
+    while lo < hi:
+        mid = lo + (hi - lo) // wp.uint32(2)
+        below = wp.int32(0)
+        for k in range(lane, count, wp.block_dim()):
+            if wp.cast(values[start + k], wp.uint32) <= mid:
+                below += 1
+        if block_sum(below) > lower_rank:
+            hi = mid
+        else:
+            lo = mid + wp.uint32(1)
+    lower = wp.cast(lo, wp.float32)
     if lower_median or count % 2 == 1:
         return lower
     at_most = wp.int32(0)
@@ -458,13 +452,6 @@ def set_median(
     if block_sum(at_most) <= lower_rank + 1:
         upper = block_min(above)
     return (lower + upper) * wp.float32(0.5)
-
-
-@wp.func
-def huber_factor(residual: wp.float32, delta: wp.float32) -> wp.float32:
-    # Huber's reweighting factor ``min(1, delta / residual)``: one inside ``delta``, including a
-    # zero residual at ``delta == 0``.
-    return wp.where(residual <= delta, wp.float32(1.0), delta / residual)
 
 
 @wp.kernel
@@ -536,7 +523,10 @@ def procrustes_sets(
             else:
                 w = sample_weight(weights, index)
             if round_index > 0:
-                w *= huber_factor(residuals[index], delta)
+                # Huber's reweighting factor ``min(1, delta / residual)``: one inside ``delta``,
+                # including a zero residual at ``delta == 0``.
+                residual = residuals[index]
+                w *= wp.where(residual <= delta, wp.float32(1.0), delta / residual)
             if keep_weights:
                 out_weights[index] = w
             a_term, b_term, a_sq_term, b_sq_term, cov_term = procrustes_moment_terms(
@@ -815,20 +805,6 @@ def target_unit_normal(normals: wp.array[wp.vec3], index: wp.int32) -> wp.vec3:
 
 
 @wp.func
-def distance_threshold_weight(
-    distance: wp.float32, triangle_id: wp.int32, max_distance: wp.float32
-) -> wp.float32:
-    """Binary correspondence mask: 1 for a valid, in-range hit, 0 otherwise."""
-    # Same predicate as ``residual_valid`` -- called rather than re-derived, so the "valid
-    # correspondence" rule has one definition instead of two that a future edit could desync.
-    # ``distance``/``triangle_id`` are transposed relative to ``residual_valid``'s own parameter
-    # order because this one's ``wp.map`` call sites already pass them that way.
-    return wp.where(
-        residual_valid(triangle_id, distance, max_distance), wp.float32(1.0), wp.float32(0.0)
-    )
-
-
-@wp.func
 def icp_match(
     index_id: wp.uint64,
     target_points: wp.array[wp.vec3],
@@ -953,7 +929,11 @@ def point_to_point_correspondence_at(
     closest, distance, index = icp_match(index_id, target_points, cloud, q, query_max)
     out_closest[item] = closest
     if out_weights.shape[0] > 0:
-        out_weights[item] = distance_threshold_weight(distance, index, max_distance)
+        # 1 for a valid, in-range hit, 0 otherwise: ``residual_valid``'s rule, called rather than
+        # re-derived.
+        out_weights[item] = wp.where(
+            residual_valid(index, distance, max_distance), wp.float32(1.0), wp.float32(0.0)
+        )
 
 
 @wp.kernel
@@ -1296,12 +1276,6 @@ def landmark_icp(
         out_cost[0] = cost
 
 
-@wp.func
-def abs_deviation(value: wp.float32, center: wp.float32) -> wp.float32:
-    """Absolute deviation ``|value - center|`` (median-absolute-deviation building block)."""
-    return wp.abs(value - center)
-
-
 # --- The robust scale's median absolute deviation, on the device ------------------------------
 #
 # ``registration._robust_scale_from_residuals`` needs the median of the in-range point-to-plane
@@ -1319,15 +1293,6 @@ MAD_STATS_SIZE = 2
 
 
 @wp.func
-def sorted_prefix_median(values: wp.array[wp.float32], count: wp.int32) -> wp.float64:
-    """Median of ``values[:count]``, sorted and non-empty, as ``numpy.median`` forms it."""
-    upper = wp.float64(values[count // 2])
-    if count % 2 == 1:
-        return upper
-    return (wp.float64(values[count // 2 - 1]) + upper) / wp.float64(2.0)
-
-
-@wp.func
 def in_range_residual(
     current: wp.array[wp.vec3],
     closest: wp.array[wp.vec3],
@@ -1339,8 +1304,9 @@ def in_range_residual(
 ) -> wp.float32:
     """Correspondence ``i``'s point-to-plane residual where it is in range, ``+inf`` where not."""
     # ``normals`` is the target's normal table, read at the correspondence's index through
-    # ``target_unit_normal`` exactly as ``point_to_plane_tile`` reads it -- behind the range test,
-    # which is what keeps a miss's ``-1`` from indexing it (a ``wp.where`` evaluates both arms).
+    # ``target_unit_normal`` exactly as ``accumulate_point_to_plane_block`` reads it -- behind the
+    # range test, which is what keeps a miss's ``-1`` from indexing it (a ``wp.where`` evaluates
+    # both arms).
     residual = wp.float32(FLOAT32_INF_CONSTANT)
     index = triangle_id[i]
     if residual_valid(index, distance[i], max_distance):
@@ -1417,9 +1383,9 @@ def residual_deviation(
 ) -> wp.float32:
     # The ``k``-th absolute deviation from ``center`` of one side of the sorted residuals, in
     # ascending order: below ``split`` (``side == 0``) read backwards from it, from ``split`` on
-    # read forwards. Rounding is monotone, so each side's ``abs_deviation`` is sorted.
+    # read forwards. Rounding is monotone, so each side's absolute deviation is sorted.
     index = wp.where(side == 0, split - 1 - k, split + k)
-    return abs_deviation(sorted_residuals[index], center)
+    return wp.abs(sorted_residuals[index] - center)
 
 
 @wp.func
@@ -1462,11 +1428,14 @@ def robust_sigma(
     # ``dim=1``: the in-range count, and ``1.4826 * MAD`` -- the normal-consistent scale -- over the
     # value slot. The median of the absolute deviations is taken off the sorted residuals by
     # ``deviation_order_statistic``, not by sorting the deviations: the same middle values, so the
-    # same double, ``sorted_prefix_median``'s ``numpy.median`` form.
+    # same double, in ``numpy.median``'s form, as the residuals' own median ``center`` is.
     count = binary_search_index_left(sorted_residuals[:n], FLOAT32_INF_CONSTANT)
     out_stats[MAD_STATS_COUNT] = wp.float64(count)
     if count > 0:
-        center = wp.float32(sorted_prefix_median(sorted_residuals, count))
+        median = wp.float64(sorted_residuals[count // 2])
+        if count % 2 == 0:
+            median = (wp.float64(sorted_residuals[count // 2 - 1]) + median) / wp.float64(2.0)
+        center = wp.float32(median)
         split = binary_search_index_left(sorted_residuals[:count], center)
         mad = wp.float64(
             deviation_order_statistic(sorted_residuals, split, count, center, count // 2)
@@ -1522,63 +1491,6 @@ def robust_weight_and_loss(
     t = wp.float32(1.0) - u * u
     w = t * t
     return w, scale * scale / wp.float32(3.0) * (wp.float32(1.0) - w * t)
-
-
-@wp.func
-def point_to_plane_tile(
-    source: wp.array[wp.vec3],
-    target: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    distance: wp.array[wp.float32],
-    triangle_id: wp.array[wp.int32],
-    max_distance: wp.float32,
-    robust_kind: wp.int32,
-    robust_scale: wp.float32,
-    offset: wp.int32,
-    remaining: wp.int32,
-    lane: wp.int32,
-    stride: wp.int32,
-) -> tuple[wp.spatial_matrix, wp.spatial_vector, wp.float32, wp.float32]:
-    # ``lane`` / ``stride`` rather than ``wp.block_dim()`` because this is a ``@wp.func``: the
-    # caller is the kernel that knows its own launch shape, and passing the stride in keeps this
-    # usable from a serial caller too.
-    #
-    # ``target`` is the per-correspondence matched point, and ``normals`` the target's own normal
-    # table -- per face for a mesh, per vertex for a cloud -- read at the correspondence's index,
-    # which a valid correspondence has non-negative.
-    count = wp.min(remaining, ITEMS_PER_BLOCK_1D)
-    jtj = wp.spatial_matrix(wp.float32(0.0))
-    jtr = wp.spatial_vector(
-        wp.float32(0.0),
-        wp.float32(0.0),
-        wp.float32(0.0),
-        wp.float32(0.0),
-        wp.float32(0.0),
-        wp.float32(0.0),
-    )
-    cost = wp.float32(0.0)
-    # Sum of the robust weight itself, not the "in-range hit" count ``residual_valid`` already
-    # gates on: a Tukey kernel can drive *every* in-range correspondence's weight to exactly zero
-    # (``r >= scale``, e.g. a ``robust_scale`` too tight for the residual distribution, or a
-    # previous iteration's step overshooting far past what a first-iteration-derived scale
-    # anticipated), which leaves ``jtj``/``jtr``/``cost`` all zero without a single rejection ever
-    # firing. The caller uses this to tell that case apart from genuine convergence.
-    weight_sum = wp.float32(0.0)
-    for k in range(lane, count, stride):
-        idx = offset + k
-        if not residual_valid(triangle_id[idx], distance[idx], max_distance):
-            continue
-        nrm = target_unit_normal(normals, triangle_id[idx])
-        x = source[idx]
-        r = point_to_plane_residual(x, target[idx], nrm)
-        w, loss = robust_weight_and_loss(r, robust_scale, robust_kind)
-        # Jacobian of the point-to-plane residual: [x x n ; n]
-        j = wp.spatial_vector(wp.cross(x, nrm), nrm)
-        jtj += w * wp.outer(j, j)
-        jtr += (w * r) * j
-        cost += loss
-        weight_sum += w
-    return jtj, jtr, cost, weight_sum
 
 
 @wp.func
@@ -1771,33 +1683,55 @@ def accumulate_point_to_plane_block(
     # the three accumulators are one buffer. The tree is the *more* accurate arm on every
     # component, which matters here because the normal matrix is what ``point_to_plane_round``
     # factorizes.
+    #
+    # ``target`` is the per-correspondence matched point, and ``normals`` the target's own normal
+    # table -- per face for a mesh, per vertex for a cloud -- read at the correspondence's index,
+    # which a valid correspondence has non-negative.
     offset, remaining = block_chunk_1d(source.shape[0], i)
     if remaining <= 0:
         return
 
-    tile_jtj, tile_jtr, tile_cost, tile_weight_sum = point_to_plane_tile(
-        source,
-        target,
-        normals,
-        distance,
-        triangle_id,
-        max_distance,
-        robust_kind,
-        robust_scale,
-        offset,
-        remaining,
-        lane,
-        wp.block_dim(),
+    count = wp.min(remaining, ITEMS_PER_BLOCK_1D)
+    jtj = wp.spatial_matrix(wp.float32(0.0))
+    jtr = wp.spatial_vector(
+        wp.float32(0.0),
+        wp.float32(0.0),
+        wp.float32(0.0),
+        wp.float32(0.0),
+        wp.float32(0.0),
+        wp.float32(0.0),
     )
+    cost = wp.float32(0.0)
+    # Sum of the robust weight itself, not the "in-range hit" count ``residual_valid`` already
+    # gates on: a Tukey kernel can drive *every* in-range correspondence's weight to exactly zero
+    # (``r >= scale``, e.g. a ``robust_scale`` too tight for the residual distribution, or a
+    # previous iteration's step overshooting far past what a first-iteration-derived scale
+    # anticipated), which leaves ``jtj``/``jtr``/``cost`` all zero without a single rejection ever
+    # firing. The caller uses this to tell that case apart from genuine convergence.
+    weight_sum = wp.float32(0.0)
+    for k in range(lane, count, wp.block_dim()):
+        idx = offset + k
+        if not residual_valid(triangle_id[idx], distance[idx], max_distance):
+            continue
+        nrm = target_unit_normal(normals, triangle_id[idx])
+        x = source[idx]
+        residual = point_to_plane_residual(x, target[idx], nrm)
+        w, loss = robust_weight_and_loss(residual, robust_scale, robust_kind)
+        # Jacobian of the point-to-plane residual: [x x n ; n]
+        j = wp.spatial_vector(wp.cross(x, nrm), nrm)
+        jtj += w * wp.outer(j, j)
+        jtr += (w * residual) * j
+        cost += loss
+        weight_sum += w
 
     # The default constructor, not a zero-fill: every slot is written just below.
     packed = wp.vector(length=ICP_MOMENT_SLOTS, dtype=wp.float32)
     for r in range(6):
-        packed[ICP_JTR + r] = tile_jtr[r]
+        packed[ICP_JTR + r] = jtr[r]
         for c in range(6):
-            packed[ICP_JTJ + r * 6 + c] = tile_jtj[r, c]
-    packed[ICP_COST] = tile_cost
-    packed[ICP_WEIGHT_SUM] = tile_weight_sum
+            packed[ICP_JTJ + r * 6 + c] = jtj[r, c]
+    packed[ICP_COST] = cost
+    packed[ICP_WEIGHT_SUM] = weight_sum
     last = store_block_sum(i, lane, packed, out_acc, 0, stride)
     if out_state.shape[0] == 0:
         return

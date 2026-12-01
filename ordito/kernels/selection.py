@@ -614,13 +614,6 @@ def region_partner(faces: wp.array[wp.int32], mates: wp.array[wp.int32], h: wp.i
 
 
 @wp.func
-def halfedge_on_rim(faces: wp.array[wp.int32], mates: wp.array[wp.int32], h: wp.int32) -> wp.bool:
-    # A rim halfedge spans an edge no other halfedge does; one spanning no edge is not one.
-    tail, tip = halfedge_endpoints(faces, h)
-    return mates[h] == -1 and tail != tip
-
-
-@wp.func
 def regions_joined(mask: wp.array[wp.bool], f: wp.int32, g: wp.int32) -> wp.bool:
     # Whether the region forest joins adjacent faces ``f`` and ``g``: when neither or both are
     # selected.
@@ -706,7 +699,10 @@ def flatten_mesh_regions(
     out_mesh_labels[f] = mesh_label
     out_region_labels[f] = region_label
     for k in range(3):
-        if halfedge_on_rim(faces, mates, wp.int32(3) * f + k):
+        # A rim halfedge spans an edge no other halfedge does; one spanning no edge is not one.
+        h = wp.int32(3) * f + k
+        tail, tip = halfedge_endpoints(faces, h)
+        if mates[h] == -1 and tail != tip:
             out_mesh_rim[mesh_label] = True
             out_region_rim[region_label] = True
 

@@ -90,26 +90,6 @@ def exit_edge(
 
 
 @wp.func
-def unfold_direction(
-    direction: wp.vec3, axis: wp.vec3, normal_from: wp.vec3, normal_to: wp.vec3
-) -> wp.vec3:
-    # Rotate the direction about the shared edge by the dihedral angle: unfold the two triangles
-    # into a common plane and keep walking straight. That is what makes the path a *straightest*
-    # geodesic rather than merely a shortest one.
-    unit_axis = wp.normalize(axis)
-    angle = wp.atan2(
-        wp.dot(wp.cross(normal_from, normal_to), unit_axis), wp.dot(normal_from, normal_to)
-    )
-    rotated = wp.quat_rotate(wp.quat_from_axis_angle(unit_axis, angle), direction)
-    # Re-project: the rotation is exact in theory but drifts, and a direction with a component along
-    # the new normal would walk off the surface.
-    tangential, length = unit_tangent(rotated, normal_to, TOLERANCE_ZERO_CONSTANT)
-    if length <= TOLERANCE_ZERO_CONSTANT:
-        return rotated
-    return tangential
-
-
-@wp.func
 def emit_walk_point(
     out_points: wp.array[wp.vec3],
     write_begin: wp.int32,
@@ -242,26 +222,6 @@ def continue_through_vertex(
 
 
 @wp.func
-def corner_hit(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    f: wp.int32,
-    edge: wp.int32,
-    point: wp.vec3,
-) -> wp.int32:
-    # The vertex a crossing of edge ``edge`` of face ``f`` at ``point`` lands on, or ``-1``: within
-    # ``CORNER_SLACK`` of the edge's length of either end.
-    a = vertices[faces[f * 3 + edge]]
-    b = vertices[faces[f * 3 + (edge + 1) % 3]]
-    reach = CORNER_SLACK * wp.length(b - a)
-    if wp.length(point - a) <= reach:
-        return faces[f * 3 + edge]
-    if wp.length(point - b) <= reach:
-        return faces[f * 3 + (edge + 1) % 3]
-    return wp.int32(-1)
-
-
-@wp.func
 def trace_walk(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -321,7 +281,17 @@ def trace_walk(
             out_points, write_begin, staged_points, staged_next, chunk, count, point
         )
 
-        hit = corner_hit(vertices, faces, face, edge, point)
+        # The vertex the crossing lands on, if any: within ``CORNER_SLACK`` of the edge's length of
+        # either end.
+        a = vertices[faces[face * 3 + edge]]
+        b = vertices[faces[face * 3 + (edge + 1) % 3]]
+        axis = b - a
+        reach = CORNER_SLACK * wp.length(axis)
+        hit = wp.int32(-1)
+        if wp.length(point - a) <= reach:
+            hit = faces[face * 3 + edge]
+        elif wp.length(point - b) <= reach:
+            hit = faces[face * 3 + (edge + 1) % 3]
         if hit != wp.int32(-1):
             # Through a vertex: unfolding across one edge has no meaning there.
             next_face, next_direction = continue_through_vertex(
@@ -339,11 +309,20 @@ def trace_walk(
         twin = twins[face * 3 + edge]
         if twin == wp.int32(-1):
             break  # the path ran into the mesh boundary
-        a = vertices[faces[face * 3 + edge]]
-        b = vertices[faces[face * 3 + (edge + 1) % 3]]
         next_face = twin // wp.int32(3)
         next_normal = face_normal(vertices, faces, next_face)
-        direction = unfold_direction(direction, b - a, normal, next_normal)
+        # Rotate the direction about the shared edge by the dihedral angle: unfold the two
+        # triangles into a common plane and keep walking straight. That is what makes the path a
+        # *straightest* geodesic rather than merely a shortest one.
+        unit_axis = wp.normalize(axis)
+        angle = wp.atan2(
+            wp.dot(wp.cross(normal, next_normal), unit_axis), wp.dot(normal, next_normal)
+        )
+        rotated = wp.quat_rotate(wp.quat_from_axis_angle(unit_axis, angle), direction)
+        # Re-project: the rotation is exact in theory but drifts, and a direction with a component
+        # along the new normal would walk off the surface.
+        unfolded, unfolded_length = unit_tangent(rotated, next_normal, TOLERANCE_ZERO_CONSTANT)
+        direction = wp.where(unfolded_length <= TOLERANCE_ZERO_CONSTANT, rotated, unfolded)
         face = next_face
         normal = next_normal
         entry_edge = twin % wp.int32(3)
@@ -743,32 +722,6 @@ def descend_at_vertex(
 
 
 @wp.func
-def descend_to_neighbour(
-    faces: wp.array[wp.int32],
-    face_offsets: wp.array[wp.int32],
-    vertex_faces: wp.array[wp.int32],
-    values: wp.array[wp.float64],
-    v: wp.int32,
-) -> wp.int32:
-    # The lowest-valued vertex of ``v``'s 1-ring, or -1 when ``v`` is already the lowest.
-    #
-    # The fallback for a vertex no face's descent leads out of, which is the discrete form of
-    # "descend along an edge": the ring is read off the incident faces rather than from an ordered
-    # one-ring, because the order is irrelevant here and the face CSR exists on meshes where a
-    # rotational order does not.
-    best = wp.int32(-1)
-    best_value = values[v]
-    for slot in range(face_offsets[v], face_offsets[v + 1]):
-        f = vertex_faces[slot]
-        for k in range(3):
-            other = faces[f * 3 + k]
-            if other != v and values[other] < best_value:
-                best = other
-                best_value = values[other]
-    return best
-
-
-@wp.func
 def at_descent_stop(
     values: wp.array[wp.float64], stop_value: wp.float64, stop_mask: wp.array[wp.bool], v: wp.int32
 ) -> wp.bool:
@@ -809,35 +762,6 @@ def emit_descent_point(
     return emit_walk_point(
         out_points, write_begin, staged_points, staged_next, chunk, count, point
     ), point
-
-
-@wp.func
-def graph_predecessor(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    face_offsets: wp.array[wp.int32],
-    vertex_faces: wp.array[wp.int32],
-    graph_distance: wp.array[wp.float32],
-    v: wp.int32,
-) -> wp.int32:
-    # ``v``'s parent in the shortest-edge-path tree of ``graph_distance`` (a converged
-    # ``graph.shortest_path_envelope`` from the sources): the 1-ring neighbour minimizing
-    # ``d(u) + |p_u - p_v|``, or -1 when none lies strictly lower than ``v`` (a source, or a
-    # component no source reaches). Every edge length is positive, so the minimizer's ``d`` is
-    # strictly below ``d(v)`` and a chain of these steps ends at a source.
-    best = wp.int32(-1)
-    best_value = graph_distance[v]
-    best_through = wp.float32(3.4e38)
-    for slot in range(face_offsets[v], face_offsets[v + 1]):
-        f = vertex_faces[slot]
-        for k in range(3):
-            other = faces[f * 3 + k]
-            if other != v and graph_distance[other] < best_value:
-                through = graph_distance[other] + wp.length(vertices[other] - vertices[v])
-                if through < best_through:
-                    best = other
-                    best_through = through
-    return best
 
 
 @wp.func
@@ -934,8 +858,20 @@ def descent_walk(
                 point = vertices[vertex]
                 entry_edge = wp.int32(-1)
                 continue
-            # No face's descent leads out of this vertex: step along an edge instead.
-            neighbour = descend_to_neighbour(faces, face_offsets, vertex_faces, values, vertex)
+            # No face's descent leads out of this vertex: step along an edge instead, to the
+            # lowest-valued vertex of its 1-ring (none when it is already the lowest). The discrete
+            # form of "descend along an edge": the ring is read off the incident faces rather than
+            # from an ordered one-ring, because the order is irrelevant here and the face CSR exists
+            # on meshes where a rotational order does not.
+            neighbour = wp.int32(-1)
+            neighbour_value = values[vertex]
+            for slot in range(face_offsets[vertex], face_offsets[vertex + 1]):
+                ring_face = vertex_faces[slot]
+                for k in range(3):
+                    other = faces[ring_face * 3 + k]
+                    if other != vertex and values[other] < neighbour_value:
+                        neighbour = other
+                        neighbour_value = values[other]
             if neighbour < wp.int32(0):
                 short_vertex = vertex  # a local minimum of the field
                 break
@@ -1156,9 +1092,26 @@ def descent_walk(
                 stopped_short = wp.int32(2)
                 vertex = short_vertex
                 for _step in range(max_steps):
-                    parent = graph_predecessor(
-                        vertices, faces, face_offsets, vertex_faces, graph_distance, vertex
-                    )
+                    # ``vertex``'s parent in the shortest-edge-path tree of ``graph_distance`` (a
+                    # converged ``graph.shortest_path_envelope`` from the sources): the 1-ring
+                    # neighbour minimizing ``d(u) + |p_u - p_v|``, or none when none lies strictly
+                    # lower (a source, or a component no source reaches). Every edge length is
+                    # positive, so the minimizer's ``d`` is strictly below ``d(v)`` and a chain of
+                    # these steps ends at a source.
+                    parent = wp.int32(-1)
+                    parent_value = graph_distance[vertex]
+                    parent_through = wp.float32(3.4e38)
+                    for slot in range(face_offsets[vertex], face_offsets[vertex + 1]):
+                        ring_face = vertex_faces[slot]
+                        for k in range(3):
+                            other = faces[ring_face * 3 + k]
+                            if other != vertex and graph_distance[other] < parent_value:
+                                through = graph_distance[other] + wp.length(
+                                    vertices[other] - vertices[vertex]
+                                )
+                                if through < parent_through:
+                                    parent = other
+                                    parent_through = through
                     if parent < wp.int32(0):
                         break
                     vertex = parent

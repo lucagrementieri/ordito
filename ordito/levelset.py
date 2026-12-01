@@ -1046,34 +1046,16 @@ def signed_distance_level_set(
         )
     if not precise:
         return od.levelset.marching_cubes(field, iso, bounds=bounds, edge_margin=edge_margin)
-    return od.levelset.marching_cubes(
-        _float64_band_field(mesh, field, iso, shape, bounds),
-        iso,
-        bounds=bounds,
-        edge_margin=edge_margin,
-    )
-
-
-def _float64_band_field(
-    mesh: wp.Mesh,
-    field: odt.Array3dFloat32,
-    iso: float,
-    shape: tuple[int, int, int],
-    bounds: tuple[wp.vec3, wp.vec3] | tuple[wp.vec3d, wp.vec3d],
-) -> odt.Array3dFloat64:
-    """
-    Return ``field`` in ``float64``, exact at every node an edge crossing ``iso`` can end at.
-
-    ``kernels/levelset.float64_band_field``. A node is in doubt within a tenth of the shortest
-    lattice edge of ``iso``: the ``float32`` field is off by the closest-point query's error, a
-    few ``1e-5`` of the mesh's extent on a needle at worst, and its lattice by a ``float32``
-    rounding of each node, both far under any edge the lattice can resolve a surface with.
-    """
+    # ``field`` in ``float64``, exact at every node an edge crossing ``iso`` can end at. A node is
+    # in doubt within a tenth of the shortest lattice edge of ``iso``: the ``float32`` field is off
+    # by the closest-point query's error, a few ``1e-5`` of the mesh's extent on a needle at worst,
+    # and its lattice by a ``float32`` rounding of each node, both far under any edge the lattice
+    # can resolve a surface with.
     lower_np = np.asarray(bounds[0], dtype=np.float64)
     upper_np = np.asarray(bounds[1], dtype=np.float64)
     step_np = (upper_np - lower_np) / (np.asarray(shape, dtype=np.float64) - 1.0)
     doubt = 0.1 * float(step_np.min())
-    out_field = odt.empty_3d(shape, wp.float64, device=field.device)
+    precise_field = odt.empty_3d(shape, wp.float64, device=field.device)
     _launch.launch(
         kernel_levelset.float64_band_field,
         dim=shape,
@@ -1085,10 +1067,10 @@ def _float64_band_field(
             wp.vec3d(*lower_np.tolist()),
             wp.vec3d(*step_np.tolist()),
         ],
-        outputs=[out_field],
+        outputs=[precise_field],
         device=field.device,
     )
-    return out_field
+    return od.levelset.marching_cubes(precise_field, iso, bounds=bounds, edge_margin=edge_margin)
 
 
 def _winding_band_field(
@@ -1641,7 +1623,8 @@ def function_level_set(
     ------
     ValueError
         If ``bounds`` is not six finite values with the upper corner above the lower one, or
-        ``edge_length`` is not positive and finite, or the grid is too large to index.
+        ``edge_length`` is not positive and finite, or the grid has fewer than two points along
+        an axis or is too large to index.
 
     See Also
     --------
@@ -1676,7 +1659,26 @@ def function_level_set(
         raise ValueError("bounds' upper corner must not lie below its lower corner")
     if not (edge > 0.0 and math.isfinite(edge)):
         raise ValueError(f"edge_length must be positive and finite, got {edge_length}")
-    grid = _level_set_grid(box, edge)
+    # The grid, sized as ``CreateLevelSet`` sizes it, in its ``float64`` operation order.
+    dim = [box[3 + k] - box[k] for k in range(3)]
+    size_d = [d / edge + 1.0 for d in dim]
+    if max(size_d) > (1 << 28):
+        raise ValueError("the grid is too large: raise edge_length or shrink bounds")
+    size = tuple(int(x) for x in size_d)
+    if min(size) < 2:
+        raise ValueError("the grid needs two points along each axis: lower edge_length")
+    spacing = tuple(dim[k] / float(size[k] - 1) for k in range(3))
+    pw = tuple(_ceil_log2(n + 2 + 1) for n in size)
+    if 1 + sum(pw) + 3 > 64 or 1 + sum(pw) > 30:
+        raise ValueError("the grid is too large to index: raise edge_length or shrink bounds")
+    grid = _LevelSetGrid(
+        (box[0], box[1], box[2]),
+        (spacing[0], spacing[1], spacing[2]),
+        (size[0], size[1], size[2]),
+        (pw[0], pw[1], pw[2]),
+        _level_set_encode((size[0] + 2, size[1] + 2, size[2] + 2, 1), pw),
+        _level_set_encode((size[0], size[1], size[2], 1), pw),
+    )
     solid = _solid_level_set(sdf, grid, float(level), float(tolerance), device)
     return mesh_from_solid(solid, device)
 
@@ -1690,39 +1692,6 @@ class _LevelSetGrid(NamedTuple):
     pw: tuple[int, int, int]
     max_index: int
     n_points: int
-
-
-def _level_set_grid(box: list[float], edge: float) -> _LevelSetGrid:
-    """
-    Size the grid as ``CreateLevelSet`` does, in its ``float64`` operation order.
-
-    Raises
-    ------
-    ValueError
-        If the grid has fewer than two points along an axis or is too large to index.
-    """
-    dim = [box[3 + k] - box[k] for k in range(3)]
-    size_d = [d / edge + 1.0 for d in dim]
-    if max(size_d) > (1 << 28):
-        raise ValueError("the grid is too large: raise edge_length or shrink bounds")
-    size = tuple(int(x) for x in size_d)
-    if min(size) < 2:
-        raise ValueError("the grid needs two points along each axis: lower edge_length")
-    spacing = tuple(dim[k] / float(size[k] - 1) for k in range(3))
-    pw = tuple(_ceil_log2(n + 2 + 1) for n in size)
-    if 1 + sum(pw) + 3 > 64 or 1 + sum(pw) > 30:
-        raise ValueError("the grid is too large to index: raise edge_length or shrink bounds")
-    max_index = _level_set_encode((size[0] + 2, size[1] + 2, size[2] + 2, 1), pw)
-    n_points = _level_set_encode((size[0], size[1], size[2], 1), pw)
-    origin = (box[0], box[1], box[2])
-    return _LevelSetGrid(
-        origin,
-        (spacing[0], spacing[1], spacing[2]),
-        (size[0], size[1], size[2]),
-        (pw[0], pw[1], pw[2]),
-        max_index,
-        n_points,
-    )
 
 
 def _ceil_log2(value: int) -> int:

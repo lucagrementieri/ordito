@@ -437,16 +437,6 @@ def icosphere_mesh(
 
 
 @wp.func
-def revolve_template_triangle(t: wp.int32, per: wp.int32) -> wp.vec3i:
-    # trimesh's quad template [0, per, 1, 1, per, per + 1] tiled over profile segment i = t // 2
-    # and offset by i: two triangles per segment, `per` being the vertex stride between slices.
-    i = t // 2
-    if t % 2 == 0:
-        return wp.vec3i(i, i + per, i + 1)
-    return wp.vec3i(i + 1, i + per, i + per + 1)
-
-
-@wp.func
 def revolve_vertex_slot(
     s: wp.int32, i: wp.int32, n_slices: wp.int32, layout: wp.array[wp.int32], per: wp.int32
 ) -> wp.int32:
@@ -745,7 +735,14 @@ def revolve_mesh(
     w = r - n_slices * per
     if w < n_face_slices * n_keep:
         s = w // n_keep
-        tri = revolve_template_triangle(layout[3 * per + w % n_keep], per)
+        # trimesh's quad template [0, per, 1, 1, per, per + 1] tiled over profile segment
+        # ``template // 2`` and offset by it: two triangles per segment, ``per`` being the vertex
+        # stride between slices.
+        template = layout[3 * per + w % n_keep]
+        segment = template // 2
+        tri = wp.vec3i(segment + 1, segment + per, segment + per + 1)
+        if template % 2 == 0:
+            tri = wp.vec3i(segment, segment + per, segment + 1)
         a0 = revolve_vertex_slot(s + tri[0] // per, tri[0] % per, n_slices, layout, per)
         a1 = revolve_vertex_slot(s + tri[1] // per, tri[1] % per, n_slices, layout, per)
         a2 = revolve_vertex_slot(s + tri[2] // per, tri[2] % per, n_slices, layout, per)
@@ -1135,32 +1132,28 @@ def prism_flips(t0: wp.vec3, t1: wp.vec3, t2: wp.vec3) -> wp.bool:
 
 
 @wp.func
-def prism_face_corners(slot: wp.int32) -> wp.vec3i:
-    # Triangle ``slot`` of a prism's 8-face template, as corners of its 6-vertex block (0-2 the
-    # source triangle, 3-5 its projection): the two ends, then the three side quads.
-    if slot == 0:
-        return wp.vec3i(2, 1, 0)
-    if slot == 1:
-        return wp.vec3i(3, 4, 5)
-    if slot == 2:
-        return wp.vec3i(0, 1, 4)
-    if slot == 3:
-        return wp.vec3i(1, 2, 5)
-    if slot == 4:
-        return wp.vec3i(2, 0, 3)
-    if slot == 5:
-        return wp.vec3i(4, 3, 0)
-    if slot == 6:
-        return wp.vec3i(5, 4, 1)
-    return wp.vec3i(3, 5, 2)
-
-
-@wp.func
 def write_prism_face(
     out_faces: wp.array[wp.int32], f: wp.int32, slot: wp.int32, flip: wp.bool
 ) -> None:
     # Template triangle ``slot`` of prism ``f``, offset into its block, into row ``8 f + slot``.
-    corners = prism_face_corners(slot) + wp.vec3i(6 * f, 6 * f, 6 * f)
+    # The 8-face template, as corners of the 6-vertex block (0-2 the source triangle, 3-5 its
+    # projection): the two ends, then the three side quads.
+    corners = wp.vec3i(3, 5, 2)
+    if slot == 0:
+        corners = wp.vec3i(2, 1, 0)
+    elif slot == 1:
+        corners = wp.vec3i(3, 4, 5)
+    elif slot == 2:
+        corners = wp.vec3i(0, 1, 4)
+    elif slot == 3:
+        corners = wp.vec3i(1, 2, 5)
+    elif slot == 4:
+        corners = wp.vec3i(2, 0, 3)
+    elif slot == 5:
+        corners = wp.vec3i(4, 3, 0)
+    elif slot == 6:
+        corners = wp.vec3i(5, 4, 1)
+    corners = corners + wp.vec3i(6 * f, 6 * f, 6 * f)
     write_corner_triple_reversible(
         out_faces, 8 * f + slot, corners[0], corners[1], corners[2], flip
     )
@@ -1543,28 +1536,6 @@ def parametric_canonical_key(
 
 
 @wp.func
-def parametric_triangle_keys(
-    t: wp.int32, n_u: wp.int32, n_v: wp.int32, gluing: wp.int32
-) -> wp.vec3i:
-    # The canonical keys of lattice triangle ``t``'s corners. Two triangles per lattice cell,
-    # wound against the ``(u, v)`` frame: triangle ``t`` below the cell count is that cell's
-    # ``(a, c, b)`` and the rest are ``(a, d, c)``, the order the host's two stacked
-    # ``column_stack`` blocks produce. Keys and vertex indices are in bijection, so a triangle with
-    # two equal keys is the degenerate one a pole cell carries.
-    n_cells = (n_u - 1) * (n_v - 1)
-    cell = t
-    if t >= n_cells:
-        cell = t - n_cells
-    i = cell // (n_v - 1)
-    j = cell % (n_v - 1)
-    key_a = parametric_canonical_key(i * n_v + j, n_u, n_v, gluing)
-    key_c = parametric_canonical_key((i + 1) * n_v + j + 1, n_u, n_v, gluing)
-    if t >= n_cells:
-        return wp.vec3i(key_a, parametric_canonical_key(i * n_v + j + 1, n_u, n_v, gluing), key_c)
-    return wp.vec3i(key_a, key_c, parametric_canonical_key((i + 1) * n_v + j, n_u, n_v, gluing))
-
-
-@wp.func
 def parametric_position(
     kind: wp.int32, u: wp.float32, v: wp.float32, n1: wp.float32, n2: wp.float32
 ) -> wp.vec3:
@@ -1644,23 +1615,6 @@ SIDE_RIGHT = wp.int32(8)
 
 
 @wp.func
-def sorted_count_less(
-    values: wp.array[wp.int32], begin: wp.int32, end: wp.int32, value: wp.int32
-) -> wp.int32:
-    # How many of the ascending ``values[begin:end]`` are below ``value`` (``searchsorted`` with
-    # ``side="left"``, relative to ``begin``), for a range that may be empty or end below ``value``.
-    left = begin
-    right = end
-    while left < right:
-        mid = (left + right) // 2
-        if values[mid] < value:
-            left = mid + 1
-        else:
-            right = mid
-    return left - begin
-
-
-@wp.func
 def lattice_row_before(row_j: wp.int32, i: wp.int32, j: wp.int32) -> wp.int32:
     # How many points of the lattice line ``j == row_j`` precede ``(i, j)`` in row-major order.
     return i + wp.where(row_j < j, 1, 0)
@@ -1727,18 +1681,6 @@ def parametric_vertex(
 
 
 @wp.func
-def on_pole_line(key: wp.int32, n_u: wp.int32, n_v: wp.int32, gluing: wp.int32) -> wp.bool:
-    i = key // n_v
-    j = key % n_v
-    return (
-        (glued(gluing, GLUE_POLE_J_LO) and j == 0)
-        or (glued(gluing, GLUE_POLE_J_HI) and j == n_v - 1)
-        or (glued(gluing, GLUE_POLE_I_LO) and i == 0)
-        or (glued(gluing, GLUE_POLE_I_HI) and i == n_u - 1)
-    )
-
-
-@wp.func
 def representative_sample(
     r: wp.int32,
     key: wp.int32,
@@ -1751,15 +1693,20 @@ def representative_sample(
     # ``numpy.unique``), the one the vertex is evaluated from. A pole anchor's representative is
     # the host's. Any other key is reached only through seams, so every sample reaching it is one of
     # its row in ``{i, n_u - 1 - i, n_u - 1, 0}`` and column in ``{j, n_v - 1 - j, n_v - 1, 0}``.
-    if on_pole_line(key, n_u, n_v, gluing):
+    i = key // n_v
+    j = key % n_v
+    if (
+        (glued(gluing, GLUE_POLE_J_LO) and j == 0)
+        or (glued(gluing, GLUE_POLE_J_HI) and j == n_v - 1)
+        or (glued(gluing, GLUE_POLE_I_LO) and i == 0)
+        or (glued(gluing, GLUE_POLE_I_HI) and i == n_u - 1)
+    ):
         anchor = ANCHOR_ORIGIN
         if key == n_v - 1:
             anchor = ANCHOR_J_HI
         elif key != 0:
             anchor = ANCHOR_I_HI
         return layout[PARAMETRIC_META_FIRST + anchor] == r
-    i = key // n_v
-    j = key % n_v
     rows = wp.vec4i(i, n_u - 1 - i, n_u - 1, 0)
     columns = wp.vec4i(j, n_v - 1 - j, n_v - 1, 0)
     for a in range(4):
@@ -1769,56 +1716,6 @@ def representative_sample(
                 if parametric_canonical_key(candidate, n_u, n_v, gluing) == key:
                     return False
     return True
-
-
-@wp.func
-def side_dead_before(
-    t: wp.int32, n_cells_u: wp.int32, n_cells_v: wp.int32, sides: wp.int32
-) -> wp.int32:
-    # How many triangles below ``t`` a pole side kills: cell ``(0, j)``'s ``(a, d, c)`` and cell
-    # ``(n_u - 2, j)``'s ``(a, c, b)`` for every non-corner ``j``, cell ``(i, 0)``'s ``(a, c, b)``
-    # and cell ``(i, n_v - 2)``'s ``(a, d, c)`` for every non-corner ``i``.
-    n_cells = n_cells_u * n_cells_v
-    count = wp.int32(0)
-    if (sides & SIDE_TOP) != 0:
-        count += wp.clamp(t - (n_cells + 1), 0, n_cells_v - 2)
-    if (sides & SIDE_BOTTOM) != 0:
-        count += wp.clamp(t - ((n_cells_u - 1) * n_cells_v + 1), 0, n_cells_v - 2)
-    if (sides & SIDE_LEFT) != 0:
-        count += wp.clamp((t + n_cells_v - 1) // n_cells_v - 1, 0, n_cells_u - 2)
-    if (sides & SIDE_RIGHT) != 0:
-        s = wp.max(t - n_cells - (n_cells_v - 1), 0)
-        count += wp.clamp((s + n_cells_v - 1) // n_cells_v - 1, 0, n_cells_u - 2)
-    return count
-
-
-@wp.func
-def parametric_point(
-    kind: wp.int32,
-    uv: wp.vec2,
-    n1: wp.float32,
-    n2: wp.float32,
-    amplitude: wp.float32,
-    x_variance: wp.float32,
-    y_variance: wp.float32,
-    layout: wp.array[wp.int32],
-    hills_begin: wp.int32,
-    n_hills: wp.int32,
-) -> wp.vec3:
-    # The surface point at ``uv``: a closed-form map, or the random height field's sum of bumps
-    # whose centres are packed into ``layout`` from ``hills_begin``.
-    if kind != SURFACE_RANDOM_HILLS:
-        return parametric_position(kind, uv[0], uv[1], n1, n2)
-    height = wp.float32(0.0)
-    for h in range(n_hills):
-        center = wp.vec2(
-            layout_float(layout, hills_begin + 2 * h), layout_float(layout, hills_begin + 2 * h + 1)
-        )
-        offset = uv - center
-        height += wp.exp(
-            -0.5 * (offset[0] * offset[0] / x_variance + offset[1] * offset[1] / y_variance)
-        )
-    return wp.vec3(uv[0], uv[1], amplitude * height)
 
 
 @wp.kernel
@@ -1851,7 +1748,7 @@ def parametric_mesh(
     # the vertex set and every rank are closed form: ``parametric_vertex`` numbers a key,
     # ``representative_sample`` picks the one sample each vertex is evaluated from (so a vertex
     # reached through a twisted seam and a collapsed pole is computed once, from one expression,
-    # bit-exact run to run), and ``side_dead_before`` with the explicit list ranks the surviving
+    # bit-exact run to run), and the side bits with the explicit list rank the surviving
     # triangles in the host's row order.
     r = wp.int32(wp.tid())
     n_lattice = n_u * n_v
@@ -1870,9 +1767,23 @@ def parametric_mesh(
         uv = wp.vec2(
             layout_float(layout, tables_begin + i), layout_float(layout, tables_begin + n_u + j)
         )
-        point = parametric_point(
-            kind, uv, n1, n2, amplitude, x_variance, y_variance, layout, hills_begin, n_hills
-        )
+        # A closed-form map, or the random height field's sum of bumps whose centres are packed
+        # into ``layout`` from ``hills_begin``.
+        point = wp.vec3()
+        if kind != SURFACE_RANDOM_HILLS:
+            point = parametric_position(kind, uv[0], uv[1], n1, n2)
+        else:
+            height = wp.float32(0.0)
+            for h in range(n_hills):
+                center = wp.vec2(
+                    layout_float(layout, hills_begin + 2 * h),
+                    layout_float(layout, hills_begin + 2 * h + 1),
+                )
+                offset = uv - center
+                height += wp.exp(
+                    -0.5 * (offset[0] * offset[0] / x_variance + offset[1] * offset[1] / y_variance)
+                )
+            point = wp.vec3(uv[0], uv[1], amplitude * height)
         out_vertices[parametric_vertex(key, n_u, n_v, gluing, hits)] = place_point(
             point, matrix, transform_mode
         )
@@ -1880,13 +1791,55 @@ def parametric_mesh(
     t = r - n_lattice
     n_cells_u = n_u - 1
     n_cells_v = n_v - 1
-    keys = parametric_triangle_keys(t, n_u, n_v, gluing)
+    # The canonical keys of lattice triangle ``t``'s corners. Two triangles per lattice cell,
+    # wound against the ``(u, v)`` frame: triangle ``t`` below the cell count is that cell's
+    # ``(a, c, b)`` and the rest are ``(a, d, c)``, the order the host's two stacked
+    # ``column_stack`` blocks produce. Keys and vertex indices are in bijection, so a triangle with
+    # two equal keys is the degenerate one a pole cell carries.
+    n_cells = n_cells_u * n_cells_v
+    cell = t
+    if t >= n_cells:
+        cell = t - n_cells
+    cell_i = cell // n_cells_v
+    cell_j = cell % n_cells_v
+    key_a = parametric_canonical_key(cell_i * n_v + cell_j, n_u, n_v, gluing)
+    key_c = parametric_canonical_key((cell_i + 1) * n_v + cell_j + 1, n_u, n_v, gluing)
+    keys = wp.vec3i()
+    if t >= n_cells:
+        keys = wp.vec3i(
+            key_a, parametric_canonical_key(cell_i * n_v + cell_j + 1, n_u, n_v, gluing), key_c
+        )
+    else:
+        keys = wp.vec3i(
+            key_a, key_c, parametric_canonical_key((cell_i + 1) * n_v + cell_j, n_u, n_v, gluing)
+        )
     if keys[0] == keys[1] or keys[1] == keys[2] or keys[2] == keys[0]:
         return
-    dead_end = dead_begin + layout[PARAMETRIC_META_N_DEAD]
-    dead_before = side_dead_before(
-        t, n_cells_u, n_cells_v, layout[PARAMETRIC_META_DEAD_SIDES]
-    ) + sorted_count_less(layout, dead_begin, dead_end, t)
+    # How many triangles below ``t`` a pole side kills: cell ``(0, j)``'s ``(a, d, c)`` and cell
+    # ``(n_u - 2, j)``'s ``(a, c, b)`` for every non-corner ``j``, cell ``(i, 0)``'s ``(a, c, b)``
+    # and cell ``(i, n_v - 2)``'s ``(a, d, c)`` for every non-corner ``i``.
+    sides = layout[PARAMETRIC_META_DEAD_SIDES]
+    dead_before = wp.int32(0)
+    if (sides & SIDE_TOP) != 0:
+        dead_before += wp.clamp(t - (n_cells + 1), 0, n_cells_v - 2)
+    if (sides & SIDE_BOTTOM) != 0:
+        dead_before += wp.clamp(t - ((n_cells_u - 1) * n_cells_v + 1), 0, n_cells_v - 2)
+    if (sides & SIDE_LEFT) != 0:
+        dead_before += wp.clamp((t + n_cells_v - 1) // n_cells_v - 1, 0, n_cells_u - 2)
+    if (sides & SIDE_RIGHT) != 0:
+        right_start = wp.max(t - n_cells - (n_cells_v - 1), 0)
+        dead_before += wp.clamp((right_start + n_cells_v - 1) // n_cells_v - 1, 0, n_cells_u - 2)
+    # Plus the explicit dead triangles below ``t``: a binary search of the ascending list (side
+    # "left"), which may be empty or end below ``t``.
+    left = dead_begin
+    right = dead_begin + layout[PARAMETRIC_META_N_DEAD]
+    while left < right:
+        mid = (left + right) // 2
+        if layout[mid] < t:
+            left = mid + 1
+        else:
+            right = mid
+    dead_before += left - dead_begin
     write_placed_triangle(
         out_faces,
         t - dead_before,
@@ -2146,106 +2099,6 @@ def cap_ring_start(ring: wp.int32) -> wp.int32:
     return wp.where(ring == 0, 0, 1 + 3 * ring * (ring - 1))
 
 
-@wp.func
-def cap_ring_of(vertex: wp.int32) -> wp.int32:
-    # Inverse of ``cap_ring_start`` for ``vertex >= 1``: the largest ``ring`` whose block starts at
-    # or before ``vertex``. Solving ``3 r^2 - 3 r + 1 <= v`` gives
-    # ``r <= (3 + sqrt(12 v - 3)) / 6``, and the two corrections below turn that float64 estimate
-    # into the exact integer -- each runs
-    # at most once, and they are what makes this safe at a ring count where the square root's last
-    # bit could land either side of a block boundary.
-    # Every literal carries its precision: a bare float literal is ``wp.float32`` in kernel scope
-    # and mixing one into a ``float64`` expression is a parse error.
-    estimate = (wp.float64(3.0) + wp.sqrt(wp.float64(12 * vertex - 3))) / wp.float64(6.0)
-    ring = wp.int32(estimate)
-    if ring < 1:
-        ring = 1
-    while cap_ring_start(ring + 1) <= vertex:
-        ring = ring + 1
-    while cap_ring_start(ring) > vertex:
-        ring = ring - 1
-    return ring
-
-
-@wp.func
-def cap_strip_of(face: wp.int32) -> wp.int32:
-    # Which ring-to-ring strip owns triangle ``face``. Strip ``r`` joins ring ``r - 1`` to ring
-    # ``r`` and contributes ``6 * r`` outward triangles followed by ``6 * (r - 1)`` inward ones, so
-    # the strips end at ``6 * r^2`` and strip ``r`` starts at ``6 * (r - 1)^2``. Same shape as
-    # ``cap_ring_of``: a float64 estimate and two at-most-once corrections.
-    strip = wp.int32(wp.sqrt(wp.float64(face) / wp.float64(6.0))) + 1
-    if strip < 1:
-        strip = 1
-    while 6 * strip * strip <= face:
-        strip = strip + 1
-    while 6 * (strip - 1) * (strip - 1) > face:
-        strip = strip - 1
-    return strip
-
-
-@wp.func
-def sphere_cap_vertex(
-    v: wp.int32, n_rings: wp.int32, angle: wp.float64, radius: wp.float64
-) -> wp.vec3:
-    # Vertex ``v`` of the concentric-ring cap lattice. Ring ``r`` sits at polar angle
-    # ``angle * r / n_rings`` and carries ``6 * r`` vertices evenly spaced in azimuth, so a thread
-    # recovers its own ring from its slot rather than being told: the whole lattice is a closed
-    # form in the vertex index, which is what lets it replace a host loop over rings whose cost was
-    # quadratic in the ring count.
-    #
-    # float64 throughout and stored to ``wp.vec3``, matching the host build this replaces: the
-    # rounding happens once, in the same place, at the store.
-    if v == 0:
-        return wp.vec3(0.0, 0.0, wp.float32(radius))
-    ring = cap_ring_of(v)
-    step = v - cap_ring_start(ring)
-
-    theta = angle * wp.float64(ring) / wp.float64(n_rings)
-    phi = wp.float64(2.0) * wp.float64(wp.PI) * wp.float64(step) / wp.float64(6 * ring)
-    ring_radius = radius * wp.sin(theta)
-    return wp.vec3(
-        wp.float32(ring_radius * wp.cos(phi)),
-        wp.float32(ring_radius * wp.sin(phi)),
-        wp.float32(radius * wp.cos(theta)),
-    )
-
-
-@wp.func
-def write_sphere_cap_face(f: wp.int32, out_faces: wp.array[wp.int32]) -> None:
-    # Triangle ``f`` of the cap. Strip ``r`` stitches ring ``r - 1`` to ring ``r``, and because the
-    # outer ring carries exactly one more vertex per sector than the inner one the strip is
-    # ``6 * r`` outward-pointing triangles (one per outer edge) followed by ``6 * (r - 1)``
-    # inward-pointing ones (one per inner edge), rather than an even fan. That is why the total
-    # lands on exactly ``6 * n_rings ** 2``, and it is the order the buffer is written in, so a
-    # thread's triangle is a closed form in its own index.
-    strip = cap_strip_of(f)
-    local = f - 6 * (strip - 1) * (strip - 1)
-
-    outer_base = cap_ring_start(strip)
-    inner_base = cap_ring_start(strip - 1)
-    outer_count = 6 * strip
-    # Ring 0 is the lone apex, not a ring of ``6 * 0`` vertices, so the inner ring of strip 1 has
-    # one member and every sector's inner index wraps onto it.
-    inner_count = 6 * (strip - 1)
-    if strip == 1:
-        inner_count = 1
-
-    base = 3 * f
-    if local < outer_count:
-        sector = local // strip
-        step = local % strip
-        out_faces[base + 0] = outer_base + local
-        out_faces[base + 1] = outer_base + (local + 1) % outer_count
-        out_faces[base + 2] = inner_base + (sector * (strip - 1) + step) % inner_count
-    else:
-        inner = local - outer_count
-        sector = inner // (strip - 1)
-        step = inner % (strip - 1)
-        out_faces[base + 0] = inner_base + inner
-        out_faces[base + 1] = outer_base + (sector * strip + step + 1) % outer_count
-        out_faces[base + 2] = inner_base + (inner + 1) % inner_count
-
-
 @wp.kernel
 def sphere_cap_mesh(
     n_rings: wp.int32,
@@ -2261,9 +2114,85 @@ def sphere_cap_mesh(
     # single ring is the one size where the vertices are the longer buffer.
     t = wp.int32(wp.tid())
     if t < out_vertices.shape[0]:
-        out_vertices[t] = sphere_cap_vertex(t, n_rings, angle, radius)
+        # Vertex ``t`` of the concentric-ring lattice. Ring ``r`` sits at polar angle
+        # ``angle * r / n_rings`` and carries ``6 * r`` vertices evenly spaced in azimuth, so a
+        # thread recovers its own ring from its slot rather than being told: the whole lattice is a
+        # closed form in the vertex index, which is what lets it replace a host loop over rings
+        # whose cost was quadratic in the ring count.
+        #
+        # float64 throughout and stored to ``wp.vec3``, matching the host build this replaces: the
+        # rounding happens once, in the same place, at the store.
+        if t == 0:
+            out_vertices[t] = wp.vec3(0.0, 0.0, wp.float32(radius))
+        else:
+            # The inverse of ``cap_ring_start`` for ``t >= 1``: the largest ``ring`` whose block
+            # starts at or before ``t``. Solving ``3 r^2 - 3 r + 1 <= t`` gives
+            # ``r <= (3 + sqrt(12 t - 3)) / 6``, and the two corrections below turn that float64
+            # estimate into the exact integer -- each runs at most once, and they are what makes
+            # this safe at a ring count where the square root's last bit could land either side of
+            # a block boundary. Every literal carries its precision: a bare float literal is
+            # ``wp.float32`` in kernel scope and mixing one into a ``float64`` expression is a
+            # parse error.
+            estimate = (wp.float64(3.0) + wp.sqrt(wp.float64(12 * t - 3))) / wp.float64(6.0)
+            ring = wp.int32(estimate)
+            if ring < 1:
+                ring = 1
+            while cap_ring_start(ring + 1) <= t:
+                ring = ring + 1
+            while cap_ring_start(ring) > t:
+                ring = ring - 1
+            ring_step = t - cap_ring_start(ring)
+
+            theta = angle * wp.float64(ring) / wp.float64(n_rings)
+            phi = wp.float64(2.0) * wp.float64(wp.PI) * wp.float64(ring_step) / wp.float64(6 * ring)
+            ring_radius = radius * wp.sin(theta)
+            out_vertices[t] = wp.vec3(
+                wp.float32(ring_radius * wp.cos(phi)),
+                wp.float32(ring_radius * wp.sin(phi)),
+                wp.float32(radius * wp.cos(theta)),
+            )
     if t < out_faces.shape[0] // 3:
-        write_sphere_cap_face(t, out_faces)
+        # Triangle ``t`` of the cap. Strip ``r`` stitches ring ``r - 1`` to ring ``r``, and because
+        # the outer ring carries exactly one more vertex per sector than the inner one the strip is
+        # ``6 * r`` outward-pointing triangles (one per outer edge) followed by ``6 * (r - 1)``
+        # inward-pointing ones (one per inner edge), rather than an even fan. That is why the total
+        # lands on exactly ``6 * n_rings ** 2``, and it is the order the buffer is written in, so a
+        # thread's triangle is a closed form in its own index.
+        #
+        # The strips end at ``6 * r^2`` and strip ``r`` starts at ``6 * (r - 1)^2``; the same shape
+        # as the ring search above: a float64 estimate and two at-most-once corrections.
+        strip = wp.int32(wp.sqrt(wp.float64(t) / wp.float64(6.0))) + 1
+        if strip < 1:
+            strip = 1
+        while 6 * strip * strip <= t:
+            strip = strip + 1
+        while 6 * (strip - 1) * (strip - 1) > t:
+            strip = strip - 1
+        local = t - 6 * (strip - 1) * (strip - 1)
+
+        outer_base = cap_ring_start(strip)
+        inner_base = cap_ring_start(strip - 1)
+        outer_count = 6 * strip
+        # Ring 0 is the lone apex, not a ring of ``6 * 0`` vertices, so the inner ring of strip 1
+        # has one member and every sector's inner index wraps onto it.
+        inner_count = 6 * (strip - 1)
+        if strip == 1:
+            inner_count = 1
+
+        base = 3 * t
+        if local < outer_count:
+            sector = local // strip
+            step = local % strip
+            out_faces[base + 0] = outer_base + local
+            out_faces[base + 1] = outer_base + (local + 1) % outer_count
+            out_faces[base + 2] = inner_base + (sector * (strip - 1) + step) % inner_count
+        else:
+            inner = local - outer_count
+            sector = inner // (strip - 1)
+            step = inner % (strip - 1)
+            out_faces[base + 0] = inner_base + inner
+            out_faces[base + 1] = outer_base + (sector * strip + step + 1) % outer_count
+            out_faces[base + 2] = inner_base + (inner + 1) % inner_count
 
 
 def _declare_block_dims() -> None:

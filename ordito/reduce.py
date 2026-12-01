@@ -791,7 +791,15 @@ def scatter_mean(
             inputs=[indices, counts],
             device=values.device,
         )
-    return _divided_by_counts(sums, counts)
+    # The sums divided in place by the counts, componentwise for a vector dtype.
+    if sums.size > 0:
+        mean_of_sum = (
+            kernel_scatter.scalar_mean_of_sum
+            if sums.dtype in (wp.float32, wp.float64)
+            else kernel_scatter.vector_mean_of_sum
+        )
+        wp.map(mean_of_sum, sums, counts, out=sums)
+    return sums
 
 
 def segment_mean(values: wp.array[DType], offsets: wp.array[wp.int32]) -> wp.array[DType]:
@@ -1110,18 +1118,6 @@ def _segment_sum(
     return _scatter_groups(kernels[1], values, offsets, offsets.size - 1, None)
 
 
-def _divided_by_counts(sums: wp.array[DType], counts: wp.array[wp.int32]) -> wp.array[DType]:
-    """Return ``sums`` divided in place by ``counts``, componentwise for a vector dtype."""
-    if sums.size > 0:
-        mean_of_sum = (
-            kernel_scatter.scalar_mean_of_sum
-            if sums.dtype in (wp.float32, wp.float64)
-            else kernel_scatter.vector_mean_of_sum
-        )
-        wp.map(mean_of_sum, sums, counts, out=sums)
-    return sums
-
-
 def _scatter_extrema(
     values: wp.array[DType],
     indices: wp.array[wp.int32],
@@ -1427,7 +1423,20 @@ def _sorted_quantile(array: odt.ArrayNdScalar, q: float, name: str) -> float:
         lower = n - 1
     fraction = rank - lower
     if _selects_order_statistics(array):
-        low, high = _selected_order_statistics(array, lower, fraction != 0.0)
+        # A radix select (``kernels/reduce.RADIX_SELECT_PASS``) rather than a sort: three digit
+        # passes of a 32-bit dtype's order-preserving keys, six of a 64-bit one. The next order
+        # statistic is the selected key again while its run of equals continues past the rank,
+        # else the smallest key above it (``RADIX_SELECT_SUCCESSOR``, one pass more); at an
+        # integral rank it repeats the first.
+        paired = fraction != 0.0
+        scratch = radix_select_scratch(array.device)
+        state = launch_radix_select(array, lower, paired, *scratch)
+        # Host readback: the selected key, its rank within its run of equals, the run's length and
+        # the smallest key above it (complemented) -- the answer.
+        key, within, run, successor = (int(value) for value in read_values(state, 0, 4))
+        next_key = key if not paired or within + 1 < run else UINT64_MAX - successor
+        low = _ordered_key_value(key, array.dtype)
+        high = _ordered_key_value(next_key, array.dtype)
     else:
         sorted_values = _sorted_copy(array)
         if fraction == 0.0:
@@ -1464,28 +1473,6 @@ def _selects_order_statistics(values: odt.ArrayNdScalar) -> bool:
     if wp.types.type_size_in_bytes(values.dtype) == 8:
         return _SELECT_FROM_64 <= n <= _SELECT_UP_TO
     return _SELECT_FROM_32 <= n <= _SELECT_UP_TO
-
-
-def _selected_order_statistics(
-    values: odt.ArrayNdScalar, rank: int, pair: bool
-) -> tuple[float, float]:
-    """
-    Return the ``rank``-th smallest of ``values`` and, when ``pair``, the next one, on CUDA.
-
-    A radix select (``kernels/reduce.RADIX_SELECT_PASS``) rather than a sort: three digit passes of
-    a 32-bit dtype's order-preserving keys, six of a 64-bit one. The next order statistic is the
-    selected key again while its run of equals continues past the rank, else the smallest key
-    above it (``RADIX_SELECT_SUCCESSOR``, one pass more). Taken where
-    [`_selects_order_statistics`][ordito.reduce._selects_order_statistics] says so. Without
-    ``pair`` the second value repeats the first.
-    """
-    scratch = radix_select_scratch(values.device)
-    state = launch_radix_select(values, rank, pair, *scratch)
-    # Host readback: the selected key, its rank within its run of equals, the run's length and the
-    # smallest key above it (complemented) -- the answer.
-    key, within, run, successor = (int(value) for value in read_values(state, 0, 4))
-    next_key = key if not pair or within + 1 < run else UINT64_MAX - successor
-    return _ordered_key_value(key, values.dtype), _ordered_key_value(next_key, values.dtype)
 
 
 def _ordered_key_value(key: int, dtype: object) -> float:
@@ -1705,7 +1692,14 @@ def _reduce_scalar(
     | tuple[float, float]
     | tuple[int, int]
 ):
-    _validate_scalar_array(array, spec, axis)
+    if int(array.size) == 0:
+        raise ValueError(f"{spec.name} requires a non-empty array.")
+    if array.ndim == 1 and axis is not None:
+        raise ValueError(f"{spec.name} requires axis=None for a 1D array.")
+    if array.ndim not in (1, 2):
+        raise ValueError(f"{spec.name} requires a 1D or 2D array.")
+    if array.ndim == 2 and axis is not None and axis not in (0, 1):
+        raise ValueError(f"{spec.name} requires axis to be 0, 1, or None for a 2D array.")
 
     if array.ndim == 2 and axis is not None:
         return _launch_axis_scalar(cast("odt.Array2dScalar", array), axis, spec)
@@ -1877,19 +1871,6 @@ def _launch_axis_scalar(
         tiled, dim=[n_out, n_tiles], inputs=[array, out], block_dim=TILE_1D, device=array.device
     )
     return cast(odt.Array1dScalar, out)
-
-
-def _validate_scalar_array(
-    array: odt.ArrayNdScalar, spec: _ScalarReduceSpec, axis: Literal[0, 1] | None
-) -> None:
-    if int(array.size) == 0:
-        raise ValueError(f"{spec.name} requires a non-empty array.")
-    if array.ndim == 1 and axis is not None:
-        raise ValueError(f"{spec.name} requires axis=None for a 1D array.")
-    if array.ndim not in (1, 2):
-        raise ValueError(f"{spec.name} requires a 1D or 2D array.")
-    if array.ndim == 2 and axis is not None and axis not in (0, 1):
-        raise ValueError(f"{spec.name} requires axis to be 0, 1, or None for a 2D array.")
 
 
 def _reduce_bool(

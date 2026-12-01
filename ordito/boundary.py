@@ -390,7 +390,25 @@ def boundary_loops_with_offsets(
     # One boundary detection for every edge view below; ``boundary_edges`` /
     # ``oriented_boundary_edges`` / ``boundary_vertex_indices`` would each redo the pairing.
     boundary = _boundary_halfedges(faces, n_vertices, mates)
-    flags = _boundary_defects(boundary, n_vertices)
+    # Count the boundary edges and flag whether their directed rows have an orientation seam or a
+    # pinch. With neither (an orientable surface with a manifold boundary) they are the cycles of a
+    # successor graph over the vertices; each defect breaks that differently and has its own walk:
+    #
+    # - A non-orientable seam: two boundary edges leave one vertex and ``succ[tail] = head`` drops
+    #   one silently (on the Moebius fixture one vertex of 78 has out-degree 2, and the vertex walk
+    #   returns 78 entries over 40 distinct vertices). The boundary is still 2-regular, so
+    #   ``_unoriented_boundary_cycles`` recovers it exactly.
+    # - A pinch point, where two loops meet at one vertex with four boundary incidences -- and, on
+    #   a consistently wound surface, two out-edges as well, so a pinch raises *both* flags. No
+    #   walk over vertices exists, but one over halfedges does: ``_pinched_boundary_cycles``.
+    #
+    # Conflating them is easy: an icosphere with every seventh face removed has pinch points but no
+    # orientability problem, and a gate reading only out-degree would send it down the undirected
+    # walk, which has nothing to offer a vertex of degree four. The degree census rides in the
+    # launch that flags the boundary halfedges (``kernels/boundary.mark_boundary_halfedges``) and
+    # its two bits come back in the one readback that sizes the boundary: the thread that pushes a
+    # vertex past its threshold learns so from the value its own ``wp.atomic_add`` returns.
+    flags = _flag_boundary_halfedges(boundary, census=n_vertices)
     if flags.n_edges == 0:
         return _launch.empty_packed(wp.int32, device)
     if flags.has_pinch:
@@ -503,43 +521,6 @@ def _split_at_pinches(
         device=device,
     )
     return new_flat, new_offsets
-
-
-def _boundary_defects(boundary: _BoundaryHalfedges, n_vertices: int) -> _BoundaryFlags:
-    """
-    Count the boundary edges and detect whether their directed rows have a seam or a pinch.
-
-    Returns the flagged boundary, whose ``has_seam`` and ``has_pinch`` say whether the rows have an
-    orientation seam and a pinch, and whose ``n_edges``
-    [`boundary_loops_with_offsets`][ordito.boundary.boundary_loops_with_offsets] reads.
-
-    They have neither on an orientable surface with a manifold boundary, which is what lets
-    [`boundary_loops_with_offsets`][ordito.boundary.boundary_loops_with_offsets] rank them as the
-    cycles of a successor graph over the vertices. The two defects break that differently and each
-    has its own walk:
-
-    - **A non-orientable seam.** The winding cannot be made consistent globally, so at the seam two
-      boundary edges leave the same vertex and ``succ[tail] = head`` drops one silently. On the
-      Moebius fixture, exactly one vertex of 78 has out-degree 2, and the walk that follows returns
-      78 entries over only 40 distinct vertices. The boundary is still 2-regular, so
-      [`_unoriented_boundary_cycles`][ordito.boundary._unoriented_boundary_cycles] recovers it
-      exactly.
-    - **A pinch point**, where two loops meet at one vertex, which then has four boundary
-      incidences -- and, on a consistently wound surface, two out-edges as well, so a pinch raises
-      *both* flags. No walk over vertices exists at all, but one over halfedges does:
-      [`_pinched_boundary_cycles`][ordito.boundary._pinched_boundary_cycles].
-
-    Conflating them is easy: an icosphere with every seventh face removed has pinch points but no
-    orientability problem, and a gate reading only out-degree would send it down the undirected
-    walk, which has nothing to offer a vertex of degree four.
-
-    No pass and no readback of its own: the degree census rides in the launch that flags the
-    boundary halfedges (``kernels/boundary.mark_boundary_halfedges``), and its two bits come back
-    in the one readback that sizes the boundary. Neither flag needs a pass over the *vertices*:
-    only a boundary vertex ever has a non-zero degree, and the thread that pushes one past its
-    threshold learns so from the value its own ``wp.atomic_add`` returns.
-    """
-    return _flag_boundary_halfedges(boundary, census=n_vertices)
 
 
 def _pinched_boundary_cycles(

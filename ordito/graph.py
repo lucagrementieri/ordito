@@ -1012,8 +1012,33 @@ def _ranked_successor_cycles(
         and node_count >= _COMPACT_SUCCESSORS_FROM
         and node_count >= _COMPACT_SUCCESSORS_RATIO * m
     ):
-        tails, next_node, node_values = _compact_successor_table(tails, next_node, node_values)
-        node_count = next_node.size
+        # Restate the table over its listed nodes, numbered by rank, with each rank's output value
+        # (``node_values`` of its node, or the node): a rank is monotone in its node
+        # (``kernels/graph.compact_successor_table``), so ranking the result writes what ranking
+        # the original would, in the same order.
+        n_words = (node_count + 31) // 32
+        bits, word_ranks = _launch.carve_typed(
+            ((wp.uint32, n_words), (wp.int32, n_words)), device, zeroed=True
+        )
+        _launch.launch(
+            kernel_graph.mark_tail_bits,
+            dim=m,
+            inputs=[tails],
+            outputs=[bits, word_ranks],
+            device=device,
+        )
+        # The set bits' word counts, scanned in place into ``bit_rank``'s table.
+        _launch.array_scan(word_ranks, word_ranks, inclusive=True)
+        compact_tails, compact_next, compact_values = _launch.carve(wp.int32, [m, m, m], device)
+        _launch.launch(
+            kernel_graph.compact_successor_table,
+            dim=m,
+            inputs=[tails, next_node, bits, word_ranks, node_values],
+            outputs=[compact_tails, compact_next, compact_values],
+            device=device,
+        )
+        tails, next_node, node_values = compact_tails, compact_next, compact_values
+        node_count = m
     hops, rounds = kernel_graph.pointer_jump_schedule(max_length)
     # The ranking's windows and, past one round, their ping-pong partner, and per cycle start
     # ``(1, length)``, accumulated by the last round and scanned in place: one allocation.
@@ -1046,9 +1071,34 @@ def _ranked_successor_cycles(
             device=device,
         )
     else:
-        windows = _closed_cycle_rounds(
-            tails, next_node, mode, pair, cycle_counts, node_count, hops, rounds
+        # The pointer-jumping rounds, ping-ponging the windows through ``pair``; the last round
+        # accumulates ``cycle_counts``.
+        _launch.launch(
+            kernel_graph.closed_cycle_windows,
+            dim=m,
+            inputs=[tails, next_node, hops, mode, windows, cycle_counts if rounds == 1 else None],
+            device=device,
         )
+        if rounds > 1:
+            spare = _launch.view(pair, node_count, 2 * node_count)
+            window = hops
+            for r in range(1, rounds):
+                _launch.launch(
+                    kernel_graph.closed_cycle_jump,
+                    dim=m,
+                    inputs=[
+                        tails,
+                        windows,
+                        window,
+                        hops,
+                        mode,
+                        spare,
+                        cycle_counts if r == rounds - 1 else None,
+                    ],
+                    device=device,
+                )
+                windows, spare = spare, windows
+                window *= hops
         _launch.array_scan(cycle_counts, out_array=cycle_counts, inclusive=True)
     # Sizes both outputs: the cycle count and the ranked node count, in one read, with the
     # caller's flag beside them when it has one.
@@ -1077,97 +1127,11 @@ def _ranked_successor_cycles(
 
 
 # A successor table this long, and this many times its listed nodes, is ranked over those nodes
-# alone (``_compact_successor_table``): the ranking's windows and cycle counts are ``32`` bytes a
-# table node, and a boundary walk lists a few thousand of a mesh's millions of halfedges. Below
-# the length the four launches the compaction adds outweigh what it saves.
+# alone (the compaction in ``_ranked_successor_cycles``): the ranking's windows and cycle counts
+# are ``32`` bytes a table node, and a boundary walk lists a few thousand of a mesh's millions of
+# halfedges. Below the length the four launches the compaction adds outweigh what it saves.
 _COMPACT_SUCCESSORS_FROM = 1 << 22
 _COMPACT_SUCCESSORS_RATIO = 4
-
-
-def _compact_successor_table(
-    tails: wp.array[wp.int32], next_node: wp.array[wp.int32], node_values: wp.array[wp.int32] | None
-) -> tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32]]:
-    """
-    Restate a successor table over its listed nodes, numbered by rank, with the values to write.
-
-    Returns the renumbered ``tails``, the ``(m,)`` table over them and each rank's output value
-    (``node_values`` of its node, or the node), so ``CYCLE_NODES`` ranking of the result writes
-    what ranking the original would, in the same order: a rank is monotone in its node
-    (``kernels/graph.compact_successor_table``).
-    """
-    device = tails.device
-    m = tails.size
-    node_count = next_node.size
-    n_words = (node_count + 31) // 32
-    bits, word_ranks = _launch.carve_typed(
-        ((wp.uint32, n_words), (wp.int32, n_words)), device, zeroed=True
-    )
-    _launch.launch(
-        kernel_graph.mark_tail_bits,
-        dim=m,
-        inputs=[tails],
-        outputs=[bits, word_ranks],
-        device=device,
-    )
-    # The set bits' word counts, scanned in place into ``bit_rank``'s table.
-    _launch.array_scan(word_ranks, word_ranks, inclusive=True)
-    compact_tails, compact_next, values = _launch.carve(wp.int32, [m, m, m], device)
-    _launch.launch(
-        kernel_graph.compact_successor_table,
-        dim=m,
-        inputs=[tails, next_node, bits, word_ranks, node_values],
-        outputs=[compact_tails, compact_next, values],
-        device=device,
-    )
-    return compact_tails, compact_next, values
-
-
-def _closed_cycle_rounds(
-    tails: wp.array[wp.int32],
-    next_node: wp.array[wp.int32],
-    mode: int,
-    pair: wp.array[wp.vec3i],
-    cycle_counts: wp.array[wp.vec2i],
-    node_count: int,
-    hops: int,
-    rounds: int,
-) -> wp.array[wp.vec3i]:
-    """
-    Run ``_ranked_successor_cycles``' pointer-jumping rounds, returning the finished windows.
-
-    ``pair`` holds the windows and, past one round, their ping-pong partner; the last round
-    accumulates ``cycle_counts``.
-    """
-    device = tails.device
-    m = tails.size
-    windows = _launch.view(pair, 0, node_count)
-    _launch.launch(
-        kernel_graph.closed_cycle_windows,
-        dim=m,
-        inputs=[tails, next_node, hops, mode, windows, cycle_counts if rounds == 1 else None],
-        device=device,
-    )
-    if rounds > 1:
-        spare = _launch.view(pair, node_count, 2 * node_count)
-        window = hops
-        for r in range(1, rounds):
-            _launch.launch(
-                kernel_graph.closed_cycle_jump,
-                dim=m,
-                inputs=[
-                    tails,
-                    windows,
-                    window,
-                    hops,
-                    mode,
-                    spare,
-                    cycle_counts if r == rounds - 1 else None,
-                ],
-                device=device,
-            )
-            windows, spare = spare, windows
-            window *= hops
-    return windows
 
 
 def shortest_path_envelope(

@@ -268,49 +268,6 @@ def emit_interior_row_block(
         slot += block_sum(kept)
 
 
-@wp.func
-def interior_row_count_and_rhs(
-    offsets: wp.array[wp.int32],
-    columns: wp.array[wp.int32],
-    values: wp.array[wp.float64],
-    fixed_mask: wp.array[wp.bool],
-    fixed_values: wp.array2d[wp.float64],
-    scale: wp.float64,
-    load: wp.array2d[wp.float64],
-    i: wp.int32,
-    ri: wp.int32,
-    out_counts: wp.array[wp.int32],
-    out_rhs: wp.array2d[wp.float64],
-) -> None:
-    # Free row ``i``'s (compact row ``ri``) count and right-hand side in ``interior_row_counts``,
-    # by one lane.
-    #
-    # A free row every one of whose columns is pinned counts 0 and becomes an *empty* CSR row, not a
-    # dropped one -- the scan of these counts is what keeps the row offsets in step.
-    out_counts[ri] = interior_kept(offsets, columns, fixed_mask, i)
-    # The thread owns row ``ri`` of ``out_rhs`` exclusively, so a single register accumulator and
-    # write suffice per right-hand-side column.
-    #
-    # The nest re-reads the row once per right-hand side, which looks like an ``n_rhs``-fold read
-    # amplification worth inverting (scan the row once into an ``n_rhs``-wide register vector).
-    # Measured before building it, and it is not: this kernel is launched **once** per
-    # ``min_quad_with_fixed``, one of fifteen launches in the solve, and ``n_rhs`` is **1** for the
-    # default call -- so the inner loop runs a single iteration and there is nothing to invert. The
-    # callers that pass more are ``lscm`` (2) and a vector-valued ``harmonic`` (3), where the whole
-    # pass is still one launch against a conjugate-gradient solve whose iteration count dominates. A
-    # register vector would also need a compile-time ``MAX_RHS`` cap, which is a new documented
-    # limitation bought for nothing.
-    #
-    # ``scale`` multiplies ``Q`` as it is read (``-1`` extracts ``-L`` from a Laplacian with no
-    # negated copy; ``scale * q`` is exact for that), and an optional full-length ``load`` row --
-    # ``None`` reads as zero rows -- seeds the accumulator, so a linear term ``b_u`` is compacted in
-    # this launch rather than a scatter of its own. A right-hand-side row past either array's own
-    # row count reads that array as zero.
-    interior_rhs_row(
-        offsets, columns, values, fixed_mask, fixed_values, scale, load, i, ri, out_rhs
-    )
-
-
 @wp.kernel
 def interior_row_counts(
     offsets: wp.array[wp.int32],
@@ -349,10 +306,30 @@ def interior_row_counts(
         if csr_row_long(offsets, i):
             found = 1
             continue
-        interior_row_count_and_rhs(
-            offsets, columns, values, fixed_mask, fixed_values, scale, load, i, ri, out_counts,
-            out_rhs,
-        )  # fmt: skip
+        # A free row every one of whose columns is pinned counts 0 and becomes an *empty* CSR row,
+        # not a dropped one -- the scan of these counts is what keeps the row offsets in step.
+        out_counts[ri] = interior_kept(offsets, columns, fixed_mask, i)
+        # The thread owns row ``ri`` of ``out_rhs`` exclusively, so a single register accumulator
+        # and write suffice per right-hand-side column.
+        #
+        # The nest re-reads the row once per right-hand side, which looks like an ``n_rhs``-fold
+        # read amplification worth inverting (scan the row once into an ``n_rhs``-wide register
+        # vector). Measured before building it, and it is not: this kernel is launched **once**
+        # per ``min_quad_with_fixed``, one of fifteen launches in the solve, and ``n_rhs`` is **1**
+        # for the default call -- so the inner loop runs a single iteration and there is nothing
+        # to invert. The callers that pass more are ``lscm`` (2) and a vector-valued ``harmonic``
+        # (3), where the whole pass is still one launch against a conjugate-gradient solve whose
+        # iteration count dominates. A register vector would also need a compile-time ``MAX_RHS``
+        # cap, which is a new documented limitation bought for nothing.
+        #
+        # ``scale`` multiplies ``Q`` as it is read (``-1`` extracts ``-L`` from a Laplacian with no
+        # negated copy; ``scale * q`` is exact for that), and an optional full-length ``load`` row
+        # -- ``None`` reads as zero rows -- seeds the accumulator, so a linear term ``b_u`` is
+        # compacted in this launch rather than a scatter of its own. A right-hand-side row past
+        # either array's own row count reads that array as zero.
+        interior_rhs_row(
+            offsets, columns, values, fixed_mask, fixed_values, scale, load, i, ri, out_rhs
+        )
     if block_sum(found) == 0:
         return
     for r in range(rows):
@@ -847,19 +824,6 @@ def csr_row_diagonal_block(
     return block_sum(diagonal), block_sum(off_sum)
 
 
-@wp.func
-def jacobi_row_block(
-    offsets: wp.array[wp.int32],
-    columns: wp.array[wp.int32],
-    values: wp.array[wp.Float],
-    i: wp.int32,
-    lane: wp.int32,
-) -> tuple[wp.Float, wp.Float]:
-    # ``jacobi_row`` by a whole block (``csr_row_diagonal_block``; every lane must call it).
-    diagonal, off_sum = csr_row_diagonal_block(offsets, columns, values, i, lane)
-    return inverse_or_one(diagonal), dominance_ratio(diagonal, off_sum)
-
-
 @wp.kernel
 def jacobi_dominance_bound(
     offsets: wp.array[wp.int32],
@@ -902,7 +866,8 @@ def jacobi_dominance_bound(
     # ``min_quad_with_fixed`` driven with a raw ``cotmatrix``.
     #
     # A long row (``csr_row_long``, a fan's hub) is left to the whole block after the lanes' pass
-    # (``jacobi_row_block``), so a block without one pays one reduction.
+    # (``jacobi_row`` with the row's sums by ``csr_row_diagonal_block``, every lane calling it), so
+    # a block without one pays one reduction.
     block, lane = wp.tid()
     base, count = block_chunk(offsets.shape[0] - 1, block, rows_per_block)
     if count <= 0:
@@ -923,7 +888,9 @@ def jacobi_dominance_bound(
         for k in range(count):
             i = base + k
             if csr_row_long(offsets, i):
-                inverse, ratio = jacobi_row_block(offsets, columns, values, i, lane)
+                diagonal, off_sum = csr_row_diagonal_block(offsets, columns, values, i, lane)
+                inverse = inverse_or_one(diagonal)
+                ratio = dominance_ratio(diagonal, off_sum)
                 if lane == 0:
                     if write_inverse != 0:
                         out_inverse_diagonal[i] = inverse

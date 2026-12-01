@@ -1902,28 +1902,22 @@ def curve_cell(code: wp.int64, bits: wp.int32, curve: wp.int32) -> wp.vec3i:
 
 
 @wp.func
-def lattice_cell_1024(point: wp.vec3, lower: wp.vec3, inv_extent: wp.vec3) -> wp.vec3i:
-    # ``point``'s cell of the 1024^3 lattice over the box from ``lower`` with
-    # ``inv_extent = 1023 / (upper - lower)`` per axis (``morton_frame``); a point outside the box
-    # clamps onto its face.
-    q = wp.cw_mul(point - lower, inv_extent)
-    return wp.vec3i(
-        wp.int32(wp.clamp(q[0], 0.0, 1023.0)),
-        wp.int32(wp.clamp(q[1], 0.0, 1023.0)),
-        wp.int32(wp.clamp(q[2], 0.0, 1023.0)),
-    )
-
-
-@wp.func
 def point_curve_code(
     point: wp.vec3, lower: wp.vec3, inv_extent: wp.vec3, curve: wp.int32
 ) -> wp.int32:
     # The 30-bit index along ``curve`` (``curve_index``) of ``point``'s cell of the 1024^3 lattice
-    # over the box (``lattice_cell_1024``, framed by ``morton_frame``). Sorting points by it puts
+    # over the box from ``lower`` with ``inv_extent = 1023 / (upper - lower)`` per axis (framed by
+    # ``morton_frame``); a point outside the box clamps onto its face. Sorting points by it puts
     # spatial neighbours next to each other; a Hilbert run is a more compact patch than a Morton
     # one. Every point key goes through it: ``point_curve_keys`` (``_common.space_filling_order``)
     # and the kernels keying a point they form in the thread.
-    return wp.int32(curve_index(lattice_cell_1024(point, lower, inv_extent), 10, curve))
+    q = wp.cw_mul(point - lower, inv_extent)
+    cell = wp.vec3i(
+        wp.int32(wp.clamp(q[0], 0.0, 1023.0)),
+        wp.int32(wp.clamp(q[1], 0.0, 1023.0)),
+        wp.int32(wp.clamp(q[2], 0.0, 1023.0)),
+    )
+    return wp.int32(curve_index(cell, 10, curve))
 
 
 @wp.func
@@ -2724,14 +2718,6 @@ STAGED_CHUNK = wp.int32(16)
 
 
 @wp.func
-def staged_chunk(staged_next: wp.array[wp.int32]) -> wp.int32:
-    # A fresh chunk of the pool, or -1 once it is spent.
-    n_chunks = staged_next.shape[0] - 1
-    taken = wp.atomic_add(staged_next, n_chunks, wp.int32(1))
-    return wp.where(taken < n_chunks, taken, wp.int32(-1))
-
-
-@wp.func
 def first_staged_chunk(staged_next: wp.array[wp.int32], walk: wp.int32) -> wp.int32:
     # Walk ``walk``'s first chunk, or -1 when it stages nothing.
     return wp.where(walk < staged_next.shape[0] - 1, walk, wp.int32(-1))
@@ -2752,7 +2738,10 @@ def stage_point(
     if chunk >= wp.int32(0):
         slot = index % STAGED_CHUNK
         if slot == 0 and index > 0:
-            following = staged_chunk(staged_next)
+            # A fresh chunk of the pool, or -1 once it is spent.
+            n_chunks = staged_next.shape[0] - 1
+            taken = wp.atomic_add(staged_next, n_chunks, wp.int32(1))
+            following = wp.where(taken < n_chunks, taken, wp.int32(-1))
             staged_next[chunk] = following
             chunk = following
         if chunk >= wp.int32(0):
@@ -2884,28 +2873,22 @@ def or_counted_bit(
 
 
 @wp.func
-def nth_set_bit(word: wp.uint32, n: wp.int32) -> wp.int32:
-    # The position of ``word``'s ``n``-th set bit (from 0, lowest first); ``word`` holds more than
-    # ``n``.
-    remaining = n
-    position = wp.int32(0)
-    for b in range(32):
-        if (word >> wp.uint32(b)) & wp.uint32(1) != wp.uint32(0):
-            if remaining == 0:
-                position = b
-            remaining -= 1
-    return position
-
-
-@wp.func
 def nth_bit_position(
     words: wp.array[wp.uint32], word_ranks: wp.array[wp.int32], n: wp.int32
 ) -> wp.int32:
     # The position of the ``n``-th set bit of a bitmask (from 0, in position order): the first word
     # whose inclusive rank (``word_ranks``, ``bit_rank``'s) passes ``n``, then the bit within it.
     w = wp.lower_bound(word_ranks, n + 1)
-    before = word_ranks[w] - native_popcount32(words[w])
-    return (w << 5) + nth_set_bit(words[w], n - before)
+    word = words[w]
+    # Then the position of ``word``'s ``remaining``-th set bit (from 0, lowest first).
+    remaining = n - (word_ranks[w] - native_popcount32(word))
+    position = wp.int32(0)
+    for b in range(32):
+        if (word >> wp.uint32(b)) & wp.uint32(1) != wp.uint32(0):
+            if remaining == 0:
+                position = b
+            remaining -= 1
+    return (w << 5) + position
 
 
 @wp.func
@@ -3309,12 +3292,6 @@ FLOAT_SCAN_CHUNK = 2048
 FLOAT_SCAN_BLOCK_DIM = 256
 
 
-@wp.func
-def float_scan_chunk_end(n: wp.int32, chunk: wp.int32) -> wp.int32:
-    # Index, within its tile, of the last element of ``chunk`` in a length-``n`` input.
-    return wp.min(n - chunk * FLOAT_SCAN_CHUNK, FLOAT_SCAN_CHUNK) - 1
-
-
 @wp.kernel
 def float_scan_single_chunk(values: wp.array[wp.float32], out_scan: wp.array[wp.float32]) -> None:
     # The whole scan when the input fits one chunk: ``float_scan_chunks`` with a zero offset, and
@@ -3331,7 +3308,9 @@ def float_scan_chunk_totals(values: wp.array[wp.float32], out_totals: wp.array[w
     scanned = wp.tile_scan_inclusive(
         wp.tile_load(values, shape=FLOAT_SCAN_CHUNK, offset=chunk * FLOAT_SCAN_CHUNK)
     )
-    total = wp.tile_extract(scanned, float_scan_chunk_end(values.shape[0], chunk))
+    # The chunk's last element, within its tile.
+    last = wp.min(values.shape[0] - chunk * FLOAT_SCAN_CHUNK, FLOAT_SCAN_CHUNK) - 1
+    total = wp.tile_extract(scanned, last)
     if lane == 0:
         out_totals[chunk] = total
 

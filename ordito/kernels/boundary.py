@@ -38,17 +38,6 @@ LOOP_SUM_BLOCK = 64
 
 
 @wp.func
-def boundary_halfedge_pair(
-    faces: wp.array[wp.int32], sort_pair: wp.bool, h: wp.int32
-) -> tuple[wp.int32, wp.int32]:
-    # Halfedge ``h``'s row of ``edges.faces_to_edges``: its directed pair, ascending when
-    # ``sort_pair`` -- read off ``faces``, so no ``(3F, 2)`` table is built or read.
-    if sort_pair:
-        return edge_endpoints(faces, h)
-    return halfedge_endpoints(faces, h)
-
-
-@wp.func
 def is_boundary_mate(mate: wp.int32) -> wp.bool:
     # A halfedge alone on its edge: the boundary rule every kernel here reads off the mates.
     return mate == HALFEDGE_MATE_BOUNDARY
@@ -158,20 +147,6 @@ def mark_sorted_boundary_halfedges(
     )
 
 
-@wp.func
-def store_boundary_row(
-    faces: wp.array[wp.int32],
-    sort_pair: wp.bool,
-    h: wp.int32,
-    row: wp.int32,
-    out_edges: wp.array2d[wp.int32],
-):
-    # Boundary halfedge ``h``'s ``boundary_halfedge_pair`` as row ``row`` of ``out_edges``.
-    a, b = boundary_halfedge_pair(faces, sort_pair, h)
-    out_edges[row, 0] = a
-    out_edges[row, 1] = b
-
-
 @wp.kernel
 def emit_boundary_edges(
     words: wp.array[wp.uint32],
@@ -182,11 +157,20 @@ def emit_boundary_edges(
     out_edges: wp.array2d[wp.int32],
 ) -> None:
     # The boundary rows straight off ``mark_boundary_halfedges``' ranked bits, launched over the set
-    # bits (``launched_set_bit``): each boundary halfedge's row (``boundary_halfedge_pair``) stored
-    # at its rank, so the rows come in ascending halfedge index, with no sort.
+    # bits (``launched_set_bit``): each boundary halfedge's row stored at its rank, so the rows come
+    # in ascending halfedge index, with no sort. A halfedge's row is its ``edges.faces_to_edges``
+    # row: its directed pair, ascending when ``sort_pair`` -- read off ``faces``, so no ``(3F, 2)``
+    # table is built or read.
     h, slot, flagged = launched_set_bit(words, word_ranks, wp.int32(wp.tid()), by_rank)
     if flagged:
-        store_boundary_row(faces, sort_pair, h, slot, out_edges)
+        a = wp.int32(0)
+        b = wp.int32(0)
+        if sort_pair:
+            a, b = edge_endpoints(faces, h)
+        else:
+            a, b = halfedge_endpoints(faces, h)
+        out_edges[slot, 0] = a
+        out_edges[slot, 1] = b
 
 
 @wp.func

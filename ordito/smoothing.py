@@ -105,7 +105,7 @@ _SMOOTH_REGION_MULTIGRID_SHIFT = 5.0
 
 # The V-cycle form's ``L_ff`` also lifts its diagonal by ``lead`` times ``D`` on the first free
 # ring (the free vertices with a fixed neighbour), times ``decay`` every ring inward for
-# ``kernels/smoothing.RIM_RINGS`` rings (``rim_lift``), per weighting as ``(lead, decay)``.
+# ``kernels/smoothing.RIM_RINGS`` rings (the rim lift), per weighting as ``(lead, decay)``.
 # ``L_ff⁻¹ D² L_ff⁻¹`` inverts the free rows' square but not the rim's own rows, which clamp the
 # surface across the rim; their absence sets an iteration floor that grows with the region even
 # under exact solves (lucy's top 5 %, unit: 81-87), and the stiffened band stands in for them,
@@ -380,9 +380,31 @@ def filter_laplacian(
     if n == 0 or iterations == 0:
         return _launch.clone(vertices)
     if method == "pyvista":
-        return _gauss_seidel_passes(
-            vertices, faces, lamb, iterations, volume_constraint, edge_angle, rim_smoothing
+        # In-place sweeps over VTK's stencils, in ``float64``. The volume rescale reads every
+        # vertex after a whole sweep, so with the constraint on the sweeps run one at a time;
+        # without it they all run in one schedule, where a vertex starts its next sweep as soon as
+        # its neighbours allow.
+        stencil = _umbrella_stencils(
+            vertices, faces, edge_angle, rim_smoothing, crowded_slides=True
         )
+        positions = _as_vec3d(vertices)
+        factor = wp.float64(lamb)
+        if not volume_constraint:
+            _gauss_seidel_sweeps(positions, stencil, factor, iterations)
+            return _as_vec3(positions)
+        constraint = _anchored_volume_constraint(positions, vertices, faces)
+        out = _launch.empty(n, dtype=wp.vec3, device=device)
+        # Every sweep runs the first one's schedule, so the later ones issue its waves and read
+        # nothing. Recording it costs the first sweep's waves 5-14 %, so a single sweep does not.
+        waves = None
+        for index in range(iterations):
+            waves = _gauss_seidel_sweeps(
+                positions, stencil, factor, 1, waves, record=iterations > 1
+            )
+            _apply_volume_constraint(
+                constraint, positions, out=out if index == iterations - 1 else None
+            )
+        return out
 
     operator = _resolved_operator(vertices, faces, laplacian_operator, region=region)
     coeff = wp.float64(lamb)
@@ -442,7 +464,32 @@ def filter_laplacian(
         # The fixed-point step count past its cap, or an operator that is not a contraction: solve
         # the assembled system instead, with a Krylov method that does not need it symmetric --
         # conjugate gradient on this system diverges on a mesh with a boundary at a large ``lamb``.
-        system = _build_implicit_system(operator, lamb, n, device)
+        # ``nnz_sync()``, never ``operator.nnz``: after ``bsr_from_triplets`` the ``nnz`` field is
+        # a stale cache holding the triplet *capacity* it was handed, duplicates included, and
+        # only a ``nnz_sync()`` repairs it (no other operation does, so whether ``nnz`` reads
+        # correctly depends on unrelated earlier code). The uniform default is duplicate-free so
+        # the two agree there, but a caller-supplied ``cotmatrix`` operator can overshoot it, and
+        # that gap in these ``wp.empty`` buffers would reach ``bsr_from_triplets`` uninitialized.
+        # Out-of-range garbage indices are dropped silently, but any landing in ``[0, n)``
+        # accumulate a garbage value into a real entry. One host readback per call, not per pass.
+        nnz = operator.nnz_sync()
+        rows, cols, vals = od.array.triplet_buffers(nnz + n, wp.float64, device)
+        _launch.launch(
+            kernel_smoothing.implicit_laplacian_triplets,
+            dim=n,
+            inputs=[
+                operator.offsets,
+                operator.columns,
+                operator.values,
+                wp.float64(lamb),
+                wp.int32(nnz),
+                rows,
+                cols,
+                vals,
+            ],
+            device=device,
+        )
+        system = od.array.csr_from_triplets(n, n, rows, cols, vals)
         preconditioner = wpl.preconditioner(system, "diag")
         components = _component_columns(n, device)
         solutions = _component_columns(n, device)
@@ -581,73 +628,6 @@ def _implicit_fixed_point_pass(
                 outputs=[target],
                 device=positions.device,
             )
-
-
-def _build_implicit_system(
-    operator: odt.BsrMatrix[wp.float32], lamb: float, n: int, device: wp.DeviceLike
-) -> odt.BsrMatrix[wp.float64]:
-    # ``nnz_sync()``, never ``operator.nnz``: after ``bsr_from_triplets`` the ``nnz`` field is a
-    # stale cache holding the triplet *capacity* it was handed, duplicates included, and only a
-    # ``nnz_sync()`` repairs it (no other operation does, so whether ``nnz`` reads correctly depends
-    # on unrelated earlier code). The uniform default is duplicate-free so the two agree there, but
-    # a caller-supplied ``cotmatrix`` operator can overshoot it, and that gap in these ``wp.empty``
-    # buffers would reach ``bsr_from_triplets`` uninitialized. Out-of-range garbage indices are
-    # dropped silently, but any landing in ``[0, n)`` accumulate a garbage value into a real entry.
-    # One host readback per call, not per pass.
-    nnz = operator.nnz_sync()
-    n_triplets = nnz + n
-    rows, cols, vals = od.array.triplet_buffers(n_triplets, wp.float64, device)
-    _launch.launch(
-        kernel_smoothing.implicit_laplacian_triplets,
-        dim=n,
-        inputs=[
-            operator.offsets,
-            operator.columns,
-            operator.values,
-            wp.float64(lamb),
-            wp.int32(nnz),
-            rows,
-            cols,
-            vals,
-        ],
-        device=device,
-    )
-    return od.array.csr_from_triplets(n, n, rows, cols, vals)
-
-
-def _gauss_seidel_passes(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    lamb: float,
-    iterations: int,
-    volume_constraint: bool,
-    edge_angle: float,
-    rim_smoothing: bool,
-) -> wp.array[wp.vec3]:
-    """
-    ``filter_laplacian(method="pyvista")``: in-place sweeps over VTK's stencils, in ``float64``.
-
-    The volume rescale reads every vertex after a whole sweep, so with the constraint on the
-    sweeps run one at a time; without it they all run in one schedule, where a vertex starts its
-    next sweep as soon as its neighbours allow.
-    """
-    stencil = _umbrella_stencils(vertices, faces, edge_angle, rim_smoothing, crowded_slides=True)
-    positions = _as_vec3d(vertices)
-    factor = wp.float64(lamb)
-    if not volume_constraint:
-        _gauss_seidel_sweeps(positions, stencil, factor, iterations)
-        return _as_vec3(positions)
-    constraint = _anchored_volume_constraint(positions, vertices, faces)
-    out = _launch.empty(vertices.size, dtype=wp.vec3, device=vertices.device)
-    # Every sweep runs the first one's schedule, so the later ones issue its waves and read nothing.
-    # Recording it costs the first sweep's waves 5-14 %, so a single sweep does not.
-    waves = None
-    for index in range(iterations):
-        waves = _gauss_seidel_sweeps(positions, stencil, factor, 1, waves, record=iterations > 1)
-        _apply_volume_constraint(
-            constraint, positions, out=out if index == iterations - 1 else None
-        )
-    return out
 
 
 def _gauss_seidel_sweeps(
@@ -1409,7 +1389,27 @@ def equalize_triangle_areas(
         if vertex_faces is not None
         else od.adjacency.vertex_face_adjacency(faces, n_vertices=n_vertices)
     )
-    mask = _without_boundary_vertices(vertices, faces, mask, (vf_indices, offsets))
+    # ``mask`` (every vertex when ``None``) less the boundary vertices. A boundary vertex's
+    # incident triangles form an open fan, whose summed area is not invariant under any motion of
+    # that vertex, so the per-vertex minimum collapses the fan toward the neighbouring rim instead
+    # of evening it out (in the tangent plane, a vertex with one incident triangle is sent onto the
+    # line of its opposite edge, which can be arbitrarily far away). The vertices are held instead;
+    # their incident triangles are still evened out by the interior vertices around them. Cleared
+    # straight off the halfedge mates: the boundary needs no index list, so nothing is scanned or
+    # read back, and a closed mesh pays one launch that clears nothing.
+    mates = od.halfedge.halfedge_mates(faces, n_vertices, vertex_faces=(vf_indices, offsets))
+    mask = (
+        _launch.full(n_vertices, True, dtype=wp.bool, device=device)
+        if mask is None
+        else _launch.clone(mask)
+    )
+    _launch.launch(
+        kernel_boundary.write_boundary_vertices,
+        dim=mates.size,
+        inputs=[mates, faces, False],
+        outputs=[mask],
+        device=device,
+    )
 
     def equalize_pass(src: wp.array[wp.vec3], dst: wp.array[wp.vec3]) -> None:
         _launch.launch(
@@ -1450,41 +1450,6 @@ def equalize_triangle_areas(
         )
 
     return _float32_passes(vertices, iterations, equalize_pass, equalize_serial)
-
-
-def _without_boundary_vertices(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    region: wp.array[wp.bool] | None,
-    vertex_faces: tuple[wp.array[wp.int32], wp.array[wp.int32]],
-) -> wp.array[wp.bool]:
-    """
-    ``region`` (every vertex when ``None``) less the boundary vertices.
-
-    A boundary vertex's incident triangles form an open fan, whose summed area is not invariant
-    under any motion of that vertex, so the per-vertex minimum collapses the fan toward the
-    neighbouring rim instead of evening it out (in the tangent plane, a vertex with one incident
-    triangle is sent onto the line of its opposite edge, which can be arbitrarily far away). The
-    vertices are held instead; their incident triangles are still evened out by the interior
-    vertices around them.
-    """
-    n_vertices = vertices.size
-    # Cleared straight off the halfedge mates: the boundary needs no index list, so nothing is
-    # scanned or read back, and a closed mesh pays one launch that clears nothing.
-    mates = od.halfedge.halfedge_mates(faces, n_vertices, vertex_faces=vertex_faces)
-    movable = (
-        _launch.full(n_vertices, True, dtype=wp.bool, device=vertices.device)
-        if region is None
-        else _launch.clone(region)
-    )
-    _launch.launch(
-        kernel_boundary.write_boundary_vertices,
-        dim=mates.size,
-        inputs=[mates, faces, False],
-        outputs=[movable],
-        device=vertices.device,
-    )
-    return movable
 
 
 def relax_keep_volume(
@@ -1976,8 +1941,12 @@ def filter_taubin(
         if recompute
         else _resolved_operator(vertices, faces, laplacian_operator, region=region)
     )
-    # The recomputed rows are formed inside the pass, so the region's weights scale its step there.
-    step_weights = _region_weights(region) if recompute and region is not None else None
+    # The recomputed rows are formed inside the pass, so the region's weights scale its step there:
+    # the region as ``wp.float32`` weights in ``[0, 1]`` (a mask to 0 and 1).
+    step_weights = None
+    if recompute and region is not None:
+        step_weights = _launch.empty(region.size, dtype=wp.float32, device=region.device)
+        _launch.map(kernel_smoothing.region_step_weight, region, out=step_weights)
     # The recompute path reassembles the operator every pass from *moved* positions, but over
     # connectivity that never changes -- so its sparsity is built once here and every pass only
     # writes the weights.
@@ -2128,8 +2097,38 @@ def filter_windowed_sinc(
     if n == 0 or iterations == 0:
         return _launch.clone(vertices)
     device = vertices.device
-    coefficients, normalized = _windowed_sinc_coefficients(iterations, pass_band)
-    if not normalized:
+    # The Nuttall-windowed ideal low-pass filter's Chebyshev coefficients, its cut-off shifted by a
+    # Newton search until the filter passes ``pass_band`` to within ``1e-3`` (at most 500 steps); a
+    # degree-1 filter has no offset to search. VTK's ``CoefficientsWorker``, term for term.
+    theta = math.acos(1.0 - 0.5 * pass_band)
+    span = math.pi / (iterations + 1)
+    window = [
+        0.355768
+        + 0.487396 * math.cos(i * span)
+        + 0.144232 * math.cos(2.0 * i * span)
+        + 0.012604 * math.cos(3.0 * i * span)
+        for i in range(iterations + 1)
+    ]
+    cosines = [1.0, 1.0 - 0.5 * pass_band] + [math.cos(i * theta) for i in range(2, iterations + 1)]
+    sigma = 0.0
+    coefficients: list[float] = []
+    response = 0.0
+    for _ in range(500):
+        coefficients = [window[0] * (theta + sigma) / math.pi] + [
+            2.0 * window[i] * math.sin(i * (theta + sigma)) / (i * math.pi)
+            for i in range(1, iterations + 1)
+        ]
+        derivative = [0.0] * (iterations + 1)
+        if iterations > 1:
+            derivative[iterations - 2] = 2.0 * (iterations - 1) * coefficients[iterations - 1]
+        for i in range(iterations - 3, -1, -1):
+            derivative[i] = derivative[i + 2] + 2.0 * (i + 1) * coefficients[i + 1]
+        response = sum(c * t for c, t in zip(coefficients, cosines, strict=True))
+        slope = sum(d * t for d, t in zip(derivative, cosines, strict=True))
+        if iterations == 1 or abs(response - 1.0) < 1e-3:
+            break
+        sigma -= (response - 1.0) / slope
+    if not abs(response - 1.0) < 1e-3:
         warnings.warn(
             f"no offset makes the windowed-sinc filter pass {pass_band} at {iterations} "
             "iterations; it is applied unnormalized",
@@ -2160,45 +2159,6 @@ def filter_windowed_sinc(
         )
         x0, x1, x2 = x1, x2, x0
     return od.array.astype(total, wp.vec3)
-
-
-def _windowed_sinc_coefficients(iterations: int, pass_band: float) -> tuple[list[float], bool]:
-    """
-    Return the filter's Chebyshev coefficients and whether its pass-band offset converged.
-
-    The Nuttall-windowed ideal low-pass filter's coefficients, its cut-off shifted by a Newton
-    search until the filter passes ``pass_band`` to within ``1e-3`` (at most 500 steps); a
-    degree-1 filter has no offset to search. VTK's ``CoefficientsWorker``, term for term.
-    """
-    theta = math.acos(1.0 - 0.5 * pass_band)
-    span = math.pi / (iterations + 1)
-    window = [
-        0.355768
-        + 0.487396 * math.cos(i * span)
-        + 0.144232 * math.cos(2.0 * i * span)
-        + 0.012604 * math.cos(3.0 * i * span)
-        for i in range(iterations + 1)
-    ]
-    cosines = [1.0, 1.0 - 0.5 * pass_band] + [math.cos(i * theta) for i in range(2, iterations + 1)]
-    sigma = 0.0
-    coefficients: list[float] = []
-    response = 0.0
-    for _ in range(500):
-        coefficients = [window[0] * (theta + sigma) / math.pi] + [
-            2.0 * window[i] * math.sin(i * (theta + sigma)) / (i * math.pi)
-            for i in range(1, iterations + 1)
-        ]
-        derivative = [0.0] * (iterations + 1)
-        if iterations > 1:
-            derivative[iterations - 2] = 2.0 * (iterations - 1) * coefficients[iterations - 1]
-        for i in range(iterations - 3, -1, -1):
-            derivative[i] = derivative[i + 2] + 2.0 * (i + 1) * coefficients[i + 1]
-        response = sum(c * t for c, t in zip(coefficients, cosines, strict=True))
-        slope = sum(d * t for d, t in zip(derivative, cosines, strict=True))
-        if iterations == 1 or abs(response - 1.0) < 1e-3:
-            break
-        sigma -= (response - 1.0) / slope
-    return coefficients, abs(response - 1.0) < 1e-3
 
 
 def _umbrella_stencils(
@@ -3994,13 +3954,24 @@ def _solve_region_fixed_rim(
             device=device,
         )
     system = _csr_matrix(n_free, region.pattern_offsets, region.pattern_columns, values)
+    multigrid_from = (
+        _FIXED_RIM_MULTIGRID_FROM_CPU
+        if wp.get_device(device).is_cpu
+        else _FIXED_RIM_MULTIGRID_FROM_CUDA
+    )
+    if n_free >= multigrid_from:
+        rim_preconditioner = "multigrid"
+    elif n_free >= _FIXED_RIM_CHEBYSHEV_FROM:
+        rim_preconditioner = "chebyshev"
+    else:
+        rim_preconditioner = "diag"
     twl.solve_spd_columns(
         system,
         odt.as_array2d(rhs, wp.float64),
         odt.as_array2d(sol, wp.float64),
         tol=twl.CG_TOLERANCE,
         maxiter=10 * n_free,
-        preconditioner=_fixed_rim_preconditioner(n_free, device),
+        preconditioner=rim_preconditioner,
     )
     out = _launch.empty(n, dtype=wp.vec3, device=device)
     _launch.launch(
@@ -4011,18 +3982,6 @@ def _solve_region_fixed_rim(
         device=device,
     )
     return out
-
-
-def _fixed_rim_preconditioner(n_free: int, device: wp.DeviceLike) -> str:
-    """Return the fixed-rim solve's preconditioner for a region of ``n_free`` free vertices."""
-    multigrid_from = (
-        _FIXED_RIM_MULTIGRID_FROM_CPU
-        if wp.get_device(device).is_cpu
-        else _FIXED_RIM_MULTIGRID_FROM_CUDA
-    )
-    if n_free >= multigrid_from:
-        return "multigrid"
-    return "chebyshev" if n_free >= _FIXED_RIM_CHEBYSHEV_FROM else "diag"
 
 
 def _solve_region_smooth(
@@ -4514,8 +4473,22 @@ def smooth_region_boundary(
     # The vertex masks in one zeroed allocation: the region's vertices, its rim band before the
     # band's isolated components are dropped, and the pinned vertices.
     inside, band, fixed_mask = _launch.carve(wp.bool, (n_vertices,) * 3, device, zeroed=True)
-    _mark_incident_vertices(faces, region, inside)
-    free = _region_rim_vertices(faces, region, inside, band)
+    _launch.launch(
+        kernel_selection.mark_incident_vertices,
+        dim=faces.size // 3,
+        inputs=[faces, region, inside],
+        device=faces.device,
+    )
+    # The band touching both a selected and an unselected face: the vertices free to move. A
+    # connected component lying entirely in the band is dropped from it: with no vertex pinned, the
+    # harmonic system over that component has nothing to interpolate and is singular.
+    _launch.launch(
+        kernel_smoothing.mark_band_vertices,
+        dim=region.size,
+        inputs=[faces, region, inside, band],
+        device=faces.device,
+    )
+    free = od.selection.exclude_fully_selected_components(faces, band, inside.size)
     field = _launch.empty((1, n_vertices), dtype=wp.float64, device=device)
     _launch.map(kernel_smoothing.band_pins, free, inside, out=[fixed_mask, field[0]])
 
@@ -4615,40 +4588,6 @@ def _band_pattern(
         device=device,
     )
     return pattern_offsets, columns
-
-
-def _mark_incident_vertices(
-    faces: wp.array[wp.int32], region: wp.array[wp.bool], mask: wp.array[wp.bool]
-) -> None:
-    """Mark in the zeroed ``mask`` the vertices touched by at least one selected face."""
-    _launch.launch(
-        kernel_selection.mark_incident_vertices,
-        dim=faces.size // 3,
-        inputs=[faces, region, mask],
-        device=faces.device,
-    )
-
-
-def _region_rim_vertices(
-    faces: wp.array[wp.int32],
-    region: wp.array[wp.bool],
-    inside: wp.array[wp.bool],
-    band: wp.array[wp.bool],
-) -> wp.array[wp.bool]:
-    """
-    Mark the band touching both a selected and an unselected face: the vertices free to move.
-
-    ``band`` is zeroed scratch the band is marked in. A connected component lying entirely in the
-    band is dropped from it: with no vertex pinned, the harmonic system over that component has
-    nothing to interpolate and is singular.
-    """
-    _launch.launch(
-        kernel_smoothing.mark_band_vertices,
-        dim=region.size,
-        inputs=[faces, region, inside, band],
-        device=faces.device,
-    )
-    return od.selection.exclude_fully_selected_components(faces, band, inside.size)
 
 
 def filter_scalar_laplacian(
@@ -5992,13 +5931,6 @@ def _region_operator(
         device=device,
     )
     return od.array.bsr_from_csr(n, int(operator.ncol), offsets, columns, values)
-
-
-def _region_weights(region: wp.array[wp.bool] | wp.array[wp.float32]) -> wp.array[wp.float32]:
-    """Convert a filter's ``region`` to ``wp.float32`` weights in ``[0, 1]`` (a mask to 0 and 1)."""
-    weights = _launch.empty(region.size, dtype=wp.float32, device=region.device)
-    _launch.map(kernel_smoothing.region_step_weight, region, out=weights)
-    return weights
 
 
 def _check_region(

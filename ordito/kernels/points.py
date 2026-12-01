@@ -161,67 +161,54 @@ SCATTER_PRINCIPAL_AXES = wp.int32(3)
 
 
 @wp.func
-def write_fit_line(m: wp.mat33, out_axis: wp.array[wp.vec3]) -> None:
-    # gram matrix of the (uncentred) points: M = sum_j outer(x_j, x_j)
-    # the singular values / right singular vectors of M match the squared
-    # singular values / right singular vectors of the (n, 3) point matrix.
-    u, sigma, _v = wp.svd3(m)
-    # axis = sum_i S_i * rsv_i, where S_i = sqrt(sigma_i) are the point singular values and the
-    # right singular vectors are the columns of u -- i.e. exactly the matrix-vector product
-    # u * (S_0, S_1, S_2). ``wp.sqrt`` is scalar-only, so the weight vector is built explicitly.
-    axis = u * wp.vec3(wp.sqrt(sigma[0]), wp.sqrt(sigma[1]), wp.sqrt(sigma[2]))
-    out_axis[0] = wp.normalize(axis)
-
-
-@wp.func
-def write_fit_plane(m: wp.mat33, centroid: wp.vec3, out_plane: wp.array[wp.vec3]) -> None:
-    # One output buffer rather than two, because both entries cross to the host together and a
-    # readback costs far more than the row of it that is read: slot 0 is the normal, slot 1 the
-    # centroid, in the order ``fit_plane`` returns them.
-    #
-    # plane origin is the centroid of the point set; the covariance matrix of
-    # the centred points was accumulated into m.
-    u, _sigma, _v = wp.svd3(m)
-    # normal is the singular vector with the smallest singular value
-    # (svd3 returns singular values in descending order: last column of u).
-    out_plane[0] = wp.normalize(mat33_column(u, 2))
-    out_plane[1] = centroid
-
-
-@wp.func
-def write_principal_axes(m: wp.mat33, centroid: wp.vec3, out_frame: wp.array[wp.vec3]) -> None:
-    # One ``(5,)`` output buffer rather than three, because all three results cross to the host
-    # together: rows 0-2 are the rotation's rows, row 3 the eigenvalues, row 4 the centroid --
-    # the order ``principal_axes`` returns them in. One readback of five rows is several times
-    # cheaper than three readbacks of one.
-    # ``wp.svd3`` returns singular values in descending order, so the columns of ``u`` are the
-    # principal axes from widest to narrowest. The rows of the result are those axes, which is the
-    # convention that makes ``rotation * p`` the coordinates of ``p`` in the principal frame.
-    u, sigma, _v = wp.svd3(m)
-    axis0 = wp.normalize(mat33_column(u, 0))
-    axis1 = wp.normalize(mat33_column(u, 1))
-    # Take the third axis from the cross product rather than from ``u``: that forces a proper
-    # rotation (determinant +1) whatever sign convention the SVD chose, so the frame is always
-    # right-handed and only the first two signs are free.
-    axis2 = wp.cross(axis0, axis1)
-    out_frame[0] = axis0
-    out_frame[1] = axis1
-    out_frame[2] = axis2
-    out_frame[3] = sigma
-    out_frame[4] = centroid
-
-
-@wp.func
 def write_scatter_fit(
     finish: wp.int32, m: wp.mat33, centroid: wp.vec3, out_frame: wp.array[wp.vec3]
 ) -> None:
     # The fit ``finish`` names, from the summed scatter matrix ``m`` about ``centroid``.
     if finish == SCATTER_FIT_LINE:
-        write_fit_line(m, out_frame)
+        # gram matrix of the (uncentred) points: M = sum_j outer(x_j, x_j)
+        # the singular values / right singular vectors of M match the squared
+        # singular values / right singular vectors of the (n, 3) point matrix.
+        u, sigma, _v = wp.svd3(m)
+        # axis = sum_i S_i * rsv_i, where S_i = sqrt(sigma_i) are the point singular values and
+        # the right singular vectors are the columns of u -- i.e. exactly the matrix-vector product
+        # u * (S_0, S_1, S_2). ``wp.sqrt`` is scalar-only, so the weight vector is built
+        # explicitly.
+        axis = u * wp.vec3(wp.sqrt(sigma[0]), wp.sqrt(sigma[1]), wp.sqrt(sigma[2]))
+        out_frame[0] = wp.normalize(axis)
     elif finish == SCATTER_FIT_PLANE:
-        write_fit_plane(m, centroid, out_frame)
+        # One output buffer rather than two, because both entries cross to the host together and a
+        # readback costs far more than the row of it that is read: slot 0 is the normal, slot 1
+        # the centroid, in the order ``fit_plane`` returns them.
+        #
+        # plane origin is the centroid of the point set; the covariance matrix of
+        # the centred points was accumulated into m.
+        u, _sigma, _v = wp.svd3(m)
+        # normal is the singular vector with the smallest singular value
+        # (svd3 returns singular values in descending order: last column of u).
+        out_frame[0] = wp.normalize(mat33_column(u, 2))
+        out_frame[1] = centroid
     elif finish == SCATTER_PRINCIPAL_AXES:
-        write_principal_axes(m, centroid, out_frame)
+        # One ``(5,)`` output buffer rather than three, because all three results cross to the
+        # host together: rows 0-2 are the rotation's rows, row 3 the eigenvalues, row 4 the
+        # centroid -- the order ``principal_axes`` returns them in. One readback of five rows is
+        # several times cheaper than three readbacks of one.
+        # ``wp.svd3`` returns singular values in descending order, so the columns of ``u`` are the
+        # principal axes from widest to narrowest. The rows of the result are those axes, which is
+        # the convention that makes ``rotation * p`` the coordinates of ``p`` in the principal
+        # frame.
+        u, sigma, _v = wp.svd3(m)
+        axis0 = wp.normalize(mat33_column(u, 0))
+        axis1 = wp.normalize(mat33_column(u, 1))
+        # Take the third axis from the cross product rather than from ``u``: that forces a proper
+        # rotation (determinant +1) whatever sign convention the SVD chose, so the frame is always
+        # right-handed and only the first two signs are free.
+        axis2 = wp.cross(axis0, axis1)
+        out_frame[0] = axis0
+        out_frame[1] = axis1
+        out_frame[2] = axis2
+        out_frame[3] = sigma
+        out_frame[4] = centroid
 
 
 @wp.kernel
@@ -325,35 +312,6 @@ def centered_covariance(
             write_scatter_fit(finish, grand, centroid_from_sum(center, center_divisor), out_frame)
 
 
-@wp.func
-def fold_block_scatters(
-    lane: wp.int32,
-    block_sums: wp.array[wp.spatial_vector],
-    block_scatters: wp.array[wp.mat33],
-    n: wp.int32,
-) -> tuple[wp.vec3, wp.mat33]:
-    # The last block's merge of ``centered_scatter``'s rows (Chan, Golub and LeVeque's pairwise
-    # update, all pairs at once): the point sum ``S``, and the scatter about the mean ``m`` as
-    # ``sum_b M_b + n_b (m_b - m)(m_b - m)^T``, block ``b`` holding ``n_b`` points with mean
-    # ``m_b`` and scatter ``M_b`` about it. Every term is positive semi-definite, so nothing
-    # cancels: as accurate as centring every point on ``m``, without the pass that finds ``m``
-    # first. ``m_b - m`` is formed from the sums of the points less the shared shift (each row's
-    # second half), whose rounding is relative to the cloud's extent: from the raw sums it is
-    # relative to the cloud's distance from the origin, and cost a cloud centred at 1e3 six times
-    # the error. The raw sums are added as ``fold_block_totals`` adds ``point_sum``'s, in the same
-    # fixed order, so ``S`` repeats ``point_sum``'s bits.
-    n_blocks = block_sums.shape[0]
-    sums = block_sum(sum_strided_rows(lane, block_sums, 0, 1, n_blocks, wp.spatial_vector()))
-    mean = spatial_tail(sums) / wp.float32(n)
-    between = wp.mat33()
-    for b in range(lane, n_blocks, wp.block_dim()):
-        count = wp.float32(wp.min(n - b * ITEMS_PER_BLOCK_1D, ITEMS_PER_BLOCK_1D))
-        d = spatial_tail(block_sums[b]) / count - mean
-        between += count * wp.outer(d, d)
-    within = sum_strided_rows(lane, block_scatters, 0, 1, n_blocks, wp.mat33())
-    return spatial_head(sums), block_sum(within) + block_sum(between)
-
-
 @wp.kernel
 def centered_scatter(
     points: wp.array[wp.vec3],
@@ -369,7 +327,7 @@ def centered_scatter(
     # needs its centre before it starts, a ``point_sum`` launch of its own. Here each block centres
     # its chunk on the chunk's own mean (``chunk_point_sums`` then ``outer_sum_chunk``, two block
     # folds) and stores its sums and scatter in its rows; the block drawing the last ``int32``
-    # ticket merges them (``fold_block_scatters``) and writes ``scatter / divisor`` to
+    # ticket merges them and writes ``scatter / divisor`` to
     # ``out_cov[0]`` (``finish == SCATTER_ONLY``) or the fit ``finish`` names to ``out_frame``.
     # The rows are added in a fixed order under either ``ordito.config`` setting: the merge is not
     # a sum an ``atomic_add`` could form. The shared shift is the first point. ``ticket`` arrives
@@ -388,7 +346,27 @@ def centered_scatter(
         block_scatters[chunk] = scatter
     if last_atomic_block(lane, ticket, block_sums.shape[0]) == 0:
         return
-    total, m = fold_block_scatters(lane, block_sums, block_scatters, n)
+    # The last block's merge of the rows (Chan, Golub and LeVeque's pairwise update, all pairs at
+    # once): the point sum ``S``, and the scatter about the mean ``m`` as
+    # ``sum_b M_b + n_b (m_b - m)(m_b - m)^T``, block ``b`` holding ``n_b`` points with mean
+    # ``m_b`` and scatter ``M_b`` about it. Every term is positive semi-definite, so nothing
+    # cancels: as accurate as centring every point on ``m``, without the pass that finds ``m``
+    # first. ``m_b - m`` is formed from the sums of the points less the shared shift (each row's
+    # second half), whose rounding is relative to the cloud's extent: from the raw sums it is
+    # relative to the cloud's distance from the origin, and cost a cloud centred at 1e3 six times
+    # the error. The raw sums are added as ``fold_block_totals`` adds ``point_sum``'s, in the same
+    # fixed order, so ``S`` repeats ``point_sum``'s bits.
+    n_blocks = block_sums.shape[0]
+    all_sums = block_sum(sum_strided_rows(lane, block_sums, 0, 1, n_blocks, wp.spatial_vector()))
+    mean = spatial_tail(all_sums) / wp.float32(n)
+    between = wp.mat33()
+    for b in range(lane, n_blocks, wp.block_dim()):
+        count = wp.float32(wp.min(n - b * ITEMS_PER_BLOCK_1D, ITEMS_PER_BLOCK_1D))
+        d = spatial_tail(block_sums[b]) / count - mean
+        between += count * wp.outer(d, d)
+    within = sum_strided_rows(lane, block_scatters, 0, 1, n_blocks, wp.mat33())
+    total = spatial_head(all_sums)
+    m = block_sum(within) + block_sum(between)
     if lane == 0:
         if finish == SCATTER_ONLY:
             out_cov[0] = m / divisor
@@ -607,49 +585,41 @@ def cloud_neighbor(
 
 
 @wp.func
-def cloud_normal(
-    points: wp.array[wp.vec3],
-    neighbor_idx: wp.array2d[wp.int32],
-    normals: wp.array[wp.vec3],
-    p: wp.int32,
-) -> wp.vec3d:
-    # Point ``p``'s unit normal: the caller's, when ``normals`` is not empty, else
-    # geometry-central's -- the smallest left singular vector of the neighbours' offsets from the
-    # point, uncentred -- signed by the SHOT rule (``shot_oriented``), where the reference's sign
-    # is whatever its SVD returns.
-    if normals.shape[0] > 0:
-        return wp.normalize(wp.vec3d(normals[p]))
-    center = wp.vec3d(points[p])
-    scatter = wp.mat33d()
-    kept = wp.int32(0)
-    for j in range(neighbor_idx.shape[1]):
-        q = cloud_neighbor(neighbor_idx, p, p, j, kept)
-        if q >= 0:
-            kept += 1
-            offset = wp.vec3d(points[q]) - center
-            scatter += wp.outer(offset, offset)
-    u, _sigma, _vt = wp.svd3(scatter)
-    normal = wp.normalize(wp.vec3d(u[0, 2], u[1, 2], u[2, 2]))
-    valid = wp.float32(0.0)
-    for j in range(neighbor_idx.shape[1]):
-        if neighbor_idx[p, j] >= 0:
-            valid += 1.0
-    signed = shot_oriented(points, neighbor_idx, p, to_vec3(normal), valid)
-    return wp.where(wp.dot(to_vec3d(signed), normal) < wp.float64(0.0), -normal, normal)
-
-
-@wp.func
 def cloud_frame(
     points: wp.array[wp.vec3],
     neighbor_idx: wp.array2d[wp.int32],
     normals: wp.array[wp.vec3],
     p: wp.int32,
 ) -> tuple[wp.vec3d, wp.vec3d, wp.vec3d]:
-    # Point ``p``'s tangent frame ``(basis_x, basis_y, normal)``: ``cloud_normal`` and
+    # Point ``p``'s tangent frame ``(basis_x, basis_y, normal)``: its unit normal and
     # geometry-central's ``buildTangentBasis`` of it (``predicates.plane_basis``, ``basis_y``
     # normalized as the reference normalizes it). Shared by the stars and the heat solver's frames
     # (``heat.point_cloud_frames``), so the stars are built in the frames the solver reports.
-    normal = cloud_normal(points, neighbor_idx, normals, p)
+    #
+    # The normal is the caller's, when ``normals`` is not empty, else geometry-central's -- the
+    # smallest left singular vector of the neighbours' offsets from the point, uncentred -- signed
+    # by the SHOT rule (``shot_oriented``), where the reference's sign is whatever its SVD returns.
+    normal = wp.vec3d()
+    if normals.shape[0] > 0:
+        normal = wp.normalize(wp.vec3d(normals[p]))
+    else:
+        center = wp.vec3d(points[p])
+        scatter = wp.mat33d()
+        kept = wp.int32(0)
+        for j in range(neighbor_idx.shape[1]):
+            q = cloud_neighbor(neighbor_idx, p, p, j, kept)
+            if q >= 0:
+                kept += 1
+                offset = wp.vec3d(points[q]) - center
+                scatter += wp.outer(offset, offset)
+        u, _sigma, _vt = wp.svd3(scatter)
+        unsigned = wp.normalize(wp.vec3d(u[0, 2], u[1, 2], u[2, 2]))
+        valid = wp.float32(0.0)
+        for j in range(neighbor_idx.shape[1]):
+            if neighbor_idx[p, j] >= 0:
+                valid += 1.0
+        signed = shot_oriented(points, neighbor_idx, p, to_vec3(unsigned), valid)
+        normal = wp.where(wp.dot(to_vec3d(signed), unsigned) < wp.float64(0.0), -unsigned, unsigned)
     basis_x, basis_y = plane_basis(normal)
     return basis_x, wp.normalize(basis_y), normal
 
@@ -1267,20 +1237,28 @@ def laplacian_point_pass(
         out_points[v] = p
 
 
-@wp.func
-def weighted_mean_and_scatter(
+@wp.kernel
+def mls_projection(
     points: wp.array[wp.vec3],
     neighbor_idx: wp.array2d[wp.int32],
-    v: wp.int32,
     inverse_squared_scale: wp.float32,
-) -> tuple[wp.vec3, wp.mat33, wp.float32]:
-    # ``neighborhood_mean_and_scatter`` with each entry weighted by
-    # ``exp(-|p_nb - p_v|^2 * inverse_squared_scale)``, Open3D's ``SmoothMLS`` Gaussian: the
-    # weighted mean, the weighted (unnormalized) scatter about it and the count of valid entries.
-    # A zero scale weighs every entry ``1``. Kept apart from the unweighted helper, which every
-    # other per-point fit calls, so those pay no ``exp`` per entry; that is all the two differ by.
-    k = neighbor_idx.shape[1]
+    out_points: wp.array[wp.vec3],
+    out_normals: wp.array[wp.vec3],
+) -> None:
+    # Open3D's ``SmoothMLS``: the point projected onto the plane through its row's weighted
+    # centroid, normal to the weighted scatter's weakest axis, and that axis as its normal (signed
+    # by the SHOT rule). A row of fewer than three entries keeps its point, with the ``(0, 0, 1)``
+    # fallback normal ``estimate_point_normals`` gives. The decomposition is ``float64``, as in
+    # ``point_frames``.
+    #
+    # The row's statistics are ``neighborhood_mean_and_scatter``'s with each entry weighted by
+    # ``exp(-|p_nb - p_v|^2 * inverse_squared_scale)``, the ``SmoothMLS`` Gaussian: the weighted
+    # mean, the weighted (unnormalized) scatter about it and the count of valid entries. A zero
+    # scale weighs every entry ``1``. Kept apart from the unweighted helper, which every other
+    # per-point fit calls, so those pay no ``exp`` per entry; that is all the two differ by.
+    v = wp.int32(wp.tid())
     p = points[v]
+    k = neighbor_idx.shape[1]
     mean = wp.vec3(0.0, 0.0, 0.0)
     total = wp.float32(0.0)
     count = wp.float32(0.0)
@@ -1300,25 +1278,6 @@ def weighted_mean_and_scatter(
                 w = wp.exp(-wp.length_sq(points[nb] - p) * inverse_squared_scale)
                 e = points[nb] - mean
                 scatter += w * wp.outer(e, e)
-    return mean, scatter, count
-
-
-@wp.kernel
-def mls_projection(
-    points: wp.array[wp.vec3],
-    neighbor_idx: wp.array2d[wp.int32],
-    inverse_squared_scale: wp.float32,
-    out_points: wp.array[wp.vec3],
-    out_normals: wp.array[wp.vec3],
-) -> None:
-    # Open3D's ``SmoothMLS``: the point projected onto the plane through its row's weighted
-    # centroid, normal to the weighted scatter's weakest axis, and that axis as its normal (signed
-    # by the SHOT rule). A row of fewer than three entries keeps its point, with the ``(0, 0, 1)``
-    # fallback normal ``estimate_point_normals`` gives. The decomposition is ``float64``, as in
-    # ``point_frames``.
-    v = wp.int32(wp.tid())
-    p = points[v]
-    mean, scatter, count = weighted_mean_and_scatter(points, neighbor_idx, v, inverse_squared_scale)
     if count < wp.float32(MIN_COVARIANCE_NEIGHBORS):
         out_points[v] = p
         out_normals[v] = wp.vec3(0.0, 0.0, 1.0)
@@ -1392,30 +1351,6 @@ def tangent_angle(offset: wp.vec3, axis_u: wp.vec3, axis_v: wp.vec3) -> wp.float
 
 
 @wp.func
-def store_tangent_row(
-    points: wp.array[wp.vec3],
-    neighbor_idx: wp.array2d[wp.int32],
-    v: wp.int32,
-    axis_u: wp.vec3,
-    axis_v: wp.vec3,
-    keys: wp.array[wp.float32],
-    angles: wp.array[wp.float32],
-) -> wp.int32:
-    # Row ``v``'s offsets other than the point and ``-1`` slots, in table order, as their
-    # ``tangent_pseudo_angle`` and ``tangent_angle`` into ``keys`` / ``angles``; returns how many.
-    p = points[v]
-    m = wp.int32(0)
-    for i in range(neighbor_idx.shape[1]):
-        nb = neighbor_idx[v, i]
-        if nb >= 0 and nb != v:
-            offset = points[nb] - p
-            keys[m] = tangent_pseudo_angle(offset, axis_u, axis_v)
-            angles[m] = tangent_angle(offset, axis_u, axis_v)
-            m += 1
-    return m
-
-
-@wp.func
 def widest_stored_gap(
     keys: wp.array[wp.float32], angles: wp.array[wp.float32], m: wp.int32, first_angle: wp.float32
 ) -> wp.float32:
@@ -1438,46 +1373,6 @@ def widest_stored_gap(
             gap = wp.float32(2.0 * wp.pi) - angles[i] + first_angle
         widest = wp.max(widest, gap)
     return widest
-
-
-@wp.func
-def tangent_axes(normal: wp.vec3) -> tuple[wp.vec3, wp.vec3]:
-    # An orthonormal basis of the plane of unit ``normal``: its cross product with the axis least
-    # aligned with it. Any basis gives ``point_boundary_flags`` the same gaps.
-    a = wp.abs(normal)
-    helper = wp.vec3(1.0, 0.0, 0.0)
-    if a[1] <= a[0] and a[1] <= a[2]:
-        helper = wp.vec3(0.0, 1.0, 0.0)
-    elif a[2] < a[0]:
-        helper = wp.vec3(0.0, 0.0, 1.0)
-    axis_u = wp.normalize(wp.cross(normal, helper))
-    return axis_u, wp.cross(normal, axis_u)
-
-
-@wp.func
-def first_tangent_angle(
-    points: wp.array[wp.vec3],
-    neighbor_idx: wp.array2d[wp.int32],
-    v: wp.int32,
-    axis_u: wp.vec3,
-    axis_v: wp.vec3,
-) -> tuple[wp.int32, wp.float32]:
-    # Row ``v``'s first offset at the smallest angle (``-1`` for a row with no other entry) and its
-    # angle, which closes the wrap-around gap.
-    p = points[v]
-    first = wp.int32(-1)
-    first_key = wp.float32(0.0)
-    for i in range(neighbor_idx.shape[1]):
-        nb = neighbor_idx[v, i]
-        if nb >= 0 and nb != v:
-            key = tangent_pseudo_angle(points[nb] - p, axis_u, axis_v)
-            if first < 0 or key < first_key:
-                first = nb
-                first_key = key
-    first_angle = wp.float32(0.0)
-    if first >= 0:
-        first_angle = tangent_angle(points[first] - p, axis_u, axis_v)
-    return first, first_angle
 
 
 @wp.func
@@ -1540,16 +1435,47 @@ def _point_boundary_kernel(row_size: int, name: str) -> wp.Kernel:
         out_mask: wp.array[wp.bool],
     ) -> None:
         v = wp.int32(wp.tid())
-        axis_u, axis_v = tangent_axes(wp.normalize(normals[v]))
-        first, first_angle = first_tangent_angle(points, neighbor_idx, v, axis_u, axis_v)
+        # An orthonormal basis of the plane of the unit normal: its cross product with the axis
+        # least aligned with it. Any basis gives the same gaps.
+        normal = wp.normalize(normals[v])
+        a = wp.abs(normal)
+        helper = wp.vec3(1.0, 0.0, 0.0)
+        if a[1] <= a[0] and a[1] <= a[2]:
+            helper = wp.vec3(0.0, 1.0, 0.0)
+        elif a[2] < a[0]:
+            helper = wp.vec3(0.0, 0.0, 1.0)
+        axis_u = wp.normalize(wp.cross(normal, helper))
+        axis_v = wp.cross(normal, axis_u)
+        # The row's first offset at the smallest angle, and its angle, which closes the
+        # wrap-around gap.
+        p = points[v]
+        first = wp.int32(-1)
+        first_key = wp.float32(0.0)
+        for i in range(neighbor_idx.shape[1]):
+            nb = neighbor_idx[v, i]
+            if nb >= 0 and nb != v:
+                key = tangent_pseudo_angle(points[nb] - p, axis_u, axis_v)
+                if first < 0 or key < first_key:
+                    first = nb
+                    first_key = key
         if first < 0:
             out_mask[v] = False
             return
+        first_angle = tangent_angle(points[first] - p, axis_u, axis_v)
         widest = wp.float32(0.0)
         if wp.static(row_size > 0):
+            # The row's offsets other than the point and ``-1`` slots, in table order, as their
+            # ``tangent_pseudo_angle`` and ``tangent_angle``.
             keys = wp.zeros(shape=row_size, dtype=wp.float32)
             angles = wp.zeros(shape=row_size, dtype=wp.float32)
-            m = store_tangent_row(points, neighbor_idx, v, axis_u, axis_v, keys, angles)
+            m = wp.int32(0)
+            for i in range(neighbor_idx.shape[1]):
+                nb = neighbor_idx[v, i]
+                if nb >= 0 and nb != v:
+                    offset = points[nb] - p
+                    keys[m] = tangent_pseudo_angle(offset, axis_u, axis_v)
+                    angles[m] = tangent_angle(offset, axis_u, axis_v)
+                    m += 1
             widest = widest_stored_gap(keys, angles, m, first_angle)
         else:
             widest = widest_searched_gap(points, neighbor_idx, v, axis_u, axis_v, first_angle)
@@ -1589,15 +1515,6 @@ def normal_graph_edge(
     v = slot // k
     nb = neighbor_idx[v, slot - v * k]
     return v, wp.where(nb < 0, v, nb)
-
-
-@wp.func
-def normal_graph_key(
-    normals: wp.array[wp.vec3], v: wp.int32, nb: wp.int32, slot: wp.int32
-) -> wp.uint64:
-    # The edge's Boruvka key: ``ordered_float_bits`` of its weight over its slot.
-    weight = wp.float32(1.0) - wp.abs(wp.dot(normals[v], normals[nb]))
-    return (wp.uint64(ordered_float_bits(weight)) << wp.uint64(32)) | wp.uint64(slot)
 
 
 @wp.kernel
@@ -1656,7 +1573,9 @@ def normal_forest_candidates(
         if nb >= 0 and nb != v:
             c1 = labels[nb]
             if c1 != c0:
-                key = normal_graph_key(normals, v, nb, slot)
+                # The edge's Boruvka key: ``ordered_float_bits`` of its weight over its slot.
+                weight = wp.float32(1.0) - wp.abs(wp.dot(normals[v], normals[nb]))
+                key = (wp.uint64(ordered_float_bits(weight)) << wp.uint64(32)) | wp.uint64(slot)
                 own = wp.min(own, key)
                 wp.atomic_min(best, c1, key)
     if own == UINT64_MAX_CONSTANT:
@@ -1824,37 +1743,6 @@ def neighbor_distance_moments(
         store_sum_and_count(chunk, lane, counted, distance_total, out_totals, stride)
 
 
-@wp.func
-def local_outlier_factor(
-    standard_distance: wp.array[wp.float32], neighbor_idx: wp.array2d[wp.int32], i: wp.int32
-) -> wp.float32:
-    """LoOP's probabilistic local outlier factor of point ``i``."""
-    # How far this point's standard distance sits above the mean standard distance of its own
-    # neighbourhood. Zero when the neighbourhood is empty or collapsed, so such a point never reads
-    # as an outlier on this term alone.
-    #
-    # The LoOP normalization factor lambda cancels here (it scales numerator and denominator
-    # alike); it only enters through the cloud-wide nplof the caller divides by.
-    #
-    # Same latent gap as ``estimate_point_normals`` above: ``neighbor_idx[i, s]`` is trusted to be
-    # either ``-1`` or a valid row of ``standard_distance``, and nothing here bounds-checks it. The
-    # one in-repo caller (``points.outlier_probability``) only ever builds this table from a
-    # self-query, so this stays a documented, unguarded assumption rather than a demonstrated bug —
-    # see the longer note there for why a guard is not added speculatively.
-    k = neighbor_idx.shape[1]
-    total = wp.float32(0.0)
-    count = wp.int32(0)
-    for s in range(k):
-        j = neighbor_idx[i, s]
-        if j >= 0:
-            total += standard_distance[j]
-            count += 1
-    plof = wp.float32(0.0)
-    if count > 0 and total > 0.0:
-        plof = standard_distance[i] * wp.float32(count) / total - 1.0
-    return plof
-
-
 @wp.kernel
 def local_outlier_factors(
     standard_distance: wp.array[wp.float32],
@@ -1863,16 +1751,39 @@ def local_outlier_factors(
     out_plof: wp.array[wp.float32],
     out_sum_squares: wp.array[wp.float32],
 ) -> None:
-    # Every point's ``local_outlier_factor``, and the cloud-wide sum of their squares the LoOP
-    # normalizer needs, folded as they are written. One tile of points per block (the grid keeps
-    # its per-point width, since every point is written), lanes striding it by ``wp.block_dim()``
-    # so the one CPU lane walks it all, and one partial per block (``store_block_total``).
+    # Every point's LoOP probabilistic local outlier factor, and the cloud-wide sum of their
+    # squares the LoOP normalizer needs, folded as they are written. One tile of points per block
+    # (the grid keeps its per-point width, since every point is written), lanes striding it by
+    # ``wp.block_dim()`` so the one CPU lane walks it all, and one partial per block
+    # (``store_block_total``).
+    #
+    # The factor is how far the point's standard distance sits above the mean standard distance of
+    # its own neighbourhood. Zero when the neighbourhood is empty or collapsed, so such a point
+    # never reads as an outlier on this term alone. The LoOP normalization factor lambda cancels
+    # here (it scales numerator and denominator alike); it only enters through the cloud-wide
+    # nplof the caller divides by.
+    #
+    # Same latent gap as ``estimate_point_normals`` above: ``neighbor_idx[i, s]`` is trusted to be
+    # either ``-1`` or a valid row of ``standard_distance``, and nothing here bounds-checks it. The
+    # one in-repo caller (``points.outlier_probability``) only ever builds this table from a
+    # self-query, so this stays a documented, unguarded assumption rather than a demonstrated bug —
+    # see the longer note there for why a guard is not added speculatively.
     block, lane = wp.tid()
     offset, count = block_chunk(neighbor_idx.shape[0], block, TILE_1D)
     squares = wp.float32(0.0)
     for k in range(lane, count, wp.block_dim()):
-        plof = local_outlier_factor(standard_distance, neighbor_idx, offset + k)
-        out_plof[offset + k] = plof
+        i = offset + k
+        row_total = wp.float32(0.0)
+        row_count = wp.int32(0)
+        for s in range(neighbor_idx.shape[1]):
+            j = neighbor_idx[i, s]
+            if j >= 0:
+                row_total += standard_distance[j]
+                row_count += 1
+        plof = wp.float32(0.0)
+        if row_count > 0 and row_total > 0.0:
+            plof = standard_distance[i] * wp.float32(row_count) / row_total - 1.0
+        out_plof[i] = plof
         squares += plof * plof
     store_block_total(block, lane, squares, out_sum_squares, 0, stride, last_ticket)
 
@@ -1911,18 +1822,6 @@ def outlier_probabilities(
 
 
 @wp.func
-def centered_square_if_counted(
-    value: wp.float32, count: wp.int32, center: wp.float32
-) -> wp.float32:
-    # ``(value - center)^2`` for a counted row, 0 for an empty one: the masked variance term behind
-    # the statistical threshold, so empty rows neither shift the mean nor inflate the deviation.
-    if count == 0:
-        return 0.0
-    d = value - center
-    return d * d
-
-
-@wp.func
 def is_statistical_outlier(
     mean_distance: wp.float32, count: wp.int32, threshold: wp.float32
 ) -> wp.bool:
@@ -1958,8 +1857,9 @@ def accumulate_counted_deviation(
     # The squared-deviation sum behind ``statistical_outlier_mask``'s cloud deviation, into the
     # ``out_deviation`` partials, centred on the mean of the ``(count, total)`` pair
     # ``neighbor_distance_moments`` has already folded into ``totals`` -- so the mean never leaves
-    # the device. Each term is the ``float32`` ``centered_square_if_counted`` around the
-    # ``float32`` cloud mean, as before; the terms are summed in ``float64``, which is also what the
+    # the device. Each term is the ``float32`` ``(value - center)^2`` around the ``float32`` cloud
+    # mean for a counted row, 0 for an empty one, so empty rows neither shift the mean nor inflate
+    # the deviation; the terms are summed in ``float64``, which is also what the
     # Open3D reference accumulates in. A cloud with fewer than two counted rows has no deviation
     # and adds nothing (the mask kernel disables the threshold there).
     chunk, lane = wp.tid()
@@ -1971,7 +1871,10 @@ def accumulate_counted_deviation(
     if has_cloud_deviation(totals):
         center = wp.float32(counted_cloud_mean(totals))
         for k in range(lane, n_rows, wp.block_dim()):
-            term = centered_square_if_counted(mean_distance[offset + k], count[offset + k], center)
+            term = wp.float32(0.0)
+            if count[offset + k] != 0:
+                d = mean_distance[offset + k] - center
+                term = d * d
             total = total + wp.float64(term)
     store_block_total(chunk, lane, total, out_deviation, 0, stride, last_ticket)
 
@@ -2072,23 +1975,6 @@ def symmetric_eigenvector(m: wp.mat33d, eigenvalue: wp.float64) -> wp.vec3d:
 
 
 @wp.func
-def furthest_basis_perpendicular(v: wp.vec3d) -> wp.vec3d:
-    # A unit vector perpendicular to ``v``: ``v`` crossed with the basis vector furthest from it
-    # (along its smallest-magnitude coordinate; ``z`` on the ties the comparisons below leave),
-    # normalized.
-    ax = wp.abs(v[0])
-    ay = wp.abs(v[1])
-    az = wp.abs(v[2])
-    basis = wp.vec3d(wp.float64(0.0), wp.float64(0.0), wp.float64(1.0))
-    if ax < ay:
-        if ax < az:
-            basis = wp.vec3d(wp.float64(1.0), wp.float64(0.0), wp.float64(0.0))
-    elif ay < az:
-        basis = wp.vec3d(wp.float64(0.0), wp.float64(1.0), wp.float64(0.0))
-    return wp.normalize(wp.cross(v, basis))
-
-
-@wp.func
 def smallest_eigenvector_closed_form(m: wp.mat33d) -> wp.vec3d:
     # The unit eigenvector of the symmetric ``m``'s smallest eigenvalue by the closed-form
     # trigonometric solution (Smith's), with its two repeated-root branches: a matrix proportional
@@ -2105,7 +1991,18 @@ def smallest_eigenvector_closed_form(m: wp.mat33d) -> wp.vec3d:
             result = wp.normalize(symmetric_eigenvector(m, q - wp.float64(2.0) * p))
         elif r >= wp.float64(1.0):
             z = wp.normalize(symmetric_eigenvector(m, q + wp.float64(2.0) * p))
-            result = furthest_basis_perpendicular(z)
+            # ``z`` crossed with the basis vector furthest from it (along its smallest-magnitude
+            # coordinate; ``z`` on the ties the comparisons below leave), normalized.
+            ax = wp.abs(z[0])
+            ay = wp.abs(z[1])
+            az = wp.abs(z[2])
+            basis = wp.vec3d(wp.float64(0.0), wp.float64(0.0), wp.float64(1.0))
+            if ax < ay:
+                if ax < az:
+                    basis = wp.vec3d(wp.float64(1.0), wp.float64(0.0), wp.float64(0.0))
+            elif ay < az:
+                basis = wp.vec3d(wp.float64(0.0), wp.float64(1.0), wp.float64(0.0))
+            result = wp.normalize(wp.cross(z, basis))
         else:
             phi = wp.acos(r) / wp.float64(3.0)
             smallest = q + wp.float64(2.0) * p * wp.cos(phi + wp.float64(2.0943951023931957))
@@ -2240,21 +2137,9 @@ def zero_normalized_bits(value: wp.float32) -> wp.int32:
 
 
 @wp.func
-def same_position_bits(a: wp.vec3, b: wp.vec3) -> wp.bool:
-    # Exact position equality under the dedup's rule: equal ``float32`` bit patterns with the two
-    # zeros folded together, so two identical ``NaN`` rows are one position and ``-0.0`` is
-    # ``+0.0``. The one spelling ``point_duplicate_first`` compares candidates with.
-    return (
-        zero_normalized_bits(a[0]) == zero_normalized_bits(b[0])
-        and zero_normalized_bits(a[1]) == zero_normalized_bits(b[1])
-        and zero_normalized_bits(a[2]) == zero_normalized_bits(b[2])
-    )
-
-
-@wp.func
 def position_hash_slot(point: wp.vec3, mask: wp.int32) -> wp.int32:
     # The home slot of a position's bit pattern. A colliding slot is resolved by
-    # ``same_position_bits``, never trusted.
+    # ``point_duplicate_first``'s exact comparison, never trusted.
     return hash_slot_words3(
         zero_normalized_bits(point[0]),
         zero_normalized_bits(point[1]),
@@ -2284,7 +2169,15 @@ def point_duplicate_first(
         prev = wp.atomic_cas(out_first, h, wp.int32(-1), i)
         if prev == wp.int32(-1):
             break
-        if same_position_bits(points[prev], point):
+        # Exact position equality under the dedup's rule: equal ``float32`` bit patterns with the
+        # two zeros folded together, so two identical ``NaN`` rows are one position and ``-0.0``
+        # is ``+0.0``.
+        other = points[prev]
+        if (
+            zero_normalized_bits(other[0]) == zero_normalized_bits(point[0])
+            and zero_normalized_bits(other[1]) == zero_normalized_bits(point[1])
+            and zero_normalized_bits(other[2]) == zero_normalized_bits(point[2])
+        ):
             wp.atomic_min(out_first, h, i)
             break
         h = next_slot(h, mask)
@@ -2860,14 +2753,6 @@ def spherical_flip_with_origin(
     out_flipped[i] = to_vec3(d + wp.float64(2.0) * (radius - norm) * d / norm)
 
 
-@wp.func
-def radial_sort_key(point: wp.vec3, origin: wp.vec3, axis0: wp.vec3, axis1: wp.vec3) -> wp.float32:
-    v = point - origin
-    # Negated angle: an ascending radix sort of these keys reproduces trimesh's
-    # descending-angle order (`angles.argsort()[::-1]`).
-    return -wp.atan2(wp.dot(v, axis0), wp.dot(v, axis1))
-
-
 @wp.kernel
 def radial_sort_keys_and_identity(
     points: wp.array[wp.vec3],
@@ -2877,10 +2762,13 @@ def radial_sort_keys_and_identity(
     out_keys: wp.array[wp.float32],
     out_order: wp.array[wp.int32],
 ) -> None:
-    # ``radial_sort_key`` and ``array.keys_and_identity`` in one launch: each point's key and the
-    # identity payload into the leading halves of the radix sort's double-width buffers.
+    # Each point's radial sort key and the identity payload (``array.keys_and_identity``) in one
+    # launch, into the leading halves of the radix sort's double-width buffers. The key is the
+    # negated angle: an ascending radix sort of these keys reproduces trimesh's descending-angle
+    # order (`angles.argsort()[::-1]`).
     i = wp.int32(wp.tid())
-    out_keys[i] = radial_sort_key(points[i], origin, axis0, axis1)
+    v = points[i] - origin
+    out_keys[i] = -wp.atan2(wp.dot(v, axis0), wp.dot(v, axis1))
     out_order[i] = i
 
 

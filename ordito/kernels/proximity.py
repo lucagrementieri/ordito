@@ -695,17 +695,6 @@ def closest_point_on_edges(
 
 
 @wp.func
-def aabb_distance_sq(
-    a_lower: wp.vec3, a_upper: wp.vec3, b_lower: wp.vec3, b_upper: wp.vec3
-) -> wp.float32:
-    # Squared distance between two axis-aligned boxes: per axis, the gap between them or zero when
-    # they overlap. A lower bound on the distance between anything inside them, which is what makes
-    # it a sound prune.
-    gap = wp.max(wp.max(a_lower - b_upper, b_lower - a_upper), wp.vec3(0.0, 0.0, 0.0))
-    return wp.length_sq(gap)
-
-
-@wp.func
 def face_pair_distance_sq(
     a0: wp.vec3,
     a1: wp.vec3,
@@ -726,7 +715,13 @@ def face_pair_distance_sq(
     #
     # Shared by the two kernels below, which differ only in *who walks the candidates*: a thread
     # each in ``face_to_mesh_distance``, a whole block in ``face_to_mesh_distance_tiled``.
-    if aabb_distance_sq(lower, upper, target_lower[candidate], target_upper[candidate]) >= limit:
+    #
+    # The box gap is the squared distance between the two boxes: per axis, the gap between them or
+    # zero when they overlap.
+    b_lower = target_lower[candidate]
+    b_upper = target_upper[candidate]
+    gap = wp.max(wp.max(lower - b_upper, b_lower - upper), wp.vec3(0.0, 0.0, 0.0))
+    if wp.length_sq(gap) >= limit:
         return FLOAT32_INF_CONSTANT
     b0, b1, b2 = kernel_triangles.face_vertices(target_vertices, target_faces, candidate)
     return triangle_triangle_distance_sq(a0, a1, a2, b0, b1, b2)
@@ -1869,13 +1864,20 @@ def closest_feature_pseudonormal(mesh_id: wp.uint64, face: wp.int32, weights: wp
     return normal
 
 
-@wp.func
-def signed_distance_pseudonormal(
-    mesh_id: wp.uint64, p: wp.vec3, max_dist: wp.float32
-) -> wp.float32:
-    # The pseudonormal head: the shared tail over an unsigned query, then negative where the
-    # offset from the closest point runs against the closest feature's pseudonormal
-    # (``closest_feature_pseudonormal``). libigl's rule: a zero dot product is outside.
+@wp.kernel
+def signed_distance_on_mesh_pseudonormal(
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    order: wp.array[wp.int32],
+    out_distance: wp.array[wp.float32],
+) -> None:
+    # ``signed_distance_on_mesh`` with the pseudonormal head: the shared tail over an unsigned
+    # query, then negative where the offset from the closest point runs against the closest
+    # feature's pseudonormal (``closest_feature_pseudonormal``). libigl's rule: a zero dot product
+    # is outside.
+    i = ordered_item(order, wp.int32(wp.tid()))
+    p = points[i]
     query = wp.mesh_query_point_no_sign(mesh_id, p, max_dist)
     distance = signed_distance_from_query(
         mesh_id, p, query.result, query.face, query.u, query.v, wp.float32(1.0), max_dist
@@ -1886,21 +1888,8 @@ def signed_distance_pseudonormal(
             weights = wp.vec3(query.u, query.v, wp.float32(1.0) - query.u - query.v)
             normal = closest_feature_pseudonormal(mesh_id, query.face, weights)
             if wp.dot(p - closest, normal) < wp.float32(0.0):
-                return -distance
-    return distance
-
-
-@wp.kernel
-def signed_distance_on_mesh_pseudonormal(
-    mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    max_dist: wp.float32,
-    order: wp.array[wp.int32],
-    out_distance: wp.array[wp.float32],
-) -> None:
-    # ``signed_distance_on_mesh`` with the pseudonormal head.
-    i = ordered_item(order, wp.int32(wp.tid()))
-    out_distance[i] = signed_distance_pseudonormal(mesh_id, points[i], max_dist)
+                distance = -distance
+    out_distance[i] = distance
 
 
 def signed_distance_lattice_kernel(sign_mode: str) -> tuple[wp.Kernel, list[object]]:
@@ -1948,14 +1937,6 @@ def solid_angle(a: wp.vec3, b: wp.vec3, c: wp.vec3, p: wp.vec3) -> wp.float32:
     return wp.atan2(detf, denom) / TWO_PI
 
 
-@wp.func
-def solid_angle_at_face(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32, p: wp.vec3
-) -> wp.float32:
-    v0, v1, v2 = kernel_triangles.face_vertices(vertices, faces, f)
-    return solid_angle(v0, v1, v2, p)
-
-
 @wp.kernel
 def winding_number(
     vertices: wp.array[wp.vec3],
@@ -1968,7 +1949,8 @@ def winding_number(
     p = query_points[q]
     w = wp.float32(0.0)
     for f in range(n_faces):
-        w = w + solid_angle_at_face(vertices, faces, f, p)
+        v0, v1, v2 = kernel_triangles.face_vertices(vertices, faces, f)
+        w = w + solid_angle(v0, v1, v2, p)
     out_winding[q] = w
 
 
@@ -2151,31 +2133,6 @@ def winding_face_keys(
     out_order[f] = f
 
 
-@wp.func
-def winding_leaf(
-    corners: wp.array[wp.vec3], start: wp.int32, end: wp.int32
-) -> tuple[wp.vec3, wp.vec3, wp.vec4, wp.vec4, wp.vec3d]:
-    # The box, the 14-DOP's diagonal slabs and the ``float64`` corner sum of the sorted faces
-    # ``start`` to ``end``, corner by corner in that order. A padding leaf past the last face gets
-    # an empty region.
-    lower = wp.vec3(FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT)
-    upper = -lower
-    slab_lower = wp.vec4(
-        FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT
-    )
-    slab_upper = -slab_lower
-    corner_sum = wp.vec3d()
-    for t in range(3 * start, 3 * end):
-        p = corners[t]
-        lower = wp.min(lower, p)
-        upper = wp.max(upper, p)
-        d = diagonal_slabs(p)
-        slab_lower = wp.min(slab_lower, d)
-        slab_upper = wp.max(slab_upper, d)
-        corner_sum = corner_sum + to_vec3d(p)
-    return lower, upper, slab_lower, slab_upper, corner_sum
-
-
 @wp.kernel
 def winding_sorted_faces(
     vertices: wp.array[wp.vec3],
@@ -2226,7 +2183,24 @@ def winding_tree_nodes(
     n_faces = corners.shape[0] // 3
     start = wp.min(j * leaf_faces, n_faces)
     end = wp.min(start + leaf_faces, n_faces)
-    lower, upper, slab_lower, slab_upper, corner_sum = winding_leaf(corners, start, end)
+    # The leaf's box, the 14-DOP's diagonal slabs and the ``float64`` corner sum of its sorted
+    # faces, corner by corner in that order. A padding leaf past the last face gets an empty
+    # region.
+    lower = wp.vec3(FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT)
+    upper = -lower
+    slab_lower = wp.vec4(
+        FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT
+    )
+    slab_upper = -slab_lower
+    corner_sum = wp.vec3d()
+    for t in range(3 * start, 3 * end):
+        p = corners[t]
+        lower = wp.min(lower, p)
+        upper = wp.max(upper, p)
+        d = diagonal_slabs(p)
+        slab_lower = wp.min(slab_lower, d)
+        slab_upper = wp.max(slab_upper, d)
+        corner_sum = corner_sum + to_vec3d(p)
     count = end - start
     first = start
     k = n_leaves + j

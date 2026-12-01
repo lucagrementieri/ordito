@@ -405,38 +405,6 @@ def circumcircle_diameter_sq_of(
     return circumcircle_diameter_sq(points[lo], points[mid], points[hi])
 
 
-@wp.func
-def delone_flip_profit_sq(
-    points: wp.array[wp.vec3], a: wp.int32, b: wp.int32, c: wp.int32, d: wp.int32
-) -> wp.float32:
-    # Empty-circumcircle (Delone) profit of flipping diagonal AC to BD: the metrics of
-    # ``predicates.delone_metrics``, over vertex indices instead of positions, so that each triangle
-    # is rounded by its vertex set. A quad grid's two diagonals tie exactly, and the rounded
-    # profit's sign then picks one: in ring order that sign follows the center normal's (the ring
-    # runs the other way round under a flipped one), so two fans differing in it chose different
-    # diagonals and agreed on no triangle.
-    metric_ac = wp.max(
-        circumcircle_diameter_sq_of(points, a, c, d), circumcircle_diameter_sq_of(points, c, a, b)
-    )
-    metric_bd = wp.max(
-        circumcircle_diameter_sq_of(points, b, d, a), circumcircle_diameter_sq_of(points, d, b, c)
-    )
-    return metric_ac - metric_bd
-
-
-@wp.func
-def tris_angle_profit(
-    a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3, crit_ang: wp.float32
-) -> wp.float32:
-    # Dihedral angle across edge AC minus the critical angle.
-    ac = c - a
-    ab = b - a
-    ad = d - a
-    dir_abc = wp.cross(ab, ac)
-    dir_acd = wp.cross(ac, ad)
-    return vector_angle(dir_abc, dir_acd) - crit_ang
-
-
 # A fan's live slots as a 128-bit mask (``live``: slots 0-63 in word 0, 64-127 in word 1), beside
 # the ``-1`` its removed slots hold: the slot after or before ``i`` in the ring is a bit scan,
 # where a walk over the dead slots made each step O(m). A linked ``prev`` / ``next`` pair was
@@ -524,16 +492,6 @@ def ring_of(m: wp.int32) -> wp.vec2ul:
 # Fan edge-removal weight: the priority with which a fan edge is dropped
 # --------------------------------------------------------------------------------------
 @wp.func
-def neighbour_normal(n_center: wp.vec3, n: wp.vec3, oriented: wp.int32) -> wp.vec3:
-    # An unoriented normal's sign is arbitrary, so a fan reads it on its center's side: within
-    # one fan the normals then agree as trusted ones would, and the fans' windings, which may
-    # disagree between centers, are made consistent on the assembled mesh.
-    if oriented == NORMALS_UNORIENTED and wp.dot(n_center, n) < 0.0:
-        return -n
-    return n
-
-
-@wp.func
 def edge_removal_weight(
     center: wp.int32,
     i: wp.int32,
@@ -603,8 +561,13 @@ def edge_removal_weight(
         # degenerate triangle, longest edge -> remove as fast as possible
         return wp.vec2(FLOAT32_INF_CONSTANT, 0.0)
 
-    # flip possibility: trusted normals allow a flip across a fold, else require convexity
-    c_norm = neighbour_normal(n_center, normals[cv], oriented)
+    # flip possibility: trusted normals allow a flip across a fold, else require convexity.
+    # An unoriented normal's sign is arbitrary, so a fan reads it on its center's side: within
+    # one fan the normals then agree as trusted ones would, and the fans' windings, which may
+    # disagree between centers, are made consistent on the assembled mesh.
+    c_norm = normals[cv]
+    if oriented == NORMALS_UNORIENTED and wp.dot(n_center, c_norm) < 0.0:
+        c_norm = -c_norm
     flip = False
     if wp.dot(n_center, c_norm) < 0.0:
         flip = True
@@ -613,10 +576,25 @@ def edge_removal_weight(
     if not flip:
         return stable
 
-    delone_prof = delone_flip_profit_sq(points, av, bv, cv, dv)
+    # Empty-circumcircle (Delone) profit of flipping diagonal AC to BD: the metrics of
+    # ``predicates.delone_metrics``, over vertex indices instead of positions, so that each triangle
+    # is rounded by its vertex set. A quad grid's two diagonals tie exactly, and the rounded
+    # profit's sign then picks one: in ring order that sign follows the center normal's (the ring
+    # runs the other way round under a flipped one), so two fans differing in it chose different
+    # diagonals and agreed on no triangle.
+    metric_ac = wp.max(
+        circumcircle_diameter_sq_of(points, av, cv, dv),
+        circumcircle_diameter_sq_of(points, cv, av, bv),
+    )
+    metric_bd = wp.max(
+        circumcircle_diameter_sq_of(points, bv, dv, av),
+        circumcircle_diameter_sq_of(points, dv, bv, cv),
+    )
+    delone_prof = metric_ac - metric_bd
     if delone_prof == 0.0 and wp.min(av, cv) > wp.min(bv, dv):
         delone_prof = -1.0
-    angle_prof = tris_angle_profit(a, b, c, d, crit_angle)
+    # Dihedral angle across edge AC minus the critical angle.
+    angle_prof = vector_angle(wp.cross(ab, ac), wp.cross(ac, ad)) - crit_angle
     if delone_prof < 0.0 and angle_prof <= 0.0:
         return stable
 
@@ -1258,34 +1236,6 @@ def start_fan_flood(
 
 
 @wp.func
-def row_vote(
-    row: wp.int32,
-    codes: wp.array[wp.vec3i],
-    visited: wp.array[wp.int32],
-    flipped: wp.array[wp.int32],
-) -> wp.int32:
-    # The visited fans' vote on row ``row``'s fan from its triangle: ``0`` to keep the fan's
-    # winding, ``1`` to flip it, ``-1`` when no visited fan carries the triangle or they disagree.
-    row_codes = codes[row]
-    same = wp.int32(0)
-    opposite = wp.int32(0)
-    for t in range(1, 3):
-        code = row_codes[t]
-        if code >= 0:
-            w = code // 2
-            if visited[w] != 0:
-                if (code % 2) != flipped[w]:
-                    opposite += 1
-                else:
-                    same += 1
-    vote = wp.int32(-1)
-    if (same > 0) != (opposite > 0):
-        agreed = wp.where(same > 0, 0, 1)
-        vote = wp.where(row_codes[0] % 2 == agreed, 0, 1)
-    return vote
-
-
-@wp.func
 def vote_fan_row(
     u: wp.int32,
     j: wp.int32,
@@ -1295,12 +1245,26 @@ def vote_fan_row(
     flipped: wp.array[wp.int32],
     votes: wp.array[wp.int32],
 ):
-    # Row ``j`` of fan ``u``'s vote (``row_vote``) counted into ``votes``; a slot past the fan's
-    # rows votes nothing.
+    # Row ``j`` of fan ``u``'s vote counted into ``votes``; a slot past the fan's rows votes
+    # nothing. The visited fans carrying the row's triangle vote ``0`` to keep the fan's winding,
+    # ``1`` to flip it, and nothing when none carries it or they disagree.
     start, count = scanned_count(inclusive_counts, u)
     if j < count:
-        vote = row_vote(start + j, codes, visited, flipped)
-        if vote >= 0:
+        row_codes = codes[start + j]
+        same = wp.int32(0)
+        opposite = wp.int32(0)
+        for t in range(1, 3):
+            code = row_codes[t]
+            if code >= 0:
+                w = code // 2
+                if visited[w] != 0:
+                    if (code % 2) != flipped[w]:
+                        opposite += 1
+                    else:
+                        same += 1
+        if (same > 0) != (opposite > 0):
+            agreed = wp.where(same > 0, 0, 1)
+            vote = wp.where(row_codes[0] % 2 == agreed, 0, 1)
             wp.atomic_add(votes, 2 * u + vote, 1)
 
 
@@ -1348,22 +1312,6 @@ def count_flood_votes_strided(
 
 
 @wp.func
-def settle_winding(
-    u: wp.int32, keep: wp.int32, flip: wp.int32, flipped: wp.array[wp.int32]
-) -> wp.int32:
-    # Fan ``u`` turns to the majority of its ``keep`` and ``flip`` votes (a tie keeps its
-    # winding); returns its margin, ``-1`` without votes.
-    weight = wp.int32(-1)
-    if keep + flip > 0:
-        if flip > keep:
-            flipped[u] = 1
-        elif keep > flip:
-            flipped[u] = 0
-        weight = wp.abs(keep - flip)
-    return weight
-
-
-@wp.func
 def reweigh_fan(
     u: wp.int32, flipped: wp.array[wp.int32], stale: wp.array[wp.int32], votes: wp.array[wp.int32]
 ) -> wp.int32:
@@ -1374,7 +1322,14 @@ def reweigh_fan(
     flip = votes[2 * u + 1]
     votes[2 * u] = 0
     votes[2 * u + 1] = 0
-    return settle_winding(u, keep, flip, flipped)
+    weight = wp.int32(-1)
+    if keep + flip > 0:
+        if flip > keep:
+            flipped[u] = 1
+        elif keep > flip:
+            flipped[u] = 0
+        weight = wp.abs(keep - flip)
+    return weight
 
 
 @wp.func
@@ -1476,30 +1431,6 @@ def touch_flood_neighbour(
             append_slot(state, FLOOD_STALE_COUNT)
         if wp.atomic_max(touched, x, 1) == 0:
             append_frontier(state, next_count, frontier, at, x)
-
-
-@wp.func
-def touch_fan_row(
-    u: wp.int32,
-    j: wp.int32,
-    rows: wp.array2d[wp.int32],
-    inclusive_counts: wp.array[wp.int32],
-    visited: wp.array[wp.int32],
-    touched: wp.array[wp.int32],
-    stale: wp.array[wp.int32],
-    state: wp.array[wp.int32],
-    next_count: wp.int32,
-    frontier: wp.array[wp.int32],
-    at: wp.int32,
-):
-    # The two other corners of row ``j`` of visited fan ``u``, each touched as
-    # ``touch_flood_neighbour`` does; a slot past the fan's rows touches nothing.
-    start, count = scanned_count(inclusive_counts, u)
-    if j < count:
-        for c in range(1, 3):
-            touch_flood_neighbour(
-                rows[start + j, c], visited, touched, stale, state, next_count, frontier, at
-            )
 
 
 @wp.func
@@ -1613,19 +1544,14 @@ def spread_flood_visits_strided(
         e += lanes
         if chosen[i] == 0:
             continue
-        touch_fan_row(
-            frontier[slot * n + i],
-            j,
-            rows,
-            inclusive_counts,
-            visited,
-            touched,
-            stale,
-            state,
-            next_count,
-            frontier,
-            at,
-        )
+        # The two other corners of row ``j`` of the visited fan; a slot past the fan's rows
+        # touches nothing.
+        row_start, row_count = scanned_count(inclusive_counts, frontier[slot * n + i])
+        if j < row_count:
+            for c in range(1, 3):
+                touch_flood_neighbour(
+                    rows[row_start + j, c], visited, touched, stale, state, next_count, frontier, at
+                )
 
 
 # The four flood kernels: each launch runs its ``@wp.func`` above in every lane, ``lanes`` of them
@@ -1973,40 +1899,6 @@ def touch_live_corners(
 
 
 @wp.func
-def touch_live_row(
-    u: wp.int32,
-    j: wp.int32,
-    rows: wp.array2d[wp.int32],
-    inclusive_counts: wp.array[wp.int32],
-    visited: wp.array[wp.int32],
-    touched: wp.array[wp.int32],
-    stale: wp.array[wp.int32],
-    stale_list: wp.array[wp.int32],
-    stale_next: wp.int32,
-    live: wp.array[wp.int32],
-    inert: wp.array[wp.int32],
-    seeds: wp.array[wp.uint32],
-    narrow: wp.array[wp.int32],
-):
-    # ``touch_fan_row`` in the block.
-    start, count = scanned_count(inclusive_counts, u)
-    if j < count:
-        touch_live_corners(
-            rows[start + j, 1],
-            rows[start + j, 2],
-            visited,
-            touched,
-            stale,
-            stale_list,
-            stale_next,
-            live,
-            inert,
-            seeds,
-            narrow,
-        )
-
-
-@wp.func
 def visit_live(
     u: wp.int32,
     visited: wp.array[wp.int32],
@@ -2196,21 +2088,23 @@ def flood_narrow_rounds(
                 if weight > 0:
                     wp.atomic_add(hist, weight, -1)
                 wp.atomic_add(narrow, NARROW_UNVISITED, -1)
-            touch_live_row(
-                u,
-                j,
-                rows,
-                inclusive_counts,
-                visited,
-                touched,
-                stale,
-                stale_list,
-                1 - parity,
-                live,
-                inert,
-                seeds,
-                narrow,
-            )
+            # The two other corners of row ``j`` of the visited fan, as the launches' spread
+            # touches them; a slot past the fan's rows touches nothing.
+            row_start, row_count = scanned_count(inclusive_counts, u)
+            if j < row_count:
+                touch_live_corners(
+                    rows[row_start + j, 1],
+                    rows[row_start + j, 2],
+                    visited,
+                    touched,
+                    stale,
+                    stale_list,
+                    1 - parity,
+                    live,
+                    inert,
+                    seeds,
+                    narrow,
+                )
             e += lanes
         sync_block()
         parity = 1 - parity
@@ -2649,27 +2543,15 @@ BRICK_NODES = 512
 
 
 @wp.func
-def brick_index(i: wp.int32, j: wp.int32, k: wp.int32, nbk: wp.int32) -> wp.int32:
-    # Flat index into the ``nbk**3`` brick map of the brick holding node ``(i, j, k)``.
-    return ravel_index(i >> BRICK_SHIFT, j >> BRICK_SHIFT, k >> BRICK_SHIFT, nbk, nbk)
-
-
-@wp.func
 def band_node(
     brick_map: wp.array[wp.int32], nbk: wp.int32, i: wp.int32, j: wp.int32, k: wp.int32
 ) -> wp.int32:
     # Band storage index of node ``(i, j, k)`` (all three non-negative), or ``-1`` when its brick
     # is not in the band.
-    slot = brick_map[brick_index(i, j, k, nbk)]
+    slot = brick_map[ravel_index(i >> BRICK_SHIFT, j >> BRICK_SHIFT, k >> BRICK_SHIFT, nbk, nbk)]
     if slot < 0:
         return wp.int32(-1)
     return slot * BRICK_NODES + ((((i & 7) << 3) + (j & 7)) << 3) + (k & 7)
-
-
-@wp.func
-def dense_lattice() -> wp.array[wp.int32]:
-    # The empty brick map: what a dense-grid kernel hands ``lattice_node`` and its callers.
-    return wp.array(ptr=wp.uint64(0), shape=(0,), dtype=wp.int32)
 
 
 @wp.func
@@ -2759,7 +2641,7 @@ def splat_sample(
 ) -> tuple[wp.vec3i, wp.vec3i, wp.vec3, wp.vec3, wp.float32]:
     # Everything sample ``s`` splats: its cell (``splat_cell``), its unit direction and its weight.
     # Shared by the arrival-order splat (``splat_normals``, dense grid or band) and the fixed-order
-    # one (``splat_term``), so the two forms add the same terms.
+    # one (``sum_splat_chunks``), so the two forms add the same terms.
     n = normals[s]
     length = wp.length(n)
     # Confidence weighting scales the splat by the normal magnitude; otherwise unit weight.
@@ -2836,26 +2718,6 @@ def splat_corner_keys(
 
 
 @wp.func
-def splat_term(
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    lower: wp.vec3,
-    inv_cell: wp.float32,
-    res: wp.int32,
-    confidence: wp.int32,
-    term: wp.int32,
-) -> wp.vec4:
-    # Term ``8 s + corner`` of the splat (``splat_corner_keys``): the ``V`` and ``W`` sample ``s``
-    # adds to its cell's ``corner``-th node, the values ``splat_normals`` adds.
-    _base, _next, fractions, n, weight = splat_sample(
-        points, normals, lower, inv_cell, res, confidence, term >> 3
-    )
-    offset = cube_corner_offset(term & 7)
-    w = trilinear_weight(fractions, offset[0], offset[1], offset[2]) * weight
-    return wp.vec4(w * n[0], w * n[1], w * n[2], w)
-
-
-@wp.func
 def store_splat(
     key: wp.int32,
     total: wp.vec4,
@@ -2918,7 +2780,15 @@ def sum_splat_chunks(
             key = sorted_keys[j]
             piece = j
             total = wp.vec4(0.0)
-        total += splat_term(points, normals, lower, inv_cell, res, confidence, order[j])
+        # Term ``8 s + corner`` of the splat (``splat_corner_keys``): the ``V`` and ``W`` sample
+        # ``s`` adds to its cell's ``corner``-th node, the values ``splat_normals`` adds.
+        term = order[j]
+        _base, _next, fractions, n, weight = splat_sample(
+            points, normals, lower, inv_cell, res, confidence, term >> 3
+        )
+        offset = cube_corner_offset(term & 7)
+        w = trilinear_weight(fractions, offset[0], offset[1], offset[2]) * weight
+        total += wp.vec4(w * n[0], w * n[1], w * n[2], w)
     if piece == start:
         out_heads[k] = total
     if sorted_run_start(sorted_keys, piece):
@@ -3283,7 +3153,9 @@ def poisson_level_setup(
     # level is solved once per octree depth, so this launch pair ran several times per call.
     i, j, k = wp.tid()
     centre = poisson_grid_index(i, j, k, res)
-    out_b[centre] = normalized_divergence(vx, vy, vz, weights, dense_lattice(), 0, res, i, j, k)
+    # The empty brick map: a dense grid.
+    dense = wp.array(ptr=wp.uint64(0), shape=(0,), dtype=wp.int32)
+    out_b[centre] = normalized_divergence(vx, vy, vz, weights, dense, 0, res, i, j, k)
 
     out_smoother[centre] = screened_laplacian_scaled_inverse_diagonal(
         wp.float32(1.0), weights[centre], screen, omega, res, i, j, k
@@ -3953,17 +3825,6 @@ FIELD_SAMPLE_SUM = term_sum_1d(field_sample_term, FieldSampleTerms, "poisson_fie
 
 
 @wp.func
-def face_corners_d(mesh: wp.uint64, face: wp.int32) -> tuple[wp.vec3d, wp.vec3d, wp.vec3d]:
-    # One mesh face's corners, widened to ``float64``.
-    corner = face * 3
-    return (
-        wp.vec3d(wp.mesh_get_point(mesh, corner)),
-        wp.vec3d(wp.mesh_get_point(mesh, corner + 1)),
-        wp.vec3d(wp.mesh_get_point(mesh, corner + 2)),
-    )
-
-
-@wp.func
 def unit_or_zero_d(v: wp.vec3d) -> wp.vec3d:
     # ``v`` over its length, each component divided; the zero vector stays zero.
     length = wp.length(v)
@@ -4101,10 +3962,20 @@ def edge_test_closest_point(
 
 
 @wp.func
-def rim_barycentric_d(a: wp.vec3d, b: wp.vec3d, c: wp.vec3d, n: wp.vec3d, p: wp.vec3d) -> wp.vec3d:
-    # ``p``'s barycentric coordinates in the face, in the plane that drops ``n``'s dominant axis.
-    # A NaN coordinate (a face that projects to a segment) makes all three a third.
-    axis = dominant_axis_d(n)
+def side_normal(
+    mesh: wp.uint64, vertex_normals: wp.array[wp.vec3d], face: wp.int32, p: wp.vec3d
+) -> wp.vec3d:
+    # The normal that signs a node whose distance is taken to ``p`` on ``face``: the face's unit
+    # normal, or, when one of ``p``'s barycentric coordinates is under ``1e-5`` (``float32``), the
+    # vertex normals interpolated at ``p``.
+    corner = face * 3
+    a = wp.vec3d(wp.mesh_get_point(mesh, corner))
+    b = wp.vec3d(wp.mesh_get_point(mesh, corner + 1))
+    c = wp.vec3d(wp.mesh_get_point(mesh, corner + 2))
+    normal = unit_or_zero_d(wp.cross(b - a, c - a))
+    # ``p``'s barycentric coordinates in the face, in the plane that drops ``normal``'s dominant
+    # axis. A NaN coordinate (a face that projects to a segment) makes all three a third.
+    axis = dominant_axis_d(normal)
     u = wp.int32(1)
     w = wp.int32(2)
     if axis == 1:
@@ -4127,25 +3998,12 @@ def rim_barycentric_d(a: wp.vec3d, b: wp.vec3d, c: wp.vec3d, n: wp.vec3d, p: wp.
         (y3 - y1) * (x2 - x3) + (x1 - x3) * (y2 - y3)
     )
     l3 = wp.float64(1.0) - l1 - l2
+    weights = wp.vec3d(l1, l2, l3)
     if wp.isnan(l1) or wp.isnan(l2) or wp.isnan(l3):
         third = wp.float64(1.0) / wp.float64(3.0)
-        return wp.vec3d(third, third, third)
-    return wp.vec3d(l1, l2, l3)
-
-
-@wp.func
-def side_normal(
-    mesh: wp.uint64, vertex_normals: wp.array[wp.vec3d], face: wp.int32, p: wp.vec3d
-) -> wp.vec3d:
-    # The normal that signs a node whose distance is taken to ``p`` on ``face``: the face's unit
-    # normal, or, when one of ``p``'s barycentric coordinates is under ``1e-5`` (``float32``), the
-    # vertex normals interpolated at ``p``.
-    a, b, c = face_corners_d(mesh, face)
-    normal = unit_or_zero_d(wp.cross(b - a, c - a))
-    weights = rim_barycentric_d(a, b, c, normal, p)
+        weights = wp.vec3d(third, third, third)
     rim = wp.float64(wp.float32(1e-5))
     if weights[0] < rim or weights[1] < rim or weights[2] < rim:
-        corner = face * 3
         normal = (
             vertex_normals[wp.mesh_get_index(mesh, corner)] * weights[0]
             + vertex_normals[wp.mesh_get_index(mesh, corner + 1)] * weights[1]

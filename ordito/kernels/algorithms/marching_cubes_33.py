@@ -1042,16 +1042,6 @@ def mc33_cell_tiling(
 
 
 @wp.func
-def mc33_vertex_mask(field: wp.array3d[wp.Float], iso: wp.float64, node: wp.vec3i) -> wp.int32:
-    # Bit ``axis`` set where the edge from ``node`` along ``axis`` carries a vertex.
-    mask = wp.int32(0)
-    for axis in range(3):
-        if mc33_edge_has_vertex(field, iso, node, axis):
-            mask |= 1 << axis
-    return mask
-
-
-@wp.func
 def mc33_bits_from(mask: wp.int32, axis: wp.int32) -> wp.int32:
     # How many of ``mask``'s three bits are at ``axis`` or above.
     rest = mask >> axis
@@ -1074,7 +1064,11 @@ def mc33_counts(
     """
     i, j, k = wp.tid()
     node = wp.vec3i(i, j, k)
-    mask = mc33_vertex_mask(field, iso, node)
+    # Bit ``axis`` set where the edge from ``node`` along ``axis`` carries a vertex.
+    mask = wp.int32(0)
+    for axis in range(3):
+        if mc33_edge_has_vertex(field, iso, node, axis):
+            mask |= 1 << axis
     tiles = mc33_cell_tiling(table, field, iso, node)
     out_counts[i, j, k] = wp.vec3i(mc33_bits_from(mask, 0), tiles[1] // 3, tiles[2])
     out_masks[i, j, k] = wp.uint8(mask)

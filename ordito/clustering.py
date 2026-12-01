@@ -660,7 +660,30 @@ def dbscan_labels(
     if n == 0 and points.dtype in (wp.vec3, wp.float32, wp.float64):
         return _launch.empty(0, dtype=wp.int32, device=device)
     rows = _rows(points, "points")
-    positions, grid_radius, exact_rows = _ball_positions(points, rows, radius)
+    # The hash grid's positions, its query radius and whether the rows decide a neighbour. A
+    # ``wp.vec3`` cloud, or ``(n, 3)`` ``float32`` rows viewed as one, is its own grid and decides
+    # with ``in_ball`` (``0``). Other rows are projected onto their first three coordinates in
+    # ``float32`` and decided by their own distance (``1``); ``float64`` rows widen the grid's
+    # radius by the projection's rounding, at most ``2**-24`` of the largest magnitude a coordinate.
+    if points.dtype == wp.vec3:
+        positions, grid_radius, exact_rows = cast("wp.array[wp.vec3]", points), radius, 0
+    elif rows.dtype == wp.float32 and int(rows.shape[1]) == 3 and rows.is_contiguous:
+        positions, grid_radius, exact_rows = rows.view(wp.vec3), radius, 0
+    else:
+        positions = _launch.empty(n, dtype=wp.vec3, device=device)
+        _launch.launch(
+            kernel_clustering.PROJECT_POINTS[rows.dtype],
+            dim=n,
+            inputs=[rows],
+            outputs=[positions],
+            device=device,
+        )
+        slack = 0.0
+        if rows.dtype == wp.float64:
+            # Read back: the largest magnitude bounds the projection's rounding.
+            low, high = minmax(rows)
+            slack = 2.0**-22 * max(abs(low), abs(high))
+        grid_radius, exact_rows = (radius + slack) * (1.0 + 2.0**-22), 1
     if grid is not None and exact_rows:
         raise ValueError("dbscan_labels: grid holds 3-D points; other rows build their own")
     accelerator = (
@@ -720,38 +743,6 @@ def dbscan_labels(
     return out_labels
 
 
-def _ball_positions(
-    points: wp.array[wp.vec3] | odt.Array2dFloat, rows: odt.Array2dFloat, radius: float
-) -> tuple[wp.array[wp.vec3], float, int]:
-    """
-    Return the hash grid's positions, its query radius and whether the rows decide a neighbour.
-
-    A ``wp.vec3`` cloud, or ``(n, 3)`` ``float32`` rows viewed as one, is its own grid and decides
-    with ``in_ball`` (``0``). Other rows are projected onto their first three coordinates in
-    ``float32`` and decided by their own distance (``1``); ``float64`` rows widen the grid's radius
-    by the projection's rounding, at most ``2**-24`` of the largest magnitude a coordinate.
-    """
-    if points.dtype == wp.vec3:
-        return cast("wp.array[wp.vec3]", points), radius, 0
-    n, d = int(rows.shape[0]), int(rows.shape[1])
-    if rows.dtype == wp.float32 and d == 3 and rows.is_contiguous:
-        return rows.view(wp.vec3), radius, 0
-    positions = _launch.empty(n, dtype=wp.vec3, device=rows.device)
-    _launch.launch(
-        kernel_clustering.PROJECT_POINTS[rows.dtype],
-        dim=n,
-        inputs=[rows],
-        outputs=[positions],
-        device=rows.device,
-    )
-    slack = 0.0
-    if rows.dtype == wp.float64:
-        # Read back: the largest magnitude bounds the projection's rounding.
-        low, high = minmax(rows)
-        slack = 2.0**-22 * max(abs(low), abs(high))
-    return positions, (radius + slack) * (1.0 + 2.0**-22), 1
-
-
 def _kmeans(
     rows: odt.Array2dFloat,
     k: int,
@@ -807,7 +798,31 @@ def _lloyd(
     device = wp.get_device(rows.device)
     n, d = int(rows.shape[0]), int(rows.shape[1])
     k = int(centroids.shape[0])
-    state, steps, weights = _lloyd_tables(n, device)
+    # The state word, the one-step table and the weights, cut from one native fill. The state's
+    # loop condition starts set (``wp.capture_while`` reads it before the first round), the step is
+    # every row of epoch 0, and the weights are a step of one and no closing weight, written as
+    # their ``float64`` bit patterns. One fill, not three uploads, each of which would wait on the
+    # work already queued.
+    state_size = kernel_clustering.STATE_SIZE
+    step_columns = kernel_clustering.STEP_COLUMNS
+    initial_state = [0] * state_size
+    initial_state[int(kernel_array.LOOP_CONDITION)] = 1
+    weight_words = struct.unpack("<4i", struct.pack("<2d", 1.0, 0.0))
+    # The weights start on an 8-byte boundary.
+    pad = [0] * ((state_size + step_columns) % 2)
+    words = _launch.pattern([*initial_state, 0, n, 0, *pad, *weight_words], wp.int32, device)
+    weights_start = 4 * (state_size + step_columns + len(pad))
+    state = _launch.alias(words, wp.int32, 0, state_size)
+    steps = odt.as_array2d(
+        _launch.alias(words, wp.int32, 4 * state_size, step_columns).reshape((1, step_columns)),
+        wp.int32,
+    )
+    weights = odt.as_array2d(
+        _launch.alias(words, wp.float64, weights_start, kernel_clustering.WEIGHT_COLUMNS).reshape(
+            (1, kernel_clustering.WEIGHT_COLUMNS)
+        ),
+        wp.float64,
+    )
     labels = _launch.full(n, -1, dtype=wp.int32, device=device)
     # Two halves of counts and masses, by round parity (``kernels/clustering.step_half``).
     counts = _launch.zeros(2 * _slot_copies(k) * k, dtype=wp.int32, device=device)
@@ -840,42 +855,6 @@ def _lloyd(
     # Read back: whether the last round moved a label decides the caller's warning.
     settled = int(read_scalar(state, int(kernel_clustering.STATE_LAST_PROGRESS))) == 0
     return odt.as_dense(labels), settled
-
-
-def _lloyd_tables(
-    n: int, device: wp.Device
-) -> tuple[wp.array[wp.int32], odt.Array2dInt32, odt.Array2dFloat64]:
-    """
-    Return Lloyd's state word, one-step table and weights, cut from one native fill.
-
-    The state's loop condition starts set (``wp.capture_while`` reads it before the first round),
-    the step is every row of epoch 0, and the weights are a step of one and no closing weight,
-    written as their ``float64`` bit patterns. One fill, not three uploads, each of which would
-    wait on the work already queued.
-    """
-    state_size = kernel_clustering.STATE_SIZE
-    step_columns = kernel_clustering.STEP_COLUMNS
-    state = [0] * state_size
-    state[int(kernel_array.LOOP_CONDITION)] = 1
-    step = [0, n, 0]
-    weights = struct.unpack("<4i", struct.pack("<2d", 1.0, 0.0))
-    # The weights start on an 8-byte boundary.
-    pad = [0] * ((state_size + step_columns) % 2)
-    words = _launch.pattern([*state, *step, *pad, *weights], wp.int32, device)
-    weights_start = 4 * (state_size + step_columns + len(pad))
-    return (
-        _launch.alias(words, wp.int32, 0, state_size),
-        odt.as_array2d(
-            _launch.alias(words, wp.int32, 4 * state_size, step_columns).reshape((1, step_columns)),
-            wp.int32,
-        ),
-        odt.as_array2d(
-            _launch.alias(
-                words, wp.float64, weights_start, kernel_clustering.WEIGHT_COLUMNS
-            ).reshape((1, kernel_clustering.WEIGHT_COLUMNS)),
-            wp.float64,
-        ),
-    )
 
 
 def _emeans(

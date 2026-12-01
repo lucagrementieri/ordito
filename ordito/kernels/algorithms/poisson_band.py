@@ -300,29 +300,6 @@ def restrict_target(
     return wp.vec2i(poisson_grid_index(a[0], c[0], e[0], res_c), halves)
 
 
-@wp.func
-def count_restriction_misses(
-    brick_coords: wp.array[wp.vec3i],
-    res: wp.int32,
-    b: wp.array[wp.float32],
-    weights: wp.array[wp.float32],
-    coarse_map: wp.array[wp.int32],
-    nbk_c: wp.int32,
-    res_c: wp.int32,
-    n: wp.int32,
-    out_missing: wp.array[wp.int32],
-) -> None:
-    # Count fine node ``n``'s ``P^T`` targets the coarse band lacks (the gather form's half of
-    # ``restrict_band``'s miss count: a target that does not exist gathers nothing).
-    if not restriction_source(brick_coords, res, b, weights, n):
-        return
-    g = band_coordinates(brick_coords, n)
-    for t in range(8):
-        target = restrict_target(g, t, coarse_map, nbk_c, res_c)
-        if target[1] > 0 and target[0] < 0:
-            wp.atomic_add(out_missing, 0, 1)
-
-
 @wp.kernel
 def restrict_band(
     brick_coords: wp.array[wp.vec3i],
@@ -398,9 +375,12 @@ def restrict_band_ordered(
     # the caller; overhanging coarse slots are left so.
     tid = wp.int32(wp.tid())
     if tid < b.shape[0]:
-        count_restriction_misses(
-            brick_coords, res, b, weights, coarse_map, nbk_c, res_c, tid, out_missing
-        )
+        if restriction_source(brick_coords, res, b, weights, tid):
+            g = band_coordinates(brick_coords, tid)
+            for t in range(8):
+                target = restrict_target(g, t, coarse_map, nbk_c, res_c)
+                if target[1] > 0 and target[0] < 0:
+                    wp.atomic_add(out_missing, 0, 1)
     if tid >= n_targets:
         return
     c = wp.vec3i(0, 0, 0)

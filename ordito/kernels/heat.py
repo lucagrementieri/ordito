@@ -949,21 +949,6 @@ def cover_slot_half_cotangent(lengths: wp.array2d[wp.float64], h: wp.int32) -> w
     return cover_half_cotangent(lengths, f, h % 3, area)
 
 
-@wp.func
-def unfolded_diagonal(
-    ab: wp.float64, bc: wp.float64, ca: wp.float64, bd: wp.float64, dc: wp.float64
-) -> wp.float64:
-    # The other diagonal ``|ad|`` of the quad of triangles ``abc`` and ``dcb`` unfolded about
-    # their shared edge ``bc``: ``b`` at the origin, ``c`` on the x axis, ``a`` above and ``d``
-    # below (``layoutTriangleVertex``'s construction, as geometry-central's Euclidean flip
-    # measures it).
-    ax = (ab * ab + bc * bc - ca * ca) / (wp.float64(2.0) * bc)
-    ay = wp.sqrt(wp.max(wp.float64(0.0), ab * ab - ax * ax))
-    dx = (bd * bd + bc * bc - dc * dc) / (wp.float64(2.0) * bc)
-    dy = -wp.sqrt(wp.max(wp.float64(0.0), bd * bd - dx * dx))
-    return wp.length(wp.vec2d(ax - dx, ay - dy))
-
-
 @wp.kernel
 def cover_flip_candidates(
     lengths: wp.array2d[wp.float64],
@@ -1008,14 +993,20 @@ def cover_flip_candidates(
     e0 = h % 3
     e1 = t % 3
     # Face ``f0`` is ``(a, b, c)`` from corner ``e0`` and its slot ``h`` runs ``b -> c``; face
-    # ``f1`` is ``(d, c, b)`` from corner ``e1``.
-    new_length = unfolded_diagonal(
-        lengths[f0, (e0 + 2) % 3],
-        lengths[f0, e0],
-        lengths[f0, (e0 + 1) % 3],
-        lengths[f1, (e1 + 1) % 3],
-        lengths[f1, (e1 + 2) % 3],
-    )
+    # ``f1`` is ``(d, c, b)`` from corner ``e1``. The new length is the other diagonal ``|ad|`` of
+    # the quad unfolded about the shared edge ``bc``: ``b`` at the origin, ``c`` on the x axis,
+    # ``a`` above and ``d`` below (``layoutTriangleVertex``'s construction, as geometry-central's
+    # Euclidean flip measures it).
+    ab = lengths[f0, (e0 + 2) % 3]
+    bc = lengths[f0, e0]
+    ca = lengths[f0, (e0 + 1) % 3]
+    bd = lengths[f1, (e1 + 1) % 3]
+    dc = lengths[f1, (e1 + 2) % 3]
+    ax = (ab * ab + bc * bc - ca * ca) / (wp.float64(2.0) * bc)
+    ay = wp.sqrt(wp.max(wp.float64(0.0), ab * ab - ax * ax))
+    dx = (bd * bd + bc * bc - dc * dc) / (wp.float64(2.0) * bc)
+    dy = -wp.sqrt(wp.max(wp.float64(0.0), bd * bd - dx * dx))
+    new_length = wp.length(wp.vec2d(ax - dx, ay - dy))
     if not wp.isfinite(new_length):
         return
     out_flip[h] = 1
@@ -1479,16 +1470,6 @@ def front_label_of(
 
 
 @wp.func
-def unit_by_reciprocal(d: wp.vec3) -> wp.vec3:
-    # ``d`` scaled by ``1 / |d|``, the reference's normalization (a reciprocal, then three
-    # products), zero for a zero vector.
-    norm = wp.sqrt(wp.length_sq(d))
-    if norm <= wp.float32(0.0):
-        return wp.vec3(0.0, 0.0, 0.0)
-    return (wp.float32(1.0) / norm) * d
-
-
-@wp.func
 def point_source_distance(
     a: wp.vec3, b: wp.vec3, c: wp.vec3, da: wp.float64, db: wp.float64, check_cross: wp.int32
 ) -> wp.float64:
@@ -1570,7 +1551,14 @@ def distance_to_start(
             return wp.float64(-1.0)
         r = wp.where(vs == s0, ve, vs)
     ps = vertices[source_vertex[s]]
-    t = wp.float64(wp.dot(vertices[v] - ps, unit_by_reciprocal(vertices[source_vertex[r]] - ps)))
+    # The unit direction from ``s`` to ``r`` by the reference's normalization (a reciprocal, then
+    # three products), zero for coincident points.
+    along = vertices[source_vertex[r]] - ps
+    norm = wp.sqrt(wp.length_sq(along))
+    unit = wp.where(
+        norm <= wp.float32(0.0), wp.vec3(0.0, 0.0, 0.0), (wp.float32(1.0) / norm) * along
+    )
+    t = wp.float64(wp.dot(vertices[v] - ps, unit))
     if s1 >= 0:
         return wp.sqrt(wp.max(wp.float64(0.0), dv * dv - t * t))
     return wp.sqrt(dv * dv + t * t)
@@ -2056,87 +2044,6 @@ def triangle_offer(
 
 
 @wp.func
-def front_corner_offer(
-    f: wp.int32,
-    k: wp.int32,
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    opposite: wp.array[wp.int32],
-    keys: wp.array[wp.uint64],
-    source_vertex: wp.array[wp.int32],
-    start_offsets: wp.array[wp.int32],
-    start_neighbors: wp.array[wp.int32],
-    halfedge_source: wp.array[wp.int32],
-    group: wp.array[wp.int32],
-    region: wp.array[wp.int32],
-) -> wp.uint64:
-    # The smallest key face ``f`` offers its corner ``k`` from the other two, ``a`` and ``b`` in
-    # the face's order after it: along each edge (the origin's label, the distance strictly past
-    # it), and across the face once both are reached.
-    c = faces[3 * f + k]
-    a = faces[3 * f + (k + 1) % 3]
-    b = faces[3 * f + (k + 2) % 3]
-    pc = vertices[c]
-    key_a = keys[a]
-    key_b = keys[b]
-    va = front_key_distance(key_a)
-    vb = front_key_distance(key_b)
-    best = FRONT_UNREACHED
-    if va < wp.inf:
-        best = wp.min(
-            best,
-            front_key(front_past(va, front_edge_step(vertices[a], pc)), front_key_label(key_a)),
-        )
-    if vb < wp.inf:
-        best = wp.min(
-            best,
-            front_key(front_past(vb, front_edge_step(vertices[b], pc)), front_key_label(key_b)),
-        )
-        if va < wp.inf:
-            w = wp.int32(-1)
-            if opposite.shape[0] > 0:
-                w = opposite[3 * f + (k + 1) % 3]
-            best = wp.min(
-                best,
-                triangle_offer(
-                    a,
-                    b,
-                    c,
-                    w,
-                    vertices,
-                    keys,
-                    source_vertex,
-                    start_offsets,
-                    start_neighbors,
-                    halfedge_source,
-                    group,
-                    region,
-                ),
-            )
-    return best
-
-
-@wp.func
-def lower_front_key(
-    keys: wp.array[wp.uint64],
-    v: wp.int32,
-    offer: wp.uint64,
-    out_keys: wp.array[wp.uint64],
-    out_state: wp.array[wp.int32],
-) -> None:
-    # Commit an offer whose distance is below the round's distance of ``v`` (a smaller label at
-    # the same distance is no offer): an ``atomic_min``, exact and independent of arrival order,
-    # and the round's progress flag (a plain store; every writer stores ``1``). ``out_keys[v]``
-    # is first lowered to the round's own key, which it may still be above.
-    key = keys[v]
-    if key < out_keys[v]:
-        wp.atomic_min(out_keys, v, key)
-    if front_key_distance(offer) < front_key_distance(key):
-        wp.atomic_min(out_keys, v, offer)
-        out_state[LOOP_PROGRESS] = 1
-
-
-@wp.func
 def fast_marching_face(
     f: wp.int32,
     vertices: wp.array[wp.vec3],
@@ -2154,21 +2061,59 @@ def fast_marching_face(
 ) -> None:
     # One thread of ``fast_marching_pass``: face ``f``'s offers to its three corners.
     for k in range(3):
-        offer = front_corner_offer(
-            f,
-            k,
-            vertices,
-            faces,
-            opposite,
-            keys,
-            source_vertex,
-            start_offsets,
-            start_neighbors,
-            halfedge_source,
-            group,
-            region,
-        )
-        lower_front_key(keys, faces[3 * f + k], offer, out_keys, out_state)
+        # The smallest key the face offers its corner ``c`` from the other two, ``a`` and ``b`` in
+        # the face's order after it: along each edge (the origin's label, the distance strictly
+        # past it), and across the face once both are reached.
+        c = faces[3 * f + k]
+        a = faces[3 * f + (k + 1) % 3]
+        b = faces[3 * f + (k + 2) % 3]
+        pc = vertices[c]
+        key_a = keys[a]
+        key_b = keys[b]
+        va = front_key_distance(key_a)
+        vb = front_key_distance(key_b)
+        offer = FRONT_UNREACHED
+        if va < wp.inf:
+            offer = wp.min(
+                offer,
+                front_key(front_past(va, front_edge_step(vertices[a], pc)), front_key_label(key_a)),
+            )
+        if vb < wp.inf:
+            offer = wp.min(
+                offer,
+                front_key(front_past(vb, front_edge_step(vertices[b], pc)), front_key_label(key_b)),
+            )
+            if va < wp.inf:
+                w = wp.int32(-1)
+                if opposite.shape[0] > 0:
+                    w = opposite[3 * f + (k + 1) % 3]
+                offer = wp.min(
+                    offer,
+                    triangle_offer(
+                        a,
+                        b,
+                        c,
+                        w,
+                        vertices,
+                        keys,
+                        source_vertex,
+                        start_offsets,
+                        start_neighbors,
+                        halfedge_source,
+                        group,
+                        region,
+                    ),
+                )
+        # Commit an offer whose distance is below the round's distance of ``c`` (a smaller label at
+        # the same distance is no offer): an ``atomic_min``, exact and independent of arrival
+        # order, and the round's progress flag (a plain store; every writer stores ``1``).
+        # ``out_keys[c]`` is first lowered to the round's own key, which it may still be above.
+        key = keys[c]
+        if key < out_keys[c]:
+            wp.atomic_min(out_keys, c, key)
+        if front_key_distance(offer) < front_key_distance(key):
+            wp.atomic_min(out_keys, c, offer)
+            out_state[LOOP_PROGRESS] = 1
 
 
 @wp.kernel
@@ -2188,7 +2133,7 @@ def fast_marching_pass(
 ) -> None:
     # One face's offers to its three corners from the round's ``keys``, lowered into ``out_keys``,
     # which holds the round before ``keys`` on entry (the wrapper alternates the two buffers):
-    # keys only fall, so lowering each corner to ``keys`` first (``lower_front_key``) makes the
+    # keys only fall, so lowering each corner to ``keys`` first (``fast_marching_face``) makes the
     # result ``keys`` lowered by the offers, a vertex on no face never changing. Every offer
     # reads the previous round only, so a round is a pure function of ``keys``, the same on both
     # devices and under any interleaving.
@@ -2295,7 +2240,7 @@ def front_distances(keys: wp.array[wp.uint64], out_distances: wp.array[wp.float3
 # ``.0001f`` widened to ``double``.
 UNFOLDING_TOLERANCE = wp.float64(9.999999747378752e-05)
 # How far above a target's distance a ``float32`` unfolded offer must lie to be dropped unrefined,
-# relative to the distances and edges it is formed from (``unfolded_distance_exceeds``).
+# relative to the distances and edges it is formed from (the filter in ``ordered_offer``).
 UNFOLDING_FILTER_MARGIN = wp.float64(1e-3)
 
 
@@ -2379,38 +2324,6 @@ def unfolded_distance(
 
 
 @wp.func
-def unfolded_distance_exceeds(
-    ew_c: wp.float64,
-    ew_w1: wp.float64,
-    ec_w1: wp.float64,
-    cos_alpha: wp.float64,
-    cos_beta: wp.float64,
-    d_partner: wp.float64,
-    d_origin: wp.float64,
-    d_target: wp.float64,
-) -> wp.bool:
-    # Whether the unfolded offer lies clearly above ``d_target``, judged in ``float32``: such an
-    # offer neither lowers the target (that takes an offer below it) nor labels it (an offer
-    # equal to it), so it can be dropped without its ``float64`` value. ``float32`` is rounded
-    # once per input and the composition loses at most a few hundred ulps where the half-angle's
-    # sine is ill-conditioned, far inside the margin; a non-finite ``float32`` value proves
-    # nothing (a cosine rounded past 1 there may be valid in ``float64``).
-    v = unfolded_distance(
-        wp.float32(ew_c),
-        wp.float32(ew_w1),
-        wp.float32(ec_w1),
-        wp.float32(cos_alpha),
-        wp.float32(cos_beta),
-        wp.float32(d_partner),
-        wp.float32(d_origin),
-    )
-    if not wp.isfinite(v):
-        return False
-    margin = UNFOLDING_FILTER_MARGIN * (d_target + ew_c + ew_w1 + ec_w1)
-    return wp.float64(v) > d_target + margin
-
-
-@wp.func
 def vcg_norm(d: wp.vec3d) -> wp.float64:
     # ``vcg::Point3::Norm``: the square root of ``x x + y y + z z``, summed in that order.
     return wp.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
@@ -2424,14 +2337,6 @@ def vcg_scaled_direction(d: wp.vec3d, length: wp.float64) -> wp.vec3d:
     if n > wp.float64(0.0):
         d = wp.vec3d(d[0] / n, d[1] / n, d[2] / n)
     return wp.vec3d(d[0] * length, d[1] * length, d[2] * length)
-
-
-@wp.func
-def vcg_acos(x: wp.float64) -> wp.float64:
-    # C's ``acos``: NaN outside ``[-1, 1]``, where Warp's clamps (and propagates NaN as NaN).
-    if x >= wp.float64(-1.0) and x <= wp.float64(1.0):
-        return wp.acos(x)
-    return wp.float64(wp.nan)
 
 
 @wp.func
@@ -2454,7 +2359,11 @@ def vcg_corner_angle(
     # alone and is formed once per face.
     w_q = vcg_scaled_direction(q - p, l_pq)
     w_r = vcg_scaled_direction(r - p, l_pr)
-    return vcg_acos(ordered_dot(w_q, w_r) / (l_pq * l_pr))
+    cosine = ordered_dot(w_q, w_r) / (l_pq * l_pr)
+    # C's ``acos``: NaN outside ``[-1, 1]``, where Warp's clamps (and propagates NaN as NaN).
+    if cosine >= wp.float64(-1.0) and cosine <= wp.float64(1.0):
+        return wp.acos(cosine)
+    return wp.float64(wp.nan)
 
 
 @wp.func
@@ -2483,66 +2392,6 @@ def vcg_unfolded_distance(
     delta = wp.cos(theta) * ew_c
     h = wp.sin(theta) * ew_c
     return wp.sqrt(h * h + (d_origin + delta) * (d_origin + delta))
-
-
-@wp.func
-def unfolding_offer(
-    ew_c: wp.float64,
-    ew_w1: wp.float64,
-    inter: wp.float64,
-    cos_alpha: wp.float64,
-    cos_beta: wp.float64,
-    alpha: wp.float64,
-    beta: wp.float64,
-    d_origin: wp.float64,
-    d_partner: wp.float64,
-    d_target: wp.float64,
-    same_source: wp.bool,
-) -> wp.float64:
-    # What a reached ``origin`` offers ``target`` through one face whose third corner is
-    # ``partner`` (edges and cosines as in ``unfolded_distance``; ``inter`` is origin-partner):
-    # the unfolded line where ``partner`` is reached from the same source and the three distances
-    # ``d_origin``, ``d_partner`` and ``inter`` form a triangle by more than the relative
-    # tolerance, else the edge ``origin target``. An unreached partner (``+inf``) always fails the
-    # triangle test. These tests choose between two different offers, so they read the edge
-    # length and the distances exactly as the reference does.
-    tol = (inter + d_origin + d_partner) * UNFOLDING_TOLERANCE
-    if (
-        not same_source
-        or inter + d_origin < d_partner + tol
-        or inter + d_partner < d_origin + tol
-        or d_origin + d_partner < inter + tol
-    ):
-        return d_origin + ew_c
-    if unfolded_distance_exceeds(
-        ew_c, ew_w1, inter, cos_alpha, cos_beta, d_partner, d_origin, d_target
-    ):
-        return wp.float64(wp.inf)
-    return vcg_unfolded_distance(alpha, beta, ew_c, ew_w1, inter, d_partner, d_origin)
-
-
-@wp.func
-def unfolding_corner_offer(
-    l_ca: wp.float64,
-    l_cb: wp.float64,
-    l_ab: wp.float64,
-    cos_a: wp.float64,
-    cos_b: wp.float64,
-    da: wp.float64,
-    db: wp.float64,
-    dc: wp.float64,
-    alpha: wp.float64,
-    beta: wp.float64,
-    sa: wp.int32,
-    sb: wp.int32,
-) -> wp.float64:
-    # The offer corner ``c`` of one face takes from its corner ``a`` as the origin, with ``b`` as
-    # the partner (``+inf`` while ``a`` is unreached). ``l_ca``, ``l_cb`` and ``l_ab`` are the
-    # face's edges, ``cos_a`` and ``cos_b`` its interior angle cosines, ``alpha`` and ``beta`` the
-    # same angles as the reference forms them (``vcg_corner_angle``).
-    if da < wp.inf:
-        return unfolding_offer(l_ca, l_cb, l_ab, cos_a, cos_b, alpha, beta, da, db, dc, sa == sb)
-    return wp.float64(wp.inf)
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
@@ -2845,24 +2694,51 @@ def ordered_offer(
     d_target: wp.float64,
 ) -> wp.float64:
     # The offer through face ``f`` from ``v`` (its corner ``z``) at distance ``d_v`` and label
-    # ``s_v`` to the corner ``target``, the face's third corner the partner (``unfolding_offer``).
+    # ``s_v`` to the corner ``target``, the face's third corner the partner: ``+inf`` while ``v`` is
+    # unreached; the unfolded line where the partner is reached from the same source and the three
+    # distances ``d_v``, ``d_partner`` and ``inter`` (the edge ``v`` partner) form a triangle by
+    # more than the relative tolerance; else the edge ``v target``. An unreached partner (``+inf``)
+    # always fails the triangle test. These tests choose between two different offers, so they
+    # read the edge length and the distances exactly as the reference does. The edges and cosines
+    # are named as in ``unfolded_distance``; the angles are the reference's (``vcg_corner_angle``).
     partner = 3 - z - target
     face_lengths = lengths[f]
     face_cosines = cosines[f]
     face_angles = angles[f]
-    return unfolding_corner_offer(
-        face_lengths[partner],
-        face_lengths[z],
-        face_lengths[target],
-        face_cosines[z],
-        face_cosines[partner],
-        d_v,
-        d_partner,
-        d_target,
-        face_angles[z],
-        face_angles[partner],
-        s_v,
-        s_partner,
+    if not (d_v < wp.inf):
+        return wp.float64(wp.inf)
+    ew_c = face_lengths[partner]
+    ew_w1 = face_lengths[z]
+    inter = face_lengths[target]
+    tol = (inter + d_v + d_partner) * UNFOLDING_TOLERANCE
+    if (
+        s_v != s_partner
+        or inter + d_v < d_partner + tol
+        or inter + d_partner < d_v + tol
+        or d_v + d_partner < inter + tol
+    ):
+        return d_v + ew_c
+    # Drop an unfolded offer lying clearly above ``d_target``, judged in ``float32``: such an offer
+    # neither lowers the target (that takes an offer below it) nor labels it (an offer equal to
+    # it), so it needs no ``float64`` value. ``float32`` is rounded once per input and the
+    # composition loses at most a few hundred ulps where the half-angle's sine is ill-conditioned,
+    # far inside the margin; a non-finite ``float32`` value proves nothing (a cosine rounded past 1
+    # there may be valid in ``float64``).
+    filtered = unfolded_distance(
+        wp.float32(ew_c),
+        wp.float32(ew_w1),
+        wp.float32(inter),
+        wp.float32(face_cosines[z]),
+        wp.float32(face_cosines[partner]),
+        wp.float32(d_partner),
+        wp.float32(d_v),
+    )
+    if wp.isfinite(filtered):
+        margin = UNFOLDING_FILTER_MARGIN * (d_target + ew_c + ew_w1 + inter)
+        if wp.float64(filtered) > d_target + margin:
+            return wp.float64(wp.inf)
+    return vcg_unfolded_distance(
+        face_angles[z], face_angles[partner], ew_c, ew_w1, inter, d_partner, d_v
     )
 
 
@@ -3964,14 +3840,6 @@ def scale_to_magnitude(direction: wp.vec2d, magnitude: wp.float64) -> wp.vec2d:
 
 
 @wp.func
-def narrow_direction(v: wp.vec2d) -> wp.vec2:
-    # A diffused tangent field's direction, normalized in ``float64`` and only then narrowed to its
-    # storage precision: narrowing first would underflow the far field, whose raw values are far
-    # below ``float32``'s range. Zero where the field is exactly zero.
-    return to_vec2(stable_normalize(v))
-
-
-@wp.func
 def transported_and_resolved(
     direction: wp.vec2d,
     diffused_magnitude: wp.float64,
@@ -4044,13 +3912,15 @@ def log_map_from_angles(
     #
     # Both directions are formed here from the raw fields, each read only at ``v``: the radial one
     # from the scattered distance gradient (``world_to_tangent_unit``) and the reference one from
-    # the diffused field (``narrow_direction``), so neither is a map and a buffer of its own.
+    # the diffused field, so neither is a map and a buffer of its own. The reference is normalized
+    # in ``float64`` and only then narrowed to its storage precision: narrowing first would
+    # underflow the far field, whose raw values are far below ``float32``'s range.
     v = wp.int32(wp.tid())
-    reference = narrow_direction(transported_raw[v])
+    reference = to_vec2(stable_normalize(transported_raw[v]))
     outward = world_to_tangent_unit(vertex_gradient[v], basis_x[v], basis_y[v])
     r = wp.float32(distance[v])
-    # Both are unit length or exactly zero: ``narrow_direction`` and ``world_to_tangent_unit``
-    # normalized them before narrowing, so the test is only "was it zeroed".
+    # Both are unit length or exactly zero: each was normalized before narrowing, so the test is
+    # only "was it zeroed".
     if (
         wp.length(reference) <= TOLERANCE_ZERO_CONSTANT
         or wp.length(outward) <= TOLERANCE_ZERO_CONSTANT
@@ -4073,16 +3943,6 @@ def log_map_from_angles(
 
 HALF_PI_D = wp.float64(0.5 * math.pi)
 PI_D = wp.float64(math.pi)
-
-
-@wp.func
-def reversed_halfedge_angle(
-    tangent_angles: wp.array[wp.float64], transport_angles: wp.array[wp.float64], h: wp.int32
-) -> wp.float64:
-    # The polar angle of halfedge ``h``'s reverse ``j -> i`` in ``j``'s frame, read off ``h``
-    # alone: transport along ``h`` turns ``h``'s own direction into the reverse's opposite. Exists
-    # for a boundary edge too, whose reverse is no face's halfedge.
-    return tangent_angles[h] + transport_angles[h] - PI_D
 
 
 @wp.kernel
@@ -4127,8 +3987,11 @@ def seed_log_map_outward_ball(
 
         height_b = twice_area / wp.length(pc - pa)
         toward_b = wp.vec2d(-theta * sine, swing) / (wp.float64(2.0) * height_b)
+        # In ``b``'s frame, along the reverse ``b -> a`` of ``ab``, read off ``ab`` alone: transport
+        # along ``ab`` turns its own direction into the reverse's opposite. Exists for a boundary
+        # edge too, whose reverse is no face's halfedge.
         out_radial[b] = out_radial[b] + complex_product(
-            toward_b, polar_unit(reversed_halfedge_angle(tangent_angles, transport_angles, ab))
+            toward_b, polar_unit(tangent_angles[ab] + transport_angles[ab] - PI_D)
         )
 
         height_c = twice_area / wp.length(pb - pa)
@@ -4283,50 +4146,6 @@ def point_cloud_frames(
 CLOUD_PARALLEL_AXIS = wp.float64(1e-6)
 
 
-@wp.func
-def rotate_around(v: wp.vec3d, axis: wp.vec3d, theta: wp.float64) -> wp.vec3d:
-    # ``v`` rotated by ``theta`` about ``axis``: geometry-central's ``Vector3::rotateAround``.
-    axis_n = wp.normalize(axis)
-    parallel = axis_n * wp.dot(v, axis_n)
-    tangent = v - parallel
-    if wp.length_sq(tangent) > wp.float64(0.0):
-        basis_x = wp.normalize(tangent)
-        basis_y = wp.cross(axis_n, basis_x)
-        magnitude = wp.length(tangent)
-        return magnitude * (wp.cos(theta) * basis_x + wp.sin(theta) * basis_y) + parallel
-    return parallel
-
-
-@wp.func
-def cloud_transport(
-    source_normal: wp.vec3d,
-    source_x: wp.vec3d,
-    target_normal: wp.vec3d,
-    target_x: wp.vec3d,
-    target_y: wp.vec3d,
-) -> tuple[wp.vec2d, wp.bool]:
-    # The source frame's ``basis_x`` carried into the target frame, and whether the two frames'
-    # orientations disagree: geometry-central's ``transportBetweenOriented``. The target's normal
-    # and ``basis_y`` are flipped where the normals point apart, the source normal is turned onto
-    # the target's about their common perpendicular, and ``basis_x`` with it.
-    inverted = wp.dot(source_normal, target_normal) < wp.float64(0.0)
-    normal = wp.where(inverted, -target_normal, target_normal)
-    target_y_oriented = wp.where(inverted, -target_y, target_y)
-    axis = wp.cross(normal, source_normal)
-    if wp.length(axis) > CLOUD_PARALLEL_AXIS:
-        axis = wp.normalize(axis)
-    else:
-        axis = source_x
-    # The angle from the source normal to the target's in the plane perpendicular to ``axis``
-    # (geometry-central's ``angleInPlane``).
-    axis_n = wp.normalize(axis)
-    in_plane = wp.normalize(source_normal - wp.dot(source_normal, axis_n) * axis_n)
-    plane_y = wp.normalize(wp.cross(axis, in_plane))
-    angle = wp.atan2(wp.dot(normal, plane_y), wp.dot(normal, in_plane))
-    carried = rotate_around(source_x, axis, angle)
-    return wp.vec2d(wp.dot(carried, target_x), wp.dot(carried, target_y_oriented)), inverted
-
-
 @wp.kernel
 def cloud_vector_system_rows(
     offsets: wp.array[wp.int32],
@@ -4351,7 +4170,37 @@ def cloud_vector_system_rows(
         if j == i:
             out_values[s] = wp.mat22d(h, wp.float64(0.0), wp.float64(0.0), h)
             continue
-        r, inverted = cloud_transport(frames[j, 2], frames[j, 0], normal_i, x_i, y_i)
+        # Column ``j``'s ``basis_x`` carried into row ``i``'s frame, and whether the two frames'
+        # orientations disagree: geometry-central's ``transportBetweenOriented``. The target's
+        # normal and ``basis_y`` are flipped where the normals point apart, the source normal is
+        # turned onto the target's about their common perpendicular, and ``basis_x`` with it.
+        source_normal = frames[j, 2]
+        source_x = frames[j, 0]
+        inverted = wp.dot(source_normal, normal_i) < wp.float64(0.0)
+        normal = wp.where(inverted, -normal_i, normal_i)
+        y_oriented = wp.where(inverted, -y_i, y_i)
+        axis = wp.cross(normal, source_normal)
+        if wp.length(axis) > CLOUD_PARALLEL_AXIS:
+            axis = wp.normalize(axis)
+        else:
+            axis = source_x
+        # The angle from the source normal to the target's in the plane perpendicular to ``axis``
+        # (geometry-central's ``angleInPlane``).
+        axis_n = wp.normalize(axis)
+        in_plane = wp.normalize(source_normal - wp.dot(source_normal, axis_n) * axis_n)
+        plane_y = wp.normalize(wp.cross(axis, in_plane))
+        angle = wp.atan2(wp.dot(normal, plane_y), wp.dot(normal, in_plane))
+        # ``source_x`` rotated by ``angle`` about ``axis``: geometry-central's
+        # ``Vector3::rotateAround``.
+        parallel = axis_n * wp.dot(source_x, axis_n)
+        tangent = source_x - parallel
+        carried = parallel
+        if wp.length_sq(tangent) > wp.float64(0.0):
+            tangent_x = wp.normalize(tangent)
+            tangent_y = wp.cross(axis_n, tangent_x)
+            magnitude = wp.length(tangent)
+            carried = magnitude * (wp.cos(angle) * tangent_x + wp.sin(angle) * tangent_y) + parallel
+        r = wp.vec2d(wp.dot(carried, x_i), wp.dot(carried, y_oriented))
         c = wp.where(inverted, wp.float64(-1.0), wp.float64(1.0))
         out_values[s] = h * wp.mat22d(r[0], -r[1] * c, r[1], r[0] * c)
 
@@ -4427,20 +4276,6 @@ def cloud_curve_owners(
     wp.atomic_max(out_owners, b, k)
 
 
-@wp.func
-def cloud_curve_normal(
-    segment: wp.vec3d, normal: wp.vec3d, basis_x: wp.vec3d, basis_y: wp.vec3d
-) -> wp.vec2d:
-    # A curve segment's in-plane normal at one endpoint, in that point's frame: the half segment
-    # projected onto the tangent plane, turned a quarter about the oriented surface normal. The
-    # right normal (``tangent x normal``), where geometry-central's point-cloud solver takes the
-    # left: every later stage is linear or odd in the field, so this negates its answer exactly,
-    # to ``heat_signed_distance``'s convention (positive inside a counter-clockwise curve).
-    tangent = wp.dot(basis_x, segment) * basis_x + wp.dot(basis_y, segment) * basis_y
-    in_plane = wp.cross(tangent, normal)
-    return wp.vec2d(wp.dot(basis_x, in_plane), wp.dot(basis_y, in_plane))
-
-
 @wp.kernel
 def splat_cloud_curve_normals(
     points: wp.array[wp.vec3],
@@ -4453,9 +4288,9 @@ def splat_cloud_curve_normals(
     frames: wp.array2d[wp.vec3d],
     out_field: wp.array[wp.vec2d],
 ) -> None:
-    # The second pass: each segment writes its in-plane normal (``cloud_curve_normal``, from half
-    # the segment, geometry-central's weight) onto the endpoints it owns. The orientation is the
-    # caller's ``surface_normals``; the frames the point's own.
+    # The second pass: each segment writes its in-plane normal (from half the segment,
+    # geometry-central's weight) onto the endpoints it owns. The orientation is the caller's
+    # ``surface_normals``; the frames the point's own.
     k = wp.int32(wp.tid())
     n = points.shape[0]
     a = curve_vertices[k]
@@ -4471,9 +4306,17 @@ def splat_cloud_curve_normals(
     for side in range(2):
         v = wp.where(side == 0, a, b)
         if owners[v] == k:
-            out_field[v] = cloud_curve_normal(
-                segment, wp.normalize(surface_normals[v]), frames[v, 0], frames[v, 1]
-            )
+            # The half segment projected onto ``v``'s tangent plane, turned a quarter about the
+            # oriented surface normal, in ``v``'s frame. The right normal (``tangent x normal``),
+            # where geometry-central's point-cloud solver takes the left: every later stage is
+            # linear or odd in the field, so this negates its answer exactly, to
+            # ``heat_signed_distance``'s convention (positive inside a counter-clockwise curve).
+            normal = wp.normalize(surface_normals[v])
+            basis_x = frames[v, 0]
+            basis_y = frames[v, 1]
+            tangent = wp.dot(basis_x, segment) * basis_x + wp.dot(basis_y, segment) * basis_y
+            in_plane = wp.cross(tangent, normal)
+            out_field[v] = wp.vec2d(wp.dot(basis_x, in_plane), wp.dot(basis_y, in_plane))
 
 
 @wp.kernel

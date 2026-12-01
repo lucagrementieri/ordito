@@ -489,14 +489,6 @@ def flag_pinched_fans(
         wp.atomic_min(out_vertex_min, m.start[h], h)
 
 
-@wp.func
-def hm_pinched_fan(
-    m: HalfedgeMesh, fan_min: wp.array[wp.int32], vertex_min: wp.array[wp.int32], h: wp.int32
-) -> wp.bool:
-    # A fan that is its vertex's second or later, in index order, takes a vertex of its own.
-    return fan_min[h] == h and vertex_min[m.start[h]] != h
-
-
 @wp.kernel
 def count_pinched_fans(
     m: HalfedgeMesh,
@@ -504,8 +496,11 @@ def count_pinched_fans(
     vertex_min: wp.array[wp.int32],
     out_flags: wp.array[wp.int32],
 ) -> None:
+    # A fan that is its vertex's second or later, in index order, takes a vertex of its own.
     h = wp.int32(wp.tid())
-    out_flags[h] = wp.where(hm_pinched_fan(m, fan_min, vertex_min, h), wp.int32(1), wp.int32(0))
+    out_flags[h] = wp.where(
+        fan_min[h] == h and vertex_min[m.start[h]] != h, wp.int32(1), wp.int32(0)
+    )
 
 
 @wp.kernel
@@ -637,14 +632,16 @@ def hm_swappable_projected(
     return kernel_polyline.ccw(b0, b1, b2, tolerance) > 0 or is01_longest(b0, b1, b2)
 
 
-@wp.func
-def hm_swappable_edge(
-    m: HalfedgeMesh, edge: wp.int32, first_new_vert: wp.int32, tolerance: wp.float64
-) -> wp.bool:
+@wp.kernel
+def flag_swappable_edges(
+    m: HalfedgeMesh, first_new_vert: wp.int32, tolerance: wp.float64, out_flags: wp.array[wp.int32]
+) -> None:
     # ``SwapDegenerates``' test: the long edge of a degenerate triangle touching a new vertex.
+    edge = wp.int32(wp.tid())
     pair = m.pair[edge]
     if pair < 0:
-        return False
+        out_flags[edge] = 0
+        return
     t0 = wp.vec3i(edge, halfedge_next(edge), halfedge_next(halfedge_next(edge)))
     if (
         m.start[t0[0]] < first_new_vert
@@ -652,20 +649,13 @@ def hm_swappable_edge(
         and m.start[t0[2]] < first_new_vert
         and m.start[halfedge_next(halfedge_next(pair))] < first_new_vert
     ):
-        return False
+        out_flags[edge] = 0
+        return
     tri = edge // 3
     a0 = hm_project(m, tri, m.pos[m.start[t0[0]]])
     a1 = hm_project(m, tri, m.pos[m.start[t0[1]]])
     a2 = hm_project(m, tri, m.pos[m.start[t0[2]]])
-    return hm_swappable_projected(m, edge, a0, a1, a2, tolerance)
-
-
-@wp.kernel
-def flag_swappable_edges(
-    m: HalfedgeMesh, first_new_vert: wp.int32, tolerance: wp.float64, out_flags: wp.array[wp.int32]
-) -> None:
-    edge = wp.int32(wp.tid())
-    out_flags[edge] = wp.where(hm_swappable_edge(m, edge, first_new_vert, tolerance), 1, 0)
+    out_flags[edge] = wp.where(hm_swappable_projected(m, edge, a0, a1, a2, tolerance), 1, 0)
 
 
 @wp.kernel

@@ -1095,8 +1095,27 @@ def _run_collapse_passes(
             int(value) for value in read_values(buffers.state, 0, 4)
         )
         if commits == 0:
-            # The pass's input is the result, and the topology it built is the result's.
-            incidence = _collapse_incidence(buffers, pass_index, n_faces, n_vertices, n_edges)
+            # The pass's input is the result, and the topology it built is the result's, cut to the
+            # live sizes it was built for.
+            v_cap = buffers.n_vertices
+            unique_edges, inverse = _collapse_topology(buffers, pass_index)
+            if unique_edges is buffers.unique_edges:
+                unique_edges = odt.as_array2d(
+                    _launch.view(buffers.unique_rows, 0, 2 * n_edges).reshape((n_edges, 2)),
+                    wp.int32,
+                )
+                inverse = _launch.view(inverse, 0, 3 * n_faces)
+            incidence = _EdgeIncidence(
+                unique_edges,
+                inverse,
+                _launch.view(buffers.face_count, 0, n_edges),
+                odt.as_array2d(
+                    _launch.view(buffers.edge_rows, 0, 2 * n_edges).reshape((n_edges, 2)), wp.int32
+                ),
+                (buffers.columns, _launch.view(buffers.offsets, v_cap, v_cap + n_vertices + 1)),
+                (buffers.columns, _launch.view(buffers.offsets, 0, n_vertices + 1)),
+                _launch.view(buffers.feature_count, 0, n_vertices),
+            )
             break
         if passes is not None:
             # Read before the next pass reseeds the collapse map and the working positions.
@@ -1386,30 +1405,6 @@ def _collapse_topology(
     if pass_index == 0 and buffers.grouping is not None:
         return buffers.grouping
     return buffers.unique_edges, buffers.inverse
-
-
-def _collapse_incidence(
-    buffers: _CollapseBuffers, pass_index: int, n_faces: int, n_vertices: int, n_edges: int
-) -> _EdgeIncidence:
-    """Return the topology pass ``pass_index`` built, cut to the live sizes it was built for."""
-    v_cap = buffers.n_vertices
-    unique_edges, inverse = _collapse_topology(buffers, pass_index)
-    if unique_edges is buffers.unique_edges:
-        unique_edges = odt.as_array2d(
-            _launch.view(buffers.unique_rows, 0, 2 * n_edges).reshape((n_edges, 2)), wp.int32
-        )
-        inverse = _launch.view(inverse, 0, 3 * n_faces)
-    return _EdgeIncidence(
-        unique_edges,
-        inverse,
-        _launch.view(buffers.face_count, 0, n_edges),
-        odt.as_array2d(
-            _launch.view(buffers.edge_rows, 0, 2 * n_edges).reshape((n_edges, 2)), wp.int32
-        ),
-        (buffers.columns, _launch.view(buffers.offsets, v_cap, v_cap + n_vertices + 1)),
-        (buffers.columns, _launch.view(buffers.offsets, 0, n_vertices + 1)),
-        _launch.view(buffers.feature_count, 0, n_vertices),
-    )
 
 
 def _collapse_provenance(
@@ -2752,40 +2747,31 @@ def cluster_decimate(
     )
     provenance = od.interpolation.Provenance.from_clusters(targets, n_kept, face_index, n_faces)
     if corner_items:
-        provenance = _corner_weighted_clusters(provenance, faces)
-    return kept_vertices, out_faces, provenance
-
-
-def _corner_weighted_clusters(
-    provenance: od.interpolation.Provenance, faces: wp.array[wp.int32]
-) -> od.interpolation.Provenance:
-    """
-    Reweight a cluster provenance's rows by each member's face-corner count, in place.
-
-    The corner mean ``cluster_decimate``'s ``"meshlab"`` and ``"meshlib"`` place a cell's vertex
-    at, where ``Provenance.from_clusters`` averages the members equally; the representative is
-    then the member on the most faces.
-    """
-    operator = provenance.vertex_operator
-    assert operator is not None  # ``from_clusters`` always builds one
-    device = faces.device
-    corner_count = _launch.zeros(provenance.n_vertices, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_scatter.count_occurrences,
-        dim=faces.size,
-        inputs=[faces, corner_count],
-        device=device,
-    )
-    n_rows = int(operator.nrow)
-    if n_rows > 0:
+        # The corner mean ``"meshlab"`` and ``"meshlib"`` place a cell's vertex at: the rows
+        # reweighted in place by each member's face-corner count, where ``from_clusters`` averages
+        # the members equally; the representative is then the member on the most faces.
+        operator = provenance.vertex_operator
+        assert operator is not None  # ``from_clusters`` always builds one
+        corner_count = _launch.zeros(n_vertices, dtype=wp.int32, device=device)
         _launch.launch(
-            kernel_remesh.cluster_corner_weights,
-            dim=n_rows,
-            inputs=[operator.offsets, operator.columns, corner_count],
-            outputs=[operator.values],
+            kernel_scatter.count_occurrences,
+            dim=faces.size,
+            inputs=[faces, corner_count],
             device=device,
         )
-    return provenance._replace(vertex_index=od.interpolation.operator_representatives(operator))
+        n_rows = int(operator.nrow)
+        if n_rows > 0:
+            _launch.launch(
+                kernel_remesh.cluster_corner_weights,
+                dim=n_rows,
+                inputs=[operator.offsets, operator.columns, corner_count],
+                outputs=[operator.values],
+                device=device,
+            )
+        provenance = provenance._replace(
+            vertex_index=od.interpolation.operator_representatives(operator)
+        )
+    return kept_vertices, out_faces, provenance
 
 
 def _cluster_grid(
@@ -3134,7 +3120,17 @@ def quadric_decimate(
     """
     require_same_device(vertices=vertices, faces=faces)
     n_faces = faces.size // 3
-    target = _resolve_decimation_target(target_faces, target_ratio, n_faces)
+    if (target_faces is None) == (target_ratio is None):
+        raise ValueError("pass exactly one of target_faces and target_ratio")
+    if target_faces is not None:
+        if target_faces < 0:
+            raise ValueError(f"target_faces must be non-negative, got {target_faces}")
+        target = int(target_faces)
+    else:
+        assert target_ratio is not None
+        if not 0.0 < target_ratio <= 1.0:
+            raise ValueError(f"target_ratio must be in (0, 1], got {target_ratio}")
+        target = math.ceil(target_ratio * n_faces)
     if not 0.0 <= min_face_quality <= 1.0:
         msg = f"min_face_quality must be in [0, 1], got {min_face_quality}"
         raise ValueError(msg)
@@ -3265,8 +3261,13 @@ class _DecimationBuffers:
             2 * v_cap + 1,
             kernel_remesh.COLLAPSE_STATE_SIZE,
             _exclusive_scan_size(2 * v_cap + 1),
-            self._face_int_size(self.n_faces),
-            self._edge_int_size(n, n),
+            # The ``int32`` entries ``_allocate_face_buffers`` cuts at the full face count, and
+            # ``_allocate_edge_buffers`` at the full edge and corner counts.
+            _exclusive_scan_size(3 * self.n_faces)
+            + self.n_faces
+            + self.n_vertices
+            + _exclusive_scan_size(self.n_faces + self.n_vertices),
+            13 * n + 3 + n + _exclusive_scan_size(self._winner_word_count(n)),
         ]
         (
             self._faces_store,
@@ -3390,7 +3391,7 @@ class _DecimationBuffers:
         self._face_quadrics = odt.as_dense(self._face_quadrics_store[:faces])
         self._remapped = odt.as_dense(self._remapped_store[:n])
         # The compaction's keep flags, faces first and vertices after, and their one scan, after
-        # the edge-start scan: every layout of ``_face_int_size`` entries.
+        # the edge-start scan: every layout of the entries ``__init__`` sized the store for.
         flagged = faces + self.n_vertices
         start_store, self._compact_flags, compact_store = _split_buffer(
             self._face_int_store, _exclusive_scan_size(n), flagged, _exclusive_scan_size(flagged)
@@ -3455,15 +3456,6 @@ class _DecimationBuffers:
         self._winner_scan = _exclusive_scan(
             self._winner_words.size, device, self._scan_ticket, winner_scan_store
         )
-
-    def _face_int_size(self, faces: int) -> int:
-        """Return the ``int32`` entries ``_allocate_face_buffers`` cuts at ``faces``."""
-        flagged = faces + self.n_vertices
-        return _exclusive_scan_size(3 * faces) + flagged + _exclusive_scan_size(flagged)
-
-    def _edge_int_size(self, edges: int, corners: int) -> int:
-        """Return the ``int32`` entries ``_allocate_edge_buffers`` cuts at these widths."""
-        return 13 * edges + 3 + corners + _exclusive_scan_size(self._winner_word_count(edges))
 
     @staticmethod
     def _winner_word_count(edges: int) -> int:
@@ -3681,7 +3673,38 @@ class _DecimationBuffers:
             device=device,
         )
         self._run_collapse_rounds(csr_offsets)
-        self._compact()
+        # Rebuild the face and vertex buffers in place, publishing both new counts to ``state``:
+        # the face compaction's ``flatnonzero`` and ``repair.remove_unreferenced_vertices`` with
+        # their host readbacks removed, as one inclusive scan over both keep masks and one launch
+        # that moves the surviving faces -- already renumbered -- and the surviving vertices
+        # together.
+        _launch.launch(
+            kernel_remesh.remap_and_mark_faces,
+            dim=self.n_faces,
+            inputs=[self.faces, self._collapse_remap, self._remapped, self._compact_flags],
+            device=device,
+        )
+        _launch_exclusive_scan(self._compact_scan, self._compact_flags)
+        if self._track_index:
+            # The compaction moves the provenance column with the faces, so it reads a copy.
+            _launch.copy(self._face_source_scratch, self.face_source)
+        _launch.launch(
+            kernel_remesh.compact_decimation_pass,
+            dim=max(self.n_faces, self.n_vertices),
+            inputs=[
+                self._remapped,
+                self._positions,
+                self._compact_flags,
+                self._compact_scan.prefix,
+                self._compact_scan.chunk_offsets,
+                wp.int32(self.n_vertices),
+                self._collapse_remap,
+                self._face_source_scratch,
+                self.vertex_index,
+            ],
+            outputs=[self.faces, self.vertices, self.face_source, self.state],
+            device=device,
+        )
         self._retain = [offsets, csr_offsets, face_offsets]
 
     def _issue_pass_tail_serial(self, csr_offsets: wp.array[wp.int32]) -> None:
@@ -3991,45 +4014,6 @@ class _DecimationBuffers:
         else:
             wp.capture_while(condition, round_body)
 
-    def _compact(self) -> None:
-        """
-        Rebuild the face and vertex buffers in place, publishing both new counts to ``state``.
-
-        The tail of ``quadric_decimate``'s pass with its host readbacks removed: the face
-        compaction's ``flatnonzero`` and
-        [`remove_unreferenced_vertices`][ordito.repair.remove_unreferenced_vertices] become one
-        inclusive scan over both keep masks, and one launch moves the surviving faces -- already
-        renumbered -- and the surviving vertices together.
-        """
-        device = self._device
-        _launch.launch(
-            kernel_remesh.remap_and_mark_faces,
-            dim=self.n_faces,
-            inputs=[self.faces, self._collapse_remap, self._remapped, self._compact_flags],
-            device=device,
-        )
-        _launch_exclusive_scan(self._compact_scan, self._compact_flags)
-        if self._track_index:
-            # The compaction moves the provenance column with the faces, so it reads a copy.
-            _launch.copy(self._face_source_scratch, self.face_source)
-        _launch.launch(
-            kernel_remesh.compact_decimation_pass,
-            dim=max(self.n_faces, self.n_vertices),
-            inputs=[
-                self._remapped,
-                self._positions,
-                self._compact_flags,
-                self._compact_scan.prefix,
-                self._compact_scan.chunk_offsets,
-                wp.int32(self.n_vertices),
-                self._collapse_remap,
-                self._face_source_scratch,
-                self.vertex_index,
-            ],
-            outputs=[self.faces, self.vertices, self.face_source, self.state],
-            device=device,
-        )
-
 
 class _ExclusiveScan(NamedTuple):
     """
@@ -4092,22 +4076,6 @@ def _launch_exclusive_scan(
         block_dim=kernel_remesh.SCAN_BLOCK_DIM,
         device=scan.device,
     )
-
-
-def _resolve_decimation_target(
-    target_faces: int | None, target_ratio: float | None, n_faces: int
-) -> int:
-    """Validate the mutually exclusive target arguments and reduce them to a face count."""
-    if (target_faces is None) == (target_ratio is None):
-        raise ValueError("pass exactly one of target_faces and target_ratio")
-    if target_faces is not None:
-        if target_faces < 0:
-            raise ValueError(f"target_faces must be non-negative, got {target_faces}")
-        return int(target_faces)
-    assert target_ratio is not None
-    if not 0.0 < target_ratio <= 1.0:
-        raise ValueError(f"target_ratio must be in (0, 1], got {target_ratio}")
-    return math.ceil(target_ratio * n_faces)
 
 
 def flip_to_delaunay(
@@ -4994,7 +4962,7 @@ def subdivide_loop(
             device=device,
         )
     # The operator's triplets, when asked for: the even self-weights are written by the even
-    # position pass below, the rest by ``_loop_operator``.
+    # position pass below, the rest after it.
     operator_triplets = (
         od.array.triplet_buffers(
             _loop_triplet_count(n_vertices, n_unique, n_faces), wp.float32, device
@@ -5011,51 +4979,13 @@ def subdivide_loop(
     )
     if operator_triplets is None:
         return new_vertices, new_faces
-    operator = _loop_operator(
-        faces,
-        unique_edges,
-        inverse,
-        edge_face_count,
-        valence,
-        boundary_count,
-        n_vertices,
-        operator_triplets,
-    )
-    provenance = od.interpolation.Provenance(
-        od.interpolation.operator_representatives(operator),
-        od.array.arange_repeat(4 * n_faces, 4, device),
-        operator,
-        n_vertices,
-        n_faces,
-    )
-    return new_vertices, new_faces, provenance
-
-
-def _loop_operator(
-    faces: wp.array[wp.int32],
-    unique_edges: odt.Array2dInt32,
-    inverse: wp.array[wp.int32],
-    edge_face_count: wp.array[wp.int32],
-    valence: wp.array[wp.int32],
-    boundary_count: wp.array[wp.int32],
-    n_vertices: int,
-    triplets: tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.float32]],
-) -> odt.BsrMatrix[wp.float32]:
-    """
-    Assemble one Loop pass as a sparse interpolation matrix, from the pass's own intermediates.
-
-    Launches over the three grids the positions come from -- vertices, unique edges, faces --
-    writing into one triplet buffer, sized by ``_loop_triplet_count``, whose vertex rows (the even
-    self-weights) the even position pass has already written. ``array.csr_from_triplets`` sums
-    coincident entries, which is what lets the odd rows' 3/8 endpoints (edge grid) and 1/8 wings
-    (face grid) be emitted independently.
-    """
-    device = faces.device
-    n_faces = faces.size // 3
-    n_unique = int(unique_edges.shape[0])
+    # The rest of the triplets, over the other two grids the positions come from -- unique edges
+    # and faces -- into the buffer ``_loop_triplet_count`` sized. ``array.csr_from_triplets`` sums
+    # coincident entries, which is what lets the odd rows' 3/8 endpoints (edge grid) and 1/8 wings
+    # (face grid) be emitted independently.
     edge_base = n_vertices
     face_base = edge_base + 4 * n_unique
-    rows, cols, values = triplets
+    rows, cols, values = operator_triplets
     _launch.launch(
         kernel_remesh.loop_edge_triplets,
         dim=n_unique,
@@ -5087,7 +5017,15 @@ def _loop_operator(
         ],
         device=device,
     )
-    return od.array.csr_from_triplets(n_vertices + n_unique, n_vertices, rows, cols, values)
+    operator = od.array.csr_from_triplets(n_vertices + n_unique, n_vertices, rows, cols, values)
+    provenance = od.interpolation.Provenance(
+        od.interpolation.operator_representatives(operator),
+        od.array.arange_repeat(4 * n_faces, 4, device),
+        operator,
+        n_vertices,
+        n_faces,
+    )
+    return new_vertices, new_faces, provenance
 
 
 def _loop_triplet_count(n_vertices: int, n_unique: int, n_faces: int) -> int:
@@ -5312,11 +5250,6 @@ def _subdivide_to_size(
             long_mask = _launch.view(long_mask, 0, m)
         grouping = None
 
-        # A sizing field must grow with the vertex buffer, and it is *extended* rather than
-        # re-sampled: a midpoint's target is the mean of the endpoints it splits, which is the same
-        # value the edge was tested against, so a run of passes cannot drift the field. Computed
-        # before the split because it reads the pre-split edge rows.
-        # The ranks are taken once above and shared by the sizing extension and the split.
         # Every edge is short enough: we are done. The count is already on the host, so the pass
         # that finds nothing to split stops here rather than running a split that only copies.
         if n_split == 0:
@@ -5325,11 +5258,23 @@ def _subdivide_to_size(
         # Ran out of passes with over-long edges still present.
         if i >= max_iter:
             raise ValueError("max_iter exceeded!")
-        next_sizing = (
-            None
-            if sizing is None
-            else _extend_sizing_field(sizing, unique_edges, long_mask, split_bits, n_split)
-        )
+        # A sizing field must grow with the vertex buffer, and it is *extended* rather than
+        # re-sampled: a midpoint's target is the mean of the endpoints it splits, which is the same
+        # value the edge was tested against, so a run of passes cannot drift the field. Computed
+        # before the split because it reads the pre-split edge rows.
+        # The ranks are taken once above and shared by the sizing extension and the split.
+        next_sizing = None
+        if sizing is not None:
+            # Sized for its final use: the current field copied into the prefix and the new values
+            # written straight into the tail, in the same order the split appends the midpoints.
+            next_sizing = _launch.empty(sizing.size + n_split, dtype=wp.float32, device=device)
+            _launch.launch(
+                kernel_remesh.extend_edge_mean_sizing,
+                dim=max(sizing.size, int(unique_edges.shape[0])),
+                inputs=[sizing, unique_edges, long_mask, *split_bits],
+                outputs=[next_sizing],
+                device=device,
+            )
 
         if passes is not None:
             # The pass appends one midpoint per long edge, in ascending edge order.
@@ -5509,37 +5454,6 @@ def _edges_unique(
         device=device,
     )
     return unique_edges, inverse
-
-
-def _extend_sizing_field(
-    sizing: wp.array[wp.float32],
-    unique_edges: odt.Array2dInt32,
-    split_mask: wp.array[wp.bool],
-    split_bits: tuple[wp.array[wp.uint32], wp.array[wp.int32]],
-    n_split: int,
-) -> wp.array[wp.float32]:
-    """
-    Append one sizing value per edge about to be split: the mean of the edge's two endpoints.
-
-    Called before the split rather than after, because it needs the *pre-split* edge rows, and the
-    value it writes is exactly the target the edge was just tested against — so a midpoint inherits
-    the size that justified inserting it and repeated passes converge instead of drifting.
-    """
-    device = sizing.device
-    if n_split == 0:
-        return sizing
-    # Sized for its final use: the current field copied into the prefix and the new values written
-    # straight into the tail, in the same order the split appends the midpoints.
-    n_vertices = sizing.size
-    extended = _launch.empty(n_vertices + n_split, dtype=wp.float32, device=device)
-    _launch.launch(
-        kernel_remesh.extend_edge_mean_sizing,
-        dim=max(n_vertices, int(unique_edges.shape[0])),
-        inputs=[sizing, unique_edges, split_mask, *split_bits],
-        outputs=[extended],
-        device=device,
-    )
-    return extended
 
 
 @overload
@@ -6207,7 +6121,13 @@ def refine_region_to_density(
             outputs=[split_offsets],
             device=device,
         )
-        _ranks, n_split = _ranks_from_flags(split_offsets)
+        # An inclusive scan of the flags behind the leading zero makes the buffer the exclusive
+        # ranks with their count in its last entry.
+        split_flags = odt.as_dense(split_offsets[1:])
+        _launch.array_scan(split_flags, split_flags, inclusive=True)
+        # The count sizes the split's outputs and decides whether the loop stops, so it has to come
+        # back to the host.
+        n_split = int(read_scalar(split_offsets))
         if n_split == 0:
             break
 
@@ -6239,8 +6159,21 @@ def refine_region_to_density(
             device=device,
         )
         if passes is not None:
+            # The pass's provenance, read off the split scan as ``emit_density_splits`` read it.
+            sources = odt.empty_2d((n_vertices + n_split, 3), wp.int32, device=device)
+            weights = odt.empty_2d((n_vertices + n_split, 3), wp.float32, device=device)
+            face_index = _launch.empty(n_out_faces, dtype=wp.int32, device=device)
+            _launch.launch(
+                kernel_remesh.density_split_provenance,
+                dim=max(n_faces, n_vertices),
+                inputs=[current_faces, split_offsets, wp.int32(n_vertices)],
+                outputs=[sources, weights, face_index],
+                device=device,
+            )
             passes.append(
-                _density_split_provenance(current_faces, split_offsets, n_vertices, n_split)
+                od.interpolation.Provenance.from_rows(
+                    sources, weights, face_index, n_vertices, n_faces
+                )
             )
         current_vertices = new_vertices
         scale = new_scale
@@ -6265,31 +6198,6 @@ def refine_region_to_density(
         return current_vertices, current_faces, current_region
     provenance = _chained_provenance(passes, vertices.size, faces.size // 3, device)
     return current_vertices, current_faces, current_region, provenance
-
-
-def _density_split_provenance(
-    faces: wp.array[wp.int32], split_offsets: wp.array[wp.int32], n_vertices: int, n_split: int
-) -> od.interpolation.Provenance:
-    """
-    Return one ``refine_region_to_density`` pass's provenance, from its faces and split scan.
-
-    ``split_offsets`` is the pass's ``(n_faces + 1,)`` exclusive scan of its split flags, as
-    ``kernel_remesh.emit_density_splits`` read it.
-    """
-    device = faces.device
-    n_faces = faces.size // 3
-    n_out = n_vertices + n_split
-    sources = odt.empty_2d((n_out, 3), wp.int32, device=device)
-    weights = odt.empty_2d((n_out, 3), wp.float32, device=device)
-    face_index = _launch.empty(n_faces + 2 * n_split, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_remesh.density_split_provenance,
-        dim=max(n_faces, n_vertices),
-        inputs=[faces, split_offsets, wp.int32(n_vertices)],
-        outputs=[sources, weights, face_index],
-        device=device,
-    )
-    return od.interpolation.Provenance.from_rows(sources, weights, face_index, n_vertices, n_faces)
 
 
 def _vertex_scale_attribute(
@@ -6382,24 +6290,6 @@ def _chained_provenance(
     if face_index is None:
         return chained
     return chained._replace(face_index=face_index, n_faces=n_faces)
-
-
-def _ranks_from_flags(rank_buffer: wp.array[wp.int32]) -> tuple[wp.array[wp.int32], int]:
-    """
-    Scan the 0/1 flags in ``rank_buffer[1:]`` in place; return the exclusive ranks and their count.
-
-    The buffer is one longer than the flags and its leading entry is zero (zero-filled, or written
-    by the marking kernel), so after an inclusive scan of its tail the leading zero makes
-    ``rank_buffer[:n]`` the exclusive ranks and ``rank_buffer[n]`` the count --
-    ``array.mask_to_compact_ranks`` for a caller whose marking kernel already wrote the flags, which
-    saves converting a mask into them.
-    """
-    n = rank_buffer.size - 1
-    flags = odt.as_dense(rank_buffer[1:])
-    _launch.array_scan(flags, flags, inclusive=True)
-    # The count sizes the split's outputs and decides whether the loop stops, so it has to come
-    # back to the host.
-    return odt.as_dense(rank_buffer[:n]), int(read_scalar(rank_buffer))
 
 
 @overload
@@ -7007,7 +6897,29 @@ def simplify(
     solid = solid_from_mesh(vertices, faces, 0, "")
     if solid.is_empty:
         return mesh_from_solid(solid, device)
-    return mesh_from_solid(_solid_simplify(solid, float(tolerance)), device)
+    # ``Manifold::Simplify``: the whole mesh's ``SimplifyTopology`` at a raised tolerance. A
+    # tolerance above the solid's regroups its coplanar faces at it first
+    # (``SetNormalsAndCoplanar`` on the sorted mesh); the result keeps the solid's own tolerance.
+    old_tolerance = solid.tolerance
+    raised = float(tolerance)
+    if raised == 0.0:
+        raised = old_tolerance
+    if raised > old_tolerance:
+        solid = _regrouped_solid(solid, raised)
+    mesh = halfedge_mesh_from_solid(solid)
+    sizes = simplify_topology(
+        mesh,
+        (solid.faces.size, solid.n_vertices),
+        0,
+        solid.epsilon,
+        max(raised, old_tolerance),
+        device,
+    )
+    # ``Simplify`` sorts in the box the solid had before (it does not ``CalculateBBox``).
+    return mesh_from_solid(
+        finish_solid(mesh, sizes, solid.epsilon, old_tolerance, device, (solid.lower, solid.upper)),
+        device,
+    )
 
 
 def subdivide_smooth(
@@ -7093,36 +7005,12 @@ def subdivide_smooth(
     solid = solid_from_mesh(vertices, faces, 0, "")
     if solid.is_empty or n == 1:
         return mesh_from_solid(solid, device)
-    smoothed = _solid_smooth_out(
-        solid,
-        int(n) if n is not None else 1,
-        target if length is not None else 0.0,
-        target if tolerance is not None else 0.0,
-        float(min_sharp_angle),
-        float(min_smoothness),
-    )
-    return mesh_from_solid(smoothed, device)
-
-
-def _solid_smooth_out(
-    solid: Solid,
-    n: int,
-    length: float,
-    tolerance: float,
-    min_sharp_angle: float,
-    min_smoothness: float,
-) -> Solid:
-    """
-    ``SmoothOut`` then ``Refine(n)``, ``RefineToLength`` or ``RefineToTolerance``.
-
-    Tangents from the geometry, then the refined vertices on the surface they define, normals
-    and coplanar groups recomputed and sorted in the new box.
-    """
-    device = solid.positions.device
+    # ``SmoothOut`` then ``Refine(n)``, ``RefineToLength`` or ``RefineToTolerance``: tangents from
+    # the geometry, then the refined vertices on the surface they define, normals and coplanar
+    # groups recomputed and sorted in the new box.
     n_h = solid.faces.size
-    n_v = solid.n_vertices
-    twins = halfedge_twins(solid.faces, n_v, validate=False)
-    tangents = _smoothing_tangents(solid, twins, min_sharp_angle, min_smoothness)
+    twins = halfedge_twins(solid.faces, solid.n_vertices, validate=False)
+    tangents = _smoothing_tangents(solid, twins, float(min_sharp_angle), float(min_smoothness))
     inside = _launch.empty(n_h, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_remesh.quad_diagonal_flags,
@@ -7131,7 +7019,15 @@ def _solid_smooth_out(
         outputs=[inside],
         device=device,
     )
-    sub = _subdivide(solid, twins, inside, n - 1, length, tangents, tolerance)
+    sub = _subdivide(
+        solid,
+        twins,
+        inside,
+        (int(n) if n is not None else 1) - 1,
+        target if length is not None else 0.0,
+        tangents,
+        target if tolerance is not None else 0.0,
+    )
     positions = _launch.empty(sub.bary_tri.size, dtype=wp.vec3d, device=device)
     _launch.launch(
         kernel_remesh.interp_tri_positions,
@@ -7141,9 +7037,10 @@ def _solid_smooth_out(
         device=device,
     )
     lower, upper = positions_box(positions)
-    return solid_from_positions(
+    smoothed = solid_from_positions(
         positions, sub.faces, 0, solid.epsilon, solid.tolerance, lower, upper, ""
     )
+    return mesh_from_solid(smoothed, device)
 
 
 def _smoothing_tangents(
@@ -7334,7 +7231,22 @@ def _subdivide(
         device=device,
     )
     # Host readback: the partitions are built on the host, one per distinct set of divisions.
-    unique_keys, face_key_np = _unique_rows(read_array(keys))
+    keys_np = read_array(keys)
+    # ``np.unique(keys_np, axis=0, return_inverse=True)`` through one key a row: each row packs into
+    # an ``int64``, its first entry most significant and every entry offset to be non-negative, so
+    # the keys sort as the rows do lexicographically, where ``axis=0`` sorts a structured view at
+    # many times the cost. Rows too wide to pack take ``axis=0``.
+    low = int(keys_np.min())
+    span = int(keys_np.max()) - low + 1
+    if span ** keys_np.shape[1] >= 1 << 62:
+        unique_keys, face_key_np = np.unique(keys_np, axis=0, return_inverse=True)
+    else:
+        shifted = keys_np.astype(np.int64) - low
+        packed = shifted[:, 0]
+        for column in range(1, keys_np.shape[1]):
+            packed = packed * span + shifted[:, column]
+        _, first, face_key_np = np.unique(packed, return_index=True, return_inverse=True)
+        unique_keys = keys_np[first]
     partitions = [_partition((int(a), int(b), int(c), int(d))) for a, b, c, d in unique_keys]
     key_triangles_np = np.cumsum([0] + [len(tris) for _, tris in partitions], dtype=np.int64)
     key_vertices_np = np.cumsum([0] + [len(bary) for bary, _ in partitions], dtype=np.int64)
@@ -7409,27 +7321,6 @@ def _subdivide(
         device=device,
     )
     return _Subdivision(faces, face_normals, face_mesh, face_coplanar, bary_tri, bary_uvw)
-
-
-def _unique_rows(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """
-    ``np.unique(rows, axis=0, return_inverse=True)`` of small integer rows, through one key a row.
-
-    Each row packs into an ``int64``, its first entry most significant and every entry offset to
-    be non-negative, so the keys sort as the rows do lexicographically, where ``axis=0`` sorts a
-    structured view at many times the cost. Rows too wide to pack take ``axis=0``.
-    """
-    low = int(rows.min())
-    span = int(rows.max()) - low + 1
-    if span ** rows.shape[1] >= 1 << 62:
-        unique, inverse = np.unique(rows, axis=0, return_inverse=True)
-        return unique, inverse.reshape(-1)
-    shifted = rows.astype(np.int64) - low
-    packed = shifted[:, 0]
-    for column in range(1, rows.shape[1]):
-        packed = packed * span + shifted[:, column]
-    _, first, inverse = np.unique(packed, return_index=True, return_inverse=True)
-    return rows[first], inverse.reshape(-1)
 
 
 def _partition(
@@ -7660,34 +7551,6 @@ def _partition_quad(
     new_offsets[2] = offsets[3]
     new_forward[1] = forward[2]
     _partition_quad(tris, bary, new_corners, new_offsets, new_added, new_forward)
-
-
-def _solid_simplify(solid: Solid, tolerance: float) -> Solid:
-    """
-    ``Manifold::Simplify``: the whole mesh's ``SimplifyTopology`` at a raised tolerance.
-
-    A tolerance above the solid's regroups its coplanar faces at it first
-    (``SetNormalsAndCoplanar`` on the sorted mesh); the result keeps the solid's own tolerance.
-    """
-    device = solid.positions.device
-    old_tolerance = solid.tolerance
-    if tolerance == 0.0:
-        tolerance = old_tolerance
-    if tolerance > old_tolerance:
-        solid = _regrouped_solid(solid, tolerance)
-    mesh = halfedge_mesh_from_solid(solid)
-    sizes = simplify_topology(
-        mesh,
-        (solid.faces.size, solid.n_vertices),
-        0,
-        solid.epsilon,
-        max(tolerance, old_tolerance),
-        device,
-    )
-    # ``Simplify`` sorts in the box the solid had before (it does not ``CalculateBBox``).
-    return finish_solid(
-        mesh, sizes, solid.epsilon, old_tolerance, device, (solid.lower, solid.upper)
-    )
 
 
 def _regrouped_solid(solid: Solid, tolerance: float) -> Solid:

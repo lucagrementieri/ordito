@@ -353,9 +353,16 @@ def homology_generators_with_offsets(
         )
     if n_generators == 0:
         return _launch.empty_packed(wp.int32, device)
-    return _write_generator_loops(
-        candidate, unique_edges, parents, apex, pairs, n_generators, n_packed
+    # Each generator edge closed into its loop, a thread an edge filling its slice from both ends;
+    # the packed pair in one allocation, held and dropped together.
+    loops, loop_offsets = _launch.carve(wp.int32, (n_packed, n_generators + 1), device)
+    _launch.launch(
+        kernel_homology.write_generator_loops,
+        dim=candidate.size,
+        inputs=[candidate, unique_edges, parents, apex, pairs, loop_offsets, loops],
+        device=device,
     )
+    return loops, loop_offsets
 
 
 def _primal_spanning_tree(
@@ -564,29 +571,3 @@ def _size_generator_loops(
         device=device,
     )
     _launch.array_scan(counts, out_array=counts, inclusive=True)
-
-
-def _write_generator_loops(
-    candidate: wp.array[wp.bool],
-    unique_edges: odt.Array2dInt32,
-    parents: wp.array[wp.int32],
-    apex: wp.array[wp.int32],
-    counts: wp.array[wp.vec2i],
-    n_generators: int,
-    n_packed: int,
-) -> tuple[wp.array[wp.int32], wp.array[wp.int32]]:
-    """
-    Close each generator edge into its loop, in the slices ``_size_generator_loops`` sized.
-
-    One thread per edge fills its generator's slice from both ends.
-    """
-    device = unique_edges.device
-    # The packed pair in one allocation, held and dropped together.
-    loops, offsets = _launch.carve(wp.int32, (n_packed, n_generators + 1), device)
-    _launch.launch(
-        kernel_homology.write_generator_loops,
-        dim=candidate.size,
-        inputs=[candidate, unique_edges, parents, apex, counts, offsets, loops],
-        device=device,
-    )
-    return loops, offsets

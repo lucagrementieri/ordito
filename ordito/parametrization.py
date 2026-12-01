@@ -1054,7 +1054,12 @@ def _pinned_arap_loop(
                 # length (the first, from the start, does not: a harmonic start's first solve can
                 # be long and every later one short), which decides whether a factorization pays.
                 remaining = iterations - iteration - 1
-                if _round_count(rounds) * remaining >= (
+                # A device array on CUDA, a host integer on the CPU.
+                if isinstance(rounds, wp.array):
+                    round_count = int(read_scalar(cast("wp.array[wp.int32]", rounds), 0))
+                else:
+                    round_count = int(cast("int", rounds))
+                if round_count * remaining >= (
                     _ARAP_FACTOR_FROM_ROUNDS_CUDA
                     if wp.get_device(device).is_cuda
                     else _ARAP_FACTOR_FROM_ROUNDS_CPU
@@ -1112,13 +1117,6 @@ def _arap_factorization(
         return None
     held.factorization.records_at_once = True
     return held
-
-
-def _round_count(rounds: object) -> int:
-    """Return a solve's round count, a device array on CUDA and a host integer on the CPU."""
-    if isinstance(rounds, wp.array):
-        return int(read_scalar(cast("wp.array[wp.int32]", rounds), 0))
-    return int(cast("int", rounds))
 
 
 def _scatter_constraints(
@@ -1891,9 +1889,37 @@ def _pinned_arap_chart(
             )
             pins_uv = cast("wp.array[wp.vec2]", od.array.gather(start, pins))
         else:
-            pins_uv = _scale_circle_to_surface_area(vertices, faces, pins_uv)
+            # The unit-circle placement scaled to the circle whose disk has the surface's area.
+            device = vertices.device
+            blocks = kernel_reduce.blocks_1d(faces.size // 3)
+            area, _ = _launch.block_partials(blocks, 1, wp.float64, device)
+            _launch.launch_tiled(
+                kernel_parametrization.surface_area_partials,
+                dim=blocks,
+                inputs=[vertices, faces],
+                outputs=[area],
+                block_dim=TILE_1D,
+                device=device,
+            )
+            circle = pins_uv
+            pins_uv = _launch.empty(circle.size, dtype=wp.vec2, device=device)
+            _launch.launch(
+                kernel_parametrization.scale_circle_to_surface_area,
+                dim=circle.size,
+                inputs=[circle, area],
+                outputs=[pins_uv],
+                device=device,
+            )
     else:
-        settled *= _pinned_units(vertices, pins, pins_uv)
+        # Given pins put this many chart units in one of the mesh's: the ratio of the pins'
+        # root-mean-square spread about their centroid in the chart to theirs on the surface, ``1``
+        # when the pins have no spread on the surface.
+        # Read back: the pins' spreads set the stop threshold's units (two ``n_fixed``-row reads).
+        uv_np = read_array(pins_uv).astype(np.float64)
+        points_np = read_array(od.array.gather(vertices, pins)).astype(np.float64)
+        surface = float(np.sqrt(((points_np - points_np.mean(axis=0)) ** 2).sum(axis=1).mean()))
+        chart = float(np.sqrt(((uv_np - uv_np.mean(axis=0)) ** 2).sum(axis=1).mean()))
+        settled *= chart / surface if surface > 0.0 else 1.0
     system = _pinned_arap_system(name, vertices, faces, pins, pins_uv, None, "boundary_indices")
     if system.n_interior == 0:
         return _pinned_uv(system, None)
@@ -1915,49 +1941,6 @@ def _pinned_arap_chart(
         settled=settled,
     )
     return _pinned_uv(system, sol)
-
-
-def _scale_circle_to_surface_area(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], circle: wp.array[wp.vec2]
-) -> wp.array[wp.vec2]:
-    """Return a unit-circle placement scaled to the circle whose disk has the surface's area."""
-    device = vertices.device
-    blocks = kernel_reduce.blocks_1d(faces.size // 3)
-    area, _ = _launch.block_partials(blocks, 1, wp.float64, device)
-    _launch.launch_tiled(
-        kernel_parametrization.surface_area_partials,
-        dim=blocks,
-        inputs=[vertices, faces],
-        outputs=[area],
-        block_dim=TILE_1D,
-        device=device,
-    )
-    out_circle = _launch.empty(circle.size, dtype=wp.vec2, device=device)
-    _launch.launch(
-        kernel_parametrization.scale_circle_to_surface_area,
-        dim=circle.size,
-        inputs=[circle, area],
-        outputs=[out_circle],
-        device=device,
-    )
-    return out_circle
-
-
-def _pinned_units(
-    vertices: wp.array[wp.vec3], pins: wp.array[wp.int32], pins_uv: wp.array[wp.vec2]
-) -> float:
-    """
-    Return how many chart units given pin positions put in one of the mesh's.
-
-    The ratio of the pins' root-mean-square spread about their centroid in the chart to theirs on
-    the surface; ``1`` when the pins have no spread on the surface.
-    """
-    # Read back: the pins' spreads set the stop threshold's units (two ``n_fixed``-row reads).
-    uv_np = read_array(pins_uv).astype(np.float64)
-    points_np = read_array(od.array.gather(vertices, pins)).astype(np.float64)
-    surface = float(np.sqrt(((points_np - points_np.mean(axis=0)) ** 2).sum(axis=1).mean()))
-    chart = float(np.sqrt(((uv_np - uv_np.mean(axis=0)) ** 2).sum(axis=1).mean()))
-    return chart / surface if surface > 0.0 else 1.0
 
 
 def slim_parametrization(
@@ -2081,37 +2064,22 @@ def slim_parametrization(
         return _launch.empty(0, dtype=wp.vec2, device=vertices.device)
     loop = None
     if init is None:
-        loop, _ = _disk_loop(vertices, faces)
+        # A disk -- one connected component with one boundary loop and Euler characteristic 1 --
+        # starts from its Tutte embedding.
+        n_vertices = vertices.size
+        euler = od.measures.euler_characteristic(faces, n_vertices=n_vertices)
+        loops, loop_offsets = od.boundary.boundary_loops_with_offsets(vertices, faces)
+        labels = od.adjacency.face_connected_component_labels(faces, n_vertices=n_vertices)
+        # Each component is labelled by its smallest face, so one component is every label 0.
+        connected = od.reduce.max(labels) == 0
+        if euler == 1 and loop_offsets.size == 2 and connected:
+            loop = loops
         init = "free" if loop is None else "tutte"
     if init == "free":
         start = low_distortion_parametrization(vertices, faces)
     else:
         start = _chart_uv(_start_chart(name, vertices, faces, init, loop=loop))
     return slim(vertices, faces, start, max_iterations=max_iterations, tolerance=tolerance)
-
-
-def _disk_loop(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
-) -> tuple[wp.array[wp.int32] | None, str]:
-    """
-    Return a disk's boundary loop and ``""``, or ``None`` and what the mesh has instead.
-
-    A disk is one connected component with one boundary loop and Euler characteristic 1.
-    """
-    n_vertices = vertices.size
-    euler = od.measures.euler_characteristic(faces, n_vertices=n_vertices)
-    loops, loop_offsets = od.boundary.boundary_loops_with_offsets(vertices, faces)
-    n_loops = loop_offsets.size - 1
-    labels = od.adjacency.face_connected_component_labels(faces, n_vertices=n_vertices)
-    # Each component is labelled by its smallest face, so one component is every label 0; the
-    # count is formed only for the message.
-    connected = od.reduce.max(labels) == 0
-    if euler == 1 and n_loops == 1 and connected:
-        return loops, ""
-    n_components = 1 if connected else od.grouping.unique_1d(labels).size
-    return None, (
-        f"{n_components} components, {n_loops} boundary loops and Euler characteristic {euler}"
-    )
 
 
 def _low_distortion_bounds(
@@ -3168,7 +3136,10 @@ class FixedVertexSolver:
         require_same_device(
             vertices=mesh.vertices, fixed_mask=fixed_mask, fixed_values=fixed_values
         )
-        system = self._matching(method, k, fixed_mask)
+        # The kept system of ``(method, k)``, when it fixes exactly ``fixed_mask``.
+        system = self._systems.get((method, k))
+        if system is not None and not system.matches(fixed_mask):
+            system = None
         preconditioner: str | twl.SquaredLaplacianPreconditioner = "adaptive"
         built = system is None
         if system is None:
@@ -3194,15 +3165,6 @@ class FixedVertexSolver:
             self._keep(method, k, system)
             _LOGGER.debug("%s: kept the factorization of its k=%d system", method, k)
         return solution, free_map
-
-    def _matching(
-        self, method: str, k: int, fixed_mask: wp.array[wp.bool]
-    ) -> twl.MinQuadWithFixedData | None:
-        """Return the kept system of ``(method, k)`` when it fixes exactly ``fixed_mask``."""
-        system = self._systems.get((method, k))
-        if system is not None and system.matches(fixed_mask):
-            return system
-        return None
 
     def _keep(self, method: str, k: int, system: twl.MinQuadWithFixedData) -> None:
         """Keep ``system``'s factorization for ``(method, k)``, releasing the one it replaces."""
@@ -3235,34 +3197,17 @@ def _solve_fixed_vertices(
     ``n_fixed`` is the degrees of freedom the caller's indices fix when they are distinct and in
     range, which the system's free count confirms. A caller-owned mesh keeps whatever factorization
     the solve builds; a ``vertices, faces`` call drops it, saying so at ``INFO``.
-    """
-    solver_name = cast("Literal['auto', 'direct']", solver)
-    if owned:
-        return mesh.fixed_vertex_solver()._solve(  # pyright: ignore[reportPrivateUsage]
-            method, fixed_mask, fixed_values, k, solver_name, n_fixed
-        )
-    return _solve_fixed_vertices_once(
-        mesh, method, k, fixed_mask, fixed_values, solver_name, n_fixed
-    )
 
-
-def _solve_fixed_vertices_once(
-    mesh: Trimesh,
-    method: str,
-    k: int,
-    fixed_mask: wp.array[wp.bool],
-    fixed_values: odt.Array2dFloat64,
-    solver: Literal["auto", "direct"],
-    n_fixed: int,
-) -> tuple[odt.Array2dFloat, wp.array[wp.int32]]:
-    """
-    ``FixedVertexSolver.solve`` on a solver made for the call, which nothing keeps.
-
-    The same system, factorization rule and solve as a fresh solver's, but with the right-hand side
-    formed by the extraction's own pass, as
+    The call's own solve is ``FixedVertexSolver.solve`` on a solver made for the call, which
+    nothing keeps: the same system, factorization rule and solve as a fresh solver's, but with the
+    right-hand side formed by the extraction's own pass, as
     [`min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed] forms it: nothing outlives the call,
     so the system is never held for a later solve to re-form its right-hand side.
     """
+    if owned:
+        return mesh.fixed_vertex_solver()._solve(  # pyright: ignore[reportPrivateUsage]
+            method, fixed_mask, fixed_values, k, cast("Literal['auto', 'direct']", solver), n_fixed
+        )
     _require_fixed_vertex_method(method, k, "FixedVertexSolver.solve", _FIXED_VERTEX_SYSTEMS)
     _require_solver_name(solver, "FixedVertexSolver.solve")
     vertices = mesh.vertices
@@ -3349,7 +3294,10 @@ def _fixed_vertex_system(
     extraction, which reads the free count anyway, and before the factorization.
     """
     q, laplacian, mass_diag = _fixed_vertex_operator(mesh, method, k)
-    system = _checked_system(q, fixed_mask, mesh.vertices, n_fixed, method, factor)
+    system = twl.MinQuadWithFixedData(q, fixed_mask, mesh.vertices, factor=False)
+    _require_fixed_count(system.fixed_mask.size - system.n_free, n_fixed, method)
+    if factor and system.factorization is not None:
+        system.factorization.factor()
     preconditioner = _fixed_vertex_preconditioner(
         k, laplacian, mass_diag, fixed_mask, system.free_map, system.n_free, system.factored
     )
@@ -3478,22 +3426,6 @@ def _fixed_vertex_preconditioner(
             device=device,
         )
     return twl.squared_laplacian_preconditioner(l_ff, roots)
-
-
-def _checked_system(
-    q: odt.BsrMatrix[wp.float64],
-    fixed_mask: wp.array[wp.bool],
-    vertices: wp.array[wp.vec3],
-    n_fixed: int | None,
-    method: str,
-    factor: bool,
-) -> twl.MinQuadWithFixedData:
-    """Build ``q``'s reduced system over ``fixed_mask``, check its fixed count, then factor it."""
-    system = twl.MinQuadWithFixedData(q, fixed_mask, vertices, factor=False)
-    _require_fixed_count(system.fixed_mask.size - system.n_free, n_fixed, method)
-    if factor and system.factorization is not None:
-        system.factorization.factor()
-    return system
 
 
 def _require_fixed_count(fixed: int, n_fixed: int | None, method: str) -> None:

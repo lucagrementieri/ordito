@@ -125,13 +125,6 @@ def corner_union(
     return halfedge_next(h), halfedge_next(twin)
 
 
-@wp.func
-def pack_corner_join(h: wp.int32, a: wp.int32, b: wp.int32) -> wp.int32:
-    # ``corner_union``'s join of halfedge ``h`` as one code: its first corner is ``h`` or
-    # ``next(h)``, so ``b`` for the one and ``-2 - b`` for the other (a self-loop is ``h``).
-    return wp.where(a == h, b, wp.int32(-2) - b)
-
-
 @wp.kernel
 def corner_union_prehook(
     faces: wp.array[wp.int32],
@@ -151,14 +144,16 @@ def corner_union_prehook(
     # same forest as the pre-hook, with no identity launch, but the four ``corner_union`` binary
     # searches cost the union kernels 0.69x at 328 k faces, where this own-join form is 1.1x.
     #
-    # The join is also stored for the hook (``pack_corner_join``), so its search runs once.
+    # The join is also stored for the hook as one code, so its search runs once: its first corner
+    # is ``h`` or ``next(h)``, so ``b`` for the one and ``-2 - b`` for the other (a self-loop is
+    # ``h``).
     h = wp.int32(wp.tid())
     a, b = corner_union(faces, twins, marked_keys, key_base, h)
     lowest = h
     if a == h:
         lowest = wp.min(h, b)
     out_parents[h] = lowest
-    out_joins[h] = pack_corner_join(h, a, b)
+    out_joins[h] = wp.where(a == h, b, wp.int32(-2) - b)
 
 
 @wp.kernel
@@ -333,17 +328,6 @@ def classify_uv_halfedges(
 
 
 @wp.func
-def ranked_row_base(word_ranks: wp.array[wp.int32], row_bits: wp.int32, k: wp.int32) -> wp.int32:
-    # The rank row ``k`` of ``classify_uv_halfedges``' ranked bitmask starts from: the totals of
-    # the rows before it, which sit in the rank of the word just ahead of the row. Subtracting it
-    # from a bit's rank makes each row zero-based.
-    base = wp.int32(0)
-    if k > 0:
-        base = word_ranks[(k * row_bits >> 5) - 1]
-    return base
-
-
-@wp.func
 def flagged_uv_halfedge(
     words: wp.array[wp.uint32],
     word_ranks: wp.array[wp.int32],
@@ -400,7 +384,12 @@ def scatter_uv_halfedges(
     h, k, rank = flagged_uv_halfedge(words, word_ranks, row_bits, wp.int32(wp.tid()), by_rank)
     if k < 0:
         return
-    row = rank - ranked_row_base(word_ranks, row_bits, k)
+    # Row ``k`` ranks on from the totals of the rows before it, which sit in the rank of the word
+    # just ahead of the row; subtracting them makes each row zero-based.
+    base = wp.int32(0)
+    if k > 0:
+        base = word_ranks[(k * row_bits >> 5) - 1]
+    row = rank - base
     if k == 1:
         out_boundaries[row, 0] = h // 3
         out_boundaries[row, 1] = h % 3

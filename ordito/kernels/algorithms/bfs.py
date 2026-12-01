@@ -98,22 +98,6 @@ def bfs_extras_push_nearest(
 
 
 @wp.func
-def bfs_extras_pop_nearest(
-    ext_dist: wp.array[wp.float32], ext_idx: wp.array[wp.int32], count: wp.int32
-) -> tuple[wp.int32, wp.int32]:
-    """Remove and return the nearest candidate (swap-remove); caller ensures ``count > 0``."""
-    best = wp.int32(0)
-    best_distance = ext_dist[0]
-    for k in range(1, count):
-        update_argmin(best_distance, best, ext_dist[k], k)
-    nearest = ext_idx[best]
-    last = count - 1
-    ext_dist[best] = ext_dist[last]
-    ext_idx[best] = ext_idx[last]
-    return nearest, last
-
-
-@wp.func
 def bfs_neighbor_position(
     vertices: wp.array[wp.vec3], use_geometry: wp.bool, neighbor: wp.int32
 ) -> wp.vec3:
@@ -397,8 +381,15 @@ def per_source_bfs_collect(
     # default min_count << queue capacity the drain never sees a full queue; only a pathological
     # min_count > capacity can overflow here, dropping the surplus like the main phase does.
     while ext_n > wp.int32(0) and collected < min_count:
-        cand = wp.int32(0)
-        cand, ext_n = bfs_extras_pop_nearest(ext_dist, ext_idx, ext_n)
+        # Remove the nearest candidate (swap-remove); the loop guard ensures ``ext_n > 0``.
+        best = wp.int32(0)
+        best_distance = ext_dist[0]
+        for slot in range(1, ext_n):
+            update_argmin(best_distance, best, ext_dist[slot], slot)
+        cand = ext_idx[best]
+        ext_n = ext_n - wp.int32(1)
+        ext_dist[best] = ext_dist[ext_n]
+        ext_idx[best] = ext_idx[ext_n]
 
         if q_tail < queue_cap:
             queue[q_tail] = cand

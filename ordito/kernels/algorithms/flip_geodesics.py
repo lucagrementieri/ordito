@@ -166,20 +166,6 @@ def complex_div(a: wp.vec2d, b: wp.vec2d) -> wp.vec2d:
 
 
 @wp.func
-def complex_pow(c: wp.vec2d, p: wp.float64) -> wp.vec2d:
-    # libstdc++'s ``std::pow(complex<double>, double)``: a positive real stays real, everything
-    # else goes through the polar form of ``exp(p log c)``.
-    result = wp.vec2d(wp.float64(0.0), wp.float64(0.0))
-    if c[1] == wp.float64(0.0) and c[0] > wp.float64(0.0):
-        result = wp.vec2d(wp.pow(c[0], p), wp.float64(0.0))
-    else:
-        rho = wp.exp(p * wp.log(wp.sqrt(c[0] * c[0] + c[1] * c[1])))
-        theta = p * wp.atan2(c[1], c[0])
-        result = wp.vec2d(rho * wp.cos(theta), rho * wp.sin(theta))
-    return result
-
-
-@wp.func
 def normalize2(v: wp.vec2d) -> wp.vec2d:
     r = wp.float64(1.0) / wp.sqrt(v[0] * v[0] + v[1] * v[1])
     return wp.vec2d(v[0] * r, v[1] * r)
@@ -436,26 +422,6 @@ def check_targets(
         out_flags[FLAG_INVALID_INDEX] = 1
 
 
-@wp.func
-def relax_vertex(mesh: InputMesh, distance: wp.array[wp.float64], v: wp.int32) -> wp.bool:
-    # Lower ``v``'s distance to the least ``d(u) + length`` over its neighbours ``u``: the sum
-    # ``shortestEdgePath`` pushes for ``v`` when it settles ``u``. ``True`` when it moved.
-    first = mesh.vertex_halfedge[v]
-    if first == -1:
-        return False
-    best = distance[v]
-    h = first
-    while True:
-        best = wp.min(best, distance[mesh.vertex[edge_twin(h)]] + mesh.length[h // 2])
-        h = mesh.next[edge_twin(h)]
-        if h == first:
-            break
-    moved = best < distance[v]
-    if moved:
-        distance[v] = best
-    return moved
-
-
 # Rounds a block of ``relax_distances`` runs over its own vertices in one pass, at most. Measured
 # (2026-11-08, one source, CUDA): 4 best on ``sphere_med`` and bunny, 16 on dragon, 8 within 10 %
 # of both and best on ``sphere_large``; past it a block's rounds chase values its neighbours are
@@ -484,8 +450,20 @@ def relax_distances(
     moved_any = wp.int32(0)
     for _round in range(BLOCK_RELAX_ROUNDS):
         moved = wp.int32(0)
-        if v >= 0 and relax_vertex(mesh, distance, v):
-            moved = wp.int32(1)
+        # Lower ``v``'s distance to the least ``d(u) + length`` over its neighbours ``u``: the sum
+        # ``shortestEdgePath`` pushes for ``v`` when it settles ``u``.
+        if v >= 0 and mesh.vertex_halfedge[v] != -1:
+            first = mesh.vertex_halfedge[v]
+            best = distance[v]
+            h = first
+            while True:
+                best = wp.min(best, distance[mesh.vertex[edge_twin(h)]] + mesh.length[h // 2])
+                h = mesh.next[edge_twin(h)]
+                if h == first:
+                    break
+            if best < distance[v]:
+                distance[v] = best
+                moved = wp.int32(1)
         if wp.tile_sum(wp.tile(moved))[0] == 0:
             break
         moved_any = wp.int32(1)
@@ -698,30 +676,6 @@ def update_signpost(mesh: InputMesh, tri: Intrinsic, h: wp.int32) -> None:
 
 
 @wp.func
-def flip_connectivity(tri: Intrinsic, e: wp.int32) -> wp.bool:
-    # ``SurfaceMesh::flip``: rotate edge ``e`` counter-clockwise inside its two triangles.
-    ha1 = 2 * e
-    ha2 = tri.next[ha1]
-    ha3 = tri.next[ha2]
-    hb1 = ha1 + 1
-    hb2 = tri.next[hb1]
-    hb3 = tri.next[hb2]
-    if ha2 == hb1 or hb2 == ha1:
-        return False
-    vc = tri.vertex[ha3]
-    vd = tri.vertex[hb3]
-    tri.next[ha1] = hb3
-    tri.next[hb3] = ha2
-    tri.next[ha2] = ha1
-    tri.next[hb1] = ha3
-    tri.next[ha3] = hb2
-    tri.next[hb2] = hb1
-    tri.vertex[ha1] = vc
-    tri.vertex[hb1] = vd
-    return True
-
-
-@wp.func
 def touch(net: Network, tri: Intrinsic, e: wp.int32) -> None:
     # Log the edge and the four halfedges around it a flip is about to rewire. Past the log's
     # capacity the size keeps counting, which tells the rewind to restore every table instead.
@@ -767,21 +721,23 @@ def flip_edge_if_possible(mesh: InputMesh, tri: Intrinsic, net: Network, e: wp.i
     if ha1 == h + 1 or hb1 == h:
         return False
     touch(net, tri, e)
-    flip_connectivity(tri, e)
+    # ``SurfaceMesh::flip``: rotate edge ``e`` counter-clockwise inside its two triangles (the
+    # degree-one case it refuses is the test just above).
+    vc = tri.vertex[ha2]
+    vd = tri.vertex[hb2]
+    tri.next[h] = hb2
+    tri.next[hb2] = ha1
+    tri.next[ha1] = h
+    tri.next[h + 1] = ha2
+    tri.next[ha2] = hb1
+    tri.next[hb1] = h + 1
+    tri.vertex[h] = vc
+    tri.vertex[h + 1] = vd
     tri.length[e] = new_length
     update_signpost(mesh, tri, h)
     update_signpost(mesh, tri, h + 1)
     tri.original[e] = 0
     return True
-
-
-@wp.func
-def halfedge_vector(mesh: InputMesh, tri: Intrinsic, h: wp.int32) -> wp.vec2d:
-    # ``SignpostIntrinsicTriangulation::halfedgeVector``: the signpost rescaled to the input
-    # vertex's tangent plane, at the edge's length.
-    v = tri.vertex[h]
-    scale = wp.float64(1.0) / (mesh.intrinsic_angle_sum[v] / turn_of(mesh, v))
-    return polar_unit(tri.signpost[h] * scale) * tri.length[h // 2]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1171,17 +1127,6 @@ def shorten_at(
 
 
 @wp.func
-def queue_all_wedges(
-    mesh: InputMesh, tri: Intrinsic, net: Network, out_status: wp.array[wp.int32]
-) -> None:
-    net.state[STATE_HEAP_SIZE] = 0
-    s = net.state[STATE_HEAD]
-    while s != -1:
-        queue_wedge(mesh, tri, net, s, out_status)
-        s = net.segment_next[s]
-
-
-@wp.func
 def shorten_path(
     mesh: InputMesh, tri: Intrinsic, net: Network, out_status: wp.array[wp.int32]
 ) -> wp.bool:
@@ -1205,7 +1150,12 @@ def shorten_path(
         if n_iterations > limit:
             return False
         if n_iterations % PURGE_INTERVAL == 0:
-            queue_all_wedges(mesh, tri, net, out_status)
+            # The purge: the queue rebuilt from every wedge of the path.
+            net.state[STATE_HEAP_SIZE] = 0
+            queued = net.state[STATE_HEAD]
+            while queued != -1:
+                queue_wedge(mesh, tri, net, queued, out_status)
+                queued = net.segment_next[queued]
     return True
 
 
@@ -1338,9 +1288,13 @@ def shorten_paths(
         while s != -1:
             h = net.segment_halfedge[s]
             kind = wp.where(tri.original[h // 2] != 0, ENTRY_ORIGINAL, ENTRY_TRACED)
+            # ``SignpostIntrinsicTriangulation::halfedgeVector``: the signpost rescaled to the input
+            # vertex's tangent plane, at the edge's length.
+            tail = tri.vertex[h]
+            scale = wp.float64(1.0) / (mesh.intrinsic_angle_sum[tail] / turn_of(mesh, tail))
+            vector = polar_unit(tri.signpost[h] * scale) * tri.length[h // 2]
             emit_entry(
-                n_entries, p, kind, tri.vertex[h], tri.vertex[edge_twin(h)],
-                halfedge_vector(mesh, tri, h),
+                n_entries, p, kind, tail, tri.vertex[edge_twin(h)], vector,
                 out_path, out_kind, out_tail, out_tip, out_vector,
             )  # fmt: skip
             n_entries += 1
@@ -1527,25 +1481,6 @@ def trace_from_edge_into_face(
 
 
 @wp.func
-def trace_from_edge(
-    mesh: InputMesh, e: wp.int32, t_edge: wp.float64, direction: wp.vec2d, length: wp.float64
-) -> Step:
-    # ``traceGeodesic_fromEdge``.
-    t = clamp_d(t_edge, wp.float64(0.0), wp.float64(1.0))
-    result = Step()
-    if direction[1] >= wp.float64(0.0):
-        result = trace_from_edge_into_face(mesh, 2 * e + 1, wp.float64(1.0) - t, -direction, length)
-    elif mesh.face[2 * e + 1] == -1:
-        result.terminated = True
-        result.end_kind = POINT_EDGE
-        result.end_element = e
-        result.end_coords = wp.vec3d(t, wp.float64(0.0), wp.float64(0.0))
-    else:
-        result = trace_from_edge_into_face(mesh, 2 * e, t, direction, length)
-    return result
-
-
-@wp.func
 def trace_from_vertex(
     mesh: InputMesh, v: wp.int32, direction: wp.vec2d, length: wp.float64
 ) -> Step:
@@ -1582,11 +1517,35 @@ def trace_from_vertex(
         if h == first:
             break
     if wedge == -1:
+        # ``traceGeodesic_fromEdge`` from the nearest halfedge's tail.
+        e = min_halfedge // 2
         edge_direction = wp.where(min_halfedge % 2 == 0, min_direction, -min_direction)
-        return trace_from_edge(
-            mesh, min_halfedge // 2, edge_t(min_halfedge, wp.float64(0.0)), edge_direction, length
-        )
-    relative = normalize2(complex_pow(relative, mesh.angle_sum[v] / turn_of(mesh, v)))
+        t = clamp_d(edge_t(min_halfedge, wp.float64(0.0)), wp.float64(0.0), wp.float64(1.0))
+        result = Step()
+        if edge_direction[1] >= wp.float64(0.0):
+            result = trace_from_edge_into_face(
+                mesh, 2 * e + 1, wp.float64(1.0) - t, -edge_direction, length
+            )
+        elif mesh.face[2 * e + 1] == -1:
+            result.terminated = True
+            result.end_kind = POINT_EDGE
+            result.end_element = e
+            result.end_coords = wp.vec3d(t, wp.float64(0.0), wp.float64(0.0))
+        else:
+            result = trace_from_edge_into_face(mesh, 2 * e, t, edge_direction, length)
+        return result
+    # ``relative`` to the power ``angle_sum / turn`` as libstdc++'s
+    # ``std::pow(complex<double>, double)`` takes it: a positive real stays real, everything else
+    # goes through the polar form of ``exp(p log c)``.
+    power = mesh.angle_sum[v] / turn_of(mesh, v)
+    powered = wp.vec2d(wp.float64(0.0), wp.float64(0.0))
+    if relative[1] == wp.float64(0.0) and relative[0] > wp.float64(0.0):
+        powered = wp.vec2d(wp.pow(relative[0], power), wp.float64(0.0))
+    else:
+        rho = wp.exp(power * wp.log(wp.sqrt(relative[0] * relative[0] + relative[1] * relative[1])))
+        theta = power * wp.atan2(relative[1], relative[0])
+        powered = wp.vec2d(rho * wp.cos(theta), rho * wp.sin(theta))
+    relative = normalize2(powered)
     in_face = complex_product(relative, normalize2(mesh.vector_in_face[wedge]))
 
     # ``traceInFaceTowardsEdge`` from ``wedge``'s tail towards the opposite edge.
@@ -1721,37 +1680,6 @@ def trace_points(
     return n, kept, kept_edge
 
 
-@wp.func
-def trim_succeeds(
-    mesh: InputMesh, tail: wp.int32, kept_edge: wp.int32, target: wp.int32
-) -> wp.bool:
-    # ``trimTraceResult``'s success test on the last kept point: the start vertex, or an edge
-    # crossing, must touch ``target``'s one-ring.
-    found = wp.bool(False)
-    if kept_edge == -1:
-        if tail == target:
-            found = True
-        else:
-            first = mesh.vertex_halfedge[tail]
-            h = first
-            while True:
-                if mesh.vertex[edge_twin(h)] == target:
-                    found = True
-                    break
-                h = mesh.next[edge_twin(h)]
-                if h == first:
-                    break
-    else:
-        h = 2 * kept_edge
-        found = (
-            mesh.vertex[h] == target
-            or mesh.vertex[h + 1] == target
-            or mesh.vertex[mesh.next[mesh.next[h]]] == target
-            or mesh.vertex[mesh.next[mesh.next[h + 1]]] == target
-        )
-    return found
-
-
 @wp.kernel(enable_backward=False)
 def count_traced_points(
     mesh: InputMesh,
@@ -1795,7 +1723,33 @@ def count_traced_points(
             first_staged_chunk(staged_next, i),
             no_points,
         )
-        if trim_succeeds(mesh, tail[i], kept_edge, tip[i]):
+        # ``trimTraceResult``'s success test on the last kept point: the start vertex, or an edge
+        # crossing, must touch the target's one-ring.
+        start = tail[i]
+        target = tip[i]
+        trimmed = wp.bool(False)
+        if kept_edge == -1:
+            if start == target:
+                trimmed = True
+            else:
+                first = mesh.vertex_halfedge[start]
+                h = first
+                while True:
+                    if mesh.vertex[edge_twin(h)] == target:
+                        trimmed = True
+                        break
+                    h = mesh.next[edge_twin(h)]
+                    if h == first:
+                        break
+        else:
+            h = 2 * kept_edge
+            trimmed = (
+                mesh.vertex[h] == target
+                or mesh.vertex[h + 1] == target
+                or mesh.vertex[mesh.next[mesh.next[h]]] == target
+                or mesh.vertex[mesh.next[mesh.next[h + 1]]] == target
+            )
+        if trimmed:
             out_limits[i] = kept + 1
             out_counts[i] = kept + 1 + end
         else:

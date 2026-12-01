@@ -824,6 +824,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The serial path loop's working state across every path: segment pools, edge stacks, the
     # wedge queue and the flip log, reset per path; the answer is the ``out_`` entries.
     ("algorithms.flip_geodesics", "shorten_paths"): frozenset({"net"}),
+    # The edge-graph Dijkstra's relaxation pass lowers ``distance`` in place, round after round.
+    ("algorithms.flip_geodesics", "relax_distances"): frozenset({"distance"}),
     # ``table`` is ``voxels._VoxelTable``'s open-addressing cell table: filled with point indices
     # by the insert, rewritten to voxel rows by the ordering pass, then probed by the pooling
     # kernels. Neither an input nor the answer, so it keeps the name of what it holds.
@@ -957,10 +959,11 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # their contributions off ``weights`` in the same pass, both rewritten in place every round;
     # ``gather_deletions`` is the same pass gathered, under the deterministic setting. ``state`` is
     # the ``wp.capture_while`` loop's table (condition, alive and maxima counts, the weight floor's
-    # select), stepped and given the floor by the CPU's ``floor_from_sorted`` (the CUDA select
-    # passes, the maxima pass and the deletion passes write it through ``@wp.func`` helpers, which
-    # this check does not see).
+    # select), stepped and given the floor by the CPU's ``floor_from_sorted`` and the CUDA select's
+    # ``floor_digit`` (the maxima pass and the deletion passes write it through ``@wp.func``
+    # helpers, which this check does not see).
     ("sample", "floor_from_sorted"): frozenset({"state"}),
+    ("sample", "floor_digit"): frozenset({"state"}),
     ("sample", "apply_deletions"): frozenset({"alive", "weights"}),
     ("sample", "gather_deletions"): frozenset({"alive", "weights"}),
     # The min-weight fill's traceback walks each rim's predecessor table with an explicit stack of

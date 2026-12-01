@@ -1439,8 +1439,20 @@ def winding_number(
         return _launch.empty(0, dtype=wp.float32, device=device)
     if n_faces == 0:
         return _launch.zeros(n_queries, dtype=wp.float32, device=device)
-    if tiled and _uses_winding_tree(n_queries, n_faces, device):
-        return _winding_number_tree(vertices, faces, points)
+    if tiled:
+        # The hierarchy answers from per-device query and pair counts.
+        if wp.get_device(device).is_cuda:
+            from_pairs, from_queries = (
+                kernel_proximity.WINDING_TREE_FROM_PAIRS_CUDA,
+                kernel_proximity.WINDING_TREE_FROM_QUERIES_CUDA,
+            )
+        else:
+            from_pairs, from_queries = (
+                kernel_proximity.WINDING_TREE_FROM_PAIRS_CPU,
+                kernel_proximity.WINDING_TREE_FROM_QUERIES_CPU,
+            )
+        if n_queries >= from_queries and n_queries * n_faces >= from_pairs:
+            return _winding_number_tree(vertices, faces, points)
 
     out_winding = (
         _launch.zeros(n_queries, dtype=wp.float32, device=device)
@@ -1478,21 +1490,6 @@ def winding_number(
             device=device,
         )
     return out_winding
-
-
-def _uses_winding_tree(n_queries: int, n_faces: int, device: wp.DeviceLike) -> bool:
-    """Whether [`winding_number`][ordito.proximity.winding_number] answers through the hierarchy."""
-    if wp.get_device(device).is_cuda:
-        from_pairs, from_queries = (
-            kernel_proximity.WINDING_TREE_FROM_PAIRS_CUDA,
-            kernel_proximity.WINDING_TREE_FROM_QUERIES_CUDA,
-        )
-    else:
-        from_pairs, from_queries = (
-            kernel_proximity.WINDING_TREE_FROM_PAIRS_CPU,
-            kernel_proximity.WINDING_TREE_FROM_QUERIES_CPU,
-        )
-    return n_queries >= from_queries and n_queries * n_faces >= from_pairs
 
 
 def _winding_number_tree(

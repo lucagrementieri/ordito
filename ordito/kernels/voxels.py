@@ -283,15 +283,6 @@ def test_triangle_candidates(
 
 
 @wp.func
-def box_cell_key(cell: wp.vec3i, box_lower: wp.vec3i, box_shape: wp.vec3i) -> wp.int64:
-    # A cell's C-order rank in the box ``[box_lower, box_lower + box_shape)``: a key that is
-    # distinct for distinct cells of the box and never ``-1`` (``encode_key``'s empty sentinel).
-    return (
-        wp.int64(cell[0] - box_lower[0]) * wp.int64(box_shape[1]) + wp.int64(cell[1] - box_lower[1])
-    ) * wp.int64(box_shape[2]) + wp.int64(cell[2] - box_lower[2])
-
-
-@wp.func
 def append_unique_cell(
     cell: wp.vec3i,
     kept: wp.bool,
@@ -309,9 +300,15 @@ def append_unique_cell(
     # (lucy's 28 M faces at 64 cells across: ~14 of 17 ms). Called by every lane, the append is one
     # ballot a warp (``append_slot_if``). The builder sorts its keys, so arrival order decides
     # nothing.
+    # The key is the cell's C-order rank in the box ``[box_lower, box_lower + box_shape)``:
+    # distinct for distinct cells of the box and never ``-1`` (``encode_key``'s empty sentinel).
     inserted = wp.int32(0)
     if kept:
-        inserted = key_set_insert(box_cell_key(cell, box_lower, box_shape), slot_key, mask)
+        key = (
+            wp.int64(cell[0] - box_lower[0]) * wp.int64(box_shape[1])
+            + wp.int64(cell[1] - box_lower[1])
+        ) * wp.int64(box_shape[2]) + wp.int64(cell[2] - box_lower[2])
+        inserted = key_set_insert(key, slot_key, mask)
     slot = append_slot_if(counter, 0, inserted)
     if slot >= 0:
         write_row_triple(out_cells, slot, cell[0], cell[1], cell[2])
@@ -466,24 +463,6 @@ def index_space_cell(uvw: wp.vec3) -> wp.vec3i:
         wp.int32(wp.floor(uvw[0] + 0.5)),
         wp.int32(wp.floor(uvw[1] + 0.5)),
         wp.int32(wp.floor(uvw[2] + 0.5)),
-    )
-
-
-@wp.func
-def map_world_to_index(
-    position: wp.vec3, translation: wp.vec3, inverse_size: wp.float32, zero: wp.float32
-) -> wp.vec3:
-    # ``wp.volume_world_to_index`` for an isotropic grid, bit for bit, without the volume:
-    # PNanoVDB's ``map_apply_inverse`` is ``(p - vecf) . invmatf`` row by row, and for a diagonal
-    # map each row is one product plus two exact zeros. ``zero`` is a *runtime* 0 so the compiler
-    # keeps that shape -- a literal would let ``product + 0.5`` in ``index_space_cell`` contract to
-    # an FMA, which rounds once where the volume's path rounds twice. ``translation`` is the float32
-    # of the volume's, ``inverse_size`` the float32 of ``1 / float64(float32(voxel_size))``.
-    s = position - translation
-    return wp.vec3(
-        s[0] * inverse_size + s[1] * zero + s[2] * zero,
-        s[0] * zero + s[1] * inverse_size + s[2] * zero,
-        s[0] * zero + s[1] * zero + s[2] * inverse_size,
     )
 
 
@@ -691,42 +670,6 @@ def same_cell(a: wp.vec3i, b: wp.vec3i) -> wp.bool:
     return a[0] == b[0] and a[1] == b[1] and a[2] == b[2]
 
 
-@wp.func
-def grid_order_key(cell: wp.vec3i) -> wp.uint64:
-    # ``Volume.get_voxels()``'s order *within one root tile* (4096 cells a side), so sorting a
-    # tile's cells by it reproduces the rows ``allocate_by_voxels`` would number them in: NanoVDB
-    # lays out upper-node children (bits 11..7 of each coordinate), then lower-node children (bits
-    # 6..3), then leaf voxels (bits 2..0), each x-major. 36 bits. Verified against the builder on
-    # both devices, negative and multi-tile sets included (``tests/test_voxels.py``).
-    x = wp.uint64(wp.uint32(cell[0]))
-    y = wp.uint64(wp.uint32(cell[1]))
-    z = wp.uint64(wp.uint32(cell[2]))
-    five = wp.uint64(31)
-    four = wp.uint64(15)
-    three = wp.uint64(7)
-    key = (((x >> wp.uint64(7)) & five) << wp.uint64(31)) | (
-        ((y >> wp.uint64(7)) & five) << wp.uint64(26)
-    )
-    key = key | (((z >> wp.uint64(7)) & five) << wp.uint64(21))
-    key = key | (((x >> wp.uint64(3)) & four) << wp.uint64(17))
-    key = key | (((y >> wp.uint64(3)) & four) << wp.uint64(13))
-    key = key | (((z >> wp.uint64(3)) & four) << wp.uint64(9))
-    key = key | ((x & three) << wp.uint64(6)) | ((y & three) << wp.uint64(3)) | (z & three)
-    return key
-
-
-@wp.func
-def grid_root_key(cell: wp.vec3i) -> wp.uint64:
-    # The root tile a cell lies in, in the builder's tile order: the *signed* arithmetic shift of
-    # each coordinate by 12, lexicographic x-major (an unsigned ``uint32 >> 12`` key would put
-    # negative tiles last, which is not what the builder does). Biased into 20 bits an axis.
-    bias = wp.int32(1 << 19)
-    x = wp.uint64((cell[0] >> 12) + bias)
-    y = wp.uint64((cell[1] >> 12) + bias)
-    z = wp.uint64((cell[2] >> 12) + bias)
-    return (x << wp.uint64(40)) | (y << wp.uint64(20)) | z
-
-
 @wp.kernel
 def insert_point_cells(
     points: wp.array[wp.vec3],
@@ -773,9 +716,29 @@ def unique_cell_keys(
     # The in-tile grid-order key of each distinct cell, keyed to its append position: the leading
     # halves of a ``radix_sort_pairs`` double buffer. A cell is recovered from the point holding
     # its slot, the same ``voxel_cell`` arithmetic that inserted it.
+    #
+    # The key is ``Volume.get_voxels()``'s order *within one root tile* (4096 cells a side), so
+    # sorting a tile's cells by it reproduces the rows ``allocate_by_voxels`` would number them in:
+    # NanoVDB lays out upper-node children (bits 11..7 of each coordinate), then lower-node
+    # children (bits 6..3), then leaf voxels (bits 2..0), each x-major. 36 bits. Verified against
+    # the builder on both devices, negative and multi-tile sets included (``tests/test_voxels.py``).
     j = wp.int32(wp.tid())
     cell = voxel_cell(points[table[unique[j]]], origin, inverse_size)
-    out_keys[j] = grid_order_key(cell)
+    x = wp.uint64(wp.uint32(cell[0]))
+    y = wp.uint64(wp.uint32(cell[1]))
+    z = wp.uint64(wp.uint32(cell[2]))
+    five = wp.uint64(31)
+    four = wp.uint64(15)
+    three = wp.uint64(7)
+    key = (((x >> wp.uint64(7)) & five) << wp.uint64(31)) | (
+        ((y >> wp.uint64(7)) & five) << wp.uint64(26)
+    )
+    key = key | (((z >> wp.uint64(7)) & five) << wp.uint64(21))
+    key = key | (((x >> wp.uint64(3)) & four) << wp.uint64(17))
+    key = key | (((y >> wp.uint64(3)) & four) << wp.uint64(13))
+    key = key | (((z >> wp.uint64(3)) & four) << wp.uint64(9))
+    key = key | ((x & three) << wp.uint64(6)) | ((y & three) << wp.uint64(3)) | (z & three)
+    out_keys[j] = key
     out_order[j] = j
 
 
@@ -790,10 +753,17 @@ def unique_cell_root_keys(
     out_keys: wp.array[wp.uint64],
 ) -> None:
     # The second, stable pass of the two-key grid order, for a cell set that spans more than one
-    # root tile: the root key of the cell at each position of the in-tile sort.
+    # root tile: the root key of the cell at each position of the in-tile sort. The key orders the
+    # tiles as the builder does: the *signed* arithmetic shift of each coordinate by 12,
+    # lexicographic x-major (an unsigned ``uint32 >> 12`` key would put negative tiles last, which
+    # is not what the builder does). Biased into 20 bits an axis.
     r = wp.int32(wp.tid())
     cell = voxel_cell(points[table[unique[order[r]]]], origin, inverse_size)
-    out_keys[r] = grid_root_key(cell)
+    bias = wp.int32(1 << 19)
+    x = wp.uint64((cell[0] >> 12) + bias)
+    y = wp.uint64((cell[1] >> 12) + bias)
+    z = wp.uint64((cell[2] >> 12) + bias)
+    out_keys[r] = (x << wp.uint64(40)) | (y << wp.uint64(20)) | z
 
 
 @wp.kernel
@@ -829,8 +799,22 @@ def table_point_slot(
     # *probes* into, ``-1`` when that cell is not in the set. The probe cell is ``point_cell``'s --
     # the volume's index transform, not ``voxel_cell``'s -- because a point on a cell boundary can
     # insert into one cell and probe into its neighbour, and ``pool_by_voxel`` has always pooled by
-    # the probe. ``map_world_to_index`` is that transform bit for bit.
-    cell = index_space_cell(map_world_to_index(position, translation, inverse_size, zero))
+    # the probe.
+    #
+    # The transform is ``wp.volume_world_to_index`` for an isotropic grid, bit for bit, without the
+    # volume: PNanoVDB's ``map_apply_inverse`` is ``(p - vecf) . invmatf`` row by row, and for a
+    # diagonal map each row is one product plus two exact zeros. ``zero`` is a *runtime* 0 so the
+    # compiler keeps that shape -- a literal would let ``product + 0.5`` in ``index_space_cell``
+    # contract to an FMA, which rounds once where the volume's path rounds twice. ``translation`` is
+    # the float32 of the volume's, ``inverse_size`` the float32 of
+    # ``1 / float64(float32(voxel_size))``.
+    s = position - translation
+    index_position = wp.vec3(
+        s[0] * inverse_size + s[1] * zero + s[2] * zero,
+        s[0] * zero + s[1] * inverse_size + s[2] * zero,
+        s[0] * zero + s[1] * zero + s[2] * inverse_size,
+    )
+    cell = index_space_cell(index_position)
     h = cell_hash_slot(cell, mask)
     while True:
         row = table[h]
@@ -1147,16 +1131,6 @@ def opening_cells(
 
 
 @wp.func
-def span_cell(axis: wp.int32, a: wp.int32, b: wp.int32, t: wp.int32) -> wp.vec3i:
-    # ``(a, b)`` index the two axes other than ``axis``, ``t`` runs along ``axis``.
-    if axis == 0:
-        return wp.vec3i(t, a, b)
-    if axis == 1:
-        return wp.vec3i(a, t, b)
-    return wp.vec3i(a, b, t)
-
-
-@wp.func
 def span_line_offsets(shape: wp.vec3i) -> wp.vec3i:
     # Where each axis's lines start in ``axis_span_bounds``' table: every line along ``axis`` is
     # indexed ``a * shape[other_b] + b`` over the two other axes, axis 0's first.
@@ -1192,7 +1166,12 @@ def axis_span_bounds(occupancy: wp.array3d[wp.bool], out_spans: wp.array[wp.vec2
     first = wp.int32(-1)
     last = wp.int32(-1)
     for t in range(shape[axis]):
-        cell = span_cell(axis, a, b, t)
+        # ``(a, b)`` index the two axes other than ``axis``, ``t`` runs along it.
+        cell = wp.vec3i(a, b, t)
+        if axis == 0:
+            cell = wp.vec3i(t, a, b)
+        elif axis == 1:
+            cell = wp.vec3i(a, t, b)
         if occupancy[cell[0], cell[1], cell[2]]:
             if first < 0:
                 first = t

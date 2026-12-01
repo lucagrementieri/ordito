@@ -88,21 +88,6 @@ MG_UNAGGREGATED = wp.int32(-1)
 
 
 @wp.func
-def mg_is_strong(
-    value: wp.float64,
-    scaled_diagonal_row: wp.float64,
-    scaled_diagonal_column: wp.float64,
-    theta: wp.float64,
-) -> wp.bool:
-    """Whether ``A_ij`` is a strong connection: ``|A_ij| >= theta * sqrt(A_ii * A_jj)``."""
-    # ``scaled_diagonal`` carries ``sqrt(|A_ii|)``, so the product is the geometric mean and no
-    # square root runs per edge. At ``theta = 0`` this is unconditionally true -- including for an
-    # explicit zero, since ``0 >= 0`` -- which is what makes the unfiltered aggregation the exact
-    # ``theta = 0`` case of this one rather than a separate code path.
-    return wp.abs(value) >= theta * scaled_diagonal_row * scaled_diagonal_column
-
-
-@wp.func
 def mg_strong_neighbor(
     i: wp.int32,
     j: wp.int32,
@@ -111,11 +96,17 @@ def mg_strong_neighbor(
     theta: wp.float64,
 ) -> wp.bool:
     # Whether row ``i``'s entry ``value`` at column ``j`` is an edge of the *strong off-diagonal*
-    # graph: the diagonal is skipped because a node is not its own neighbour, and a weak entry
-    # (``mg_is_strong``) is not an edge. The one definition of the graph both walks run on -- the
-    # independent set's propagation (``mis_ball_max``) and the label spread
-    # (``spread_aggregate_labels``) -- whose agreement is what makes the aggregates tile the graph.
-    return j != i and mg_is_strong(value, scaled_diagonal[i], scaled_diagonal[j], theta)
+    # graph: the diagonal is skipped because a node is not its own neighbour, and a weak entry is
+    # not an edge. The one definition of the graph both walks run on -- the independent set's
+    # propagation (``mis_ball_max``) and the label spread (``spread_aggregate_labels``) -- whose
+    # agreement is what makes the aggregates tile the graph.
+    #
+    # A strong connection is ``|A_ij| >= theta * sqrt(A_ii * A_jj)``. ``scaled_diagonal`` carries
+    # ``sqrt(|A_ii|)``, so the product is the geometric mean and no square root runs per edge. At
+    # ``theta = 0`` this is unconditionally true -- including for an explicit zero, since
+    # ``0 >= 0`` -- which is what makes the unfiltered aggregation the exact ``theta = 0`` case of
+    # this one rather than a separate code path.
+    return j != i and wp.abs(value) >= theta * scaled_diagonal[i] * scaled_diagonal[j]
 
 
 @wp.func
@@ -126,22 +117,6 @@ def mis_key(state: wp.int32, priority: wp.uint32, index: wp.int32) -> wp.int64:
         | (wp.int64(masked) << _MG_PRIORITY_SHIFT)
         | wp.int64(index)
     )
-
-
-@wp.func
-def mis_root_flag(state: wp.int32) -> wp.int32:
-    """Whether ``state`` claims an aggregate, as the 0/1 flag ``wp.utils.array_scan`` wants."""
-    # An inclusive scan of these numbers the aggregates consecutively and its last element is the
-    # aggregate count.
-    #
-    # The test is "not excluded" rather than "is a root" so that a node still undecided when the
-    # round cap is reached becomes an aggregate of its own instead of an unaggregated hole. The
-    # selection normally settles well inside the cap and the two readings then coincide.
-    #
-    # ``mis_propagate_decide`` writes it as it decides. It returns the flag directly rather than
-    # composing an inequality with an ``array_cast(bool -> int32)``, which would be two device
-    # passes and a second buffer.
-    return wp.where(state != MG_EXCLUDED, wp.int32(1), wp.int32(0))
 
 
 @wp.func
@@ -291,7 +266,14 @@ def mis_decide(
     elif best == mis_key(current, priority[i], i):
         verdict = MG_ROOT
     out_state[i] = verdict
-    out_root_flags[i] = mis_root_flag(verdict)
+    # Whether the verdict claims an aggregate, as the 0/1 flag ``wp.utils.array_scan`` wants: an
+    # inclusive scan of these numbers the aggregates consecutively and its last element is the
+    # aggregate count. The test is "not excluded" rather than "is a root" so that a node still
+    # undecided when the round cap is reached becomes an aggregate of its own instead of an
+    # unaggregated hole. The selection normally settles well inside the cap and the two readings
+    # then coincide. Written directly rather than as an inequality and an
+    # ``array_cast(bool -> int32)``, which would be two device passes and a second buffer.
+    out_root_flags[i] = wp.where(verdict != MG_EXCLUDED, wp.int32(1), wp.int32(0))
     if verdict == MG_UNDECIDED:
         wp.atomic_add(out_undecided, 0, wp.int32(1))
     elif verdict == MG_ROOT:
@@ -322,10 +304,10 @@ def mis_propagate_decide(
     # there is one. A node already decided keeps its state and skips the hop, whose maximum it
     # would not read.
     #
-    # ``out_root_flags`` is ``mis_root_flag`` of the new state, written by the round that decides it
-    # (and by every round a node stays undecided): a decided node's flag never changes, so after
-    # whichever round ends the loop it holds every node's final flag, with no map over the final
-    # state.
+    # ``out_root_flags`` is the new state's root flag (``mis_decide``), written by the round that
+    # decides it (and by every round a node stays undecided): a decided node's flag never changes,
+    # so after whichever round ends the loop it holds every node's final flag, with no map over the
+    # final state.
     #
     # Launch tiled over ``MG_ROWS_PER_BLOCK`` rows a block.
     blk, lane = wp.tid()
@@ -361,13 +343,6 @@ def mis_propagate_decide(
 
 
 @wp.func
-def aggregate_label(state: wp.int32, scan_pos: wp.int32) -> wp.int32:
-    # An excluded node has no aggregate; everything else takes the (0-based) index its inclusive
-    # scan position names.
-    return wp.where(state != MG_EXCLUDED, scan_pos - wp.int32(1), MG_UNAGGREGATED)
-
-
-@wp.func
 def aggregate_entry_label(
     j: wp.int32,
     from_state: wp.int32,
@@ -376,29 +351,22 @@ def aggregate_entry_label(
     scan_pos: wp.array[wp.int32],
 ) -> wp.int32:
     # Node ``j``'s label as a spread hop reads it: the first hop forms it from ``(state, scan_pos)``
-    # (``aggregate_label``), the second reads the first's output. ``from_state`` is a literal at
-    # each call site.
+    # -- an excluded node has no aggregate; everything else takes the (0-based) index its
+    # inclusive scan position names -- the second reads the first's output. ``from_state`` is a
+    # literal at each call site.
     if from_state != 0:
-        return aggregate_label(state[j], scan_pos[j])
+        return wp.where(state[j] != MG_EXCLUDED, scan_pos[j] - wp.int32(1), MG_UNAGGREGATED)
     return label[j]
 
 
 @wp.func
-def node_weight(weights: wp.array[wp.int32], i: wp.int32) -> wp.int32:
-    # How many finest-level rows node ``i`` of a level stands for: ``weights[i]`` below the finest
-    # level, ``1`` on it, where ``weights`` is empty. Smoothed aggregation interpolates the
-    # near-nullspace vector, the constant on the finest level; the tentative prolongator's
-    # normalized columns carry it to the next level as ``sqrt(weight)``, not as a constant, so
-    # every level reads it from the weights (``tentative_scale``) rather than assuming it.
-    if weights.shape[0] == 0:
-        return wp.int32(1)
-    return weights[i]
-
-
-@wp.func
 def tentative_scale(weights: wp.array[wp.int32], i: wp.int32) -> wp.float64:
-    # Row ``i``'s near-nullspace entry, ``sqrt(node_weight)``: exactly ``1`` on the finest level,
-    # so its prolongator is the constant one to the bit.
+    # Row ``i``'s near-nullspace entry, the square root of the finest-level rows node ``i`` stands
+    # for (``weights[i]`` below the finest level, ``1`` on it, where ``weights`` is empty): exactly
+    # ``1`` on the finest level, so its prolongator is the constant one to the bit. Smoothed
+    # aggregation interpolates the near-nullspace vector, the constant on the finest level; the
+    # tentative prolongator's normalized columns carry it to the next level as ``sqrt(weight)``,
+    # not as a constant, so every level reads it from the weights rather than assuming it.
     if weights.shape[0] == 0:
         return wp.float64(1.0)
     return wp.sqrt(wp.float64(weights[i]))
@@ -421,15 +389,15 @@ def spread_aggregate_labels(
 ) -> None:
     # An unlabelled node adopts a neighbour's aggregate, largest id winning so the choice does not
     # depend on thread order. Two launches cover the two hops the MIS guarantees are enough; the
-    # first (warp-uniform ``from_state != 0``) reads every label straight from the root flags'
-    # scan, so no pass writes the labels first, and ``label`` is not read. The second hop, whose
-    # labels are final, also counts each aggregate's rows into the zeroed ``out_sizes`` (the first
-    # hop passes ``None`` and never reads it), so no separate counting pass runs over the labels.
-    # A row counts its ``node_weight``: the finest rows it stands for, so ``out_sizes`` holds each
-    # aggregate's, the next level's weights. Declined (2026-11-13): pooling a warp's lanes adding
-    # into one aggregate (an ``int64`` shuffle sum of their weights, one commit) cost this kernel
-    # 1.05-1.07x on sphere_med and bunny and read par on dragon and lucy: an aggregate's few rows
-    # rarely share a warp.
+    # first (warp-uniform ``from_state != 0``) reads every label straight from the root flags' scan,
+    # so no pass writes the labels first, and ``label`` is not read. The second hop, whose labels
+    # are final, also counts each aggregate's rows into the zeroed ``out_sizes`` (the first hop
+    # passes ``None`` and never reads it), so no separate counting pass runs over the labels. A row
+    # counts its weight, the finest rows it stands for (``tentative_scale``), so ``out_sizes`` holds
+    # each aggregate's, the next level's weights. Declined (2026-11-13): pooling a warp's lanes
+    # adding into one aggregate (an ``int64`` shuffle sum of their weights, one commit) cost this
+    # kernel 1.05-1.07x on sphere_med and bunny and read par on dragon and lucy: an aggregate's few
+    # rows rarely share a warp.
     #
     # The spread walks the same *strong* graph the independent set was selected on
     # (``mg_strong_neighbor``), which is what keeps the tiling consistent: every excluded node has
@@ -444,7 +412,10 @@ def spread_aggregate_labels(
                 best = wp.max(best, aggregate_entry_label(j, from_state, label, state, scan_pos))
     out_label[i] = best
     if from_state == 0 and best != MG_UNAGGREGATED:
-        wp.atomic_add(out_sizes, best, node_weight(weights, i))
+        weight = wp.int32(1)
+        if weights.shape[0] > 0:
+            weight = weights[i]
+        wp.atomic_add(out_sizes, best, weight)
 
 
 @wp.func
@@ -1540,13 +1511,6 @@ def cycle_chebyshev_update(
 POWER_ROWS_PER_BLOCK = 4 * TILE_1D
 
 
-@wp.func
-def power_block_rows(n: wp.int32, block: wp.int32) -> tuple[wp.int32, wp.int32]:
-    # ``(offset, count)`` of the ``POWER_ROWS_PER_BLOCK`` rows block ``block`` owns, clamped to
-    # its own share (``tile_chunk``'s ``remaining`` runs to the end of the array).
-    return block_chunk(n, block, POWER_ROWS_PER_BLOCK)
-
-
 @wp.kernel
 def damped_inverse_diagonal(
     growth_partials: wp.array[wp.float64],
@@ -1563,19 +1527,19 @@ def damped_inverse_diagonal(
     #
     # The growth arrives as ``power_step``'s last step's per-block squared norms, and every block
     # folds all of them itself (one ``block_sum`` over lanes striding the partials) before writing
-    # its ``power_block_rows``: the same fixed tree in every block, so the total is identical
-    # across blocks and runs, and no separate inner-product pass or ``dim=1`` launch runs. The
-    # wrapper first folds the partials with ``reduce.SUM1D_PARTIALS`` while there are more than
-    # ``4 * ITEMS_PER_BLOCK_1D``, so each block reads at most that many (``POWER_ROWS_PER_BLOCK``).
-    # ``rho = sqrt(growth / start) ** exponent``, ``exponent`` being one over the step count, and
-    # ``rho = 1`` when the growth is not a positive finite number (an operator the iteration cannot
-    # measure), which is the host form's guard verbatim.
+    # its ``POWER_ROWS_PER_BLOCK`` rows (``block_chunk``): the same fixed tree in every block, so
+    # the total is identical across blocks and runs, and no separate inner-product pass or ``dim=1``
+    # launch runs. The wrapper first folds the partials with ``reduce.SUM1D_PARTIALS`` while there
+    # are more than ``4 * ITEMS_PER_BLOCK_1D``, so each block reads at most that many
+    # (``POWER_ROWS_PER_BLOCK``). ``rho = sqrt(growth / start) ** exponent``, ``exponent`` being one
+    # over the step count, and ``rho = 1`` when the growth is not a positive finite number (an
+    # operator the iteration cannot measure), which is the host form's guard verbatim.
     #
     # Pre-scaling changes no consumer's arithmetic: ``jacobi_sweep`` and ``scaled_diagonal_apply``
     # form ``factor * inv[row] * r`` left to right, so ``1 * (omega * inv[row]) * r`` is the same
     # product, and the prolongator's ``(-omega) * inv[row]`` is ``(-1) * (omega * inv[row])``.
     block, lane = wp.tid()
-    offset, count = power_block_rows(out_scaled.shape[0], block)
+    offset, count = block_chunk(out_scaled.shape[0], block, POWER_ROWS_PER_BLOCK)
     if count <= 0:
         return
     partial = wp.float64(0.0)

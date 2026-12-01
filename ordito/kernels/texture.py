@@ -50,12 +50,6 @@ def _uv_to_pixel(uv: wp.vec2, resolution: wp.int32) -> wp.vec2:
 
 
 @wp.func
-def _covered(bary: wp.vec3) -> wp.bool:
-    """Return whether a pixel center lies inside the triangle (edge-inclusive)."""
-    return bary[0] >= -COVERAGE_EPS and bary[1] >= -COVERAGE_EPS and bary[2] >= -COVERAGE_EPS
-
-
-@wp.func
 def _face_pixels(
     uv: wp.array[wp.vec2], faces: wp.array[wp.int32], f: wp.int32, resolution: wp.int32
 ) -> tuple[wp.vec2, wp.vec2, wp.vec2]:
@@ -68,22 +62,6 @@ def _face_pixels(
 
 
 @wp.func
-def _pixel_bounds(
-    q0: wp.vec2, q1: wp.vec2, q2: wp.vec2, resolution: wp.int32
-) -> tuple[wp.int32, wp.int32, wp.int32, wp.int32]:
-    """Clamped raster bounds ``(row_lo, row_hi, col_lo, col_hi)`` of the triangle's bbox."""
-    # wp.min / wp.max on vectors are element-wise, so these are the bbox corners in UV space.
-    lower = wp.min(q0, wp.min(q1, q2))
-    upper = wp.max(q0, wp.max(q1, q2))
-
-    col_lo = wp.clamp(wp.int32(wp.floor(lower[0])), wp.int32(0), resolution - 1)
-    col_hi = wp.clamp(wp.int32(wp.ceil(upper[0])), wp.int32(0), resolution - 1)
-    row_lo = wp.clamp(wp.int32(wp.floor(lower[1])), wp.int32(0), resolution - 1)
-    row_hi = wp.clamp(wp.int32(wp.ceil(upper[1])), wp.int32(0), resolution - 1)
-    return row_lo, row_hi, col_lo, col_hi
-
-
-@wp.func
 def _face_pixel_window(
     uv: wp.array[wp.vec2], faces: wp.array[wp.int32], f: wp.int32, resolution: wp.int32
 ) -> tuple[wp.vec2, wp.vec2, wp.vec2, wp.int32, wp.int32, wp.int32, wp.int32]:
@@ -92,7 +70,14 @@ def _face_pixel_window(
     # corners (``_face_pixels``) for the face that owns their pixel, so a pixel's value is formed
     # from the very coordinates its coverage was decided on.
     q0, q1, q2 = _face_pixels(uv, faces, f, resolution)
-    row_lo, row_hi, col_lo, col_hi = _pixel_bounds(q0, q1, q2, resolution)
+    # The triangle's bbox clamped to the image (``wp.min`` / ``wp.max`` on vectors are
+    # element-wise).
+    lower = wp.min(q0, wp.min(q1, q2))
+    upper = wp.max(q0, wp.max(q1, q2))
+    col_lo = wp.clamp(wp.int32(wp.floor(lower[0])), wp.int32(0), resolution - 1)
+    col_hi = wp.clamp(wp.int32(wp.ceil(upper[0])), wp.int32(0), resolution - 1)
+    row_lo = wp.clamp(wp.int32(wp.floor(lower[1])), wp.int32(0), resolution - 1)
+    row_hi = wp.clamp(wp.int32(wp.ceil(upper[1])), wp.int32(0), resolution - 1)
     return q0, q1, q2, row_lo, row_hi, col_lo, col_hi
 
 
@@ -129,9 +114,9 @@ def _pixel_barycentric(
 
 @wp.func
 def _pixel_covered(q0: wp.vec2, q1: wp.vec2, q2: wp.vec2, row: wp.int32, col: wp.int32) -> wp.bool:
-    """Return whether pixel ``(row, col)``'s centre lies in the pixel-space triangle."""
+    """Return whether pixel ``(row, col)``'s centre lies in the pixel-space triangle, edges in."""
     bary = barycentric_2d(q0, q1, q2, wp.vec2(wp.float32(col), wp.float32(row)))
-    return _covered(bary)
+    return bary[0] >= -COVERAGE_EPS and bary[1] >= -COVERAGE_EPS and bary[2] >= -COVERAGE_EPS
 
 
 @wp.func
@@ -378,11 +363,6 @@ def window_pixel(
 
 
 @wp.func
-def _finite_point(q: wp.vec2) -> wp.bool:
-    return wp.isfinite(q[0]) and wp.isfinite(q[1])
-
-
-@wp.func
 def _window_span(
     lower: wp.float32, upper: wp.float32, count: wp.int32
 ) -> tuple[wp.int32, wp.int32]:
@@ -412,7 +392,7 @@ def _face_window_pixels(
     covers nothing.
     """
     q0, q1, q2 = face_vertices(pixels, faces, f)
-    if not (_finite_point(q0) and _finite_point(q1) and _finite_point(q2)):
+    if not (wp.isfinite(q0) and wp.isfinite(q1) and wp.isfinite(q2)):
         return q0, q1, q2, wp.int32(0), wp.int32(-1), wp.int32(0), wp.int32(0)
     lower = wp.min(q0, wp.min(q1, q2))
     upper = wp.max(q0, wp.max(q1, q2))

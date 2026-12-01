@@ -1215,7 +1215,25 @@ def _result(
     count_offsets, counts = offsets_buffer(n_faces, device)
     state, triangles = _ear_clip_state(max(n_capacity, 1), device)
     scratch = max(n_sides, 1)
-    heavy, heavy_faces = _heavy_faces(face_offsets, tri_offsets, n_faces)
+    # The result faces of ``_HEAVY_FACE_SIDES`` or more polygon sides, each listed as ``(face,
+    # first side, side end, first triangle slot, slot end)``; no list past ``_HEAVY_FACE_LIST``.
+    found = _launch.zeros(1 + 5 * _HEAVY_FACE_LIST, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_boolean.list_heavy_faces,
+        dim=n_faces,
+        inputs=[face_offsets, tri_offsets, _HEAVY_FACE_SIDES, _HEAVY_FACE_LIST],
+        outputs=[found],
+        device=device,
+    )
+    # Host readback: whether a face is big enough to go to the CPU, and which ranges travel.
+    values = [int(x) for x in read_values(found, 0, 1 + 5 * _HEAVY_FACE_LIST)]
+    heavy = values[0]
+    heavy_faces: list[tuple[int, int, int, int, int]] | None = None
+    if heavy <= _HEAVY_FACE_LIST:
+        heavy_faces = [
+            (values[k], values[k + 1], values[k + 2], values[k + 3], values[k + 4])
+            for k in range(1, 1 + 5 * heavy, 5)
+        ]
     on_cpu = wp.get_device(device).is_cpu
     # The heavy passes' face list on the CPU device (all of it when the list overflowed); the
     # other passes run a thread a face.
@@ -1608,36 +1626,6 @@ def _ear_clip_state(
     return state, state.tris
 
 
-def _heavy_faces(
-    face_offsets: wp.array[wp.int32], tri_offsets: wp.array[wp.int32], n_faces: int
-) -> tuple[int, list[tuple[int, int, int, int, int]] | None]:
-    """
-    Count the result faces of ``_HEAVY_FACE_SIDES`` or more polygon sides, and list them.
-
-    Each listed face is ``(face, first side, side end, first triangle slot, slot end)``; the list
-    is ``None`` past ``_HEAVY_FACE_LIST`` faces.
-    """
-    device = face_offsets.device
-    found = _launch.zeros(1 + 5 * _HEAVY_FACE_LIST, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_boolean.list_heavy_faces,
-        dim=n_faces,
-        inputs=[face_offsets, tri_offsets, _HEAVY_FACE_SIDES, _HEAVY_FACE_LIST],
-        outputs=[found],
-        device=device,
-    )
-    # Host readback: whether a face is big enough to go to the CPU, and which ranges travel.
-    values = [int(x) for x in read_values(found, 0, 1 + 5 * _HEAVY_FACE_LIST)]
-    count = values[0]
-    if count > _HEAVY_FACE_LIST:
-        return count, None
-    faces = [
-        (values[k], values[k + 1], values[k + 2], values[k + 3], values[k + 4])
-        for k in range(1, 1 + 5 * count, 5)
-    ]
-    return count, faces
-
-
 class _HeavyHost(NamedTuple):
     """The host copies the heavy faces' triangulation left, for their halfedge pass."""
 
@@ -1887,25 +1875,7 @@ def _halfspace_solid(
         raise ValueError(f"normal must be finite and nonzero, got {tuple(normal)}")
     n = (nx / length, ny / length, nz / length)
     offset = float(origin_offset)
-    cube = _unit_cube_solid(mesh_id, device)
-    lower, upper = solid.lower, solid.upper
-    center = tuple(0.5 * (upper[i] + lower[i]) for i in range(3))
-    size_box = tuple(upper[i] - lower[i] for i in range(3))
-    delta = tuple(center[i] - n[i] * offset for i in range(3))
-    size = math.sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]) + 0.5 * (
-        math.sqrt(size_box[0] * size_box[0] + size_box[1] * size_box[1] + size_box[2] * size_box[2])
-    )
-    y_deg = -_m_asin(n[2]) * 180 / _K_PI
-    z_deg = _m_atan2(n[1], n[0]) * 180 / _K_PI
-    transform = _translation(1.0, 0.0, 0.0)
-    transform = _compose_affine(_scaling(size), transform)
-    transform = _compose_affine(_translation(offset, 0.0, 0.0), transform)
-    transform = _compose_affine(_rotation(0.0, y_deg, z_deg), transform)
-    return _transformed_solid(cube, transform)
-
-
-def _unit_cube_solid(mesh_id: int, device: wp.DeviceLike) -> Solid:
-    """``Manifold::Cube(vec3(2.0), true)``: Manifold's cube, its vertices and faces in its order."""
+    # ``Manifold::Cube(vec3(2.0), true)``: Manifold's cube, its vertices and faces in its order.
     corners = [
         (0.0, 0.0, 0.0),
         (0.0, 0.0, 1.0),
@@ -1924,9 +1894,24 @@ def _unit_cube_solid(mesh_id: int, device: wp.DeviceLike) -> Solid:
     # ``SetEpsilon()`` on a box of scale one: both tolerances ``kPrecision``.
     epsilon = kernel_solid.PRECISION
     box = ((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0))
-    return solid_from_positions(
+    cube = solid_from_positions(
         positions, faces, mesh_id, epsilon, epsilon, *box, "cube", sort_first=True
     )
+    lower, upper = solid.lower, solid.upper
+    center = tuple(0.5 * (upper[i] + lower[i]) for i in range(3))
+    size_box = tuple(upper[i] - lower[i] for i in range(3))
+    delta = tuple(center[i] - n[i] * offset for i in range(3))
+    size = math.sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]) + 0.5 * (
+        math.sqrt(size_box[0] * size_box[0] + size_box[1] * size_box[1] + size_box[2] * size_box[2])
+    )
+    y_deg = -_m_asin(n[2]) * 180 / _K_PI
+    z_deg = _m_atan2(n[1], n[0]) * 180 / _K_PI
+    transform = _translation(1.0, 0.0, 0.0)
+    scaling = ((size, 0.0, 0.0), (0.0, size, 0.0), (0.0, 0.0, size), (0.0, 0.0, 0.0))
+    transform = _compose_affine(scaling, transform)
+    transform = _compose_affine(_translation(offset, 0.0, 0.0), transform)
+    transform = _compose_affine(_rotation(0.0, y_deg, z_deg), transform)
+    return _transformed_solid(cube, transform)
 
 
 def _m_asin(x: float) -> float:
@@ -1962,7 +1947,7 @@ def _m_acos(x: float) -> float:
         return 2 * (_PIO2_HI - (s + w))
     z = (1.0 - x) * 0.5
     s = math.sqrt(z)
-    df = _from_bits(_bits(s) & 0xFFFFFFFF00000000)
+    df = struct.unpack("<d", struct.pack("<Q", _bits(s) & 0xFFFFFFFF00000000))[0]
     c = (z - df * df) / (s + df)
     w = _acos_ratio(z) * s + c
     return 2 * (df + w)
@@ -1999,11 +1984,6 @@ def _acos_ratio(z: float) -> float:
         )
     )
     return p / q
-
-
-def _from_bits(u: int) -> float:
-    """Return the ``float64`` of IEEE bits."""
-    return struct.unpack("<d", struct.pack("<Q", u))[0]
 
 
 def _m_atan2(y: float, x: float) -> float:
@@ -2127,10 +2107,6 @@ def _mat_vec(columns: _Affine, v: Sequence[float]) -> tuple[float, float, float]
     return out[0], out[1], out[2]
 
 
-def _scaling(s: float) -> _Affine:
-    return ((s, 0.0, 0.0), (0.0, s, 0.0), (0.0, 0.0, s), (0.0, 0.0, 0.0))
-
-
 def _rotation(x_degrees: float, y_degrees: float, z_degrees: float) -> _Affine:
     """``CsgNode::Rotate``: ``rZ * rY * rX`` from ``sind`` / ``cosd``."""
     rx = (
@@ -2176,10 +2152,6 @@ def _m_sin(x: float) -> float:
         raise ValueError("outside the reduced range")
     if ix < 0x3E500000:
         return x
-    return _sin_kernel(x, 0.0, 0)
-
-
-def _sin_kernel(x: float, y: float, iy: int) -> float:
     s1 = -1.66666666666666324348e-01
     s2 = 8.33333333332248946124e-03
     s3 = -1.98412698298579493134e-04
@@ -2190,9 +2162,7 @@ def _sin_kernel(x: float, y: float, iy: int) -> float:
     w = z * z
     r = s2 + z * (s3 + z * s4) + z * w * (s5 + z * s6)
     v = z * x
-    if iy == 0:
-        return x + v * (s1 + z * r)
-    return x - ((z * (0.5 * y - v * r) - y) - v * s1)
+    return x + v * (s1 + z * r)
 
 
 def _m_cos(x: float) -> float:
@@ -2202,10 +2172,6 @@ def _m_cos(x: float) -> float:
         raise ValueError("outside the reduced range")
     if ix < 0x3E46A09E:
         return 1.0
-    return _cos_kernel(x, 0.0)
-
-
-def _cos_kernel(x: float, y: float) -> float:
     c1 = 4.16666666666666019037e-02
     c2 = -1.38888888888741095749e-03
     c3 = 2.48015872894767294178e-05
@@ -2217,7 +2183,7 @@ def _cos_kernel(x: float, y: float) -> float:
     r = z * (c1 + z * (c2 + z * c3)) + w * w * (c4 + z * (c5 + z * c6))
     hz = 0.5 * z
     w1 = 1.0 - hz
-    return w1 + (((1.0 - w1) - hz) + (z * r - x * y))
+    return w1 + (((1.0 - w1) - hz) + z * r)
 
 
 def _mat3_mul(a: _Affine, b: _Affine) -> _Affine:
@@ -2233,7 +2199,20 @@ def _transformed_solid(solid: Solid, transform: _Affine) -> Solid:
     face_normals = read_array(solid.face_normals)
     vertex_normals = read_array(solid.vertex_normals)
     moved = np.array([_mat_vec(transform, (*p, 1.0)) for p in positions.tolist()])
-    normal_transform = _normal_transform(transform)
+    # ``NormalTransform``: ``inverse(transpose(mat3(m)))``, by the adjugate.
+    a = tuple(tuple(transform[r][c] for r in range(3)) for c in range(3))
+    xx, xy, xz = a[0]
+    yx, yy, yz = a[1]
+    zx, zy, zz = a[2]
+    adjugate = (
+        (yy * zz - zy * yz, zy * xz - xy * zz, xy * yz - yy * xz),
+        (yz * zx - zz * yx, zz * xx - xz * zx, xz * yx - yz * xx),
+        (yx * zy - zx * yy, zx * xy - xx * zy, xx * yy - yx * xy),
+    )
+    determinant = xx * (yy * zz - zy * yz) + xy * (yz * zx - zz * yx) + xz * (yx * zy - zx * yy)
+    normal_transform = tuple(
+        (c[0] / determinant, c[1] / determinant, c[2] / determinant) for c in adjugate
+    )
     faces_n = np.array([_transform_normal(normal_transform, v) for v in face_normals.tolist()])
     verts_n = np.array([_transform_normal(normal_transform, v) for v in vertex_normals.tolist()])
     lower = (float(moved[:, 0].min()), float(moved[:, 1].min()), float(moved[:, 2].min()))
@@ -2256,21 +2235,6 @@ def _transformed_solid(solid: Solid, transform: _Affine) -> Solid:
         lower,
         upper,
     )
-
-
-def _normal_transform(m: _Affine) -> _Affine:
-    """``NormalTransform``: ``inverse(transpose(mat3(m)))``, by the adjugate."""
-    a = tuple(tuple(m[r][c] for r in range(3)) for c in range(3))
-    xx, xy, xz = a[0]
-    yx, yy, yz = a[1]
-    zx, zy, zz = a[2]
-    adjugate = (
-        (yy * zz - zy * yz, zy * xz - xy * zz, xy * yz - yy * xz),
-        (yz * zx - zz * yx, zz * xx - xz * zx, xz * yx - yz * xx),
-        (yx * zy - zx * yy, zx * xy - xx * zy, xx * yy - yx * xy),
-    )
-    determinant = xx * (yy * zz - zy * yz) + xy * (yz * zx - zz * yx) + xz * (yx * zy - zx * yy)
-    return tuple((c[0] / determinant, c[1] / determinant, c[2] / determinant) for c in adjugate)
 
 
 def _transform_normal(n: _Affine, v: Sequence[float]) -> tuple[float, float, float]:

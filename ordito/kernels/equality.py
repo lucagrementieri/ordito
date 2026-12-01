@@ -149,16 +149,6 @@ def checked_face_corners(
     return vertices[a], vertices[b], vertices[c], wp.int32(0)
 
 
-@wp.func
-def rotation_invariant_centroid(v0: wp.vec3, v1: wp.vec3, v2: wp.vec3) -> wp.vec3:
-    # The barycentre summed in ``float64``, where three ``float32`` corners add exactly (short of an
-    # exponent spread past 29 bits), so every rotation of a face rounds to one ``float32`` centroid
-    # and a face and its rotated twin match each other. A ``float32`` sum moved the centroid by an
-    # ulp under rotation on 30-50 % of the scan meshes' faces.
-    total = to_vec3d(v0) + to_vec3d(v1) + to_vec3d(v2)
-    return wp.vec3(total / wp.float64(3.0))
-
-
 @wp.kernel
 def checked_face_centroids(
     vertices: wp.array[wp.vec3],
@@ -172,7 +162,12 @@ def checked_face_centroids(
     v0, v1, v2, bad = checked_face_corners(vertices, faces, f)
     if bad != 0:
         out_unequal[0] = wp.int32(1)
-    out_centroids[f] = rotation_invariant_centroid(v0, v1, v2)
+    # The barycentre summed in ``float64``, where three ``float32`` corners add exactly (short of an
+    # exponent spread past 29 bits), so every rotation of a face rounds to one ``float32`` centroid
+    # and a face and its rotated twin match each other. A ``float32`` sum moved the centroid by an
+    # ulp under rotation on 30-50 % of the scan meshes' faces.
+    total = to_vec3d(v0) + to_vec3d(v1) + to_vec3d(v2)
+    out_centroids[f] = wp.vec3(total / wp.float64(3.0))
 
 
 @wp.func

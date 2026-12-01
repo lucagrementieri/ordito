@@ -137,11 +137,6 @@ def octree_inside(d: wp.int32, c: wp.vec3i) -> wp.bool:
 
 
 @wp.func
-def lattice_index(d: wp.int32, node: wp.vec3i) -> wp.int32:
-    return poisson_grid_index(node[0], node[1], node[2], (1 << d) + 1)
-
-
-@wp.func
 def quadratic_bspline_values(t: wp.float32) -> wp.vec3:
     # The three cell-centred quadratic B-splines nonzero in a cell, at local coordinate ``t`` in
     # ``[0, 1]``: those of the cells below, at and above it.
@@ -1241,44 +1236,6 @@ def quadratic_bspline(t: wp.float64) -> wp.float64:
 
 
 @wp.func
-def normal_bspline(d: wp.int32, k: wp.int32, x: wp.float64) -> wp.float64:
-    # Depth ``d``'s cell-centred B-spline ``k`` at ``x``, reflected oddly at the walls (the first
-    # and last lose their mirrored neighbour), so every one vanishes on the cube's faces.
-    n = 1 << d
-    t = x * wp.float64(n)
-    value = quadratic_bspline(t - (wp.float64(k) + wp.float64(0.5)))
-    if k == 0:
-        value -= quadratic_bspline(t + wp.float64(0.5))
-    if k == n - 1:
-        value -= quadratic_bspline(t - (wp.float64(n) + wp.float64(0.5)))
-    return value
-
-
-@wp.func
-def hat_bspline_integrals(dt: wp.int32, i: wp.int32, dd: wp.int32, k: wp.int32) -> wp.vec2d:
-    # ``(int hat_i B_k, int hat_i' B_k)`` over ``[0, 1]`` for depth ``dt``'s hat ``i`` and depth
-    # ``dd <= dt``'s normal B-spline ``k``: three Gauss points on each of the hat's two cells, which
-    # is exact since the B-spline is one quadratic piece on each.
-    n = 1 << dt
-    h = wp.float64(1.0) / wp.float64(n)
-    gx = wp.vec3d(wp.float64(-0.7745966692414834), wp.float64(0.0), wp.float64(0.7745966692414834))
-    gw = wp.vec3d(wp.float64(5.0 / 9.0), wp.float64(8.0 / 9.0), wp.float64(5.0 / 9.0))
-    value = wp.float64(0.0)
-    slope = wp.float64(0.0)
-    for side in range(2):
-        cell = i - 1 + side
-        if cell >= 0 and cell < n:
-            dhat = wp.where(side == 0, wp.float64(n), -wp.float64(n))
-            for q in range(3):
-                x = (wp.float64(cell) + wp.float64(0.5) * (gx[q] + wp.float64(1.0))) * h
-                hat = wp.float64(1.0) - wp.abs(x * wp.float64(n) - wp.float64(i))
-                b = normal_bspline(dd, k, x) * gw[q] * wp.float64(0.5) * h
-                value += hat * b
-                slope += dhat * b
-    return wp.vec2d(value, slope)
-
-
-@wp.func
 def axis_integral_slot(d: wp.int32, shift: wp.int32, i: wp.int32, q: wp.int32) -> wp.int32:
     # Entry of ``octree_axis_integrals``' table for depth ``d``'s hat ``i`` and the ``q``-th of the
     # four depth ``d - shift`` B-splines overlapping it: per depth, both shifts, ``res`` hats each.
@@ -1287,7 +1244,7 @@ def axis_integral_slot(d: wp.int32, shift: wp.int32, i: wp.int32, q: wp.int32) -
 
 @wp.kernel
 def octree_axis_integrals(depth: wp.int32, out_integrals: wp.array[wp.vec2d]) -> None:
-    # Every ``hat_bspline_integrals`` a divergence reads, once: they depend only on the depth, the
+    # Every hat-B-spline integral a divergence reads, once: they depend only on the depth, the
     # hat's coordinate along one axis and the B-spline's, the last fixed by the first and ``q``.
     flat = wp.int32(wp.tid())
     d = wp.int32(0)
@@ -1302,7 +1259,37 @@ def octree_axis_integrals(depth: wp.int32, out_integrals: wp.array[wp.vec2d]) ->
     if d - shift < 0:
         out_integrals[flat] = wp.vec2d()
         return
-    out_integrals[flat] = hat_bspline_integrals(d, i, d - shift, (i >> shift) - 2 + q)
+    # ``(int hat_i B_k, int hat_i' B_k)`` over ``[0, 1]`` for depth ``d``'s hat ``i`` and depth
+    # ``dd <= d``'s normal B-spline ``k``: three Gauss points on each of the hat's two cells, which
+    # is exact since the B-spline is one quadratic piece on each. The normal B-spline is the
+    # cell-centred one reflected oddly at the walls (the first and last lose their mirrored
+    # neighbour), so every one vanishes on the cube's faces.
+    dd = d - shift
+    k = (i >> shift) - 2 + q
+    n = 1 << d
+    nk = 1 << dd
+    h = wp.float64(1.0) / wp.float64(n)
+    gx = wp.vec3d(wp.float64(-0.7745966692414834), wp.float64(0.0), wp.float64(0.7745966692414834))
+    gw = wp.vec3d(wp.float64(5.0 / 9.0), wp.float64(8.0 / 9.0), wp.float64(5.0 / 9.0))
+    value = wp.float64(0.0)
+    slope = wp.float64(0.0)
+    for side in range(2):
+        cell = i - 1 + side
+        if cell >= 0 and cell < n:
+            dhat = wp.where(side == 0, wp.float64(n), -wp.float64(n))
+            for g in range(3):
+                x = (wp.float64(cell) + wp.float64(0.5) * (gx[g] + wp.float64(1.0))) * h
+                hat = wp.float64(1.0) - wp.abs(x * wp.float64(n) - wp.float64(i))
+                t = x * wp.float64(nk)
+                spline = quadratic_bspline(t - (wp.float64(k) + wp.float64(0.5)))
+                if k == 0:
+                    spline -= quadratic_bspline(t + wp.float64(0.5))
+                if k == nk - 1:
+                    spline -= quadratic_bspline(t - (wp.float64(nk) + wp.float64(0.5)))
+                b = spline * gw[g] * wp.float64(0.5) * h
+                value += hat * b
+                slope += dhat * b
+    out_integrals[flat] = wp.vec2d(value, slope)
 
 
 @wp.func
@@ -1735,30 +1722,6 @@ def cell_window_bricks(
 
 
 @wp.func
-def window_record(
-    d: wp.int32,
-    depth: wp.int32,
-    c: wp.vec3i,
-    lo: wp.vec3i,
-    cell_low: wp.vec4i,
-    cell_high: wp.vec4i,
-    cells: wp.array[wp.int32],
-    record_index: wp.array[wp.int32],
-) -> wp.int32:
-    # Depth ``d`` cell ``c``'s record in the screening table, -1 for none (``record_index``, one a
-    # stored depth ``d`` cell, written by ``octree_prolong``), its cell brick read off
-    # ``cell_window_bricks`` at ``lo``: one 4-byte read, where the occupied rank
-    # (``occupied_rank``) costs the sweeps, which look eight up a row, 1.05x.
-    q = padded(c)
-    brick = window_brick(cell_low, cell_high, brick_of(q) - lo)
-    found = octree_inside(d, c) and brick >= 0
-    record = record_index[
-        wp.where(found, brick * BRICK_CELLS + brick_local(q) - cell_first(cells, depth, d), 0)
-    ]
-    return wp.where(found, record, -1)
-
-
-@wp.func
 def octree_row(
     d: wp.int32,
     depth: wp.int32,
@@ -1823,13 +1786,25 @@ def octree_row(
                             if a == 1 and b == 1 and c == 1:
                                 diagonal = entry
     # The eight cells' records and weights are each loaded in one batch before any is used, so
-    # the loads of one cell do not wait on another's.
+    # the loads of one cell do not wait on another's. A cell's record in the screening table is
+    # -1 for none (``record_index``, one a stored depth ``d`` cell, written by
+    # ``octree_prolong``), its cell brick read off ``cell_window_bricks`` at ``brick_of(node)``:
+    # one 4-byte read, where the occupied rank (``occupied_rank``) costs the sweeps, which look
+    # eight up a row, 1.05x.
     records = _Corners8i()
     for corner in range(8):
         cell = node - cube_corner_offset(corner)
-        records[corner] = window_record(
-            d, depth, cell, brick_of(node), cell_low, cell_high, cells, record_index
-        )
+        padded_cell = padded(cell)
+        cell_brick = window_brick(cell_low, cell_high, brick_of(padded_cell) - brick_of(node))
+        stored = octree_inside(d, cell) and cell_brick >= 0
+        record = record_index[
+            wp.where(
+                stored,
+                cell_brick * BRICK_CELLS + brick_local(padded_cell) - cell_first(cells, depth, d),
+                0,
+            )
+        ]
+        records[corner] = wp.where(stored, record, -1)
     weights = _Corners8f()
     hats = _Hats64f()
     for corner in range(8):
@@ -1854,35 +1829,6 @@ def octree_row(
             total += weight * phi * interpolated
             diagonal += weight * phi * phi
     return wp.vec2(total, diagonal)
-
-
-@wp.func
-def screening_term(
-    d: wp.int32,
-    depth: wp.int32,
-    full_depth: wp.int32,
-    alpha: wp.float32,
-    node: wp.vec3i,
-    flags: wp.array[wp.uint32],
-    cells: wp.array[wp.int32],
-    counts: wp.array[wp.float32],
-    position_sums: wp.array[wp.vec3],
-    occupancy: wp.array[wp.uint64],
-) -> wp.float32:
-    # The screening's right-hand side at depth ``d`` node ``node``: target value 1/2 at every
-    # screening sample.
-    scale = 0.5 * alpha * wp.float32(1 << d)
-    total = wp.float32(0.0)
-    for corner in range(8):
-        cell = node - cube_corner_offset(corner)
-        sample = cell_screen(
-            d, depth, full_depth, cell, flags, cells, counts, position_sums, occupancy
-        )
-        if sample[3] > 0.0:
-            total += (
-                scale * sample[3] * hat_value(d, node, wp.vec3(sample[0], sample[1], sample[2]))
-            )
-    return total
 
 
 @wp.kernel
@@ -1936,12 +1882,23 @@ def octree_coarse_screening_constraints(
             node,
             integrals,
         )
-    b = b + screening_term(
-        d, depth, full_depth, alpha, node, flags, cells, counts, position_sums, occupancy
-    )
+    # The screening's right-hand side: target value 1/2 at every screening sample.
+    scale = 0.5 * alpha * wp.float32(1 << d)
+    screening = wp.float32(0.0)
+    for corner in range(8):
+        cell = node - cube_corner_offset(corner)
+        sample = cell_screen(
+            d, depth, full_depth, cell, flags, cells, counts, position_sums, occupancy
+        )
+        if sample[3] > 0.0:
+            screening += (
+                scale * sample[3] * hat_value(d, node, wp.vec3(sample[0], sample[1], sample[2]))
+            )
+    b = b + screening
     out_b[e + shift] = b
     if d == 0:
-        flat = lattice_index(0, node)
+        # The base level's ``2**3`` node lattice.
+        flat = poisson_grid_index(node[0], node[1], node[2], 2)
         out_base[flat] = b
         if flat == 0:
             root = occupied_rank(occupancy, cells, 0, wp.vec3i(0, 0, 0))
@@ -2078,33 +2035,6 @@ def gauss_seidel_relax(
     field[index] = field[index] + (b[index + b_shift] - row[0]) / row[1]
 
 
-@wp.func
-def gauss_seidel_update(
-    d: wp.int32,
-    depth: wp.int32,
-    full_depth: wp.int32,
-    node: wp.vec3i,
-    b: wp.array[wp.float32],
-    b_shift: wp.int32,
-    flags: wp.array[wp.uint32],
-    cells: wp.array[wp.int32],
-    record_index: wp.array[wp.int32],
-    screen: wp.array[wp.float32],
-    node_bricks: wp.array[wp.int32],
-    field: wp.array[wp.float32],
-) -> None:
-    # ``gauss_seidel_relax`` of depth ``d``'s ``node`` when it is active, its bricks looked up in
-    # the tables (``node_bricks``, ``cells``).
-    if not node_active(flags, cells, full_depth, d, node):
-        return
-    low, high = node_window_bricks(node_bricks, d, brick_of(node - wp.vec3i(1, 1, 1)))
-    cell_low, cell_high = cell_window_bricks(cells, d, brick_of(node))
-    gauss_seidel_relax(
-        d, depth, node, node_entry(node_bricks, d, node), low, high, cell_low, cell_high, b,
-        b_shift, cells, record_index, screen, field,
-    )  # fmt: skip
-
-
 # ---------------------------------------------------------------------------------------------
 # The sweeps' bricks
 # ---------------------------------------------------------------------------------------------
@@ -2224,14 +2154,6 @@ def octree_sweep_brick_rows(
 
 
 @wp.func
-def sweep_slice(d: wp.int32, wave: wp.int32, sweep: wp.int32) -> wp.int32:
-    # Sweep ``sweep``'s slice ``z`` on wavefront ``wave = 2 sweep + (res - 1 - z)``, -1 when it
-    # has none.
-    z = (1 << d) - (wave - 2 * sweep)
-    return wp.where(z >= 0 and z <= (1 << d), z, -1)
-
-
-@wp.func
 def sweep_slot(z: wp.int32, t: wp.int32, layer_offsets: wp.array[wp.int32]) -> wp.int32:
     # The listed brick of thread ``t`` in slice ``z``, -1 past the slice's layer.
     layer = z >> BRICK_SHIFT
@@ -2251,25 +2173,6 @@ def slot_node(
     if x >= res or y >= res:
         return wp.vec3i(-1, -1, -1)
     return wp.vec3i(x, y, z)
-
-
-@wp.func
-def sweep_node(
-    d: wp.int32,
-    wave: wp.int32,
-    sweep: wp.int32,
-    colour: wp.int32,
-    t: wp.int32,
-    layer_offsets: wp.array[wp.int32],
-    sweep_bricks: wp.array[wp.int32],
-) -> wp.vec3i:
-    # ``slot_node`` of ``sweep_slot`` on wavefront ``wave``, ``x = -1`` for none. The caller
-    # passes only sweeps whose slice exists.
-    z = (1 << d) - (wave - 2 * sweep)
-    slot = sweep_slot(z, t, layer_offsets)
-    if slot < 0:
-        return wp.vec3i(-1, -1, -1)
-    return slot_node(d, z, colour, t, sweep_bricks[slot])
 
 
 @wp.kernel
@@ -2299,8 +2202,9 @@ def octree_gauss_seidel_wave(
     # The slice's every node of the colour a thread (no list) was 1.0-1.3x the listed waves at
     # depths 1-8 once a wave read its brick row, and 19-70x the active nodes at depths 8-9.
     s, t = wp.tid()
-    z = sweep_slice(d, wave_base[d] + wave_offset, s)
-    if z < 0:
+    # Sweep ``s``'s slice ``z`` on wavefront ``wave = 2 s + (res - 1 - z)``.
+    z = (1 << d) - (wave_base[d] + wave_offset - 2 * s)
+    if z < 0 or z > (1 << d):
         return
     slot = sweep_slot(z, t, layer_offsets)
     if slot < 0:
@@ -2376,12 +2280,24 @@ def octree_gauss_seidel_depth(
                 layer = (res - 1 - (wave - 2 * sweep)) >> BRICK_SHIFT
                 n_threads = 4 * (layer_offsets[layer + 1] - layer_offsets[layer])
                 for t in range(n_threads):
-                    node = sweep_node(d, wave, sweep, colour, t, layer_offsets, sweep_bricks)
-                    if node[0] >= 0:
-                        gauss_seidel_update(
-                            d, depth, full_depth, node, b, b_shift, flags, cells, record_index,
-                            screen, node_bricks, field,
-                        )  # fmt: skip
+                    # Thread ``t``'s node of the sweep's slice on the wave (only sweeps whose
+                    # slice exists are walked), relaxed when it is active, its bricks looked up
+                    # in the tables (``node_bricks``, ``cells``).
+                    z = (1 << d) - (wave - 2 * sweep)
+                    slot = sweep_slot(z, t, layer_offsets)
+                    if slot < 0:
+                        continue
+                    node = slot_node(d, z, colour, t, sweep_bricks[slot])
+                    if node[0] < 0 or not node_active(flags, cells, full_depth, d, node):
+                        continue
+                    low, high = node_window_bricks(
+                        node_bricks, d, brick_of(node - wp.vec3i(1, 1, 1))
+                    )
+                    cell_low, cell_high = cell_window_bricks(cells, d, brick_of(node))
+                    gauss_seidel_relax(
+                        d, depth, node, node_entry(node_bricks, d, node), low, high, cell_low,
+                        cell_high, b, b_shift, cells, record_index, screen, field,
+                    )  # fmt: skip
 
 
 @wp.struct
@@ -2546,99 +2462,13 @@ def refined_cell(
 
 
 @wp.func
-def split_slope(
-    fields: wp.array[wp.float32],
-    node_bricks: wp.array[wp.int32],
-    d: wp.int32,
-    node: wp.vec3i,
-    axis: wp.int32,
-    open_wall: wp.bool,
-) -> wp.float32:
-    # The field's slope along ``axis`` at depth ``d``'s lattice node, times the depth's cell width,
-    # as the upstream evaluator forms it: the depth's own correction's (``field - prolonged``)
-    # averaged one-sided slopes plus the coarser field's slope on its own lattice (averaged at its
-    # nodes, exact between them), interpolated linearly across the other two axes. At a wall the
-    # side outside the cube is zero (the one-sided slope halved), except at an upper wall with
-    # ``open_wall`` (``corner_interior``): there the upstream's interior stencil reads the
-    # missing node beyond the wall as a zero coefficient, for both depths.
-    res = (1 << d) + 1
-    res_c = (1 << (d - 1)) + 1
-    beyond = open_wall and node[axis] == res - 1
-    up = wp.vec3i(node[0], node[1], node[2])
-    down = wp.vec3i(node[0], node[1], node[2])
-    up[axis] = wp.min(node[axis] + 1, res - 1)
-    down[axis] = wp.max(node[axis] - 1, 0)
-    up_term = node_value(fields, node_bricks, d, up) - prolonged_at(fields, node_bricks, d, up)
-    slope = 0.5 * (
-        wp.where(beyond, wp.float32(0.0), up_term)
-        - (node_value(fields, node_bricks, d, down) - prolonged_at(fields, node_bricks, d, down))
-    )
-    u = (axis + 1) % 3
-    v = (axis + 2) % 3
-    coarse_slope = wp.float32(0.0)
-    for q in range(4):
-        cu = node[u] >> 1
-        cv = node[v] >> 1
-        weight = wp.float32(1.0)
-        if node[u] % 2 == 1:
-            cu += q & 1
-            weight *= 0.5
-        elif (q & 1) == 1:
-            weight = wp.float32(0.0)
-        if node[v] % 2 == 1:
-            cv += q >> 1
-            weight *= 0.5
-        elif (q >> 1) == 1:
-            weight = wp.float32(0.0)
-        if weight > 0.0:
-            m = node[axis] >> 1
-            hi = wp.vec3i(0, 0, 0)
-            lo = wp.vec3i(0, 0, 0)
-            hi[u] = cu
-            hi[v] = cv
-            lo[u] = cu
-            lo[v] = cv
-            factor = wp.float32(0.25)
-            if node[axis] % 2 == 0:
-                hi[axis] = wp.min(m + 1, res_c - 1)
-                lo[axis] = wp.max(m - 1, 0)
-            else:
-                hi[axis] = m + 1
-                lo[axis] = m
-                factor = wp.float32(0.5)
-            hi_value = wp.where(beyond, wp.float32(0.0), node_value(fields, node_bricks, d - 1, hi))
-            coarse_slope += (
-                weight * factor * (hi_value - node_value(fields, node_bricks, d - 1, lo))
-            )
-    return slope + coarse_slope
-
-
-@wp.func
-def touched_by_leaf(
-    flags: wp.array[wp.uint32],
-    cells: wp.array[wp.int32],
-    depth: wp.int32,
-    full_depth: wp.int32,
-    d: wp.int32,
-    node: wp.vec3i,
-) -> wp.bool:
-    # Whether a depth ``d`` leaf has lattice node ``node`` as a corner.
-    for k in range(8):
-        cell = node - wp.vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1)
-        if leaf_cell(flags, cells, depth, full_depth, d, cell):
-            return True
-    return False
-
-
-@wp.func
-def traversal_key(c: wp.vec3i, d: wp.int32) -> wp.int32:
-    # A depth ``d`` cell's place in the upstream extraction's pass over a corner's leaves: slabs
-    # by ``z`` (a slice's lower slab first), then the tree's order within the slab (``y`` above
-    # ``x`` at every bit).
-    key = c[2]
-    for bit in range(d - 1, -1, -1):
-        key = (key << 2) | (((c[1] >> bit) & 1) << 1) | ((c[0] >> bit) & 1)
-    return key
+def depth_first_rank(c: wp.vec3i, d: wp.int32) -> wp.int32:
+    # Rank of a depth ``d`` cell among those of its slice in the upstream's depth-first order:
+    # per level the ``y`` bit above the ``x`` bit.
+    rank = wp.int32(0)
+    for b in range(d - 1, -1, -1):
+        rank = (rank << 2) | (((c[1] >> b) & 1) << 1) | ((c[0] >> b) & 1)
+    return rank
 
 
 @wp.func
@@ -2651,7 +2481,7 @@ def corner_interior(
     node: wp.vec3i,
 ) -> wp.bool:
     # Whether the upstream evaluates depth ``d``'s corner ``node`` with its interior stencils:
-    # the first leaf in its pass having the corner (``traversal_key``) has its parent in the
+    # the first leaf in its pass having the corner has its parent in the
     # linear B-spline's interior span ``[1, 2**(d - 1))`` on every axis. The span is one-sided
     # (``InteriorSupportedSpan``), so a leaf on an upper wall can be interior where one on a lower
     # wall never is.
@@ -2660,7 +2490,9 @@ def corner_interior(
     for k in range(8):
         cell = node - wp.vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1)
         if leaf_cell(flags, cells, depth, full_depth, d, cell):
-            key = traversal_key(cell, d)
+            # The leaf's place in the upstream extraction's pass over a corner's leaves: slabs by
+            # ``z`` (a slice's lower slab first), then the tree's order within the slab.
+            key = (cell[2] << (2 * d)) | depth_first_rank(cell, d)
             if best[0] < 0 or key < best_key:
                 best = cell
                 best_key = key
@@ -2710,8 +2542,12 @@ def corner_sources(
         node = wp.vec3i(at[1], at[2], at[3])
         if d < depth:
             source = node_source(sources, node_bricks, d + 1, 2 * node)
-        if source < 0 and touched_by_leaf(flags, cells, depth, full_depth, d, node):
-            source = d
+        if source < 0:
+            # A depth ``d`` leaf having the node as a corner.
+            for k in range(8):
+                cell = node - wp.vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1)
+                if source < 0 and leaf_cell(flags, cells, depth, full_depth, d, cell):
+                    source = d
     sources[e] = wp.int8(source)
 
 
@@ -2722,21 +2558,6 @@ def corner_source(
     # The depth a depth ``d`` leaf reads its corner ``node`` from (``corner_sources``).
     source = node_source(sources, node_bricks, d, node)
     return wp.where(source < 0, d, source)
-
-
-@wp.func
-def corner_value(
-    fields: wp.array[wp.float32],
-    node_bricks: wp.array[wp.int32],
-    sources: wp.array[wp.int8],
-    d: wp.int32,
-    node: wp.vec3i,
-) -> wp.float32:
-    # The value a depth ``d`` leaf reads at ``node``: the source depth's lattice value.
-    source = corner_source(sources, node_bricks, d, node)
-    shift = source - d
-    at = wp.vec3i(node[0] << shift, node[1] << shift, node[2] << shift)
-    return node_value(fields, node_bricks, source, at)
 
 
 @wp.func
@@ -2761,7 +2582,70 @@ def corner_sample(
     open_wall = wp.bool(False)
     if at[axis] == (1 << source):
         open_wall = corner_interior(flags, cells, depth, full_depth, source, at)
-    slope = split_slope(fields, node_bricks, source, at, axis, open_wall)
+    # The field's slope along ``axis`` at the source depth's lattice node ``at``, times that
+    # depth's cell width, as the upstream evaluator forms it: the depth's own correction's
+    # (``field - prolonged``) averaged one-sided slopes plus the coarser field's slope on its own
+    # lattice (averaged at its nodes, exact between them), interpolated linearly across the other
+    # two axes. At a wall the side outside the cube is zero (the one-sided slope halved), except
+    # at an upper wall with ``open_wall``: there the upstream's interior stencil reads the missing
+    # node beyond the wall as a zero coefficient, for both depths.
+    res = (1 << source) + 1
+    res_c = (1 << (source - 1)) + 1
+    beyond = open_wall and at[axis] == res - 1
+    up = wp.vec3i(at[0], at[1], at[2])
+    down = wp.vec3i(at[0], at[1], at[2])
+    up[axis] = wp.min(at[axis] + 1, res - 1)
+    down[axis] = wp.max(at[axis] - 1, 0)
+    up_term = node_value(fields, node_bricks, source, up) - prolonged_at(
+        fields, node_bricks, source, up
+    )
+    fine_slope = 0.5 * (
+        wp.where(beyond, wp.float32(0.0), up_term)
+        - (
+            node_value(fields, node_bricks, source, down)
+            - prolonged_at(fields, node_bricks, source, down)
+        )
+    )
+    u = (axis + 1) % 3
+    v = (axis + 2) % 3
+    coarse_slope = wp.float32(0.0)
+    for q in range(4):
+        cu = at[u] >> 1
+        cv = at[v] >> 1
+        weight = wp.float32(1.0)
+        if at[u] % 2 == 1:
+            cu += q & 1
+            weight *= 0.5
+        elif (q & 1) == 1:
+            weight = wp.float32(0.0)
+        if at[v] % 2 == 1:
+            cv += q >> 1
+            weight *= 0.5
+        elif (q >> 1) == 1:
+            weight = wp.float32(0.0)
+        if weight > 0.0:
+            m = at[axis] >> 1
+            hi = wp.vec3i(0, 0, 0)
+            lo = wp.vec3i(0, 0, 0)
+            hi[u] = cu
+            hi[v] = cv
+            lo[u] = cu
+            lo[v] = cv
+            factor = wp.float32(0.25)
+            if at[axis] % 2 == 0:
+                hi[axis] = wp.min(m + 1, res_c - 1)
+                lo[axis] = wp.max(m - 1, 0)
+            else:
+                hi[axis] = m + 1
+                lo[axis] = m
+                factor = wp.float32(0.5)
+            hi_value = wp.where(
+                beyond, wp.float32(0.0), node_value(fields, node_bricks, source - 1, hi)
+            )
+            coarse_slope += (
+                weight * factor * (hi_value - node_value(fields, node_bricks, source - 1, lo))
+            )
+    slope = fine_slope + coarse_slope
     return wp.vec2(node_value(fields, node_bricks, source, at), slope * wp.float32(1 << shift))
 
 
@@ -2774,8 +2658,12 @@ def corner_below(
     d: wp.int32,
     node: wp.vec3i,
 ) -> wp.bool:
-    # The upstream marching-cubes bit: the corner's value is below the iso-value.
-    return corner_value(fields, node_bricks, sources, d, node) < iso
+    # The upstream marching-cubes bit: the value a depth ``d`` leaf reads at ``node``, the source
+    # depth's lattice value, is below the iso-value.
+    source = corner_source(sources, node_bricks, d, node)
+    shift = source - d
+    at = wp.vec3i(node[0] << shift, node[1] << shift, node[2] << shift)
+    return node_value(fields, node_bricks, source, at) < iso
 
 
 @wp.func
@@ -2917,25 +2805,6 @@ def edge_owner(
 
 
 @wp.func
-def finer_half_owners(
-    holds: wp.array[wp.uint32],
-    created: wp.array[wp.uint32],
-    node_bricks: wp.array[wp.int32],
-    depth: wp.int32,
-    d: wp.int32,
-    axis: wp.int32,
-    node: wp.vec3i,
-) -> wp.vec2i:
-    # The vertices the two depth ``d + 1`` halves of an edge hold (``edge_owner``, -1 for none).
-    step = wp.vec3i(0, 0, 0)
-    step[axis] = 1
-    return wp.vec2i(
-        edge_owner(holds, created, node_bricks, depth, d + 1, axis, 2 * node),
-        edge_owner(holds, created, node_bricks, depth, d + 1, axis, 2 * node + step),
-    )
-
-
-@wp.func
 def stored_edge(
     node_bricks: wp.array[wp.int32],
     node_slots: wp.array[wp.int32],
@@ -3043,10 +2912,14 @@ def pair_edge_vertices(
     node = wp.vec3i(at[1], at[2], at[3])
     if edge_cells(flags, cells, depth, full_depth, d, axis, node)[0] == 0:
         return
-    halves = finer_half_owners(holds, created, node_bricks, depth, d, axis, node)
-    if halves[0] >= 0 and halves[1] >= 0:
-        out_partners[vertex_of(created, ranks, halves[0])] = halves[1]
-        out_partners[vertex_of(created, ranks, halves[1])] = halves[0]
+    # The vertices the two depth ``d + 1`` halves of the edge hold (``edge_owner``, -1 for none).
+    step = wp.vec3i(0, 0, 0)
+    step[axis] = 1
+    lower = edge_owner(holds, created, node_bricks, depth, d + 1, axis, 2 * node)
+    upper = edge_owner(holds, created, node_bricks, depth, d + 1, axis, 2 * node + step)
+    if lower >= 0 and upper >= 0:
+        out_partners[vertex_of(created, ranks, lower)] = upper
+        out_partners[vertex_of(created, ranks, upper)] = lower
 
 
 @wp.kernel
@@ -3135,16 +3008,6 @@ def unpack_cell(
     local = flat - cell_offsets[d]
     c = unravel_cube(local, n)
     return wp.vec4i(c[0], c[1], c[2], d)
-
-
-@wp.func
-def depth_first_rank(c: wp.vec3i, d: wp.int32) -> wp.int32:
-    # Rank of a depth ``d`` cell among those of its slice in the upstream's depth-first order:
-    # per level the ``y`` bit above the ``x`` bit.
-    rank = wp.int32(0)
-    for b in range(d - 1, -1, -1):
-        rank = (rank << 2) | (((c[1] >> b) & 1) << 1) | ((c[0] >> b) & 1)
-    return rank
 
 
 @wp.func

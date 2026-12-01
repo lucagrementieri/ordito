@@ -99,7 +99,33 @@ def intersects_location(
         max_t = math.inf
 
     if is_deterministic():
-        return _intersects_location_ordered(mesh, ray_origins, ray_directions, max_t)
+        # The hits in ascending ray order: every ray's hit is stored at its own index, the hit
+        # flags are scanned in place and the hits compacted at their rank, so the order does not
+        # follow which ray's thread finished first.
+        faces, inclusive, hit_locations = _launch.carve_typed(
+            ((wp.int32, n), (wp.int32, n), (wp.vec3, n)), device
+        )
+        _launch.launch(
+            kernel_ray.first_hit_flags,
+            dim=n,
+            inputs=[wp.uint64(mesh.id), ray_origins, ray_directions, wp.float32(max_t)],
+            outputs=[faces, hit_locations, inclusive],
+            device=device,
+        )
+        # The hit count sizes the outputs.
+        n_hits = scan_count(inclusive)
+        locations = _launch.empty(n_hits, dtype=wp.vec3, device=device)
+        index_ray = _launch.empty(n_hits, dtype=wp.int32, device=device)
+        index_tri = _launch.empty(n_hits, dtype=wp.int32, device=device)
+        if n_hits > 0:
+            _launch.launch(
+                kernel_ray.compact_scanned_hits,
+                dim=n,
+                inputs=[faces, hit_locations, inclusive],
+                outputs=[index_ray, index_tri, locations],
+                device=device,
+            )
+        return locations, index_ray, index_tri
     # Both index buffers and, behind them, the hit counter: one allocation, the counter zeroed.
     indices = _launch.empty(2 * n + 1, dtype=wp.int32, device=device)
     index_ray = _launch.view(indices, 0, n)
@@ -133,44 +159,6 @@ def intersects_location(
         _launch.view(indices, 0, n_hits),
         _launch.view(indices, n, n + n_hits),
     )
-
-
-def _intersects_location_ordered(
-    mesh: wp.Mesh, ray_origins: wp.array[wp.vec3], ray_directions: wp.array[wp.vec3], max_t: float
-) -> tuple[wp.array[wp.vec3], wp.array[wp.int32], wp.array[wp.int32]]:
-    """
-    [`intersects_location`][ordito.ray.intersects_location]'s hits in ascending ray order.
-
-    The deterministic setting's form: every ray's hit is stored at its own index, the hit flags
-    are scanned in place and the hits compacted at their rank, so the order does not follow which
-    ray's thread finished first.
-    """
-    device = ray_origins.device
-    n = ray_origins.size
-    faces, inclusive, hit_locations = _launch.carve_typed(
-        ((wp.int32, n), (wp.int32, n), (wp.vec3, n)), device
-    )
-    _launch.launch(
-        kernel_ray.first_hit_flags,
-        dim=n,
-        inputs=[wp.uint64(mesh.id), ray_origins, ray_directions, wp.float32(max_t)],
-        outputs=[faces, hit_locations, inclusive],
-        device=device,
-    )
-    # The hit count sizes the outputs.
-    n_hits = scan_count(inclusive)
-    locations = _launch.empty(n_hits, dtype=wp.vec3, device=device)
-    index_ray = _launch.empty(n_hits, dtype=wp.int32, device=device)
-    index_tri = _launch.empty(n_hits, dtype=wp.int32, device=device)
-    if n_hits > 0:
-        _launch.launch(
-            kernel_ray.compact_scanned_hits,
-            dim=n,
-            inputs=[faces, hit_locations, inclusive],
-            outputs=[index_ray, index_tri, locations],
-            device=device,
-        )
-    return locations, index_ray, index_tri
 
 
 def intersects_first(

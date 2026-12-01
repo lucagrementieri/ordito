@@ -335,29 +335,6 @@ def _angle_weighted_scatter(normals_supplied: bool, angles_supplied: bool) -> wp
     return wp.kernel(_kernel, name=name)
 
 
-@wp.func
-def add_max_corner_normals(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    f: wp.int32,
-    normal: wp.vec3,
-    scale: wp.float32,
-    sums: GroupSumPass,
-    out_sums: wp.array2d[wp.Float],
-) -> None:
-    # ``vertex_normals(weighting="mwselr")``'s per-corner scatter: the face normal times the MWSELR
-    # corner weight times a caller-supplied scale, added corner 0 first. The scale is the face's
-    # cross product magnitude when the normal is *unit* (the sine the weight divides out is then
-    # not already in the normal) and 1 when the normal is the raw cross. Forming ``scale * weight``
-    # in float32 before the product is what the ``(n_faces, 3)`` weight table this replaced stored,
-    # so the sum is byte-identical to ``scatter_weighted_sum_vec`` over that table.
-    a, b, c = corner_triple(faces, f)
-    w0 = scale * max_corner_inverse_edge_length_sq(vertices, a, b, c)
-    w1 = scale * max_corner_inverse_edge_length_sq(vertices, b, c, a)
-    w2 = scale * max_corner_inverse_edge_length_sq(vertices, c, a, b)
-    add_to_face_corners(out_sums, sums, faces, f, normal * w0, normal * w1, normal * w2)
-
-
 def _max_weighted_scatter(normals_supplied: bool) -> wp.Kernel:
     # ``vertex_normals(weighting="mwselr")``. With nothing supplied the raw cross product is the
     # normal, so no scale is needed and neither a normal nor a weight table is written; with
@@ -378,7 +355,17 @@ def _max_weighted_scatter(normals_supplied: bool) -> wp.Kernel:
         else:
             normal = triangle_cross(vertices, faces, f)
             scale = wp.float32(1.0)
-        add_max_corner_normals(vertices, faces, f, normal, scale, sums, out_sums)
+        # The face normal times the MWSELR corner weight times ``scale``, added corner 0 first. The
+        # scale is the face's cross product magnitude when the normal is *unit* (the sine the
+        # weight divides out is then not already in the normal) and 1 when the normal is the raw
+        # cross. Forming ``scale * weight`` in float32 before the product is what the
+        # ``(n_faces, 3)`` weight table this replaced stored, so the sum is byte-identical to
+        # ``scatter_weighted_sum_vec`` over that table.
+        a, b, c = corner_triple(faces, f)
+        w0 = scale * max_corner_inverse_edge_length_sq(vertices, a, b, c)
+        w1 = scale * max_corner_inverse_edge_length_sq(vertices, b, c, a)
+        w2 = scale * max_corner_inverse_edge_length_sq(vertices, c, a, b)
+        add_to_face_corners(out_sums, sums, faces, f, normal * w0, normal * w1, normal * w2)
 
     return wp.kernel(_kernel, name=f"scatter_max_weighted_normals_{int(normals_supplied)}")
 

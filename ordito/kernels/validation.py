@@ -231,22 +231,14 @@ def edge_share_violations(
 
 
 @wp.func
-def mate_share_count(mate: wp.int32) -> wp.int32:
-    """
-    Return the face-share count ``edge_manifold`` asks of a halfedge's edge, from its mate code.
-
-    ``halfedge.halfedge_mates`` says it outright: ``-1`` one, a partner two, ``<= -2`` three or
-    more (reported as three, all ``edge_manifold`` distinguishes).
-    """
-    return wp.where(mate >= 0, wp.int32(2), wp.where(mate == -1, wp.int32(1), wp.int32(3)))
-
-
-@wp.func
 def mate_edge_manifold(mate: wp.int32, allow_boundary: wp.bool) -> wp.bool:
     """Whether a halfedge's undirected edge is edge-manifold, from its mate code alone."""
     # The one decision both mate-driven kernels below make: the mask clears a face on it and the
-    # verdict raises a flag.
-    return edge_manifold(mate_share_count(mate), allow_boundary)
+    # verdict raises a flag. The face-share count ``edge_manifold`` asks is what
+    # ``halfedge.halfedge_mates`` says outright: ``-1`` one, a partner two, ``<= -2`` three or more
+    # (reported as three, all ``edge_manifold`` distinguishes).
+    shares = wp.where(mate >= 0, wp.int32(2), wp.where(mate == -1, wp.int32(1), wp.int32(3)))
+    return edge_manifold(shares, allow_boundary)
 
 
 @wp.func
@@ -798,53 +790,6 @@ def stored_or_face_normal(
 
 
 @wp.func
-def neighbor_normals(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    face_normals: wp.array[wp.vec3],
-    mates: wp.array[wp.int32],
-    f: wp.int32,
-) -> tuple[wp.vec3, wp.vec3, wp.float32]:
-    # Both per-face quantities the bad-face criteria need, gathered through the face's three
-    # halfedge mates: the sum of the neighbouring face normals (whose direction is the local
-    # consensus) and the sharpest dihedral angle to any neighbour (which is what a fold looks like).
-    # The dihedral angle is ``adjacency.face_adjacency_angles``' -- ``vector_angle`` of the pair's
-    # two normals, lower face first.
-    #
-    # The sum is formed in ascending pair-key order (each pair keyed by its lower halfedge), the
-    # order a serial scatter over the pairs adds them in, so the result does not depend on which
-    # corner of the face a neighbour sits at. Returns the face's own normal first, which every
-    # criterion compares against. Normals come from ``stored_or_face_normal``.
-    normal = stored_or_face_normal(vertices, faces, face_normals, f)
-    keys = wp.vec3i(
-        mate_pair_key(mates, 3 * f),
-        mate_pair_key(mates, 3 * f + 1),
-        mate_pair_key(mates, 3 * f + 2),
-    )
-    slots = wp.vec3i(0, 1, 2)
-    # Three-element sorting network on (key, slot): compare-exchange (0, 1), (1, 2), (0, 1).
-    for step in range(3):
-        lo = wp.where(step == 1, 1, 0)
-        if keys[lo + 1] < keys[lo]:
-            key = keys[lo]
-            keys[lo] = keys[lo + 1]
-            keys[lo + 1] = key
-            slot = slots[lo]
-            slots[lo] = slots[lo + 1]
-            slots[lo + 1] = slot
-    total = wp.vec3(0.0)
-    max_angle = wp.float32(0.0)
-    for k in range(3):
-        if keys[k] != INT32_MAX_CONSTANT:
-            g = mates[3 * f + slots[k]] // 3
-            other = stored_or_face_normal(vertices, faces, face_normals, g)
-            total = total + other
-            angle = ordered_normal_angle(f, normal, g, other)
-            max_angle = wp.max(max_angle, angle)
-    return normal, total, max_angle
-
-
-@wp.func
 def face_defective(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -864,8 +809,8 @@ def face_defective(
     # ``repair.remove_folded_faces``' marking pass (``repair.mark_unfolded_faces``).
     #
     # The thinness is ``triangles.face_quality``'s ``radius_ratio`` formed from the corners in
-    # registers, and the neighbourhood is gathered through the face's halfedge mates
-    # (``neighbor_normals``) rather than scattered into per-face tables. ``face_normals`` and
+    # registers, and the neighbourhood is gathered through the face's halfedge mates rather than
+    # scattered into per-face tables. ``face_normals`` and
     # ``mates`` are never read when both angle criteria are off, so a caller passes ``None`` for
     # them then (the branch is warp-uniform); with a criterion on, ``face_normals`` may still be
     # ``None``, and each normal is then formed from the corners where it is read.
@@ -880,7 +825,41 @@ def face_defective(
     ):
         return False
 
-    normal, neighbor_sum, max_angle = neighbor_normals(vertices, faces, face_normals, mates, f)
+    # Both per-face quantities the criteria below need, gathered through the face's three
+    # halfedge mates: the sum of the neighbouring face normals (whose direction is the local
+    # consensus) and the sharpest dihedral angle to any neighbour (which is what a fold looks like).
+    # The dihedral angle is ``adjacency.face_adjacency_angles``' -- ``vector_angle`` of the pair's
+    # two normals, lower face first.
+    #
+    # The sum is formed in ascending pair-key order (each pair keyed by its lower halfedge), the
+    # order a serial scatter over the pairs adds them in, so the result does not depend on which
+    # corner of the face a neighbour sits at.
+    normal = stored_or_face_normal(vertices, faces, face_normals, f)
+    keys = wp.vec3i(
+        mate_pair_key(mates, 3 * f),
+        mate_pair_key(mates, 3 * f + 1),
+        mate_pair_key(mates, 3 * f + 2),
+    )
+    slots = wp.vec3i(0, 1, 2)
+    # Three-element sorting network on (key, slot): compare-exchange (0, 1), (1, 2), (0, 1).
+    for step in range(3):
+        lo = wp.where(step == 1, 1, 0)
+        if keys[lo + 1] < keys[lo]:
+            key = keys[lo]
+            keys[lo] = keys[lo + 1]
+            keys[lo + 1] = key
+            slot = slots[lo]
+            slots[lo] = slots[lo + 1]
+            slots[lo + 1] = slot
+    neighbor_sum = wp.vec3(0.0)
+    max_angle = wp.float32(0.0)
+    for k in range(3):
+        if keys[k] != INT32_MAX_CONSTANT:
+            g = mates[3 * f + slots[k]] // 3
+            other = stored_or_face_normal(vertices, faces, face_normals, g)
+            neighbor_sum = neighbor_sum + other
+            angle = ordered_normal_angle(f, normal, g, other)
+            max_angle = wp.max(max_angle, angle)
     # Direction of the sum of the neighbouring normals: the local consensus. ``wp.normalize`` of a
     # zero vector is zero in Warp, which is how an isolated face -- and a face whose neighbours
     # cancel each other exactly -- ends up with no consensus to disagree with.

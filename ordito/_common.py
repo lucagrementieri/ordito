@@ -216,7 +216,8 @@ def scoped_capture(
     on the legacy one. A current stream that is already non-blocking records in place.
     """
     resolved = wp.get_device(device)
-    if resolved.is_cuda and _is_blocking(resolved.stream):
+    # A blocking stream waits on the legacy default stream; the legacy stream itself included.
+    if resolved.is_cuda and (not resolved.stream.cuda_stream or resolved.stream.is_blocking):
         with (
             wp.ScopedStream(_recording_stream(resolved, blocking=False), sync_enter=False),
             wp.ScopedCapture(resolved, force_module_load=force_module_load) as capture,
@@ -225,11 +226,6 @@ def scoped_capture(
         return
     with wp.ScopedCapture(resolved, force_module_load=force_module_load) as capture:
         yield capture
-
-
-def _is_blocking(stream: wp.Stream) -> bool:
-    """Whether ``stream`` waits on the legacy default stream: the legacy stream itself included."""
-    return not stream.cuda_stream or stream.is_blocking
 
 
 @contextmanager

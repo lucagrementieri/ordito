@@ -221,52 +221,6 @@ def segment_edge_mesh(
 
 
 @wp.func
-def segment_hit(
-    s: wp.int32,
-    face: wp.int32,
-    ray_faces: wp.array[wp.int32],
-    ray_pos: wp.array[wp.vec3d],
-    ray_normals: wp.array[wp.vec3d],
-    ray_mates: wp.array[wp.int32],
-    faces_b: wp.array[wp.int32],
-    pos_b: wp.array[wp.vec3d],
-    vnormal_b: wp.array[wp.vec3d],
-    fnormal_b: wp.array[wp.vec3d],
-    mates_b: wp.array[wp.int32],
-) -> tuple[wp.bool, wp.float64, wp.vec3d]:
-    # Whether segment ``s`` crosses ``face``, its parameter there in [0, 1] along the segment's
-    # dominant axis, and the crossing: ``Kernel12`` of the segment's forward halfedge.
-    x12, v12 = shadow_edge_face(
-        3 * s,
-        face,
-        ray_faces,
-        ray_pos,
-        ray_normals,
-        ray_normals,
-        ray_mates,
-        faces_b,
-        pos_b,
-        vnormal_b,
-        fnormal_b,
-        mates_b,
-        0,
-        1,
-    )
-    if x12 == 0 or not wp.isfinite(v12[0]):
-        return False, wp.float64(0.0), v12
-    origin = ray_pos[2 * s]
-    direction = ray_pos[2 * s + 1] - origin
-    a = wp.vec3d(wp.abs(direction[0]), wp.abs(direction[1]), wp.abs(direction[2]))
-    axis = wp.int32(2)
-    if a[0] > a[1] and a[0] > a[2]:
-        axis = wp.int32(0)
-    elif a[1] > a[2]:
-        axis = wp.int32(1)
-    t = (v12[axis] - origin[axis]) / direction[axis]
-    return t >= wp.float64(0.0) and t <= wp.float64(1.0), t, v12
-
-
-@wp.func
 def segment_direction(ray_pos: wp.array[wp.vec3d], s: wp.int32) -> wp.vec3:
     return wp.vec3(ray_pos[2 * s + 1]) - wp.vec3(ray_pos[2 * s])
 
@@ -277,11 +231,11 @@ SEGMENT_REACH = wp.float32(1.0001)
 
 
 # Each segment's hits are found in four passes, as ``boolean``'s edge crossings are: its ray walks
-# the face tree twice, counting its candidate faces and then writing them; ``segment_hit``
-# decides each (segment, face) candidate in a thread of its own; and a thread a segment moves its
-# hits into place in order along it. A thread a segment deciding its candidates in turn, once to
-# count and again to write, cost the walks twice over (2026-11-21: 10.9 + 5.3 ms device time for
-# 262 k random segments through a 328 k-face sphere).
+# the face tree twice, counting its candidate faces and then writing them;
+# ``decide_segment_candidates`` decides each (segment, face) candidate in a thread of its own; and
+# a thread a segment moves its hits into place in order along it. A thread a segment deciding its
+# candidates in turn, once to count and again to write, cost the walks twice over (2026-11-21:
+# 10.9 + 5.3 ms device time for 262 k random segments through a 328 k-face sphere).
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -338,16 +292,20 @@ def decide_segment_candidates(
     out_parameters: wp.array[wp.float64],
     out_points: wp.array[wp.vec3d],
 ) -> None:
-    # ``segment_hit`` on one (segment, face) candidate: its parameter and crossing, and a hit flag
-    # into the unzeroed ``(n_candidates + 1,)`` offsets after their leading zero.
+    # One (segment, face) candidate: whether the segment crosses the face, its parameter there in
+    # [0, 1] along the segment's dominant axis, and the crossing (``Kernel12`` of the segment's
+    # forward halfedge); the hit flag goes into the unzeroed ``(n_candidates + 1,)`` offsets after
+    # their leading zero.
     c = wp.int32(wp.tid())
     if c == 0:
         out_offsets[0] = 0
-    hit, t, point = segment_hit(
-        segments[c],
+    s = segments[c]
+    x12, point = shadow_edge_face(
+        3 * s,
         candidate_faces[c],
         ray_faces,
         ray_pos,
+        ray_normals,
         ray_normals,
         ray_mates,
         faces_b,
@@ -355,7 +313,22 @@ def decide_segment_candidates(
         vnormal_b,
         fnormal_b,
         mates_b,
+        0,
+        1,
     )
+    hit = wp.bool(False)
+    t = wp.float64(0.0)
+    if x12 != 0 and wp.isfinite(point[0]):
+        origin = ray_pos[2 * s]
+        direction = ray_pos[2 * s + 1] - origin
+        a = wp.vec3d(wp.abs(direction[0]), wp.abs(direction[1]), wp.abs(direction[2]))
+        axis = wp.int32(2)
+        if a[0] > a[1] and a[0] > a[2]:
+            axis = wp.int32(0)
+        elif a[1] > a[2]:
+            axis = wp.int32(1)
+        t = (point[axis] - origin[axis]) / direction[axis]
+        hit = t >= wp.float64(0.0) and t <= wp.float64(1.0)
     out_offsets[c + 1] = wp.where(hit, 1, 0)
     out_parameters[c] = t
     out_points[c] = point

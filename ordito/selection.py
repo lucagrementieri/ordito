@@ -516,7 +516,40 @@ def fill_face_mask_holes(
     if n_faces == 0:
         return _launch.clone(mask)
     mates = od.halfedge.halfedge_mates(faces, vertices.size)
-    mesh_labels, region_labels, mesh_rim, region_rim = _mesh_regions(faces, mates, mask)
+    # The labels, each component's smallest face, of the mesh's components and of its regions (the
+    # components left when the adjacency is cut where ``mask`` changes), and flags, read at a
+    # label, of the components and regions holding a rim halfedge.
+    mesh_parents, region_parents, mesh_labels, region_labels = _launch.carve(
+        wp.int32, [n_faces] * 4, device
+    )
+    mesh_rim, region_rim = _launch.carve(wp.bool, [n_faces, n_faces], device, zeroed=True)
+    _launch.launch(
+        kernel_selection.prehook_mesh_regions,
+        dim=n_faces,
+        inputs=[faces, mates, mask],
+        outputs=[mesh_parents, region_parents],
+        device=device,
+    )
+    if n_faces >= kernel_connected_components.ECL_COMPRESS_FROM:
+        _launch.launch(
+            kernel_selection.compress_mesh_regions,
+            dim=n_faces,
+            inputs=[mesh_parents, region_parents],
+            device=device,
+        )
+    _launch.launch(
+        kernel_selection.hook_mesh_regions,
+        dim=3 * n_faces,
+        inputs=[faces, mates, mask, mesh_parents, region_parents],
+        device=device,
+    )
+    _launch.launch(
+        kernel_selection.flatten_mesh_regions,
+        dim=n_faces,
+        inputs=[faces, mates, mesh_parents, region_parents],
+        outputs=[mesh_labels, region_labels, mesh_rim, region_rim],
+        device=device,
+    )
     areas, sums = _region_areas(vertices, faces, region_labels)
     # Each closed mesh component's outside, in the slot of its label; ``-1`` is below every rank.
     best = _launch.full(n_faces, -1, dtype=wp.int64, device=device)
@@ -573,54 +606,6 @@ def fill_face_mask_holes(
         device=device,
     )
     return largest
-
-
-def _mesh_regions(
-    faces: wp.array[wp.int32], mates: wp.array[wp.int32], mask: wp.array[wp.bool]
-) -> tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.bool], wp.array[wp.bool]]:
-    """
-    Mesh-component and region labels per face, and each label's rim flag.
-
-    ``(mesh_labels, region_labels, mesh_rim, region_rim)``: the ``(n_faces,)`` labels, each
-    component's smallest face, of the mesh's components and of its regions (the components left
-    when the adjacency is cut where ``mask`` changes), and ``(n_faces,)`` flags, read at a label,
-    of the components and regions holding a rim halfedge
-    (``kernels/selection.flatten_mesh_regions``). ``n_faces`` must be positive.
-    """
-    device = faces.device
-    n_faces = faces.size // 3
-    mesh_parents, region_parents, mesh_labels, region_labels = _launch.carve(
-        wp.int32, [n_faces] * 4, device
-    )
-    mesh_rim, region_rim = _launch.carve(wp.bool, [n_faces, n_faces], device, zeroed=True)
-    _launch.launch(
-        kernel_selection.prehook_mesh_regions,
-        dim=n_faces,
-        inputs=[faces, mates, mask],
-        outputs=[mesh_parents, region_parents],
-        device=device,
-    )
-    if n_faces >= kernel_connected_components.ECL_COMPRESS_FROM:
-        _launch.launch(
-            kernel_selection.compress_mesh_regions,
-            dim=n_faces,
-            inputs=[mesh_parents, region_parents],
-            device=device,
-        )
-    _launch.launch(
-        kernel_selection.hook_mesh_regions,
-        dim=3 * n_faces,
-        inputs=[faces, mates, mask, mesh_parents, region_parents],
-        device=device,
-    )
-    _launch.launch(
-        kernel_selection.flatten_mesh_regions,
-        dim=n_faces,
-        inputs=[faces, mates, mesh_parents, region_parents],
-        outputs=[mesh_labels, region_labels, mesh_rim, region_rim],
-        device=device,
-    )
-    return mesh_labels, region_labels, mesh_rim, region_rim
 
 
 def _region_areas(

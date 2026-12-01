@@ -2300,16 +2300,6 @@ def loop_extreme_projection(
     wp.atomic_min(out_extremes, loop, wp.dot(vertices[loop_vertices[i]], direction))
 
 
-@wp.func
-def plane_origin_from_extreme(
-    extreme: wp.float32, direction: wp.vec3, extension: wp.float32
-) -> wp.vec3:
-    # A point on the plane through the rim's extreme vertex, pushed ``extension`` further along
-    # ``-direction``. Only its component along ``direction`` matters to the projection. Formed by
-    # ``extend_rim_to_ring`` as it reads it.
-    return direction * (extreme - extension)
-
-
 @wp.kernel
 def extend_rim_to_ring(
     vertices: wp.array[wp.vec3],
@@ -2342,15 +2332,17 @@ def extend_rim_to_ring(
     # on it, and the off-plane residual is a wash between the two forms.
     #
     # The origin is the caller's ``plane_origin`` for every loop (``extend_hole``'s plane) or, when
-    # ``extremes`` is non-empty, formed here from the loop's extreme projection
-    # (``plane_origin_from_extreme``, ``build_bottom``'s plane), so no per-loop origin table is
-    # mapped first. ``loop_id`` may be empty (``array.loop_owner``).
+    # ``extremes`` is non-empty, formed here from the loop's extreme projection (``build_bottom``'s
+    # plane): a point on the plane through the rim's extreme vertex, pushed ``extension`` further
+    # along ``-plane_normal``, of which only the component along ``plane_normal`` matters to the
+    # projection. So no per-loop origin table is mapped first. ``loop_id`` may be empty
+    # (``array.loop_owner``).
     a = loop_vertices[t]
     point = vertices[a]
     origin = plane_origin
     if extremes.shape[0] > 0:
         loop = kernel_array.loop_owner(loop_id, loop_offsets, t)
-        origin = plane_origin_from_extreme(extremes[loop], plane_normal, extension)
+        origin = plane_normal * (extremes[loop] - extension)
     out_positions[t] = origin + project_out_normal(point - origin, plane_normal)
 
     # Two triangles per rim edge, joining it to the corresponding edge of the projected ring. The
@@ -3687,14 +3679,6 @@ def serial_dense_scatter(
             out_matrix[d, d] = wp.float64(1.0)
 
 
-@wp.func
-def serial_dense_identity():
-    return wp.tile_diag_add(
-        wp.tile_zeros(shape=(SERIAL_DENSE_TILE, SERIAL_DENSE_TILE), dtype=wp.float64),
-        wp.tile_ones(shape=(SERIAL_DENSE_TILE,), dtype=wp.float64),
-    )
-
-
 @wp.kernel(enable_backward=False, module="unique")
 def serial_dense_panel(
     matrix: wp.array2d[wp.float64], k0: wp.int32, out_inverse: wp.array2d[wp.float64]
@@ -3706,7 +3690,11 @@ def serial_dense_panel(
         wp.tile_load(matrix, shape=(SERIAL_DENSE_TILE, SERIAL_DENSE_TILE), offset=(k0, k0))
     )
     if b == 0:
-        inverted = wp.tile_lower_solve(factor, serial_dense_identity())
+        identity = wp.tile_diag_add(
+            wp.tile_zeros(shape=(SERIAL_DENSE_TILE, SERIAL_DENSE_TILE), dtype=wp.float64),
+            wp.tile_ones(shape=(SERIAL_DENSE_TILE,), dtype=wp.float64),
+        )
+        inverted = wp.tile_lower_solve(factor, identity)
         wp.tile_store(out_inverse, inverted, offset=(k0, 0))
         wp.tile_store(out_inverse, wp.tile_transpose(inverted), offset=(k0, t))
         wp.tile_store(matrix, factor, offset=(k0, k0))

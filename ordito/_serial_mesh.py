@@ -583,62 +583,59 @@ def _build_face_by_face(tris_np: np.ndarray, n_vertices: int) -> Topology:
     n = len(tris)
     n_parts = min((n + _TRIANGLES_PER_PART - 1) // _TRIANGLES_PER_PART, _MAX_PARTS)
     if n_parts > 1:
-        return _build_partitioned(tris, n_parts)
+        # Build by parts of whole vertex ranges, then link the triangles between them.
+        max_vert = max(max(t) for t in tris)
+        verts_in_part = (max_vert + n_parts) // n_parts
+        border = [
+            not (t[0] // verts_in_part == t[1] // verts_in_part == t[2] // verts_in_part)
+            for t in tris
+        ]
+        parts: list[tuple[Topology, list[int], list[int], list[int]]] = []
+        for part in range(n_parts):
+            begin, end = part * verts_in_part, (part + 1) * verts_in_part
+            local: list[tuple[int, int, int]] = []
+            fmap: list[int] = []
+            vmap = [-1] * verts_in_part
+            for f, t in enumerate(tris):
+                if border[f] or not begin <= t[0] < end:
+                    continue
+                lt = (t[0] % verts_in_part, t[1] % verts_in_part, t[2] % verts_in_part)
+                local.append(lt)
+                fmap.append(f)
+                for lv, gv in zip(lt, t, strict=True):
+                    vmap[lv] = gv
+            sub = Topology()
+            rem: list[int] = []
+            if local:
+                sub.edge_per_vertex = [-1] * (max(max(t) for t in local) + 1)
+                sub.edge_per_face = [-1] * len(local)
+                rem = _add_triangles(sub, local, range(len(local)), shift=0)
+            parts.append((sub, fmap, vmap, rem))
+
+        topology = Topology()
+        topology.edge_per_vertex = [-1] * (max_vert + 1)
+        topology.edge_per_face = [-1] * n
+        region = list(border)
+        for sub, fmap, vmap, rem in parts:
+            offset = topology.size("nxt")
+            for v, e in enumerate(sub.edge_per_vertex):
+                if e >= 0:
+                    topology.edge_per_vertex[vmap[v]] = e + offset
+            for f, e in enumerate(sub.edge_per_face):
+                if e >= 0:
+                    topology.edge_per_face[fmap[f]] = e + offset
+            topology.nxt.extend(i + offset for i in sub.nxt)
+            topology.prv.extend(i + offset for i in sub.prv)
+            topology.org.extend(vmap[v] if v >= 0 else -1 for v in sub.org)
+            topology.lft.extend(fmap[f] if f >= 0 else -1 for f in sub.lft)
+            for f in rem:
+                region[fmap[f]] = True
+        _add_triangles(topology, tris, [f for f in range(n) if region[f]], shift=0)
+        return topology
     topology = Topology()
     topology.edge_per_vertex = [-1] * max(n_vertices, max(max(t) for t in tris) + 1)
     topology.edge_per_face = [-1] * n
     _add_triangles(topology, tris, range(n), shift=0)
-    return topology
-
-
-def _build_partitioned(tris: list[tuple[int, int, int]], n_parts: int) -> Topology:
-    """Build by parts of whole vertex ranges, then link the triangles between them."""
-    max_vert = max(max(t) for t in tris)
-    verts_in_part = (max_vert + n_parts) // n_parts
-    border = [
-        not (t[0] // verts_in_part == t[1] // verts_in_part == t[2] // verts_in_part) for t in tris
-    ]
-    parts: list[tuple[Topology, list[int], list[int], list[int]]] = []
-    for part in range(n_parts):
-        begin, end = part * verts_in_part, (part + 1) * verts_in_part
-        local: list[tuple[int, int, int]] = []
-        fmap: list[int] = []
-        vmap = [-1] * verts_in_part
-        for f, t in enumerate(tris):
-            if border[f] or not begin <= t[0] < end:
-                continue
-            lt = (t[0] % verts_in_part, t[1] % verts_in_part, t[2] % verts_in_part)
-            local.append(lt)
-            fmap.append(f)
-            for lv, gv in zip(lt, t, strict=True):
-                vmap[lv] = gv
-        sub = Topology()
-        rem: list[int] = []
-        if local:
-            sub.edge_per_vertex = [-1] * (max(max(t) for t in local) + 1)
-            sub.edge_per_face = [-1] * len(local)
-            rem = _add_triangles(sub, local, range(len(local)), shift=0)
-        parts.append((sub, fmap, vmap, rem))
-
-    topology = Topology()
-    topology.edge_per_vertex = [-1] * (max_vert + 1)
-    topology.edge_per_face = [-1] * len(tris)
-    region = list(border)
-    for sub, fmap, vmap, rem in parts:
-        offset = topology.size("nxt")
-        for v, e in enumerate(sub.edge_per_vertex):
-            if e >= 0:
-                topology.edge_per_vertex[vmap[v]] = e + offset
-        for f, e in enumerate(sub.edge_per_face):
-            if e >= 0:
-                topology.edge_per_face[fmap[f]] = e + offset
-        topology.nxt.extend(i + offset for i in sub.nxt)
-        topology.prv.extend(i + offset for i in sub.prv)
-        topology.org.extend(vmap[v] if v >= 0 else -1 for v in sub.org)
-        topology.lft.extend(fmap[f] if f >= 0 else -1 for f in sub.lft)
-        for f in rem:
-            region[fmap[f]] = True
-    _add_triangles(topology, tris, [f for f in range(len(tris)) if region[f]], shift=0)
     return topology
 
 
@@ -1328,13 +1325,6 @@ def _plan_edge(items: list[list[int]], code: int) -> int:
     return e ^ 1 if c & 1 else e
 
 
-def _new_edge(topology: Topology, a: int, b: int) -> int:
-    e = topology.make_edge()
-    topology.splice(a, e)
-    topology.splice(b, e ^ 1)
-    return e
-
-
 def execute_fill(
     topology: Topology,
     points: Points,
@@ -1356,7 +1346,10 @@ def execute_fill(
     for item in items:
         a = _plan_edge(items, item[0])
         b = _plan_edge(items, item[1])
-        item[0] = _new_edge(topology, a, b)
+        e = topology.make_edge()
+        topology.splice(a, e)
+        topology.splice(b, e ^ 1)
+        item[0] = e
     for item in items:
         e = item[0]
         for side in (e, e ^ 1):
@@ -1446,11 +1439,6 @@ def fill_hole(
 # ---------------------------------------------------------------------------------------------
 
 _PI_F = F32(np.pi)
-
-
-def _in_region(topology: _Walk, e: int, region: set[int]) -> bool:
-    f = topology.lft[e]
-    return f >= 0 and f in region
 
 
 class _NativeMesh(NamedTuple):
@@ -1647,26 +1635,6 @@ def shrink_verts(topology: _Walk, verts: set[int], hops: int) -> set[int]:
     """``verts`` less every vertex within ``hops`` edges of a valid vertex outside them."""
     valid = {v for v, e in enumerate(topology.edge_per_vertex) if e >= 0}
     return valid - expand_verts(topology, valid - verts, hops)
-
-
-def _exclude_full_components(topology: _Walk, verts: set[int]) -> set[int]:
-    out = set(verts)
-    seen: set[int] = set()
-    for v in sorted(verts):
-        if v in seen:
-            continue
-        component = {v}
-        stack = [v]
-        while stack:
-            x = stack.pop()
-            for d in _neighbours(topology, x):
-                if d not in component:
-                    component.add(d)
-                    stack.append(d)
-        seen |= component
-        if component <= verts:
-            out -= component
-    return out
 
 
 # Below this many unknowns a dense host factorization beats a device one's fixed cost.
@@ -2062,7 +2030,24 @@ def smooth_patch(
                 incident.add(topology.org[e ^ 1])
     incident = expand_verts(topology, incident, 5)
     incident = shrink_verts(topology, incident, 2)
-    incident = _exclude_full_components(topology, incident)
+    # Leave out every connected component lying wholly inside the set.
+    partial = set(incident)
+    seen: set[int] = set()
+    for v in sorted(incident):
+        if v in seen:
+            continue
+        component = {v}
+        stack = [v]
+        while stack:
+            x = stack.pop()
+            for d in _neighbours(topology, x):
+                if d not in component:
+                    component.add(d)
+                    stack.append(d)
+        seen |= component
+        if component <= incident:
+            partial -= component
+    incident = partial
     if incident:
         verts = sorted(v for v in incident if not _vertex_on_hole(topology, v))
         umbrella_fixed_rim(topology, points, verts, device)
@@ -2111,11 +2096,17 @@ def stitch_holes(topology: Topology, points: Points, a0: int, b0: int, metric: M
     start = float(np.sqrt(best))
     native = None
     if metric.band_id >= 0:
-        closing = (
-            _band_closing_terms(topology, a_map, b_map, metric)
-            if metric.edge is not None
-            else np.zeros((2, 2))
-        )
+        # The ``(2, 2)`` band-closing edge terms: a last step on loop ``k``, after a first step on
+        # A or not. The term ``_band_closing`` adds when the band reaches ``(na, nb)``; its
+        # vertices depend only on the loop of the last step and on whether the band's first step
+        # advanced on A.
+        closing = np.zeros((2, 2))
+        if metric.edge is not None:
+            for k, last_from in enumerate((org[a_map[(na - 1) % na]], org[b_map[(nb - 1) % nb]])):
+                for j, last in enumerate((org[a_map[1 % na]], org[b_map[1 % nb]])):
+                    closing[k, j] = _scalar(
+                        metric.edge, org[a_map[0]], org[b_map[0]], last_from, last
+                    )
         native = _band_search_native(
             topology, data, a_map, b_map, start, closing, metric.band_id, metric.up
         )
@@ -2212,24 +2203,6 @@ def _band_terms(
             )
             has_opening = np.stack((op_a >= 0, op_b >= 0))
     return _BandTerms(tri, closing, opening, has_opening)
-
-
-def _band_closing_terms(
-    topology: Topology, a_map: list[int], b_map: list[int], metric: Metric
-) -> np.ndarray:
-    """
-    ``(2, 2)`` band-closing edge terms: a last step on loop ``k``, after a first step on A or not.
-
-    The term ``_band_closing`` adds when the band reaches ``(na, nb)``; its vertices depend only on
-    the loop of the last step and on whether the band's first step advanced on A.
-    """
-    org = topology.org
-    na, nb = len(a_map), len(b_map)
-    out = np.zeros((2, 2))
-    for k, last_from in enumerate((org[a_map[(na - 1) % na]], org[b_map[(nb - 1) % nb]])):
-        for j, last in enumerate((org[a_map[1 % na]], org[b_map[1 % nb]])):
-            out[k, j] = _scalar(metric.edge, org[a_map[0]], org[b_map[0]], last_from, last)
-    return out
 
 
 def _band_search_native(
@@ -2509,15 +2482,6 @@ def _quad_bridge(topology: Topology, a: int, b: int, new_faces: list[int]) -> tu
     return na, nb
 
 
-def _split_quad(topology: Topology, a: int, new_faces: list[int]) -> None:
-    d = topology.make_edge()
-    topology.splice(topology.prv[a ^ 1], d)
-    topology.splice(topology.nxt[a] ^ 1, d ^ 1)
-    f = topology.add_face()
-    topology.set_left(d ^ 1, f)
-    new_faces.append(f)
-
-
 def _resample(
     contour: list[np.ndarray], marks: list[bool], step: np.float32, normals: list[np.ndarray]
 ) -> tuple[list[np.ndarray], list[bool], list[np.ndarray]]:
@@ -2563,30 +2527,6 @@ def _resample(
     return out, out_marks, out_normals
 
 
-def _fair_polyline(
-    contour: list[np.ndarray], marks: list[bool], stability: float
-) -> list[np.ndarray]:
-    """Least squares: zero second differences, marked points held with weight ``stability``."""
-    size = len(contour)
-    rows: list[np.ndarray] = []
-    rhs: list[np.ndarray] = []
-    for i in range(size - 2):
-        row = np.zeros(size)
-        row[i], row[i + 1], row[i + 2] = -0.5, 1.0, -0.5
-        rows.append(row)
-        rhs.append(np.zeros(3))
-    for i in range(size):
-        if marks[i]:
-            row = np.zeros(size)
-            row[i] = stability
-            rows.append(row)
-            rhs.append((F32(stability) * contour[i]).astype(np.float64))
-    c = np.array(rows)
-    r = np.array(rhs)
-    x = np.linalg.solve(c.T @ c, c.T @ r)
-    return [x[i].astype(np.float32) for i in range(size)]
-
-
 def smooth_bridge(topology: Topology, points: Points, a: int, b: int, step: float) -> list[int]:
     """Bridge rim edges ``a`` and ``b`` with a strip split along a spline; return its faces."""
     new_faces: list[int] = []
@@ -2629,7 +2569,26 @@ def smooth_bridge(topology: Topology, points: Points, a: int, b: int, step: floa
                     contour[j] = control[k]
                     k += 1
         contour, marks, normals = _resample(contour, marks, step_f, normals)
-        contour = _fair_polyline(contour, marks, 10.0)
+        # Fair the polyline in the least-squares sense: zero second differences, the marked points
+        # held with weight 10.
+        size = len(contour)
+        rows: list[np.ndarray] = []
+        rhs: list[np.ndarray] = []
+        for i in range(size - 2):
+            row = np.zeros(size)
+            row[i], row[i + 1], row[i + 2] = -0.5, 1.0, -0.5
+            rows.append(row)
+            rhs.append(np.zeros(3))
+        for i in range(size):
+            if marks[i]:
+                row = np.zeros(size)
+                row[i] = 10.0
+                rows.append(row)
+                rhs.append((F32(10.0) * contour[i]).astype(np.float64))
+        c = np.array(rows)
+        r = np.array(rhs)
+        x = np.linalg.solve(c.T @ c, c.T @ r)
+        contour = [x[i].astype(np.float32) for i in range(size)]
 
     ca = na
     region = set(new_faces)
@@ -2656,7 +2615,14 @@ def smooth_bridge(topology: Topology, points: Points, a: int, b: int, step: floa
                     topology.vertex_rows.replaced[topology.org[nb ^ 1]] = {}
     new_faces = sorted(region)
     if ca >= 0 and _is_left_quad(topology, ca ^ 1):
-        _split_quad(topology, topology.prv[ca], new_faces)
+        # Split the quadrangle left of ``ca ^ 1`` along a new diagonal.
+        q = topology.prv[ca]
+        d = topology.make_edge()
+        topology.splice(topology.prv[q ^ 1], d)
+        topology.splice(topology.nxt[q] ^ 1, d ^ 1)
+        f = topology.add_face()
+        topology.set_left(d ^ 1, f)
+        new_faces.append(f)
     return new_faces
 
 
@@ -2729,8 +2695,13 @@ def smooth_region_rim(
     # Every iteration solves over the same pattern: only the cotangents move.
     reuse: _HeldFactor | None = _HeldFactor(None, np.empty(0, dtype=np.int64))
     for _ in range(iterations):
-        reuse = _harmonic_field(topology, data, free_python, field, device, reuse)
         if free_list.size:
+            # The least-squares cotangent-harmonic values of ``field`` at the free vertices, the
+            # rest fixed.
+            x, reuse = _laplacian_least_squares(
+                topology, data, free_python, field.astype(np.float64)[:, None], True, device, reuse
+            )
+            field[free_list] = x[:, 0].astype(np.float32)
             wp.launch(
                 kernel_holes.rim_slide,
                 dim=free_list.size,
@@ -2741,35 +2712,9 @@ def smooth_region_rim(
         data[free_list] = data[free_list] + F32(0.75) * (moved - data[free_list])
 
 
-def _harmonic_field(
-    topology: Topology,
-    data: np.ndarray,
-    free_list: list[int],
-    field: np.ndarray,
-    device: wp.DeviceLike = None,
-    reuse: _HeldFactor | None = None,
-) -> _HeldFactor | None:
-    """
-    Least-squares cotangent-harmonic values of ``field`` at ``free_list``, the rest fixed.
-
-    Returns the factorization to reuse for the next field over the same pattern.
-    """
-    if not free_list:
-        return reuse
-    x, reuse = _laplacian_least_squares(
-        topology, data, free_list, field.astype(np.float64)[:, None], True, device, reuse
-    )
-    field[np.array(free_list)] = x[:, 0].astype(np.float32)
-    return reuse
-
-
 # ---------------------------------------------------------------------------------------------
 # Replacing a face region: its boundary loops, the deletion, a fill of each loop
 # ---------------------------------------------------------------------------------------------
-
-
-def _left_bd(topology: _Walk, e: int, region: set[int]) -> bool:
-    return _in_region(topology, e, region) and not _in_region(topology, e ^ 1, region)
 
 
 def region_boundary_loops(topology: Topology, region: set[int]) -> list[list[int]]:
@@ -2782,7 +2727,8 @@ def region_boundary_loops(topology: Topology, region: set[int]) -> list[list[int
     in_region = np.zeros(topology.size("edge_per_face") + 1, dtype=bool)
     in_region[np.fromiter(region, dtype=np.int64, count=len(region))] = True
     left_in = in_region[lft]  # an empty face (-1) reads the trailing False slot
-    starts = np.flatnonzero(left_in & ~left_in[np.arange(lft.size) ^ 1])
+    left_boundary = left_in & ~left_in[np.arange(lft.size) ^ 1]
+    starts = np.flatnonzero(left_boundary)
     walk = reader(topology)
     for e in starts.tolist():
         if e in reported:
@@ -2793,7 +2739,7 @@ def region_boundary_loops(topology: Topology, region: set[int]) -> list[list[int
             loop.append(x)
             reported.add(x)
             x = walk.prv[x ^ 1]
-            while not _left_bd(walk, x, region):
+            while not left_boundary[x]:
                 x = walk.prv[x]
             if x == e:
                 break
@@ -2886,27 +2832,24 @@ def _result(
     patch_mask = in_patch[valid_face]
     sources = weights = face_source = None
     if topology.vertex_rows is not None and topology.face_source is not None:
-        sources, weights = _row_table(topology.vertex_rows, np.flatnonzero(keep))
+        # ``(n_kept, width)`` sources (``-1`` padded) and weights of the kept rows.
+        rows = topology.vertex_rows
+        kept = np.flatnonzero(keep)
+        replaced = {r: rows.replaced[v] for r, v in enumerate(kept.tolist()) if v in rows.replaced}
+        width = max(1, max((len(row) for row in replaced.values()), default=1))
+        sources = np.full((kept.size, width), -1, dtype=np.int32)
+        weights = np.zeros((kept.size, width), dtype=np.float32)
+        own = kept < rows.n_identity
+        sources[own, 0] = kept[own]
+        weights[own, 0] = 1.0
+        for r, row in replaced.items():
+            sources[r] = -1
+            weights[r] = 0.0
+            for k, (v, w) in enumerate(sorted(row.items())):
+                sources[r, k] = v
+                weights[r, k] = w
         face_source = np.array(topology.face_source, dtype=np.int32)[valid_face]
     return Result(vertices, faces, patch_mask, sources, weights, face_source)
-
-
-def _row_table(rows: _VertexRows, kept: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """``(len(kept), width)`` sources (``-1`` padded) and weights of rows ``kept``."""
-    replaced = {r: rows.replaced[v] for r, v in enumerate(kept.tolist()) if v in rows.replaced}
-    width = max(1, max((len(row) for row in replaced.values()), default=1))
-    sources = np.full((kept.size, width), -1, dtype=np.int32)
-    weights = np.zeros((kept.size, width), dtype=np.float32)
-    own = kept < rows.n_identity
-    sources[own, 0] = kept[own]
-    weights[own, 0] = 1.0
-    for r, row in replaced.items():
-        sources[r] = -1
-        weights[r] = 0.0
-        for k, (v, w) in enumerate(sorted(row.items())):
-            sources[r, k] = v
-            weights[r, k] = w
-    return sources, weights
 
 
 def _start(

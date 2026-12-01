@@ -830,7 +830,29 @@ def _descend(
         # buffer.
         n_short, _, total = (int(v) for v in read_values(short_paths, n_paths, 3))
         if n_short > 0:
-            graph = _edge_graph_distance(*complete_to)
+            # Each vertex's shortest mesh-edge path length to the nearest source, or unreached,
+            # over the mesh's cached edges: a `Trimesh` the caller keeps pays for them once.
+            mesh, sources = complete_to
+            adjacency = od.graph.edges_to_csr(
+                n_vertices, mesh.edges_unique, mesh.edges_unique_length
+            )
+            seed = wp.full(
+                n_vertices,
+                float(kernel_geodesic_walk.GRAPH_UNREACHED),
+                dtype=wp.float32,
+                device=device,
+            )
+            _launch.launch(
+                kernel_geodesic_walk.seed_graph_sources,
+                dim=sources.size,
+                inputs=[sources],
+                outputs=[seed],
+                device=device,
+            )
+            # On CUDA the relaxation's passes take patches of a Hilbert order (``order``); the CPU
+            # device settles the field serially and reads no order.
+            order = space_filling_order(mesh.vertices) if wp.get_device(device).is_cuda else None
+            graph = od.graph.shortest_path_envelope(adjacency, seed, order=order)
             _launch.launch(
                 kernel,
                 dim=n_paths * lanes,
@@ -852,28 +874,6 @@ def _descend(
         device=device,
     )
     return points, offsets, n_completed
-
-
-def _edge_graph_distance(mesh: Trimesh, sources: wp.array[wp.int32]) -> wp.array[wp.float32]:
-    """``(n_vertices,)`` shortest mesh-edge path length to the nearest source, or unreached."""
-    device = mesh.device
-    n_vertices = mesh.n_vertices
-    # The mesh's cached edges: a `Trimesh` the caller keeps pays for them once.
-    adjacency = od.graph.edges_to_csr(n_vertices, mesh.edges_unique, mesh.edges_unique_length)
-    seed = wp.full(
-        n_vertices, float(kernel_geodesic_walk.GRAPH_UNREACHED), dtype=wp.float32, device=device
-    )
-    _launch.launch(
-        kernel_geodesic_walk.seed_graph_sources,
-        dim=sources.size,
-        inputs=[sources],
-        outputs=[seed],
-        device=device,
-    )
-    # On CUDA the relaxation's passes take patches of a Hilbert order (``order``); the CPU device
-    # settles the field serially and reads no order.
-    order = space_filling_order(mesh.vertices) if wp.get_device(device).is_cuda else None
-    return od.graph.shortest_path_envelope(adjacency, seed, order=order)
 
 
 # ``geodesic_path(method="potpourri3d")``'s pools for the shortening: the wedge queue's entries
@@ -1770,8 +1770,28 @@ def _run_sweeps(sweep: _LoopSweep) -> list[int]:
     device = sweep.device
     if device.is_cpu:
         # The CPU runs a launch's threads one after another, so the whole loop runs as one
-        # thread's sweeps in that same order (``kernels/geodesic_walk.serial_shorten_sweeps``).
-        _issue_serial_sweeps(sweep)
+        # thread's sweeps in that same order (``kernels/geodesic_walk.serial_shorten_sweeps``), in
+        # one single-thread launch.
+        _launch.launch(
+            kernel_geodesic_walk.serial_shorten_sweeps,
+            dim=1,
+            inputs=[
+                *sweep.mesh,
+                sweep.tolerance,
+                sweep.loops,
+                sweep.loop_offsets,
+                sweep.rewritten,
+                sweep.rewritten_offsets,
+                sweep.positions,
+                sweep.counts,
+                sweep.kept,
+                sweep.kept_counts,
+                sweep.arc_slot,
+                sweep.arc_step,
+                sweep.state,
+            ],
+            device=device,
+        )
         return [int(v) for v in read_values(sweep.state, 0, n_state)]
     _issue_sweep(sweep)
     values = [int(v) for v in read_values(sweep.state, 0, n_state)]
@@ -1791,30 +1811,6 @@ def _run_sweeps(sweep: _LoopSweep) -> list[int]:
         wp.capture_launch(graph)
         values = [int(v) for v in read_values(sweep.state, 0, n_state)]
     return values
-
-
-def _issue_serial_sweeps(sweep: _LoopSweep) -> None:
-    """Every sweep until the state stops the loop, in one single-thread launch."""
-    _launch.launch(
-        kernel_geodesic_walk.serial_shorten_sweeps,
-        dim=1,
-        inputs=[
-            *sweep.mesh,
-            sweep.tolerance,
-            sweep.loops,
-            sweep.loop_offsets,
-            sweep.rewritten,
-            sweep.rewritten_offsets,
-            sweep.positions,
-            sweep.counts,
-            sweep.kept,
-            sweep.kept_counts,
-            sweep.arc_slot,
-            sweep.arc_step,
-            sweep.state,
-        ],
-        device=sweep.device,
-    )
 
 
 def _issue_sweep(sweep: _LoopSweep) -> None:

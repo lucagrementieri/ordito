@@ -311,38 +311,6 @@ def occlusion_point_major(
         out_occlusion[i] = wp.where(weights[p] <= 0.0, wp.float32(0.0), blocked[p] / weights[p])
 
 
-@wp.func
-def inward_distance(
-    mesh_id: wp.uint64, origin: wp.vec3, direction: wp.vec3, max_t: wp.float32, offset: wp.float32
-) -> wp.float32:
-    # How far one inward ray travels before leaving the volume, ``inf`` when it never does; the ray
-    # started ``offset`` inside the surface, which the distance adds back. Shared by
-    # ``shape_diameter`` and ``shape_diameter_point_major``.
-    query = wp.mesh_query_ray(mesh_id, origin, direction, max_t)
-    distance = wp.float32(wp.inf)
-    if query.result:
-        distance = offset + query.t
-    return distance
-
-
-@wp.func
-def diameter_window(
-    total: wp.float32, total_sq: wp.float32, hits: wp.float32
-) -> tuple[wp.float32, wp.float32]:
-    # The mean distance of a point's hits and their deviation, from the first pass's sums (at least
-    # one hit).
-    mean = total / hits
-    return mean, wp.sqrt(wp.max(0.0, total_sq / hits - mean * mean))
-
-
-@wp.func
-def keeps_distance(
-    distance: wp.float32, mean: wp.float32, deviation: wp.float32, trim: wp.float32
-) -> wp.bool:
-    # The trimming rule: a hit within ``trim`` deviations of the mean is kept.
-    return not wp.isinf(distance) and wp.abs(distance - mean) <= trim * deviation
-
-
 @wp.kernel
 def shape_diameter(
     mesh_id: wp.uint64,
@@ -388,9 +356,14 @@ def shape_diameter(
     total_sq = wp.float32(0.0)
     hits = wp.float32(0.0)
     for r in range(t, n_rays, wp.block_dim()):
-        distance = inward_distance(
-            mesh_id, origin, bundle_direction(directions[r], axis, basis_x, basis_y), max_t, offset
+        # How far the inward ray travels before leaving the volume, ``inf`` when it never does; the
+        # ray started ``offset`` inside the surface, which the distance adds back.
+        query = wp.mesh_query_ray(
+            mesh_id, origin, bundle_direction(directions[r], axis, basis_x, basis_y), max_t
         )
+        distance = wp.float32(wp.inf)
+        if query.result:
+            distance = offset + query.t
         if not wp.isinf(distance):
             total += distance
             total_sq += distance * distance
@@ -406,13 +379,16 @@ def shape_diameter(
         if t == 0:
             out_diameter[i] = wp.inf  # an open surface with nothing on the other side
         return
-    mean, deviation = diameter_window(total, total_sq, hits)
+    # The mean distance of the point's hits and their deviation.
+    mean = total / hits
+    deviation = wp.sqrt(wp.max(0.0, total_sq / hits - mean * mean))
 
     kept = wp.float32(0.0)
     weighted = wp.float32(0.0)
     for r in range(t, n_rays, wp.block_dim()):
         distance = scratch[c, r]
-        if keeps_distance(distance, mean, deviation, trim):
+        # The trimming rule: a hit within ``trim`` deviations of the mean is kept.
+        if not wp.isinf(distance) and wp.abs(distance - mean) <= trim * deviation:
             weight = directions[r][2]  # cosine of the angle from the cone axis
             kept += weight
             weighted += weight * distance
@@ -450,13 +426,6 @@ def longest_ray_along_normals(
 
 
 @wp.func
-def ray_direction(normal: wp.vec3, sign: wp.float32) -> wp.vec3:
-    # The unit ray direction ``sign * normalize(normal)``: scaling by ``+-1`` is exact, so the sign
-    # costs no rounding.
-    return sign * wp.normalize(normal)
-
-
-@wp.func
 def sphere_center(point: wp.vec3, normal: wp.vec3, radius: wp.float32) -> wp.vec3:
     if wp.isinf(radius) or wp.isnan(radius):
         return wp.vec3(wp.nan, wp.nan, wp.nan)
@@ -477,21 +446,6 @@ def tangent_sphere_radius(point: Any, normal: Any, touch: Any) -> tuple[Any, wp.
 
 
 @wp.func
-def init_sphere_radii_finite(
-    distance: wp.float32, point: wp.vec3, direction: wp.vec3
-) -> tuple[wp.float32, wp.bool, wp.vec3]:
-    # Finite longest-ray hits initialise directly; escaped rays (inf distance) are deferred to
-    # the support-point passes below, which seed them from the vertex cloud's support point.
-    # Returns the radius, whether the query is deferred, and the centre.
-    radius = wp.float32(wp.inf)
-    deferred = wp.bool(True)
-    if not wp.isinf(distance):
-        radius = distance * wp.float32(0.5)
-        deferred = False
-    return radius, deferred, sphere_center(point, direction, radius)
-
-
-@wp.func
 def tangent_sphere_limits(
     corners: wp.array[wp.float32], threshold: wp.float64
 ) -> tuple[wp.float32, wp.float32]:
@@ -508,55 +462,6 @@ def tangent_sphere_limits(
         union_total += extent * extent
     max_t = wp.float32(wp.sqrt(union_total))
     return max_t, wp.float32(threshold * box_diagonal_d(corners, wp.int32(0)))
-
-
-@wp.func
-def sphere_shrink_step(
-    mesh_id: wp.uint64,
-    p: wp.vec3,
-    normal: wp.vec3,
-    radius: wp.float32,
-    center: wp.vec3,
-    max_t: wp.float32,
-    convergence_threshold: wp.float32,
-) -> tuple[wp.float32, wp.vec3, wp.bool]:
-    # One shrink of a sphere still shrinking: the closest point of its centre on the mesh, and the
-    # sphere tangent at ``p`` through it. Returns the new radius and centre and whether it is still
-    # shrinking; a sphere that stops -- touching the surface, or with no tangent sphere -- keeps
-    # its radius and centre. The query and its miss convention are
-    # ``proximity.closest_point_query``'s.
-    #
-    # ``p`` lies on the surface, so the centre's closest point is within ``radius`` of it: the
-    # query is asked within that first (``closest_point_query_within``), and again at ``max_t``
-    # on a miss (``p`` off the surface, or only sliver faces near it, which Warp skips).
-    # Byte-identical, CUDA 0.87-0.91x a call on bunny and dragon, 0.96-0.99x on spheres whose
-    # centre sees every face within the radius; CPU 0.92-1.00x.
-    bound = radius * wp.float32(1.001) + wp.float32(1e-5) * (max_t + wp.length(p))
-    _nearest, distance, face = closest_point_query_within(mesh_id, center, bound, max_t)
-    # Warp's query picks the face; everything after is ``float64``. The point Warp places on the
-    # face is up to ~2e-5 off, above the tolerance the gap is tested against, and the tangent
-    # radius divides by a dot product that cancels as the sphere closes in, so ``float32`` there
-    # moved the answer by more than the convergence threshold. A miss (the centre past ``max_t``)
-    # keeps the query's convention: the touch point is the centre itself, which halves the radius.
-    point_d = to_vec3d(p)
-    normal_d = to_vec3d(normal)
-    center_d = point_d + normal_d * wp.float64(radius)
-    touch = center_d
-    gap = wp.abs(wp.float64(distance) - wp.length(center_d - point_d))
-    if face >= 0:
-        offset = face_offset_d(mesh_id, face, center_d)
-        touch = center_d - offset
-        gap = wp.abs(wp.length(offset) - wp.length(center_d - point_d))
-    new_radius = radius
-    new_center = center
-    still_shrinking = wp.bool(False)
-    if not (gap < wp.float64(TOLERANCE_PLANAR_CONSTANT)):
-        new_r, found = tangent_sphere_radius(point_d, normal_d, touch)
-        if found:
-            still_shrinking = wp.float64(radius) - new_r >= wp.float64(convergence_threshold)
-            new_radius = wp.float32(new_r)
-            new_center = sphere_center(p, normal, new_radius)
-    return new_radius, new_center, still_shrinking
 
 
 @wp.func
@@ -589,9 +494,41 @@ def shrink_tangent_sphere(
     r = radius
     c = center
     for _step in range(max_iter):
-        r, c, still_shrinking = sphere_shrink_step(
-            mesh_id, p, normal, r, c, max_t, convergence_threshold
-        )
+        # One shrink: the closest point of the centre on the mesh, and the sphere tangent at ``p``
+        # through it. A sphere that stops -- touching the surface, or with no tangent sphere --
+        # keeps its radius and centre. The query and its miss convention are
+        # ``proximity.closest_point_query``'s.
+        #
+        # ``p`` lies on the surface, so the centre's closest point is within ``r`` of it: the query
+        # is asked within that first (``closest_point_query_within``), and again at ``max_t`` on a
+        # miss (``p`` off the surface, or only sliver faces near it, which Warp skips).
+        # Byte-identical, CUDA 0.87-0.91x a call on bunny and dragon, 0.96-0.99x on spheres whose
+        # centre sees every face within the radius; CPU 0.92-1.00x.
+        bound = r * wp.float32(1.001) + wp.float32(1e-5) * (max_t + wp.length(p))
+        _nearest, distance, face = closest_point_query_within(mesh_id, c, bound, max_t)
+        # Warp's query picks the face; everything after is ``float64``. The point Warp places on
+        # the face is up to ~2e-5 off, above the tolerance the gap is tested against, and the
+        # tangent radius divides by a dot product that cancels as the sphere closes in, so
+        # ``float32`` there moved the answer by more than the convergence threshold. A miss (the
+        # centre past ``max_t``) keeps the query's convention: the touch point is the centre
+        # itself, which halves the radius.
+        point_d = to_vec3d(p)
+        normal_d = to_vec3d(normal)
+        center_d = point_d + normal_d * wp.float64(r)
+        touch = center_d
+        gap = wp.abs(wp.float64(distance) - wp.length(center_d - point_d))
+        if face >= 0:
+            offset = face_offset_d(mesh_id, face, center_d)
+            touch = center_d - offset
+            gap = wp.abs(wp.length(offset) - wp.length(center_d - point_d))
+        if gap < wp.float64(TOLERANCE_PLANAR_CONSTANT):
+            break
+        new_r, found = tangent_sphere_radius(point_d, normal_d, touch)
+        if not found:
+            break
+        still_shrinking = wp.float64(r) - new_r >= wp.float64(convergence_threshold)
+        r = wp.float32(new_r)
+        c = sphere_center(p, normal, r)
         if not still_shrinking:
             break
     return r, c
@@ -614,12 +551,12 @@ def seed_tangent_spheres(
     out_support_indices: wp.array[wp.int32],
     out_n_support: wp.array[wp.int32],
 ) -> None:
-    # ``max_tangent_sphere``'s seed, one thread per query: the ray direction (``ray_direction``),
-    # the longest ray along it (``ray.longest_ray``'s ``longest_ray_distance``) and the sphere it
-    # seeds (``init_sphere_radii_finite``), each read only at this thread's own index. A deferred
-    # query (its ray escapes) takes a slot of ``out_support_indices`` from ``out_n_support[0]``
-    # (``append_slot``, one atomic a warp): arrival order, which nothing observes, since the
-    # support passes resolve each query on its own and scatter by its index.
+    # ``max_tangent_sphere``'s seed, one thread per query: the ray direction, the longest ray along
+    # it (``ray.longest_ray``'s ``longest_ray_distance``) and the sphere it seeds, each read only
+    # at this thread's own index. A deferred query (its ray escapes) takes a slot of
+    # ``out_support_indices`` from ``out_n_support[0]`` (``append_slot``, one atomic a warp):
+    # arrival order, which nothing observes, since the support passes resolve each query on its
+    # own and scatter by its index.
     #
     # The shrink is ``shrink_tangent_spheres``, not this thread's continuation: run in one kernel
     # with the ray walk it cost 1.1-1.6x device time on 10 k-160 k queries (the two walks' register
@@ -627,9 +564,18 @@ def seed_tangent_spheres(
     i = ordered_item(order, wp.int32(wp.tid()))
     max_t, _convergence_threshold = tangent_sphere_limits(corners, threshold)
     point = points[i]
-    direction = ray_direction(normals[i], sign)
+    # The unit ray direction ``sign * normalize(normal)``: scaling by ``+-1`` is exact, so the sign
+    # costs no rounding.
+    direction = sign * wp.normalize(normals[i])
     distance = longest_ray_distance(mesh_id, point, direction, max_t, planar_tol)
-    radius, needs_support, center = init_sphere_radii_finite(distance, point, direction)
+    # A finite longest-ray hit seeds the sphere directly; an escaped ray (inf distance) is deferred
+    # to the support-point passes, which seed it from the vertex cloud's support point.
+    radius = wp.float32(wp.inf)
+    needs_support = wp.bool(True)
+    if not wp.isinf(distance):
+        radius = distance * wp.float32(0.5)
+        needs_support = False
+    center = sphere_center(point, direction, radius)
     out_ray_dirs[i] = direction
     out_radii[i] = radius
     out_centers[i] = center
@@ -665,20 +611,6 @@ def shrink_tangent_spheres(
         )
         centers[i] = center
     radii[i] = radius * radius_scale
-
-
-@wp.func
-def pack_support_candidate(projection: wp.float32, index: wp.int32) -> wp.uint64:
-    # Order-preserving float32 -> uint32 mapping (sign bit set for non-negatives, all bits
-    # inverted for negatives) packed above the bit-inverted index, so a single atomic_max
-    # selects the greatest projection with the LOWEST index as the tie-break. Zero never
-    # occurs as a real packed value, so it doubles as the "no candidate" sentinel.
-    bits = wp.cast(projection, wp.uint32)
-    if bits & UINT32_SIGN_BIT != wp.uint32(0):
-        key = ~bits
-    else:
-        key = bits | UINT32_SIGN_BIT
-    return (wp.uint64(key) << wp.uint64(32)) | wp.uint64(~wp.uint32(index))
 
 
 # Deferred queries one ``support_argmax_sliced`` thread may reduce together; a launch takes the
@@ -743,9 +675,20 @@ def _support_argmax_sliced_kernel(width: int) -> wp.Kernel:
                 if projection > best[d]:
                     best[d] = projection
                     best_index[d] = idx
+        # Each best is committed as an order-preserving float32 -> uint32 mapping of its
+        # projection (sign bit set for non-negatives, all bits inverted for negatives) packed above
+        # its bit-inverted index, so a single atomic_max selects the greatest projection with the
+        # LOWEST index as the tie-break. Zero never occurs as a real packed value, so it doubles as
+        # the "no candidate" sentinel.
         for d in range(width):
             if q0 + d < n_queries and not wp.isinf(best[d]):
-                wp.atomic_max(out_packed, q0 + d, pack_support_candidate(best[d], best_index[d]))
+                bits = wp.cast(best[d], wp.uint32)
+                if bits & UINT32_SIGN_BIT != wp.uint32(0):
+                    key = ~bits
+                else:
+                    key = bits | UINT32_SIGN_BIT
+                packed = (wp.uint64(key) << wp.uint64(32)) | wp.uint64(~wp.uint32(best_index[d]))
+                wp.atomic_max(out_packed, q0 + d, packed)
 
     return wp.kernel(support_argmax_sliced, name=f"support_argmax_sliced_{width}")
 
@@ -755,13 +698,27 @@ SUPPORT_ARGMAX_SLICED = RegisterBlockedTable(
 )
 
 
-@wp.func
-def support_sphere_seed(
-    mesh_vertices: wp.array[wp.vec3], p: wp.vec3, n: wp.vec3, packed: wp.uint64
-) -> tuple[wp.float32, wp.bool]:
-    # The tangent sphere a deferred query starts from: through the support point ``packed`` names
-    # (``support_argmax_sliced``'s key), and whether there is one. No support point, or one not
-    # above the tangent plane: no finite sphere, and nothing to shrink.
+@wp.kernel
+def seed_support_spheres(
+    mesh_vertices: wp.array[wp.vec3],
+    points: wp.array[wp.vec3],
+    normals: wp.array[wp.vec3],
+    support_indices: wp.array[wp.int32],
+    packed_support: wp.array[wp.uint64],
+    out_radii: wp.array[wp.float32],
+    out_centers: wp.array[wp.vec3],
+    out_not_converged: wp.array[wp.bool],
+) -> None:
+    # Tail pass over the deferred subset: the support-point seed in place of the longest ray's,
+    # scattered back into the full arrays by the query's index. The seed is the tangent sphere
+    # through the support point ``packed_support[q]`` names (``support_argmax_sliced``'s key), if
+    # any. No support point, or one not above the tangent plane: no finite sphere, and nothing to
+    # shrink.
+    q = wp.int32(wp.tid())
+    tid = support_indices[q]
+    p = points[tid]
+    n = normals[tid]
+    packed = packed_support[q]
     radius = wp.float32(wp.inf)
     found = wp.bool(False)
     if packed != wp.uint64(0):
@@ -776,27 +733,6 @@ def support_sphere_seed(
         if not (max_proj < TOLERANCE_PLANAR_CONSTANT):
             radius, found = tangent_sphere_radius(p, n, mesh_vertices[best])
             radius = wp.where(found, radius, wp.float32(wp.inf))
-    return radius, found
-
-
-@wp.kernel
-def seed_support_spheres(
-    mesh_vertices: wp.array[wp.vec3],
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    support_indices: wp.array[wp.int32],
-    packed_support: wp.array[wp.uint64],
-    out_radii: wp.array[wp.float32],
-    out_centers: wp.array[wp.vec3],
-    out_not_converged: wp.array[wp.bool],
-) -> None:
-    # Tail pass over the deferred subset: the support-point seed (``support_sphere_seed``) in place
-    # of the longest ray's, scattered back into the full arrays by the query's index.
-    q = wp.int32(wp.tid())
-    tid = support_indices[q]
-    p = points[tid]
-    n = normals[tid]
-    radius, found = support_sphere_seed(mesh_vertices, p, n, packed_support[q])
     out_radii[tid] = radius
     out_not_converged[tid] = found
     out_centers[tid] = sphere_center(p, n, radius)

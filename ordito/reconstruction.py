@@ -445,13 +445,34 @@ def triangulate_point_cloud(
     )
     del out_tris
 
-    return _assemble_fans(
-        points,
-        _Fans(fans, fan_counts, k),
-        n_candidates,
-        crit_hole_length,
-        orient_from=None if oriented else bounds,
-    )
+    # Fans built without trusted normals are first wound by the flood from the farthest points of
+    # the box (``_orient_fans``); trusted ones keep their winding. The candidates are the triangles
+    # two or three fans agree on in one winding, sorted (``_oriented_candidate_rows``). They are
+    # added one at a time in that order, the first of any two that conflict kept; where every
+    # candidate around a vertex forms one fan the order changes nothing, so only the rows near a
+    # conflict go through the serial builder (``_contested_rows_kept``). The small holes left are
+    # filled by the gap at a pinch, with the circumscribed-circle metric, a hole no triangulation
+    # closes left open.
+    packed = _Fans(fans, fan_counts, k)
+    keys, slots = _sorted_candidate_keys(packed, n_candidates, n)
+    if not oriented:
+        _orient_fans(points, packed, keys, slots, n_candidates, bounds)
+    rows, rep3 = _oriented_candidate_rows(points, packed, keys, slots, n_candidates)
+    if rows.shape[0] == 0:
+        return _launch.clone(points), _launch.empty(0, dtype=wp.int32, device=device)
+    faces = _contested_rows_kept(points, rows, rep3)
+    vertices, faces, _ = od.repair.remove_unreferenced_vertices(points, faces)
+    if crit_hole_length != 0.0 and faces.size > 0:
+        faces = od.holes._fill_small(  # pyright: ignore[reportPrivateUsage]
+            vertices,
+            faces,
+            crit_hole_length,
+            n_vertices=vertices.size,
+            metric="circumscribed",
+            pinches="gap",
+            all_or_nothing=True,
+        )
+    return vertices, faces
 
 
 class _Fans(NamedTuple):
@@ -534,51 +555,6 @@ def _rebuild_grown_fans(
     )
 
 
-def _assemble_fans(
-    points: wp.array[wp.vec3],
-    fans: _Fans,
-    n_candidates: int,
-    crit_hole_length: float,
-    *,
-    orient_from: tuple[wp.vec3, wp.vec3] | None,
-) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
-    """
-    Assemble the fans of a cloud into a mesh.
-
-    Fans built without trusted normals are first wound by the flood from the farthest points of
-    the box ``orient_from`` ([`_orient_fans`][ordito.reconstruction._orient_fans]); trusted ones
-    keep their winding (``orient_from=None``). The candidates are the triangles two or three fans
-    agree on in one winding, sorted
-    ([`_oriented_candidate_rows`][ordito.reconstruction._oriented_candidate_rows]). They are added
-    one at a time in that order, the first of any two that conflict kept; where every candidate
-    around a vertex forms one fan the order changes nothing, so only the rows near a conflict go
-    through the serial builder
-    ([`_contested_rows_kept`][ordito.reconstruction._contested_rows_kept]). The small holes left
-    are filled by the gap at a pinch, with the circumscribed-circle metric, a hole no
-    triangulation closes left open.
-    """
-    device = points.device
-    keys, slots = _sorted_candidate_keys(fans, n_candidates, points.size)
-    if orient_from is not None:
-        _orient_fans(points, fans, keys, slots, n_candidates, orient_from)
-    rows, rep3 = _oriented_candidate_rows(points, fans, keys, slots, n_candidates)
-    if rows.shape[0] == 0:
-        return _launch.clone(points), _launch.empty(0, dtype=wp.int32, device=device)
-    faces = _contested_rows_kept(points, rows, rep3)
-    vertices, faces, _ = od.repair.remove_unreferenced_vertices(points, faces)
-    if crit_hole_length != 0.0 and faces.size > 0:
-        faces = od.holes._fill_small(  # pyright: ignore[reportPrivateUsage]
-            vertices,
-            faces,
-            crit_hole_length,
-            n_vertices=vertices.size,
-            metric="circumscribed",
-            pinches="gap",
-            all_or_nothing=True,
-        )
-    return vertices, faces
-
-
 # The threads of each CUDA flood launch, striding over the frontier: a launch over every fan costs
 # its width in device time each round, and a frontier is a band of the surface. A round's launches
 # are each a chain of dependent loads a thread, so a thread's share of the frontier's rows sets
@@ -641,6 +617,7 @@ def _orient_fans(
     # no point's priority is positive, in the same ``float32`` steps as the reference.
     diagonal_sq = extent[0] * extent[0] + extent[1] * extent[1] + extent[2] * extent[2]
     max_distance_sq = diagonal_sq / np.float32(4.0) * np.float32(1.1)
+    center = wp.vec3(*(np.float32(0.5) * (lower + upper)))
 
     flipped, visited, touched, inert, margin, far_order, frontier, far_keys = _launch.carve_typed(
         [(wp.int32, n)] * 5 + [(wp.int32, 2 * n), (wp.int32, 2 * n), (wp.uint64, 2 * n)], device
@@ -649,14 +626,7 @@ def _orient_fans(
     _launch.launch(
         kernel_reconstruction.start_fan_flood,
         dim=n,
-        inputs=[
-            points,
-            rows,
-            inclusive_counts,
-            codes,
-            _box_center(bounds),
-            wp.float32(max_distance_sq),
-        ],
+        inputs=[points, rows, inclusive_counts, codes, center, wp.float32(max_distance_sq)],
         outputs=[flipped, visited, touched, inert, margin, far_keys, far_order],
         device=device,
     )
@@ -815,13 +785,6 @@ def _orient_fans(
         inputs=[flipped, inclusive_counts, rows],
         device=device,
     )
-
-
-def _box_center(bounds: tuple[wp.vec3, wp.vec3]) -> wp.vec3:
-    """Centre of a box, from its ``float32`` corners."""
-    lower = np.array(bounds[0], dtype=np.float32)
-    upper = np.array(bounds[1], dtype=np.float32)
-    return wp.vec3(*(np.float32(0.5) * (lower + upper)))
 
 
 def _oriented_candidate_rows(
@@ -1593,13 +1556,25 @@ def _screened_poisson_octree(
     cell_offsets_host = [sum(8**e for e in range(d)) for d in range(depth + 2)]
     cell_offsets = _launch.array(np.asarray(cell_offsets_host, np.int32), wp.int32, device=device)
 
-    unit_transform = _octree_unit_transform(bounds, scale)
+    # The unit-cube map ``(1 / side, -corner / side)`` in the upstream's ``float32`` arithmetic:
+    # the cube's side and corner rounded the way PoissonRecon forms them (centre and extent of the
+    # ``float32`` bounding box, ``1 / side`` taken in ``float64`` and rounded). The clouds this
+    # backend is matched against often sit on a lattice whose planes the octree's cell faces land
+    # on, where a last-bit difference moves a point into the next cell.
+    box_lower = np.asarray(odt.vec3_floats(bounds[0]), dtype=np.float32)
+    box_upper = np.asarray(odt.vec3_floats(bounds[1]), dtype=np.float32)
+    center = (box_upper + box_lower) / np.float32(2.0)
+    side = np.float32((box_upper - box_lower).max()) * np.float32(scale)
+    corner = center - side / np.float32(2.0)
+    side_inverse = np.float32(1.0 / float(side))
+    unit_scale = wp.float32(float(side_inverse))
+    unit_shift = wp.vec3(*(-corner * side_inverse).tolist())
     keys = _launch.empty(n, dtype=wp.int32, device=device)
     positions, unit_normals = _launch.carve(wp.vec3, [n, n], device)
     _launch.launch(
         kernel_octree.octree_point_keys,
         dim=n,
-        inputs=[points, normals, *unit_transform, depth],
+        inputs=[points, normals, unit_scale, unit_shift, depth],
         outputs=[keys, positions, unit_normals],
         device=device,
     )
@@ -1624,7 +1599,34 @@ def _screened_poisson_octree(
     # Every per-cell and per-node table is stored by brick, for the bricks a write or a read can
     # reach (``kernels/algorithms/poisson_octree``'s storage note): the cells' decided from the
     # samples, the nodes' from the flags.
-    cells = _octree_cells(sample_keys, n_samples, depth, full_depth)
+    #
+    # The cell bricks every per-cell table but the carried-up data lives in, marked, numbered and
+    # sized from the samples before any value exists, finest first where a depth keeps what its
+    # next depth needs: the sample windows, then the flag bound. ``cells``' header also holds each
+    # depth's first entry, which the kernels read.
+    cell_axis = [
+        (2**d + 2 + 2**kernel_octree.BRICK_SHIFT - 1) >> kernel_octree.BRICK_SHIFT
+        for d in range(depth + 1)
+    ]
+    cell_brick_offsets = np.cumsum(
+        [int(kernel_octree.BRICK_HEAD)] + [count**3 for count in cell_axis]
+    ).tolist()
+    cell_bits = _brick_bitset(cell_brick_offsets, device)
+    _launch.launch(
+        kernel_octree.octree_sample_cells,
+        dim=n_samples,
+        inputs=[sample_keys, depth, cell_bits],
+        device=device,
+    )
+    for d in reversed(range(depth)):
+        _launch.launch(
+            kernel_octree.octree_flag_cells,
+            dim=cell_axis[d] ** 3,
+            inputs=[d, depth, full_depth, cell_bits],
+            device=device,
+        )
+    cell_firsts = _launch.view(cell_bits, depth + 2, 2 * (depth + 2))
+    cells = _number_bricks(cell_bits, cell_brick_offsets, depth, cell_firsts)
     cell_tables = [cells.bricks, cells.slots]
     n_coarse_cells = cells.firsts[depth]
     # The cells holding a sample (a sample's cell and its ancestors), one bit a stored cell: their
@@ -1738,7 +1740,30 @@ def _screened_poisson_octree(
             inputs=[d, depth, *cell_tables, flags],
             device=device,
         )
-    nodes = _octree_nodes(sample_keys, n_samples, depth, full_depth, cells.bricks, flags)
+    # The node bricks the right-hand sides and the fields live in, marked, numbered and sized
+    # finest first, from the samples' corners and the flags. ``nodes``' header holds ``depth + 2``
+    # offsets, then each depth's first entry and their total.
+    node_axis = [(2**d >> kernel_octree.BRICK_SHIFT) + 1 for d in range(depth + 1)]
+    node_brick_offsets = np.cumsum(
+        [int(kernel_octree.BRICK_HEAD)] + [count**3 for count in node_axis]
+    ).tolist()
+    node_bits = _brick_bitset(node_brick_offsets, device)
+    _launch.launch(
+        kernel_octree.octree_sample_node_bricks,
+        dim=n_samples,
+        inputs=[sample_keys, depth],
+        outputs=[node_bits],
+        device=device,
+    )
+    for d in reversed(range(depth + 1)):
+        _launch.launch(
+            kernel_octree.octree_node_bricks,
+            dim=node_axis[d] ** 3,
+            inputs=[d, depth, full_depth, cells.bricks, flags, node_bits],
+            device=device,
+        )
+    node_firsts = _launch.view(node_bits, depth + 2, 2 * (depth + 2))
+    nodes = _number_bricks(node_bits, node_brick_offsets, depth, node_firsts)
 
     system = [depth, full_depth, wp.float32(alpha)]
     screen_args = [flags, cells.bricks, counts, position_sums, occupancy]
@@ -1803,9 +1828,8 @@ def _screened_poisson_octree(
     unit_vertices, faces = _octree_triangulate(segments)
     del segments
     # The unit cube back to the cloud's frame, as the upstream's inverse transform.
-    inverse, translation = unit_transform
-    scale = 1.0 / float(inverse)
-    shift = [-float(c) * scale for c in odt.vec3_floats(translation)]
+    scale = 1.0 / float(unit_scale)
+    shift = [-float(c) * scale for c in odt.vec3_floats(unit_shift)]
     to_world = wp.mat44(
         scale,
         0.0,
@@ -1906,28 +1930,6 @@ def _octree_group_sums(
     return _launch.finish_group_sums(sums)
 
 
-def _octree_unit_transform(
-    bounds: tuple[wp.vec3, wp.vec3], scale: float
-) -> tuple[wp.float32, wp.vec3]:
-    """
-    ``(1 / side, -corner / side)``, the unit-cube map in the upstream's ``float32`` arithmetic.
-
-    The cube's side and corner rounded the way PoissonRecon forms them (centre and extent of the
-    ``float32`` bounding box, ``1 / side`` taken in ``float64`` and rounded). The clouds this
-    backend is matched against often sit on a lattice whose planes the octree's cell faces land on,
-    where a last-bit difference moves a point into the next cell. ``bounds`` is the cloud's
-    [`aabb`][ordito.bounds.aabb].
-    """
-    lo, hi = bounds
-    lower = np.asarray(odt.vec3_floats(lo), dtype=np.float32)
-    upper = np.asarray(odt.vec3_floats(hi), dtype=np.float32)
-    center = (upper + lower) / np.float32(2.0)
-    side = np.float32((upper - lower).max()) * np.float32(scale)
-    corner = center - side / np.float32(2.0)
-    inverse = np.float32(1.0 / float(side))
-    return wp.float32(float(inverse)), wp.vec3(*(-corner * inverse).tolist())
-
-
 class _OctreeBricks(NamedTuple):
     """Stored bricks of one kind (``kernels/algorithms/poisson_octree``'s storage note)."""
 
@@ -1939,39 +1941,6 @@ class _OctreeBricks(NamedTuple):
     """Each depth's first entry in the brick-packed values, then their count."""
     offsets: list[int]
     """Each depth's first table position, then their end."""
-
-
-def _octree_cells(
-    sample_keys: wp.array[wp.int32], n_samples: int, depth: int, full_depth: int
-) -> _OctreeBricks:
-    """
-    Mark, number and size the cell bricks every per-cell table but the carried-up data lives in.
-
-    All from the samples, before any value exists, finest first where a depth keeps what its next
-    depth needs: the sample windows, then the flag bound. ``cells``' header also holds each
-    depth's first entry, which the kernels read.
-    """
-    device = sample_keys.device
-    shift = kernel_octree.BRICK_SHIFT
-    cell_axis = [(2**d + 2 + 2**shift - 1) >> shift for d in range(depth + 1)]
-    head = int(kernel_octree.BRICK_HEAD)
-    offsets = np.cumsum([head] + [n**3 for n in cell_axis]).tolist()
-    cells = _brick_bitset(offsets, device)
-    _launch.launch(
-        kernel_octree.octree_sample_cells,
-        dim=n_samples,
-        inputs=[sample_keys, depth, cells],
-        device=device,
-    )
-    for d in reversed(range(depth)):
-        _launch.launch(
-            kernel_octree.octree_flag_cells,
-            dim=cell_axis[d] ** 3,
-            inputs=[d, depth, full_depth, cells],
-            device=device,
-        )
-    firsts = _launch.view(cells, depth + 2, 2 * (depth + 2))
-    return _number_bricks(cells, offsets, depth, firsts)
 
 
 def _brick_bitset(offsets: list[int], device: wp.DeviceLike) -> wp.array[wp.int32]:
@@ -1989,42 +1958,6 @@ def _brick_bitset(offsets: list[int], device: wp.DeviceLike) -> wp.array[wp.int3
     header = _launch.array(np.asarray(offsets, np.int32), wp.int32, device=device)
     _launch.copy(bricks, header, count=len(offsets))
     return bricks
-
-
-def _octree_nodes(
-    sample_keys: wp.array[wp.int32],
-    n_samples: int,
-    depth: int,
-    full_depth: int,
-    cells: wp.array[wp.int32],
-    flags: wp.array[wp.uint32],
-) -> _OctreeBricks:
-    """
-    Mark, number and size the node bricks the right-hand sides and the fields live in.
-
-    Finest first, from the samples' corners and the flags. ``nodes``' header holds ``depth + 2``
-    offsets, then each depth's first entry and their total.
-    """
-    device = sample_keys.device
-    node_axis = [(2**d >> kernel_octree.BRICK_SHIFT) + 1 for d in range(depth + 1)]
-    offsets = np.cumsum([int(kernel_octree.BRICK_HEAD)] + [n**3 for n in node_axis]).tolist()
-    nodes = _brick_bitset(offsets, device)
-    _launch.launch(
-        kernel_octree.octree_sample_node_bricks,
-        dim=n_samples,
-        inputs=[sample_keys, depth],
-        outputs=[nodes],
-        device=device,
-    )
-    for d in reversed(range(depth + 1)):
-        _launch.launch(
-            kernel_octree.octree_node_bricks,
-            dim=node_axis[d] ** 3,
-            inputs=[d, depth, full_depth, cells, flags, nodes],
-            device=device,
-        )
-    firsts = _launch.view(nodes, depth + 2, 2 * (depth + 2))
-    return _number_bricks(nodes, offsets, depth, firsts)
 
 
 def _octree_constraints(
@@ -4908,11 +4841,25 @@ def ball_pivoting(
     # Nearest-neighbour table drives both the radius auto-guess and (if needed) normal estimation.
     neighbor_idx, neighbor_dist = od.neighbors.query_nearest(points, points, k=7)
     if radius <= 0.0:
-        # The whole table, not columns ``1:``: the self-distance in slot 0 is exactly zero and the
+        # The mean spacing: the mean of the table's strictly positive finite distances, since a
+        # zero per self-match and an ``inf`` per unfilled slot belong in no mean spacing. The whole
+        # table, not columns ``1:``: the self-distance in slot 0 is exactly zero and the
         # positive-finite filter drops it, so flattening costs nothing and keeps the reduction on
-        # the device -- a column slice would be strided and could not be flattened at all.
-        mean_spacing = _mean_positive_finite(neighbor_dist.flatten())
-        radius = 1.5 * (mean_spacing if mean_spacing is not None else 1.0)
+        # the device -- a column slice would be strided and could not be flattened at all. The sum
+        # and the count fold in one pass into one buffer, rather than reading the table back.
+        distances = neighbor_dist.flatten()
+        blocks = kernel_reduce.blocks_1d(distances.size)
+        sum_and_count, stride = _launch.block_partials(blocks, 2, wp.float64, device)
+        _launch.launch_tiled(
+            kernel_reconstruction.positive_finite_sum_and_count,
+            dim=[blocks],
+            inputs=[distances, stride, sum_and_count],
+            block_dim=TILE_1D,
+            device=device,
+        )
+        # Read back: the mean spacing sets the ball radius, a host parameter.
+        total, filled = (float(x) for x in read_values(sum_and_count, 0, 2))
+        radius = 1.5 * (total / filled if filled != 0.0 else 1.0)
     if normals is None:
         normals = od.points.estimate_normals(points, neighbor_idx, orientation="centroid")
 
@@ -5072,35 +5019,6 @@ def _bpa_state(
         owner,
     )
     return cloud, _bpa_budget(cloud, max_faces)
-
-
-def _mean_positive_finite(values: odt.ArrayNdFloat32) -> float | None:
-    """
-    Mean of the strictly positive finite entries of ``values``, or ``None`` if there are none.
-
-    The spacing estimator both auto-guessing call sites in this module share: a neighbour-distance
-    table carries a zero per self-match and an ``inf`` per unfilled slot, and neither belongs in a
-    mean spacing. Reduces on the device rather than reading the whole table back, since the buffer
-    scales with the cloud, and folds the sum and the count in one pass into one buffer, so the
-    answer costs one launch and one readback.
-    """
-    device = values.device
-    n = values.size
-    if n == 0:
-        return None
-    blocks = kernel_reduce.blocks_1d(n)
-    sum_and_count, stride = _launch.block_partials(blocks, 2, wp.float64, device)
-    _launch.launch_tiled(
-        kernel_reconstruction.positive_finite_sum_and_count,
-        dim=[blocks],
-        inputs=[values, stride, sum_and_count],
-        block_dim=TILE_1D,
-        device=device,
-    )
-    total, count = (float(x) for x in read_values(sum_and_count, 0, 2))
-    if count == 0.0:
-        return None
-    return total / count
 
 
 # Floor on the launch width of the grid-strided wave kernels, for clouds too small to fill the

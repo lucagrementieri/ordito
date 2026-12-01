@@ -308,7 +308,12 @@ def kernel_variants() -> dict[str, tuple[int, ...]]:
         build()
     variants: dict[str, tuple[int, ...]] = {}
     for name, module in _warp_modules().items():
-        if name in ordito.kernels.WARP_MODULES_BEFORE_ORDITO or not _compilable(module):
+        # A module is compiled when it has a kernel: a concrete one, or a generic one with
+        # overloads.
+        compilable = any(
+            not kernel.is_generic or kernel.overloads for kernel in module.kernels.values()
+        )
+        if name in ordito.kernels.WARP_MODULES_BEFORE_ORDITO or not compilable:
             continue
         widths = {int(module.options["block_dim"])}
         widths |= kernel_array.LAUNCH_BLOCK_DIMS.get(name, set())
@@ -321,11 +326,6 @@ def _warp_modules() -> dict[str, Any]:
     import warp._src.context as warp_context
 
     return dict(warp_context.user_modules)
-
-
-def _compilable(module: Any) -> bool:
-    """Whether a module has a kernel to compile: a concrete one, or a generic one with overloads."""
-    return any(not kernel.is_generic or kernel.overloads for kernel in module.kernels.values())
 
 
 # --- worker processes -----------------------------------------------------------------------

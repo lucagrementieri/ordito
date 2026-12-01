@@ -504,27 +504,6 @@ def warp_solid_angle(a: wp.vec3, b: wp.vec3, c: wp.vec3, p: wp.vec3) -> wp.float
 
 
 @wp.func
-def on_cone_triangle(a: wp.vec3, b: wp.vec3, c: wp.vec3, p: wp.vec3) -> wp.bool:
-    # ``p`` within rounding of the cone triangle itself, where its solid angle jumps by 4 pi and the
-    # rasterised crossing (absent altogether when the triangle is edge-on to the columns) cannot
-    # be trusted to agree with it.
-    qa = a - p
-    qb = b - p
-    qc = c - p
-    length_a = wp.length(qa)
-    length_b = wp.length(qb)
-    length_c = wp.length(qc)
-    numerator = wp.dot(qa, wp.cross(qb, qc))
-    denominator = (
-        length_a * length_b * length_c
-        + wp.dot(qa, qb) * length_c
-        + wp.dot(qb, qc) * length_a
-        + wp.dot(qc, qa) * length_b
-    )
-    return wp.abs(numerator) <= 1.0e-4 * length_a * length_b * length_c and denominator <= 0.0
-
-
-@wp.func
 def ball_winding_bound(distance: wp.float32, radius: wp.float32) -> wp.float32:
     # The largest |winding number| any surface inside a ball can have, seen from ``distance`` away
     # from its centre: the ball's solid angle over 4 pi.
@@ -585,7 +564,23 @@ def cone_component_winding(
         a = vertices[chain[e, 0]]
         b = vertices[chain[e, 1]]
         angle = angle + warp_solid_angle(apex, a, b, p)
-        if on_cone_triangle(apex, a, b, p):
+        # ``p`` within rounding of the cone triangle itself, where its solid angle jumps by 4 pi
+        # and the rasterised crossing (absent altogether when the triangle is edge-on to the
+        # columns) cannot be trusted to agree with it.
+        qa = apex - p
+        qb = a - p
+        qc = b - p
+        length_a = wp.length(qa)
+        length_b = wp.length(qb)
+        length_c = wp.length(qc)
+        numerator = wp.dot(qa, wp.cross(qb, qc))
+        denominator = (
+            length_a * length_b * length_c
+            + wp.dot(qa, qb) * length_c
+            + wp.dot(qb, qc) * length_a
+            + wp.dot(qc, qa) * length_b
+        )
+        if wp.abs(numerator) <= 1.0e-4 * length_a * length_b * length_c and denominator <= 0.0:
             on_cone = 1.0
     return wp.vec2(angle * INV_FOUR_PI, on_cone)
 
@@ -1014,18 +1009,6 @@ def resolve_crossing_endpoints(
     out_field[i, j, k] = result
 
 
-@wp.func
-def may_cross(here: wp.float64, there: wp.float64, iso: wp.float64, doubt: wp.float64) -> wp.bool:
-    # Whether a lattice edge between ``float32`` values ``here`` and ``there`` can cross ``iso`` in
-    # the exact field: its ends lie on opposite sides, or either lies within ``doubt`` of the level,
-    # where the ``float32`` value's error can put it on the wrong side.
-    return (
-        (here >= iso) != (there >= iso)
-        or wp.abs(here - iso) <= doubt
-        or wp.abs(there - iso) <= doubt
-    )
-
-
 @wp.kernel
 def float64_band_field(
     mesh: wp.uint64,
@@ -1038,9 +1021,9 @@ def float64_band_field(
 ) -> None:
     # ``signed_distance_level_set``'s ``float64`` lattice, from the ``float32`` field of the same
     # lattice. Marching cubes reads a node's value only where an edge from it crosses ``iso``, so
-    # a node that ends an edge which can cross in the exact field (``may_cross``, over its six
-    # edges) takes its exact unsigned distance in ``float64`` at its ``float64`` position, signed
-    # as the ``float32`` field signs it. Every other node is farther than ``doubt`` from the level,
+    # a node that ends an edge which can cross in the exact field (over its six edges) takes its
+    # exact unsigned distance in ``float64`` at its ``float64`` position, signed as the
+    # ``float32`` field signs it. Every other node is farther than ``doubt`` from the level,
     # past the ``float32`` value's error, so its side of ``iso`` is the exact field's, and it keeps
     # its ``float32`` value: no edge from it crosses unless the other end is refined.
     #
@@ -1064,7 +1047,14 @@ def float64_band_field(
             if ni >= 0 and nj >= 0 and nk >= 0:
                 if ni < field.shape[0] and nj < field.shape[1] and nk < field.shape[2]:
                     there = wp.float64(field[ni, nj, nk])
-                    refine = refine or may_cross(result, there, iso, doubt)
+                    # The edge can cross ``iso`` in the exact field: its ends lie on opposite
+                    # sides, or either lies within ``doubt`` of the level, where the ``float32``
+                    # value's error can put it on the wrong side.
+                    refine = refine or (
+                        (result >= iso) != (there >= iso)
+                        or wp.abs(result - iso) <= doubt
+                        or wp.abs(there - iso) <= doubt
+                    )
     if refine:
         p = lattice_position(lower, step, i, j, k)
         # The node's ``float32`` value is its distance at the ``float32`` position, so the query is
@@ -1098,15 +1088,16 @@ def float64_band_field(
 # interpolation arithmetic, so its output is Warp's bit for bit, vertex and face order included, on
 # any field without NaN. A cell with a NaN corner emits no triangles here, where Warp's triangulates
 # it with that corner below ``iso`` and gives the edges from it, which never cross, vertex ``-1``
-# (``mc_case_code``). What changed besides is the bookkeeping. Warp counts and emits vertices over a
-# ``(nx, ny, nz, 3)`` edge grid and faces over the cell grid, with two zeroed ``3 * n_nodes`` int32
-# buffers, a scan of each count buffer and a ``(nx, ny, nz, 3)`` edge-to-vertex table the face pass
-# reads back -- 44 bytes of scratch a node, eleven times the field, and two scans and two host
-# reads. Here one thread per node counts both its crossing edges and its cell's triangles into one
-# ``vec2i``, one scan turns the counts into both offsets, and the emit pass finds an edge's vertex
-# from its owner node's scanned count, recomputing which of that node's edges cross: 8 bytes a node,
-# one scan, one read. The tables are Warp's public ``IsoSurfaceMarchingCubes`` attributes, packed
-# into one array by ``levelset._marching_cubes_table``; the edge-owner layout is derived from them.
+# (``mc_cell_triangles``). What changed besides is the bookkeeping. Warp counts and emits vertices
+# over a ``(nx, ny, nz, 3)`` edge grid and faces over the cell grid, with two zeroed
+# ``3 * n_nodes`` int32 buffers, a scan of each count buffer and a ``(nx, ny, nz, 3)``
+# edge-to-vertex table the face pass reads back -- 44 bytes of scratch a node, eleven times the
+# field, and two scans and two host reads. Here one thread per node counts both its crossing edges
+# and its cell's triangles into one ``vec2i``, one scan turns the counts into both offsets, and the
+# emit pass finds an edge's vertex from its owner node's scanned count, recomputing which of that
+# node's edges cross: 8 bytes a node, one scan, one read. The tables are Warp's public
+# ``IsoSurfaceMarchingCubes`` attributes, packed into one array by
+# ``levelset._marching_cubes_table``; the edge-owner layout is derived from them.
 
 # Offsets into that packed table: the case-to-triangle ranges first (257 entries), then the
 # triangles' local edge indices, then one packed entry per cube edge -- its owner corner's offset
@@ -1255,27 +1246,6 @@ def mc_case_final(code: wp.int32) -> wp.int32:
 
 
 @wp.func
-def mc_case_code(
-    field: wp.array3d[wp.Float], iso: wp.Float, i: wp.int32, j: wp.int32, k: wp.int32
-) -> wp.int32:
-    # The cell at node ``(i, j, k)``'s 8-bit case: bit ``c`` set when corner ``c`` is at or above
-    # ``iso``, corners in ``CUBE_CORNER_OFFSETS`` order; case 0 with a NaN corner.
-    code = wp.int32(0)
-    for c in range(8):
-        code = mc_case_corner(
-            code,
-            field[
-                i + wp.static(MC_CORNERS[c][0]),
-                j + wp.static(MC_CORNERS[c][1]),
-                k + wp.static(MC_CORNERS[c][2]),
-            ],
-            iso,
-            wp.static(1 << c),
-        )
-    return mc_case_final(code)
-
-
-@wp.func
 def mc_cell_triangles(
     field: wp.array3d[wp.Float],
     iso: wp.Float,
@@ -1288,7 +1258,21 @@ def mc_cell_triangles(
     # a node on the lattice's upper face along any axis owns no cell and returns no triangles.
     if i + 1 >= field.shape[0] or j + 1 >= field.shape[1] or k + 1 >= field.shape[2]:
         return wp.vec2i(0, 0)
-    code = mc_case_code(field, iso, i, j, k)
+    # The cell's 8-bit case: bit ``c`` set when corner ``c`` is at or above ``iso``, corners in
+    # ``CUBE_CORNER_OFFSETS`` order; case 0 with a NaN corner.
+    code = wp.int32(0)
+    for c in range(8):
+        code = mc_case_corner(
+            code,
+            field[
+                i + wp.static(MC_CORNERS[c][0]),
+                j + wp.static(MC_CORNERS[c][1]),
+                k + wp.static(MC_CORNERS[c][2]),
+            ],
+            iso,
+            wp.static(1 << c),
+        )
+    code = mc_case_final(code)
     start = table[code]
     return wp.vec2i(start, (table[code + 1] - start) // 3)
 
@@ -1396,7 +1380,7 @@ def mc_emit_node(
             # The owner's vertices sit at the end of its scanned count, in axis order, so this
             # edge's is its total less one less each crossing edge on a higher axis. The case
             # table names only crossing edges, a cell with a NaN corner having no case
-            # (``mc_case_code``), so the edge always has its vertex, and its owner is active.
+            # (``mc_cell_triangles``), so the edge always has its vertex, and its owner is active.
             vertex = mc_vertex_end(offsets, words, word_ranks, ravel_index(oi, oj, ok, ny, nz)) - 1
             for higher in range(axis + 1, 3):
                 vertex -= mc_edge_crosses(field, iso, oi, oj, ok, higher)
@@ -1772,38 +1756,6 @@ def level_set_voxel(voxels: wp.array[wp.float64], g: wp.vec4i, pw: wp.vec3i) -> 
 @wp.func
 def level_set_same_side(a: wp.float64, b: wp.float64) -> wp.bool:
     return (a > wp.float64(0.0)) == (b > wp.float64(0.0))
-
-
-@wp.func
-def level_set_classify(
-    voxels: wp.array[wp.float64], g: wp.vec4i, pw: wp.vec3i, distance: wp.float64
-) -> wp.vec4i:
-    # ``NearSurface``'s scan of the owned edges: ``(crossing bits, keep, closest neighbour,
-    # opposed count)``; the closest neighbour's value is recomputed by ``level_set_closest_value``.
-    mask = wp.int32(0)
-    keep = wp.int32(0)
-    v_max = wp.float64(0.0)
-    closest = wp.int32(-1)
-    opposed = wp.int32(0)
-    for i in range(7):
-        val = level_set_voxel(voxels, level_set_neighbor(g, i), pw)
-        val_op = level_set_voxel(voxels, level_set_neighbor(g, i + 7), pw)
-        if not level_set_same_side(val, distance):
-            mask = mask | (1 << i)
-            keep = 1
-            if not level_set_same_side(val_op, distance):
-                opposed += 1
-            if wp.abs(val) > LEVEL_SET_KD * wp.abs(distance) and wp.abs(val) > wp.abs(v_max):
-                v_max = val
-                closest = i
-        elif (
-            not level_set_same_side(val_op, distance)
-            and wp.abs(val_op) > LEVEL_SET_KD * wp.abs(distance)
-            and wp.abs(val_op) > wp.abs(v_max)
-        ):
-            v_max = val_op
-            closest = i + 7
-    return wp.vec4i(mask, keep, closest, opposed)
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
@@ -2214,13 +2166,34 @@ def level_set_kernels(sdf: object) -> tuple[object, object, object]:
         if g[0] > grid[0] or g[1] > grid[1] or g[2] > grid[2]:
             return
         distance = level_set_voxel(voxels, g, pw)
-        c = level_set_classify(voxels, g, pw, distance)
-        keep = c[1]
-        closest = c[2]
-        if closest >= 0 and c[3] <= 3:
+        # The scan of the owned edges: their crossing bits, whether any crosses, the crossing
+        # neighbour farthest from the level and its value, and how many opposite edges cross too.
+        mask = wp.int32(0)
+        keep = wp.int32(0)
+        v_max = wp.float64(0.0)
+        closest = wp.int32(-1)
+        opposed = wp.int32(0)
+        for i in range(7):
+            val = level_set_voxel(voxels, level_set_neighbor(g, i), pw)
+            val_op = level_set_voxel(voxels, level_set_neighbor(g, i + 7), pw)
+            if not level_set_same_side(val, distance):
+                mask = mask | (1 << i)
+                keep = 1
+                if not level_set_same_side(val_op, distance):
+                    opposed += 1
+                if wp.abs(val) > LEVEL_SET_KD * wp.abs(distance) and wp.abs(val) > wp.abs(v_max):
+                    v_max = val
+                    closest = i
+            elif (
+                not level_set_same_side(val_op, distance)
+                and wp.abs(val_op) > LEVEL_SET_KD * wp.abs(distance)
+                and wp.abs(val_op) > wp.abs(v_max)
+            ):
+                v_max = val_op
+                closest = i + 7
+        if closest >= 0 and opposed <= 3:
             grid_pos = level_set_position(g, origin, spacing)
             n = level_set_neighbor(g, closest)
-            v_max = level_set_voxel(voxels, n, pw)
             pos = level_set_find_surface(
                 grid_pos, distance, level_set_position(n, origin, spacing), v_max, tol, level, sdf
             )
@@ -2234,7 +2207,7 @@ def level_set_kernels(sdf: object) -> tuple[object, object, object]:
                 out_moved_pos[idx] = level_set_bound(pos, origin, spacing, grid)
                 keep = 1
         out_keep[idx] = keep
-        out_mask[idx] = c[0]
+        out_mask[idx] = mask
 
     def edge_verts(
         voxels: wp.array[wp.float64],

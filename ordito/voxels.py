@@ -805,24 +805,6 @@ def pool_by_voxel(
     ```
     """
     require_same_device(grid=grid, points=points, values=values)
-    return _pool_by_voxel(grid, points, values, pooling, return_slots=False)[0]
-
-
-def _pool_by_voxel(
-    grid: wp.Volume,
-    points: wp.array[wp.vec3],
-    values: wp.array[wp.vec3],
-    pooling: Literal["mean", "min", "max", "sum"],
-    *,
-    return_slots: bool,
-) -> tuple[wp.array[wp.vec3], wp.array[wp.int32] | None]:
-    """
-    [`pool_by_voxel`][ordito.voxels.pool_by_voxel], also returning each point's voxel row.
-
-    The rows are the probe the pooling runs on anyway, and
-    [`voxel_down_sample`][ordito.voxels.voxel_down_sample]'s inverse is exactly them. ``None``
-    when nothing was probed (an empty grid or cloud) or when ``return_slots`` is ``False``.
-    """
     if pooling not in ("mean", "min", "max", "sum"):
         raise ValueError(f"pooling must be 'mean', 'sum', 'min' or 'max', got {pooling!r}")
     if points.size != values.size:
@@ -834,12 +816,10 @@ def _pool_by_voxel(
     n_points = points.size
     n_voxels = _voxel_count(grid)
     if n_voxels == 0:
-        return _launch.empty(0, dtype=wp.vec3, device=device), None
+        return _launch.empty(0, dtype=wp.vec3, device=device)
     if n_points == 0:
-        return _launch.zeros(n_voxels, dtype=wp.vec3, device=device), None
+        return _launch.zeros(n_voxels, dtype=wp.vec3, device=device)
 
-    # Only a caller asking for the inverse gets the slots written; neither branch reads them back.
-    slots = _launch.empty(n_points, dtype=wp.int32, device=device) if return_slots else None
     if pooling in ("min", "max"):
         # One sentinel bucket past the last voxel collects the points that fall outside the grid.
         counts = _launch.zeros(n_voxels + 1, dtype=wp.int32, device=device)
@@ -852,7 +832,7 @@ def _pool_by_voxel(
             kernel_voxels.pool_extremum_points,
             dim=n_points,
             inputs=[grid.id, points, values, wp.int32(n_voxels), largest],
-            outputs=[slots, counts, pooled],
+            outputs=[None, counts, pooled],
             device=device,
         )
         _launch.launch(
@@ -862,29 +842,28 @@ def _pool_by_voxel(
             outputs=[pooled],
             device=device,
         )
-        return pooled, slots
+        return pooled
 
     if not is_deterministic():
-        pooled = _arrival_pool(
+        return _arrival_pool(
             kernel_voxels.pool_sum_points,
             [grid.id, points, values, wp.int32(n_voxels)],
             n_points,
             n_voxels,
-            slots,
+            None,
             average=pooling == "mean",
             device=device,
         )
-        return pooled, slots
     # The launch seeds the sort's two double buffers, keys and identity payload.
     buckets, order = _launch.sort_buffers(n_points, wp.int32, device)
     _launch.launch(
         kernel_voxels.bucket_point_slots,
         dim=n_points,
         inputs=[grid.id, points, wp.int32(n_voxels)],
-        outputs=[slots, buckets, order],
+        outputs=[None, buckets, order],
         device=device,
     )
-    return _segment_pool(values, buckets, order, n_voxels, average=pooling == "mean"), slots
+    return _segment_pool(values, buckets, order, n_voxels, average=pooling == "mean")
 
 
 def _arrival_pool(

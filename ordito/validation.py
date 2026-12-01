@@ -239,13 +239,18 @@ def edge_manifold_mask(
 
     # The share count of each edge is its halfedges' mate code, read in place: no unique-edge
     # table, inverse or count array, and no host read of the unique count.
-    mates = (
-        mates
-        if mates is not None
-        else od.halfedge.halfedge_mates(
-            faces, _validated_vertex_bound(faces, n_vertices, validate, "edge_manifold_mask")
-        )
-    )
+    if mates is None:
+        # The edge-key radix, ``faces`` checked on request. What ``validate`` adds is one reduction
+        # over the face buffer; without ``n_vertices`` that reduction also supplies the radix, and
+        # only its negative half is informative. Unvalidated and without ``n_vertices`` the radix
+        # stays ``None`` (the keys pack against ``INDEX_RADIX_PAIR``) and nothing is reduced.
+        bound = n_vertices
+        if validate:
+            if n_vertices is None:
+                bound = od.array.index_bound(faces, require_non_negative=True)
+            else:
+                require_valid_faces(faces, n_vertices, "edge_manifold_mask")
+        mates = od.halfedge.halfedge_mates(faces, bound)
     # ``wp.empty``: the pass writes every face's entry.
     out_mask = _launch.empty(n_faces, dtype=wp.bool, device=device)
     _launch.launch(
@@ -255,24 +260,6 @@ def edge_manifold_mask(
         device=device,
     )
     return out_mask
-
-
-def _validated_vertex_bound(
-    faces: wp.array[wp.int32], n_vertices: int | None, validate: bool, name: str
-) -> int | None:
-    """
-    Resolve the edge-key radix of the two edge-manifold predicates, checking ``faces`` on request.
-
-    What ``validate`` adds is one reduction over the face buffer, never over the ``(3F, 2)`` rows.
-    Without ``n_vertices`` that reduction also supplies the radix, and only its negative half is
-    informative; unvalidated and without ``n_vertices`` the radix stays ``None`` (so the keys pack
-    against ``INDEX_RADIX_PAIR``) and nothing is reduced.
-    """
-    if validate:
-        if n_vertices is None:
-            return od.array.index_bound(faces, require_non_negative=True)
-        require_valid_faces(faces, n_vertices, name)
-    return n_vertices
 
 
 def is_vertex_manifold(

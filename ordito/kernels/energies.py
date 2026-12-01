@@ -177,30 +177,12 @@ class NormalConsistencyTerms:
 
 
 @wp.func
-def edge_oriented_unit_normal(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], h: wp.int32
-) -> wp.vec3:
-    # Halfedge ``h``'s face normal oriented by its *edge*, not by the face's winding:
-    # ``(v1 - v0) x (apex - v0)`` with ``(v0, v1)`` the edge's endpoints in ascending index order,
-    # so every face on one edge is crossed against the same edge vector and the normals of two
-    # faces folded flat onto opposite sides point opposite ways whatever their windings. Scaled to
-    # unit length with ``torch.cosine_similarity``'s clamp (``max(||n||, 1e-8)``), so a degenerate
-    # face's vector is zero rather than undefined.
-    origin, destination = halfedge_endpoints(faces, h)
-    p0 = vertices[wp.min(origin, destination)]
-    normal = wp.cross(
-        vertices[wp.max(origin, destination)] - p0, vertices[faces[halfedge_prev(h)]] - p0
-    )
-    return normal / wp.max(wp.length(normal), wp.float32(1e-8))
-
-
-@wp.func
 def edge_pair_consistency_term(
     local: wp.int32, offset: wp.int32, terms: NormalConsistencyTerms
 ) -> wp.vec2:
     # ``(sum over i < j of 1 + a_i . a_j, C(k, 2))`` over the run of ``k`` sorted halfedges that
     # starts at sorted position ``offset + local`` (zero at any other position), ``a`` their
-    # ``edge_oriented_unit_normal``s: ``pytorch3d.loss.mesh_normal_consistency``'s
+    # edge-oriented unit normals: ``pytorch3d.loss.mesh_normal_consistency``'s
     # ``1 - cos(n_i, -n_j)`` for every pair of faces on the edge, and the pair count, so the two
     # sums' ratio is the reference's per-pair mean. The pair's normals are formed on opposite sides
     # of the edge, so a flat pair reads ``1 - 1 = 0``. One walk, each normal dotted with the running
@@ -215,7 +197,20 @@ def edge_pair_consistency_term(
     total = wp.float32(0.0)
     count = wp.float32(0.0)
     for q in range(p, sorted_run_end(terms.keys, p, terms.n)):
-        unit = edge_oriented_unit_normal(terms.vertices, terms.faces, terms.order[q])
+        # Halfedge ``h``'s face normal oriented by its *edge*, not by the face's winding:
+        # ``(v1 - v0) x (apex - v0)`` with ``(v0, v1)`` the edge's endpoints in ascending index
+        # order, so every face on one edge is crossed against the same edge vector and the normals
+        # of two faces folded flat onto opposite sides point opposite ways whatever their
+        # windings. Scaled to unit length with ``torch.cosine_similarity``'s clamp
+        # (``max(||n||, 1e-8)``), so a degenerate face's vector is zero rather than undefined.
+        h = terms.order[q]
+        origin, destination = halfedge_endpoints(terms.faces, h)
+        p0 = terms.vertices[wp.min(origin, destination)]
+        normal = wp.cross(
+            terms.vertices[wp.max(origin, destination)] - p0,
+            terms.vertices[terms.faces[halfedge_prev(h)]] - p0,
+        )
+        unit = normal / wp.max(wp.length(normal), wp.float32(1e-8))
         total += count + wp.dot(unit, earlier)
         earlier += unit
         count += wp.float32(1.0)
@@ -675,16 +670,6 @@ def hessian_face_terms(
 
 
 @wp.func
-def corner_multiplicity(faces: wp.array[wp.int32], face: wp.int32, vertex: wp.int32) -> wp.int32:
-    # How many of ``face``'s corners are ``vertex``: how many times a vertex-face row lists it.
-    r = wp.int32(0)
-    for k in range(3):
-        if faces[3 * face + k] == vertex:
-            r += 1
-    return r
-
-
-@wp.func
 def row_edge_weight(
     faces: wp.array[wp.int32],
     vf_offsets: wp.array[wp.int32],
@@ -706,7 +691,12 @@ def row_edge_weight(
             if wp.min(c, d) == lo and wp.max(c, d) == hi:
                 matches += 1
         if matches > 0:
-            weight += matches * (6 // corner_multiplicity(faces, g, vertex))
+            # How many of ``g``'s corners are ``vertex``: how many times the row lists it.
+            multiplicity = wp.int32(0)
+            for corner in range(3):
+                if faces[3 * g + corner] == vertex:
+                    multiplicity += 1
+            weight += matches * (6 // multiplicity)
     return weight
 
 
@@ -1103,85 +1093,6 @@ def halfedge_orientation(faces: wp.array[wp.int32], halfedge: wp.int32) -> wp.fl
     return wp.float64(-1.0)
 
 
-@wp.func
-def curved_face_terms(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    inverse: wp.array[wp.int32],
-    angles: wp.array2d[wp.float64],
-    angle_sums: wp.array[wp.float64],
-    mass: wp.array[wp.float64],
-    f: wp.int32,
-) -> tuple[wp.bool, wp.vec3i, wp.vec3d, wp.vec3d, wp.vec3d, wp.vec3d]:
-    # Face ``f``'s share of the sandwich ``D^T Mi (L + K) Mi D``, restricted to its 6x6 block of
-    # ``L + K`` (both operators couple edges within a face only): whether it contributes (a
-    # degenerate face does not), its three edges in igl's slot order, their inverse lumped masses,
-    # and each slot's diagonal, parallel-parallel and parallel-perpendicular terms.
-    zero = wp.float64(0.0)
-    l2_0, l2_1, l2_2, dbl_area = triangle_geometry_f64(vertices, faces, f)
-    if dbl_area <= zero:
-        return (
-            wp.bool(False),
-            wp.vec3i(0),
-            wp.vec3d(0.0),
-            wp.vec3d(0.0),
-            wp.vec3d(0.0),
-            wp.vec3d(0.0),
-        )
-    # l2_0/l2_1/l2_2: column e opposite corner e (the igl intrinsic convention).
-    # Curvature ingredients per corner c: scaledKappa(F(f,c)) * theta(f,c), the scaled kappa formed
-    # from the vertex's angle sum as it is read (the wrapper zeroes the boundary's sums, which
-    # ``scaled_angle_defect`` maps to the zero kappa a boundary vertex takes).
-    kv0 = scaled_angle_defect(angle_sums[faces[f * 3 + 0]]) * angles[f, 0]
-    kv1 = scaled_angle_defect(angle_sums[faces[f * 3 + 1]]) * angles[f, 1]
-    kv2 = scaled_angle_defect(angle_sums[faces[f * 3 + 2]]) * angles[f, 2]
-    # igl edge slot e is ordito halfedge (e + 1) % 3; o2[e] = oE(f,e) * oE(f,(e+2)%3).
-    oh0 = halfedge_orientation(faces, f * 3 + 0)
-    oh1 = halfedge_orientation(faces, f * 3 + 1)
-    oh2 = halfedge_orientation(faces, f * 3 + 2)
-    eids = wp.vec3i(inverse[f * 3 + 1], inverse[f * 3 + 2], inverse[f * 3 + 0])
-    # The three edges' inverse lumped masses, each formed once from the mass diagonal.
-    ims = wp.vec3d(
-        reciprocal_or_zero(mass[eids[0]]),
-        reciprocal_or_zero(mass[eids[1]]),
-        reciprocal_or_zero(mass[eids[2]]),
-    )
-    diag0, pp0, pq0 = curved_pair_terms(l2_0, l2_1, l2_2, dbl_area, oh0 * oh1, kv1, kv2, kv0)
-    diag1, pp1, pq1 = curved_pair_terms(l2_1, l2_2, l2_0, dbl_area, oh1 * oh2, kv2, kv0, kv1)
-    diag2, pp2, pq2 = curved_pair_terms(l2_2, l2_0, l2_1, dbl_area, oh2 * oh0, kv0, kv1, kv2)
-    return (
-        wp.bool(True),
-        eids,
-        ims,
-        wp.vec3d(diag0, diag1, diag2),
-        wp.vec3d(pp0, pp1, pp2),
-        wp.vec3d(pq0, pq1, pq2),
-    )
-
-
-@wp.func
-def curved_pair_block(
-    diag: wp.vec3d, pp: wp.vec3d, pq: wp.vec3d, alpha: wp.int32, beta: wp.int32
-) -> tuple[wp.float64, wp.float64, wp.float64]:
-    # The 2x2 block ``(pp, pq, qp)`` of ``L + K`` coupling edge slots ``alpha`` and ``beta`` of a
-    # face, over the parallel / perpendicular components (``curved_face_terms``' slot terms).
-    zero = wp.float64(0.0)
-    b_pp = zero
-    b_pq = zero
-    b_qp = zero
-    if alpha == beta:
-        b_pp = diag[alpha]
-    elif beta == (alpha + 2) % 3:
-        b_pp = pp[alpha]
-        b_pq = pq[alpha]
-        b_qp = -b_pq
-    else:
-        b_pp = pp[beta]
-        b_qp = pq[beta]
-        b_pq = -b_qp
-    return b_pp, b_pq, b_qp
-
-
 # The at most six vertices a face's three edges' gradient rows touch, in registers.
 vec6i = wp.types.vector(length=6, dtype=wp.int32)
 
@@ -1277,11 +1188,36 @@ def curved_hessian_face_blocks(
     # its vertices' runtime places in the star, about 1 300 ``float64`` operations a face into a
     # block in local memory (``dragon`` 2.0 ms).
     f = wp.int32(wp.tid())
-    valid, eids, ims, diag, pp, pq = curved_face_terms(
-        vertices, faces, inverse, angles, angle_sums, mass, f
-    )
-    if not valid:
+    # The face's 6x6 block of ``L + K`` (both operators couple edges within a face only); a
+    # degenerate face contributes nothing.
+    l2_0, l2_1, l2_2, dbl_area = triangle_geometry_f64(vertices, faces, f)
+    if dbl_area <= wp.float64(0.0):
         return
+    # l2_0/l2_1/l2_2: column e opposite corner e (the igl intrinsic convention).
+    # Curvature ingredients per corner c: scaledKappa(F(f,c)) * theta(f,c), the scaled kappa formed
+    # from the vertex's angle sum as it is read (the wrapper zeroes the boundary's sums, which
+    # ``scaled_angle_defect`` maps to the zero kappa a boundary vertex takes).
+    kv0 = scaled_angle_defect(angle_sums[faces[f * 3 + 0]]) * angles[f, 0]
+    kv1 = scaled_angle_defect(angle_sums[faces[f * 3 + 1]]) * angles[f, 1]
+    kv2 = scaled_angle_defect(angle_sums[faces[f * 3 + 2]]) * angles[f, 2]
+    # igl edge slot e is ordito halfedge (e + 1) % 3; o2[e] = oE(f,e) * oE(f,(e+2)%3).
+    oh0 = halfedge_orientation(faces, f * 3 + 0)
+    oh1 = halfedge_orientation(faces, f * 3 + 1)
+    oh2 = halfedge_orientation(faces, f * 3 + 2)
+    eids = wp.vec3i(inverse[f * 3 + 1], inverse[f * 3 + 2], inverse[f * 3 + 0])
+    # The three edges' inverse lumped masses, each formed once from the mass diagonal.
+    ims = wp.vec3d(
+        reciprocal_or_zero(mass[eids[0]]),
+        reciprocal_or_zero(mass[eids[1]]),
+        reciprocal_or_zero(mass[eids[2]]),
+    )
+    # Each slot's diagonal, parallel-parallel and parallel-perpendicular terms.
+    diag0, pp0, pq0 = curved_pair_terms(l2_0, l2_1, l2_2, dbl_area, oh0 * oh1, kv1, kv2, kv0)
+    diag1, pp1, pq1 = curved_pair_terms(l2_1, l2_2, l2_0, dbl_area, oh1 * oh2, kv2, kv0, kv1)
+    diag2, pp2, pq2 = curved_pair_terms(l2_2, l2_0, l2_1, dbl_area, oh2 * oh0, kv0, kv1, kv2)
+    diag = wp.vec3d(diag0, diag1, diag2)
+    pp = wp.vec3d(pp0, pp1, pp2)
+    pq = wp.vec3d(pq0, pq1, pq2)
     rows = mat66d()
     weighted = mat66d()
     for alpha in range(3):
@@ -1299,7 +1235,21 @@ def curved_hessian_face_blocks(
         rows[2 * alpha + 1, 3 + alpha] = perp[edge, 3 - side]
         for beta in range(3):
             mimi = ims[alpha] * ims[beta]
-            b_pp, b_pq, b_qp = curved_pair_block(diag, pp, pq, alpha, beta)
+            # The 2x2 block ``(pp, pq, qp)`` of ``L + K`` coupling edge slots ``alpha`` and
+            # ``beta``, over the parallel / perpendicular components.
+            b_pp = wp.float64(0.0)
+            b_pq = wp.float64(0.0)
+            b_qp = wp.float64(0.0)
+            if alpha == beta:
+                b_pp = diag[alpha]
+            elif beta == (alpha + 2) % 3:
+                b_pp = pp[alpha]
+                b_pq = pq[alpha]
+                b_qp = -b_pq
+            else:
+                b_pp = pp[beta]
+                b_qp = pq[beta]
+                b_pq = -b_qp
             weighted[2 * alpha, 2 * beta] = mimi * b_pp
             weighted[2 * alpha, 2 * beta + 1] = mimi * b_pq
             weighted[2 * alpha + 1, 2 * beta] = mimi * b_qp

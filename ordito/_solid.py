@@ -166,71 +166,70 @@ def solid_from_mesh(
     if any(defects):
         # A triangle naming a vertex twice pairs none of its halfedges; Manifold drops it before
         # pairing. Looked for only once the pairing fails, so a clean mesh pays nothing for it.
-        distinct = _faces_with_distinct_corners(faces)
-        if distinct is not None:
-            faces, source = distinct
+        n_faces = faces.size // 3
+        offsets, flags = offsets_buffer(n_faces, device)
+        _launch.launch(
+            kernel_solid.distinct_corner_flags,
+            dim=n_faces,
+            inputs=[faces],
+            outputs=[flags],
+            device=device,
+        )
+        # Host readback: the kept count sizes the compacted faces.
+        n_kept = scan_count(flags)
+        if n_kept != n_faces:
+            kept = _launch.empty(3 * n_kept, dtype=wp.int32, device=device)
+            source = _launch.empty(n_kept, dtype=wp.int32, device=device)
+            _launch.launch(
+                kernel_solid.compact_distinct_faces,
+                dim=n_faces,
+                inputs=[faces, offsets],
+                outputs=[kept, source],
+                device=device,
+            )
+            faces = kept
             if faces.size == 0:
                 return empty_solid(device)
             twins, first_halfedge, defects = _paired_halfedges(widened, faces)
         _require_closed(defects, name)
     face_normals, coplanar = _normals_and_coplanar(widened, faces, twins, tolerance)
     paired = (widened, faces, twins, first_halfedge, face_normals, coplanar)
-    if source is None and not _needs_cleanup(paired, epsilon, tolerance):
-        return _paired_solid(paired, mesh_id, epsilon, tolerance, lower, upper)
+    if source is None:
+        # Whether the cleanup would change the paired mesh at all: a pinched vertex, an edge
+        # shorter than ``epsilon``, a degenerate triangle's long edge to swap (projected on its
+        # coplanar group's normal) or a vertex no face uses.
+        nothing = _launch.empty(0, dtype=wp.int32, device=device)
+        view = cast(_HalfedgeMesh, kernel_solid_topology.HalfedgeMesh())
+        view.start = faces
+        view.pair = twins
+        view.tri_mesh = nothing
+        view.tri_coplanar = coplanar
+        view.tri_normal = face_normals
+        view.tri_source = nothing
+        view.pos = widened
+        view.sizes = nothing
+        outgoing = _launch.zeros(first_halfedge.size, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_solid_topology.count_outgoing_halfedges,
+            dim=faces.size,
+            inputs=[view],
+            outputs=[outgoing],
+            device=device,
+        )
+        found = _launch.zeros(1, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_solid_topology.flag_cleanup_candidates,
+            dim=max(faces.size // 3, first_halfedge.size),
+            inputs=[view, first_halfedge, outgoing, tolerance, epsilon],
+            outputs=[found],
+            device=device,
+        )
+        # Host readback: whether the cleanup's passes run at all.
+        if int(read_scalar(found, 0)) == 0:
+            return _paired_solid(paired, mesh_id, epsilon, tolerance, lower, upper)
     return _cleaned_solid(
         widened, faces, twins, source, mesh_id, epsilon, tolerance, (lower, upper)
     )
-
-
-def _needs_cleanup(
-    paired: tuple[
-        wp.array[wp.vec3d],
-        wp.array[wp.int32],
-        wp.array[wp.int32],
-        wp.array[wp.int32],
-        wp.array[wp.vec3d],
-        wp.array[wp.int32],
-    ],
-    epsilon: float,
-    tolerance: float,
-) -> bool:
-    """
-    Whether the ``MeshGL`` constructor's cleanup would change the paired mesh at all.
-
-    A pinched vertex, an edge shorter than ``epsilon``, a degenerate triangle's long edge to swap
-    (projected on its coplanar group's normal) or a vertex no face uses; none of them, and the
-    cleanup leaves the mesh as ``solid_from_positions`` builds it.
-    """
-    positions, faces, twins, first_halfedge, face_normals, coplanar = paired
-    device = positions.device
-    nothing = _launch.empty(0, dtype=wp.int32, device=device)
-    view = cast(_HalfedgeMesh, kernel_solid_topology.HalfedgeMesh())
-    view.start = faces
-    view.pair = twins
-    view.tri_mesh = nothing
-    view.tri_coplanar = coplanar
-    view.tri_normal = face_normals
-    view.tri_source = nothing
-    view.pos = positions
-    view.sizes = nothing
-    outgoing = _launch.zeros(first_halfedge.size, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_solid_topology.count_outgoing_halfedges,
-        dim=faces.size,
-        inputs=[view],
-        outputs=[outgoing],
-        device=device,
-    )
-    found = _launch.zeros(1, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_solid_topology.flag_cleanup_candidates,
-        dim=max(faces.size // 3, first_halfedge.size),
-        inputs=[view, first_halfedge, outgoing, tolerance, epsilon],
-        outputs=[found],
-        device=device,
-    )
-    # Host readback: whether the cleanup's passes run at all.
-    return int(read_scalar(found, 0)) != 0
 
 
 def _cleaned_solid(
@@ -296,36 +295,6 @@ def _cleaned_solid(
         mesh, (n_h, n_v), 0, epsilon, tolerance, device, colinear=False, cleanup=False
     )
     return finish_solid(mesh, sizes, epsilon, tolerance, device, box)
-
-
-def _faces_with_distinct_corners(
-    faces: wp.array[wp.int32],
-) -> tuple[wp.array[wp.int32], wp.array[wp.int32]] | None:
-    """Return the faces whose corners differ, with each one's index; ``None`` if all do."""
-    device = faces.device
-    n_faces = faces.size // 3
-    offsets, flags = offsets_buffer(n_faces, device)
-    _launch.launch(
-        kernel_solid.distinct_corner_flags,
-        dim=n_faces,
-        inputs=[faces],
-        outputs=[flags],
-        device=device,
-    )
-    # Host readback: the kept count sizes the compacted faces.
-    n_kept = scan_count(flags)
-    if n_kept == n_faces:
-        return None
-    kept = _launch.empty(3 * n_kept, dtype=wp.int32, device=device)
-    source = _launch.empty(n_kept, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_solid.compact_distinct_faces,
-        dim=n_faces,
-        inputs=[faces, offsets],
-        outputs=[kept, source],
-        device=device,
-    )
-    return kept, source
 
 
 def solid_from_positions(

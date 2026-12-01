@@ -1747,9 +1747,25 @@ def _ordered_chamfer_terms(
                 ),
             ]
         else:
+            # The vertex under each corner ``3 i + k`` of query ``i``'s face, sorted; a query with
+            # no face keys its corners ``n_vertices``, past every run a pull reads.
+            n_vertices = term.vertices.size
+            n_queries = term.face_id.size
+            corner_keys, corner_order = _launch.carve(
+                wp.int32, [6 * n_queries, 6 * n_queries], device
+            )
+            _launch.launch(
+                kernel_metrics.surface_corner_keys,
+                dim=n_queries,
+                inputs=[term.faces, term.face_id, n_vertices],
+                outputs=[corner_keys, corner_order],
+                device=device,
+            )
             corners, pull = _pull_gather(
                 term.vertices,
-                *_corner_runs(term.faces, term.face_id, term.vertices.size),
+                *od.array.sort_and_argsort_in_place(
+                    corner_keys, corner_order, end_bit=n_vertices.bit_length()
+                ),
                 3 * count,
             )
             launches += [
@@ -1788,27 +1804,6 @@ def _ordered_chamfer_terms(
             )
 
     return record
-
-
-def _corner_runs(
-    faces: wp.array[wp.int32], face_id: odt.ArrayNdInt32, n_vertices: int
-) -> tuple[wp.array[wp.int32], wp.array[wp.int32]]:
-    """
-    Sort the vertex under each corner ``3 i + k`` of query ``i``'s face, returning keys and order.
-
-    A query with no face keys its corners ``n_vertices``, past every run a pull reads.
-    """
-    device = faces.device
-    n = face_id.size
-    keys, order = _launch.carve(wp.int32, [6 * n, 6 * n], device)
-    _launch.launch(
-        kernel_metrics.surface_corner_keys,
-        dim=n,
-        inputs=[faces, face_id, n_vertices],
-        outputs=[keys, order],
-        device=device,
-    )
-    return od.array.sort_and_argsort_in_place(keys, order, end_bit=n_vertices.bit_length())
 
 
 def _pull_gather(

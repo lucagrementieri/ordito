@@ -271,28 +271,6 @@ def sphere_band_width(center: wp.vec3, radius: wp.float32) -> wp.float32:
 
 
 @wp.func
-def refined_ball_center(
-    points: wp.array[wp.vec3],
-    a: wp.int32,
-    b: wp.int32,
-    c: wp.int32,
-    center: wp.vec3,
-    radius: wp.float32,
-) -> wp.vec3d:
-    # The float32 ball centre ``center`` of ``a``, ``b`` and ``c``, re-formed in float64 from the
-    # same (exact) float32 coordinates. The side of the triangle is the float32 centre's, read off
-    # the direction from the triangle's centroid to it; the two balls through three points are
-    # mirror images, so that direction cannot be mistaken unless the centre lies in the plane,
-    # where the two coincide. Infinite when the float64 ball does not exist (a triangle whose
-    # circumradius is ``radius`` to within float32 round-off).
-    pa = wp.vec3d(points[a])
-    pb = wp.vec3d(points[b])
-    pc = wp.vec3d(points[c])
-    centroid = (pa + pb + pc) / wp.float64(3.0)
-    return compute_ball_center(pa, pb, pc, wp.vec3d(center) - centroid, wp.float64(radius))
-
-
-@wp.func
 def band_point_inside(
     points: wp.array[wp.vec3],
     center64: wp.vec3d,
@@ -409,7 +387,20 @@ def ball_band_blocks(
             if distance_sq >= inner_sq:
                 if distance_sq < outer_sq:
                     if not refined:
-                        center64 = refined_ball_center(points, a, b, c, center, radius)
+                        # The float32 centre re-formed in float64 from the same (exact) float32
+                        # coordinates. The side of the triangle is the float32 centre's, read off
+                        # the direction from the triangle's centroid to it; the two balls through
+                        # three points are mirror images, so that direction cannot be mistaken
+                        # unless the centre lies in the plane, where the two coincide. Infinite
+                        # when the float64 ball does not exist (a triangle whose circumradius is
+                        # ``radius`` to within float32 round-off).
+                        pa = wp.vec3d(points[a])
+                        pb = wp.vec3d(points[b])
+                        pc = wp.vec3d(points[c])
+                        centroid = (pa + pb + pc) / wp.float64(3.0)
+                        center64 = compute_ball_center(
+                            pa, pb, pc, wp.vec3d(center) - centroid, wp.float64(radius)
+                        )
                         refined = wp.bool(True)
                     if band_point_inside(points, center64, radius, a, b, c, j):
                         return True
@@ -712,7 +703,7 @@ def seed_pair_resting(
     a: wp.int32,
     b: wp.int32,
 ) -> wp.vec3:
-    # The pair test's cheap half (``seed_pair_ball``): the centre of the ball resting on
+    # The seed walk's pair test's cheap half: the centre of the ball resting on
     # ``(p, a, b)`` past the clustering floor between ``a`` and ``b`` and with compatible normals,
     # an ``inf`` centre otherwise. Squared, matching the same vcglib clustering rule as tested in
     # ``candidate_is_viable``; see ``ball_is_empty`` for why one module must not spell one
@@ -727,27 +718,6 @@ def seed_pair_resting(
         return center
     if not is_compatible(points[p], points[a], points[b], normals[p], normals[a], normals[b]):
         return wp.vec3(inf)
-    return center
-
-
-@wp.func
-def seed_pair_ball(
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    grid_id: wp.uint64,
-    radius: wp.float32,
-    min_cluster_sq: wp.float32,
-    p: wp.int32,
-    a: wp.int32,
-    b: wp.int32,
-) -> wp.vec3:
-    # The centre of the ball resting on ``(p, a, b)`` when the pair passes the seed walk's pair
-    # test, an ``inf`` centre when it does not: ``seed_pair_resting`` and no point inside by
-    # distance alone (``ball_holds_point``, a hash-grid walk; the tie rule, ``ball_band_blocks``,
-    # runs once a pair passes).
-    center = seed_pair_resting(points, normals, radius, min_cluster_sq, p, a, b)
-    if center[0] != wp.inf and ball_holds_point(grid_id, points, center, radius, p, a, b):
-        return wp.vec3(float_inf(radius))
     return center
 
 
@@ -779,18 +749,21 @@ def seed_pair_search_serial(
     count: wp.int32,
     resume: wp.int32,
 ) -> wp.int32:
-    # The lowest rank from ``resume`` on whose pair passes ``seed_pair_ball``, ``INT32_MAX``
-    # when none does: the serial loop, for the cpu device's one-lane block.
+    # The lowest rank from ``resume`` on whose pair passes the seed walk's pair test,
+    # ``INT32_MAX`` when none does: the serial loop, for the cpu device's one-lane block. A pair
+    # passes when ``seed_pair_resting`` finds its ball and no point lies inside it by distance
+    # alone (``ball_holds_point``, a hash-grid walk; the tie rule, ``ball_band_blocks``, runs once
+    # a pair passes).
     pairs = count * (count - 1) // 2
     if resume >= pairs:
         return INT32_MAX_CONSTANT
     i0, i1 = seed_pair_at(resume, count)
     rank = resume
     while rank < pairs:
-        center = seed_pair_ball(
-            points, normals, grid_id, radius, min_cluster_sq, q, nbr[i0], nbr[i1]
-        )
-        if center[0] != wp.inf:
+        a = nbr[i0]
+        b = nbr[i1]
+        center = seed_pair_resting(points, normals, radius, min_cluster_sq, q, a, b)
+        if center[0] != wp.inf and not ball_holds_point(grid_id, points, center, radius, q, a, b):
             return rank
         rank += 1
         i1 += 1
@@ -1151,15 +1124,6 @@ def seed_triangles(
 
 
 @wp.func
-def point_is_available(
-    p: wp.int32, point_used: wp.array[wp.bool], boundary_degree: wp.array[wp.int32]
-) -> wp.bool:
-    # Orphan, or still on the advancing front. A used point with no incident boundary edge is
-    # fully interior and can never be pivoted onto again — which is what makes retirement sound.
-    return (not point_used[p]) or boundary_degree[p] > 0
-
-
-@wp.func
 def edge_is_interior(u: wp.int32, v: wp.int32, edges: BpaEdgeTable) -> wp.bool:
     # Manifold guard: an edge already shared by two triangles may not gain a third. One hash probe,
     # where the previous design needed a binary search into a freshly sorted key array.
@@ -1184,7 +1148,9 @@ def candidate_prefilter(
     # squared, since this runs once per point the grid hands back.
     if c == src or c == tgt or c == opp:
         return False
-    if not point_is_available(c, point_used, boundary_degree):
+    # Available: orphan, or still on the advancing front. A used point with no incident boundary
+    # edge is fully interior and can never be pivoted onto again, which makes retirement sound.
+    if point_used[c] and boundary_degree[c] <= 0:
         return False
     p_c = points[c]
     if wp.length_sq(p_c - p_src) < min_cluster_sq:

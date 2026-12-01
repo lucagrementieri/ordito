@@ -3130,7 +3130,17 @@ def _cg_columns(
     """
     n_columns, n = int(rhs.shape[0]), int(rhs.shape[1])
     iteration_cap = maxiter if maxiter is not None else CG_MAXITER_FACTOR * n
-    _require_jacobi_below_float64(matrix, preconditioner, caller)
+    # Only the Jacobi state stores a narrower operator. Checked before any solve rather than where a
+    # state is built: ``"adaptive"`` and ``"auto"`` build theirs only once a Jacobi probe has
+    # failed, after the probe has written ``solution``, and ``"auto"``'s operator test reads
+    # ``float64`` values alone.
+    dtype = matrix.values.dtype
+    if dtype != wp.float64 and not (isinstance(preconditioner, str) and preconditioner == "diag"):
+        named = preconditioner if isinstance(preconditioner, str) else type(preconditioner).__name__
+        raise ValueError(
+            f'{caller}: a {dtype.__name__} operator takes only preconditioner="diag", got '
+            f"{named!r}; pass a float64 operator for another preconditioner."
+        )
     if preconditioner == "auto":
         if not run:
             raise ValueError(
@@ -3210,26 +3220,6 @@ def _cg_columns(
         pooled=True,
     )
     return cast("tuple[int, float, float]", state.solve(rhs.flatten(), solution.flatten()))
-
-
-def _require_jacobi_below_float64(
-    matrix: odt.SparseMatrix, preconditioner: str | SquaredLaplacianPreconditioner, caller: str
-) -> None:
-    """
-    Raise unless ``matrix`` is ``float64`` or ``preconditioner`` is ``"diag"``.
-
-    Only the Jacobi state stores a narrower operator. Checked before any solve rather than where a
-    state is built: ``"adaptive"`` and ``"auto"`` build theirs only once a Jacobi probe has failed,
-    after the probe has written ``solution``, and ``"auto"``'s operator test reads ``float64``
-    values alone.
-    """
-    dtype = matrix.values.dtype
-    if dtype != wp.float64 and not (isinstance(preconditioner, str) and preconditioner == "diag"):
-        named = preconditioner if isinstance(preconditioner, str) else type(preconditioner).__name__
-        raise ValueError(
-            f'{caller}: a {dtype.__name__} operator takes only preconditioner="diag", got '
-            f"{named!r}; pass a float64 operator for another preconditioner."
-        )
 
 
 def _require_preconditioner_name(preconditioner: str, caller: str) -> None:
@@ -3491,43 +3481,35 @@ def _cg_residual_and_tolerance(result: tuple[Any, ...]) -> tuple[float, float]:
     absolute tolerance, one entry per column, and a positive cadence returns their square
     roots as host scalars already reduced to the worst column (``_worst_column``) -- so the
     unwrapping differs and the quantity does not. One readback in the device case when the two
-    arrays are adjacent views of one buffer -- both of this module's solvers lay them out so -- and
-    two otherwise.
+    arrays are adjacent views of one buffer -- both of this module's solvers lay them out so, in
+    either order, so the span covering both is one contiguous array -- and two otherwise.
     """
     _iterations, residual, tolerance = result
     if not isinstance(residual, wp.array):
         return float(residual), float(tolerance)
-    return _worst_column(*_read_pair(residual, tolerance))
-
-
-def _read_pair(
-    first: wp.array[wp.float64], second: wp.array[wp.float64]
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """
-    Read two same-length ``float64`` device arrays back, in one copy when they are adjacent.
-
-    The solvers here return a column's residual and threshold as neighbouring views of one buffer
-    (in either order), so the span covering both is one contiguous array and one readback.
-    """
-    n = int(first.shape[0])
-    first_ptr = first.ptr or 0
-    second_ptr = second.ptr or 0
+    n = int(residual.shape[0])
+    residual_ptr = residual.ptr or 0
+    tolerance_ptr = tolerance.ptr or 0
     itemsize = 8
     if (
-        first.dtype == wp.float64
-        and second.dtype == wp.float64
-        and int(second.shape[0]) == n
-        and first.device == second.device
-        and first.is_contiguous
-        and second.is_contiguous
-        and abs(second_ptr - first_ptr) == n * itemsize
+        residual.dtype == wp.float64
+        and tolerance.dtype == wp.float64
+        and int(tolerance.shape[0]) == n
+        and residual.device == tolerance.device
+        and residual.is_contiguous
+        and tolerance.is_contiguous
+        and abs(tolerance_ptr - residual_ptr) == n * itemsize
     ):
-        low = min(first_ptr, second_ptr)
-        both = read_array(wp.array(ptr=low, shape=(2 * n,), dtype=wp.float64, device=first.device))
-        if first_ptr == low:
-            return both[:n], both[n:]
-        return both[n:], both[:n]
-    return read_array(first), read_array(second)
+        low = min(residual_ptr, tolerance_ptr)
+        # Read back: the stopping test and the warning are host decisions.
+        both = read_array(
+            wp.array(ptr=low, shape=(2 * n,), dtype=wp.float64, device=residual.device)
+        )
+        if residual_ptr == low:
+            return _worst_column(both[:n], both[n:])
+        return _worst_column(both[n:], both[:n])
+    # Read back: as above, in two copies.
+    return _worst_column(read_array(residual), read_array(tolerance))
 
 
 class _AdaptiveCg:
@@ -5560,12 +5542,19 @@ class SquaredLaplacianPreconditioner:
         self._device = factor.values.device
         self._factor = factor
         self._factor_t = factor_t
+        # The stored ratios' maximum, a ``(1,)`` device array: a preconditioner built here, or
+        # refreshed by a pooled state, folds it in the walk that forms them instead.
+        bound = _launch.full(1, -math.inf, dtype=wp.float64, device=ratios.device)
+        if ratios.size > 0:
+            _launch.launch_tiled(
+                kernel_reduce.extrema_1d("max", wp.float64, wp.get_device(ratios.device)),
+                dim=[kernel_reduce.blocks_1d(ratios.size)],
+                inputs=[ratios, bound],
+                block_dim=TILE_1D,
+                device=ratios.device,
+            )
         self._steps = _device_chebyshev_steps(
-            _ratio_bound(ratios),
-            self._n,
-            SQUARED_LAPLACIAN_INTERVAL,
-            SQUARED_LAPLACIAN_DEGREE,
-            squared=True,
+            bound, self._n, SQUARED_LAPLACIAN_INTERVAL, SQUARED_LAPLACIAN_DEGREE, squared=True
         )
         self._narrowed = narrowed
         self._multigrid = None
@@ -6277,28 +6266,6 @@ def _device_chebyshev_steps(
         device=device,
     )
     return steps
-
-
-def _ratio_bound(ratios: wp.array[wp.float64, Any]) -> wp.array[wp.float64]:
-    """
-    Reduce stored per-row ratios to their maximum, a ``(1,)`` device array.
-
-    The bound ``_device_chebyshev_steps`` reads, for ratios a caller wrote itself
-    (``SquaredLaplacianPreconditioner.from_factors``); a preconditioner built here, or refreshed by
-    a pooled state, folds the maximum in the walk that forms them.
-    """
-    device = ratios.device
-    n = ratios.size
-    bound = _launch.full(1, -math.inf, dtype=wp.float64, device=device)
-    if n > 0:
-        _launch.launch_tiled(
-            kernel_reduce.extrema_1d("max", wp.float64, wp.get_device(device)),
-            dim=[kernel_reduce.blocks_1d(n)],
-            inputs=[ratios, bound],
-            block_dim=TILE_1D,
-            device=device,
-        )
-    return bound
 
 
 # ---------------------------------------------------------------------------
@@ -7905,7 +7872,14 @@ class _BlockEigensolver:
         for _ in range(maxiter):
             if self._residuals_pass(tol):
                 return True
-            self._expand()
+            # Precondition the residuals and orthonormalize them and ``P`` against the block,
+            # leaving the search subspace in ``basis[: p + previous]``, ``previous`` its new
+            # directions.
+            p = self._p
+            self._factor.solve(
+                _rows(self._scratch, 2 * p, 3 * p), _rows(self._basis, p, 2 * p), refine=False
+            )
+            self._previous = self._orthonormalize_directions(p + self._previous)
             self._values = self._rayleigh_ritz(self._p + self._previous)
         return self._residuals_pass(tol)
 
@@ -7935,18 +7909,6 @@ class _BlockEigensolver:
         scale = float(np.max(image + np.abs(self._values) * weighted))
         return bool(np.all(error <= tol * scale))
 
-    def _expand(self) -> None:
-        """
-        Precondition the residuals and orthonormalize them and ``P`` against the block.
-
-        Leaves the search subspace in ``basis[: p + previous]``, ``previous`` its new directions.
-        """
-        p = self._p
-        self._factor.solve(
-            _rows(self._scratch, 2 * p, 3 * p), _rows(self._basis, p, 2 * p), refine=False
-        )
-        self._previous = self._orthonormalize_directions(p + self._previous)
-
     def _orthonormalize_directions(self, count: int) -> int:
         """
         Make ``basis[p : p + count]`` ``M``-orthonormal against the block and itself, in place.
@@ -7962,7 +7924,14 @@ class _BlockEigensolver:
         for attempt in range(2):
             for _ in range(2):
                 weights = _block_gram(self._aux, directions)
-                _subtract_block_projection(directions, block, weights, scratch)
+                # ``scratch = directions - weights^T block``.
+                _launch.launch(
+                    kernel_linalg.subtract_block_projection,
+                    dim=scratch.shape,
+                    inputs=[directions, block, weights],
+                    outputs=[scratch],
+                    device=scratch.device,
+                )
                 wp.copy(directions, scratch)
             _diagonal_block_product(self._mass, directions, scratch)
             # Read back: SVQB's eigendecomposition runs on the host, as does the test of how much
@@ -8099,19 +8068,6 @@ def _block_combination(
         inputs=[sources, table],
         outputs=[out],
         device=device,
-    )
-
-
-def _subtract_block_projection(
-    block: odt.ArrayNd, basis: odt.ArrayNd, weights: odt.ArrayNd, out: odt.ArrayNd
-) -> None:
-    """``out = block - weights^T basis``, with ``weights`` already on the device."""
-    _launch.launch(
-        kernel_linalg.subtract_block_projection,
-        dim=out.shape,
-        inputs=[block, basis, weights],
-        outputs=[out],
-        device=out.device,
     )
 
 

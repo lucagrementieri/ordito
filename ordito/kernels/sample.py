@@ -76,23 +76,6 @@ def fibonacci_lattice(
     out_directions[i] = fibonacci_direction(i, count, z_span)
 
 
-@wp.func
-def face_meets_ball(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    f: wp.int32,
-    center: wp.vec3,
-    radius_sq: wp.float32,
-) -> wp.bool:
-    # Whether closed face ``f`` reaches into the closed ball: its closest point to ``center`` lies
-    # within the radius, which holds for a face crossing the ball with every corner (and its
-    # centroid) outside it. The distance is ``float64``, so a face that only grazes the sphere is
-    # decided by the geometry rather than by ``float32`` rounding of the closest point.
-    v0, v1, v2 = face_vertices(vertices, faces, f)
-    d_sq = point_triangle_distance_sq(wp.vec3d(center), wp.vec3d(v0), wp.vec3d(v1), wp.vec3d(v2))
-    return d_sq <= wp.float64(radius_sq)
-
-
 @wp.kernel
 def face_areas_and_vertex_box(
     vertices: wp.array[wp.vec3],
@@ -106,39 +89,27 @@ def face_areas_and_vertex_box(
     # trailing ``chunks_1d(n_vertices)`` threads, the vertices' box folded into packed box ``box``
     # of the same buffer (``reduce.minmax_vec3_chunked``'s layout, seeded ``inf``), so the CDF's
     # total and the box come back in one readback. A non-negative ``radius_sq`` zeroes the area of
-    # every face that does not reach into the ball about ``center`` (``face_meets_ball``), so the
-    # CDF draws from the faces meeting the ball alone; a negative one keeps every face.
+    # every face that does not reach into the ball about ``center``, so the CDF draws from the
+    # faces meeting the ball alone; a negative one keeps every face.
     t = wp.int32(wp.tid())
     n_faces = faces.shape[0] // 3
     if t < n_faces:
         area = face_area(vertices, faces, t)
         if radius_sq >= 0.0:
-            if not face_meets_ball(vertices, faces, t, center, radius_sq):
+            # The closed face reaches into the closed ball when its closest point to ``center``
+            # lies within the radius, which holds for a face crossing the ball with every corner
+            # (and its centroid) outside it. The distance is ``float64``, so a face that only
+            # grazes the sphere is decided by the geometry rather than by ``float32`` rounding of
+            # the closest point.
+            v0, v1, v2 = face_vertices(vertices, faces, t)
+            d_sq = point_triangle_distance_sq(
+                wp.vec3d(center), wp.vec3d(v0), wp.vec3d(v1), wp.vec3d(v2)
+            )
+            if not (d_sq <= wp.float64(radius_sq)):
                 area = wp.float32(0.0)
         out_cdf[t] = area
     else:
         minmax_vec3_chunk(vertices, t - n_faces, out_cdf, box)
-
-
-@wp.func
-def draw_surface_sample(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    cdf: wp.array[wp.float32],
-    total: wp.float32,
-    state: wp.uint32,
-) -> tuple[wp.int32, wp.vec3, wp.vec3]:
-    # One uniform surface sample from the random stream ``state`` starts: its face, its position
-    # and its barycentric coordinates in corner order. ``wp.sample_cdf`` over the *unnormalized*
-    # prefix sum: the same single ``randf`` draw, scaled to ``total`` rather than the cdf divided
-    # by it -- no normalizing pass. The two place a bin edge differently only by float32 rounding,
-    # below the prefix scan's own. ``state`` is this function's copy, advanced in place by the
-    # draws.
-    fi = wp.lower_bound(cdf, wp.randf(state) * total)
-    v0, v1, v2 = face_vertices(vertices, faces, fi)
-    uv = wp.sample_triangle(state)
-    w = 1.0 - uv.x - uv.y
-    return fi, v0 * w + v1 * uv.x + v2 * uv.y, wp.vec3(w, uv.x, uv.y)
 
 
 @wp.kernel
@@ -162,14 +133,21 @@ def sample_surface(
     # ``out_flags`` receives a 0/1 flag for whether the point lies in the closed ball of
     # ``radius_sq`` about ``center``: drawn from the CDF of the faces meeting the ball
     # (``face_areas_and_vertex_box``), the flagged samples are uniform over the surface inside it.
+    #
+    # The face is ``wp.sample_cdf`` over the *unnormalized* prefix sum: the same single ``randf``
+    # draw, scaled to ``total`` rather than the cdf divided by it -- no normalizing pass. The two
+    # place a bin edge differently only by float32 rounding, below the prefix scan's own.
     tid = wp.int32(wp.tid())
-    fi, point, barycentric = draw_surface_sample(
-        vertices, faces, cdf, total, wp.rand_init(seed, first + tid)
-    )
+    state = wp.rand_init(seed, first + tid)
+    fi = wp.lower_bound(cdf, wp.randf(state) * total)
+    v0, v1, v2 = face_vertices(vertices, faces, fi)
+    uv = wp.sample_triangle(state)
+    w = 1.0 - uv.x - uv.y
+    point = v0 * w + v1 * uv.x + v2 * uv.y
     out_face_indices[tid] = fi
     out_points[tid] = point
     if out_barycentric.shape[0] > 0:
-        out_barycentric[tid] = barycentric
+        out_barycentric[tid] = wp.vec3(w, uv.x, uv.y)
     if out_flags.shape[0] > 0:
         out_flags[tid] = wp.where(wp.length_sq(point - center) <= radius_sq, 1, 0)
 
@@ -182,8 +160,8 @@ def surface_centroid_apex(
     out_volumes: wp.array[wp.float32],
 ) -> None:
     # The area-weighted surface centroid ``sample.sample_volume`` fans its tetrahedra from, in one
-    # launch: each block folds the ``triangles.face_area_weighted_centroid`` sums (components 0-2)
-    # and areas (component 3) of its faces (``triangles.block_area_weighted_centroid_sum``) into
+    # launch: each block folds the area-weighted barycentre sums (components 0-2) and areas
+    # (component 3) of its faces (``triangles.block_area_weighted_centroid_sum``) into
     # its row of a ``_launch.block_partials``-layout buffer of width 1; the block drawing the last
     # ticket adds the rows in a fixed order and writes the centroid (all-NaN for zero area, as
     # ``measures.surface_centroid`` returns) and the area into slot 0. Always the fixed-order
@@ -334,13 +312,6 @@ POISSON_STATE_SIZE = 7
 FLOOR_ITEMS_PER_BLOCK = 256
 
 
-@wp.func
-def alive_negated_weight(weight: wp.float32, alive: wp.int32) -> wp.float32:
-    # The sort key of the round's weight floor: ascending order of ``-weight`` over the alive
-    # points, the deleted ones pushed past the end.
-    return wp.where(alive != 0, -weight, FLOAT32_INF_CONSTANT)
-
-
 @wp.kernel
 def alive_negated_weight_keys(
     weights: wp.array[wp.float32],
@@ -350,9 +321,10 @@ def alive_negated_weight_keys(
 ) -> None:
     # A round's sort keys and the identity payload (the CPU device's floor, and the terminal
     # round's order), written straight into the leading halves of the radix sort's double-width
-    # buffers (the upper halves are its scratch).
+    # buffers (the upper halves are its scratch). The key is the ascending order of ``-weight``
+    # over the alive points, the deleted ones pushed past the end.
     i = wp.int32(wp.tid())
-    out_keys[i] = alive_negated_weight(weights[i], alive[i])
+    out_keys[i] = wp.where(alive[i] != 0, -weights[i], FLOAT32_INF_CONSTANT)
     out_order[i] = i
 
 
@@ -362,43 +334,6 @@ def close_poisson_books(state: wp.array[wp.int32]) -> None:
     # maxima count is re-armed for this round's ``find_local_maxima``.
     state[POISSON_ALIVE] = state[POISSON_ALIVE] - state[POISSON_MAXIMA]
     state[POISSON_MAXIMA] = 0
-
-
-@wp.func
-def floor_digit_bin(
-    weight: wp.float32, alive: wp.int32, prefix: wp.uint32, shift: wp.int32, width: wp.int32
-) -> wp.int32:
-    # The bin a point counts into in the floor pass taking ``width`` bits at ``shift`` of its
-    # ordered key (``reduce.radix_select_bin``), or ``-1``: a dead point (keyed past every alive
-    # one, and the rank sought is below the alive count), or one whose key lacks the digits
-    # selected so far. The first pass (``shift + width == 32``) matches no prefix: ``state`` still
-    # holds the previous round's floor there.
-    if alive == 0:
-        return -1
-    selected = wp.where(shift + width == 32, wp.uint64(0), wp.uint64(prefix))
-    return radix_select_bin(wp.uint64(ordered_float_bits(-weight)), selected, shift, width)
-
-
-@wp.func
-def append_floor_digit(
-    lane: wp.int32,
-    count: wp.int32,
-    shift: wp.int32,
-    width: wp.int32,
-    hist: wp.array[wp.int32],
-    state: wp.array[wp.int32],
-) -> None:
-    # A pass's last word, every lane of the block that counted last: the digit holding the rank
-    # still sought (the ``excess``-th smallest key's in the first pass, read off the stepped alive
-    # count), appended to the selected prefix, and the rank left within it.
-    first_pass = shift + width == 32
-    rank = wp.where(first_pass, state[POISSON_ALIVE] - count - 1, state[POISSON_RANK])
-    digit, within, _run = radix_select_digit(lane, rank, hist)
-    if lane == 0:
-        prefix = wp.uint32(state[POISSON_PREFIX])
-        above = wp.where(first_pass, wp.uint32(0), prefix << wp.uint32(width))
-        state[POISSON_PREFIX] = wp.cast(above | wp.uint32(digit), wp.int32)
-        state[POISSON_RANK] = within
 
 
 @wp.kernel
@@ -413,23 +348,38 @@ def floor_digit(
     state: wp.array[wp.int32],
 ) -> None:
     # One digit of the round's weight floor on CUDA, ``width`` bits at ``shift`` of the ordered
-    # key: every point ``floor_digit_bin`` counts goes into its bin (peers pooled: the keys crowd a
-    # few bins), and the last block, whose reads see every block's adds, appends the digit. Lane 0
-    # of block 0 of the first pass first closes the previous round's books, which the last block's
-    # rank reads.
+    # key: every counted point goes into its bin (peers pooled: the keys crowd a few bins), and the
+    # last block, whose reads see every block's adds, appends the digit. Lane 0 of block 0 of the
+    # first pass first closes the previous round's books, which the last block's rank reads.
     block, lane = wp.tid()
-    if shift + width == 32 and block == 0 and lane == 0:
+    first_pass = shift + width == 32
+    if first_pass and block == 0 and lane == 0:
         close_poisson_books(state)
     prefix = wp.uint32(state[POISSON_PREFIX])
+    # The first pass matches no prefix: ``state`` still holds the previous round's floor there.
+    selected = wp.where(first_pass, wp.uint64(0), wp.uint64(prefix))
     n = weights.shape[0]
     offset, items = block_chunk(n, block, FLOOR_ITEMS_PER_BLOCK)
     for t in range(offset + lane, offset + items, wp.block_dim()):
-        b = floor_digit_bin(weights[t], alive[t], prefix, shift, width)
+        # A point's bin in this pass (``reduce.radix_select_bin``), or ``-1``: a dead point (keyed
+        # past every alive one, and the rank sought is below the alive count), or one whose key
+        # lacks the digits selected so far.
+        b = wp.int32(-1)
+        if alive[t] != 0:
+            b = radix_select_bin(wp.uint64(ordered_float_bits(-weights[t])), selected, shift, width)
         if b >= 0:
             peer_counted_add(hist, b)
     n_blocks = (n + FLOOR_ITEMS_PER_BLOCK - 1) // FLOOR_ITEMS_PER_BLOCK
     if last_atomic_block(lane, ticket, n_blocks) != 0:
-        append_floor_digit(lane, count, shift, width, hist, state)
+        # The pass's last word, every lane of the block that counted last: the digit holding the
+        # rank still sought (the ``excess``-th smallest key's in the first pass, read off the
+        # stepped alive count), appended to the selected prefix, and the rank left within it.
+        rank = wp.where(first_pass, state[POISSON_ALIVE] - count - 1, state[POISSON_RANK])
+        digit, within, _run = radix_select_digit(lane, rank, hist)
+        if lane == 0:
+            above = wp.where(first_pass, wp.uint32(0), prefix << wp.uint32(width))
+            state[POISSON_PREFIX] = wp.cast(above | wp.uint32(digit), wp.int32)
+            state[POISSON_RANK] = within
 
 
 @wp.kernel

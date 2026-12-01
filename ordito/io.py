@@ -215,27 +215,16 @@ def save_mesh(mesh: Trimesh, path: str | Path) -> None:
     ```
     """
     tm = _import_trimesh()
+    from trimesh.visual import ColorVisuals, TextureVisuals
+
     path = Path(path)
     suffix = path.suffix.lower()
     holds = _FORMAT_VISUALS.get(suffix, frozenset())
     # Readbacks: trimesh writes from host arrays, so the whole mesh comes back once.
     vertices_np = read_array(mesh.vertices)
     faces_np = read_array(mesh.faces).reshape(-1, 3)
-    visual = _export_visual(mesh, holds, suffix)
-    mesh_tm = tm.Trimesh(vertices_np, faces_np, visual=visual, process=False)
-    options: dict[str, Any] = {"mtl_name": f"{path.stem}.mtl"} if suffix == ".obj" else {}
-    mesh_tm.export(path, **options)
-
-
-def _export_visual(mesh: Trimesh, holds: frozenset[str], suffix: str) -> object:
-    """
-    Build the trimesh visual of what ``mesh`` writes to a format holding ``holds``, warning on loss.
-
-    One visual a file: a texture (UVs and the material) when the mesh has UVs the format holds,
-    else colours, vertex colours before face colours.
-    """
-    from trimesh.visual import ColorVisuals, TextureVisuals
-
+    # One visual a file: a texture (UVs and the material) when the mesh has UVs the format holds,
+    # else colours, vertex colours before face colours; what the format cannot hold is warned of.
     uv, material = mesh.uv, mesh.material
     vertex_colors, face_colors = mesh.vertex_colors, mesh.face_colors
     lost: list[str] = []
@@ -277,9 +266,11 @@ def _export_visual(mesh: Trimesh, holds: frozenset[str], suffix: str) -> object:
         warnings.warn(
             f"not written to the {suffix or 'suffix-less'} file: {'; '.join(lost)}",
             UserWarning,
-            stacklevel=3,
+            stacklevel=2,
         )
-    return visual
+    mesh_tm = tm.Trimesh(vertices_np, faces_np, visual=visual, process=False)
+    options: dict[str, Any] = {"mtl_name": f"{path.stem}.mtl"} if suffix == ".obj" else {}
+    mesh_tm.export(path, **options)
 
 
 def _material_to_trimesh(material: Material) -> PBRMaterial:

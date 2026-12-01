@@ -433,16 +433,6 @@ def oriented_box_seed_chains(
         )
 
 
-@wp.func
-def chain_frame(state: wp.array2d[wp.float32], chain: wp.int32) -> wp.mat33:
-    """Return the frame a ``write_chain_state`` row holds: the chain's base."""
-    frame = wp.mat33()
-    for r in range(3):
-        for c in range(3):
-            frame[r, c] = state[chain, 7 + 3 * r + c]
-    return frame
-
-
 @wp.kernel
 def oriented_box_select_chains(
     corners: wp.array[wp.float32],
@@ -485,7 +475,11 @@ def oriented_box_select_chains(
             lane_row = base + k
     best_loss, best_row = block_argmin(lane_loss, lane_row)
     improved = best_row >= 0 and best_loss < chain_state[chain, 0]
-    frame = chain_frame(chain_state, chain)
+    # The chain's base: the frame its ``write_chain_state`` row holds.
+    frame = wp.mat33()
+    for r in range(3):
+        for q in range(3):
+            frame[r, q] = chain_state[chain, 7 + 3 * r + q]
     if improved:
         frame = axes[best_row]
     if lane == 0:

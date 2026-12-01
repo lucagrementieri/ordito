@@ -569,7 +569,10 @@ def crop_points(
     ```
     """
     device = points.device
-    inclusive, n_kept = _scanned_box_flags(points, min_bound, max_bound, rotation)
+    # The inside-the-box flags, scanned in place, so one compaction writes the kept points and
+    # their indices together. One 4-byte tail read: the count sizes every output.
+    inclusive = _box_flags(points, min_bound, max_bound, rotation)
+    n_kept = scan_count(inclusive) if inclusive.size > 0 else 0
     kept = _launch.empty(n_kept, dtype=wp.vec3, device=device)
     indices = _launch.empty(n_kept, dtype=wp.int32, device=device)
     if n_kept > 0:
@@ -743,21 +746,6 @@ def _box_indices(
 ) -> wp.array[wp.int32]:
     """Ascending indices of the points inside the box: the index forms' shared body."""
     return od.array.flatnonzero_in_place(_box_flags(points, min_bound, max_bound, rotation))
-
-
-def _scanned_box_flags(
-    points: wp.array[wp.vec3], min_bound: wp.vec3, max_bound: wp.vec3, rotation: wp.mat33 | None
-) -> tuple[wp.array[wp.int32], int]:
-    """
-    Inclusive scan of the inside-the-box flags, scanned in place, and the count inside.
-
-    For ``crop_points``, whose one compaction writes the kept points and their indices together.
-    """
-    inclusive = _box_flags(points, min_bound, max_bound, rotation)
-    if inclusive.size == 0:
-        return inclusive, 0
-    # One 4-byte tail read: the count sizes every output.
-    return inclusive, scan_count(inclusive)
 
 
 def _box_flags(

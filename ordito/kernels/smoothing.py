@@ -115,12 +115,6 @@ def edge_cotan_add(
     )
 
 
-@wp.func
-def clamp_cotan(w: wp.float32) -> wp.float32:
-    # The summed cotangent edge weight is clamped: a degenerate edge gives arbitrarily high cot.
-    return wp.clamp(w, wp.float32(-1.0), wp.float32(10.0))
-
-
 # The region solves never assemble a weight *matrix*. Everything they read of the connectivity is
 # the vertex -> unique-edge incidence (``incident_edge_counts`` / ``scatter_incident_edges``, then
 # ``array.sort_segments``), built once per region pair, and the per-solve weights stay a per-edge
@@ -181,10 +175,11 @@ def incident_neighbor(unique_edges: wp.array2d[wp.int32], e: wp.int32, v: wp.int
 @wp.func
 def edge_weight(weights: wp.array[wp.float32], e: wp.int32, unit: wp.int32) -> wp.float64:
     # The weight of unique edge ``e``: ``1`` for unit weights (no array is passed), else its
-    # clamped cotangent. ``unit`` is warp-uniform.
+    # clamped cotangent (a degenerate edge gives an arbitrarily high one). ``unit`` is
+    # warp-uniform.
     if unit != wp.int32(0):
         return wp.float64(1.0)
-    return wp.float64(clamp_cotan(weights[e]))
+    return wp.float64(wp.clamp(weights[e], wp.float32(-1.0), wp.float32(10.0)))
 
 
 @wp.func
@@ -468,7 +463,7 @@ def write_factor_pair(
 
 
 # Free-vertex rings, counted from the rim, that ``smooth_region``'s V-cycle form lifts
-# (``rim_distance_level``, ``rim_lift``).
+# (``rim_distance_level``, ``normal_equations_setup``'s rim lift).
 RIM_RINGS = 32
 
 
@@ -505,15 +500,6 @@ def rim_distance_level(
         if reached:
             out_distance[ri] = level
             return
-
-
-@wp.func
-def rim_lift(rim: wp.float64, decay: wp.float64, distance: wp.int32) -> wp.float64:
-    # The diagonal lift, in units of ``D``, of a free vertex ``distance`` rings from the rim:
-    # ``rim`` on the first ring, times ``decay`` every ring after, none past ``RIM_RINGS`` (``0``).
-    if distance <= wp.int32(0):
-        return wp.float64(0.0)
-    return rim * wp.pow(decay, wp.float64(distance - wp.int32(1)))
 
 
 @wp.kernel
@@ -571,7 +557,7 @@ def normal_equations_setup(
     #   goes into ``out_factor`` and ``D_i`` (``1`` on an invalid row) into ``out_ratios``; see
     #   ``write_factor_pair``. The shift makes the matrix definite on a free component no fixed
     #   vertex touches, where ``L_ff`` itself is singular. A free vertex near the rim also adds
-    #   ``rim_lift`` times ``D_i``, from its ``rim_distance``: ``M^T M`` holds the rim's own rows,
+    #   a rim lift times ``D_i``, from its ``rim_distance``: ``M^T M`` holds the rim's own rows,
     #   which clamp the surface across the rim where ``L_ff``'s square alone only pins it, and a
     #   stiffened band along the rim stands in for them in the preconditioner.
     #
@@ -593,7 +579,12 @@ def normal_equations_setup(
     if laplacian_form != wp.int32(0):
         lift = laplacian_shift
     if rim_distance.shape[0] > 0:
-        lift += rim_lift(laplacian_rim, laplacian_rim_decay, rim_distance[ri])
+        # The rim lift, in units of ``D``, of a free vertex ``rim_distance`` rings from the rim:
+        # ``laplacian_rim`` on the first ring, times the decay every ring after, none past
+        # ``RIM_RINGS`` (distance ``0``).
+        rim_rings = rim_distance[ri]
+        if rim_rings > wp.int32(0):
+            lift += laplacian_rim * wp.pow(laplacian_rim_decay, wp.float64(rim_rings - wp.int32(1)))
     diagonal_value = sum_i * (one + lift)
     ax = wp.float64(0.0)
     ay = wp.float64(0.0)
@@ -1248,17 +1239,6 @@ def scatter_free_positions(
     out_narrowed[v] = to_vec3(position)
 
 
-@wp.func
-def rescale_about_center(position: wp.vec3d, center: wp.vec3d, scale: wp.float64) -> wp.vec3d:
-    # (position - center) * scale + center: a uniform rescale about an arbitrary fixed point
-    # rather than the origin. ``smoothing._VolumeConstraint`` needs this, not a bare
-    # multiply, because the mesh being smoothed is rarely centred at the origin and
-    # ``trimesh.smoothing.filter_laplacian`` rescales about the mesh's own (fixed, initial) centre
-    # of mass -- multiplying by ``scale`` alone silently translates the whole mesh on every pass
-    # whenever the two points differ, and the error compounds with the iteration count.
-    return (position - center) * scale + center
-
-
 @wp.kernel
 def volume_rescale_parameters(
     volume_current: wp.array[wp.float64],
@@ -1313,7 +1293,13 @@ def rescaled_to_volume(state: wp.array[wp.float64], position: wp.vec3d) -> wp.ve
     scale = state[0]
     if scale == wp.float64(0.0):
         return position
-    return rescale_about_center(position, wp.vec3d(state[1], state[2], state[3]), scale)
+    # A uniform rescale about the centre, not the origin: the mesh being smoothed is rarely centred
+    # at the origin and ``trimesh.smoothing.filter_laplacian`` rescales about the mesh's own
+    # (fixed, initial) centre of mass -- multiplying by ``scale`` alone silently translates the
+    # whole mesh on every pass whenever the two points differ, and the error compounds with the
+    # iteration count.
+    center = wp.vec3d(state[1], state[2], state[3])
+    return (position - center) * scale + center
 
 
 @wp.kernel
@@ -1330,17 +1316,6 @@ def rescale_to_volume_narrowed(
     # ``rescale_to_volume`` on a pass's last iterate, narrowed to ``float32`` as it is written.
     v = wp.int32(wp.tid())
     out_positions[v] = to_vec3(rescaled_to_volume(state, positions[v]))
-
-
-@wp.func
-def mut_dif_step(
-    v_prev: wp.vec3d, lv: wp.vec3d, adil: wp.float64, mean_adil: wp.float64, lamb: wp.float64
-) -> wp.vec3d:
-    # v' = v + lamber * (L.v - v), lamber = max(0.2 * lamb, min(1.0, lamb * adil / mean_adil)).
-    # Not ``wp.clamp``: the two differ once ``0.2 * lamb > 1``, and this nesting order is the one
-    # trimesh's ``filter_mut_dif_laplacian`` uses (``np.maximum(..., np.minimum(...))``).
-    lamber = wp.max(wp.float64(0.2) * lamb, wp.min(wp.float64(1.0), lamb * adil / mean_adil))
-    return wp.lerp(v_prev, lv, lamber)
 
 
 # Each of the five kernels below fuses ``kernels/laplacian.operator_row`` with the step that
@@ -1360,20 +1335,6 @@ def mut_dif_step(
 def diffused_value(position: wp.vec3d, lv: wp.vec3d, coeff: wp.float64) -> wp.vec3d:
     # A ``diffuse_vec3_pass`` row's value from its position and ``(L v)_i``.
     return wp.lerp(position, lv, coeff)
-
-
-@wp.func
-def diffused_row(
-    offsets: wp.array[wp.int32],
-    columns: wp.array[wp.int32],
-    values: wp.array[wp.float32],
-    positions: wp.array[Any],
-    coeff: wp.float64,
-    i: wp.int32,
-) -> wp.vec3d:
-    # Row ``i`` of a ``diffuse_vec3_pass``, before the store's narrowing.
-    lv = operator_row(offsets, columns, values, positions, i)
-    return diffused_value(wp.vec3d(positions[i]), lv, coeff)
 
 
 @wp.func
@@ -1403,20 +1364,6 @@ def graph_sharpened_value(position: wp.vec3d, gv: wp.vec3d, weight: wp.float64) 
     return position - weight * gv
 
 
-@wp.func
-def graph_sharpened_row(
-    offsets: wp.array[wp.int32],
-    columns: wp.array[wp.int32],
-    values: wp.array[wp.float32],
-    positions: wp.array[Any],
-    weight: wp.float64,
-    i: wp.int32,
-) -> wp.vec3d:
-    # Row ``i`` of a ``graph_sharpen_pass``, before the store's narrowing.
-    gv = operator_row(offsets, columns, values, positions, i)
-    return graph_sharpened_value(wp.vec3d(positions[i]), gv, weight)
-
-
 # ``vec3_passes_serial``'s pass kinds: the row of ``diffuse_vec3_pass``,
 # ``neighborhood_average_pass`` or ``graph_sharpen_pass``.
 PASS_DIFFUSE = 0
@@ -1434,12 +1381,13 @@ def vec3_pass_row(
     coeff: wp.float64,
     i: wp.int32,
 ) -> wp.vec3d:
-    # Row ``i`` of the pass ``kind`` names, through the pass kernel's own row function.
+    # Row ``i`` of the pass ``kind`` names, before the store's narrowing.
     if kind == PASS_NEIGHBORHOOD_AVERAGE:
         return neighborhood_averaged_row(offsets, columns, values, positions, i)
+    lv = operator_row(offsets, columns, values, positions, i)
     if kind == PASS_GRAPH_SHARPEN:
-        return graph_sharpened_row(offsets, columns, values, positions, coeff, i)
-    return diffused_row(offsets, columns, values, positions, coeff, i)
+        return graph_sharpened_value(wp.vec3d(positions[i]), lv, coeff)
+    return diffused_value(wp.vec3d(positions[i]), lv, coeff)
 
 
 @wp.func
@@ -1619,7 +1567,8 @@ def umbrella_diffuse_pass(
     # par; each entry's length and division, not its gather, bound the walk.
     #
     # ``weights``, when not empty, scales vertex ``i``'s step by its clamped ``region_step_weight``
-    # (``smoothing._region_weights``): a localized pass, a weight-0 vertex left exactly in place.
+    # (``smoothing.filter_taubin``'s step weights): a localized pass, a weight-0 vertex left exactly
+    # in place.
     i = wp.int32(wp.tid())
     start = offsets[i]
     end = offsets[i + 1]
@@ -2064,19 +2013,6 @@ FLOAT32_ROUNDING = wp.float64(1.1920929e-07)
 
 
 @wp.func
-def mut_dif_adil_rounding(position: wp.vec3d, adil: wp.float64) -> wp.float64:
-    # This vertex's term of the mean coefficient's rounding sensitivity: ``adil`` is ``1/r`` with
-    # ``r`` the normal residual, so an input rounding ``delta`` of the position moves it by
-    # ``adil^2 delta``. Summed over vertices and divided by the sum of ``adil`` it is the relative
-    # uncertainty of the mean every step divides by, which a residual near zero (a saddle, an
-    # inflection) makes large.
-    delta = FLOAT32_ROUNDING * wp.max(
-        wp.abs(position[0]), wp.max(wp.abs(position[1]), wp.abs(position[2]))
-    )
-    return adil * adil * delta
-
-
-@wp.func
 def mut_dif_adil_row(
     i: wp.int32,
     lv: wp.vec3d,
@@ -2089,7 +2025,15 @@ def mut_dif_adil_row(
     out_lv[i] = lv
     position = wp.vec3d(positions[i])
     adil = mut_dif_adil(normals[i], position, lv)
-    return wp.vec2d(adil, mut_dif_adil_rounding(position, adil))
+    # The row's term of the mean coefficient's rounding sensitivity: ``adil`` is ``1/r`` with ``r``
+    # the normal residual, so an input rounding ``delta`` of the position moves it by
+    # ``adil^2 delta``. Summed over vertices and divided by the sum of ``adil`` it is the relative
+    # uncertainty of the mean every step divides by, which a residual near zero (a saddle, an
+    # inflection) makes large.
+    delta = FLOAT32_ROUNDING * wp.max(
+        wp.abs(position[0]), wp.max(wp.abs(position[1]), wp.abs(position[2]))
+    )
+    return wp.vec2d(adil, adil * adil * delta)
 
 
 @wp.kernel
@@ -2104,7 +2048,7 @@ def mut_dif_adil_pass(
     out_adil_sum: wp.array[wp.float64],
 ) -> None:
     # ``out_adil_sum`` holds a ``(coefficients, rounding sensitivity)`` row per block
-    # (``mut_dif_adil_rounding``), which the last block adds in a fixed order into slots 0 and 1
+    # (``mut_dif_adil_row``), which the last block adds in a fixed order into slots 0 and 1
     # (``store_block_sum``), so the mean every step divides by repeats bit for bit on CUDA.
     # Applies the operator row and folds each vertex's ``mut_dif_adil`` straight into the mean's
     # sum: ``MUT_DIF_ROWS_PER_BLOCK`` rows per block, lane-strided by ``wp.block_dim()`` (so the
@@ -2169,7 +2113,8 @@ def mut_dif_step_scaled(
     out_probe: wp.array[wp.vec3d],
     out_sensitivity: wp.array[wp.float64],
 ) -> None:
-    # ``mut_dif_step`` with the mean coefficient read from a device scalar (adil_sum[0] * inv_n),
+    # The step ``v' = v + lamber * (L.v - v)``, ``lamber`` formed below, with the mean coefficient
+    # ``mean_adil`` read from a device scalar (adil_sum[0] * inv_n),
     # so the smoothing loop never synchronises with the host. A real kernel rather than wp.map:
     # the length-1 ``adil_sum`` is a uniform argument, which wp.map cannot broadcast.
     #
@@ -2188,30 +2133,14 @@ def mut_dif_step_scaled(
         wp.atomic_max(out_sensitivity, 0, adil_sum[1] / adil_sum[0])
     position = wp.vec3d(positions[i])
     row = lv[i]
-    stepped = mut_dif_step(position, row, mut_dif_adil(normals[i], position, row), mean_adil, lamb)
+    adil = mut_dif_adil(normals[i], position, row)
+    # Not ``wp.clamp``: the two differ once ``0.2 * lamb > 1``, and this nesting order is the one
+    # trimesh's ``filter_mut_dif_laplacian`` uses (``np.maximum(..., np.minimum(...))``).
+    lamber = wp.max(wp.float64(0.2) * lamb, wp.min(wp.float64(1.0), lamb * adil / mean_adil))
+    stepped = wp.lerp(position, row, lamber)
     out_next[i] = out_next.dtype(stepped)
     if out_probe.shape[0] > 0:
         out_probe[i] = add_scaled_normal(stepped, normals[i], mut_dif_probe_step(area_max))
-
-
-@wp.func
-def mut_dif_volume_slope(
-    volume_base: wp.array[wp.float64], volume_probe: wp.array[wp.float64], eps: wp.float64
-) -> wp.float64:
-    # The finite-difference slope d(offset)/d(volume), calibrated once from the first pass's
-    # volume and the volume of the same mesh offset by ``eps`` along its normals. Formed here rather
-    # than on the host because the only reason to read the two volumes back was to divide them --
-    # one pipeline drain per calibration, and the correction below needs them on the device anyway.
-    #
-    # A zero denominator means the probe displacement did not change the volume at all (a mesh with
-    # no faces, or normals orthogonal to every face), and the host version this replaces answered
-    # that with a slope of exactly zero rather than an infinity. So does this -- as a branch and
-    # not a ``wp.where``, which evaluates both arms and would divide by the zero before discarding
-    # the result.
-    delta = volume_probe[0] - volume_base[0]
-    if delta == wp.float64(0.0):
-        return wp.float64(0.0)
-    return eps / delta
 
 
 @wp.kernel
@@ -2236,13 +2165,21 @@ def mut_dif_volume_correct(
     # degenerate mesh as well as on an ordinary one, which is the property that matters.
     #
     # The first pass (``calibrate != 0``, warp-uniform) calibrates the slope itself: every thread
-    # forms it from the two device volumes (``mut_dif_volume_slope``) rather than reading it, and
-    # thread 0 keeps it in ``slope`` for the later passes -- one division per thread against a
-    # ``dim=1`` launch, the ``damped_inverse_diagonal`` trade.
+    # forms it from the two device volumes rather than reading it, and thread 0 keeps it in
+    # ``slope`` for the later passes -- one division per thread against a ``dim=1`` launch, the
+    # ``damped_inverse_diagonal`` trade. The slope d(offset)/d(volume) is the finite difference
+    # between the first pass's volume and that of the same mesh offset by ``mut_dif_probe_step``
+    # along its normals, formed here because the only reason to read the two volumes back was to
+    # divide them. A zero denominator means the probe displacement did not change the volume at
+    # all (a mesh with no faces, or normals orthogonal to every face), and the slope is exactly
+    # zero rather than an infinity -- a branch, not a ``wp.where``, which evaluates both arms and
+    # would divide by the zero before discarding the result.
     v = wp.int32(wp.tid())
     s = wp.float64(0.0)
     if calibrate != 0:
-        s = mut_dif_volume_slope(volume_current, volume_probe, mut_dif_probe_step(area_max))
+        delta = volume_probe[0] - volume_current[0]
+        if delta != wp.float64(0.0):
+            s = mut_dif_probe_step(area_max) / delta
         if v == 0:
             slope[0] = s
     else:
@@ -2997,17 +2934,6 @@ def solved_normal(solution: wp.array2d[wp.float64], f: wp.int32) -> wp.vec3:
     return wp.normalize(column_vec3(solution, f))
 
 
-@wp.func
-def mumford_shah_edge_indicator(
-    a: wp.vec3, b: wp.vec3, gamma: wp.float32, beta: wp.float32
-) -> wp.float32:
-    # The edge indicator's closed form (eq. 20 without its smoothness term): ``rho / (rho + 2 gamma
-    # |a - b|^2)``, ``rho = beta / (2 epsilon)``. Near 1 where the two normals agree, near 0 across
-    # a crease. Symmetric in ``a`` and ``b`` bit for bit, so both faces of an edge read one value.
-    rho = beta / (wp.float32(2.0) * MUMFORD_SHAH_EPSILON)
-    return rho / (rho + wp.float32(2.0) * gamma * wp.length_sq(a - b))
-
-
 @wp.kernel
 def mumford_shah_face_values(
     offsets: wp.array[wp.int32],
@@ -3024,8 +2950,10 @@ def mumford_shah_face_values(
 ) -> None:
     # Row ``f`` of the face system (eq. 19): ``n_f + sum_e w_e (n_f - n_r) = n0_f`` over the faces
     # ``r`` across ``f``'s edges, ``w_e = gamma |e| v_e^2 * 2 / (P_f + P_r)``. The indicator ``v_e``
-    # is 1 on the first solve and otherwise ``mumford_shah_edge_indicator`` of the previous solve's
-    # normals.
+    # is 1 on the first solve and otherwise the closed form of eq. 20 without its smoothness term,
+    # ``rho / (rho + 2 gamma |n_f - n_r|^2)``, ``rho = beta / (2 epsilon)``, over the previous
+    # solve's normals: near 1 where the two normals agree, near 0 across a crease, and symmetric in
+    # the pair bit for bit, so both faces of an edge read one value.
     #
     # ``P`` is a face's perimeter. The weight takes the pair's mean perimeter, so it is symmetric in
     # ``(f, r)`` and the system symmetric positive definite, as ``method="meshlib"``'s reference
@@ -3045,8 +2973,12 @@ def mumford_shah_face_values(
             if pair_perimeter > wp.float32(0.0):
                 indicator = wp.float32(1.0)
                 if first == 0:
-                    indicator = mumford_shah_edge_indicator(
-                        normal, solved_normal(solution, mate // 3), gamma, beta
+                    rho = beta / (wp.float32(2.0) * MUMFORD_SHAH_EPSILON)
+                    indicator = rho / (
+                        rho
+                        + wp.float32(2.0)
+                        * gamma
+                        * wp.length_sq(normal - solved_normal(solution, mate // 3))
                     )
                 weight = (
                     gamma
@@ -3141,23 +3073,6 @@ def columns_to_vec3(columns: wp.array2d[wp.float64], out_values: wp.array[wp.vec
     out_values[i] = column_vec3(columns, i)
 
 
-@wp.func
-def collapse_to_line(p0: wp.vec3, p1: wp.vec3, p2: wp.vec3) -> tuple[wp.vec3, wp.vec3, wp.vec3]:
-    # The degenerate triangle nearest ``(p0, p1, p2)`` with the same centroid: every corner
-    # projected onto the line through the centroid toward the corner farthest from it (the first
-    # of equally far ones).
-    c = (p0 + p1 + p2) / wp.float32(3.0)
-    far = p0 - c
-    far_sq = wp.length_sq(far)
-    if wp.length_sq(p1 - c) > far_sq:
-        far = p1 - c
-        far_sq = wp.length_sq(far)
-    if wp.length_sq(p2 - c) > far_sq:
-        far = p2 - c
-    d = wp.normalize(far)
-    return (c + d * wp.dot(d, p0 - c), c + d * wp.dot(d, p1 - c), c + d * wp.dot(d, p2 - c))
-
-
 @wp.kernel
 def project_to_target_normals(
     solution: wp.array2d[wp.float64],
@@ -3181,7 +3096,24 @@ def project_to_target_normals(
     q1 = p1 - n * wp.dot(n, p1 - c)
     q2 = p2 - n * wp.dot(n, p2 - c)
     if wp.dot(n, wp.cross(q1 - q0, q2 - q0)) < wp.float32(0.0):
-        q0, q1, q2 = collapse_to_line(q0, q1, q2)
+        # The degenerate triangle nearest ``(q0, q1, q2)`` with the same centroid: every corner
+        # projected onto the line through the centroid toward the corner farthest from it (the
+        # first of equally far ones).
+        cq = (q0 + q1 + q2) / wp.float32(3.0)
+        far = q0 - cq
+        far_sq = wp.length_sq(far)
+        if wp.length_sq(q1 - cq) > far_sq:
+            far = q1 - cq
+            far_sq = wp.length_sq(far)
+        if wp.length_sq(q2 - cq) > far_sq:
+            far = q2 - cq
+        axis = wp.normalize(far)
+        r0 = cq + axis * wp.dot(axis, q0 - cq)
+        r1 = cq + axis * wp.dot(axis, q1 - cq)
+        r2 = cq + axis * wp.dot(axis, q2 - cq)
+        q0 = r0
+        q1 = r1
+        q2 = r2
     d0 = wp.vec3d(q0 - q1)
     d1 = wp.vec3d(q0 - q2)
     out_corner_terms[3 * f] = d0 + d1
@@ -3256,12 +3188,6 @@ def graph_sharpen_pass(
     vec3_pass_rows(PASS_GRAPH_SHARPEN, i, offsets, columns, values, positions, weight, out_next)
 
 
-@wp.func
-def step_along_normal(position: wp.vec3, normal: wp.vec3, distance: wp.float32) -> wp.vec3:
-    """Move a vertex along its own normal, which is one half of an inflation step."""
-    return position + normal * distance
-
-
 @wp.kernel
 def inflate_displace(
     positions: wp.array[wp.vec3],
@@ -3279,7 +3205,7 @@ def inflate_displace(
     # widening the diffusion and its volume.
     v = wp.int32(wp.tid())
     normal = gathered_area_weighted_normal(positions, faces, vf_offsets, vf_indices, v)
-    moved = step_along_normal(positions[v], normal, distance)
+    moved = positions[v] + normal * distance
     out_displaced[v] = moved
     out_displaced_wide[v] = to_vec3d(moved)
 
@@ -4293,19 +4219,6 @@ def tally_stencil_edges(
                 out_rim_pairs[v][slot] = other
 
 
-@wp.func
-def rim_pair_stencil(
-    vertices: wp.array[wp.vec3], v: wp.int32, pair: wp.vec2i, cos_edge_angle: wp.float64
-) -> wp.int32:
-    # ``STENCIL_RIM`` where the path through the pair turns at ``v`` by at most the edge angle,
-    # else ``STENCIL_FIXED``; symmetric in the pair's order. A zero-length edge normalizes to zero
-    # and is fixed, as VTK's ``vtkMath::Normalize`` leaves it.
-    p = wp.vec3d(vertices[v])
-    incoming = wp.normalize(p - wp.vec3d(vertices[pair[0]]))
-    outgoing = wp.normalize(wp.vec3d(vertices[pair[1]]) - p)
-    return wp.where(wp.dot(incoming, outgoing) >= cos_edge_angle, STENCIL_RIM, STENCIL_FIXED)
-
-
 @wp.kernel
 def classify_stencil_vertices(
     vertices: wp.array[wp.vec3],
@@ -4341,7 +4254,16 @@ def classify_stencil_vertices(
         if special == 0:
             stencil = STENCIL_RING
         elif special == 2 and (rim_smoothing != 0 or rims == 0):
-            stencil = rim_pair_stencil(vertices, v, rim_pairs[v], cos_edge_angle)
+            # A rim stencil where the path through the pair turns at ``v`` by at most the edge
+            # angle, symmetric in the pair's order. A zero-length edge normalizes to zero and is
+            # fixed, as VTK's ``vtkMath::Normalize`` leaves it.
+            pair = rim_pairs[v]
+            p = wp.vec3d(vertices[v])
+            incoming = wp.normalize(p - wp.vec3d(vertices[pair[0]]))
+            outgoing = wp.normalize(wp.vec3d(vertices[pair[1]]) - p)
+            stencil = wp.where(
+                wp.dot(incoming, outgoing) >= cos_edge_angle, STENCIL_RIM, STENCIL_FIXED
+            )
     out_classes[v] = stencil
 
 

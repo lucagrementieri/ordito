@@ -1540,7 +1540,12 @@ def query_nearest(
         points=points, queries=queries, accelerator=accelerator, max_radius=row_radii
     )
     kind, resolved = _resolve_accelerator(accelerator, backend)
-    _validate_nearest(k, bound, initial_radius)
+    if k < 1:
+        raise ValueError("k must be >= 1")
+    if bound < 0:
+        raise ValueError("max_radius must be >= 0")
+    if initial_radius is not None and initial_radius < 0:
+        raise ValueError("initial_radius must be >= 0")
     if (
         k == 1
         and backend is None
@@ -1928,15 +1933,6 @@ def _knn_walk_span(n: int) -> float:
     span = 0.5 * ((n / _CELL_PROBE_POINTS) ** (1.0 / 3.0) - 1.0)
     # Never below one cell: the 3x3x3 walk is what the grid was built for and is cheap at any n.
     return max(span, 1.0)
-
-
-def _validate_nearest(k: int, max_radius: float, initial_radius: float | None) -> None:
-    if k < 1:
-        raise ValueError("k must be >= 1")
-    if max_radius < 0:
-        raise ValueError("max_radius must be >= 0")
-    if initial_radius is not None and initial_radius < 0:
-        raise ValueError("initial_radius must be >= 0")
 
 
 def _empty_nearest(

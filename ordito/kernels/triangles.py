@@ -782,43 +782,26 @@ def closest_point(
 
 
 @wp.func
-def face_centroid(vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32) -> wp.vec3:
-    # Barycentre of face ``f``: the mean of its three corners.
-    v0, v1, v2 = face_vertices(vertices, faces, f)
-    return (v0 + v1 + v2) / 3.0
-
-
-@wp.func
-def face_area_weighted_centroid(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32
-) -> tuple[wp.vec3, wp.float32]:
-    # One face's contribution to a *surface* centroid: its barycentre scaled by its area, and that
-    # area. Summing the pair over the mesh and dividing gives the area-weighted mean, which is what
-    # distinguishes a surface centroid from the plain mean of ``face_centroid`` above.
+def block_area_weighted_centroid_sum(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], block: wp.int32, lane: wp.int32
+) -> wp.vec4:
+    # The block's sum of each face's contribution to a *surface* centroid over the faces
+    # ``block_chunk_1d`` gives it: its barycentre scaled by its area (components 0-2) and that area
+    # (3), in every lane. Summing the pair over the mesh and dividing gives the area-weighted mean.
+    # Lanes stride the chunk by ``wp.block_dim()`` (the one CPU lane walks it all) and
+    # ``block_sum`` combines them. The block half of ``measures.surface_centroid`` and of
+    # ``sample.sample_volume``'s fan apex, which differ only in how they commit the block sums.
     #
-    # Both are returned because every caller needs both and the area is already in registers.
     # ``triangle_double_area`` over the corners already loaded rather than
     # ``face_normals_and_area``, which re-enters ``face_vertices`` through ``triangle_cross`` and
     # normalizes a normal a centroid reduction then discards; the expression is the same one either
     # way (``0.5 * |cross(v1 - v0, v2 - v0)|``), so the areas are bit-identical.
-    v0, v1, v2 = face_vertices(vertices, faces, f)
-    area = 0.5 * triangle_double_area(v0, v1, v2)
-    return (v0 + v1 + v2) * (area / 3.0), area
-
-
-@wp.func
-def block_area_weighted_centroid_sum(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], block: wp.int32, lane: wp.int32
-) -> wp.vec4:
-    # The block's sum of ``face_area_weighted_centroid`` over the faces ``block_chunk_1d`` gives it
-    # (components 0-2 the weighted barycentres, 3 the area), in every lane: lanes stride the chunk
-    # by ``wp.block_dim()`` (the one CPU lane walks it all) and ``block_sum`` combines them. The
-    # block half of ``measures.surface_centroid`` and of ``sample.sample_volume``'s fan apex, which
-    # differ only in how they commit the block sums.
     offset, count = block_chunk_1d(faces.shape[0] // 3, block)
     total = wp.vec4(0.0, 0.0, 0.0, 0.0)
     for k in range(lane, count, wp.block_dim()):
-        contrib, area = face_area_weighted_centroid(vertices, faces, offset + k)
+        v0, v1, v2 = face_vertices(vertices, faces, offset + k)
+        area = 0.5 * triangle_double_area(v0, v1, v2)
+        contrib = (v0 + v1 + v2) * (area / 3.0)
         total += wp.vec4(contrib[0], contrib[1], contrib[2], area)
     return block_sum(total)
 
@@ -827,8 +810,10 @@ def block_area_weighted_centroid_sum(
 def face_centroids(
     vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], out_centroids: wp.array[wp.vec3]
 ) -> None:
+    # Each face's barycentre: the mean of its three corners.
     f = wp.int32(wp.tid())
-    out_centroids[f] = face_centroid(vertices, faces, f)
+    v0, v1, v2 = face_vertices(vertices, faces, f)
+    out_centroids[f] = (v0 + v1 + v2) / 3.0
 
 
 @wp.func

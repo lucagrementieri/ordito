@@ -749,9 +749,9 @@ def _tangent_spheres(
     # `hemisphere_frame`); this path shrinks a sphere along the ray direction directly with no such
     # guard, so a caller-supplied non-unit normal would silently scale `sphere_center`'s radius away
     # from what the shrink step's own convergence test expects. The seed kernel normalizes it
-    # (``ray_direction``, with the sign for ``inwards``, exact), casts the longest ray along it
-    # (``ray.longest_ray``'s walk at its default ``planar_tol``) and seeds the sphere, writing the
-    # direction for the passes below.
+    # (``sign * normalize(normal)``, the sign for ``inwards``, exact), casts the longest ray along
+    # it (``ray.longest_ray``'s walk at its default ``planar_tol``) and seeds the sphere, writing
+    # the direction for the passes below.
     n_verts = mesh.points.size
     # The escaped-ray counter and the list it appends to, in one zeroed allocation.
     n_support, support_indices = _launch.carve(wp.int32, [1, m], device, zeroed=True)

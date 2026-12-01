@@ -127,22 +127,6 @@ def free_mass_roots(
     out_roots[ri] = wp.where(mass[i] > wp.float64(0.0), wp.sqrt(mass[i]), wp.float64(1.0))
 
 
-@wp.func
-def solved_uv(
-    fixed_mask: wp.array[wp.bool],
-    free_map: wp.array[wp.int32],
-    sol: wp.array2d[wp.float64],
-    fixed_values: wp.array2d[wp.float64],
-    i: wp.int32,
-) -> wp.vec2:
-    # Vertex ``i``'s UV in a reduced solution: its prescribed position when fixed, else the solved
-    # value at its compact index, narrowed to ``float32``. ``scatter_solution`` writes it; ARAP's
-    # local step reads it in place of a scattered UV field.
-    if fixed_mask[i]:
-        return column_uv(fixed_values, i)
-    return column_uv(sol, free_map[i])
-
-
 @wp.kernel
 def scatter_solution(
     fixed_mask: wp.array[wp.bool],
@@ -154,9 +138,13 @@ def scatter_solution(
     # Reassemble the full ``(n_vertices,)`` UV field: fixed vertices keep their prescribed position
     # (``fixed_values`` is ``(2, n_vertices)``), free vertices read the solved value at their
     # compact index (``sol`` is ``(2, n_free)``). Handles the all-fixed case (``n_free == 0``): the
-    # free branch is then never taken, so the empty ``sol`` is never indexed.
+    # free branch is then never taken, so the empty ``sol`` is never indexed. Narrowed to
+    # ``float32``.
     i = wp.int32(wp.tid())
-    out_uv[i] = solved_uv(fixed_mask, free_map, sol, fixed_values, i)
+    if fixed_mask[i]:
+        out_uv[i] = column_uv(fixed_values, i)
+    else:
+        out_uv[i] = column_uv(sol, free_map[i])
 
 
 @wp.func
@@ -299,31 +287,9 @@ def scatter_solution_stacked(
     out_uv[i] = wp.vec2(wp.float32(u), wp.float32(v))
 
 
-@wp.func
-def gather_interior_uv(
-    fixed_mask: wp.array[wp.bool],
-    free_map: wp.array[wp.int32],
-    uv: wp.array[wp.vec2],
-    i: wp.int32,
-    out_sol: wp.array2d[wp.float64],
-) -> None:
-    # Seed the conjugate-gradient warm start with the current interior UV at vertex ``i``:
-    # interior vertex ``i`` writes its UV into the two rows (u, v) of ``out_sol`` at the compact
-    # free index. ``out_sol`` is (2, n_interior), and every row is written, because ``free_map`` is
-    # a bijection of the free vertices onto it. The first local step reads the working UV field
-    # off this seed (``solved_uv``), which gives a free vertex ``uv[i]`` itself: a ``float32``
-    # widened to ``float64`` and narrowed again is exact.
-    ri = free_row(fixed_mask, free_map, i)
-    if ri < 0:
-        return
-    p = uv[i]
-    out_sol[0, ri] = wp.float64(p[0])
-    out_sol[1, ri] = wp.float64(p[1])
-
-
 # The element ARAP pieces every ARAP here shares (``arap``, ``low_distortion_parametrization``,
 # ``arap_parametrization``): one rest shape per face (its shape-function gradients
-# and area), one local step (``face_rotation``) and one right-hand side, gathered per vertex
+# and area), one local step (``chart_face_rotation``) and one right-hand side, gathered per vertex
 # (``rotation_row``) rather than scattered, so a vertex's sum is one launch with no zeroing and,
 # under ``ordito.config``'s deterministic setting, in the adjacency rows' ascending face order.
 # Charts are ``(2, n)`` ``float64`` buffers (rows u, v), the layout the solves take.
@@ -399,12 +365,25 @@ def chart_vertex(
 
 
 @wp.func
-def face_rotation(
-    uv0: wp.vec2d, uv1: wp.vec2d, uv2: wp.vec2d, g1: wp.vec2d, g2: wp.vec2d
+def chart_face_rotation(
+    faces: wp.array[wp.int32],
+    gradients: wp.array2d[wp.vec2d],
+    chart: wp.array2d[wp.float64],
+    fixed_mask: wp.array[wp.bool],
+    free_map: wp.array[wp.int32],
+    solution: wp.array2d[wp.float64],
+    f: wp.int32,
 ) -> wp.vec2d:
-    # ``(cos, sin)`` of the proper rotation nearest a face's Jacobian ``J = [grad u; grad v]``:
+    # Face ``f``'s rotation fitted to the UV ``chart_vertex`` reads: the local step. ``(cos, sin)``
+    # of the proper rotation nearest the face's Jacobian ``J = [grad u; grad v]``:
     # ``cos ~ a + d``, ``sin ~ c - b`` normalized. A collapsed Jacobian, or an exactly ambiguous
     # reflection, admits any rotation: the identity.
+    i0, i1, i2 = corner_triple(faces, f)
+    uv0 = chart_vertex(chart, fixed_mask, free_map, solution, i0)
+    uv1 = chart_vertex(chart, fixed_mask, free_map, solution, i1)
+    uv2 = chart_vertex(chart, fixed_mask, free_map, solution, i2)
+    g1 = gradients[f, 1]
+    g2 = gradients[f, 2]
     first = uv1 - uv0
     second = uv2 - uv0
     gradient_u = first[0] * g1 + second[0] * g2
@@ -415,26 +394,6 @@ def face_rotation(
     if magnitude == wp.float64(0.0):
         return wp.vec2d(wp.float64(1.0), wp.float64(0.0))
     return wp.vec2d(cosine / magnitude, sine / magnitude)
-
-
-@wp.func
-def chart_face_rotation(
-    faces: wp.array[wp.int32],
-    gradients: wp.array2d[wp.vec2d],
-    chart: wp.array2d[wp.float64],
-    fixed_mask: wp.array[wp.bool],
-    free_map: wp.array[wp.int32],
-    solution: wp.array2d[wp.float64],
-    f: wp.int32,
-) -> wp.vec2d:
-    # Face ``f``'s rotation fitted to the UV ``chart_vertex`` reads: the local step.
-    i0, i1, i2 = corner_triple(faces, f)
-    return face_rotation(
-        chart_vertex(chart, fixed_mask, free_map, solution, i0),
-        chart_vertex(chart, fixed_mask, free_map, solution, i1),
-        chart_vertex(chart, fixed_mask, free_map, solution, i2),
-        gradients[f, 1], gradients[f, 2],
-    )  # fmt: skip
 
 
 @wp.func
@@ -472,7 +431,7 @@ def rotation_row(
     # its corners) applied to the gradient at ``v``'s corner, in the adjacency row's order. For an
     # isometric flattening ``P`` of the face, ``A G G^T P = A g_k``: the rotated rest edges
     # ``sum_e c_e R (P_i - P_j)`` libigl's element ARAP scatters, gathered per vertex. The proximal
-    # loop reads a table instead (``rotation_row_from_table``); ``arap_rhs`` and
+    # loop reads a table instead (``proximal_rhs``); ``arap_rhs`` and
     # ``smoothing_start`` keep the refit, their launches 2 % of ``arap``'s device time on
     # ``saddle`` and ``hemisphere`` and of a ``dragon`` chart (2026-11-20). Walking the row four
     # faces a step (``array.row_chunk_entries``) cost the proximal step 1.2x: the step is
@@ -482,25 +441,6 @@ def rotation_row(
         f = vertex_faces[s]
         rotation = chart_face_rotation(faces, gradients, chart, fixed_mask, free_map, solution, f)
         total += rotated_gradient(faces, gradients, areas, rotation, f, v)
-    return total
-
-
-@wp.func
-def rotation_row_from_table(
-    faces: wp.array[wp.int32],
-    vertex_faces: wp.array[wp.int32],
-    vertex_offsets: wp.array[wp.int32],
-    gradients: wp.array2d[wp.vec2d],
-    areas: wp.array[wp.float64],
-    rotations: wp.array[wp.vec2d],
-    v: wp.int32,
-) -> wp.vec2d:
-    # ``rotation_row`` with each face's rotation read from ``rotations`` (``face_rotations``),
-    # formed once a face rather than once a corner.
-    total = wp.vec2d()
-    for s in range(vertex_offsets[v], vertex_offsets[v + 1]):
-        f = vertex_faces[s]
-        total += rotated_gradient(faces, gradients, areas, rotations[f], f, v)
     return total
 
 
@@ -516,15 +456,25 @@ def arap_setup(
     out_sol: wp.array2d[wp.float64],
 ) -> None:
     # ``arap``'s two one-time inputs in one launch over ``max(n_faces, n_vertices)`` threads: each
-    # face's gradients and area, and the warm start per vertex (``gather_interior_uv``). An empty
-    # ``uv`` seeds nothing: the caller solves the start into ``out_sol`` itself.
+    # face's gradients and area, and the warm start per vertex. An empty ``uv`` seeds nothing: the
+    # caller solves the start into ``out_sol`` itself.
     t = wp.int32(wp.tid())
     if t < faces.shape[0] // 3:
         p0, p1, p2 = face_vertices_vec3d(vertices, faces, t)
         g0, g1, g2, area = face_gradients(p0, p1, p2)
         store_face_gradients(t, g0, g1, g2, area, out_gradients, out_areas)
     if t < uv.shape[0]:
-        gather_interior_uv(fixed_mask, free_map, uv, t, out_sol)
+        # Seed the conjugate-gradient warm start with the current interior UV: interior vertex
+        # ``t`` writes its UV into the two rows (u, v) of ``out_sol`` at the compact free index.
+        # ``out_sol`` is (2, n_interior), and every row is written, because ``free_map`` is a
+        # bijection of the free vertices onto it. The first local step reads the working UV field
+        # off this seed (``chart_vertex``), which gives a free vertex ``uv[t]`` itself: a
+        # ``float32`` widened to ``float64`` is exact.
+        ri = free_row(fixed_mask, free_map, t)
+        if ri >= 0:
+            p = uv[t]
+            out_sol[0, ri] = wp.float64(p[0])
+            out_sol[1, ri] = wp.float64(p[1])
 
 
 @wp.kernel
@@ -1128,20 +1078,6 @@ def coarse_faces_emit(
     out_faces[3 * t + 2] = c[2]
 
 
-@wp.func
-def plane_axes(normal: wp.vec3d) -> tuple[wp.vec3d, wp.vec3d]:
-    # Two orthonormal axes of the plane of unit ``normal``, ``u x v = normal``: ``u`` crosses the
-    # normal with the coordinate axis it is least aligned with.
-    magnitude = wp.vec3d(wp.abs(normal[0]), wp.abs(normal[1]), wp.abs(normal[2]))
-    seed = wp.vec3d(wp.float64(0.0), wp.float64(0.0), wp.float64(1.0))
-    if magnitude[0] <= magnitude[1] and magnitude[0] <= magnitude[2]:
-        seed = wp.vec3d(wp.float64(1.0), wp.float64(0.0), wp.float64(0.0))
-    elif magnitude[1] <= magnitude[2]:
-        seed = wp.vec3d(wp.float64(0.0), wp.float64(1.0), wp.float64(0.0))
-    axis_u = wp.normalize(wp.cross(seed, normal))
-    return axis_u, wp.cross(normal, axis_u)
-
-
 @wp.kernel
 def plane_projection_block(
     points: wp.array[wp.vec3d],
@@ -1164,7 +1100,16 @@ def plane_projection_block(
     axis_u = wp.vec3d()
     axis_v = wp.vec3d()
     if wp.length_sq(normal) > wp.float64(0.0):
-        axis_u, axis_v = plane_axes(normal)
+        # Two orthonormal axes of the plane, ``u x v = normal``: ``u`` crosses the normal with the
+        # coordinate axis it is least aligned with.
+        magnitude = wp.vec3d(wp.abs(normal[0]), wp.abs(normal[1]), wp.abs(normal[2]))
+        seed = wp.vec3d(wp.float64(0.0), wp.float64(0.0), wp.float64(1.0))
+        if magnitude[0] <= magnitude[1] and magnitude[0] <= magnitude[2]:
+            seed = wp.vec3d(wp.float64(1.0), wp.float64(0.0), wp.float64(0.0))
+        elif magnitude[1] <= magnitude[2]:
+            seed = wp.vec3d(wp.float64(0.0), wp.float64(1.0), wp.float64(0.0))
+        axis_u = wp.normalize(wp.cross(seed, normal))
+        axis_v = wp.cross(normal, axis_u)
     else:
         scatter = wp.mat33d()
         for i in range(lane, n, lanes):
@@ -1329,9 +1274,12 @@ def proximal_rhs(
         if moves[iteration - 1] <= settled:
             return
     uv = chart_point(chart, v)
-    rotated = rotation_row_from_table(
-        faces, vertex_faces, vertex_offsets, gradients, areas, rotations, v
-    )
+    # ``rotation_row`` with each face's rotation read from the table, formed once a face rather
+    # than once a corner.
+    rotated = wp.vec2d()
+    for s in range(vertex_offsets[v], vertex_offsets[v + 1]):
+        f = vertex_faces[s]
+        rotated += rotated_gradient(faces, gradients, areas, rotations[f], f, v)
     store_chart_point(out_rhs, v, rotated + anchor[0] * uv)
     store_chart_point(out_previous, v, uv)
 
@@ -1361,32 +1309,6 @@ def proximal_moves(
         wp.atomic_max(out_moves, iteration, block_largest)
 
 
-@wp.func
-def face_jacobian(
-    q0: wp.vec3d, q1: wp.vec3d, q2: wp.vec3d, uv0: wp.vec2d, uv1: wp.vec2d, uv2: wp.vec2d
-) -> tuple[mat23d, wp.float64]:
-    # A coarse face's ``2 x 3`` Jacobian from space to the chart,
-    # ``J = E_uv (E^T E)^-1 E^T`` over its edge vectors from corner 0, and its area
-    # ``sqrt(det(E^T E)) / 2``.
-    e1 = q1 - q0
-    e2 = q2 - q0
-    d1 = uv1 - uv0
-    d2 = uv2 - uv0
-    g11 = wp.dot(e1, e1)
-    g12 = wp.dot(e1, e2)
-    g22 = wp.dot(e2, e2)
-    det = g11 * g22 - g12 * g12
-    # ``E_uv (E^T E)^-1``, by the adjugate
-    m00 = (d1[0] * g22 - d2[0] * g12) / det
-    m01 = (d2[0] * g11 - d1[0] * g12) / det
-    m10 = (d1[1] * g22 - d2[1] * g12) / det
-    m11 = (d2[1] * g11 - d1[1] * g12) / det
-    row_u = m00 * e1 + m01 * e2
-    row_v = m10 * e1 + m11 * e2
-    jacobian = mat23d(row_u[0], row_u[1], row_u[2], row_v[0], row_v[1], row_v[2])
-    return jacobian, wp.float64(0.5) * wp.sqrt(det)
-
-
 @wp.kernel
 def cluster_jacobians(
     centroids: wp.array[wp.vec3d],
@@ -1399,8 +1321,8 @@ def cluster_jacobians(
     out_uncovered: wp.array[wp.bool],
     out_source: wp.array[wp.int32],
 ) -> None:
-    # Each cluster's area-weighted mean of its coarse faces' Jacobians (``face_jacobian``,
-    # recomputed by each corner), in the adjacency row's order. A cluster no coarse face touches
+    # Each cluster's area-weighted mean of its coarse faces' Jacobians (recomputed by each
+    # corner), in the adjacency row's order. A cluster no coarse face touches
     # is uncovered: flagged, and its vertices will follow the nearest covered cluster
     # (``out_source``, the cluster itself until then).
     c = wp.int32(wp.tid())
@@ -1409,10 +1331,28 @@ def cluster_jacobians(
     for s in range(vertex_offsets[c], vertex_offsets[c + 1]):
         f = vertex_faces[s]
         i0, i1, i2 = corner_triple(faces, f)
-        jacobian, weight = face_jacobian(
-            centroids[i0], centroids[i1], centroids[i2],
-            chart_point(chart, i0), chart_point(chart, i1), chart_point(chart, i2),
-        )  # fmt: skip
+        # The coarse face's ``2 x 3`` Jacobian from space to the chart,
+        # ``J = E_uv (E^T E)^-1 E^T`` over its edge vectors from corner 0, and its area
+        # ``sqrt(det(E^T E)) / 2``.
+        q0 = centroids[i0]
+        e1 = centroids[i1] - q0
+        e2 = centroids[i2] - q0
+        uv0 = chart_point(chart, i0)
+        d1 = chart_point(chart, i1) - uv0
+        d2 = chart_point(chart, i2) - uv0
+        g11 = wp.dot(e1, e1)
+        g12 = wp.dot(e1, e2)
+        g22 = wp.dot(e2, e2)
+        det = g11 * g22 - g12 * g12
+        # ``E_uv (E^T E)^-1``, by the adjugate
+        m00 = (d1[0] * g22 - d2[0] * g12) / det
+        m01 = (d2[0] * g11 - d1[0] * g12) / det
+        m10 = (d1[1] * g22 - d2[1] * g12) / det
+        m11 = (d2[1] * g11 - d1[1] * g12) / det
+        row_u = m00 * e1 + m01 * e2
+        row_v = m10 * e1 + m11 * e2
+        jacobian = mat23d(row_u[0], row_u[1], row_u[2], row_v[0], row_v[1], row_v[2])
+        weight = wp.float64(0.5) * wp.sqrt(det)
         weighted += weight * jacobian
         total += weight
     covered = total > wp.float64(0.0)
@@ -1500,24 +1440,6 @@ def stiffness_row(
 
 
 @wp.func
-def stiffness_diagonal(
-    faces: wp.array[wp.int32],
-    vertex_faces: wp.array[wp.int32],
-    vertex_offsets: wp.array[wp.int32],
-    gradients: wp.array2d[wp.vec2d],
-    areas: wp.array[wp.float64],
-    v: wp.int32,
-) -> wp.float64:
-    # Vertex ``v``'s stiffness diagonal ``sum_f A_f |g_k|^2``.
-    total = wp.float64(0.0)
-    for s in range(vertex_offsets[v], vertex_offsets[v + 1]):
-        f = vertex_faces[s]
-        g = gradients[f, known_local_corner(faces, f, v)]
-        total += areas[f] * wp.dot(g, g)
-    return total
-
-
-@wp.func
 def step_ratio(numerator: wp.vec2d, denominator: wp.vec2d) -> wp.vec2d:
     # Component-wise ``numerator / denominator``, zero where the denominator is not positive.
     result = wp.vec2d()
@@ -1555,7 +1477,12 @@ def smoothing_start(
     norm = wp.vec2d()
     for k in range(lane, count, wp.block_dim()):
         v = offset + k
-        diagonal = stiffness_diagonal(faces, vertex_faces, vertex_offsets, gradients, areas, v)
+        # Vertex ``v``'s stiffness diagonal ``sum_f A_f |g_k|^2``.
+        diagonal = wp.float64(0.0)
+        for s in range(vertex_offsets[v], vertex_offsets[v + 1]):
+            f = vertex_faces[s]
+            g = gradients[f, known_local_corner(faces, f, v)]
+            diagonal += areas[f] * wp.dot(g, g)
         inverse = wp.where(diagonal > wp.float64(0.0), wp.float64(1.0) / diagonal, wp.float64(1.0))
         out_inverse_diagonal[v] = inverse
         rotated = rotation_row(

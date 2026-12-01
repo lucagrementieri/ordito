@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Literal, TypedDict, TypeVar, cast, overload
+from typing import Literal, TypeVar, cast, overload
 
 import numpy as np
 import warp as wp
@@ -168,73 +168,15 @@ def procrustes(
             return matrix
         return matrix, _launch.clone(a), 0.0
 
-    workspace: _ProcrustesWorkspace = {
-        "acc": _launch.block_partials(
-            kernel_reduce.blocks_1d(n), kernel_registration.PROCRUSTES_ACC_SIZE, wp.float32, device
-        )[0],
-        "matrix": _launch.empty(1, dtype=wp.mat44, device=device),
-        "transformed": _launch.empty(n, dtype=wp.vec3, device=device) if return_cost else None,
-        "uniform_weights": _zero_length(wp.float32, device),
-    }
     weighted = weights is not None and weights.size == n
-    result = _procrustes_into(
-        a, b, weights, reflection, translation, scale, return_cost, workspace, weighted
-    )
-
-    # An all-zero non-empty ``weights`` divides by zero inside the kernel (the accumulated weight
-    # sum is the denominator of every centroid and, with ``scale=True``, of the singular values
-    # too), silently returning a matrix of NaN with no exception. The fit *above* already
-    # accumulates that sum, so the check reads it back rather than running a reduction over
-    # ``weights`` first -- the fit it would have skipped is two launches, against a launch, an
-    # allocation and a host sync for the reduction. Its NaN output is discarded by the raise.
-    if not return_cost:
-        matrix = cast(wp.array[wp.mat44], result)
-        if (
-            weighted
-            and float(read_scalar(workspace["acc"], int(kernel_registration.ACC_W_SUM))) == 0.0
-        ):
-            raise ValueError("weights sum to zero: no point carries any weight")
-        return matrix
-    matrix, transformed, cost, weight_sum = cast(
-        tuple[wp.array[wp.mat44], wp.array[wp.vec3], float, float], result
-    )
-    if weighted and weight_sum == 0.0:
-        raise ValueError("weights sum to zero: no point carries any weight")
-    return matrix, transformed, cost
-
-
-class _ProcrustesWorkspace(TypedDict):
-    """Buffers a [`procrustes`][ordito.registration.procrustes] fit writes into."""
-
-    acc: wp.array[wp.float32]
-    matrix: wp.array[wp.mat44]
-    transformed: wp.array[wp.vec3] | None
-    uniform_weights: wp.array[wp.float32]
-
-
-def _procrustes_into(
-    a: wp.array[wp.vec3],
-    b: wp.array[wp.vec3],
-    weights: wp.array[wp.float32] | None,
-    reflection: bool,
-    translation: bool,
-    scale: bool,
-    return_cost: bool,
-    workspace: _ProcrustesWorkspace,
-    need_weight_sum: bool = False,
-) -> tuple[wp.array[wp.mat44], wp.array[wp.vec3], float, float] | wp.array[wp.mat44]:
-    """Run one Procrustes fit into caller-owned buffers. See ``procrustes`` for the semantics."""
-    n = a.size
-    device = a.device
-    acc = workspace["acc"]
-    out_matrix = workspace["matrix"]
-    if weights is None:
-        weights = workspace["uniform_weights"]
-
     # One ``PROCRUSTES_ACC_SIZE`` row per block, added in a fixed order into the leading slots,
     # so the fit and its cost repeat bit for bit on CUDA.
     blocks = kernel_reduce.blocks_1d(n)
     stride = int(kernel_registration.PROCRUSTES_ACC_SIZE)
+    acc = _launch.block_partials(blocks, stride, wp.float32, device)[0]
+    out_matrix = _launch.empty(1, dtype=wp.mat44, device=device)
+    if weights is None:
+        weights = _zero_length(wp.float32, device)
     _launch.launch_tiled(
         kernel_registration.accumulate_procrustes_moments,
         dim=blocks,
@@ -242,6 +184,13 @@ def _procrustes_into(
         block_dim=TILE_1D,
         device=device,
     )
+
+    # An all-zero non-empty ``weights`` divides by zero inside the kernel (the accumulated weight
+    # sum is the denominator of every centroid and, with ``scale=True``, of the singular values
+    # too), silently returning a matrix of NaN with no exception. The fit accumulates that sum, so
+    # the check reads it back after the fit rather than running a reduction over ``weights`` first
+    # -- the fit it would have skipped is two launches, against a launch, an allocation and a host
+    # sync for the reduction. Its NaN output is discarded by the raise.
     if not return_cost:
         _launch.launch(
             kernel_registration.build_procrustes_matrix,
@@ -249,10 +198,11 @@ def _procrustes_into(
             inputs=[a, b, acc, reflection, translation, scale, out_matrix],
             device=device,
         )
+        if weighted and float(read_scalar(acc, int(kernel_registration.ACC_W_SUM))) == 0.0:
+            raise ValueError("weights sum to zero: no point carries any weight")
         return out_matrix
 
-    out_transformed = workspace["transformed"]
-    assert out_transformed is not None
+    out_transformed = _launch.empty(n, dtype=wp.vec3, device=device)
     # One launch, not three: the fit, the moved points and the residual reduced against them.
     _launch.launch_tiled(
         kernel_registration.fit_transform_and_accumulate_cost,
@@ -281,25 +231,18 @@ def _procrustes_into(
         device=device,
     )
     cost_slot = int(kernel_registration.ACC_COST)
-    # One readback for the whole accumulator; ICP's convergence test needs the cost on the host,
-    # and an extra device-side pass would cost more than the readback. ``ACC_W_SUM`` rides along in
-    # the same transfer: ``icp``'s "every correspondence was rejected" guard needs it, and reading
-    # it here rather than reducing the weight array separately is one host sync per iteration
-    # instead of two -- but only when ``need_weight_sum`` says a caller wants it.
-    if not need_weight_sum:
-        return out_matrix, out_transformed, float(read_scalar(acc, cost_slot)), 0.0
-    # Both scalars in *one* transfer when the caller wants both. Two ``read_scalar`` calls measured
-    # worse than this even though the second read rides on a drained pipeline, and one
-    # ``read_scalar`` is better than this when only the cost is wanted, because ``.numpy()``
-    # allocates a host array where ``read_scalar`` reuses a cached scratch. Hence the flag rather
-    # than one spelling for both callers. The leading slots only: the block rows follow them.
+    # One readback for the whole accumulator: the cost is returned on the host. ``ACC_W_SUM``
+    # rides along in the same transfer when ``weights`` is given, for the zero-sum guard. Two
+    # ``read_scalar`` calls measured worse than one ``read_values`` even though the second read
+    # rides on a drained pipeline, and one ``read_scalar`` is better when only the cost is wanted,
+    # because ``.numpy()`` allocates a host array where ``read_scalar`` reuses a cached scratch.
+    if not weighted:
+        return out_matrix, out_transformed, float(read_scalar(acc, cost_slot))
+    # The leading slots only: the block rows follow them.
     acc_np = read_values(acc, 0, cost_slot + 1)
-    return (
-        out_matrix,
-        out_transformed,
-        float(acc_np[cost_slot]),
-        float(acc_np[int(kernel_registration.ACC_W_SUM)]),
-    )
+    if float(acc_np[int(kernel_registration.ACC_W_SUM)]) == 0.0:
+        raise ValueError("weights sum to zero: no point carries any weight")
+    return out_matrix, out_transformed, float(acc_np[cost_slot])
 
 
 @overload
@@ -708,9 +651,34 @@ def icp(
     search_index = mesh if mesh is not None else cloud_tree
     assert search_index is not None
     if method == "pyvista":
-        return _landmark_icp(
-            a, target_vertices, search_index, total, transformed, max_iterations, threshold
+        # VTK's landmarks: every ``n // 100``-th point while ``n > 100``, so between 100 and 199 of
+        # them, few enough for the whole loop to run as one block: one launch and one readback.
+        landmark_step = n // _PYVISTA_MAX_LANDMARKS if n > _PYVISTA_MAX_LANDMARKS else 1
+        landmark_count = n // landmark_step
+        landmark_matches = _launch.empty(landmark_count, dtype=wp.vec3d, device=device)
+        landmark_cost = _launch.empty(1, dtype=wp.float64, device=device)
+        _launch.launch_tiled(
+            kernel_registration.landmark_icp,
+            dim=1,
+            inputs=[
+                search_index.id,
+                target_vertices,
+                isinstance(search_index, wp.Bvh),
+                a,
+                landmark_step,
+                landmark_count,
+                max_iterations,
+                wp.float64(threshold),
+                landmark_matches,
+                total,
+                landmark_cost,
+            ],
+            block_dim=kernel_registration.LANDMARK_ICP_BLOCK_DIM,
+            device=device,
         )
+        _apply_transform(a, total, transformed)
+        # The landmarks' cost: the call's one readback.
+        return total, transformed, float(read_scalar(landmark_cost, 0))
 
     # Every buffer is allocated once and rewritten in place by every round. The fit lands in
     # ``fitted`` and is kept in ``total`` only once ``close_point_to_point_round`` has seen that it
@@ -883,53 +851,6 @@ def _icp_order(
         return no_order
     order = search_order(a, sampled_on_cuda=not mesh_target)
     return order if order is not None else no_order
-
-
-def _landmark_icp(
-    a: wp.array[wp.vec3],
-    target_vertices: wp.array[wp.vec3],
-    search_index: wp.Mesh | wp.Bvh,
-    total: wp.array[wp.mat44],
-    transformed: wp.array[wp.vec3],
-    max_iterations: int,
-    threshold: float,
-) -> tuple[wp.array[wp.mat44], wp.array[wp.vec3], float]:
-    """
-    Run ``icp(method="pyvista")`` from the seed in ``total``, which it overwrites.
-
-    The landmarks are VTK's: every ``n // 100``-th point while ``n > 100``, so between 100 and
-    199 of them, few enough for the whole loop to run as one block
-    (``kernel_registration.landmark_icp``): one launch and one readback. ``transformed`` receives
-    the image of *a*.
-    """
-    device = a.device
-    n = a.size
-    step = n // _PYVISTA_MAX_LANDMARKS if n > _PYVISTA_MAX_LANDMARKS else 1
-    count = n // step
-    closest = _launch.empty(count, dtype=wp.vec3d, device=device)
-    cost = _launch.empty(1, dtype=wp.float64, device=device)
-    _launch.launch_tiled(
-        kernel_registration.landmark_icp,
-        dim=1,
-        inputs=[
-            search_index.id,
-            target_vertices,
-            isinstance(search_index, wp.Bvh),
-            a,
-            step,
-            count,
-            max_iterations,
-            wp.float64(threshold),
-            closest,
-            total,
-            cost,
-        ],
-        block_dim=kernel_registration.LANDMARK_ICP_BLOCK_DIM,
-        device=device,
-    )
-    _apply_transform(a, total, transformed)
-    # The landmarks' cost: the call's one readback.
-    return total, transformed, float(read_scalar(cost, 0))
 
 
 # Values are zero-length arrays of the key's dtype; ``_zero_length`` restores the element type.
@@ -1467,54 +1388,37 @@ def _robust_scale_from_residuals(
         return 0.0
     sigma = float(stats_values[int(kernel_registration.MAD_STATS_VALUE)])
     if sigma <= 0.0:
-        sigma = _residual_standard_deviation(
-            current, closest, normals, distance, triangle_id, max_distance
-        )
+        # ``sqrt(mean((r - mean(r))^2))`` over the in-range residuals, in their original order:
+        # ``(sum, count, squared deviation)`` in two folds that form the residuals where they are
+        # summed -- no residual table, compaction or intermediate readback. One three-slot row per
+        # block, its pass's columns added in a fixed order by the pass itself.
+        blocks = kernel_reduce.blocks_1d(n)
+        sums, _ = _launch.block_partials(blocks, 3, wp.float64, device)
+        for centered in (0, 1):
+            _launch.launch_tiled(
+                kernel_registration.residual_moment,
+                dim=[blocks],
+                inputs=[
+                    current,
+                    closest,
+                    normals,
+                    triangle_id,
+                    distance,
+                    wp.float32(max_distance),
+                    centered,
+                    3,
+                ],
+                outputs=[sums],
+                block_dim=TILE_1D,
+                device=device,
+            )
+        # The fallback's one readback: the deviation is the returned scale.
+        _, count, squares = read_values(sums, 0, 3)
+        sigma = math.sqrt(squares / count)
     if sigma <= 0.0:
         return 0.0
     # 95% asymptotic efficiency tuning constants.
     return 1.345 * sigma if kind == 1 else 4.685 * sigma
-
-
-def _residual_standard_deviation(
-    current: wp.array[wp.vec3],
-    closest: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    distance: wp.array[wp.float32],
-    triangle_id: wp.array[wp.int32],
-    max_distance: float,
-) -> float:
-    """
-    ``sqrt(mean((r - mean(r))^2))`` over the in-range residuals, in their original order.
-
-    ``normals`` is the target's normal table, read at each correspondence's index.
-    """
-    device = current.device
-    # ``(sum, count, squared deviation)`` of the in-range residuals, in two folds that form the
-    # residuals where they are summed: no residual table, compaction or intermediate readback.
-    # One three-slot row per block, its pass's columns added in a fixed order by the pass itself.
-    blocks = kernel_reduce.blocks_1d(current.size)
-    sums, _ = _launch.block_partials(blocks, 3, wp.float64, device)
-    for centered in (0, 1):
-        _launch.launch_tiled(
-            kernel_registration.residual_moment,
-            dim=[blocks],
-            inputs=[
-                current,
-                closest,
-                normals,
-                triangle_id,
-                distance,
-                wp.float32(max_distance),
-                centered,
-                3,
-            ],
-            outputs=[sums],
-            block_dim=TILE_1D,
-            device=device,
-        )
-    _, count, squares = read_values(sums, 0, 3)
-    return math.sqrt(squares / count)
 
 
 # The identity as host data a ``(1,)`` ``wp.mat44`` upload takes as it is.

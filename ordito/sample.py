@@ -1555,7 +1555,23 @@ def sample_volume(
         # Every face slot is written by the volume pass and the flag slot is cleared by the
         # centroid pass before it, so the buffer starts uninitialized.
         cdf = _launch.empty(n_faces + 1, dtype=wp.float32, device=vertices.device)
-        center = _surface_centroid_on_device(vertices, faces, cdf)
+        # The surface centroid in slot 0 of a device buffer (component 3 the area), folded in one
+        # launch so it feeds the volume kernels without a sync. It agrees with
+        # [`surface_centroid`][ordito.measures.surface_centroid] to rounding, not bit for bit (a
+        # parallel ``float32`` fold rather than a sequential ``float64`` one), and repeats exactly
+        # from call to call. The same launch clears the flag slot of ``cdf``. The buffer is the
+        # ``_launch.block_partials`` layout at width 1, in the fixed-order form whatever the
+        # setting: the result slot, the ticket counter, then one row per block.
+        blocks = kernel_reduce.blocks_1d(n_faces)
+        center = _launch.zeros(blocks + 2, dtype=wp.vec4, device=vertices.device)
+        _launch.launch_tiled(
+            kernel_sample.surface_centroid_apex,
+            dim=[blocks],
+            inputs=[vertices, faces],
+            outputs=[center, cdf],
+            block_dim=TILE_1D,
+            device=vertices.device,
+        )
         _launch.launch(
             kernel_sample.tetrahedron_volumes_flag_negative,
             dim=n_faces,
@@ -1602,35 +1618,6 @@ def sample_volume(
         device=vertices.device,
     )
     return out_points
-
-
-def _surface_centroid_on_device(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], out_volumes: wp.array[wp.float32]
-) -> wp.array[wp.vec4]:
-    """
-    [`surface_centroid`][ordito.measures.surface_centroid] in slot 0 of a device buffer.
-
-    Folded on the device in one launch (``kernel_sample.surface_centroid_apex``), so the centroid
-    feeds the volume kernels without a sync; component 3 holds the area. It agrees with
-    ``surface_centroid`` to rounding, not bit for bit (a parallel ``float32`` fold rather than a
-    sequential ``float64`` one), and repeats exactly from call to call. The same launch clears
-    the last slot of ``out_volumes``, the negative-volume flag of the volume pass after it.
-    Requires a non-empty ``faces``.
-    """
-    device = vertices.device
-    blocks = kernel_reduce.blocks_1d(faces.size // 3)
-    # The ``_launch.block_partials`` layout at width 1, in the fixed-order form whatever the
-    # setting: the result slot, the ticket counter, then one row per block.
-    out_apex = _launch.zeros(blocks + 2, dtype=wp.vec4, device=device)
-    _launch.launch_tiled(
-        kernel_sample.surface_centroid_apex,
-        dim=[blocks],
-        inputs=[vertices, faces],
-        outputs=[out_apex, out_volumes],
-        block_dim=TILE_1D,
-        device=device,
-    )
-    return out_apex
 
 
 def resolve_seed(seed: int | None) -> int:

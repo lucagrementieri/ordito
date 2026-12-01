@@ -82,8 +82,8 @@ FOREST_NO_PROPOSAL = UINT64_MAX_CONSTANT
 
 # ``parents`` is seeded with this and narrowed by ``wp.atomic_min``, so "no parent yet" has to be
 # larger than every vertex index rather than the ``-1`` a sequential traversal would write. It
-# never collides with a real index, which is what lets ``dual_candidate_mask`` test parenthood
-# without a special case for the root.
+# never collides with a real index, which is what lets ``guards_and_dual_candidates`` test
+# parenthood without a special case for the root.
 NO_PARENT = wp.int32(INT32_MAX)
 
 # Slots of the one buffer that carries every host-visible count out of the decomposition, read back
@@ -245,97 +245,6 @@ def serial_spanning_tree(
                 tail += 1
 
 
-@wp.func
-def count_reached_and_referenced(
-    offsets: wp.array[wp.int32],
-    distances: wp.array[wp.int32],
-    chunk: wp.int32,
-    lane: wp.int32,
-    out_counts: wp.array[wp.int32],
-) -> None:
-    # The connectivity guard's two numbers, folded per block into the same buffer the interior-edge
-    # count went to. A vertex is referenced exactly when its adjacency row is non-empty and reached
-    # exactly when the level loop gave it a depth, so the two agree if and only if the referenced
-    # vertices form one component. Unreferenced vertices are deliberately not counted: they carry no
-    # edges, so they cannot change the generator count.
-    offset, n_rows = block_chunk_1d(distances.shape[0], chunk)
-    if n_rows <= 0:
-        return
-
-    reached = wp.int32(0)
-    referenced = wp.int32(0)
-    for k in range(lane, n_rows, wp.block_dim()):
-        v = offset + k
-        if distances[v] >= 0:
-            reached = reached + 1
-        if offsets[v + 1] > offsets[v]:
-            referenced = referenced + 1
-
-    # Block-collective, so it runs outside the ``lane == 0`` guard.
-    # ``COUNT_REFERENCED`` is the slot after ``COUNT_REACHED``.
-    commit_block_sum(lane, wp.vec2i(reached, referenced), out_counts, COUNT_REACHED)
-
-
-@wp.func
-def dual_candidate_mask(
-    unique_edges: wp.array2d[wp.int32],
-    edge_face_count: wp.array[wp.int32],
-    parents: wp.array[wp.int32],
-    distances: wp.array[wp.int32],
-    chunk: wp.int32,
-    lane: wp.int32,
-    out_candidate: wp.array[wp.bool],
-    out_counts: wp.array[wp.int32],
-) -> None:
-    # Whether the cotree may cross this dual edge: an interior edge (exactly two incident faces)
-    # that the primal tree did not already claim. Non-manifold edges count higher than 2 and are
-    # excluded, which is what the exactly-2 row grouping behind ``adjacency.face_adjacency`` does
-    # with them too -- and it is also what keeps the Boruvka round away from ``edge_faces``' second
-    # column on a boundary edge, which ``scatter_edge_incidence`` leaves unwritten.
-    #
-    # The primal-tree test and the candidate test were two kernels and an intermediate mask. An
-    # undirected edge belongs to a rooted spanning tree exactly when one endpoint is the other's
-    # parent, and ``NO_PARENT`` matches neither endpoint, so the root needs no special case.
-    #
-    # **The closed-surface guard's interior-edge count rides along**, because ``edge_face_count[e]
-    # == 2`` is already this kernel's own predicate -- so the count is the fold of a value the
-    # thread computed anyway, and the guard needs no pass of its own.
-    #
-    # A block fold rather than a conditional ``wp.atomic_add`` per edge, because on a closed mesh
-    # *every* edge is interior -- so the conditional atomic is the unconditional one and it
-    # serializes the whole launch on one address.
-    #
-    # **One tile per block, not ``ITEMS_PER_BLOCK_1D``**, and that is the whole difference between
-    # this being free and being a regression: the reduce module's fold width gives each lane a dozen
-    # or so elements, which is right for a kernel whose *only* output is the reduction, and wrong
-    # here because this one also writes a mask entry per edge -- the wide fold collapses the grid to
-    # under one block per SM. Occupancy rule: a kernel that already has a per-element
-    # dimension must not collapse it into ``block_dim`` lanes. One atomic per tile is still one per
-    # block, which is the right shape for a single-slot atomic reduction.
-    offset, n_rows = block_chunk(unique_edges.shape[0], chunk, TILE_1D)
-    if n_rows <= 0:
-        return
-
-    interior = wp.int32(0)
-    for k in range(lane, n_rows, wp.block_dim()):
-        e = offset + k
-        a = unique_edges[e, 0]
-        b = unique_edges[e, 1]
-        is_interior = edge_face_count[e] == 2
-        in_primal_tree = parents[b] == a or parents[a] == b
-        # Both endpoints share a component, so one depth says whether the tree reached the edge.
-        # Only a mesh the connectivity guard rejects has an unreached edge, and the guard reads its
-        # counts after the forest and the loop sizing: this keeps them, and the tracer's climb
-        # through ``NO_PARENT``, off those edges.
-        reached = distances[a] >= 0
-        out_candidate[e] = is_interior and reached and not in_primal_tree
-        if is_interior:
-            interior = interior + 1
-
-    # Block-collective, so it runs outside the ``lane == 0`` guard.
-    commit_block_total(lane, interior, out_counts, COUNT_INTERIOR_EDGES)
-
-
 @wp.kernel
 def guards_and_dual_candidates(
     offsets: wp.array[wp.int32],
@@ -347,25 +256,86 @@ def guards_and_dual_candidates(
     out_candidate: wp.array[wp.bool],
     out_counts: wp.array[wp.int32],
 ) -> None:
-    # ``count_reached_and_referenced`` and ``dual_candidate_mask`` in one grid: the first
-    # ``vertex_blocks`` blocks take the vertex fold at its reduce-module chunk width, the rest one
-    # edge tile each -- the two widths each body needs (see ``dual_candidate_mask`` for why its own
-    # must stay narrow). The branch is per block, so every lane of a block takes the same body and
-    # its block-collective fold. They fold into different slots of ``out_counts``.
+    # The vertex guards' fold and the dual candidate mask in one grid: the first ``vertex_blocks``
+    # blocks take the vertex fold at its reduce-module chunk width, the rest one edge tile each --
+    # the two widths each body needs (see the candidate mask below for why its own must stay
+    # narrow). The branch is per block, so every lane of a block takes the same body and its
+    # block-collective fold. They fold into different slots of ``out_counts``.
     chunk, lane = wp.tid()
     if chunk < vertex_blocks:
-        count_reached_and_referenced(offsets, distances, chunk, lane, out_counts)
+        # The connectivity guard's two numbers, folded per block into the same buffer the
+        # interior-edge count went to. A vertex is referenced exactly when its adjacency row is
+        # non-empty and reached exactly when the level loop gave it a depth, so the two agree if and
+        # only if the referenced vertices form one component. Unreferenced vertices are
+        # deliberately not counted: they carry no edges, so they cannot change the generator count.
+        offset, n_rows = block_chunk_1d(distances.shape[0], chunk)
+        if n_rows <= 0:
+            return
+
+        reached = wp.int32(0)
+        referenced = wp.int32(0)
+        for k in range(lane, n_rows, wp.block_dim()):
+            v = offset + k
+            if distances[v] >= 0:
+                reached = reached + 1
+            if offsets[v + 1] > offsets[v]:
+                referenced = referenced + 1
+
+        # Block-collective, so it runs outside the ``lane == 0`` guard.
+        # ``COUNT_REFERENCED`` is the slot after ``COUNT_REACHED``.
+        commit_block_sum(lane, wp.vec2i(reached, referenced), out_counts, COUNT_REACHED)
     else:
-        dual_candidate_mask(
-            unique_edges,
-            edge_face_count,
-            parents,
-            distances,
-            chunk - vertex_blocks,
-            lane,
-            out_candidate,
-            out_counts,
+        # Whether the cotree may cross this dual edge: an interior edge (exactly two incident
+        # faces) that the primal tree did not already claim. Non-manifold edges count higher than 2
+        # and are excluded, which is what the exactly-2 row grouping behind
+        # ``adjacency.face_adjacency`` does with them too -- and it is also what keeps the Boruvka
+        # round away from ``edge_faces``' second column on a boundary edge, which
+        # ``scatter_edge_incidence`` leaves unwritten.
+        #
+        # The primal-tree test and the candidate test were two kernels and an intermediate mask.
+        # An undirected edge belongs to a rooted spanning tree exactly when one endpoint is the
+        # other's parent, and ``NO_PARENT`` matches neither endpoint, so the root needs no special
+        # case.
+        #
+        # **The closed-surface guard's interior-edge count rides along**, because
+        # ``edge_face_count[e] == 2`` is already this body's own predicate -- so the count is the
+        # fold of a value the thread computed anyway, and the guard needs no pass of its own.
+        #
+        # A block fold rather than a conditional ``wp.atomic_add`` per edge, because on a closed
+        # mesh *every* edge is interior -- so the conditional atomic is the unconditional one and
+        # it serializes the whole launch on one address.
+        #
+        # **One tile per block, not ``ITEMS_PER_BLOCK_1D``**, and that is the whole difference
+        # between this being free and being a regression: the reduce module's fold width gives each
+        # lane a dozen or so elements, which is right for a kernel whose *only* output is the
+        # reduction, and wrong here because this one also writes a mask entry per edge -- the wide
+        # fold collapses the grid to under one block per SM. Occupancy rule: a kernel that already
+        # has a per-element dimension must not collapse it into ``block_dim`` lanes. One atomic per
+        # tile is still one per block, which is the right shape for a single-slot atomic reduction.
+        edge_offset, n_edge_rows = block_chunk(
+            unique_edges.shape[0], chunk - vertex_blocks, TILE_1D
         )
+        if n_edge_rows <= 0:
+            return
+
+        interior = wp.int32(0)
+        for i in range(lane, n_edge_rows, wp.block_dim()):
+            e = edge_offset + i
+            a = unique_edges[e, 0]
+            b = unique_edges[e, 1]
+            is_interior = edge_face_count[e] == 2
+            in_primal_tree = parents[b] == a or parents[a] == b
+            # Both endpoints share a component, so one depth says whether the tree reached the
+            # edge. Only a mesh the connectivity guard rejects has an unreached edge, and the guard
+            # reads its counts after the forest and the loop sizing: this keeps them, and the
+            # tracer's climb through ``NO_PARENT``, off those edges.
+            edge_reached = distances[a] >= 0
+            out_candidate[e] = is_interior and edge_reached and not in_primal_tree
+            if is_interior:
+                interior = interior + 1
+
+        # Block-collective, so it runs outside the ``lane == 0`` guard.
+        commit_block_total(lane, interior, out_counts, COUNT_INTERIOR_EDGES)
 
 
 @wp.func
@@ -584,25 +554,6 @@ def serial_dual_forest(
         keep_going = wp.where(merged != 0 and rounds < max_rounds, wp.int32(1), wp.int32(0))
 
 
-@wp.func
-def tree_apex(
-    parents: wp.array[wp.int32], distances: wp.array[wp.int32], a: wp.int32, b: wp.int32
-) -> wp.int32:
-    # Lowest common ancestor of two vertices in the rooted primal tree, by lifting the deeper one to
-    # the other's depth and then climbing in step. Both walks are ``O(depth)`` dependent loads on
-    # one thread, which is affordable here only because there are ``2 * g`` of them and not ``V``.
-    x = a
-    y = b
-    while distances[x] > distances[y]:
-        x = parents[x]
-    while distances[y] > distances[x]:
-        y = parents[y]
-    while x != y:
-        x = parents[x]
-        y = parents[y]
-    return x
-
-
 @wp.kernel
 def generator_loop_counts(
     candidate: wp.array[wp.bool],
@@ -626,7 +577,20 @@ def generator_loop_counts(
         return
     a = unique_edges[e, 0]
     b = unique_edges[e, 1]
-    apex = tree_apex(parents, distances, a, b)
+    # Lowest common ancestor of the endpoints in the rooted primal tree, by lifting the deeper one
+    # to the other's depth and then climbing in step. Both walks are ``O(depth)`` dependent loads
+    # on one thread, which is affordable here only because there are ``2 * g`` of them and not
+    # ``V``.
+    x = a
+    y = b
+    while distances[x] > distances[y]:
+        x = parents[x]
+    while distances[y] > distances[x]:
+        y = parents[y]
+    while x != y:
+        x = parents[x]
+        y = parents[y]
+    apex = x
     out_apex[e] = apex
     out_counts[e] = wp.vec2i(1, distances[a] + distances[b] - 2 * distances[apex] + 1)
 

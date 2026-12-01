@@ -416,8 +416,50 @@ def fit_line(points: wp.array[wp.vec3]) -> wp.vec3:
         return wp.vec3(0.0, 0.0, 0.0)
 
     # One launch: the (uncentred) Gram matrix G = sum_j outer(x_j, x_j), whose last block takes
-    # its SVD and writes the axis.
-    out_axis = _scatter_fit(points, kernel_points.SCATTER_FIT_LINE, 1)
+    # its SVD and writes the axis (``kernel_points.write_scatter_fit``).
+    device = points.device
+    blocks = kernel_reduce.blocks_1d(n)
+    out_axis = _launch.empty(1, dtype=wp.vec3, device=device)
+    if not is_deterministic() and blocks > _FIT_TICKET_MAX_BLOCKS:
+        # The arrival-order commit with a launch of its own for the fit: past this many blocks one
+        # ticket a block on a single counter costs more device time than the launch.
+        scatter = _scatter_matrix(points, None)
+        _launch.launch(
+            kernel_points.scatter_fit,
+            dim=1,
+            inputs=[kernel_points.SCATTER_FIT_LINE, scatter, None, wp.float32(1.0), out_axis],
+            device=device,
+        )
+    else:
+        ticket = None
+        if is_deterministic():
+            out, stride = _launch.block_partials(blocks, 1, wp.mat33, device)
+        else:
+            # The atomic commit's total and, in the zeroed matrix after it, the integer ticket
+            # that elects the block to run the fit: one allocation, read as ``int32`` through a
+            # view.
+            out, stride = _launch.zeros(2, dtype=wp.mat33, device=device), 1
+            ticket = wp.array(
+                ptr=cast(int, out.ptr) + _MAT33_BYTES, dtype=wp.int32, shape=1, device=device
+            )
+        _launch.launch_tiled(
+            kernel_points.centered_covariance,
+            dim=[blocks],
+            inputs=[
+                points,
+                None,
+                wp.float32(1.0),
+                wp.float32(1.0),
+                stride,
+                kernel_points.SCATTER_FIT_LINE,
+                blocks,
+                ticket,
+                out,
+                out_axis,
+            ],
+            block_dim=TILE_1D,
+            device=device,
+        )
     # The axis is the host return value.
     return wp.vec3(*read_values(out_axis, 0, 1)[0])
 
@@ -877,58 +919,6 @@ def _scatter_matrix(
         device=device,
     )
     return _launch.view(out, 0, 1)
-
-
-def _scatter_fit(points: wp.array[wp.vec3], finish: wp.int32, rows: int) -> wp.array[wp.vec3]:
-    """
-    Run fit ``finish`` on the uncentred ``_scatter_matrix(points, None)``; ``(rows,)`` result.
-
-    One launch: the block that completes the matrix runs the fit on it
-    (``kernel_points.write_scatter_fit``). ``points`` must be non-empty.
-    """
-    device = points.device
-    blocks = kernel_reduce.blocks_1d(points.size)
-    out_frame = _launch.empty(rows, dtype=wp.vec3, device=device)
-    if not is_deterministic() and blocks > _FIT_TICKET_MAX_BLOCKS:
-        # The arrival-order commit with a launch of its own for the fit: past this many blocks one
-        # ticket a block on a single counter costs more device time than the launch.
-        scatter = _scatter_matrix(points, None)
-        _launch.launch(
-            kernel_points.scatter_fit,
-            dim=1,
-            inputs=[finish, scatter, None, wp.float32(1.0), out_frame],
-            device=device,
-        )
-        return out_frame
-    ticket = None
-    if is_deterministic():
-        out, stride = _launch.block_partials(blocks, 1, wp.mat33, device)
-    else:
-        # The atomic commit's total and, in the zeroed matrix after it, the integer ticket that
-        # elects the block to run the fit: one allocation, read as ``int32`` through a view.
-        out, stride = _launch.zeros(2, dtype=wp.mat33, device=device), 1
-        ticket = wp.array(
-            ptr=cast(int, out.ptr) + _MAT33_BYTES, dtype=wp.int32, shape=1, device=device
-        )
-    _launch.launch_tiled(
-        kernel_points.centered_covariance,
-        dim=[blocks],
-        inputs=[
-            points,
-            None,
-            wp.float32(1.0),
-            wp.float32(1.0),
-            stride,
-            finish,
-            blocks,
-            ticket,
-            out,
-            out_frame,
-        ],
-        block_dim=TILE_1D,
-        device=device,
-    )
-    return out_frame
 
 
 def _centered_scatter(points: wp.array[wp.vec3], divisor: float = 1.0) -> wp.array[wp.mat33]:
@@ -2819,7 +2809,44 @@ def farthest_point_sample(
         and n * count >= kernel_points.FARTHEST_ROUNDS_FROM_WORK
         and wp.get_device(device).is_cuda
     ):
-        _farthest_point_rounds(points, start, count, min_distance_sq, out_selected)
+        # The sweep as one multi-block launch a round, replayed in groups.
+        items = kernel_points.FARTHEST_ROUND_ITEMS_PER_BLOCK
+        n_blocks = (n + items - 1) // items
+        # Each round's arg-max key, seeded below every real key, and the loop's slot table: round 1
+        # first, the condition armed.
+        keys = _launch.full(count, -1, dtype=wp.int64, device=device)
+        state = _launch.pattern([1, 1, 0], wp.int32, device)
+        rounds_per_body = int(kernel_points.FARTHEST_ROUNDS_PER_REPLAY)
+        # Rounds 1 to ``count``, the last writing the last sample; the cap is insurance.
+        max_rounds = wp.int32(count + 1)
+
+        def rounds() -> None:
+            for step in range(rounds_per_body):
+                _launch.launch_tiled(
+                    kernel_points.farthest_point_round,
+                    dim=[n_blocks],
+                    inputs=[
+                        points,
+                        start,
+                        count,
+                        n_blocks,
+                        step,
+                        state,
+                        keys,
+                        min_distance_sq,
+                        out_selected,
+                    ],
+                    block_dim=TILE_1D,
+                    device=device,
+                )
+            _launch.launch(
+                kernel_array.loop_advance_by,
+                dim=1,
+                inputs=[rounds_per_body, max_rounds, state],
+                device=device,
+            )
+
+        run_device_loop(device, odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]), rounds)
         return out_selected
     if n >= kernel_points.FARTHEST_BLOCK_LARGE_FROM:
         block_dim = kernel_points.FARTHEST_BLOCK_LARGE
@@ -2836,54 +2863,6 @@ def farthest_point_sample(
         device=device,
     )
     return out_selected
-
-
-def _farthest_point_rounds(
-    points: wp.array[wp.vec3],
-    start: int,
-    count: int,
-    min_distance_sq: wp.array[wp.float32],
-    out_selected: wp.array[wp.int32],
-) -> None:
-    """``farthest_point_sample``'s sweep as one multi-block launch a round, replayed in groups."""
-    device = points.device
-    items = kernel_points.FARTHEST_ROUND_ITEMS_PER_BLOCK
-    n_blocks = (points.size + items - 1) // items
-    # Each round's arg-max key, seeded below every real key, and the loop's slot table: round 1
-    # first, the condition armed.
-    keys = _launch.full(count, -1, dtype=wp.int64, device=device)
-    state = _launch.pattern([1, 1, 0], wp.int32, device)
-    rounds_per_body = int(kernel_points.FARTHEST_ROUNDS_PER_REPLAY)
-    # Rounds 1 to ``count``, the last writing the last sample; the cap is insurance.
-    max_rounds = wp.int32(count + 1)
-
-    def rounds() -> None:
-        for step in range(rounds_per_body):
-            _launch.launch_tiled(
-                kernel_points.farthest_point_round,
-                dim=[n_blocks],
-                inputs=[
-                    points,
-                    start,
-                    count,
-                    n_blocks,
-                    step,
-                    state,
-                    keys,
-                    min_distance_sq,
-                    out_selected,
-                ],
-                block_dim=TILE_1D,
-                device=device,
-            )
-        _launch.launch(
-            kernel_array.loop_advance_by,
-            dim=1,
-            inputs=[rounds_per_body, max_rounds, state],
-            device=device,
-        )
-
-    run_device_loop(device, odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]), rounds)
 
 
 def convex_hull(points: wp.array[wp.vec3]) -> wp.array[wp.int32]:
