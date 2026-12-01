@@ -39,7 +39,7 @@ No connectivity here -- everything takes a bare ``(n,)`` array of positions. Fou
   [`statistical_outlier_mask`][ordito.points.statistical_outlier_mask] the two density ones (an
   absolute floor and a cloud-relative threshold);
   [`cluster_outlier_mask`][ordito.points.cluster_outlier_mask] flags the small components of the
-  radius graph (the labelling [`dbscan_labels`][ordito.clustering.dbscan_labels] numbers), and
+  radius graph (the labelling [`dbscan`][ordito.clustering.dbscan] numbers), and
   [`farthest_point_sample`][ordito.points.farthest_point_sample] picks an exact count spread over
   the cloud's support. Run the exact predicates first: they are cheap and they remove the inputs the
   others are ill-defined on.

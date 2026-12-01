@@ -788,8 +788,8 @@ def _pairs(
 
 
 @pytest.mark.parametrize("min_points", [1, 5, 12])
-@pytest.mark.parity("dbscan_labels", "open3d")
-def test_dbscan_labels_matches_open3d(device: str, min_points: int) -> None:
+@pytest.mark.parity("dbscan", "open3d")
+def test_dbscan_matches_open3d(device: str, min_points: int) -> None:
     """
     Class A: Open3D's ``cluster_dbscan`` labels, numbering and border assignment included.
 
@@ -818,12 +818,12 @@ def test_dbscan_labels_matches_open3d(device: str, min_points: int) -> None:
         assert (labels_o3d == -1).any()
         assert border_np.any()
 
-    labels_wp = od.dbscan_labels(points_to_warp(points_np, device), eps, min_points)
+    labels_wp = od.dbscan(points_to_warp(points_np, device), eps, min_points)
     assert np.array_equal(labels_wp.numpy(), labels_o3d)
 
 
 @pytest.mark.parametrize("min_points", [1, 6])
-def test_dbscan_labels_in_five_dimensions_match_open3d(device: str, min_points: int) -> None:
+def test_dbscan_in_five_dimensions_match_open3d(device: str, min_points: int) -> None:
     """
     Class B (an isometry): Open3D's labels, ordito's on the points rotated into five dimensions.
 
@@ -849,14 +849,12 @@ def test_dbscan_labels_in_five_dimensions_match_open3d(device: str, min_points: 
     rotated_np = np.hstack([points_np, np.zeros((len(points_np), 2))]) @ rotation_np.T
     assert np.abs(rotated_np[:, 3:]).max() > 1.0
 
-    labels_wp = od.dbscan_labels(
-        wp.array(rotated_np, dtype=wp.float64, device=device), eps, min_points
-    )
+    labels_wp = od.dbscan(wp.array(rotated_np, dtype=wp.float64, device=device), eps, min_points)
 
     assert np.array_equal(labels_wp.numpy(), labels_o3d)
 
 
-def test_dbscan_labels_of_planar_rows_match_open3d(device: str) -> None:
+def test_dbscan_of_planar_rows_match_open3d(device: str) -> None:
     """
     Class B (a zero coordinate appended): Open3D's labels on ``(x, y, 0)``, ordito's on ``(x, y)``.
 
@@ -878,23 +876,23 @@ def test_dbscan_labels_of_planar_rows_match_open3d(device: str) -> None:
     assert labels_o3d.max() >= 2
     assert (labels_o3d == -1).any()
 
-    labels_wp = od.dbscan_labels(wp.array(points_np, dtype=wp.float32, device=device), eps, 5)
+    labels_wp = od.dbscan(wp.array(points_np, dtype=wp.float32, device=device), eps, 5)
 
     assert np.array_equal(labels_wp.numpy(), labels_o3d)
 
 
-def test_dbscan_labels_takes_rows_of_three_floats(device: str) -> None:
+def test_dbscan_takes_rows_of_three_floats(device: str) -> None:
     """Ordito against ordito: ``(n, 3)`` ``float32`` rows label as the ``wp.vec3`` cloud."""
     points_np = np.random.default_rng(33).random((800, 3)).astype(np.float32)
     rows_wp = wp.array(points_np, dtype=wp.float32, device=device)
-    labels_rows = od.dbscan_labels(rows_wp, 0.06, 4).numpy()
+    labels_rows = od.dbscan(rows_wp, 0.06, 4).numpy()
     assert np.array_equal(
-        labels_rows, od.dbscan_labels(points_to_warp(points_np, device), 0.06, 4).numpy()
+        labels_rows, od.dbscan(points_to_warp(points_np, device), 0.06, 4).numpy()
     )
     assert np.unique(labels_rows).size > 2
 
 
-def test_dbscan_labels_border_point_takes_the_first_cluster(device: str) -> None:
+def test_dbscan_border_point_takes_the_first_cluster(device: str) -> None:
     """
     Ordito against ordito: a border point between two clusters joins the lower-numbered one.
 
@@ -917,13 +915,13 @@ def test_dbscan_labels_border_point_takes_the_first_cluster(device: str) -> None
         ],
         dtype=np.float32,
     )
-    labels_wp = od.dbscan_labels(points_to_warp(points_np, device), 0.5, 4)
+    labels_wp = od.dbscan(points_to_warp(points_np, device), 0.5, 4)
     labels_o3d = np.asarray(points_to_open3d(points_np.astype(np.float64)).cluster_dbscan(0.5, 4))
     assert labels_wp.numpy().tolist() == [0, 0, 0, 0, 0, 1, 1, 1, 1]
     assert labels_wp.numpy().tolist() == labels_o3d.tolist()
 
 
-def test_dbscan_labels_reads_no_rank_for_noise(device: str) -> None:
+def test_dbscan_reads_no_rank_for_noise(device: str) -> None:
     """
     Class A: Open3D's labels on GitHub issue 2's cloud, its kernels bounds-checked.
 
@@ -949,22 +947,22 @@ def test_dbscan_labels_reads_no_rank_for_noise(device: str) -> None:
     assert (labels_o3d == -1).sum() == 200
 
     with bounds_checked(kernel_clustering):
-        labels_wp = od.dbscan_labels(points_to_warp(points_np, device), eps, 75)
+        labels_wp = od.dbscan(points_to_warp(points_np, device), eps, 75)
         assert np.array_equal(labels_wp.numpy(), labels_o3d)
 
 
-def test_dbscan_labels_rejects_invalid_arguments(device: str) -> None:
+def test_dbscan_rejects_invalid_arguments(device: str) -> None:
     """Not a parity assert: each documented ``ValueError`` is raised."""
     points_wp = points_to_warp(np.random.default_rng(3).random((20, 3)), device)
     with pytest.raises(ValueError, match="radius"):
-        od.dbscan_labels(points_wp, 0.0)
+        od.dbscan(points_wp, 0.0)
     with pytest.raises(ValueError, match="min_points"):
-        od.dbscan_labels(points_wp, 0.1, 0)
+        od.dbscan(points_wp, 0.1, 0)
     rows_wp = wp.zeros((20, 4), dtype=wp.float64, device=device)
     with pytest.raises(ValueError, match="grid"):
-        od.dbscan_labels(rows_wp, 0.1, grid=wp.HashGrid(8, 8, 8, device=device))
+        od.dbscan(rows_wp, 0.1, grid=wp.HashGrid(8, 8, 8, device=device))
 
 
-def test_dbscan_labels_of_an_empty_cloud_are_empty(device: str) -> None:
+def test_dbscan_of_an_empty_cloud_are_empty(device: str) -> None:
     """Not a library comparison: an empty cloud has no point to label."""
-    assert od.dbscan_labels(warp_empty(0, wp.vec3, device), 0.1).size == 0
+    assert od.dbscan(warp_empty(0, wp.vec3, device), 0.1).size == 0

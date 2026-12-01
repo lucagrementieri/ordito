@@ -1428,7 +1428,7 @@ PROBE_CELLS_ROWS = {
 
 # --- DBSCAN: density-connected clusters of a radius graph ---------------------------------------
 #
-# ``clustering.dbscan_labels`` hooks the core points' radius graph in the hash-grid walk that finds
+# ``clustering.dbscan`` hooks the core points' radius graph in the hash-grid walk that finds
 # it, then numbers its components; ``points.cluster_outlier_mask`` hooks every point's
 # (``ball_graph_hook`` with a null ``core``) and sizes the components. The grid holds each point's
 # first three coordinates (``project_points``; a ``wp.vec3`` cloud is its own), whose distance is

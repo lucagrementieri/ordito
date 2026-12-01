@@ -94,7 +94,7 @@ Three conventions hold across the whole reference (see [Concepts](concepts.md) f
 | orient or smooth normals | [`points.orient_normals`][ordito.points.orient_normals] (spanning-tree propagation), [`smooth_normals`][ordito.points.smooth_normals] |
 | smooth a point cloud | [`points.smooth_points`][ordito.points.smooth_points] (Laplacian or Taubin), [`smooth_points_mls`][ordito.points.smooth_points_mls] (moving least squares), [`smooth_points_bilateral`][ordito.points.smooth_points_bilateral] |
 | per-point covariances and frames | [`points.point_covariances`][ordito.points.point_covariances], [`point_frames`][ordito.points.point_frames] |
-| cluster a point cloud by density | [`clustering.dbscan_labels`][ordito.clustering.dbscan_labels] (DBSCAN, Euclidean clusters) |
+| cluster a point cloud by density | [`clustering.dbscan`][ordito.clustering.dbscan] (DBSCAN, Euclidean clusters) |
 | k-means of points in any dimension | [`clustering.kmeans`][ordito.clustering.kmeans] (e-means, o-means for thousands of clusters, Lloyd's iteration), from [`kmeans_plusplus`][ordito.clustering.kmeans_plusplus] seeds or random points; label new points: [`nearest_centroid`][ordito.clustering.nearest_centroid] |
 | boundary points of a cloud | [`points.point_boundary_mask`][ordito.points.point_boundary_mask] |
 | geodesic and signed distance, transport and log map on a cloud | [`heat.PointCloudHeatSolver`][ordito.heat.PointCloudHeatSolver] (heat method on the local triangulations' tufted cover), [`points.local_triangulation`][ordito.points.local_triangulation] |

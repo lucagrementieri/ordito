@@ -27,7 +27,7 @@ from the one matching its tag — so prose sections do not belong between them.
   thousands of clusters) or Lloyd's iteration, from random points, k-means++ seeds or given
   centroids; `kmeans_plusplus` draws the k-means++ seeds and `nearest_centroid` labels points by
   given centroids. Every function takes the same points: a `wp.vec3` cloud or `(n, d)` `float32`
-  / `float64` rows. **Moved:** `points.cluster_labels` (DBSCAN) is `clustering.dbscan_labels`,
+  / `float64` rows. **Moved:** `points.cluster_labels` (DBSCAN) is `clustering.dbscan`,
   now in any dimension, and `spectral.spectral_clustering` is `clustering.spectral_clustering`,
   which takes one row a vertex: pass `eigenvectors.transpose()` for the same labels as before, or
   a `spectral_embedding`.

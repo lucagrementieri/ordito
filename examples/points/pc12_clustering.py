@@ -12,7 +12,7 @@ META = Meta(
     id="PC12",
     title="DBSCAN clustering",
     summary="""
-    [`dbscan_labels`][ordito.clustering.dbscan_labels] labels each point with its DBSCAN cluster:
+    [`dbscan`][ordito.clustering.dbscan] labels each point with its DBSCAN cluster:
     a point with at least `min_points` others within `radius` is a core point, core points
     within reach of each other share a cluster, the points they reach join it, and the rest are
     noise (`-1`). The labels are Open3D's `cluster_dbscan` labels, cluster numbers included, not
@@ -46,7 +46,7 @@ def run(device: str) -> dict[str, Any]:
     cloud = np.vstack([samples, strays])
     points = wp.array(cloud, dtype=wp.vec3, device=device)
 
-    labels = od.clustering.dbscan_labels(points, radius=0.025, min_points=8).numpy()
+    labels = od.clustering.dbscan(points, radius=0.025, min_points=8).numpy()
     print(f"{labels.max() + 1} clusters, {np.sum(labels == -1)} noise points")
     print(f"strays labelled noise: {np.mean(labels[len(samples) :] == -1):.0%}")
 
@@ -68,7 +68,7 @@ def figure(result: dict[str, Any]) -> r.Figure:
     return r.Figure(
         [
             r.Panel([r.Points(points, color=r.GREY, size=3)], title="input"),
-            r.Panel(layers, title="dbscan_labels (red: noise)"),
+            r.Panel(layers, title="dbscan (red: noise)"),
         ],
         camera=data.camera("parts"),
     )

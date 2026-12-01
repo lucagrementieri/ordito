@@ -27,7 +27,7 @@ is how new points are labelled after training.
 space (a mesh's leading Laplacian eigenvectors from
 [`laplacian_eigenpairs`][ordito.spectral.laplacian_eigenpairs], or its
 [`spectral_embedding`][ordito.spectral.spectral_embedding]) into parts, and
-[`dbscan_labels`][ordito.clustering.dbscan_labels] groups points by density (DBSCAN), with no
+[`dbscan`][ordito.clustering.dbscan] groups points by density (DBSCAN), with no
 cluster count to choose. Every function takes the same points: a ``wp.vec3`` cloud or ``(n, d)``
 ``float32`` / ``float64`` rows.
 """
@@ -575,7 +575,7 @@ def spectral_clustering(
     return labels
 
 
-def dbscan_labels(
+def dbscan(
     points: wp.array[wp.vec3] | odt.Array2dFloat,
     radius: float,
     min_points: int = 1,
@@ -646,7 +646,7 @@ def dbscan_labels(
          [5.0, 0.1, 0.0], [9.0, 0.0, 0.0]],
         dtype=wp.vec3,
     )
-    labels = od.clustering.dbscan_labels(cloud, 0.2, min_points=3)
+    labels = od.clustering.dbscan(cloud, 0.2, min_points=3)
     print(labels.numpy().tolist())  # [0, 0, 0, 1, 1, 1, -1]
     ```
     """
@@ -685,7 +685,7 @@ def dbscan_labels(
             slack = 2.0**-22 * max(abs(low), abs(high))
         grid_radius, exact_rows = (radius + slack) * (1.0 + 2.0**-22), 1
     if grid is not None and exact_rows:
-        raise ValueError("dbscan_labels: grid holds 3-D points; other rows build their own")
+        raise ValueError("dbscan: grid holds 3-D points; other rows build their own")
     accelerator = (
         hashgrid_from_points(
             positions,

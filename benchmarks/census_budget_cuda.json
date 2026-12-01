@@ -1080,7 +1080,7 @@
    "d2h": 2
   }
  },
- "benchmarks/test_clustering.py::test_dbscan_labels[sphere_small-ordito-cuda]": {
+ "benchmarks/test_clustering.py::test_dbscan[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 5,
    "alloc": 5,

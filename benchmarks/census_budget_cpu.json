@@ -1004,7 +1004,7 @@
    "readback": 2
   }
  },
- "benchmarks/test_clustering.py::test_dbscan_labels[sphere_small-ordito-cpu]": {
+ "benchmarks/test_clustering.py::test_dbscan[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 5,
    "alloc": 5,

@@ -6,7 +6,7 @@ mesh's vertices, a ``wp.vec3`` cloud of 2.5 k to 164 k points, with the cluster 
 second axis: few clusters, where a step is short, and many, where the assignment's ``n k``
 distance evaluations are the cost. A count above the cloud's size skips. ``spectral_clustering``
 runs on the same sweep from 20 eigenpairs computed outside the timed region, and
-``dbscan_labels`` (DBSCAN) on the registry's meshes at two mean edges, as the other ball queries
+``dbscan`` (DBSCAN) on the registry's meshes at two mean edges, as the other ball queries
 of [`test_points.py`](test_points.py) do.
 
 References
@@ -230,9 +230,9 @@ def test_spectral_clustering(bench_case: BenchCase) -> None:
     assert labels.shape == (bench_case.n_vertices,)
 
 
-@pytest.mark.benchmark(group="dbscan_labels")
+@pytest.mark.benchmark(group="dbscan")
 @pytest.mark.benchlibs("ordito", "open3d")
-def test_dbscan_labels(bench_case: BenchCase) -> None:
+def test_dbscan(bench_case: BenchCase) -> None:
     """
     DBSCAN at two mean edges and ``min_points = 6``: a count walk, a hook walk, a label walk.
 
@@ -246,5 +246,5 @@ def test_dbscan_labels(bench_case: BenchCase) -> None:
         assert len(labels_o3d) == bench_case.n_vertices
         return
     points = bench_case.vertices_wp
-    labels = bench_case.run(lambda: od.clustering.dbscan_labels(points, radius, 6))
+    labels = bench_case.run(lambda: od.clustering.dbscan(points, radius, 6))
     assert labels.shape == (bench_case.n_vertices,)
