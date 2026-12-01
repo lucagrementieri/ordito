@@ -41,15 +41,16 @@ from __future__ import annotations
 import logging
 import math
 import weakref
-from typing import Literal, cast, overload
+from typing import Literal, NamedTuple, cast, overload
 
+import numpy as np
 import warp as wp
 
 import ordito as od
 import ordito.linalg as twl
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import read_scalar, read_values, require_same_device
+from ordito._common import read_array, read_scalar, read_values, require_same_device
 from ordito.constants import TILE_1D
 from ordito.kernels import parametrization as kernel_parametrization
 from ordito.kernels import reduce as kernel_reduce
@@ -79,6 +80,10 @@ _FACTOR_K1_FROM_VERTICES_CPU = 5_000
 # not pay (1.04-1.08x).
 _ARAP_FACTOR_FROM_ROUNDS_CUDA = 300
 _ARAP_FACTOR_FROM_ROUNDS_CPU = 16
+
+# ``arap_parametrization(pin_boundary=True)`` refines each factored step to ``arap``'s default
+# relative residual.
+_PINNED_ARAP_TOLERANCE = 1e-7
 
 # ``slim`` refactors its proxy every this many iterations; the iterations between solve against
 # the held factor with the current gradient, and the energy is read back once per period for the
@@ -718,6 +723,7 @@ def arap(
     max_iterations: int = 10,
     tolerance: float = 1e-7,
     *,
+    solver: Literal["auto", "direct"] = "auto",
     pattern: od.laplacian.MeshOperatorPattern | None = None,
 ) -> wp.array[wp.vec2]:
     """
@@ -728,8 +734,8 @@ def arap(
     step fits, per triangle, the closest rotation between the isometrically flattened rest triangle
     and its current UV image (closed-form 2D polar decomposition, reflections forbidden); the global
     step solves the cotangent-Laplacian Poisson system ``(-L)_uu U_u = (K R)_u - (-L)_ub bc`` for
-    each UV column with conjugate gradient, or by a factorization of it once those solves prove
-    long (see Notes).
+    each UV column with conjugate gradient, or by a factorization of it, as ``solver`` and Notes
+    say.
 
     A good ``uv_init`` matters: ARAP is non-convex, so feed a fold-free initial map such as
     [`harmonic`][ordito.parametrization.harmonic] or [`tutte`][ordito.parametrization.tutte], with
@@ -762,6 +768,13 @@ def arap(
         Relative residual tolerance of each global step's solve (``> 0``). Looser than the
         ``1e-8`` of the single-solve maps: each solve is an inner step of a truncated outer
         iteration, and solving past that iteration's own error changes nothing.
+    solver
+        ``"auto"`` (default) solves each global step by conjugate gradient, and factors the
+        operator for the remaining steps once the second solve shows they are long. ``"direct"``
+        factors it before the first step (a sparse Cholesky), so every step is a factored solve:
+        the faster choice when each solve takes tens of conjugate-gradient rounds -- a Tutte start
+        on a scanned mesh, for one -- which ``"auto"`` sees only after two of them have run. An
+        operator that cannot be factored iterates under either.
     pattern
         A ``"cotmatrix"`` [`mesh_operator_pattern`][ordito.laplacian.mesh_operator_pattern] of
         ``faces`` ([`Trimesh.mesh_operator_pattern`][ordito.mesh.Trimesh.mesh_operator_pattern]),
@@ -776,7 +789,8 @@ def arap(
     Raises
     ------
     ValueError
-        If ``max_iterations < 1``, if ``tolerance <= 0``, if there are interior vertices but
+        If ``max_iterations < 1``, if ``tolerance <= 0``, if ``solver`` is not ``"auto"`` or
+        ``"direct"``, if there are interior vertices but
         ``fixed_indices`` is empty, if ``fixed_indices`` and ``fixed_uv`` have different lengths,
         if ``fixed_indices`` repeats a vertex or holds one outside ``[0, n_vertices)``, or if
         ``pattern`` was built for another operator or vertex count.
@@ -803,12 +817,15 @@ def arap(
     [`low_distortion_parametrization`][ordito.parametrization.low_distortion_parametrization].
     Everything between iterations is ``float64``.
 
-    The global step's operator is the same at every iteration. When the second iteration's solve
-    shows the solves are long -- a graded mesh, or a long schedule on a large one -- the remaining
-    iterations solve by a [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] factorization of it,
-    refined to ``tolerance``, held until the call returns: device memory of the order of the
-    operator's fill-in, within [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET].
-    An operator that cannot be factored keeps iterating.
+    The global step's operator is the same at every iteration. Under ``solver="auto"``, when the
+    second iteration's solve shows the solves are long -- a graded mesh, or a long schedule on a
+    large one -- the remaining iterations solve by a
+    [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] factorization of it; under
+    ``solver="direct"`` every iteration does. The factored solves are refined to ``tolerance``, so
+    both choices agree to it, and the factorization is held until the call returns: device memory
+    of the order of the operator's fill-in, within
+    [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET]. An operator that cannot be
+    factored keeps iterating.
 
     Examples
     --------
@@ -843,6 +860,7 @@ def arap(
         raise ValueError(f"arap max_iterations must be >= 1, got {max_iterations}.")
     if tolerance <= 0.0:
         raise ValueError(f"arap tolerance must be > 0, got {tolerance}.")
+    _require_solver_name(solver, "arap")
     device = vertices.device
     n_vertices = vertices.size
     if n_vertices == 0:
@@ -859,18 +877,72 @@ def arap(
         "arap requires at least one fixed vertex when the mesh has interior vertices; the ARAP "
         "global system is otherwise singular (translation invariant).",
     )
-    n_faces = faces.size // 3
+    system = _pinned_arap_system("arap", vertices, faces, fixed_indices, fixed_uv, pattern)
+    if system.n_interior == 0:
+        # Every vertex pinned: the prescribed positions are the whole answer.
+        return _pinned_uv(system, None)
+    # ``"direct"`` factors before the first step; ``"auto"`` iterates, and factors only once the
+    # solves are found long. A ``"direct"`` operator that cannot be factored iterates without
+    # trying again.
+    held = (
+        _arap_factorization(system.q_uu, vertices, system.fixed_mask, system.interior_map)
+        if solver == "direct"
+        else None
+    )
+    sol = _pinned_arap_loop(
+        vertices,
+        faces,
+        system,
+        uv_init,
+        held,
+        iterations=max_iterations,
+        tolerance=tolerance,
+        gated=solver == "auto",
+        settled=None,
+    )
+    return _pinned_uv(system, sol)
 
-    laplacian = cotmatrix(vertices, faces, dtype=wp.float64, pattern=pattern)
 
-    # Partition vertices into pinned (fixed) and interior (free), and extract the global-step
-    # operator with it: the interior block of Q = -L and the constant boundary term -(-L)_ub bc.
-    # ``fixed_values`` is the (2, n_vertices) prescribed-UV buffer (row 0 = u, row 1 = v) shared
-    # with the assembly / scatter kernels; ``interior_map`` compacts free vertices into the reduced
-    # system.
+class _PinnedArapSystem(NamedTuple):
+    """The pinned ARAP global step's reduced system, as ``_pinned_arap_system`` extracts it."""
+
+    fixed_mask: wp.array[wp.bool]
+    fixed_values: odt.Array2dFloat64
+    q_uu: odt.BsrMatrix[wp.float64]
+    rhs_const: odt.Array2dFloat
+    interior_map: wp.array[wp.int32]
+    n_interior: int
+
+
+def _pinned_arap_system(
+    name: str,
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    fixed_indices: wp.array[wp.int32],
+    fixed_uv: wp.array[wp.vec2],
+    pattern: od.laplacian.MeshOperatorPattern | None,
+    argument: str = "fixed_indices",
+) -> _PinnedArapSystem:
+    """
+    Extract the pinned ARAP global step's operator, the interior block of ``Q = -L``.
+
+    Also its constant boundary term ``-(-L)_ub bc``, the ``(2, n_vertices)`` prescribed-UV buffer
+    (row 0 = u, row 1 = v) the assembly and scatter kernels read, and the compact map of the free
+    vertices. The operator is ``harmonic``'s ``k == 1`` one over the same pins, so a factorization
+    of it solves a harmonic start too.
+
+    Raises
+    ------
+    ValueError
+        If ``fixed_indices`` and ``fixed_uv`` have different lengths, or ``fixed_indices`` repeats
+        a vertex or holds one outside ``[0, n_vertices)``; the message calls it ``argument``.
+    """
     # ``future work``: libigl also supports rotation groups ``G`` (shared rotations across grouped
     # faces, replacing the per-face fit with a group-summed covariance) and ``with_dynamics`` (a
     # mass-matrix + timestep term added to Q and the right-hand side); both are out of scope here.
+    device = vertices.device
+    n_vertices = vertices.size
+    laplacian = cotmatrix(vertices, faces, dtype=wp.float64, pattern=pattern)
     fixed_mask, fixed_values = _scatter_constraints(n_vertices, fixed_indices, fixed_uv, device)
     fixed_values_2d = odt.as_array2d(fixed_values, wp.float64)
     q_uu, rhs_const, interior_map, n_interior = twl.partitioned_interior_system(
@@ -880,30 +952,48 @@ def arap(
     # leaves fewer vertices fixed than ``fixed_indices`` lists: the free count just read shows it.
     if n_vertices - n_interior != fixed_indices.size:
         raise ValueError(
-            "arap: fixed_indices must be distinct vertex indices in [0, n_vertices); they fix "
+            f"{name}: {argument} must be distinct vertex indices in [0, n_vertices); they fix "
             f"{n_vertices - n_interior} vertices where {fixed_indices.size} were given"
         )
+    return _PinnedArapSystem(fixed_mask, fixed_values_2d, q_uu, rhs_const, interior_map, n_interior)
 
-    out_uv = _launch.empty(n_vertices, dtype=wp.vec2, device=device)
-    if n_interior == 0:
-        # Every vertex pinned: the prescribed positions are the whole answer, and the loop's
-        # setup would serve no solve.
-        empty_sol = _launch.zeros((2, 0), dtype=wp.float64, device=device)
-        _launch.launch(
-            kernel_parametrization.scatter_solution,
-            dim=n_vertices,
-            inputs=[fixed_mask, interior_map, empty_sol, fixed_values_2d, out_uv],
-            device=device,
-        )
-        return out_uv
 
+def _pinned_arap_loop(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    system: _PinnedArapSystem,
+    start: wp.array[wp.vec2] | None,
+    held: twl.OperatorFactorization | None,
+    *,
+    iterations: int,
+    tolerance: float,
+    gated: bool,
+    settled: float | None,
+) -> odt.Array2dFloat64:
+    """
+    Iterate pinned ARAP from ``start``; return the ``(2, n_interior)`` free rows.
+
+    ``start`` is ``(n_vertices,)`` UV; ``None`` starts from the harmonic map of the pins, solved by
+    ``held`` (the same operator's factorization, which must then be given). The global steps solve
+    by ``held`` when there is one; otherwise by conjugate gradient, factoring for the remaining
+    steps once the second shows they are long when ``gated``. ``settled`` stops the loop, read
+    every ``_TWO_LEVEL_READ_EVERY`` iterations, once an iteration moves no free vertex by more than
+    it; ``None`` runs every iteration. ``held``, and any factorization built here, is released.
+    """
+    device = vertices.device
+    n_vertices = vertices.size
+    n_faces = faces.size // 3
+    n_interior = system.n_interior
+    fixed_mask, interior_map = system.fixed_mask, system.interior_map
     # The loop's buffers, none allocated inside it: each face's gradients and area, the
-    # warm-started solution per column ``sol`` (seeded from ``uv_init``'s free rows by the same
-    # launch) and the global step's right-hand side ``b``, the last two in one allocation.
+    # warm-started solution per column ``sol`` (seeded from ``start``'s free rows by the same
+    # launch, or zero ahead of the harmonic solve) and the global step's right-hand side ``b``, the
+    # last two in one allocation.
     vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=n_vertices)
     gradients = odt.empty_2d((n_faces, 3), wp.vec2d, device=device)
     areas = _launch.empty(n_faces, dtype=wp.float64, device=device)
-    solve_buffers = _launch.empty(4 * n_interior, dtype=wp.float64, device=device)
+    allocate = _launch.empty if start is not None else _launch.zeros
+    solve_buffers = allocate(4 * n_interior, dtype=wp.float64, device=device)
     sol = odt.as_array2d(
         _launch.view(solve_buffers, 0, 2 * n_interior).reshape((2, n_interior)), wp.float64
     )
@@ -911,57 +1001,95 @@ def arap(
         _launch.view(solve_buffers, 2 * n_interior, 4 * n_interior).reshape((2, n_interior)),
         wp.float64,
     )
+    seed = start if start is not None else _launch.empty(0, dtype=wp.vec2, device=device)
     _launch.launch(
         kernel_parametrization.arap_setup,
         dim=max(n_faces, n_vertices),
-        inputs=[vertices, faces, fixed_mask, interior_map, uv_init],
+        inputs=[vertices, faces, fixed_mask, interior_map, seed],
         outputs=[gradients, areas, sol],
         device=device,
     )
+    if start is None:
+        assert held is not None
+        held.solve(system.rhs_const, sol, tol=tolerance)
 
-    # One batched CG state for both UV columns, reading ``b`` and warm-started from ``sol``. The
-    # global steps are short warm-started Jacobi-Chebyshev solves of an operator rebuilt per call,
-    # so it factors only once they are found long (``_ARAP_FACTOR_FROM_ROUNDS_CUDA`` / ``_CPU``).
-    solver = twl.spd_column_solver(
-        q_uu, b, sol, tol=tolerance, maxiter=10 * n_interior, preconditioner="chebyshev",
-        factorize=False,
-    )  # fmt: skip
-
-    held = None
-    for iteration in range(max_iterations):
+    # One batched CG state for both UV columns, reading ``b`` and warm-started from ``sol``, unless
+    # the operator is factored: the global steps are often short warm-started Jacobi-Chebyshev
+    # solves of an operator rebuilt per call (``_ARAP_FACTOR_FROM_ROUNDS_CUDA`` / ``_CPU``).
+    iterated = None
+    if held is None:
+        iterated = twl.spd_column_solver(
+            system.q_uu, b, sol, tol=tolerance, maxiter=10 * n_interior,
+            preconditioner="chebyshev", factorize=False,
+        )  # fmt: skip
+    previous = moves = None
+    move_width = move_blocks = 0
+    if settled is not None and iterations > 0:
+        previous = odt.as_array2d(
+            _launch.empty((2, n_interior), dtype=wp.float64, device=device), wp.float64
+        )
+        moves = _launch.zeros(iterations, dtype=wp.float64, device=device)
+        move_width, move_blocks = kernel_reduce.spanned_blocks_1d(n_interior, device)
+    for iteration in range(iterations):
         # The local step and the global step's right-hand side at each free vertex.
         _launch.launch(
             kernel_parametrization.arap_rhs,
             dim=n_vertices,
-            inputs=[faces, vertex_faces, offsets, gradients, areas, fixed_values_2d, fixed_mask,
-                    interior_map, sol, rhs_const],
+            inputs=[faces, vertex_faces, offsets, gradients, areas, system.fixed_values,
+                    fixed_mask, interior_map, sol, system.rhs_const],
             outputs=[b],
             device=device,
         )  # fmt: skip
+        if previous is not None:
+            _launch.copy(previous, sol)
         # Both UV columns in one batched symmetric-PD solve, warm-started from the previous ``sol``;
-        # by a factorization of the operator once the iteration is found long.
+        # by a factorization of the operator when one is held.
         if held is not None:
             held.solve(b, sol, tol=tolerance)
-            continue
-        rounds, _, _ = solver()
-        if iteration == 1 and iteration + 1 < max_iterations:
-            # The second solve's round count, read once a call: it predicts the later solves'
-            # length (the first, from ``uv_init``, does not: a harmonic start's first solve can be
-            # long and every later one short), which decides whether a factorization pays.
-            remaining = max_iterations - iteration - 1
-            if _round_count(rounds) * remaining >= (
-                _ARAP_FACTOR_FROM_ROUNDS_CUDA
-                if wp.get_device(device).is_cuda
-                else _ARAP_FACTOR_FROM_ROUNDS_CPU
-            ):
-                held = _arap_factorization(q_uu, vertices, fixed_mask, interior_map)
+        else:
+            assert iterated is not None
+            rounds, _, _ = iterated()
+            if gated and iteration == 1 and iteration + 1 < iterations:
+                # The second solve's round count, read once a call: it predicts the later solves'
+                # length (the first, from the start, does not: a harmonic start's first solve can
+                # be long and every later one short), which decides whether a factorization pays.
+                remaining = iterations - iteration - 1
+                if _round_count(rounds) * remaining >= (
+                    _ARAP_FACTOR_FROM_ROUNDS_CUDA
+                    if wp.get_device(device).is_cuda
+                    else _ARAP_FACTOR_FROM_ROUNDS_CPU
+                ):
+                    held = _arap_factorization(system.q_uu, vertices, fixed_mask, interior_map)
+        if previous is not None and moves is not None:
+            _launch.launch_tiled(
+                kernel_parametrization.proximal_moves,
+                dim=move_blocks,
+                inputs=[sol, previous, wp.int32(iteration), wp.int32(move_width)],
+                outputs=[moves],
+                block_dim=TILE_1D,
+                device=device,
+            )
+            if (iteration + 1) % _TWO_LEVEL_READ_EVERY == 0 and iteration + 1 < iterations:
+                # Read back: whether the loop has settled decides whether to issue more iterations.
+                assert settled is not None
+                if float(read_scalar(moves, iteration)) <= settled:
+                    break
     if held is not None:
         held.release()
-    # The full UV field, the pinned rows at their constraints.
+    return sol
+
+
+def _pinned_uv(system: _PinnedArapSystem, sol: odt.Array2dFloat64 | None) -> wp.array[wp.vec2]:
+    """Return the UV field of a pinned solve's free rows, the pinned rows at their constraints."""
+    device = system.fixed_mask.device
+    n_vertices = system.fixed_mask.size
+    if sol is None:
+        sol = odt.as_array2d(_launch.zeros((2, 0), dtype=wp.float64, device=device), wp.float64)
+    out_uv = _launch.empty(n_vertices, dtype=wp.vec2, device=device)
     _launch.launch(
         kernel_parametrization.scatter_solution,
         dim=n_vertices,
-        inputs=[fixed_mask, interior_map, sol, fixed_values_2d, out_uv],
+        inputs=[system.fixed_mask, system.interior_map, sol, system.fixed_values, out_uv],
         device=device,
     )
     return out_uv
@@ -1564,9 +1692,12 @@ def arap_parametrization(
     *,
     init: Literal["harmonic", "tutte", "lscm"] = "harmonic",
     iterations: int = 150,
+    boundary_indices: wp.array[wp.int32] | None = None,
+    boundary_uv: wp.array[wp.vec2] | None = None,
+    pin_boundary: bool = False,
 ) -> wp.array[wp.vec2]:
     """
-    Free-boundary chart of low ARAP distortion, from a harmonic, Tutte or LSCM start.
+    Chart of low ARAP distortion, from a harmonic, Tutte or LSCM start.
 
     The counterpart of
     [`low_distortion_parametrization`][ordito.parametrization.low_distortion_parametrization]
@@ -1583,6 +1714,14 @@ def arap_parametrization(
     it is scaled to the mesh's area and mirrored if its faces wind clockwise on the whole, since
     ARAP fits proper rotations and cannot unmirror it. The same starts as
     [`slim_parametrization`][ordito.parametrization.slim_parametrization]'s.
+    ``boundary_indices`` and ``boundary_uv`` replace the vertices the start fixes, and where.
+
+    ``pin_boundary=True`` keeps the start's fixed vertices where it put them through every
+    iteration: the classic fixed-boundary ARAP map. By default the loop then lies on the circle,
+    centred on the origin, whose disk has the surface's area, placed by arc length and wound so the
+    faces turn counter-clockwise; a ``"lscm"`` start keeps its two vertices where its scaled map
+    puts them. Given positions are kept exactly, neither scaled nor mirrored. Pinned, a harmonic
+    start solves the same system as every ARAP step, so one factorization serves the whole call.
 
     The mesh needs one connected component with a boundary loop, but need not be a disk. On a
     surface with a handle or several holes the start inverts some faces (a handle forces it), and
@@ -1599,23 +1738,38 @@ def arap_parametrization(
     init
         The start: ``"harmonic"`` (default), ``"tutte"`` or ``"lscm"``.
     iterations
-        ARAP iteration budget. ``0`` keeps the scaled start.
+        ARAP iteration budget. ``0`` keeps the start (scaled, unless pinned at given positions).
+    boundary_indices
+        ``(n_fixed,)`` vertices the start fixes, in place of the longest boundary loop
+        (``"harmonic"``, ``"tutte"``) or two of its vertices (``"lscm"``); given together with
+        ``boundary_uv``.
+    boundary_uv
+        ``(n_fixed,)`` UV positions of ``boundary_indices``, in the same order. Free, the start
+        they fix is scaled to the mesh's area like the default one; pinned, they are the answer's
+        rows there.
+    pin_boundary
+        Keep the start's fixed vertices pinned through the iterations, rather than free.
 
     Returns
     -------
     wp.array[wp.vec2]
-        ``(n_vertices,)`` UV coordinates on ``vertices.device``, in the mesh's units, with the
-        faces mostly counter-clockwise; the rotation is unspecified. Empty for an empty mesh.
+        ``(n_vertices,)`` UV coordinates on ``vertices.device``, in the mesh's units (in the
+        units of ``boundary_uv`` when pinned at them), with the faces mostly counter-clockwise;
+        free, the rotation is unspecified, and pinned, the rows at the pinned vertices are their
+        positions exactly. Empty for an empty mesh.
 
     Raises
     ------
     ValueError
         If ``vertices`` is not ``wp.vec3`` or ``faces`` not ``wp.int32`` with a multiple of three
         entries, if ``init`` is not one of the three, if ``iterations`` is negative, if a vertex
-        coordinate is not finite, if no face has a positive area, or if the mesh has no boundary
-        loop or more than one connected component.
+        coordinate is not finite, if no face has a positive area, if the mesh has no boundary loop
+        or more than one connected component (with no ``boundary_indices``), if only one of
+        ``boundary_indices`` and ``boundary_uv`` is given or their lengths differ, or if
+        ``boundary_indices`` repeats a vertex or holds one outside ``[0, n_vertices)``.
     RuntimeError
-        If ``vertices`` and ``faces`` are not on one device.
+        If ``vertices``, ``faces``, ``boundary_indices`` and ``boundary_uv`` are not on one
+        device.
 
     See Also
     --------
@@ -1624,11 +1778,14 @@ def arap_parametrization(
     [`slim_parametrization`][ordito.parametrization.slim_parametrization]
         The least symmetric Dirichlet distortion from the same starts.
     [`arap`][ordito.parametrization.arap]
-        The pinned, warm-started ARAP map.
+        The pinned, warm-started ARAP map, for a fixed number of iterations.
 
     Notes
     -----
-    The factored iterations' sums and solves run in ``float64``. Under
+    Pinned, the iterations are [`arap`][ordito.parametrization.arap]'s, each global step a factored
+    solve, and stop once an iteration moves no vertex by more than ``5e-3`` mean edge lengths (in
+    the chart's units), checked every few iterations. The factored iterations' sums and solves run
+    in ``float64``. Under
     [`is_deterministic`][ordito.config.is_deterministic] the chart repeats bit for bit; otherwise
     its last bits can move between calls on the CUDA device.
 
@@ -1659,14 +1816,44 @@ def arap_parametrization(
     print([mean_edge(uv.numpy()) for uv in charts])  # ['0.134', '0.134', '0.134']
     print(od.parametrization.face_flipped_indices(charts[0], faces).shape)  # (0,)
     ```
+
+    Pinned, the boundary stays on the circle of the cap's area:
+
+    ```python
+    import math
+
+    import numpy as np
+
+    import ordito as od
+
+    vertices, faces = od.creation.sphere_cap(angle=1.0, subdivisions=3)
+    triangles = vertices.numpy()[faces.numpy().reshape(-1, 3)]
+    edges = triangles[:, 1:] - triangles[:, :1]
+    area = 0.5 * np.linalg.norm(np.cross(edges[:, 0], edges[:, 1]), axis=1).sum()
+    boundary = od.boundary.longest_boundary_loop(vertices, faces).numpy()
+    uv = od.parametrization.arap_parametrization(vertices, faces, pin_boundary=True)
+    radius = np.linalg.norm(uv.numpy()[boundary], axis=1)
+    print(f"{radius.min():.4f} {radius.max():.4f}")  # 0.9565 0.9565
+    print(f"{math.sqrt(area / math.pi):.4f}")  # 0.9565
+    print(od.parametrization.face_flipped_indices(uv, faces).shape)  # (0,)
+    ```
     """
     name = "arap_parametrization"
+    require_same_device(
+        vertices=vertices, faces=faces, boundary_indices=boundary_indices, boundary_uv=boundary_uv
+    )
     bounds = _low_distortion_bounds(name, vertices, faces, (("iterations", iterations),))
     if init not in _MAP_STARTS:
         raise ValueError(f"{name} init must be one of {_MAP_STARTS}, got {init!r}")
+    if (boundary_indices is None) != (boundary_uv is None):
+        raise ValueError(f"{name} takes boundary_indices and boundary_uv together, or neither")
     if bounds is None:
         return _launch.empty(0, dtype=wp.vec2, device=vertices.device)
     settled = _TWO_LEVEL_SETTLED * _DEFAULT_CELL_EDGES * od.edges.mean_edge_length(vertices, faces)
+    if pin_boundary:
+        return _pinned_arap_chart(
+            name, vertices, faces, init, iterations, settled, boundary_indices, boundary_uv
+        )
     vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=vertices.size)
     chart = _proximal_arap(
         od.array.astype(vertices, wp.vec3d),
@@ -1676,9 +1863,105 @@ def arap_parametrization(
         offsets,
         iterations,
         settled,
-        start=_start_chart(name, vertices, faces, init),
+        start=_start_chart(name, vertices, faces, init, pins=boundary_indices, pins_uv=boundary_uv),
     )
     return _chart_uv(chart)
+
+
+def _pinned_arap_chart(
+    name: str,
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    init: str,
+    iterations: int,
+    settled: float,
+    pins: wp.array[wp.int32] | None,
+    pins_uv: wp.array[wp.vec2] | None,
+) -> wp.array[wp.vec2]:
+    """
+    ``arap_parametrization(pin_boundary=True)``: the start's fixed vertices stay where it put them.
+
+    ``settled`` is in the mesh's units. A harmonic start is the first solve of the ARAP operator's
+    own factorization (``_pinned_arap_system``: the same pins, the same ``-L``); a Tutte or LSCM
+    start solves its own system first.
+    """
+    start = None
+    if pins is None or pins_uv is None:
+        pins, pins_uv = _start_pins(name, vertices, faces, init, None)
+        if init == "lscm":
+            # Two pins at unit distance fix no scale: pin them where the scaled start puts them.
+            start = _chart_uv(
+                _scaled_chart(vertices, faces, _start_uv(vertices, faces, init, pins, pins_uv))
+            )
+            pins_uv = cast("wp.array[wp.vec2]", od.array.gather(start, pins))
+        else:
+            pins_uv = _scale_circle_to_surface_area(vertices, faces, pins_uv)
+    else:
+        settled *= _pinned_units(vertices, pins, pins_uv)
+    system = _pinned_arap_system(name, vertices, faces, pins, pins_uv, None, "boundary_indices")
+    if system.n_interior == 0:
+        return _pinned_uv(system, None)
+    if start is None and init != "harmonic":
+        start = _start_uv(vertices, faces, init, pins, pins_uv)
+    held = _arap_factorization(system.q_uu, vertices, system.fixed_mask, system.interior_map)
+    if start is None and held is None:
+        # Not factorable: the harmonic start is solved on its own, and the steps iterate.
+        start = harmonic(vertices, faces, pins, pins_uv)
+    sol = _pinned_arap_loop(
+        vertices,
+        faces,
+        system,
+        start,
+        held,
+        iterations=iterations,
+        tolerance=_PINNED_ARAP_TOLERANCE,
+        gated=False,
+        settled=settled,
+    )
+    return _pinned_uv(system, sol)
+
+
+def _scale_circle_to_surface_area(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], circle: wp.array[wp.vec2]
+) -> wp.array[wp.vec2]:
+    """Return a unit-circle placement scaled to the circle whose disk has the surface's area."""
+    device = vertices.device
+    blocks = kernel_reduce.blocks_1d(faces.size // 3)
+    area, _ = _launch.block_partials(blocks, 1, wp.float64, device)
+    _launch.launch_tiled(
+        kernel_parametrization.surface_area_partials,
+        dim=blocks,
+        inputs=[vertices, faces],
+        outputs=[area],
+        block_dim=TILE_1D,
+        device=device,
+    )
+    out_circle = _launch.empty(circle.size, dtype=wp.vec2, device=device)
+    _launch.launch(
+        kernel_parametrization.scale_circle_to_surface_area,
+        dim=circle.size,
+        inputs=[circle, area],
+        outputs=[out_circle],
+        device=device,
+    )
+    return out_circle
+
+
+def _pinned_units(
+    vertices: wp.array[wp.vec3], pins: wp.array[wp.int32], pins_uv: wp.array[wp.vec2]
+) -> float:
+    """
+    Return how many chart units given pin positions put in one of the mesh's.
+
+    The ratio of the pins' root-mean-square spread about their centroid in the chart to theirs on
+    the surface; ``1`` when the pins have no spread on the surface.
+    """
+    # Read back: the pins' spreads set the stop threshold's units (two ``n_fixed``-row reads).
+    uv_np = read_array(pins_uv).astype(np.float64)
+    points_np = read_array(od.array.gather(vertices, pins)).astype(np.float64)
+    surface = float(np.sqrt(((points_np - points_np.mean(axis=0)) ** 2).sum(axis=1).mean()))
+    chart = float(np.sqrt(((uv_np - uv_np.mean(axis=0)) ** 2).sum(axis=1).mean()))
+    return chart / surface if surface > 0.0 else 1.0
 
 
 def slim_parametrization(
@@ -1932,13 +2215,40 @@ def _start_chart(
     init: str,
     *,
     loop: wp.array[wp.int32] | None = None,
+    pins: wp.array[wp.int32] | None = None,
+    pins_uv: wp.array[wp.vec2] | None = None,
 ) -> odt.Array2dFloat64:
     """
     Return the map ``arap_parametrization`` starts from, as a ``(2, n)`` chart.
 
-    Placing ``loop``, the longest boundary loop of the connected mesh, when ``None`` (a ``loop``
-    given is a disk's); scaled to the mesh's area and mirrored if its faces wind clockwise on the
+    The start fixes ``pins`` at ``pins_uv`` when they are given, and otherwise places ``loop``
+    (``_start_pins``); scaled to the mesh's area and mirrored if its faces wind clockwise on the
     whole.
+
+    Raises
+    ------
+    ValueError
+        If no ``pins`` are given and the mesh has no boundary loop or more than one connected
+        component.
+    """
+    if pins is None or pins_uv is None:
+        pins, pins_uv = _start_pins(name, vertices, faces, init, loop)
+    return _scaled_chart(vertices, faces, _start_uv(vertices, faces, init, pins, pins_uv))
+
+
+def _start_pins(
+    name: str,
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    init: str,
+    loop: wp.array[wp.int32] | None,
+) -> tuple[wp.array[wp.int32], wp.array[wp.vec2]]:
+    """
+    Return the vertices a start fixes by default, and where.
+
+    ``loop``, the longest boundary loop of the connected mesh, when ``None`` (a ``loop`` given is a
+    disk's), on the unit circle by arc length; for ``"lscm"`` two of its vertices half the loop
+    apart, at unit distance (the start's area scaling fixes the scale).
 
     Raises
     ------
@@ -1958,18 +2268,34 @@ def _start_chart(
                 f"{name} init={init!r} needs one connected component, got {n_components}"
             )
     device = vertices.device
-    n_vertices = vertices.size
-    n_faces = faces.size // 3
     if init == "lscm":
-        # Two vertices half the loop apart, at unit distance: the area scaling fixes the scale.
         slots = wp.array([0, loop.size // 2], dtype=wp.int32, device=device)
         pins = cast("wp.array[wp.int32]", od.array.gather(loop, slots))
-        pins_uv = wp.array([[0.0, 0.0], [1.0, 0.0]], dtype=wp.vec2, device=device)
-        uv = lscm(vertices, faces, pins, pins_uv)
-    else:
-        circle = map_vertices_to_circle(vertices, loop)
-        boundary_map = harmonic if init == "harmonic" else tutte
-        uv = boundary_map(vertices, faces, loop, circle)
+        return pins, wp.array([[0.0, 0.0], [1.0, 0.0]], dtype=wp.vec2, device=device)
+    return loop, map_vertices_to_circle(vertices, loop)
+
+
+def _start_uv(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    init: str,
+    pins: wp.array[wp.int32],
+    pins_uv: wp.array[wp.vec2],
+) -> wp.array[wp.vec2]:
+    """Return the ``init`` map fixing ``pins`` at ``pins_uv``, unscaled."""
+    if init == "lscm":
+        return lscm(vertices, faces, pins, pins_uv)
+    boundary_map = harmonic if init == "harmonic" else tutte
+    return boundary_map(vertices, faces, pins, pins_uv)
+
+
+def _scaled_chart(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], uv: wp.array[wp.vec2]
+) -> odt.Array2dFloat64:
+    """Return ``uv`` as a ``(2, n)`` chart in the mesh's area, mirrored if it winds clockwise."""
+    device = vertices.device
+    n_vertices = vertices.size
+    n_faces = faces.size // 3
     blocks = kernel_reduce.blocks_1d(n_faces)
     areas, _ = _launch.block_partials(blocks, 1, wp.vec3d, device)
     _launch.launch_tiled(

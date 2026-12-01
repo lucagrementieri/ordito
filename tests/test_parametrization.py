@@ -680,6 +680,72 @@ def test_arap_factored_global_step_tracks_the_iteration(
     assert np.array_equal(uv_np[0][boundary_wp.numpy()], boundary_uv_wp.numpy())
 
 
+def test_arap_direct_factors_before_the_first_step(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
+):
+    """
+    Ordito against ordito: ``solver="direct"`` against the iterated global step.
+
+    The iterated route has the igl oracles above; ``"direct"`` is pinned to it with ``"auto"``'s
+    gate held shut. ``"direct"`` must factor once and build no conjugate-gradient state, and an
+    operator its factorization refuses must iterate, to the same answer, without a second attempt.
+    """
+    _, mesh_wp = saddle_graded
+    boundary_wp, boundary_uv_wp, uv_init_wp = _harmonic_warm_start(mesh_wp)
+    arguments = (mesh_wp.points, mesh_wp.indices, boundary_wp, boundary_uv_wp, uv_init_wp)
+    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CUDA", 2**62)
+    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CPU", 2**62)
+    iterated_np = od.parametrization.arap(*arguments).numpy()
+
+    factored: list[bool] = []
+    iterations: list[int] = []
+    build = od.parametrization._arap_factorization  # pyright: ignore[reportPrivateUsage]
+    state = od.linalg.spd_column_solver
+
+    def counted(*args: Any) -> object:
+        held = build(*args)
+        factored.append(held is not None)
+        return held
+
+    def counted_state(*args: Any, **kwargs: Any) -> object:
+        iterations.append(1)
+        return state(*args, **kwargs)
+
+    monkeypatch.setattr(od.parametrization, "_arap_factorization", counted)
+    monkeypatch.setattr(od.linalg, "spd_column_solver", counted_state)
+    direct_np = od.parametrization.arap(*arguments, solver="direct").numpy()
+    assert (factored, iterations) == ([True], [])
+    assert np.allclose(direct_np, iterated_np, rtol=1e-5, atol=1e-5)
+    assert np.array_equal(direct_np[boundary_wp.numpy()], boundary_uv_wp.numpy())
+
+    refused: list[int] = []
+
+    def refusing(*_args: Any) -> None:
+        refused.append(1)
+
+    monkeypatch.setattr(od.parametrization, "_arap_factorization", refusing)
+    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CUDA", 0)
+    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CPU", 0)
+    fallback_np = od.parametrization.arap(*arguments, solver="direct").numpy()
+    assert (refused, iterations) == ([1], [1])
+    assert np.allclose(fallback_np, iterated_np, rtol=1e-5, atol=1e-5)
+
+
+def test_arap_rejects_an_off_menu_solver(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:
+    """Not a parity assert: ``solver`` outside the menu raises ``ValueError`` naming it."""
+    _, mesh_wp = saddle_graded
+    boundary_wp, boundary_uv_wp, uv_init_wp = _harmonic_warm_start(mesh_wp)
+    with pytest.raises(ValueError, match="solver"):
+        od.parametrization.arap(
+            mesh_wp.points,
+            mesh_wp.indices,
+            boundary_wp,
+            boundary_uv_wp,
+            uv_init_wp,
+            solver="cholesky",  # pyright: ignore[reportArgumentType]
+        )
+
+
 def test_arap_all_vertices_fixed(saddle_graded: tuple[tm.Trimesh, wp.Mesh]):
     # Every vertex pinned: the prescribed UV is returned with no solve, so this runs on CPU too.
     _, mesh_wp = saddle_graded
@@ -1698,6 +1764,176 @@ def test_rim_starts_refuse_a_closed_or_disconnected_mesh(
 
     with pytest.raises(ValueError, match=message):
         chart(vertices_wp, faces_wp, init="tutte")
+
+
+@pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular_band"])
+def test_arap_parametrization_pinned_matches_igl(request: pytest.FixtureRequest, mesh_name: str):
+    """
+    Class A: the pinned chart is igl's harmonic map, then igl's ARAP from it with the rim pinned.
+
+    Four iterations run whole (the stop is read every eight), so both sides take the same number.
+    The start, the harmonic map solved by the ARAP operator's own factorization, is compared with
+    ``igl.harmonic`` on its own first.
+    """
+    mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    vertices_np, faces_np = mesh_igl(mesh_tm)
+    boundary_wp, boundary_uv_wp = _circle_boundary(mesh_wp)
+    boundary_np = boundary_wp.numpy().astype(np.int64)
+    boundary_uv_np = boundary_uv_wp.numpy().astype(np.float64)
+
+    def pinned(iterations: int) -> np.ndarray:
+        return od.parametrization.arap_parametrization(
+            mesh_wp.points,
+            mesh_wp.indices,
+            iterations=iterations,
+            boundary_indices=boundary_wp,
+            boundary_uv=boundary_uv_wp,
+            pin_boundary=True,
+        ).numpy()
+
+    start_np = pinned(0)
+    start_igl = igl.harmonic(vertices_np, faces_np, boundary_np, boundary_uv_np, 1)
+    assert np.allclose(start_np, start_igl, rtol=1e-5, atol=1e-5)
+    uv_igl = _arap_igl(vertices_np, faces_np, boundary_np, boundary_uv_np, start_np, 4)
+    assert np.ptp(uv_igl - start_np) > 1e-3
+    assert np.allclose(pinned(4), uv_igl, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("init", _MAP_STARTS)
+def test_arap_parametrization_pinned_factors_once(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh], init: str, monkeypatch: pytest.MonkeyPatch
+):
+    """
+    Ordito against ordito: pinned, one factorization serves the call; the pins stay exact.
+
+    A harmonic start is the ARAP operator's first factored solve, so no separate harmonic map is
+    solved; a Tutte or LSCM start solves its own system once. The rows at the pins are the given
+    positions bit for bit.
+    """
+    _, mesh_wp = saddle_graded
+    boundary_wp, boundary_uv_wp = _circle_boundary(mesh_wp)
+    factored: list[bool] = []
+    starts: list[str] = []
+    build = od.parametrization._arap_factorization  # pyright: ignore[reportPrivateUsage]
+
+    def counted(*args: Any) -> object:
+        held = build(*args)
+        factored.append(held is not None)
+        return held
+
+    monkeypatch.setattr(od.parametrization, "_arap_factorization", counted)
+    for name in _MAP_STARTS:
+        original = getattr(od.parametrization, name)
+
+        def started(*args: Any, _name: str = name, _original: Any = original, **kwargs: Any):
+            starts.append(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(od.parametrization, name, started)
+    uv_np = od.parametrization.arap_parametrization(
+        mesh_wp.points,
+        mesh_wp.indices,
+        init=init,  # pyright: ignore[reportArgumentType]
+        iterations=20,
+        boundary_indices=boundary_wp,
+        boundary_uv=boundary_uv_wp,
+        pin_boundary=True,
+    ).numpy()
+    assert factored == [True]
+    assert starts == ([] if init == "harmonic" else [init])
+    assert np.array_equal(uv_np[boundary_wp.numpy()], boundary_uv_wp.numpy())
+    assert np.isfinite(uv_np).all()
+
+
+@pytest.mark.parametrize("init", _MAP_STARTS)
+def test_arap_parametrization_pins_its_default_boundary(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh], init: str
+):
+    """
+    Not a library comparison: where the default pins sit, and that they stay there.
+
+    The harmonic and Tutte starts pin the rim on the circle about the origin whose disk has the
+    surface's area, wound counter-clockwise with the faces; the LSCM start's two pins stay where
+    its scaled map put them (its ``iterations=0`` chart).
+    """
+    _, mesh_wp = saddle_graded
+    vertices_np, faces_np = _mesh_np(mesh_wp)
+
+    def pinned(iterations: int) -> np.ndarray:
+        return (
+            od.parametrization.arap_parametrization(
+                mesh_wp.points,
+                mesh_wp.indices,
+                init=init,  # pyright: ignore[reportArgumentType]
+                iterations=iterations,
+                pin_boundary=True,
+            )
+            .numpy()
+            .astype(np.float64)
+        )
+
+    uv_np = pinned(20)
+    loop_np = od.boundary.longest_boundary_loop(mesh_wp.points, mesh_wp.indices).numpy()
+    if init == "lscm":
+        pins_np = loop_np[[0, len(loop_np) // 2]]
+        assert np.array_equal(uv_np[pins_np], pinned(0)[pins_np])
+        assert np.ptp(uv_np[loop_np]) > 0.0
+        return
+    edges = vertices_np[faces_np[:, 1:]] - vertices_np[faces_np[:, :1]]
+    surface = 0.5 * np.linalg.norm(np.cross(edges[:, 0], edges[:, 1]), axis=1).sum()
+    radius = np.linalg.norm(uv_np[loop_np], axis=1)
+    assert np.allclose(radius, np.sqrt(surface / np.pi), rtol=1e-5)
+    first = uv_np[faces_np[:, 1]] - uv_np[faces_np[:, 0]]
+    second = uv_np[faces_np[:, 2]] - uv_np[faces_np[:, 0]]
+    assert (first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]).sum() > 0
+
+
+@pytest.mark.parametrize("init", ["harmonic", "tutte"])
+def test_arap_parametrization_given_default_boundary_changes_nothing(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh], init: str
+):
+    """Ordito against ordito: the free chart's own loop and circle, given, give it bit for bit."""
+    _, mesh_wp = saddle_graded
+    loop_wp = od.boundary.longest_boundary_loop(mesh_wp.points, mesh_wp.indices)
+    circle_wp = od.parametrization.map_vertices_to_circle(mesh_wp.points, loop_wp)
+
+    def chart(
+        boundary_indices: wp.array[wp.int32] | None, boundary_uv: wp.array[wp.vec2] | None
+    ) -> np.ndarray:
+        return od.parametrization.arap_parametrization(
+            mesh_wp.points,
+            mesh_wp.indices,
+            init=init,  # pyright: ignore[reportArgumentType]
+            iterations=20,
+            boundary_indices=boundary_indices,
+            boundary_uv=boundary_uv,
+        ).numpy()
+
+    assert np.array_equal(chart(loop_wp, circle_wp), chart(None, None))
+
+
+@pytest.mark.parametrize("pin_boundary", [False, True])
+def test_arap_parametrization_rejects_a_malformed_boundary(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh], pin_boundary: bool
+):
+    """Not a library comparison: half a boundary, or a repeated vertex, raises ``ValueError``."""
+    _, mesh_wp = saddle_graded
+    boundary_wp, boundary_uv_wp = _circle_boundary(mesh_wp)
+    vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    with pytest.raises(ValueError, match="together"):
+        od.parametrization.arap_parametrization(
+            vertices_wp, faces_wp, boundary_indices=boundary_wp, pin_boundary=pin_boundary
+        )
+    repeated_np = boundary_wp.numpy()
+    repeated_np[1] = repeated_np[0]
+    with pytest.raises(ValueError, match="distinct"):
+        od.parametrization.arap_parametrization(
+            vertices_wp,
+            faces_wp,
+            boundary_indices=wp.array(repeated_np, dtype=wp.int32, device=mesh_wp.device),
+            boundary_uv=boundary_uv_wp,
+            pin_boundary=pin_boundary,
+        )
 
 
 def test_arap_parametrization_rejects_an_unknown_start(saddle_graded: tuple[tm.Trimesh, wp.Mesh]):

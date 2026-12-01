@@ -516,13 +516,14 @@ def arap_setup(
     out_sol: wp.array2d[wp.float64],
 ) -> None:
     # ``arap``'s two one-time inputs in one launch over ``max(n_faces, n_vertices)`` threads: each
-    # face's gradients and area, and the warm start per vertex (``gather_interior_uv``).
+    # face's gradients and area, and the warm start per vertex (``gather_interior_uv``). An empty
+    # ``uv`` seeds nothing: the caller solves the start into ``out_sol`` itself.
     t = wp.int32(wp.tid())
     if t < faces.shape[0] // 3:
         p0, p1, p2 = face_vertices_vec3d(vertices, faces, t)
         g0, g1, g2, area = face_gradients(p0, p1, p2)
         store_face_gradients(t, g0, g1, g2, area, out_gradients, out_areas)
-    if t < vertices.shape[0]:
+    if t < uv.shape[0]:
         gather_interior_uv(fixed_mask, free_map, uv, t, out_sol)
 
 
@@ -1643,6 +1644,15 @@ def smoothing_direction(
     )
 
 
+@wp.func
+def face_surface_area(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32
+) -> wp.float64:
+    # Face ``f``'s area on the surface, in ``float64``.
+    p0, p1, p2 = face_vertices_vec3d(vertices, faces, f)
+    return wp.float64(0.5) * wp.length(wp.cross(p1 - p0, p2 - p0))
+
+
 @wp.kernel
 def start_chart_areas(
     vertices: wp.array[wp.vec3],
@@ -1658,11 +1668,9 @@ def start_chart_areas(
     sums = wp.vec3d()
     for k in range(lane, count, wp.block_dim()):
         f = offset + k
-        p0, p1, p2 = face_vertices_vec3d(vertices, faces, f)
         q0, q1, q2 = face_vertices(uv, faces, f)
         signed = wp.float64(0.5) * wp.float64(cross2(q1 - q0, q2 - q0))
-        surface = wp.float64(0.5) * wp.length(wp.cross(p1 - p0, p2 - p0))
-        sums += wp.vec3d(surface, wp.abs(signed), signed)
+        sums += wp.vec3d(face_surface_area(vertices, faces, f), wp.abs(signed), signed)
     store_block_total(block, lane, sums, out_partials, 0, 1, last_ticket_vector)
 
 
@@ -1681,6 +1689,32 @@ def scaled_start_chart(
     p = uv[i]
     out_chart[0, i] = scale * wp.float64(p[0])
     out_chart[1, i] = mirror * scale * wp.float64(p[1])
+
+
+@wp.kernel
+def surface_area_partials(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], out_partials: wp.array[wp.float64]
+) -> None:
+    # The surface's area, lane-strided over the faces, into slot 0 of a ``_launch.block_partials``
+    # buffer: the radius ``scale_circle_to_surface_area`` reads. ``start_chart_areas`` sums the same
+    # face term beside a chart's.
+    block, lane = wp.tid()
+    offset, count = block_chunk_1d(faces.shape[0] // 3, block)
+    total = wp.float64(0.0)
+    for k in range(lane, count, wp.block_dim()):
+        total += face_surface_area(vertices, faces, offset + k)
+    store_block_total(block, lane, total, out_partials, 0, 1, last_ticket)
+
+
+@wp.kernel
+def scale_circle_to_surface_area(
+    circle: wp.array[wp.vec2], areas: wp.array[wp.float64], out_circle: wp.array[wp.vec2]
+) -> None:
+    # A unit-circle boundary placement onto the circle of radius ``sqrt(A / pi)``: the disk with
+    # the surface's area ``A`` (``areas[0]``, from ``surface_area_partials``).
+    i = wp.int32(wp.tid())
+    radius = wp.sqrt(areas[0] / wp.float64(wp.pi))
+    out_circle[i] = circle[i] * wp.float32(radius)
 
 
 @wp.kernel

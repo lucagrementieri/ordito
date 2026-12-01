@@ -347,6 +347,36 @@ def test_arap(bench_case: BenchCase, iterations: int) -> None:
         assert uv_igl.shape[0] == vertices_np.shape[0]
 
 
+@pytest.mark.benchmark(group="arap_direct")
+@pytest.mark.benchaxis("patch")
+@pytest.mark.benchlibs("ordito")
+@pytest.mark.parametrize("start", ["harmonic", "tutte"])
+@pytest.mark.parametrize("iterations", _ARAP_ITERATIONS)
+def test_arap_direct(bench_case: BenchCase, start: str, iterations: int) -> None:
+    """
+    ``arap(solver="direct")``: the operator factored before the first global step.
+
+    Read against the ``arap`` group. From the harmonic start the warm-started solves are short
+    (1-20 rounds) and the factorization is mostly overhead; from a Tutte start every solve is tens
+    of rounds, the case ``"direct"`` exists for (on 5-30 k-vertex scanned crowns, Tutte start, 5
+    iterations, CUDA: 0.40-0.79x the ``"auto"`` call, which never factored them; see
+    ``reference/component-status.md``).
+    """
+    vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
+    loop, loop_uv = _boundary(bench_case)
+    uv_init = (
+        _warm_start(bench_case)
+        if start == "harmonic"
+        else od.parametrization.tutte(vertices, faces, loop, loop_uv)
+    )
+    uv = bench_case.run(
+        lambda: od.parametrization.arap(
+            vertices, faces, loop, loop_uv, uv_init, max_iterations=iterations, solver="direct"
+        )
+    )
+    assert uv.size == vertices.size
+
+
 _SLIM_IGL_ITERATIONS = 20
 _slim_start_cache: dict[str, np.ndarray] = {}
 
@@ -454,6 +484,31 @@ def test_arap_parametrization(bench_case: BenchCase, init: str) -> None:
             vertices,
             faces,
             init=init,  # pyright: ignore[reportArgumentType]
+        )
+    )
+    assert uv.size == vertices.size
+
+
+@pytest.mark.benchmark(group="arap_parametrization_pinned")
+@pytest.mark.benchaxis("patch")
+@pytest.mark.benchlibs("ordito")
+@pytest.mark.parametrize("init", ["harmonic", "tutte", "lscm"])
+def test_arap_parametrization_pinned(bench_case: BenchCase, init: str) -> None:
+    """
+    ``arap_parametrization(pin_boundary=True)``: fixed-boundary ARAP iterated until it settles.
+
+    The rim stays on the circle of the surface's area (LSCM's two pins where its start puts them).
+    A harmonic start is the first solve of the ARAP operator's own factorization, so its row
+    factors once where the others solve a start system first; read against ``arap`` and
+    ``arap_direct`` for the same work split over two calls. ordito's only row.
+    """
+    vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
+    uv = bench_case.run(
+        lambda: od.parametrization.arap_parametrization(
+            vertices,
+            faces,
+            init=init,  # pyright: ignore[reportArgumentType]
+            pin_boundary=True,
         )
     )
     assert uv.size == vertices.size
