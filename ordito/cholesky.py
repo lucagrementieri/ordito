@@ -30,8 +30,8 @@ whose neighbours span the mesh does not turn every separator into half of them. 
 factorization is multifrontal (Liu 1992); each supernode stores the inverse of its diagonal block
 and the product of that inverse with its off-diagonal rows, so both triangular solves are
 level-scheduled products with no substitution inside a level (the partitioned inverse of Alvarado,
-Pothen and Schreiber 1993). Every partial sum lands in its own slot and is reduced in a fixed
-order, so solves are reproducible on both devices.
+Pothen and Schreiber 1993). Every sum is formed in a fixed order, with no float atomics, so solves
+are reproducible on both devices.
 """
 
 from __future__ import annotations
@@ -490,13 +490,7 @@ class SparseCholesky:
         if solve is None or solve.key != key:
             plan = self._plan
             solve_nbytes = _solve_nbytes(
-                n_columns,
-                plan.n,
-                plan.n_forward_parts,
-                plan.n_backward_parts,
-                plan.n_pairs,
-                plan.chunk_bound,
-                plan.n_components,
+                n_columns, plan.n, plan.n_pairs, plan.chunk_bound, plan.n_components
             )
             if solve is not None:
                 self.nbytes -= solve_nbytes
@@ -914,8 +908,6 @@ class _Plan(NamedTuple):
     block_entries: int
     n_stored: int
     n_pairs: int
-    n_forward_parts: int
-    n_backward_parts: int
     chunk_bound: int
     n_components: int
     # Device memory the plan holds, in bytes.
@@ -945,16 +937,20 @@ class _Plan(NamedTuple):
     extend: list[list[tuple[wp.array[wp.int32], int]]]
     big: list[tuple[wp.array[wp.int32], list[tuple[int, int]], int, int] | None]
     serial: tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32]] | None
-    forward: list[tuple[int, int, int, int, int, int]]
-    backward: list[tuple[int, int, int, int]]
+    # Each level's solve launches -- its gathered rows, its solve-block rows (forward) or its
+    # columns (backward) -- and the lanes forming each row (column) together.
+    forward: list[tuple[int, int, int, int, int]]
+    backward: list[tuple[int, int, int]]
+    # The forward gather's rows, offsets and pairs, and each solve-block row's chunk count,
+    # target and supernode.
     forward_maps: tuple[
         wp.array[wp.int32],
         wp.array[wp.int32],
         wp.array[wp.int32],
-        tuple[wp.array[Any], ...],
-        tuple[wp.array[wp.int32], ...],
+        tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32]],
     ]
-    backward_maps: tuple[tuple[wp.array[Any], ...], tuple[wp.array[wp.int32], ...]]
+    # Each column's first chunk, chunk count and supernode.
+    backward_maps: tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32]]
     panel_inverse: wp.array[wp.float64]
     panel_inverse_tiles: wp.array[wp.float64]
     panel_scratch: odt.Array2dFloat64
@@ -1130,8 +1126,10 @@ def _analyse(
     n_rows, n_groups, n_panels = head[:3]
     leading_negative = head[int(kernel_cholesky.SCHEDULE_LEADING_NEGATIVE)] != 0
     terms_at = int(kernel_cholesky.SCHEDULE_TERMS)
-    front_entries, block_entries, f_parts, b_parts, f_tasks, b_tasks = (
-        (head[terms_at + 2 * k] << 31) + head[terms_at + 2 * k + 1] for k in range(6)
+    # The terms' totals: fronts and solve blocks; the other four (partial-product slots and
+    # tasks, a layout the solve no longer stores) are not read.
+    front_entries, block_entries = (
+        (head[terms_at + 2 * k] << 31) + head[terms_at + 2 * k + 1] for k in range(2)
     )
     groups_base = work_base + work_fields * n_panels
     table = table[: groups_base + 4 * n_groups]
@@ -1143,7 +1141,7 @@ def _analyse(
     group_table = table[groups_base:].reshape(n_groups, 4)
     last_terms = levels[n_levels]
     n_entries = s.n_entries
-    n_f, n_r, n_b, n_c = (int(value) for value in last_terms[5:9])
+    n_r, n_c = int(last_terms[6]), int(last_terms[8])
     widest = max(int(levels[h][1]) for h in range(n_levels))
     n_components = s.n_components
     chunk_bound = n_components + n // kernel_cholesky.NULL_SPACE_CHUNK
@@ -1153,9 +1151,9 @@ def _analyse(
         row_capacity=s.rows.size,
         n_rows=n_rows,
         n_entries=n_entries,
-        # The task totals from the header, which no ``int32`` level sum wraps; the front rows
-        # are at most ``front_entries``, refused below long before they could wrap.
-        tasks=(f_tasks, max(n_r, 0), b_tasks, n_c),
+        # The front rows are at most ``front_entries``, refused below long before an ``int32``
+        # level sum could wrap.
+        tasks=(max(n_r, 0), n_c),
         widest=widest,
         n_components=n_components,
         expanded=expanding is not None,
@@ -1170,9 +1168,7 @@ def _analyse(
     cpu = not wp.get_device(device).is_cuda
     if cpu:
         nbytes += 4 * sum(scratch_sizes)
-    solve_one = _solve_nbytes(
-        1, n, max(f_parts, 1), max(b_parts, 1), max(n_rows, 1), chunk_bound, n_components
-    )
+    solve_one = _solve_nbytes(1, n, max(n_rows, 1), chunk_bound, n_components)
     needed = nbytes + _numeric_nbytes(n, block_entries) + max(8 * front_entries, solve_one)
     if probe:
         return needed
@@ -1190,19 +1186,17 @@ def _analyse(
     # per-level solve maps, the forward gather's offsets and pairs, the component tables (each
     # component's label, start and last-eliminated row, its chunks' offsets, its pinned
     # diagonal in the fronts arena) and the panel inverses with their scratch.
-    entry_target, f_block, b_block, component_diagonal = _carve(
-        wp.int64, [n_entries, n_f, n_b, n_components], device, zeroed=False
+    entry_target, component_diagonal = _carve(
+        wp.int64, [n_entries, n_components], device, zeroed=False
     )
     (entry_source, entry_row, entry_col, parent_local,
-     f_stride, f_count_d, f_source, f_slot, r_slot, r_stride, r_count, r_target,
-     b_first, b_ncol, b_size, b_start, b_rows, b_slot,
-     c_slot, c_stride, c_first, c_count, c_target, contribution_offsets, contribution_pairs,
+     r_count, r_target, r_node, c_first, c_count, c_target, c_node, contribution_offsets,
+     contribution_pairs,
      component_label, component_offsets, component_last,
      chunk_offsets) = _carve(
         wp.int32,
-        [n_entries, n_entries, n_entries, n_rows + 1, *[n_f] * 4, *[n_r] * 4, *[n_b] * 6,
-         *[n_c] * 5, n + 1, 2 * n_rows, n_components, n_components + 1, n_components,
-         n_components + 1],
+        [n_entries, n_entries, n_entries, n_rows + 1, *[n_r] * 3, *[n_c] * 4, n + 1, 2 * n_rows,
+         n_components, n_components + 1, n_components, n_components + 1],
         device,
     )  # fmt: skip
     panel_inverse, panel_scratch = _carve(
@@ -1237,31 +1231,27 @@ def _analyse(
     for level, start, end, width in group_table.tolist():
         extend[level].append((_launch.view(members, start, end), width * (width + 1) // 2))
     serial = (level_nodes, schedule, members) if cpu else None
-    # The four per-level solve maps, every level of every map in one launch.
-    f_offsets, r_offsets, b_offsets, c_offsets = (odt.as_dense(level_offsets[k]) for k in range(4))
+    # The two per-level solve maps, every level of both in one launch.
     _launch.launch(
-        kernel_cholesky.solve_task_maps,
-        dim=n_f + n_r + n_b + n_c,
-        inputs=[level_nodes, f_offsets, r_offsets, b_offsets, c_offsets, ncol, front_size, c0,
-                block_offset, row_offsets, f_base_d, b_base_d, wp.int32(n_f), wp.int32(n_r),
-                wp.int32(n_b)],
-        outputs=[f_block, f_stride, f_count_d, f_source, f_slot,
-                 r_slot, r_stride, r_count, r_target,
-                 b_block, b_first, b_ncol, b_size, b_start, b_rows, b_slot,
-                 c_slot, c_stride, c_first, c_count, c_target],
+        kernel_cholesky.solve_row_maps,
+        dim=n_r + n_c,
+        inputs=[level_nodes, odt.as_dense(level_offsets[1]), odt.as_dense(level_offsets[3]), ncol,
+                front_size, c0, row_offsets, wp.int32(n_r)],
+        outputs=[r_count, r_target, r_node, c_first, c_count, c_target, c_node],
         device=device,
     )  # fmt: skip
     # Each level's launches, from its schedule row: its fronts (a view of the level order),
     # the panels' work, the most rows below a first panel and the widest front; and its solve
     # maps as the ``[start, start + count)`` entries of the level-major arrays.
     big: list[tuple[wp.array[wp.int32], list[tuple[int, int]], int, int] | None] = []
-    forward: list[tuple[int, int, int, int, int, int]] = []
-    backward: list[tuple[int, int, int, int]] = []
+    forward: list[tuple[int, int, int, int, int]] = []
+    backward: list[tuple[int, int, int]] = []
+    chunk = int(kernel_cholesky.CHUNK)
     for h in range(n_levels):
-        start, count, panels, rows_below, max_ncol, f0, r0, b0, c0_, slot = (
+        start, count, panels, rows_below, max_ncol, _, r0, _, c0_, slot = (
             int(value) for value in levels[h]
         )
-        f1, r1, b1, c1 = (int(value) for value in levels[h + 1][5:9])
+        r1, c1 = int(levels[h + 1][6]), int(levels[h + 1][8])
         big.append(
             (
                 _launch.view(level_nodes, start, start + count),
@@ -1270,16 +1260,14 @@ def _analyse(
                 max_ncol,
             )
         )
-        forward.append((c0_, c1 - c0_, f0, f1 - f0, r0, r1 - r0))
-        backward.append((b0, b1 - b0, c0_, c1 - c0_))
-    forward_maps = (
-        c_target, contribution_offsets, contribution_pairs,
-        (f_block, f_stride, f_count_d, f_source, f_slot), (r_slot, r_stride, r_count, r_target),
-    )  # fmt: skip
-    backward_maps = (
-        (b_block, b_first, b_ncol, b_size, b_start, b_rows, b_slot),
-        (c_slot, c_stride, c_first, c_count, c_target),
-    )
+        # The lanes that form each of the level's solve-block rows (columns) together: a front
+        # has at most ``max_ncol`` columns and ``rows_below + min(PANEL, max_ncol)`` rows.
+        row_chunks = -(-max_ncol // chunk)
+        column_chunks = -(-(rows_below + min(panel, max_ncol)) // chunk)
+        forward.append((c0_, c1 - c0_, r0, r1 - r0, _solve_group(row_chunks)))
+        backward.append((c0_, c1 - c0_, _solve_group(column_chunks)))
+    forward_maps = (c_target, contribution_offsets, contribution_pairs, (r_count, r_target, r_node))
+    backward_maps = (c_first, c_count, c_node)
     # ``factor_panel_tiled``'s panel inverses: one ``PANEL``-square tile a front of a level.
     panel_inverse_tiles = panel_inverse.reshape((widest * panel, panel))
     panel_scratch = odt.as_array2d(panel_scratch.reshape((widest * panel, panel)), wp.float64)
@@ -1315,8 +1303,6 @@ def _analyse(
         block_entries=block_entries,
         n_stored=s.n_stored,
         n_pairs=max(n_rows, 1),
-        n_forward_parts=max(f_parts, 1),
-        n_backward_parts=max(b_parts, 1),
         chunk_bound=chunk_bound,
         n_components=n_components,
         nbytes=nbytes,
@@ -1355,6 +1341,19 @@ def _analyse(
     )
 
 
+def _solve_group(chunks: int) -> int:
+    """
+    Return the lanes a level's solve launch gives each row of at most ``chunks`` chunks.
+
+    The next power of two at or above ``chunks``, at most ``kernel_cholesky.SOLVE_GROUP_LANES``:
+    lanes then stride a longer row's chunks.
+    """
+    lanes = 1
+    while lanes < min(chunks, kernel_cholesky.SOLVE_GROUP_LANES):
+        lanes *= 2
+    return lanes
+
+
 def _empty_plan(device: wp.DeviceLike, granularity: int, labels: wp.array[wp.int32]) -> _Plan:
     """Plan an operator with no rows: every table empty, no level, no component."""
 
@@ -1370,8 +1369,8 @@ def _empty_plan(device: wp.DeviceLike, granularity: int, labels: wp.array[wp.int
     parent_local = _launch.zeros(1, dtype=wp.int32, device=device)
     nothing = empty(wp.int32)
     forward_maps = (nothing, _launch.zeros(1, dtype=wp.int32, device=device), nothing,
-                    (empty(wp.int64), *(nothing,) * 4), (nothing,) * 4)  # fmt: skip
-    backward_maps = ((empty(wp.int64), *(nothing,) * 6), (nothing,) * 5)
+                    (nothing, nothing, nothing))  # fmt: skip
+    backward_maps = (nothing, nothing, nothing)
     panel_inverse = _launch.empty(256, dtype=wp.float64, device=device)
     panel_inverse_tiles = panel_inverse.reshape((16, 16))
     panel_scratch = odt.empty_2d((16, 16), wp.float64, device=device)
@@ -1396,8 +1395,6 @@ def _empty_plan(device: wp.DeviceLike, granularity: int, labels: wp.array[wp.int
         block_entries=0,
         n_stored=0,
         n_pairs=1,
-        n_forward_parts=1,
-        n_backward_parts=1,
         chunk_bound=0,
         n_components=0,
         nbytes=nbytes,
@@ -1461,19 +1458,11 @@ def _numeric_nbytes(n: int, block_entries: int) -> int:
     return 12 * n + 8 + 8 * block_entries
 
 
-def _solve_nbytes(
-    n_columns: int,
-    n: int,
-    n_forward_parts: int,
-    n_backward_parts: int,
-    n_pairs: int,
-    chunk_bound: int,
-    n_components: int,
-) -> int:
+def _solve_nbytes(n_columns: int, n: int, n_pairs: int, chunk_bound: int, n_components: int) -> int:
     """Device memory one ``n_columns`` solve configuration (``_Solve``) allocates, in bytes."""
     # ``rhs``, ``solution``, ``initial`` and ``residual``, and the work's ``gathered``,
     # ``forward`` and ``correction``: seven ``n * n_columns`` arrays.
-    per_column = 7 * n + 1 + n_forward_parts + n_backward_parts + n_pairs
+    per_column = 7 * n + 1 + n_pairs
     null_space = max(chunk_bound * n_columns, 1) + max(n_components * n_columns, 1)
     return 8 * (per_column * n_columns + null_space) + 12
 
@@ -1628,7 +1617,7 @@ def _analysis_nbytes(
     row_capacity: int,
     n_rows: int,
     n_entries: int,
-    tasks: tuple[int, int, int, int],
+    tasks: tuple[int, int],
     widest: int,
     n_components: int,
     expanded: bool,
@@ -1641,11 +1630,12 @@ def _analysis_nbytes(
     members (all in one allocation); the elimination order (sort width), positions'
     owners, columns and first columns (one a row); the row structure (``row_capacity``, sized by
     the structure pairs) and each supernode's first row; the entry maps; the parents' local rows;
-    the four solve task maps; the forward gather's offsets and pairs; the panel inverses and their
-    scratch; and the component tables. An ``expanded`` plan (``_expanded_structure``) sorts none
-    of its per-row tables, and sizes columns and first columns by its supernodes.
+    the two solve maps (forward rows, backward columns); the forward gather's offsets and pairs;
+    the panel inverses and their scratch; and the component tables. An ``expanded`` plan
+    (``_expanded_structure``) sorts none of its per-row tables, and sizes columns and first
+    columns by its supernodes.
     """
-    n_f, n_r, n_b, n_c = tasks
+    n_r, n_c = tasks
     # Labels; the components' rows and the elimination order (both of sort width); owners,
     # columns and first columns.
     per_row = 4 * n * 4 + 2 * 4 * n_sn if expanded else 4 * n + 8 * n + 8 * n + 3 * 4 * n
@@ -1654,7 +1644,7 @@ def _analysis_nbytes(
     per_supernode = 3 * 4 * n_sn + 8 * n_sn + 2 * 8 * (n_sn + 1) + 8 * n_sn
     # The row structure; the parents' local rows; the forward gather's pairs and offsets.
     structure = 4 * row_capacity + 4 * (n_rows + 1) + 8 * n_rows + 4 * (n + 1)
-    task_maps = 24 * n_f + 16 * n_r + 32 * n_b + 20 * n_c
+    task_maps = 12 * n_r + 16 * n_c
     panels = 2 * 8 * widest * kernel_cholesky.PANEL**2
     # Each component's label, last row and diagonal slot; its offsets and its chunks' offsets.
     components = (4 + 4 + 8) * n_components + 2 * 4 * (n_components + 1)
@@ -1680,8 +1670,6 @@ class _Work:
     gathered: wp.array[wp.float64]
     forward: wp.array[wp.float64]
     correction: wp.array[wp.float64]
-    forward_parts: wp.array[wp.float64]
-    backward_parts: wp.array[wp.float64]
     pair_values: wp.array[wp.float64]
 
 
@@ -1715,7 +1703,6 @@ class _Solve:
             wp.float64,
             [total, total, total, total, n_columns, max(plan.chunk_bound * n_columns, 1),
              max(plan.n_components * n_columns, 1), total, total, total,
-             plan.n_forward_parts * n_columns, plan.n_backward_parts * n_columns,
              plan.n_pairs * n_columns],
             device,
         )  # fmt: skip
@@ -1921,11 +1908,12 @@ def _triangular_solve(
     """
     device = plan.device
     n = wp.int32(plan.n)
-    nf, nb, npairs = (
-        wp.int32(plan.n_forward_parts), wp.int32(plan.n_backward_parts), wp.int32(plan.n_pairs)
-    )  # fmt: skip
-    c_target, contribution_offsets, contribution_pairs, f_tasks, f_rows = plan.forward_maps
-    b_tasks, c_rows = plan.backward_maps
+    npairs = wp.int32(plan.n_pairs)
+    c_target, contribution_offsets, contribution_pairs, (r_count, r_target, r_node) = (
+        plan.forward_maps
+    )
+    c_first, c_count, c_node = plan.backward_maps
+    nodes = (plan.ncol, plan.front_size, plan.c0, plan.block_offset, plan.row_offsets)
     if plan.serial is not None:
         # The CPU device: every level of both sweeps in one launch, in the launches' order.
         _launch.launch(
@@ -1933,14 +1921,13 @@ def _triangular_solve(
             dim=1,
             inputs=[plan.serial[1], wp.int32(plan.n_levels), wp.int32(n_columns), rhs,
                     plan.perm, numeric.pinned, c_target, contribution_offsets,
-                    contribution_pairs, *f_tasks, *f_rows, *b_tasks, *c_rows[:4], plan.rows,
-                    numeric.blocks, n, nf, nb, npairs, solution, work.gathered,
-                    work.forward_parts, work.forward, work.pair_values, work.backward_parts,
-                    work.correction],
+                    contribution_pairs, r_count, r_target, r_node, c_first, c_count, c_node,
+                    *nodes, plan.rows, numeric.blocks, n, npairs, solution,
+                    work.gathered, work.forward, work.pair_values, work.correction],
             device=device,
         )  # fmt: skip
         return
-    for row_start, n_rows, task_start, n_tasks, block_row_start, n_block_rows in plan.forward:
+    for row_start, n_rows, block_row_start, n_block_rows, lanes in plan.forward:
         _launch.launch(
             kernel_cholesky.forward_gather,
             dim=(n_rows, n_columns),
@@ -1949,39 +1936,34 @@ def _triangular_solve(
             outputs=[work.gathered],
             device=device,
         )  # fmt: skip
+        padded = _whole_warps(n_block_rows * lanes)
         _launch.launch(
-            kernel_cholesky.forward_partial,
-            dim=(n_tasks, n_columns),
-            inputs=[*f_tasks, numeric.blocks, work.gathered, n, nf, wp.int32(task_start)],
-            outputs=[work.forward_parts],
-            device=device,
-            block_dim=128,
-        )
-        _launch.launch(
-            kernel_cholesky.forward_finalize,
-            dim=(n_block_rows, n_columns),
-            inputs=[*f_rows, work.forward_parts, n, nf, npairs, wp.int32(block_row_start)],
+            kernel_cholesky.forward_rows,
+            dim=padded * n_columns,
+            inputs=[r_count, r_target, r_node, *nodes, numeric.blocks, work.gathered, n,
+                    npairs, wp.int32(block_row_start), wp.int32(n_block_rows), wp.int32(lanes),
+                    wp.int32(padded)],
             outputs=[work.forward, work.pair_values],
             device=device,
-        )
-    for task_start, n_tasks, row_start, n_rows in reversed(plan.backward):
+            block_dim=128,
+        )  # fmt: skip
+    for row_start, n_rows, lanes in reversed(plan.backward):
+        padded = _whole_warps(n_rows * lanes)
         _launch.launch(
-            kernel_cholesky.backward_partial,
-            dim=(n_tasks, n_columns),
-            inputs=[*b_tasks, plan.rows, numeric.blocks, work.forward, work.correction, n, nb,
-                    wp.int32(task_start)],
-            outputs=[work.backward_parts],
+            kernel_cholesky.backward_columns,
+            dim=padded * n_columns,
+            inputs=[c_first, c_count, c_target, c_node, *nodes, plan.rows, numeric.pinned,
+                    numeric.blocks, work.forward, plan.perm, solution, n, wp.int32(row_start),
+                    wp.int32(n_rows), wp.int32(lanes), wp.int32(padded)],
+            outputs=[work.correction],
             device=device,
             block_dim=128,
         )  # fmt: skip
-        _launch.launch(
-            kernel_cholesky.backward_finalize,
-            dim=(n_rows, n_columns),
-            inputs=[*c_rows, numeric.pinned, work.backward_parts, plan.perm,
-                    solution, n, nb, wp.int32(row_start)],
-            outputs=[work.correction],
-            device=device,
-        )  # fmt: skip
+
+
+def _whole_warps(threads: int) -> int:
+    """Round a grouped solve launch's threads a column up to whole warps (its groups' shuffles)."""
+    return -(-threads // 32) * 32
 
 
 def _overlap(a: wp.array[Any], b: wp.array[Any]) -> bool:

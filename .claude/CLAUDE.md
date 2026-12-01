@@ -924,6 +924,10 @@ the helper or site named before building anything similar.
 - A thread a row writing its segment in turn collapses past L2: a thread a slot (`kernels/array.outer_product_slot`) on CUDA, the row walk on CPU.
 - A row gather in a triplet sort's order loses to the regrouped sum (`energies.*_values`).
 - A one-block round loop costs its candidates, not its ring (`ear_clip_tail`).
+- A latency-bound row sum split into a launch of chunk products and a launch summing each row's
+  slots takes a group of lanes a row instead, summed by a fixed shuffle tree
+  (`reduce.warp_group_sum_float`; the factored solve, 0.66-0.82x a solve). A thread a whole row
+  lost (the chunks run serially).
 - A relaxation to a fixpoint takes block rounds only over spatial patches (`_common.hilbert_point_order`).
 - An exact maximum over a box query prunes by a bound every candidate attains (`kernels/polyline.ec_tree_ear_cost`).
 - **Tree searches take scattered queries in Hilbert order** (`_common.search_order`, `kernels/array.ordered_item`) from 2^18 queries (2^16 when the sampled test finds them scrambled); answers unchanged. Rays take it only when their origins sit on the surface; declined in `ray`.
@@ -977,10 +981,6 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
 
 - **Mesh visuals, atlas packing** (2026-11-24): `Trimesh.__add__` of two meshes with different
   materials drops the material with a warning where trimesh packs the images into one atlas.
-- **The factored solve's phase split** (2026-12-01): five latency-bound phases a level, alike in
-  cost; a whole-row dot a thread on the narrow lower levels would drop their partials' finalize
-  (bound 0.57x for both finalizes, fusing alone ~10 %). Changes every factored solve's rounding:
-  the user's call. Numbers in `reference/component-status.md` (16.16).
 - **`slim_parametrization(init="free")` on a single-level mesh orders one pattern twice**
   (2026-12-01): `_proximal_arap` built `expandable` (at par) could serve `slim`, ~2.4 ms of
   `saddle_small`'s 18.6 ms; moves the free chart by rounding.

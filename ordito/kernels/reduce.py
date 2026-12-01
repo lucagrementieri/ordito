@@ -913,6 +913,27 @@ def warp_lanes_sum_float(lanes: wp.int32, value: wp.float64) -> wp.float64: ...
 def warp_lanes_sum_float32(lanes: wp.int32, value: wp.float32) -> wp.float32: ...
 
 
+# The sum of ``value`` over each aligned group of ``width`` lanes (a power of two up to 32), to
+# every lane of the group: a butterfly of ``__shfl_xor_sync`` over the whole warp, so every lane of
+# the warp must reach it (a launch over whole warps, no lane returned). The tree is fixed, so the
+# sum repeats bit for bit. Each thread is its own group on the CPU device.
+_WARP_GROUP_SUM = """
+#if defined(__CUDA_ARCH__)
+auto total = value;
+for (int offset = width >> 1; offset > 0; offset >>= 1) {
+    total += __shfl_xor_sync(0xffffffffu, total, offset, width);
+}
+return total;
+#else
+return value;
+#endif
+"""
+
+
+@wp.func_native(_WARP_GROUP_SUM)
+def warp_group_sum_float(width: wp.int32, value: wp.float64) -> wp.float64: ...
+
+
 @wp.func_native(_WARP_LANE_LEADS)
 def warp_lane_leads(lanes: wp.int32) -> wp.int32: ...
 

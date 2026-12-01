@@ -2584,7 +2584,7 @@
  },
  "benchmarks/test_heat.py::test_diffuse_tangent_field[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 472,
+   "launch": 448,
    "alloc": 37,
    "memset": 22,
    "d2d": 1,
@@ -2607,7 +2607,7 @@
  },
  "benchmarks/test_heat.py::test_extend_scalar[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 352,
+   "launch": 332,
    "alloc": 40,
    "memset": 23,
    "d2d": 1,
@@ -2670,7 +2670,7 @@
  },
  "benchmarks/test_heat.py::test_heat_geodesic_conditioning[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 582,
+   "launch": 542,
    "alloc": 46,
    "memset": 29,
    "d2d": 1,
@@ -2693,7 +2693,7 @@
  },
  "benchmarks/test_heat.py::test_heat_geodesic_igl[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 590,
+   "launch": 550,
    "alloc": 50,
    "memset": 31,
    "d2d": 2,
@@ -2760,7 +2760,7 @@
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_conditioning[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 824,
+   "launch": 780,
    "alloc": 90,
    "memset": 40,
    "d2d": 1,
@@ -2928,7 +2928,7 @@
  },
  "benchmarks/test_heat.py::test_log_map[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 954,
+   "launch": 882,
    "alloc": 83,
    "memset": 41,
    "d2d": 1,
@@ -2953,7 +2953,7 @@
  },
  "benchmarks/test_heat.py::test_log_map_potpourri3d[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 832,
+   "launch": 788,
    "alloc": 89,
    "memset": 38,
    "d2d": 1,
@@ -3076,7 +3076,7 @@
  },
  "benchmarks/test_heat.py::test_transport_tangent_vectors[saddle_graded-ordito-cuda-full]": {
   "counts": {
-   "launch": 723,
+   "launch": 675,
    "alloc": 77,
    "memset": 34,
    "d2d": 1,
@@ -4434,7 +4434,7 @@
  },
  "benchmarks/test_linalg.py::test_eigsh[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 850,
+   "launch": 810,
    "alloc": 448,
    "memset": 16,
    "d2d": 129,
@@ -4446,7 +4446,7 @@
  },
  "benchmarks/test_linalg.py::test_eigsh[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 839,
+   "launch": 799,
    "alloc": 424,
    "memset": 16,
    "d2d": 120,
@@ -4540,7 +4540,7 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle_graded-ordito-cuda-pin1pct]": {
   "counts": {
-   "launch": 402,
+   "launch": 382,
    "alloc": 55,
    "memset": 34,
    "d2d": 2,
@@ -4744,7 +4744,7 @@
  },
  "benchmarks/test_linalg.py::test_solve_spd_settled[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 363,
+   "launch": 343,
    "alloc": 36,
    "memset": 22,
    "d2d": 1,
@@ -5758,7 +5758,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_direct[hemisphere-ordito-cuda-10-harmonic]": {
   "counts": {
-   "launch": 356,
+   "launch": 336,
    "alloc": 46,
    "memset": 18,
    "d2h": 4,
@@ -5768,7 +5768,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_direct[hemisphere-ordito-cuda-10-tutte]": {
   "counts": {
-   "launch": 356,
+   "launch": 336,
    "alloc": 46,
    "memset": 18,
    "d2h": 4,
@@ -5778,7 +5778,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_direct[hemisphere-ordito-cuda-3-harmonic]": {
   "counts": {
-   "launch": 349,
+   "launch": 329,
    "alloc": 46,
    "memset": 18,
    "d2h": 4,
@@ -5788,7 +5788,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_direct[hemisphere-ordito-cuda-3-tutte]": {
   "counts": {
-   "launch": 349,
+   "launch": 329,
    "alloc": 46,
    "memset": 18,
    "d2h": 4,
@@ -5798,7 +5798,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_direct[saddle_small-ordito-cuda-10-harmonic]": {
   "counts": {
-   "launch": 289,
+   "launch": 277,
    "alloc": 46,
    "memset": 18,
    "d2h": 4,
@@ -5808,7 +5808,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_direct[saddle_small-ordito-cuda-10-tutte]": {
   "counts": {
-   "launch": 289,
+   "launch": 277,
    "alloc": 46,
    "memset": 18,
    "d2h": 4,
@@ -5818,7 +5818,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_direct[saddle_small-ordito-cuda-3-harmonic]": {
   "counts": {
-   "launch": 282,
+   "launch": 270,
    "alloc": 46,
    "memset": 18,
    "d2h": 4,
@@ -5828,7 +5828,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_direct[saddle_small-ordito-cuda-3-tutte]": {
   "counts": {
-   "launch": 282,
+   "launch": 270,
    "alloc": 46,
    "memset": 18,
    "d2h": 4,
@@ -5838,7 +5838,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[hemisphere-ordito-cuda-harmonic]": {
   "counts": {
-   "launch": 401,
+   "launch": 381,
    "alloc": 70,
    "memset": 30,
    "d2d": 1,
@@ -5849,7 +5849,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[hemisphere-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 866,
+   "launch": 822,
    "alloc": 105,
    "memset": 43,
    "h2d": 2,
@@ -5861,7 +5861,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[hemisphere-ordito-cuda-tutte]": {
   "counts": {
-   "launch": 425,
+   "launch": 405,
    "alloc": 70,
    "memset": 29,
    "d2d": 1,
@@ -5872,7 +5872,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[saddle_small-ordito-cuda-harmonic]": {
   "counts": {
-   "launch": 358,
+   "launch": 346,
    "alloc": 70,
    "memset": 30,
    "d2d": 1,
@@ -5883,7 +5883,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[saddle_small-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 647,
+   "launch": 617,
    "alloc": 105,
    "memset": 43,
    "h2d": 2,
@@ -5895,7 +5895,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[saddle_small-ordito-cuda-tutte]": {
   "counts": {
-   "launch": 358,
+   "launch": 346,
    "alloc": 70,
    "memset": 29,
    "d2d": 1,
@@ -5906,7 +5906,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[hemisphere-ordito-cuda-harmonic]": {
   "counts": {
-   "launch": 435,
+   "launch": 395,
    "alloc": 60,
    "memset": 28,
    "d2d": 32,
@@ -5917,7 +5917,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[hemisphere-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 850,
+   "launch": 806,
    "alloc": 110,
    "memset": 44,
    "d2d": 16,
@@ -5930,7 +5930,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[hemisphere-ordito-cuda-tutte]": {
   "counts": {
-   "launch": 394,
+   "launch": 374,
    "alloc": 73,
    "memset": 30,
    "d2d": 9,
@@ -5941,7 +5941,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[saddle_small-ordito-cuda-harmonic]": {
   "counts": {
-   "launch": 348,
+   "launch": 324,
    "alloc": 60,
    "memset": 28,
    "d2d": 32,
@@ -5952,7 +5952,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[saddle_small-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 651,
+   "launch": 621,
    "alloc": 110,
    "memset": 44,
    "d2d": 8,
@@ -5965,7 +5965,7 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[saddle_small-ordito-cuda-tutte]": {
   "counts": {
-   "launch": 327,
+   "launch": 315,
    "alloc": 73,
    "memset": 30,
    "d2d": 9,
@@ -6023,7 +6023,7 @@
  },
  "benchmarks/test_parametrization.py::test_harmonic[hemisphere-ordito-cuda-2]": {
   "counts": {
-   "launch": 441,
+   "launch": 419,
    "alloc": 53,
    "memset": 20,
    "d2h": 7,
@@ -6045,7 +6045,7 @@
  },
  "benchmarks/test_parametrization.py::test_harmonic[saddle_small-ordito-cuda-2]": {
   "counts": {
-   "launch": 308,
+   "launch": 292,
    "alloc": 53,
    "memset": 20,
    "d2h": 7,
@@ -6067,7 +6067,7 @@
  },
  "benchmarks/test_parametrization.py::test_harmonic_conditioning[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 346,
+   "launch": 326,
    "alloc": 47,
    "memset": 24,
    "d2d": 1,
@@ -6079,7 +6079,7 @@
  },
  "benchmarks/test_parametrization.py::test_low_distortion_parametrization[hemisphere-ordito-cuda]": {
   "counts": {
-   "launch": 323,
+   "launch": 319,
    "alloc": 86,
    "memset": 27,
    "d2h": 14,
@@ -6089,7 +6089,7 @@
  },
  "benchmarks/test_parametrization.py::test_low_distortion_parametrization[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 314,
+   "launch": 302,
    "alloc": 56,
    "memset": 24,
    "d2h": 9,
@@ -6099,7 +6099,7 @@
  },
  "benchmarks/test_parametrization.py::test_lscm[hemisphere-ordito-cuda]": {
   "counts": {
-   "launch": 455,
+   "launch": 431,
    "alloc": 46,
    "memset": 18,
    "d2h": 7,
@@ -6110,7 +6110,7 @@
  },
  "benchmarks/test_parametrization.py::test_lscm[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 327,
+   "launch": 309,
    "alloc": 46,
    "memset": 18,
    "d2h": 7,
@@ -6133,7 +6133,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim[hemisphere-ordito-cuda]": {
   "counts": {
-   "launch": 883,
+   "launch": 835,
    "alloc": 73,
    "memset": 29,
    "d2d": 3,
@@ -6144,7 +6144,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 657,
+   "launch": 621,
    "alloc": 73,
    "memset": 29,
    "d2d": 4,
@@ -6155,7 +6155,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cuda-free]": {
   "counts": {
-   "launch": 1207,
+   "launch": 1155,
    "alloc": 160,
    "memset": 57,
    "d2d": 3,
@@ -6166,7 +6166,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cuda-harmonic]": {
   "counts": {
-   "launch": 915,
+   "launch": 867,
    "alloc": 98,
    "memset": 40,
    "d2d": 4,
@@ -6177,7 +6177,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 1356,
+   "launch": 1284,
    "alloc": 133,
    "memset": 53,
    "d2d": 3,
@@ -6190,7 +6190,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cuda-tutte]": {
   "counts": {
-   "launch": 915,
+   "launch": 867,
    "alloc": 98,
    "memset": 39,
    "d2d": 4,
@@ -6201,7 +6201,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cuda-free]": {
   "counts": {
-   "launch": 922,
+   "launch": 874,
    "alloc": 130,
    "memset": 54,
    "d2d": 3,
@@ -6212,7 +6212,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cuda-harmonic]": {
   "counts": {
-   "launch": 739,
+   "launch": 703,
    "alloc": 98,
    "memset": 40,
    "d2d": 6,
@@ -6223,7 +6223,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 952,
+   "launch": 898,
    "alloc": 133,
    "memset": 53,
    "d2d": 3,
@@ -6236,7 +6236,7 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cuda-tutte]": {
   "counts": {
-   "launch": 689,
+   "launch": 653,
    "alloc": 98,
    "memset": 39,
    "d2d": 5,
@@ -8765,7 +8765,7 @@
  },
  "benchmarks/test_smoothing.py::test_filter_implicit_fairing[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 647,
+   "launch": 587,
    "alloc": 62,
    "memset": 26,
    "d2d": 12,
@@ -9093,7 +9093,7 @@
  },
  "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 858,
+   "launch": 818,
    "alloc": 455,
    "memset": 18,
    "d2d": 129,
@@ -9105,7 +9105,7 @@
  },
  "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 847,
+   "launch": 807,
    "alloc": 431,
    "memset": 18,
    "d2d": 120,
