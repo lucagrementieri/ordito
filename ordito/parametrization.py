@@ -117,6 +117,11 @@ _MAP_STARTS = ("harmonic", "tutte", "lscm")
 # ``slim_parametrization``'s starts: the free ARAP chart, or one of the classic maps.
 _SLIM_STARTS = ("free", *_MAP_STARTS)
 _DEFAULT_CELL_EDGES = 5.0
+# ``low_distortion_parametrization``'s defaults, which ``slim_parametrization``'s free start takes.
+_LOW_DISTORTION_ITERATIONS = 150
+_LOW_DISTORTION_SMOOTHING_PASSES = 3
+_LOW_DISTORTION_SMOOTHING_STEPS = 8
+_LOW_DISTORTION_SINGLE_LEVEL_VERTICES = 6_000
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1291,6 +1296,26 @@ def slim(
         raise ValueError(f"slim max_iterations must be >= 0, got {max_iterations}")
     if not (math.isfinite(tolerance) and tolerance >= 0.0):
         raise ValueError(f"slim tolerance must be finite and >= 0, got {tolerance}")
+    return _slim(vertices, faces, uv_init, max_iterations, tolerance, None)
+
+
+def _slim(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    uv_init: wp.array[wp.vec2],
+    max_iterations: int,
+    tolerance: float,
+    shared: tuple[_ChartStiffness, od.cholesky.SparseCholesky] | None,
+) -> wp.array[wp.vec2]:
+    """
+    ``slim`` past its validation.
+
+    ``shared`` is the chart stiffness of these vertices and faces with a factorization of it built
+    ``expandable`` (``_proximal_arap``'s), whose ordering the proxy's factorization derives from
+    (``with_expanded_operator``); ``None`` assembles the stiffness and orders it here
+    (``cholesky.sparse_cholesky_expanded``, which never factors it). The two orderings are the
+    same, so the chart does not depend on which.
+    """
     device = vertices.device
     n_vertices = vertices.size
     n_faces = faces.size // 3
@@ -1301,8 +1326,18 @@ def slim(
         wp.copy(out_uv, uv_init)
         return out_uv
 
-    gradients, areas, pattern, stiffness = _slim_system(vertices, faces)
-    offsets, columns, starts, order, anchor = pattern
+    ordering: od.cholesky.SparseCholesky | None = None
+    if shared is None:
+        stiffness = _chart_stiffness(
+            cast("wp.array[wp.vec3d]", od.array.astype(vertices, wp.vec3d)), faces
+        )
+    else:
+        stiffness, ordering = shared
+        shared = None
+    gradients, areas = stiffness.gradients, stiffness.areas
+    offsets, columns, starts, order, anchor = (
+        stiffness.offsets, stiffness.columns, stiffness.starts, stiffness.order, stiffness.anchor
+    )  # fmt: skip
     n_keys = _TWO_LEVEL_FACE_KEYS * n_faces + n_vertices
     face_blocks = kernel_reduce.blocks_1d(n_faces)
     start_areas, _ = _launch.block_partials(face_blocks, 1, wp.vec3d, device)
@@ -1376,8 +1411,15 @@ def slim(
             )
             expanded = od.array.scalar_expansion(blocks)
             if factorization is None:
-                # Ordered by the scalar stiffness's pattern, which itself is never factored.
-                factorization = od.cholesky.sparse_cholesky_expanded(stiffness, expanded, vertices)
+                # Ordered by the scalar stiffness's pattern: a held factorization's analysis, or
+                # one of the pattern alone.
+                if ordering is None:
+                    factorization = od.cholesky.sparse_cholesky_expanded(
+                        stiffness.matrix, expanded, vertices
+                    )
+                else:
+                    factorization = ordering.with_expanded_operator(expanded)
+                    ordering = None
                 # Every iteration solves into the same two buffers: recorded once, replayed.
                 factorization.records_at_once = True
             else:
@@ -1442,71 +1484,16 @@ def slim(
     return out_uv
 
 
-def _slim_system(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
-) -> tuple[
-    wp.array[wp.vec2d, Literal[2]],
-    wp.array[wp.float64],
-    tuple[
-        wp.array[wp.int32],
-        wp.array[wp.int32],
-        wp.array[wp.int32],
-        wp.array[wp.int32],
-        wp.array[wp.float64],
-    ],
-    odt.BsrMatrix[wp.float64],
-]:
-    """
-    Return ``slim``'s fixed inputs: the faces' gradients and areas, the pattern and its stiffness.
-
-    The pattern is the proximal stiffness's, ``(offsets, columns, starts, order, anchor)`` from
-    ``kernels/parametrization.chart_stiffness_setup`` and ``csr_from_keys``, over which the proxy's
-    ``wp.mat22d`` blocks are stored. The scalar stiffness over it orders the proxy's factorization
-    (``cholesky.sparse_cholesky_expanded``): the vertices are ordered rather than their twice as
-    many unknowns, and the stiffness itself is never factored.
-    """
-    device = vertices.device
-    n_vertices = vertices.size
-    n_faces = faces.size // 3
-    points = cast("wp.array[wp.vec3d]", od.array.astype(vertices, wp.vec3d))
-    n_keys = _TWO_LEVEL_FACE_KEYS * n_faces + n_vertices
-    keys, order = od.array.csr_key_buffers(n_keys, device)
-    gradients = odt.empty_2d((n_faces, 3), wp.vec2d, device=device)
-    areas = _launch.empty(n_faces, dtype=wp.float64, device=device)
-    setup_blocks = kernel_reduce.blocks_1d(max(n_faces, n_vertices))
-    trace, _ = _launch.block_partials(setup_blocks, 1, wp.float64, device)
-    _launch.launch_tiled(
-        kernel_parametrization.chart_stiffness_setup,
-        dim=setup_blocks,
-        inputs=[points, faces],
-        outputs=[gradients, areas, keys, order, trace],
-        block_dim=TILE_1D,
-        device=device,
-    )
-    offsets, columns, starts = od.array.csr_from_keys(keys, order, n_keys, n_vertices, n_vertices)
-    values = _launch.empty(n_keys, dtype=wp.float64, device=device)
-    anchor = _launch.empty(1, dtype=wp.float64, device=device)
-    _launch.launch(
-        kernel_parametrization.chart_stiffness_values,
-        dim=n_keys,
-        inputs=[offsets, starts, order, gradients, areas, trace, wp.int32(n_vertices)],
-        outputs=[values, anchor],
-        device=device,
-    )
-    stiffness = od.array.bsr_from_csr(n_vertices, n_vertices, offsets, columns, values)
-    return gradients, areas, (offsets, columns, starts, order, anchor), stiffness
-
-
 def low_distortion_parametrization(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     *,
     coarse_cell: float | None = None,
     normal: wp.vec3 | None = None,
-    iterations: int = 150,
-    smoothing_passes: int = 3,
-    smoothing_steps: int = 8,
-    single_level_vertices: int = 6_000,
+    iterations: int = _LOW_DISTORTION_ITERATIONS,
+    smoothing_passes: int = _LOW_DISTORTION_SMOOTHING_PASSES,
+    smoothing_steps: int = _LOW_DISTORTION_SMOOTHING_STEPS,
+    single_level_vertices: int = _LOW_DISTORTION_SINGLE_LEVEL_VERTICES,
 ) -> wp.array[wp.vec2]:
     """
     Free-boundary chart of low ARAP distortion in the mesh's own units, for any topology.
@@ -1645,6 +1632,31 @@ def low_distortion_parametrization(
             raise ValueError(f"{name} normal must be non-zero and finite, got {normal}")
     if bounds is None:
         return _launch.empty(0, dtype=wp.vec2, device=vertices.device)
+    return _low_distortion_chart(
+        vertices, faces, bounds, coarse_cell, normal, iterations, smoothing_passes,
+        smoothing_steps, single_level_vertices,
+    )[0]  # fmt: skip
+
+
+def _low_distortion_chart(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    bounds: tuple[tuple[float, float, float], tuple[float, float, float]],
+    coarse_cell: float | None,
+    normal: wp.vec3 | None,
+    iterations: int,
+    smoothing_passes: int,
+    smoothing_steps: int,
+    single_level_vertices: int,
+) -> tuple[wp.array[wp.vec2], tuple[_ChartStiffness, od.cholesky.SparseCholesky] | None]:
+    """
+    ``low_distortion_parametrization`` past its validation, from the vertices' bounding box.
+
+    Also returns, when the mesh was iterated directly, its chart stiffness and factorization, for
+    ``slim`` to order its proxy by (``slim_parametrization``'s free start); ``None`` otherwise.
+    The factorization is built ``expandable`` whoever calls, so both see one chart: the coarser
+    ordering costs the iteration nothing (builds and solves at par on the patch meshes).
+    """
     low, high = bounds
     if coarse_cell is None:
         coarse_cell = _DEFAULT_CELL_EDGES * od.edges.mean_edge_length(vertices, faces)
@@ -1665,9 +1677,10 @@ def low_distortion_parametrization(
             smoothing_passes,
             smoothing_steps,
         )
+    shared = None
     if chart is None:
         vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=vertices.size)
-        chart = _proximal_arap(
+        chart, shared = _proximal_arap(
             od.array.astype(vertices, wp.vec3d),
             vertices,
             faces,
@@ -1676,8 +1689,9 @@ def low_distortion_parametrization(
             iterations,
             settled,
             normal=plane_normal,
+            expandable=True,
         )
-    return _chart_uv(chart)
+    return _chart_uv(chart), shared
 
 
 def arap_parametrization(
@@ -1849,7 +1863,7 @@ def arap_parametrization(
             name, vertices, faces, init, iterations, settled, boundary_indices, boundary_uv
         )
     vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=vertices.size)
-    chart = _proximal_arap(
+    chart, _ = _proximal_arap(
         od.array.astype(vertices, wp.vec3d),
         vertices,
         faces,
@@ -2075,11 +2089,17 @@ def slim_parametrization(
         if euler == 1 and loop_offsets.size == 2 and connected:
             loop = loops
         init = "free" if loop is None else "tutte"
+    shared = None
     if init == "free":
-        start = low_distortion_parametrization(vertices, faces)
+        # Iterated directly, the chart's factorization orders SLIM's proxy too.
+        start, shared = _low_distortion_chart(
+            vertices, faces, bounds, None, None, _LOW_DISTORTION_ITERATIONS,
+            _LOW_DISTORTION_SMOOTHING_PASSES, _LOW_DISTORTION_SMOOTHING_STEPS,
+            _LOW_DISTORTION_SINGLE_LEVEL_VERTICES,
+        )  # fmt: skip
     else:
         start = _chart_uv(_start_chart(name, vertices, faces, init, loop=loop))
-    return slim(vertices, faces, start, max_iterations=max_iterations, tolerance=tolerance)
+    return _slim(vertices, faces, start, max_iterations, tolerance, shared)
 
 
 def _low_distortion_bounds(
@@ -2309,7 +2329,7 @@ def _two_level_chart(
     coarse_vertex_faces, coarse_offsets = od.adjacency.vertex_face_adjacency(
         coarse_faces, n_vertices=n_clusters
     )
-    coarse_chart = _proximal_arap(
+    coarse_chart, _ = _proximal_arap(
         centroids,
         centroids_f32,
         coarse_faces,
@@ -2441,7 +2461,8 @@ def _proximal_arap(
     start: odt.Array2dFloat64 | None = None,
     normal: wp.vec3d | None = None,
     refine: bool = True,
-) -> odt.Array2dFloat64:
+    expandable: bool = False,
+) -> tuple[odt.Array2dFloat64, tuple[_ChartStiffness, od.cholesky.SparseCholesky] | None]:
     """
     Pin-free ARAP iterated from ``start``, each global step a factored solve.
 
@@ -2449,8 +2470,10 @@ def _proximal_arap(
     projection onto the plane of unit ``normal``, their best-fit plane when it is zero or
     ``None``.
 
-    Returns the ``(2, n_points)`` chart. The stiffness matrix alone is singular (a translation of
-    the chart, or of any piece no face joins to the rest, costs nothing); ``K + epsilon I``,
+    Returns the ``(2, n_points)`` chart, and the chart stiffness with its factorization (built
+    ``expandable`` on request; ``None`` with no iteration). The stiffness matrix alone is
+    singular (a translation of the chart, or of any piece no face joins to the rest, costs
+    nothing); ``K + epsilon I``,
     matched on the right-hand side by ``epsilon`` times the previous iterate, is not, and holds a
     loose piece where it started. Each iteration's largest move is reduced on the device and read
     every ``_TWO_LEVEL_READ_EVERY`` iterations; the iterations after the one that settles change
@@ -2482,34 +2505,11 @@ def _proximal_arap(
             device=device,
         )
     if iterations == 0:
-        return chart
+        return chart, None
 
-    n_keys = _TWO_LEVEL_FACE_KEYS * n_faces + n_points
-    keys, order = od.array.csr_key_buffers(n_keys, device)
-    gradients = odt.empty_2d((n_faces, 3), wp.vec2d, device=device)
-    areas = _launch.empty(n_faces, dtype=wp.float64, device=device)
-    setup_blocks = kernel_reduce.blocks_1d(max(n_faces, n_points))
-    trace, _ = _launch.block_partials(setup_blocks, 1, wp.float64, device)
-    _launch.launch_tiled(
-        kernel_parametrization.chart_stiffness_setup,
-        dim=setup_blocks,
-        inputs=[points, faces],
-        outputs=[gradients, areas, keys, order, trace],
-        block_dim=TILE_1D,
-        device=device,
-    )
-    offsets, columns, starts = od.array.csr_from_keys(keys, order, n_keys, n_points, n_points)
-    values = _launch.empty(n_keys, dtype=wp.float64, device=device)
-    anchor = _launch.empty(1, dtype=wp.float64, device=device)
-    _launch.launch(
-        kernel_parametrization.chart_stiffness_values,
-        dim=n_keys,
-        inputs=[offsets, starts, order, gradients, areas, trace, wp.int32(n_points)],
-        outputs=[values, anchor],
-        device=device,
-    )
-    system = od.array.bsr_from_csr(n_points, n_points, offsets, columns, values)
-    factorization = od.cholesky.sparse_cholesky(system, points_f32)
+    stiffness = _chart_stiffness(points, faces)
+    gradients, areas, anchor = stiffness.gradients, stiffness.areas, stiffness.anchor
+    factorization = od.cholesky.sparse_cholesky(stiffness.matrix, points_f32, expandable=expandable)
     # Every iteration solves into the same two buffers: recorded on the first solve, replayed.
     factorization.records_at_once = True
 
@@ -2552,7 +2552,65 @@ def _proximal_arap(
             # Read back: whether the loop has settled decides whether to issue more iterations.
             if float(read_scalar(moves, iteration)) <= settled:
                 break
-    return chart
+    return chart, (stiffness, factorization)
+
+
+class _ChartStiffness(NamedTuple):
+    """
+    The element ARAP stiffness ``K + epsilon I`` of a chart, and what its assembly leaves.
+
+    Each face's shape gradients ``(n_faces, 3)`` and area; the pattern's offsets, columns, each
+    key's first sorted position and the key order (``csr_from_keys``), over which ``slim`` stores
+    its ``wp.mat22d`` proxy; ``epsilon`` (``anchor``); and the ``float64`` matrix.
+    """
+
+    gradients: wp.array[wp.vec2d, Literal[2]]
+    areas: wp.array[wp.float64]
+    offsets: wp.array[wp.int32]
+    columns: wp.array[wp.int32]
+    starts: wp.array[wp.int32]
+    order: wp.array[wp.int32]
+    anchor: wp.array[wp.float64]
+    matrix: odt.BsrMatrix[wp.float64]
+
+
+def _chart_stiffness(points: wp.array[wp.vec3d], faces: wp.array[wp.int32]) -> _ChartStiffness:
+    """
+    Assemble the element ARAP stiffness of ``points`` and ``faces``, keys first (``csr_key``).
+
+    ``kernels/parametrization.chart_stiffness_setup`` writes the faces' gradients, areas and keys
+    and folds the trace; ``chart_stiffness_values`` sums each entry's contributions and adds
+    ``epsilon``, a millionth of the mean diagonal, to the diagonal.
+    """
+    device = points.device
+    n_points = points.size
+    n_faces = faces.size // 3
+    n_keys = _TWO_LEVEL_FACE_KEYS * n_faces + n_points
+    keys, order = od.array.csr_key_buffers(n_keys, device)
+    gradients = odt.empty_2d((n_faces, 3), wp.vec2d, device=device)
+    areas = _launch.empty(n_faces, dtype=wp.float64, device=device)
+    setup_blocks = kernel_reduce.blocks_1d(max(n_faces, n_points))
+    trace, _ = _launch.block_partials(setup_blocks, 1, wp.float64, device)
+    _launch.launch_tiled(
+        kernel_parametrization.chart_stiffness_setup,
+        dim=setup_blocks,
+        inputs=[points, faces],
+        outputs=[gradients, areas, keys, order, trace],
+        block_dim=TILE_1D,
+        device=device,
+    )
+    offsets, columns, starts = od.array.csr_from_keys(keys, order, n_keys, n_points, n_points)
+    values = _launch.empty(n_keys, dtype=wp.float64, device=device)
+    anchor = _launch.empty(1, dtype=wp.float64, device=device)
+    _launch.launch(
+        kernel_parametrization.chart_stiffness_values,
+        dim=n_keys,
+        inputs=[offsets, starts, order, gradients, areas, trace, wp.int32(n_points)],
+        outputs=[values, anchor],
+        device=device,
+    )
+    matrix = od.array.bsr_from_csr(n_points, n_points, offsets, columns, values)
+    return _ChartStiffness(gradients, areas, offsets, columns, starts, order, anchor, matrix)
 
 
 def _prolonged_chart(

@@ -5513,11 +5513,11 @@
  },
  "benchmarks/test_parametrization.py::test_low_distortion_parametrization[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 162,
+   "launch": 169,
    "alloc": 54,
    "readback": 9,
-   "scan": 18,
-   "sort": 18
+   "scan": 19,
+   "sort": 19
   }
  },
  "benchmarks/test_parametrization.py::test_lscm[hemisphere-ordito-cpu]": {
@@ -5572,10 +5572,10 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cpu-free]": {
   "counts": {
-   "launch": 486,
-   "alloc": 156,
+   "launch": 485,
+   "alloc": 155,
    "h2h": 4,
-   "readback": 22,
+   "readback": 21,
    "scan": 45,
    "sort": 41
   }
@@ -5612,12 +5612,12 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cpu-free]": {
   "counts": {
-   "launch": 418,
-   "alloc": 126,
+   "launch": 324,
+   "alloc": 92,
    "h2h": 3,
-   "readback": 17,
-   "scan": 41,
-   "sort": 40
+   "readback": 14,
+   "scan": 25,
+   "sort": 23
   }
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cpu-harmonic]": {

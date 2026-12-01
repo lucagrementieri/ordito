@@ -981,9 +981,6 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
 
 - **Mesh visuals, atlas packing** (2026-11-24): `Trimesh.__add__` of two meshes with different
   materials drops the material with a warning where trimesh packs the images into one atlas.
-- **`slim_parametrization(init="free")` on a single-level mesh orders one pattern twice**
-  (2026-12-01): `_proximal_arap` built `expandable` (at par) could serve `slim`, ~2.4 ms of
-  `saddle_small`'s 18.6 ms; moves the free chart by rounding.
 - **A Class C pair an option could make Class A**, by porting the reference's algorithm:
   `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported
   (`marching_cubes(method="openvdb")`, Class A) and whose OpenVDB `meshToLevelSet` band field is
