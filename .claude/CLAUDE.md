@@ -70,8 +70,8 @@ Not supported inside kernels and `@wp.func`s: lambdas, comprehensions, sets, dic
 
 - A variable initialized to a bare literal (`count = 0.0`, `n = 0`) is a compile-time constant and cannot be mutated in a dynamic loop (an error, or silently the initial value). Declare accumulators with the typed constructor: `count = wp.float32(0.0)`, `n = wp.int32(0)`.
 - Never let `ruff check --fix` strip the constructor (it rewrites `int(0)` to `0`); legacy spellings carry `# noqa: UP018, RUF046`.
-- An accumulator initialized from a **module-level constant** (`best = wp.float64(_DBL_MAX)`) *is* that constant's codegen variable: the loop rewrites it and a later comparison with the constant reads `best < best`. Initialize from a computed expression: `wp.float64(_DBL_MAX) + wp.float64(0.0)`.
-- Never change a compile-time constant's type in kernel scope (an unrolled `for side in range(6)` variable or a module constant passed to `wp.uint64(...)`): the cast rewrites the constant's variable where it stands and earlier reads see it unset (release builds hide it, `-O0` reads garbage). Cast a variable derived from it (`f = wp.int32(side)`, then `wp.uint64(f)`), or give the other type its own module constant.
+- An accumulator initialized from a **module-level constant** (`best = wp.float64(_DBL_MAX)`) *is* that constant's codegen variable: the loop rewrites it and a later comparison with the constant reads `best < best`. Initialize from a computed expression: `wp.float64(_DBL_MAX) + wp.float64(0.0)`. Warp 1.19 only (fixed in 1.20); the rule stands while the floor admits 1.19.
+- Never change a compile-time constant's type in kernel scope (an unrolled `for side in range(6)` variable or a module constant passed to `wp.uint64(...)`): the cast rewrites the constant's variable where it stands and earlier reads see it unset (release builds hide it, `-O0` reads garbage). Cast a variable derived from it (`f = wp.int32(side)`, then `wp.uint64(f)`), or give the other type its own module constant. Warp 1.19 only (fixed in 1.20, GH-2351); the rule stands while the floor admits 1.19.
 - A module constant first read in both arms of an `if`/`else` nested in another block is merged into a variable computed inside that block; a read of the constant after the block, on a path that skipped it, sees it unset (CPU garbage, CUDA may hide it). Keep the halves of a kernel as `if`/`else` rather than `if ...: return`, or read the constant before the nested branch. Watch for it when inlining a `@wp.func`.
 - When a branch never fires, read the generated `.cpp`.
 
@@ -823,9 +823,9 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 `nnz` is a capacity (§3.7).
 
 - `bsr_mm` returns a structural superset (explicit zeros) that inflates chained products; `bsr_mm`, `bsr_axpy` and `bsr_set_transpose` read the `nnz` field.
-- `bsr_mv` takes one vector. Unwritten `(0, 0, 0.0)` triplets all accumulate on one entry (9-32x): point them out of range.
+- `bsr_mv` takes one vector on 1.19; from 1.20 it takes a contiguous `(k, n)` batch (`algorithm="columns"` shares row reads), so a batched use needs a 1.19 fallback. Unwritten `(0, 0, 0.0)` triplets all accumulate on one entry (9-32x): point them out of range.
 - `TiledDot` takes an O(n) per-block reduction under `batch_offsets` with `batch_count > 1`; `linalg._BatchedCg` avoids it.
-- `cg` at `check_every=0` records a graph per call; it resolves an omitted `atol` to `tol`, so a tiny `||b||` returns zero iterations. Always pass `atol=0.0`.
+- `cg` at `check_every=0` records a graph per call; it resolves an omitted `atol` to `tol`, so a tiny `||b||` returns zero iterations. Always pass `atol=0.0`. On 1.19 a CPU solve at `check_every=0` runs to `maxiter` (500 iterations for a 17-iteration system; fixed in 1.20, GH-2222), so `linalg._supported_check_every` gives a CPU `wpl.cg` the host cadence there.
 - `allocate_by_voxels` and `Nanogrid` work on CPU; an empty point set raises. A one-`atomic_cas` table beats `allocate_by_voxels` 1.3-3.2x.
 - `get_voxels()` order is leaf-major: lexsort before comparing. NanoVDB centres voxels on integers: pass `translation = origin + 0.5 * voxel_size` or cells are off by one.
 - `get_voxel_count()` is a capacity; use `get_active_stats().voxel_count`. `rebuild()` does not pay.
@@ -837,7 +837,7 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 
 ### 12.7 Upgrade discipline
 
-The bugs above (zero-triangle mesh, CPU one-lane tiles, `tile_bvh` overrun, `wp.ref` generics, `bsr_mm` superset, stale `nnz`) all persist on 1.19; re-probe them and every tuning constant at each upgrade (the `upgrade-warp` skill). Verification defaults to a false pass: `compute-sanitizer` that instrumented nothing prints 0 errors (expect ~10x slowdown), and `capture_while` sites skip the graph path when `wp.is_conditional_graph_supported()` is `False`. Gates: full suite, `basedpyright` 0 errors, `zensical build --strict`, unchanged `tests.parity` pair count.
+The bugs above (zero-triangle mesh, CPU one-lane tiles, `tile_bvh` overrun, `wp.ref` generics, `bsr_mm` superset, stale `nnz`) all persist on 1.20 (re-probed 2026-12-02; GH-2181 fixed the tile walk's node stack, not the result buffer the overrun is in); re-probe them and every tuning constant at each upgrade (the `upgrade-warp` skill). Verification defaults to a false pass: `compute-sanitizer` that instrumented nothing prints 0 errors (expect ~10x slowdown), and `capture_while` sites skip the graph path when `wp.is_conditional_graph_supported()` is `False`. Gates: full suite, `basedpyright` 0 errors, `zensical build --strict`, unchanged `tests.parity` pair count.
 
 ---
 

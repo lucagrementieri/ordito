@@ -361,8 +361,8 @@ _MODULES_WITHOUT_KERNELS = frozenset({"config", "constants", "io", "mesh", "prec
 # A Warp version claim, and the spelling is the convention: the word **Warp** immediately before
 # the number. Anything looser is unusable here -- this package writes measured ratios in the same
 # shape ("within 1.25x of best", "1.13x on CUDA at both sizes"), so a bare ``1.N`` token matches an
-# order of magnitude more ratios than real claims. A version claim says "Warp 1.19", never
-# "through 1.18" with the word three lines up.
+# order of magnitude more ratios than real claims. A version claim says "Warp 1.20", never
+# "through 1.19" with the word three lines up.
 _WARP_VERSION_CLAIM = re.compile(r"\bWarp\s+1\.(\d+)(?:\.(\d+))?\b")
 
 # Version claims that deliberately record history rather than describe the installed Warp. Keyed by
@@ -371,6 +371,73 @@ _WARP_VERSION_CLAIM = re.compile(r"\bWarp\s+1\.(\d+)(?:\.(\d+))?\b")
 # ``ordito/`` are keyed by their dotted name, everything else by its path
 # (``tests.api_conventions``, ``benchmarks.test_creation``).
 _WARP_VERSION_ALLOWLIST: dict[tuple[str, str], str] = {
+    # ---------------------------------------------------------------------------------------
+    # Added by the Warp 1.20.0 upgrade. Two kinds this time: history, and one behaviour 1.20
+    # fixed (kept, since the ``warp-lang>=1.19`` floor still admits 1.19). No measurement stamp
+    # named 1.19 in a scanned module.
+    #
+    # The mechanism claims re-probed on 1.20 (against 1.19 in the same session) and re-stamped,
+    # all unchanged: ``wp.copy(count=0)`` copying the whole source (``if count == 0`` still in
+    # its source) and raising ``TypeError`` into a length-0 destination, both devices; the
+    # slice ``_ref`` back-reference; ``StructInstance``'s private home in
+    # ``warp._src.codegen``; kernel-scope ``and`` / ``or`` short-circuit (a side-effecting
+    # right operand never ran, both devices); ``wp.constant`` as identity; a matrix's missing
+    # ``.shape`` (``WarpCodegenAttributeError``); one-argument ``wp.spatial_vector(x)`` (the
+    # extraneous-``dtype`` parse error) and a float32 into float64 ``wp.atomic_add`` (parse
+    # error) both failing; ``2 * wp.PI`` bit-identical to the narrowed ``float64`` constant
+    # on both devices; the radix key-dtype set and high-bit ``uint64`` keys (both devices);
+    # the inclusive BVH box test (Warp and open3d 0.20); ``wp.Volume``'s zero-point raise
+    # (both devices); the CPU closest-point needle test passing at ``1e-5``; the per-kernel
+    # block-shared BVH query stack (one call site and four both SHARED:33792 at block_dim 256
+    # from ``cuobjdump``, against 34816 on 1.19); ``mesh_query_point_no_sign`` and the private
+    # ``BVH`` layout unchanged in ``native/`` (the diff adds only an opt-in
+    # ``BVH_SCRATCH_STACK``, off by default).
+    #
+    # One changed: a kernel-scope cast that changes a compile-time constant's type no longer
+    # rewrites the constant's own variable. An unrolled ``for side in range(6)`` with
+    # ``wp.uint64(side)`` in its body hits an out-of-range index assertion at -O0 on 1.19 (the
+    # generated code declares one ``uint64`` for ``side``) and writes 0..5 on 1.20 (one const
+    # a iteration); ``wp.uint64(MODULE_CONST)`` beside an int use fails to compile on 1.19 and
+    # works on 1.20; ``best = wp.float64(_BIG)`` then ``best < _BIG`` reads False on 1.19 and
+    # True on 1.20, both devices. ``kernels.algorithms.poisson_octree`` records it as history.
+    # A module constant first read in both arms of a nested ``if`` / ``else`` still reads
+    # unset after the block on 1.20 (0, not 5, both devices).
+    #
+    # Re-probed by the upgrade's main session against 1.19, all unchanged and re-stamped: the CPU
+    # single-lane ``wp.launch_tiled`` (8.0 on the CPU against 512.0 on CUDA for 8 blocks of 64
+    # ones; ``enable_cpu_blocks`` gives 512.0), the empty-``wp.Mesh`` CUDA corruption (5/5
+    # throwaway subprocesses fail the next 4 MiB allocation on each version), the
+    # ``wp.tile_bvh_query_aabb`` leaf overrun (``tile_mesh_query_aabb`` over a 511-face leaf:
+    # CUDA error 700 on the LBVH, 2/2 runs on each version; GH-2181 bounded the node stack, not
+    # the result buffer) and ``wp.ref[wp.Scalar]`` (``WarpCodegenError``). ``bsr_mm`` still
+    # stores a cancelled product as an explicit zero and ``nnz`` still reads 3 for three
+    # triplets summing to two entries, both devices.
+    # ---------------------------------------------------------------------------------------
+    ("kernels.algorithms.poisson_octree", "1.19"): (
+        "deliberate history: the constant-rewriting cast ``cell_segments`` avoids is a 1.19 bug, "
+        "fixed in 1.20; the workaround stays while the floor admits 1.19"
+    ),
+    ("kernels.array", "1.19"): (
+        "deliberate history: ``wp.bit_count`` arrived in 1.19, which is now the floor"
+    ),
+    ("kernels.metrics", "1.19"): (
+        "deliberate history: the empty strided ``range`` adjoint was fixed in 1.19 (GH-2046)"
+    ),
+    ("linalg", "1.19"): (
+        "deliberate history: 1.19's CPU solvers ran ``check_every=0`` to ``maxiter`` (GH-2222, "
+        "fixed in 1.20), which ``solve_spd`` substitutes a host cadence for while the floor "
+        "admits 1.19"
+    ),
+    ("tests.api_conventions", "1.19"): (
+        "deliberate history: the heading of the allowlist block the 1.19 upgrade added"
+    ),
+    ("tests.test_api_conventions", "1.19"): (
+        "deliberate history: the ``@wp.func`` frame cycle was fixed in 1.19 (NVIDIA/warp#2068), "
+        "ordito's floor"
+    ),
+    ("tests.test_metrics", "1.19"): (
+        "deliberate history: the empty strided ``range`` adjoint was fixed in 1.19 (GH-2046)"
+    ),
     # ---------------------------------------------------------------------------------------
     # Added by the Warp 1.19 upgrade. Same two kinds as the blocks below: measurement stamps
     # taken on 1.18 and not re-run (the GPU was busy, so no clock reading was valid) and
@@ -2619,7 +2686,7 @@ def admonition_placement_problems() -> list[str]:
 
 # Warp's scalar, vector and matrix constructors. A value built by one of these is a
 # ``warp._src.types`` instance, *not* a Python number, and its operators route through Warp's
-# Python-scope builtin dispatch. ``wp.constant`` is deliberately absent: on Warp 1.19 it is
+# Python-scope builtin dispatch. ``wp.constant`` is deliberately absent: on Warp 1.20 it is
 # ``return x`` after a validity check, so ``wp.constant(7)`` is a plain ``int`` and only
 # ``wp.constant(wp.int32(7))`` is Warp-typed -- the check unwraps it and looks at what is inside.
 _WARP_TYPED_CONSTRUCTORS: frozenset[str] = frozenset(

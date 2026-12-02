@@ -452,9 +452,11 @@ def _cell_box(
     inverse = float(np.float32(1.0 / voxel_size))
     lower: list[int] = []
     shape: list[int] = []
+    box_low, box_high = odt.vec3_floats(bounds[0]), odt.vec3_floats(bounds[1])
+    anchor = odt.vec3_floats(origin)
     for axis in range(3):
-        low = (float(bounds[0][axis]) - float(origin[axis])) * inverse
-        high = (float(bounds[1][axis]) - float(origin[axis])) * inverse
+        low = (box_low[axis] - anchor[axis]) * inverse
+        high = (box_high[axis] - anchor[axis]) * inverse
         slack = 2 + math.ceil(max(abs(low), abs(high)) * 2.0**-22)
         lower.append(math.floor(low) - slack)
         shape.append(math.floor(high) + slack - lower[-1] + 1)
@@ -1155,7 +1157,7 @@ def grid_transform(grid: wp.Volume) -> tuple[float, wp.vec3]:
     _require_index_grid(grid)
     voxel_size = float(grid.get_voxel_size()[0])
     translation = grid.get_grid_info().translation
-    origin = wp.vec3(*(float(translation[axis]) - 0.5 * voxel_size for axis in range(3)))
+    origin = wp.vec3(*(component - 0.5 * voxel_size for component in odt.vec3_floats(translation)))
     return voxel_size, origin
 
 
@@ -1300,7 +1302,9 @@ def resolve_voxel_grid(
         if origin is None:
             # Half a cell of slack below the box: Open3D's anchor, and the one
             # ``remesh.cluster_decimate`` uses, so all three agree cell for cell.
-            origin = wp.vec3(*(float(lower[axis]) - 0.5 * voxel_size for axis in range(3)))
+            origin = wp.vec3(
+                *(component - 0.5 * voxel_size for component in odt.vec3_floats(lower))
+            )
     if voxel_size <= 0.0:
         raise ValueError(f"{caller} requires voxel_size > 0, got {voxel_size}")
     if not return_cell_bound:
@@ -1310,9 +1314,8 @@ def resolve_voxel_grid(
     # bound carries one cell of slack on top of the exclusive ``+ 1``; an empty set has no cells
     # and takes the smallest radix a hash accepts.
     inverse = float(np.float32(1.0 / voxel_size))
-    extent = max(
-        math.floor((float(upper[axis]) - float(origin[axis])) * inverse) for axis in range(3)
-    )
+    high, anchor = odt.vec3_floats(upper), odt.vec3_floats(origin)
+    extent = max(math.floor((high[axis] - anchor[axis]) * inverse) for axis in range(3))
     return voxel_size, origin, max(extent, 0) + 2
 
 
@@ -1972,11 +1975,11 @@ def _lattice_transform(
     """
     if bounds is None:
         return wp.vec3(0.0, 0.0, 0.0), wp.vec3(1.0, 1.0, 1.0)
-    lower, upper = bounds
-    return wp.vec3(*(float(lower[axis]) for axis in range(3))), wp.vec3(
+    low, high = odt.vec3_floats(bounds[0]), odt.vec3_floats(bounds[1])
+    return wp.vec3(*low), wp.vec3(
         *(
-            float(dims[axis] - 1) / (float(upper[axis]) - float(lower[axis]))
-            if dims[axis] > 1 and float(upper[axis]) != float(lower[axis])
+            float(dims[axis] - 1) / (high[axis] - low[axis])
+            if dims[axis] > 1 and high[axis] != low[axis]
             else 0.0
             for axis in range(3)
         )
@@ -2354,16 +2357,14 @@ def revoxelize(
     # covers it. Anchoring the *cells* rather than the origin is what keeps the sampling tight for
     # a grid whose voxels sit far from its own origin.
     lower_cell, extent = _cell_bounds(grid)
-    lower_world = [float(old_origin[axis]) + lower_cell[axis] * old_size for axis in range(3)]
+    old_anchor, anchor = odt.vec3_floats(old_origin), odt.vec3_floats(origin)
+    lower_world = [old_anchor[axis] + lower_cell[axis] * old_size for axis in range(3)]
     upper_world = [lower_world[axis] + extent[axis] * old_size for axis in range(3)]
     base_cell = tuple(
-        int(np.floor((lower_world[axis] - float(origin[axis])) / voxel_size)) for axis in range(3)
+        int(np.floor((lower_world[axis] - anchor[axis]) / voxel_size)) for axis in range(3)
     )
     shape = tuple(
-        max(
-            1,
-            int(np.ceil((upper_world[axis] - float(origin[axis])) / voxel_size)) - base_cell[axis],
-        )
+        max(1, int(np.ceil((upper_world[axis] - anchor[axis]) / voxel_size)) - base_cell[axis])
         for axis in range(3)
     )
     total = shape[0] * shape[1] * shape[2]
@@ -2381,12 +2382,10 @@ def revoxelize(
     lower, step = kernel_array.lattice_lower_and_step(
         dims,
         (
-            wp.vec3(
-                *(float(origin[axis]) + base_cell[axis] * voxel_size + half for axis in range(3))
-            ),
+            wp.vec3(*(anchor[axis] + base_cell[axis] * voxel_size + half for axis in range(3))),
             wp.vec3(
                 *(
-                    float(origin[axis]) + (base_cell[axis] + shape[axis]) * voxel_size - half
+                    anchor[axis] + (base_cell[axis] + shape[axis]) * voxel_size - half
                     for axis in range(3)
                 )
             ),
@@ -3479,7 +3478,8 @@ def _require_same_lattice(a: wp.Volume, b: wp.Volume, *, caller: str) -> tuple[f
     size_a, origin_a = grid_transform(a)
     size_b, origin_b = grid_transform(b)
     tolerance = 1e-4 * size_a
-    offset = max(abs(float(origin_a[axis]) - float(origin_b[axis])) for axis in range(3))
+    anchor_a, anchor_b = odt.vec3_floats(origin_a), odt.vec3_floats(origin_b)
+    offset = max(abs(anchor_a[axis] - anchor_b[axis]) for axis in range(3))
     if abs(size_a - size_b) > tolerance or offset > tolerance:
         raise ValueError(
             f"{caller} needs both grids on one lattice, got voxel_size {size_a:.6g} and "
@@ -3529,7 +3529,8 @@ def _voxel_count(grid: wp.Volume) -> int:
 def _translation(origin: wp.vec3, voxel_size: float) -> tuple[float, float, float]:
     """NanoVDB centres voxels on integers, so the volume's translation is half a cell above."""
     half = 0.5 * voxel_size
-    return (float(origin[0]) + half, float(origin[1]) + half, float(origin[2]) + half)
+    x, y, z = odt.vec3_floats(origin)
+    return (x + half, y + half, z + half)
 
 
 def _allocate_appended(

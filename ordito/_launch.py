@@ -811,7 +811,10 @@ def map(  # noqa: A001 - mirrors ``wp.map``
 # API-capture bookkeeping. For the case every ordito call site is in -- contiguous CUDA arrays on
 # one device, no API capture active -- the functions below make the same native call directly;
 # anything else, including every input Warp would reject, is handed to Warp unchanged, so errors
-# and the edge cases stay Warp's.
+# and the edge cases stay Warp's. The native scan and sort take no context argument and run on the
+# current CUDA context, so each is called with the arrays' context pushed, as Warp's own wrappers
+# do from 1.20 on (GH-2262): otherwise arrays on a device other than the current one are scanned
+# or sorted on the wrong device.
 
 _SCAN_NATIVE = {
     _types.int32: "wp_array_scan_int_device",
@@ -827,7 +830,7 @@ _SORT_NATIVE = {
     _types.uint64: ("wp_radix_sort_pairs_uint64_device", 64),
     _types.float64: ("wp_radix_sort_pairs_double_device", 64),
 }
-_scan_dispatch: dict[Any, tuple[Any, int, int] | None] = {}
+_scan_dispatch: dict[Any, tuple[Any, int, int, tuple[int, ...]] | None] = {}
 
 
 def _plain_cuda(runtime: Any, *arrays: Any) -> bool:
@@ -841,17 +844,26 @@ def _plain_cuda(runtime: Any, *arrays: Any) -> bool:
     return device.is_cuda
 
 
-def _scan_native(dtype: Any) -> tuple[Any, int, int] | None:
-    """``(native function, components, element bytes)`` scanning ``dtype``, or ``None``."""
+def _scan_native(dtype: Any) -> tuple[Any, int, int, tuple[int, ...]] | None:
+    """
+    ``(native function, components, element bytes, trailing arguments)`` scanning ``dtype``.
+
+    ``None`` for a dtype the native scans do not take. The trailing arguments are the
+    caller-provided scratch pointer and size Warp 1.20 appended to the native prototype (GH-2247),
+    passed as ``(0, 0)`` so the scan allocates its own; empty on the seven-argument prototype of
+    earlier versions.
+    """
     if dtype not in _scan_dispatch:
         native = None
         if _types.type_is_scalar(dtype) or _types.type_is_vector(dtype):
             name = _SCAN_NATIVE.get(_types.type_scalar_type(dtype))
             if name is not None:
+                function = getattr(_ctx.runtime.core, name)
                 native = (
-                    getattr(_ctx.runtime.core, name),
+                    function,
                     _types.type_size(dtype),
                     _type_size(dtype),
+                    (0, 0) if len(function.argtypes) > 7 else (),
                 )
         _scan_dispatch[dtype] = native
     return _scan_dispatch[dtype]
@@ -887,7 +899,7 @@ def array_scan(in_array: Any, out_array: Any, inclusive: bool = True) -> None:
             return
         native = _scan_native(dtype)
         if native is not None:
-            function, components, itemsize = native
+            function, components, itemsize, scratch = native
             if (
                 inclusive
                 and components >= INT_VECTOR_SCAN_MIN_COMPONENTS
@@ -899,9 +911,22 @@ def array_scan(in_array: Any, out_array: Any, inclusive: bool = True) -> None:
             # The CUDA scan returns ``False`` when it fails (an out-of-memory scratch allocation
             # used to launch the scan on a null buffer and leave ``out_array`` partly unwritten);
             # ``wp.utils.array_scan`` raises on it, and so does this path.
-            if not function(
-                in_array.ptr, out_array.ptr, size, itemsize, itemsize, components, inclusive
-            ):
+            core = runtime.core
+            core.wp_cuda_context_push_current(in_array.device.context)
+            try:
+                status = function(
+                    in_array.ptr,
+                    out_array.ptr,
+                    size,
+                    itemsize,
+                    itemsize,
+                    components,
+                    inclusive,
+                    *scratch,
+                )
+            finally:
+                core.wp_cuda_context_pop_current()
+            if not status:
                 raise RuntimeError(runtime.get_error_string())
             return
     wp.utils.array_scan(in_array, out_array, inclusive=inclusive)
@@ -1227,9 +1252,14 @@ def radix_sort_pairs(
             end_bit = width
         if type(begin_bit) is int and type(end_bit) is int and 0 <= begin_bit <= end_bit <= width:
             if begin_bit != end_bit:
-                getattr(runtime.core, name)(
-                    keys.ptr, values.ptr, count, begin_bit, end_bit, _type_size(values.dtype)
-                )
+                core = runtime.core
+                core.wp_cuda_context_push_current(keys.device.context)
+                try:
+                    getattr(core, name)(
+                        keys.ptr, values.ptr, count, begin_bit, end_bit, _type_size(values.dtype)
+                    )
+                finally:
+                    core.wp_cuda_context_pop_current()
             return
     wp.utils.radix_sort_pairs(keys, values, count, begin_bit=begin_bit, end_bit=end_bit)
 

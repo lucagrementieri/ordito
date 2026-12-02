@@ -2173,7 +2173,7 @@ def _projection_normal(
         if loop.size < 3:
             return wp.vec3d(0.0, 0.0, 0.0)
         normal = od.points.fit_plane(cast("wp.array[wp.vec3]", od.array.gather(vertices, loop)))[0]
-    x, y, z = float(normal[0]), float(normal[1]), float(normal[2])
+    x, y, z = odt.vec3_floats(normal)
     length = math.sqrt(x * x + y * y + z * z)
     return wp.vec3d(x / length, y / length, z / length)
 

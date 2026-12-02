@@ -705,8 +705,9 @@ def sample_surface_in_ball(
         )
         points, face_index = _emit_kept_samples(flags, points, face_index)
         lower, upper = box
-        lower = wp.vec3(*(max(float(lower[a]), float(center[a]) - radius) for a in range(3)))
-        upper = wp.vec3(*(min(float(upper[a]), float(center[a]) + radius) for a in range(3)))
+        low, high, mid = odt.vec3_floats(lower), odt.vec3_floats(upper), odt.vec3_floats(center)
+        lower = wp.vec3(*(max(low[a], mid[a] - radius) for a in range(3)))
+        upper = wp.vec3(*(min(high[a], mid[a] + radius) for a in range(3)))
         return _dart_throw_blue_noise(points, face_index, spacing, priority_seed, (lower, upper))
 
     assert count is not None

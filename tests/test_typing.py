@@ -116,12 +116,12 @@ def test_sortable_dtype_is_exactly_what_warp_can_radix_sort(device: str) -> None
     The widening table's *reason*, asserted rather than described: it names Warp's accepted set.
 
     ``sortable_dtype`` exists because ``warp.utils.radix_sort_pairs`` refuses sub-32-bit keys, and
-    its docstring records having re-probed that on 1.16. This runs the probe instead of citing it:
-    every dtype the table maps to itself must sort, every dtype it widens must *not*, and the
-    widened target must sort. So a Warp release that grows the accepted set fails here -- which is
-    the only way anyone would notice that the table had become unnecessarily lossy.
+    its docstring names the accepted set. This runs the probe instead of citing it: every dtype the
+    table maps to itself must sort, every dtype it widens must *not*, and the widened target must
+    sort. So a Warp release that grows the accepted set fails here -- which is the only way anyone
+    would notice that the table had become unnecessarily lossy.
 
-    Measured on Warp 1.19, both devices: ``int32`` / ``uint32`` / ``int64`` / ``uint64`` /
+    Measured on Warp 1.20, both devices: ``int32`` / ``uint32`` / ``int64`` / ``uint64`` /
     ``float32`` / ``float64`` are accepted, and ``int8`` / ``uint8`` / ``int16`` / ``uint16`` /
     ``float16`` raise ``Unsupported keys and values data types``.
     """

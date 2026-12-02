@@ -443,7 +443,7 @@ def update_argmin(
 ):
     # Running min-with-index update in place. Callers must be compiled with
     # ``enable_backward=False`` (``wp.ref`` helpers have no adjoint). Concrete ``float32``:
-    # ``wp.ref[wp.Scalar]`` generics do not instantiate through Warp 1.19 (a ``WarpCodegenError`` at
+    # ``wp.ref[wp.Scalar]`` generics do not instantiate through Warp 1.20 (a ``WarpCodegenError`` at
     # kernel parse), so float64 sites keep a hand-written loop; the index/tag stays ``int32``.
     if value < best_value:
         best_value = value
@@ -2248,7 +2248,8 @@ def device_is_cpu() -> wp.int32:
 
 
 # The set bits of a word in one instruction: the SWAR sequence it replaced cost the octree sweeps,
-# which rank eight cells a row (``wp.bit_count`` arrived in Warp 1.19, above the supported floor).
+# which rank eight cells a row. This native predates Warp 1.19 becoming the floor; ``wp.bit_count``
+# arrived in Warp 1.19 and could replace it now, once priced.
 _NATIVE_POPCOUNT = """
 #if defined(__CUDA_ARCH__)
 return __popc(x);

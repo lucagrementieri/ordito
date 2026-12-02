@@ -878,9 +878,11 @@ def sampled_corner_distance_min(
         publish_best_sq(out_bounds, distance * distance)
 
 
-# Why the straggler walk below is not ``wp.tile_bvh_query_aabb`` (Warp 1.19,
+# Why the straggler walk below is not ``wp.tile_bvh_query_aabb`` (Warp 1.20,
 # ``warp/native/tile_bvh.h``), which it used to be: that builtin can drop primitives and read past
-# its own shared memory. A traversal round hands each of the ``block_dim`` lanes at most one node
+# its own shared memory. Warp 1.20's fix of the tiled walk (GH-2181) bounds its node stack, not
+# this result buffer: a 511-face leaf met by one query still faults (CUDA error 700) on the CUDA
+# LBVH, as on 1.19. A traversal round hands each of the ``block_dim`` lanes at most one node
 # and appends every primitive of each leaf it meets to a shared buffer of ``5 * block_dim`` entries,
 # starting with fewer than ``block_dim`` left over. The count is an unconditional ``atomicAdd``,
 # only the *write* is guarded, and the round ends with each lane reading
@@ -1980,7 +1982,7 @@ def _winding_number_tiled_kernel(width: int) -> wp.Kernel:
         #
         # Lane-free because the threads partition the **outer** work -- the face list -- rather than
         # a sequence one block owns, so there is no `wp.block_dim()` to stride by; on the CPU
-        # device, where `wp.launch_tiled` runs one lane per block through Warp 1.19, that lane would
+        # device, where `wp.launch_tiled` runs one lane per block through Warp 1.20, that lane would
         # cover `1/block_dim` of the slice. See
         # `face_to_mesh_distance_tiled` above for the other side of the rule.
         #

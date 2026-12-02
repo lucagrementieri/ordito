@@ -2806,10 +2806,11 @@ def _cluster_grid(
     voxel_size, _origin = od.voxels.resolve_voxel_grid(
         vertices, voxel_size, bounds=(lower, upper), caller="cluster_decimate"
     )
-    extents = [float(upper[axis]) - float(lower[axis]) + 2.0 * voxel_size for axis in range(3)]
+    low, high = odt.vec3_floats(lower), odt.vec3_floats(upper)
+    extents = [high[axis] - low[axis] + 2.0 * voxel_size for axis in range(3)]
     counts = [max(math.floor(extent / voxel_size), 1) for extent in extents]
     widths = (extents[0] / counts[0], extents[1] / counts[1], extents[2] / counts[2])
-    origin = wp.vec3(*(float(lower[axis]) - voxel_size for axis in range(3)))
+    origin = wp.vec3(*(low[axis] - voxel_size for axis in range(3)))
     # One cell of slack over the largest count, for the float32 rounding of the cell kernel.
     bound = max(counts) + 1
     inverse = (1.0 / widths[0], 1.0 / widths[1], 1.0 / widths[2])
@@ -2849,8 +2850,8 @@ def _box_fitted_grid(
         vertices, voxel_size, bounds=(lower, upper), caller="cluster_decimate"
     )
     # Host arithmetic over three axes, in the kernels' own float32.
-    low = np.array([float(lower[axis]) for axis in range(3)], dtype=np.float32)
-    extent = np.array([float(upper[axis]) for axis in range(3)], dtype=np.float32) - low
+    low = np.array(odt.vec3_floats(lower), dtype=np.float32)
+    extent = np.array(odt.vec3_floats(upper), dtype=np.float32) - low
     counts = np.clip(np.ceil(extent / np.float32(voxel_size)), 1, _BOX_FITTED_MAX_CELLS)
     widths = extent / counts.astype(np.float32)
     flat = widths == 0

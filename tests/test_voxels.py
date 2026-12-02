@@ -1325,7 +1325,7 @@ def test_revoxelize_matches_trimesh(
         _dense(grid, lower, extent),
         transform=tm.transformations.scale_and_translate(
             voxel_size,
-            [float(origin[axis]) + (lower[axis] + 0.5) * voxel_size for axis in range(3)],
+            [odt.vec3_floats(origin)[axis] + (lower[axis] + 0.5) * voxel_size for axis in range(3)],
         ),
     )
     assert voxel_tm.filled_count == int(od.voxels.cells(grid).shape[0])
@@ -2132,7 +2132,7 @@ def test_every_entry_point_survives_an_empty_input(device: str):
     """
     An empty input returns an empty result rather than raising.
 
-    Warp 1.19 raises ``Failed to create volume`` on a zero-point build (1.15 aborted the process),
+    Warp 1.20 raises ``Failed to create volume`` on a zero-point build (1.15 aborted the process),
     so this is a contract every entry point has to hold up on its own.
     """
     no_points = wp.zeros(0, dtype=wp.vec3, device=device)

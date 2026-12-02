@@ -1350,15 +1350,15 @@ def signed_distance_lattice(
     lower, upper = bounds
     margin = float(pad) * spacing
     lower = wp.vec3(*(component - margin for component in odt.vec3_floats(lower)))
+    # Read back after the ``wp.vec3`` rounding, so the shape and the snapped corner use the
+    # ``float32`` corner the grid is built on.
+    low, high = odt.vec3_floats(lower), odt.vec3_floats(upper)
     # One sample per spacing, and at least the two marching cubes needs to have a cell at all.
     shape_x, shape_y, shape_z = (
-        max(2, math.floor((float(upper[axis]) + margin - float(lower[axis])) / spacing) + 1)
-        for axis in range(3)
+        max(2, math.floor((high[axis] + margin - low[axis]) / spacing) + 1) for axis in range(3)
     )
     shape = (shape_x, shape_y, shape_z)
-    snapped_upper = wp.vec3(
-        *(float(lower[axis]) + (shape[axis] - 1) * spacing for axis in range(3))
-    )
+    snapped_upper = wp.vec3(*(low[axis] + (shape[axis] - 1) * spacing for axis in range(3)))
     return shape, (lower, snapped_upper)
 
 

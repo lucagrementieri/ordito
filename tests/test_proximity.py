@@ -244,7 +244,7 @@ def test_closest_point_on_mesh_matches_references(
     are float64-exact and agree with each other to 4e-16; MeshLib's float32 projection to 3.0e-07)
     and the distance to **2.6e-07** -- the ``float32`` floor, so the shared ``1e-5`` holds with a
     30x margin. An earlier 6e-4 point tolerance on ``saddle_graded`` recorded a CPU-side needle
-    error of ``mesh_query_point_no_sign`` that no longer reproduces on Warp 1.19; re-measure before
+    error of ``mesh_query_point_no_sign`` that no longer reproduces on Warp 1.20; re-measure before
     loosening it again.
 
     **The MeshLib face index is a tie-break gauge.** ``findProjection`` returns a
@@ -1895,8 +1895,9 @@ def test_signed_distance_grid_matches_open3d(
     # The box: the mesh's own, grown by exactly ``pad`` cells, and spaced by exactly ``voxel_size``.
     mesh_lower_np = np.asarray(mesh_tm.vertices).min(axis=0)
     assert np.allclose(odt.vec3_floats(lower), mesh_lower_np - pad * voxel_size, atol=1e-6)
+    low_np, high_np = odt.vec3_floats(lower), odt.vec3_floats(upper)
     for axis in range(3):
-        span = float(upper[axis]) - float(lower[axis])
+        span = high_np[axis] - low_np[axis]
         assert np.isclose(span / (field_np.shape[axis] - 1), voxel_size, rtol=1e-6)
 
     samples_np = od.voxels.grid_points(field_wp.shape, bounds=(lower, upper), device=device).numpy()
@@ -2250,7 +2251,7 @@ def test_winding_number_lane_paths_match_igl_on_the_cpu(
     """
     Class A: the two ``launch_tiled`` paths on the CPU device the ``device`` fixture never reaches.
 
-    ``wp.launch_tiled`` executes exactly one lane per block on Warp 1.19's CPU backend -- the lane
+    ``wp.launch_tiled`` executes exactly one lane per block on Warp 1.20's CPU backend -- the lane
     index from ``wp.tid()`` is always 0. The tiled sum used to perform a block-wide ``wp.tile_sum``
     there, which summed one face per 64-face tile and returned a winding number off by up to 0.99,
     i.e. a whole turn; it is lane-free now. The patch hierarchy's walk splits each patch's work by
