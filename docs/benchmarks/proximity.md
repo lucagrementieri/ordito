@@ -90,7 +90,7 @@ Benchmarks of [`ordito.proximity`](../api/ordito/proximity.md) against every lib
     | bunny | 1.57 ms | 65.28 ms | 1.74 ms | 27.70 ms | 253.80 ms | 3.442 s |
     | dragon | 3.42 ms | 708.06 ms | 3.17 ms | 271.77 ms | 1.089 s | 25.714 s |
     | happy_buddha | 3.91 ms | 864.23 ms | 3.29 ms | 332.03 ms | 1.198 s | 37.563 s |
-    | lucy | 67.85 ms | 29.453 s | 19.07 ms | 24.733 s | 41.654 s | out of memory |
+    | lucy | 67.85 ms | 29.453 s | 19.07 ms | 24.733 s | 41.654 s | out of memory (predicted) |
 
 ## `closest_point_on_edges`
 
@@ -155,7 +155,7 @@ Benchmarks of [`ordito.proximity`](../api/ordito/proximity.md) against every lib
     | happy_buddha sign_mode=parity | 4.97 ms | 1.395 s | 11.367 s | 39.42 ms | 330.83 ms | 1.153 s | 38.583 s |
     | happy_buddha sign_mode=winding | 8.40 ms | 1.887 s |  |  |  |  |  |
     | happy_buddha sign_mode=pseudonormal | 4.51 ms | 1.406 s |  |  |  |  |  |
-    | lucy sign_mode=parity | 70.75 ms | 44.535 s | 547.114 s | 4.195 s | 24.651 s | 33.918 s | out of memory |
+    | lucy sign_mode=parity | 70.75 ms | 44.535 s | 547.114 s | 4.195 s | 24.651 s | 33.918 s | out of memory (predicted) |
     | lucy sign_mode=winding | 138.38 ms | 55.086 s |  |  |  |  |  |
     | lucy sign_mode=pseudonormal | 71.08 ms | 45.235 s |  |  |  |  |  |
 
@@ -208,8 +208,8 @@ Benchmarks of [`ordito.proximity`](../api/ordito/proximity.md) against every lib
     | bunny offset=2.0 | 1.24 ms |  | 574.1 µs |
     | dragon offset=1.2 | 2.04 ms |  | 414.9 µs |
     | dragon offset=2.0 | 1.75 ms |  | 70.2 µs |
-    | happy_buddha offset=1.2 | 1.99 ms | > 10 min | 60.5 µs |
-    | happy_buddha offset=2.0 | 1.87 ms | > 10 min | 62.0 µs |
+    | happy_buddha offset=1.2 | 1.99 ms | > 10 min (predicted) | 60.5 µs |
+    | happy_buddha offset=2.0 | 1.87 ms | > 10 min (predicted) | 62.0 µs |
     | lucy offset=1.2 | 48.31 ms | > 10 min (predicted) | 1.08 ms |
     | lucy offset=2.0 | 45.45 ms | > 10 min (predicted) | 116.6 µs |
 

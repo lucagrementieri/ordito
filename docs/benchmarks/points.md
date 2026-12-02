@@ -625,7 +625,7 @@ Benchmarks of [`ordito.points`](../api/ordito/points.md) against every library t
     | bunny | 806.3 µs | 593.13 ms |
     | dragon | 2.21 ms | 15.214 s |
     | happy_buddha | 2.57 ms | 21.632 s |
-    | lucy | 53.80 ms | > 10 min |
+    | lucy | 53.80 ms | > 10 min (predicted) |
 
 ## `smooth_normals`
 
@@ -775,7 +775,7 @@ Benchmarks of [`ordito.points`](../api/ordito/points.md) against every library t
     | bunny | 886.7 µs | 6.42 ms |
     | dragon | 6.24 ms | 355.59 ms |
     | happy_buddha | 9.07 ms | 545.24 ms |
-    | lucy | 202.26 ms | > 10 min |
+    | lucy | 202.26 ms | > 10 min (predicted) |
 
 ## `local_triangulation`
 

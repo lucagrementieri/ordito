@@ -56,8 +56,8 @@ Benchmarks of [`ordito.remesh`](../api/ordito/remesh.md) against every library t
     | bunny_decimated | 156.2 µs |  | 2.42 ms | 921.8 µs |  | 5.51 ms |
     | bunny | 160.6 µs |  | 14.76 ms | 943.1 µs | 37.81 ms | 25.83 ms |
     | dragon | 462.5 µs |  | 356.25 ms | 2.84 ms | 618.67 ms | 393.86 ms |
-    | happy_buddha | 540.2 µs | failed | 609.53 ms | 3.63 ms | 755.31 ms | 476.83 ms |
-    | lucy | 21.31 ms |  | 24.854 s | 104.32 ms | failed | 15.689 s |
+    | happy_buddha | 540.2 µs | failed (predicted) | 609.53 ms | 3.63 ms | 755.31 ms | 476.83 ms |
+    | lucy | 21.31 ms |  | 24.854 s | 104.32 ms | failed (predicted) | 15.689 s |
 
 ## `subdivide_loop`
 

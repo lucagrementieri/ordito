@@ -66,6 +66,7 @@ Shelving decisions that are not obvious from the section titles:
         * [curvature](benchmarks/curvature.md)
         * [bounds](benchmarks/bounds.md)
         * [visibility](benchmarks/visibility.md)
+        * [spectral](benchmarks/spectral.md)
     * Mesh editing & repair
         * [transform](benchmarks/transform.md)
         * [repair](benchmarks/repair.md)
@@ -84,6 +85,7 @@ Shelving decisions that are not obvious from the section titles:
         * [metrics](benchmarks/metrics.md)
     * Point clouds, voxels & reconstruction
         * [points](benchmarks/points.md)
+        * [clustering](benchmarks/clustering.md)
         * [sample](benchmarks/sample.md)
         * [voxels](benchmarks/voxels.md)
         * [reconstruction](benchmarks/reconstruction.md)

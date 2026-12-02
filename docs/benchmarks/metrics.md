@@ -87,7 +87,7 @@ Benchmarks of [`ordito.metrics`](../api/ordito/metrics.md) against every library
     | dragon single_directional=False | 12.43 ms |  |
     | happy_buddha single_directional=True | 7.56 ms | 8.470 s |
     | happy_buddha single_directional=False | 10.13 ms |  |
-    | lucy single_directional=True | 708.39 ms | crashed (not run: not run: froze the machine in the 2026-11-13 sweep) (predicted) |
+    | lucy single_directional=True | 708.39 ms | crashed (not run: not run: not run: froze the machine in the 2026-11-13 sweep) (predicted) |
     | lucy single_directional=False | 796.58 ms |  |
 
 ## `chamfer_points_to_points`

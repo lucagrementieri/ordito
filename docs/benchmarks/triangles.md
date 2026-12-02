@@ -265,8 +265,8 @@ Benchmarks of [`ordito.triangles`](../api/ordito/triangles.md) against every lib
     | bunny creased=True | 206.7 µs |  | 421.5 µs |
     | dragon creased=False | 229.4 µs |  | 4.17 ms |
     | dragon creased=True | 486.3 µs |  | 4.61 ms |
-    | happy_buddha creased=False | 398.3 µs | failed | 5.39 ms |
-    | happy_buddha creased=True | 683.8 µs | > 10 min | 5.78 ms |
+    | happy_buddha creased=False | 398.3 µs | failed (predicted) | 5.39 ms |
+    | happy_buddha creased=True | 683.8 µs | > 10 min (predicted) | 5.78 ms |
     | lucy creased=True |  | > 10 min (predicted) |  |
 
 ## `triangle_closest_point`

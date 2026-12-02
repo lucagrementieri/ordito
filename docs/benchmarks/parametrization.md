@@ -247,4 +247,6 @@ No other library computes these, so they have no comparison. ordito (CUDA)'s med
 | `low_distortion_parametrization` | hemisphere | 4.75 ms |
 | `arap_parametrization` | hemisphere init=lscm | 15.47 ms |
 | `slim_parametrization` | hemisphere init=lscm | 28.44 ms |
+| `arap_direct` | hemisphere iterations=10 start=tutte | 6.62 ms |
+| `arap_parametrization_pinned` | hemisphere init=lscm | 15.55 ms |
 

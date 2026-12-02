@@ -191,6 +191,7 @@ Benchmarks of [`ordito.reconstruction`](../api/ordito/reconstruction.md) against
     | lucy depth=7 method=octree | 18.18 ms |  |
     | lucy depth=9 method=octree | 42.96 ms |  |
     | lucy depth=10 method=octree | 88.75 ms |  |
+    | lucy depth=10 method=dense |  |  |
 
 ## `resample_uniform`
 

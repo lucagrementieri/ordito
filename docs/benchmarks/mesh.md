@@ -459,5 +459,5 @@ No other library computes these, so they have no comparison. ordito (CUDA)'s med
 | `mesh_heat_solver` | sphere_small warm=True | 7.2 µs |
 | `mesh_fixed_vertex_solver` | sphere_small warm=True | 5.1 µs |
 | `mesh_moved_tree` | lucy refit=True | 5.62 ms |
-| `mesh_attributes` | lucy mode=with_edit | 2.34 ms |
+| `mesh_attributes` | lucy mode=to_color | 550.1 µs |
 
