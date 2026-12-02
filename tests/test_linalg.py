@@ -784,6 +784,27 @@ def test_solve_spd_columns_solves_no_column(device: str, check_every: int) -> No
     assert (iterations, residual, tolerance) == (0, 0.0, 0.0)
 
 
+@pytest.mark.parametrize("entry", ["solve_spd_columns", "spd_column_solver"])
+@pytest.mark.parametrize("operand", ["transposed_rhs", "mismatched_solution"])
+def test_column_solvers_refuse_a_wrong_column_layout(device: str, entry: str, operand: str) -> None:
+    """
+    Not a library comparison: a refusal, whose only reference is the documented ``(n_rhs, n)``.
+
+    A transposed ``(n, 1)`` right-hand side passed every launch and wrote ``n`` columns into a
+    buffer holding one, corrupting the allocations beside it (garbage iteration counts, then CUDA
+    error 700). The shapes that must still be accepted are covered by every other test here.
+    """
+    matrix_wp, rhs_wp, _, _ = _spd_system(device, n_rhs=1)
+    n = int(rhs_wp.shape[1])
+    if operand == "transposed_rhs":
+        rhs_wp = odt.as_array2d(wp.zeros((n, 1), dtype=wp.float64, device=device), wp.float64)
+        solution_wp = odt.as_array2d(wp.zeros((n, 1), dtype=wp.float64, device=device), wp.float64)
+    else:
+        solution_wp = odt.as_array2d(wp.zeros((2, n), dtype=wp.float64, device=device), wp.float64)
+    with pytest.raises(ValueError, match=rf"{entry}: rhs and solution must both be \(n_rhs, {n}\)"):
+        getattr(od.linalg, entry)(matrix_wp, rhs_wp, solution_wp)
+
+
 def test_solve_spd_columns_two_columns_uses_batched_cg(device: str) -> None:
     """
     Ordito against ordito: the dispatch itself, not just the answer it produces.

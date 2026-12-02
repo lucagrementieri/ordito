@@ -1793,7 +1793,8 @@ def solve_spd_columns(
         If ``preconditioner`` is not one of the five names above. It is rejected rather than
         treated as ``"diag"``, so a misspelling cannot turn into a silently slower solve. Or if
         ``matrix`` is not ``float64`` and ``preconditioner`` is not ``"diag"``, checked before any
-        iteration. Or if ``factorization`` holds another operator than ``matrix``.
+        iteration. Or if ``factorization`` holds another operator than ``matrix``. Or if ``rhs`` is
+        not ``(n_rhs, n)`` for ``matrix``'s ``n`` rows, or ``solution`` does not have its shape.
     RuntimeError
         If ``matrix``, ``rhs`` and ``solution`` are not all on one device.
 
@@ -1868,6 +1869,7 @@ def solve_spd_columns(
     ```
     """
     require_same_device(matrix=matrix, rhs=rhs, solution=solution)
+    _require_column_shapes(matrix, rhs, solution, "solve_spd_columns")
     if factorization is not None and factorization.matrix is not matrix:
         raise ValueError("solve_spd_columns: factorization holds another operator than matrix")
     if rhs.shape[0] == 0:
@@ -2128,6 +2130,8 @@ def spd_column_solver(
     ValueError
         If ``preconditioner`` is ``"auto"``, for the reason above, or is not one of the four names
         this accepts. Or if ``matrix`` is not ``float64`` and ``preconditioner`` is not ``"diag"``.
+        Or if ``rhs`` is not ``(n_rhs, n)`` for ``matrix``'s ``n`` rows, or ``solution`` does not
+        have ``rhs``'s shape.
     RuntimeError
         If ``matrix``, ``rhs``, ``solution`` and ``coordinates`` are not all on one device.
 
@@ -2167,6 +2171,7 @@ def spd_column_solver(
     ```
     """
     require_same_device(matrix=matrix, rhs=rhs, solution=solution, coordinates=coordinates)
+    _require_column_shapes(matrix, rhs, solution, "spd_column_solver")
     state = _cg_columns(
         matrix,
         rhs,
@@ -2183,6 +2188,25 @@ def spd_column_solver(
     return _FactoringColumns(
         state, OperatorFactorization(matrix, coordinates), rhs, solution, tol, check_every
     )
+
+
+def _require_column_shapes(
+    matrix: odt.SparseMatrix, rhs: odt.ArrayNd, solution: odt.ArrayNd, caller: str
+) -> None:
+    """
+    Raise unless ``rhs`` is ``(n_rhs, n)`` for ``matrix``'s ``n`` rows and ``solution`` matches it.
+
+    The column solvers read the column count and length off ``rhs``'s shape and launch over that
+    many columns of ``matrix``'s length, so a transposed ``(n, n_rhs)`` buffer is not refused by
+    any launch: it writes ``n_rhs * n`` columns' worth of entries past the end of a buffer holding
+    one, corrupting whatever the allocator placed beside it.
+    """
+    n = int(matrix.nrow)
+    if rhs.ndim != 2 or int(rhs.shape[1]) != n or tuple(solution.shape) != tuple(rhs.shape):
+        raise ValueError(
+            f"{caller}: rhs and solution must both be (n_rhs, {n}) for a matrix of {n} rows, "
+            f"got rhs {tuple(rhs.shape)} and solution {tuple(solution.shape)}"
+        )
 
 
 class _FactoringColumns:
