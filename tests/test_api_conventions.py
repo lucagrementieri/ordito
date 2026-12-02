@@ -655,7 +655,7 @@ def test_a_lazy_import_keeps_no_frame_of_its_caller() -> None:
     (NVIDIA/warp#2068) the ``@wp.func`` decorator kept its own frame in a local, a cycle only the
     garbage collector breaks, and a frame holds its callers: ``od.edges``'s decorations kept the
     calling function's frame, and with it every array it had bound (26.9 MiB after an octree
-    reconstruction), until a full collection. Warp 1.19, ordito's floor, frees the frame, so
+    reconstruction), until a full collection. Warp 1.19 and later free the frame, so
     ``ordito.__getattr__`` imports in place; this guards that against a Warp regression.
     Subprocessed, with the collector off, so the touch is the first and nothing collects the cycle.
     Mutation probe: on the previous floor's Warp the same probe counts 1, not 0.

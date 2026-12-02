@@ -53,7 +53,7 @@ keywords = [
     "warp",
 ]
 
-dependencies = ["numpy>=1.20", "warp-lang>=1.19"]
+dependencies = ["numpy>=1.20", "warp-lang>=1.20"]
 
 [project.urls]
 Documentation = "https://lucagrementieri.github.io/ordito/"

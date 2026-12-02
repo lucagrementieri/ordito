@@ -6,7 +6,7 @@ benchmarks.
 
 - **Part I (§1-§11)** — rules: how code in this repository must be written.
 - **Part II (§12-§16)** — a digest of what was measured on this hardware (RTX 5090, warp-lang
-  1.19.0): one line a verdict. The full record, with numbers, dates and sites, is
+  1.20.0): one line a verdict. The full record, with numbers, dates and sites, is
   `reference/measured-facts.md` under the same section numbers. **Read the matching section there
   before proposing an optimization or diagnosing a slowdown**: most plausible ideas have already
   been built and priced, and several lost.
@@ -17,7 +17,7 @@ benchmarks.
   follows from it goes into Part I. A measured decline is a result: do not re-propose it without
   new evidence.
 - Section numbers are cited from code comments (check 24): never renumber or remove a heading.
-- A Warp version claim is spelled `Warp 1.19` (the word "Warp" immediately before the number); the
+- A Warp version claim is spelled `Warp 1.20` (the word "Warp" immediately before the number); the
   staleness check (§4.5, check 9) reads only that anchored form.
 
 ---
@@ -70,8 +70,6 @@ Not supported inside kernels and `@wp.func`s: lambdas, comprehensions, sets, dic
 
 - A variable initialized to a bare literal (`count = 0.0`, `n = 0`) is a compile-time constant and cannot be mutated in a dynamic loop (an error, or silently the initial value). Declare accumulators with the typed constructor: `count = wp.float32(0.0)`, `n = wp.int32(0)`.
 - Never let `ruff check --fix` strip the constructor (it rewrites `int(0)` to `0`); legacy spellings carry `# noqa: UP018, RUF046`.
-- An accumulator initialized from a **module-level constant** (`best = wp.float64(_DBL_MAX)`) *is* that constant's codegen variable: the loop rewrites it and a later comparison with the constant reads `best < best`. Initialize from a computed expression: `wp.float64(_DBL_MAX) + wp.float64(0.0)`. Warp 1.19 only (fixed in 1.20); the rule stands while the floor admits 1.19.
-- Never change a compile-time constant's type in kernel scope (an unrolled `for side in range(6)` variable or a module constant passed to `wp.uint64(...)`): the cast rewrites the constant's variable where it stands and earlier reads see it unset (release builds hide it, `-O0` reads garbage). Cast a variable derived from it (`f = wp.int32(side)`, then `wp.uint64(f)`), or give the other type its own module constant. Warp 1.19 only (fixed in 1.20, GH-2351); the rule stands while the floor admits 1.19.
 - A module constant first read in both arms of an `if`/`else` nested in another block is merged into a variable computed inside that block; a read of the constant after the block, on a path that skipped it, sees it unset (CPU garbage, CUDA may hide it). Keep the halves of a kernel as `if`/`else` rather than `if ...: return`, or read the constant before the nested branch. Watch for it when inlining a `@wp.func`.
 - When a branch never fires, read the generated `.cpp`.
 
@@ -411,7 +409,7 @@ Thirty-three checks fail the default `pytest` run. Read an allowlist entry's rea
 6. One public name exported by two modules.
 7. `kernels/<name>.py` without `ordito/<name>.py`, or the reverse.
 8. Private helper defined above its first caller (§5).
-9. Comment or docstring blaming a Warp version older than installed (anchored `Warp 1.19` spelling).
+9. Comment or docstring blaming a Warp version older than installed (anchored `Warp 1.20` spelling).
 10. Allocation with no `device=` (§3.3).
 11. Public function that raises with no `Raises` block (§4.3).
 12. Fenced ```python docstring example that does not run on its own, or prints other than its trailing comment says (§6).
@@ -803,7 +801,6 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 - Kernel-scope unary minus is `T(0.0) - x`: a negative zero is the literal `wp.float64(-0.0)`.
 - `wp.svd3` on a `float32` covariance is ~6e-5 off on the middle eigenvalue; decompose as `wp.mat33d`. Moving `wp.svd3` into another kernel changes its CUDA result by ulps.
 - **Float `atomic_add` and CUB's float scan are not run-to-run reproducible on CUDA**; integer ones, float `atomic_min` / `atomic_max`, `wp.utils.array_sum` and `bsr_mv` are. Hence §2.2's forms. NaN in `atomic_min` is device-dependent. A last-block ticket is taken on an `int32`, or on one component of a vector counter.
-- Constant-cast and module-constant accumulator rewrites: §1.6.
 - At Python scope `wp.int32` arithmetic costs ~10 µs and `//` raises; unwrap with `int()` (check 26).
 
 ### 12.4 Compilation, module hashing and import cost
@@ -823,9 +820,9 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 `nnz` is a capacity (§3.7).
 
 - `bsr_mm` returns a structural superset (explicit zeros) that inflates chained products; `bsr_mm`, `bsr_axpy` and `bsr_set_transpose` read the `nnz` field.
-- `bsr_mv` takes one vector on 1.19; from 1.20 it takes a contiguous `(k, n)` batch (`algorithm="columns"` shares row reads), so a batched use needs a 1.19 fallback. Unwritten `(0, 0, 0.0)` triplets all accumulate on one entry (9-32x): point them out of range.
+- `bsr_mv` takes a contiguous `(k, n)` batch (`algorithm="columns"` shares row reads); price a batched use inside a replayed graph, since each eager `bsr_mv` call carries ~75 µs of host cost. Unwritten `(0, 0, 0.0)` triplets all accumulate on one entry (9-32x): point them out of range.
 - `TiledDot` takes an O(n) per-block reduction under `batch_offsets` with `batch_count > 1`; `linalg._BatchedCg` avoids it.
-- `cg` at `check_every=0` records a graph per call; it resolves an omitted `atol` to `tol`, so a tiny `||b||` returns zero iterations. Always pass `atol=0.0`. On 1.19 a CPU solve at `check_every=0` runs to `maxiter` (500 iterations for a 17-iteration system; fixed in 1.20, GH-2222), so `linalg._supported_check_every` gives a CPU `wpl.cg` the host cadence there.
+- `cg` at `check_every=0` records a graph per call; it resolves an omitted `atol` to `tol`, so a tiny `||b||` returns zero iterations. Always pass `atol=0.0`.
 - `allocate_by_voxels` and `Nanogrid` work on CPU; an empty point set raises. A one-`atomic_cas` table beats `allocate_by_voxels` 1.3-3.2x.
 - `get_voxels()` order is leaf-major: lexsort before comparing. NanoVDB centres voxels on integers: pass `translation = origin + 0.5 * voxel_size` or cells are off by one.
 - `get_voxel_count()` is a capacity; use `get_active_stats().voxel_count`. `rebuild()` does not pay.
@@ -833,7 +830,7 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 ### 12.6 Warp builtins: adoption verdicts
 
 - **Adopted:** `mesh_query_point_sign_winding_number` (needs `support_winding_number=True`, else it silently returns parity; O(faces) a query on long thin triangles); `bvh_query_sphere` (not for a radius equal to the grid cell); BVH leaf size 1 for ball queries; `mesh_get_bvh`; `volume_index_to_world`; `delaunay_edge_flip` above 2**19 points; `sparse_marching_cubes` above a lattice-size gate on closed input; `wp.Mesh.points` assignment as a refit (`Trimesh.with_vertices(refit=True)`).
-- **Rejected:** `intersect_tri_tri` (not scale-invariant); `closest_point_edge_edge` (float32, worse); `sample_unit_hemisphere_surface`; `norm_huber`; `tile_arange`; `volume_voxel_count` (capacity); `dense_chol` family; `tri_tri_adjacency` for `halfedge_twins` (test oracle only); `swept_volume_mesh`.
+- **Rejected:** `warp.optim.linear.KrylovSolve` (CG 1.2-3.9x slower than `_BatchedCg` on CUDA, 1.6-6x on CPU, same iterations); `tile_ldlt` / `tile_lu` for the SPD panel (LDLT 2x Cholesky at real panel counts; their use is an indefinite factor, a capability); `intersect_tri_tri` (not scale-invariant); `closest_point_edge_edge` (float32, worse); `sample_unit_hemisphere_surface`; `norm_huber`; `tile_arange`; `volume_voxel_count` (capacity); `dense_chol` family; `tri_tri_adjacency` for `halfedge_twins` (test oracle only); `swept_volume_mesh`.
 
 ### 12.7 Upgrade discipline
 

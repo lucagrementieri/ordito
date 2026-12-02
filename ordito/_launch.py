@@ -830,7 +830,7 @@ _SORT_NATIVE = {
     _types.uint64: ("wp_radix_sort_pairs_uint64_device", 64),
     _types.float64: ("wp_radix_sort_pairs_double_device", 64),
 }
-_scan_dispatch: dict[Any, tuple[Any, int, int, tuple[int, ...]] | None] = {}
+_scan_dispatch: dict[Any, tuple[Any, int, int] | None] = {}
 
 
 def _plain_cuda(runtime: Any, *arrays: Any) -> bool:
@@ -844,14 +844,11 @@ def _plain_cuda(runtime: Any, *arrays: Any) -> bool:
     return device.is_cuda
 
 
-def _scan_native(dtype: Any) -> tuple[Any, int, int, tuple[int, ...]] | None:
+def _scan_native(dtype: Any) -> tuple[Any, int, int] | None:
     """
-    ``(native function, components, element bytes, trailing arguments)`` scanning ``dtype``.
+    ``(native function, components, element bytes)`` scanning ``dtype``.
 
-    ``None`` for a dtype the native scans do not take. The trailing arguments are the
-    caller-provided scratch pointer and size Warp 1.20 appended to the native prototype (GH-2247),
-    passed as ``(0, 0)`` so the scan allocates its own; empty on the seven-argument prototype of
-    earlier versions.
+    ``None`` for a dtype the native scans do not take.
     """
     if dtype not in _scan_dispatch:
         native = None
@@ -859,12 +856,7 @@ def _scan_native(dtype: Any) -> tuple[Any, int, int, tuple[int, ...]] | None:
             name = _SCAN_NATIVE.get(_types.type_scalar_type(dtype))
             if name is not None:
                 function = getattr(_ctx.runtime.core, name)
-                native = (
-                    function,
-                    _types.type_size(dtype),
-                    _type_size(dtype),
-                    (0, 0) if len(function.argtypes) > 7 else (),
-                )
+                native = (function, _types.type_size(dtype), _type_size(dtype))
         _scan_dispatch[dtype] = native
     return _scan_dispatch[dtype]
 
@@ -899,7 +891,7 @@ def array_scan(in_array: Any, out_array: Any, inclusive: bool = True) -> None:
             return
         native = _scan_native(dtype)
         if native is not None:
-            function, components, itemsize, scratch = native
+            function, components, itemsize = native
             if (
                 inclusive
                 and components >= INT_VECTOR_SCAN_MIN_COMPONENTS
@@ -922,7 +914,10 @@ def array_scan(in_array: Any, out_array: Any, inclusive: bool = True) -> None:
                     itemsize,
                     components,
                     inclusive,
-                    *scratch,
+                    # No caller scratch (GH-2247): the scan allocates its own. A pooled buffer
+                    # saves about 0.6 us a scan, declined (``reference/measured-facts.md`` 13.1).
+                    0,
+                    0,
                 )
             finally:
                 core.wp_cuda_context_pop_current()

@@ -3245,11 +3245,9 @@ def cell_segments(
             f = wp.int32(side)
             flip = 1 - table[EXTRACTION_FACE_ORIENTED + f]
             if refined_cell(flags, cells, depth, full_depth, d, face_across(c, f)):
-                # ``f``, not ``side``: on Warp 1.19 a cast of the unrolled constant to another
-                # type rewrites its variable where the cast stands, so ``f`` above would read it
-                # unset (release builds happened to fold it to the right side, -O0 read
-                # garbage). Warp 1.20 gives each unrolled iteration a constant of its own, but
-                # 1.19 is still supported, so the derived variable stays.
+                # ``f``, not ``side``: before Warp 1.20 a cast of the unrolled constant to another
+                # type rewrote its variable where the cast stood (GH-2351), so ``f`` above read it
+                # unset; ``f`` is the ``int32`` the loop indexes with anyway.
                 prefix = (wp.uint64(flat) << wp.uint64(35)) | (wp.uint64(f) << wp.uint64(32))
                 r = binary_search_index_left(borrowed_keys, prefix)
                 while r < borrowed_keys.shape[0] and (borrowed_keys[r] >> wp.uint64(32)) == (

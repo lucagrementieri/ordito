@@ -373,8 +373,9 @@ _WARP_VERSION_CLAIM = re.compile(r"\bWarp\s+1\.(\d+)(?:\.(\d+))?\b")
 _WARP_VERSION_ALLOWLIST: dict[tuple[str, str], str] = {
     # ---------------------------------------------------------------------------------------
     # Added by the Warp 1.20.0 upgrade. Two kinds this time: history, and one behaviour 1.20
-    # fixed (kept, since the ``warp-lang>=1.19`` floor still admits 1.19). No measurement stamp
-    # named 1.19 in a scanned module.
+    # fixed. No measurement stamp named 1.19 in a scanned module. The floor then rose to
+    # ``warp-lang>=1.20``, dropping the 1.19 fallbacks (the scan prototype test and the CPU
+    # ``cg`` cadence) and their entries.
     #
     # The mechanism claims re-probed on 1.20 (against 1.19 in the same session) and re-stamped,
     # all unchanged: ``wp.copy(count=0)`` copying the whole source (``if count == 0`` still in
@@ -399,7 +400,8 @@ _WARP_VERSION_ALLOWLIST: dict[tuple[str, str], str] = {
     # generated code declares one ``uint64`` for ``side``) and writes 0..5 on 1.20 (one const
     # a iteration); ``wp.uint64(MODULE_CONST)`` beside an int use fails to compile on 1.19 and
     # works on 1.20; ``best = wp.float64(_BIG)`` then ``best < _BIG`` reads False on 1.19 and
-    # True on 1.20, both devices. ``kernels.algorithms.poisson_octree`` records it as history.
+    # True on 1.20, both devices. ``kernels.algorithms.poisson_octree`` records it as history
+    # ("before Warp 1.20", which this check does not flag).
     # A module constant first read in both arms of a nested ``if`` / ``else`` still reads
     # unset after the block on 1.20 (0, not 5, both devices).
     #
@@ -413,27 +415,15 @@ _WARP_VERSION_ALLOWLIST: dict[tuple[str, str], str] = {
     # stores a cancelled product as an explicit zero and ``nnz`` still reads 3 for three
     # triplets summing to two entries, both devices.
     # ---------------------------------------------------------------------------------------
-    ("kernels.algorithms.poisson_octree", "1.19"): (
-        "deliberate history: the constant-rewriting cast ``cell_segments`` avoids is a 1.19 bug, "
-        "fixed in 1.20; the workaround stays while the floor admits 1.19"
-    ),
-    ("kernels.array", "1.19"): (
-        "deliberate history: ``wp.bit_count`` arrived in 1.19, which is now the floor"
-    ),
+    ("kernels.array", "1.19"): ("deliberate history: ``wp.bit_count`` arrived in 1.19"),
     ("kernels.metrics", "1.19"): (
         "deliberate history: the empty strided ``range`` adjoint was fixed in 1.19 (GH-2046)"
-    ),
-    ("linalg", "1.19"): (
-        "deliberate history: 1.19's CPU solvers ran ``check_every=0`` to ``maxiter`` (GH-2222, "
-        "fixed in 1.20), which ``solve_spd`` substitutes a host cadence for while the floor "
-        "admits 1.19"
     ),
     ("tests.api_conventions", "1.19"): (
         "deliberate history: the heading of the allowlist block the 1.19 upgrade added"
     ),
     ("tests.test_api_conventions", "1.19"): (
-        "deliberate history: the ``@wp.func`` frame cycle was fixed in 1.19 (NVIDIA/warp#2068), "
-        "ordito's floor"
+        "deliberate history: the ``@wp.func`` frame cycle was fixed in 1.19 (NVIDIA/warp#2068)"
     ),
     ("tests.test_metrics", "1.19"): (
         "deliberate history: the empty strided ``range`` adjoint was fixed in 1.19 (GH-2046)"

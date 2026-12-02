@@ -332,12 +332,6 @@ _SOLVER_CACHE_ENTRIES = 4
 # cannot test the residual on device and would otherwise run every solve to ``maxiter``. Warp's own
 # default, and what this module shipped before the device-side check became the default.
 CG_CHECK_EVERY_FALLBACK = 10
-# Whether ``warp.optim.linear``'s CPU solvers stop at convergence under ``check_every=0``
-# (GH-2222, Warp 1.20); before, they ran every solve to ``maxiter``.
-_WARP_CPU_SOLVERS_STOP_ON_DEVICE = tuple(int(part) for part in wp.__version__.split(".")[:2]) >= (
-    1,
-    20,
-)
 
 # Jacobi iterations ``preconditioner="auto"`` runs before it escalates to a multigrid hierarchy, on
 # the systems its gate (``CG_MULTIGRID_DOMINANCE`` below) did not already send straight to one. This
@@ -1421,9 +1415,7 @@ def solve_spd(
         are host scalars and a non-convergence warning can be raised. On a system this module
         solves itself (see ``preconditioner``) the loop is tested on device either way wherever the
         device allows it, and a positive cadence costs one readback of the result after the solve;
-        ``check_every=0`` skips that and returns device arrays. A system handed to
-        ``warp.optim.linear.cg`` on the CPU takes the host cadence for ``check_every=0`` under
-        Warp 1.19, whose CPU solver would otherwise run every solve to ``maxiter``.
+        ``check_every=0`` skips that and returns device arrays.
 
     Parameters
     ----------
@@ -1530,7 +1522,7 @@ def solve_spd(
             atol=0.0,
             maxiter=iteration_cap,
             M=wpl.preconditioner(matrix, "diag") if preconditioner is None else preconditioner,
-            check_every=_supported_check_every(check_every, wp.get_device(rhs.device)),
+            check_every=_supported_check_every(check_every),
         )
     converged = cast("tuple[int, float, float]", result)
     _warn_if_not_converged(converged, iteration_cap, name)
@@ -8168,7 +8160,7 @@ def _warn_if_not_converged(result: tuple[int, float, float], iteration_cap: int,
         )
 
 
-def _supported_check_every(check_every: int, warp_solver_device: wp.Device | None = None) -> int:
+def _supported_check_every(check_every: int) -> int:
     """
     Substitute a host-side cadence for ``check_every=0`` where the device cannot test on device.
 
@@ -8176,20 +8168,8 @@ def _supported_check_every(check_every: int, warp_solver_device: wp.Device | Non
     conditional CUDA graphs it has nowhere to put the test and runs every solve to ``maxiter``
     instead. Falling back to [`CG_CHECK_EVERY_FALLBACK`][ordito.linalg.CG_CHECK_EVERY_FALLBACK]
     keeps the request's *meaning* (stop when converged) at the cost of its return type.
-
-    ``warp_solver_device`` names the device of a solve ``warp.optim.linear`` runs itself. Before
-    Warp 1.20 its CPU solvers ran ``check_every=0`` to ``maxiter`` whatever the CUDA driver
-    supports (NVIDIA/warp GH-2222: 500 iterations for a 17-iteration system), so a CPU solve takes
-    the cadence there too.
     """
-    if check_every == 0 and (
-        not wp.is_conditional_graph_supported()
-        or (
-            warp_solver_device is not None
-            and warp_solver_device.is_cpu
-            and not _WARP_CPU_SOLVERS_STOP_ON_DEVICE
-        )
-    ):
+    if check_every == 0 and not wp.is_conditional_graph_supported():
         return CG_CHECK_EVERY_FALLBACK
     return check_every
 
