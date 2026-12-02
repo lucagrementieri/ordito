@@ -196,6 +196,9 @@
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/bounds/</loc>
       </url>
       <url>
+        <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/clustering/</loc>
+      </url>
+      <url>
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/combine/</loc>
       </url>
       <url>
@@ -299,6 +302,9 @@
       </url>
       <url>
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/smoothing/</loc>
+      </url>
+      <url>
+        <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/spectral/</loc>
       </url>
       <url>
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/tangent_space/</loc>
