@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-02
+
 - `ordito.clustering`, one module for clustering. `kmeans` partitions points of any dimension by
   e-means (the default; Bessa et al. 2026), o-means (e-means with a two-level search, for
   thousands of clusters) or Lloyd's iteration, from random points, k-means++ seeds or given
@@ -422,7 +424,8 @@ The first public release.
 - Runs on CUDA when available and on Warp's CPU backend otherwise; see
   [Platform support](https://lucagrementieri.github.io/ordito/getting-started/#platform-support).
 
-[Unreleased]: https://github.com/lucagrementieri/ordito/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/lucagrementieri/ordito/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/lucagrementieri/ordito/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/lucagrementieri/ordito/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/lucagrementieri/ordito/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/lucagrementieri/ordito/compare/v0.4.0...v0.5.0
