@@ -5838,9 +5838,9 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[hemisphere-ordito-cuda-harmonic]": {
   "counts": {
-   "launch": 572,
+   "launch": 568,
    "alloc": 67,
-   "memset": 34,
+   "memset": 33,
    "d2h": 12,
    "sync": 2,
    "scan": 22,
@@ -5849,9 +5849,9 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[hemisphere-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 822,
+   "launch": 818,
    "alloc": 105,
-   "memset": 43,
+   "memset": 42,
    "h2d": 2,
    "d2h": 17,
    "sync": 2,
@@ -5861,9 +5861,9 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[hemisphere-ordito-cuda-tutte]": {
   "counts": {
-   "launch": 596,
+   "launch": 592,
    "alloc": 67,
-   "memset": 34,
+   "memset": 33,
    "d2h": 13,
    "sync": 2,
    "scan": 22,
@@ -5872,9 +5872,9 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[saddle_small-ordito-cuda-harmonic]": {
   "counts": {
-   "launch": 494,
+   "launch": 490,
    "alloc": 67,
-   "memset": 34,
+   "memset": 33,
    "d2h": 13,
    "sync": 2,
    "scan": 20,
@@ -5883,9 +5883,9 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[saddle_small-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 617,
+   "launch": 613,
    "alloc": 105,
-   "memset": 43,
+   "memset": 42,
    "h2d": 2,
    "d2h": 16,
    "sync": 2,
@@ -5895,9 +5895,9 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization[saddle_small-ordito-cuda-tutte]": {
   "counts": {
-   "launch": 494,
+   "launch": 490,
    "alloc": 67,
-   "memset": 34,
+   "memset": 33,
    "d2h": 13,
    "sync": 2,
    "scan": 20,
@@ -5906,9 +5906,9 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 783,
+   "launch": 779,
    "alloc": 105,
-   "memset": 43,
+   "memset": 42,
    "h2d": 2,
    "d2h": 16,
    "sync": 2,
@@ -5930,9 +5930,9 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle_graded-ordito-cuda-lscm]": {
   "counts": {
-   "launch": 862,
+   "launch": 858,
    "alloc": 105,
-   "memset": 43,
+   "memset": 42,
    "h2d": 2,
    "d2h": 18,
    "sync": 2,
@@ -6137,9 +6137,9 @@
  },
  "benchmarks/test_parametrization.py::test_low_distortion_parametrization[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 270,
+   "launch": 266,
    "alloc": 56,
-   "memset": 24,
+   "memset": 23,
    "d2h": 9,
    "scan": 21,
    "sort": 19
@@ -6249,9 +6249,9 @@
  },
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cuda-free]": {
   "counts": {
-   "launch": 729,
+   "launch": 725,
    "alloc": 95,
-   "memset": 43,
+   "memset": 42,
    "d2d": 3,
    "d2h": 14,
    "scan": 27,

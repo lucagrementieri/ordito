@@ -2555,7 +2555,7 @@ def _proximal_arap(
     *,
     start: odt.Array2dFloat64 | None = None,
     normal: wp.vec3d | None = None,
-    refine: bool = True,
+    refine: bool | None = None,
     expandable: bool = False,
     system: tuple[_ChartStiffness, od.cholesky.SparseCholesky] | None = None,
 ) -> tuple[odt.Array2dFloat64, tuple[_ChartStiffness, od.cholesky.SparseCholesky] | None]:
@@ -2581,14 +2581,16 @@ def _proximal_arap(
     ``settled``), and once settled the right-hand side stops changing, so the solve repeats the
     chart bit for bit and the stop stays exact. The coarse level takes it (2026-11-20, CUDA
     new/old: bunny 0.81x, dragon 0.86x, whose coarse loops run their 150 iterations; CPU bunny
-    0.90x; charts within 7.5e-9 of 0.15, flips unchanged). The full-mesh loops keep refinement:
-    near the fixpoint a warm start passes the test and skips the triangular solve, which the CPU
-    runs a launch a level, so unrefined they cost the CPU 1.09-1.18x on ``hemisphere``
-    (``arap_parametrization``, harmonic and Tutte starts) for par on CUDA (0.97-1.03x).
+    0.90x; charts within 7.5e-9 of 0.15, flips unchanged). ``None``, the full-mesh loops'
+    default, refines on the CPU only: there a warm start near the fixpoint passes the test and
+    skips the triangular solve, which the CPU runs a launch a level; on CUDA a loop that runs its
+    budget pays the test's residuals in every step and saves nothing.
     """
     device = points.device
     n_points = points.size
     n_faces = faces.size // 3
+    if refine is None:
+        refine = not wp.get_device(device).is_cuda
     chart = start
     if chart is None:
         chart = odt.as_array2d(
