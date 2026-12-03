@@ -1984,8 +1984,11 @@ def test_arap_parametrization_free_start_is_the_maps(
     stiffness = parametrization._chart_stiffness(  # pyright: ignore[reportPrivateUsage]
         od.array.astype(vertices_wp, wp.vec3d), faces_wp
     )
+    fixed_mask_wp, fixed_values_wp = parametrization._scatter_constraints(  # pyright: ignore[reportPrivateUsage]
+        vertices_wp.size, pins_wp, pins_uv_wp, mesh_wp.device
+    )
     _, shared = parametrization._shared_start(  # pyright: ignore[reportPrivateUsage]
-        vertices_wp, faces_wp, init, stiffness, pins_wp, pins_uv_wp, False
+        vertices_wp, faces_wp, init, stiffness, fixed_mask_wp, fixed_values_wp, None, None
     )
     assert shared is not None
     shared_np = shared.numpy()
@@ -2040,6 +2043,100 @@ def test_arap_parametrization_rejects_an_unknown_start(saddle_graded: tuple[tm.T
             mesh_wp.points,
             mesh_wp.indices,
             init="spectral",  # pyright: ignore[reportArgumentType]
+        )
+
+
+def _three_pieces(
+    first: tuple[tm.Trimesh, wp.Mesh], second: tuple[tm.Trimesh, wp.Mesh]
+) -> tuple[list[tuple[np.ndarray, np.ndarray]], wp.array[wp.vec3], wp.array[wp.int32]]:
+    """
+    Two meshes side by side and a vertex no face uses, as one mesh, and the pieces.
+
+    The second mesh is scaled by three, so the two pieces' areas differ, and its vertices come
+    first, so the labels' order (by smallest face) is not the vertices'. The unused vertex is last.
+    """
+    first_tm, first_wp = first
+    second_tm, _ = second
+    pieces = [
+        (
+            np.asarray(first_tm.vertices, dtype=np.float32),
+            np.asarray(first_tm.faces, dtype=np.int32),
+        ),
+        (
+            np.asarray(3.0 * second_tm.vertices + [10.0, 0.0, 0.0], dtype=np.float32),
+            np.asarray(second_tm.faces, dtype=np.int32),
+        ),
+    ]
+    n_second = pieces[1][0].shape[0]
+    vertices_np = np.concatenate([pieces[1][0], pieces[0][0], [[50.0, 50.0, 50.0]]])
+    faces_np = np.concatenate([pieces[0][1] + n_second, pieces[1][1]])
+    device = first_wp.device
+    vertices_wp = wp.array(vertices_np.astype(np.float32), dtype=wp.vec3, device=device)
+    faces_wp = wp.array(faces_np.ravel(), dtype=wp.int32, device=device)
+    return pieces, vertices_wp, faces_wp
+
+
+@pytest.mark.parametrize("init", ["harmonic", "tutte"])
+@pytest.mark.parametrize("iterations", [0, 3])
+def test_arap_parametrization_components_is_each_components_chart(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh],
+    sphere_irregular_cap: tuple[tm.Trimesh, wp.Mesh],
+    init: str,
+    iterations: int,
+):
+    """
+    Ordito against ordito: each component's chart is ``arap_parametrization``'s of it alone.
+
+    No library charts the components of a mesh in one call, and ``arap_parametrization`` itself
+    has no reference (its tests above). The budget is too short for either piece to settle, where
+    the batched loop would iterate a piece on while the other moves (its docstring); what is left
+    is the proximal weight, a millionth of the whole mesh's stiffness rather than the piece's, and
+    rounding. Swapping the two pieces' charts fails by the scale ratio of three.
+    """
+    pieces, vertices_wp, faces_wp = _three_pieces(saddle_graded, sphere_irregular_cap)
+    uv_wp, labels_wp = od.parametrization.arap_parametrization_components(
+        vertices_wp,
+        faces_wp,
+        init=init,  # pyright: ignore[reportArgumentType]
+        iterations=iterations,
+    )
+    uv_np, labels_np = uv_wp.numpy(), labels_wp.numpy()
+    n_second = pieces[1][0].shape[0]
+    spans = [slice(n_second, n_second + pieces[0][0].shape[0]), slice(0, n_second)]
+    assert np.array_equal(labels_np[spans[0]], np.zeros(pieces[0][0].shape[0], dtype=np.int32))
+    assert np.array_equal(labels_np[spans[1]], np.ones(n_second, dtype=np.int32))
+    assert labels_np[-1] == -1
+    assert np.array_equal(uv_np[-1], [0.0, 0.0])
+    for (points_np, faces_np), span in zip(pieces, spans, strict=True):
+        piece_np = od.parametrization.arap_parametrization(
+            wp.array(points_np, dtype=wp.vec3, device=vertices_wp.device),
+            wp.array(faces_np.ravel(), dtype=wp.int32, device=vertices_wp.device),
+            init=init,  # pyright: ignore[reportArgumentType]
+            iterations=iterations,
+        ).numpy()
+        assert np.ptp(piece_np) > 1e-3
+        assert np.allclose(uv_np[span], piece_np, rtol=1e-5, atol=1e-5 * np.ptp(piece_np))
+
+
+def test_arap_parametrization_components_rejects_a_closed_component(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh], icosahedron: tuple[tm.Trimesh, wp.Mesh]
+):
+    """Not a library comparison: a component with no boundary loop raises, naming it."""
+    _, vertices_wp, faces_wp = _three_pieces(saddle_graded, icosahedron)
+    with pytest.raises(ValueError, match="needs a boundary loop on every component; component 1"):
+        od.parametrization.arap_parametrization_components(vertices_wp, faces_wp)
+
+
+def test_arap_parametrization_components_rejects_an_unknown_start(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh],
+):
+    """Not a library comparison: ``init`` outside the two circle starts raises, naming them."""
+    _, mesh_wp = saddle_graded
+    with pytest.raises(ValueError, match="init must be one of"):
+        od.parametrization.arap_parametrization_components(
+            mesh_wp.points,
+            mesh_wp.indices,
+            init="lscm",  # pyright: ignore[reportArgumentType]
         )
 
 

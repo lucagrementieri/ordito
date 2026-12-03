@@ -16,7 +16,9 @@ own shape, minimizing conformal rather than Dirichlet energy.
 pins nothing and needs no start: a free-boundary chart of low ARAP distortion in the mesh's own
 units for an open surface of any topology, converged on a coarse mesh;
 [`arap_parametrization`][ordito.parametrization.arap_parametrization] is the same chart refined
-from a harmonic, Tutte or LSCM map of a surface with a boundary.
+from a harmonic, Tutte or LSCM map of a surface with a boundary, and
+[`arap_parametrization_components`][ordito.parametrization.arap_parametrization_components]
+charts every component of a mesh at once.
 [`slim_parametrization`][ordito.parametrization.slim_parametrization] unwraps in one call to the
 least symmetric Dirichlet distortion, from the free chart or a harmonic, Tutte or LSCM start.
 
@@ -114,6 +116,8 @@ _MAX_PACKED_CLUSTERS = (1 << 21) - 1
 # ``arap_parametrization``'s starts, and the default ``coarse_cell`` in mean edge lengths (that
 # chart's stop is a thousandth of it too).
 _MAP_STARTS = ("harmonic", "tutte", "lscm")
+# ``arap_parametrization_components``' starts: the maps a component's circle fixes.
+_COMPONENT_STARTS = ("harmonic", "tutte")
 # ``slim_parametrization``'s starts: the free ARAP chart, or one of the classic maps.
 _SLIM_STARTS = ("free", *_MAP_STARTS)
 _DEFAULT_CELL_EDGES = 5.0
@@ -1801,6 +1805,8 @@ def arap_parametrization(
         The least symmetric Dirichlet distortion from the same starts.
     [`arap`][ordito.parametrization.arap]
         The pinned, warm-started ARAP map, for a fixed number of iterations.
+    [`arap_parametrization_components`][ordito.parametrization.arap_parametrization_components]
+        The free chart of every component of a mesh, in one call.
 
     Notes
     -----
@@ -1877,6 +1883,7 @@ def arap_parametrization(
         return _pinned_arap_chart(
             name, vertices, faces, init, iterations, settled, boundary_indices, boundary_uv, solver
         )
+    device = vertices.device
     vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=vertices.size)
     points = od.array.astype(vertices, wp.vec3d)
     pins, pins_uv, system, start = boundary_indices, boundary_uv, None, None
@@ -1886,9 +1893,12 @@ def arap_parametrization(
         if pins is None or pins_uv is None:
             pins, pins_uv = _start_pins(name, vertices, faces, init, None)
         stiffness = _chart_stiffness(points, faces)
+        fixed_mask, fixed_values = _scatter_constraints(vertices.size, pins, pins_uv, device)
+        given = None if boundary_indices is None else pins.size
         factorization, start = _shared_start(
-            vertices, faces, init, stiffness, pins, pins_uv, boundary_indices is not None
+            vertices, faces, init, stiffness, fixed_mask, fixed_values, given, None
         )
+        del fixed_mask, fixed_values
         system = (stiffness, factorization)
     if start is None:
         start = _start_chart(name, vertices, faces, init, pins=pins, pins_uv=pins_uv, solver=solver)
@@ -1990,37 +2000,270 @@ def _pinned_arap_chart(
     return _pinned_uv(system, sol)
 
 
+def arap_parametrization_components(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    *,
+    init: Literal["harmonic", "tutte"] = "harmonic",
+    iterations: int = 150,
+) -> tuple[wp.array[wp.vec2], wp.array[wp.int32]]:
+    """
+    Chart of low ARAP distortion of every connected component, and each vertex's component.
+
+    [`arap_parametrization`][ordito.parametrization.arap_parametrization]'s free chart of each
+    face-connected component, all in one solve: each component's longest boundary loop on a
+    circle by [`map_vertices_to_circle`][ordito.parametrization.map_vertices_to_circle], a
+    harmonic or Tutte start scaled to that component's area and mirrored if its faces wind
+    clockwise, then the same ARAP iterations over the whole mesh, whose solves decouple by
+    component. The iterations stop together, once one moves no vertex of any component by more
+    than ``5e-3`` mean edge lengths of the whole mesh, so a component that would have stopped
+    alone iterates on while another still moves: each chart is the one ``arap_parametrization``
+    returns for its component alone, up to rounding and to those last moves, each below the stop
+    threshold. The charts overlap, each about the origin.
+
+    One call issues the launches of one ``arap_parametrization`` call, however many components
+    the mesh has, so it costs much less than a call per component on a mesh of several.
+
+    Parameters
+    ----------
+    vertices
+        ``(n_vertices,)`` mesh vertex positions.
+    faces
+        ``(3 * n_faces,)`` triangle index buffer; every connected component has a boundary loop.
+        Faces of no area are ignored.
+    init
+        The start: ``"harmonic"`` (default) or ``"tutte"``.
+    iterations
+        ARAP iteration budget. ``0`` keeps the scaled start.
+
+    Returns
+    -------
+    uv : wp.array[wp.vec2]
+        ``(n_vertices,)`` UV coordinates on ``vertices.device``, each component's in the mesh's
+        units with its faces mostly counter-clockwise, its rotation unspecified; ``(0, 0)`` at a
+        vertex no face uses. Empty for an empty mesh.
+    labels : wp.array[wp.int32]
+        ``(n_vertices,)`` component of each vertex, ``0`` to ``n_components - 1`` in the order of
+        each component's smallest face index; ``-1`` at a vertex no face uses.
+
+    Raises
+    ------
+    ValueError
+        If ``vertices`` is not ``wp.vec3`` or ``faces`` not ``wp.int32`` with a multiple of three
+        entries, if ``init`` is not ``"harmonic"`` or ``"tutte"``, if ``iterations`` is negative,
+        if a vertex coordinate is not finite, if no face has a positive area, or if a component
+        has no boundary loop (the message names the first such component's label).
+    RuntimeError
+        If ``vertices`` and ``faces`` are not on one device.
+
+    See Also
+    --------
+    [`arap_parametrization`][ordito.parametrization.arap_parametrization]
+        One component's chart, from more starts, pinned or free.
+    [`face_connected_component_labels`][ordito.adjacency.face_connected_component_labels]
+        The components, labelled per face.
+
+    Notes
+    -----
+    Under [`is_deterministic`][ordito.config.is_deterministic] the charts repeat bit for bit;
+    otherwise their last bits can move between calls on the CUDA device.
+
+    Examples
+    --------
+    Two caps of different sizes, side by side, each charted in its own units:
+
+    ```python
+    import numpy as np
+    import warp as wp
+
+    import ordito as od
+
+    small, small_faces = od.creation.sphere_cap(angle=1.0, subdivisions=2)
+    large, large_faces = od.creation.sphere_cap(angle=1.0, subdivisions=3)
+    points = np.concatenate([small.numpy(), 2.0 * large.numpy() + [5.0, 0.0, 0.0]])
+    corners = np.concatenate([small_faces.numpy(), large_faces.numpy() + small.shape[0]])
+    vertices = wp.array(points, dtype=wp.vec3)
+    faces = wp.array(corners, dtype=wp.int32)
+    uv, labels = od.parametrization.arap_parametrization_components(vertices, faces)
+    labels_np = labels.numpy()
+    print(np.bincount(labels_np))  # [ 61 217]
+    radius = [np.abs(uv.numpy()[labels_np == c]).max() for c in range(2)]
+    print(f"{radius[1] / radius[0]:.1f}")  # 2.0
+    print(od.parametrization.face_flipped_indices(uv, faces).shape)  # (0,)
+    ```
+    """
+    name = "arap_parametrization_components"
+    bounds = _low_distortion_bounds(name, vertices, faces, (("iterations", iterations),))
+    if init not in _COMPONENT_STARTS:
+        raise ValueError(f"{name} init must be one of {_COMPONENT_STARTS}, got {init!r}")
+    device = vertices.device
+    n = vertices.size
+    if bounds is None:
+        return (
+            _launch.empty(0, dtype=wp.vec2, device=device),
+            _launch.empty(0, dtype=wp.int32, device=device),
+        )
+    settled = _TWO_LEVEL_SETTLED * _DEFAULT_CELL_EDGES * od.edges.mean_edge_length(vertices, faces)
+    components, fixed_mask, fixed_values = _component_pins(name, vertices, faces)
+    vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=n)
+    points = od.array.astype(vertices, wp.vec3d)
+    stiffness = _chart_stiffness(points, faces, components)
+    factorization, start = _shared_start(
+        vertices, faces, init, stiffness, fixed_mask, fixed_values, None, components
+    )
+    if start is None:
+        # The shared system did not factor: the start map solves its own.
+        pins = od.array.flatnonzero(fixed_mask)
+        pins_uv = _launch.empty(pins.size, dtype=wp.vec2, device=device)
+        _launch.launch(
+            kernel_parametrization.fixed_uv_at,
+            dim=pins.size,
+            inputs=[pins, fixed_values],
+            outputs=[pins_uv],
+            device=device,
+        )
+        start = _scaled_chart(
+            vertices, faces, _start_uv(vertices, faces, init, pins, pins_uv, "auto"), components
+        )
+    del fixed_mask, fixed_values
+    chart, _ = _proximal_arap(
+        points,
+        vertices,
+        faces,
+        vertex_faces,
+        offsets,
+        iterations,
+        settled,
+        start=start,
+        system=(stiffness, factorization),
+    )
+    return _chart_uv(chart), components.vertices
+
+
+class _Components(NamedTuple):
+    """
+    A mesh's face-connected components: each face's and each vertex's, their sizes, and how many.
+
+    Ranked ``0`` to ``n_components - 1`` in the order of each component's smallest face; ``-1`` at a
+    vertex no face uses.
+    """
+
+    faces: wp.array[wp.int32]
+    vertices: wp.array[wp.int32]
+    vertex_counts: wp.array[wp.int32]
+    n_components: int
+
+
+def _component_pins(
+    name: str, vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
+) -> tuple[_Components, wp.array[wp.bool], wp.array[wp.float64]]:
+    """
+    Return the components of the mesh, and the start's mask and fixed values.
+
+    Each component's longest boundary loop is on the unit circle by arc length
+    (``kernels/parametrization.component_circle_pins``), and a vertex no face uses at the origin.
+
+    Raises
+    ------
+    ValueError
+        If a component has no boundary loop.
+    """
+    device = vertices.device
+    n = vertices.size
+    n_faces = faces.size // 3
+    mates = od.halfedge.halfedge_mates(faces, n)
+    face_labels = od.adjacency.face_connected_component_labels(faces, mates=mates)
+    roots = _launch.empty(n_faces, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_parametrization.component_roots,
+        dim=n_faces,
+        inputs=[face_labels],
+        outputs=[roots],
+        device=device,
+    )
+    # The scan's total read back: the component count sizes the per-component buffers.
+    root_offsets, n_components = od.array.counts_to_offsets(roots)
+    face_components = _launch.empty(n_faces, dtype=wp.int32, device=device)
+    vertex_components = _launch.full(n, -1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_parametrization.component_labels,
+        dim=n_faces,
+        inputs=[faces, face_labels, root_offsets],
+        outputs=[face_components, vertex_components],
+        device=device,
+    )
+    fixed_mask = _launch.empty(n, dtype=wp.bool, device=device)
+    fixed_values = _launch.empty((2, n), dtype=wp.float64, device=device)
+    vertex_counts = _launch.zeros(n_components, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_parametrization.unused_vertex_pins,
+        dim=n,
+        inputs=[vertex_components],
+        outputs=[fixed_mask, fixed_values, vertex_counts],
+        device=device,
+    )
+    loops, loop_offsets = od.boundary.boundary_loops_with_offsets(vertices, faces, mates=mates)
+    best = _launch.full(n_components, -1, dtype=wp.int64, device=device)
+    if loop_offsets.size > 1:
+        _launch.launch(
+            kernel_parametrization.component_longest_loops,
+            dim=loop_offsets.size - 1,
+            inputs=[loops, loop_offsets, vertex_components],
+            outputs=[best],
+            device=device,
+        )
+    # Read back: a component with no boundary loop has no start, and the call raises.
+    closed = np.flatnonzero(read_array(best) < 0)
+    if closed.size > 0:
+        raise ValueError(
+            f"{name} needs a boundary loop on every component; component {int(closed[0])} "
+            f"(of {n_components}) has none"
+        )
+    circle = _launch.empty(loops.size, dtype=wp.vec2, device=device)
+    _launch.launch_tiled(
+        kernel_parametrization.component_circle_pins,
+        dim=n_components,
+        inputs=[loops, best, vertices],
+        outputs=[circle, fixed_mask, fixed_values],
+        device=device,
+    )
+    components = _Components(face_components, vertex_components, vertex_counts, n_components)
+    return components, fixed_mask, fixed_values
+
+
 def _shared_start(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     init: str,
     stiffness: _ChartStiffness,
-    pins: wp.array[wp.int32],
-    pins_uv: wp.array[wp.vec2],
-    given: bool,
+    fixed_mask: wp.array[wp.bool],
+    fixed_values: wp.array[wp.float64],
+    given: int | None,
+    components: _Components | None,
 ) -> tuple[od.cholesky.SparseCholesky, odt.Array2dFloat64 | None]:
     """
-    ``arap_parametrization``'s harmonic or Tutte start, and the proximal system's factorization.
+    Return a free ARAP chart's harmonic or Tutte start, and the proximal system's factorization.
 
     The start's Dirichlet system is written over the stored pattern of the proximal system's
     ``K + epsilon I`` (``kernels/parametrization.dirichlet_start_system``): ``K`` is the cotangent
     Laplacian [`harmonic`][ordito.parametrization.harmonic] solves, and Tutte's uniform weights
     sit on the same entries. So it is factored and solved first, and the same factorization is
     then refactored in place for ``K + epsilon I``, once, with transient storage: one symbolic
-    analysis, and one numeric factor held at a time. The start equals the map's own up to the
-    solve's rounding, scaled as ``_start_chart`` returns it; ``None`` when its system cannot be
-    factored, for the caller's own start (``K + epsilon I`` is then factored on its own).
-    ``given`` pins are checked distinct and in range, as the map checks them.
+    analysis, and one numeric factor held at a time. The start fixes the vertices ``fixed_mask``
+    marks at ``fixed_values`` (``_scatter_constraints``) and equals the map's own up to the solve's
+    rounding, scaled as ``_scaled_chart`` scales it (``components`` given, each component by its
+    own sums); ``None`` when its system cannot be factored, for the caller's own start
+    (``K + epsilon I`` is then factored on its own). A ``given`` count of pins is checked against
+    the vertices fixed: pins repeating a vertex or holding one outside ``[0, n_vertices)`` fix
+    fewer, as the map checks them.
 
     Raises
     ------
     ValueError
-        If ``given`` pins repeat a vertex or hold one outside ``[0, n_vertices)``, or
-        ``pins_uv`` has another length.
+        If ``given`` pins fix fewer vertices than ``given``.
     """
     device = vertices.device
     n = vertices.size
-    fixed_mask, fixed_values = _scatter_constraints(n, pins, pins_uv, device)
     values = _launch.empty(stiffness.matrix.values.size, dtype=wp.float64, device=device)
     rhs = odt.as_array2d(_launch.empty((2, n), dtype=wp.float64, device=device), wp.float64)
     fixed_count = _launch.zeros(1, dtype=wp.int32, device=device)
@@ -2032,9 +2275,9 @@ def _shared_start(
         outputs=[values, rhs, fixed_count],
         device=device,
     )  # fmt: skip
-    if given:
+    if given is not None:
         # Read back: whether the caller's pins are distinct and in range, as the map checks them.
-        _require_fixed_count(int(read_scalar(fixed_count, 0)), pins.size, init)
+        _require_fixed_count(int(read_scalar(fixed_count, 0)), given, init)
     operator = od.array.bsr_from_csr(n, n, stiffness.offsets, stiffness.columns, values)
     try:
         factorization = od.cholesky.sparse_cholesky(operator, vertices)
@@ -2042,10 +2285,10 @@ def _shared_start(
         return od.cholesky.sparse_cholesky(stiffness.matrix, vertices), None
     solution = odt.as_array2d(_launch.zeros((2, n), dtype=wp.float64, device=device), wp.float64)
     factorization.solve(rhs, solution, tol=_CG_TOLERANCE)
-    start = _scaled_chart(vertices, faces, _chart_uv(solution))
+    start = _scaled_chart(vertices, faces, _chart_uv(solution), components)
     # The start's buffers go before the proximal factor is built; its operator stays, read by the
     # factorization until the refactor replaces it.
-    del fixed_mask, fixed_values, rhs, solution
+    del rhs, solution
     factorization.refactor(stiffness.matrix, retain=False)
     return factorization, start
 
@@ -2369,12 +2612,42 @@ def _start_uv(
 
 
 def _scaled_chart(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], uv: wp.array[wp.vec2]
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    uv: wp.array[wp.vec2],
+    components: _Components | None = None,
 ) -> odt.Array2dFloat64:
-    """Return ``uv`` as a ``(2, n)`` chart in the mesh's area, mirrored if it winds clockwise."""
+    """
+    Return ``uv`` as a ``(2, n)`` chart in the mesh's area, mirrored if it winds clockwise.
+
+    ``components`` given, each component is scaled and mirrored by its own sums.
+    """
     device = vertices.device
     n_vertices = vertices.size
     n_faces = faces.size // 3
+    if components is not None:
+        # A component can hold every face, so ``n_faces`` terms bound any one sum.
+        sums = _launch.group_sums(
+            3 * components.n_components, wp.float64, n_faces, device, fused=True
+        )
+        _launch.launch_group_sums(
+            kernel_parametrization.scatter_start_chart_terms,
+            dim=n_faces,
+            inputs=[vertices, faces, uv, components.faces],
+            sums=sums,
+            device=device,
+        )
+        chart = odt.as_array2d(
+            _launch.empty((2, n_vertices), dtype=wp.float64, device=device), wp.float64
+        )
+        _launch.launch(
+            kernel_parametrization.scaled_start_components,
+            dim=n_vertices,
+            inputs=[uv, components.vertices, sums.out, sums.launch_pass],
+            outputs=[chart],
+            device=device,
+        )
+        return chart
     blocks = kernel_reduce.blocks_1d(n_faces)
     areas, _ = _launch.block_partials(blocks, 1, wp.vec3d, device)
     _launch.launch_tiled(
@@ -2688,13 +2961,17 @@ class _ChartStiffness(NamedTuple):
     matrix: odt.BsrMatrix[wp.float64]
 
 
-def _chart_stiffness(points: wp.array[wp.vec3d], faces: wp.array[wp.int32]) -> _ChartStiffness:
+def _chart_stiffness(
+    points: wp.array[wp.vec3d], faces: wp.array[wp.int32], components: _Components | None = None
+) -> _ChartStiffness:
     """
     Assemble the element ARAP stiffness of ``points`` and ``faces``, keys first (``csr_key``).
 
     ``kernels/parametrization.chart_stiffness_setup`` writes the faces' gradients, areas and keys
     and folds the trace; ``chart_stiffness_values`` sums each entry's contributions and adds
-    ``epsilon``, a millionth of the mean diagonal, to the diagonal.
+    ``epsilon``, a millionth of the mean diagonal, to the diagonal. ``components`` given, each
+    component's rows take a millionth of its own mean diagonal (``component_anchors``), and
+    ``anchor`` holds an entry a row.
     """
     device = points.device
     n_points = points.size
@@ -2715,7 +2992,27 @@ def _chart_stiffness(points: wp.array[wp.vec3d], faces: wp.array[wp.int32]) -> _
     )
     offsets, columns, starts = od.array.csr_from_keys(keys, order, n_keys, n_points, n_points)
     values = _launch.empty(n_keys, dtype=wp.float64, device=device)
-    anchor = _launch.empty(1, dtype=wp.float64, device=device)
+    anchor = _launch.empty(1 if components is None else n_points, dtype=wp.float64, device=device)
+    if components is not None:
+        # A component can hold every face, so ``n_faces`` terms bound any one sum.
+        traces = _launch.group_sums(
+            components.n_components, wp.float64, n_faces, device, fused=True
+        )
+        _launch.launch_group_sums(
+            kernel_parametrization.scatter_component_traces,
+            dim=n_faces,
+            inputs=[points, faces, components.faces],
+            sums=traces,
+            device=device,
+        )
+        _launch.launch(
+            kernel_parametrization.component_anchors,
+            dim=n_points,
+            inputs=[components.vertices, components.vertex_counts, trace, traces.out,
+                    traces.launch_pass],
+            outputs=[anchor],
+            device=device,
+        )  # fmt: skip
     _launch.launch(
         kernel_parametrization.chart_stiffness_values,
         dim=n_keys,

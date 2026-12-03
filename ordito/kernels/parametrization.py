@@ -1,10 +1,12 @@
 import warp as wp
 
 from ordito import constants as twc
-from ordito.kernels.array import cross2, csr_key, declare_block_dims, to_vec3d
+from ordito.kernels.array import cross2, csr_key, declare_block_dims, to_vec3d, unpack_ranked_index
+from ordito.kernels.boundary import ranked_loop_key
 from ordito.kernels.laplacian import signed_cotmatrix_rows
 from ordito.kernels.linalg import free_row
 from ordito.kernels.reduce import (
+    GroupSumPass,
     block_chunk,
     block_chunk_1d,
     block_max,
@@ -13,8 +15,10 @@ from ordito.kernels.reduce import (
     block_sum,
     last_ticket,
     last_ticket_vector,
+    read_group_sum,
     store_block_total,
 )
+from ordito.kernels.scatter import ARRIVAL_POOL_PEERS, scatter_add
 from ordito.kernels.triangles import (
     corner_triple,
     face_vertices,
@@ -149,25 +153,29 @@ def scatter_solution(
 
 @wp.func
 def boundary_segment_length(
-    boundary: wp.array[wp.int32], vertices: wp.array[wp.vec3], i: wp.int32
+    boundary: wp.array[wp.int32], vertices: wp.array[wp.vec3], start: wp.int32, i: wp.int32
 ) -> wp.float32:
-    # Length of the loop segment ending at boundary vertex ``i``; ``0`` at ``i == 0``, which seeds
-    # the arc-length prefix sum (matches ``igl::map_vertices_to_circle``).
+    # Length of the segment ending at vertex ``i`` of the loop ``boundary[start:]`` holds; ``0`` at
+    # ``i == 0``, which seeds the arc-length prefix sum (matches ``igl::map_vertices_to_circle``).
     if i == 0:
         return wp.float32(0.0)
-    return wp.length(vertices[boundary[i]] - vertices[boundary[i - 1]])
+    return wp.length(vertices[boundary[start + i]] - vertices[boundary[start + i - 1]])
 
 
 @wp.func
 def loop_perimeter(
-    boundary: wp.array[wp.int32], vertices: wp.array[wp.vec3], open_length: wp.float32
+    boundary: wp.array[wp.int32],
+    vertices: wp.array[wp.vec3],
+    start: wp.int32,
+    n: wp.int32,
+    open_length: wp.float32,
 ) -> wp.float32:
-    # The loop's perimeter from the arc length to its last vertex, closing over the wrap edge
-    # ``bnd[0] -> bnd[n-1]``. A single-vertex loop, or one whose vertices are all coincident, has
-    # zero perimeter -- every arc length is then 0 too -- so 1 stands in for it: the only guard
-    # needed against the 0/0 that would otherwise write NaN into every position.
-    n = boundary.shape[0]
-    total = open_length + wp.length(vertices[boundary[0]] - vertices[boundary[n - 1]])
+    # The perimeter of the ``n``-vertex loop ``boundary[start:]`` holds, from the arc length to its
+    # last vertex, closing over the wrap edge ``bnd[0] -> bnd[n-1]``. A single-vertex loop, or one
+    # whose vertices are all coincident, has zero perimeter -- every arc length is then 0 too -- so
+    # 1 stands in for it: the only guard needed against the 0/0 that would otherwise write NaN into
+    # every position.
+    total = open_length + wp.length(vertices[boundary[start]] - vertices[boundary[start + n - 1]])
     return wp.where(total <= 0.0, wp.float32(1.0), total)
 
 
@@ -185,7 +193,7 @@ def boundary_edge_lengths(
     # Segment length between consecutive boundary vertices, scanned by the wrapper into each
     # vertex's arc length.
     i = wp.int32(wp.tid())
-    out_len[i] = boundary_segment_length(boundary, vertices, i)
+    out_len[i] = boundary_segment_length(boundary, vertices, 0, i)
 
 
 @wp.kernel
@@ -198,37 +206,52 @@ def circle_positions(
     # Each boundary vertex's circle position from its scanned arc length.
     i = wp.int32(wp.tid())
     n = cumulative_length.shape[0]
-    perimeter = loop_perimeter(boundary, vertices, cumulative_length[n - 1])
+    perimeter = loop_perimeter(boundary, vertices, 0, n, cumulative_length[n - 1])
     out_uv[i] = circle_position(cumulative_length[i], perimeter)
+
+
+@wp.func
+def circle_positions_span(
+    boundary: wp.array[wp.int32],
+    vertices: wp.array[wp.vec3],
+    start: wp.int32,
+    n: wp.int32,
+    lane: wp.int32,
+    lanes: wp.int32,
+    out_uv: wp.array[wp.vec2],
+):
+    # ``boundary_edge_lengths``, the scan and ``circle_positions`` as one block, over the ``n``
+    # -vertex loop ``boundary[start:]`` holds, into ``out_uv[start:start + n]``: the segment
+    # lengths are ranked a block-wide chunk at a time by an inclusive tile scan carried across
+    # chunks, each arc length staged in its own vertex's ``out_uv`` slot, and once the perimeter is
+    # known every lane rewrites the slots it staged (no barrier: lane ``l`` reads and writes only
+    # the slots ``i`` with ``i % lanes == l``, which a caller may read on after the call). The two
+    # forms differ in the scan's summation order alone; both are fixed. Every lane strides by
+    # ``lanes`` (``wp.block_dim()``, which reads 1 on the CPU device).
+    carry = wp.float32(0.0)
+    for chunk in range(0, n, lanes):
+        i = chunk + lane
+        segment = wp.float32(0.0)
+        if i < n:
+            segment = boundary_segment_length(boundary, vertices, start, i)
+        running, carry = block_running_sum(segment, carry)
+        if i < n:
+            out_uv[start + i] = wp.vec2(running, wp.float32(0.0))
+    perimeter = loop_perimeter(boundary, vertices, start, n, carry)
+    for chunk in range(0, n, lanes):
+        i = chunk + lane
+        if i < n:
+            out_uv[start + i] = circle_position(out_uv[start + i][0], perimeter)
 
 
 @wp.kernel
 def circle_positions_block(
     boundary: wp.array[wp.int32], vertices: wp.array[wp.vec3], out_uv: wp.array[wp.vec2]
 ) -> None:
-    # ``boundary_edge_lengths``, the scan and ``circle_positions`` as one block, for a short loop:
-    # the segment lengths are ranked a block-wide chunk at a time by an inclusive tile scan carried
-    # across chunks, each arc length staged in its own vertex's ``out_uv`` slot, and once the
-    # perimeter is known every lane rewrites the slots it staged (no barrier: a lane reads only
-    # its own). The two forms differ in the scan's summation order alone; both are fixed. Every
-    # lane strides by ``wp.block_dim()``, which reads 1 on the CPU device.
+    # A short loop's circle positions in one block (``circle_positions_span``);
+    # ``component_circle_pins`` runs a block a loop.
     _block, lane = wp.tid()
-    lanes = wp.block_dim()
-    n = boundary.shape[0]
-    carry = wp.float32(0.0)
-    for start in range(0, n, lanes):
-        i = start + lane
-        segment = wp.float32(0.0)
-        if i < n:
-            segment = boundary_segment_length(boundary, vertices, i)
-        running, carry = block_running_sum(segment, carry)
-        if i < n:
-            out_uv[i] = wp.vec2(running, wp.float32(0.0))
-    perimeter = loop_perimeter(boundary, vertices, carry)
-    for start in range(0, n, lanes):
-        i = start + lane
-        if i < n:
-            out_uv[i] = circle_position(out_uv[i][0], perimeter)
+    circle_positions_span(boundary, vertices, 0, boundary.shape[0], lane, wp.block_dim(), out_uv)
 
 
 @wp.kernel
@@ -1141,6 +1164,20 @@ def plane_projection_block(
         out_chart[1, i] = mirror * wp.dot(d, axis_v)
 
 
+@wp.func
+def stiffness_trace_term(g0: wp.vec2d, g1: wp.vec2d, g2: wp.vec2d, area: wp.float64) -> wp.float64:
+    # A face's share of the stiffness diagonal's sum, ``A_f sum_k |g_k|^2``, whose mean over the
+    # rows sets the anchor.
+    return area * (wp.dot(g0, g0) + wp.dot(g1, g1) + wp.dot(g2, g2))
+
+
+@wp.func
+def stored_anchor(anchor: wp.array[wp.float64], i: wp.int32) -> wp.float64:
+    # Row ``i``'s proximal anchor: one ``epsilon`` for every row (one entry), or row ``i``'s own
+    # (an entry a row: ``arap_parametrization_components``, each component's).
+    return anchor[wp.min(i, anchor.shape[0] - 1)]
+
+
 @wp.kernel
 def chart_stiffness_setup(
     points: wp.array[wp.vec3d],
@@ -1170,7 +1207,7 @@ def chart_stiffness_setup(
             p0, p1, p2 = face_vertices(points, faces, t)
             g0, g1, g2, area = face_gradients(p0, p1, p2)
             store_face_gradients(t, g0, g1, g2, area, out_gradients, out_areas)
-            trace += area * (wp.dot(g0, g0) + wp.dot(g1, g1) + wp.dot(g2, g2))
+            trace += stiffness_trace_term(g0, g1, g2, area)
             i0, i1, i2 = corner_triple(faces, t)
             corners = wp.vec3i(i0, i1, i2)
             for a in range(3):
@@ -1200,11 +1237,14 @@ def chart_stiffness_values(
     # Each stored entry of ``K + epsilon I``, ``K = sum_f A_f G_f G_f^T`` (the proximal system, and
     # the scalar operator ``slim``'s analysis is built over): its contributions added
     # in the order the keys were written (a row's face terms in face order, then the anchor),
-    # ``epsilon`` being ``TWO_LEVEL_ANCHOR`` times the mean of ``K``'s diagonal over every row.
-    # Launched over the key count, an upper bound on the entries.
+    # ``epsilon`` being ``TWO_LEVEL_ANCHOR`` times the mean of ``K``'s diagonal over every row,
+    # written into a one-entry ``out_anchor``; an ``out_anchor`` of an entry a row holds each
+    # row's already (``component_anchors``) and is read (``stored_anchor``). Launched over the key
+    # count, an upper bound on the entries.
     e = wp.int32(wp.tid())
     anchor = TWO_LEVEL_ANCHOR * trace[0] / wp.float64(n_rows)
-    if e == 0:
+    per_row = out_anchor.shape[0] > 1
+    if e == 0 and not per_row:
         out_anchor[0] = anchor
     if e >= offsets[n_rows]:
         return
@@ -1213,7 +1253,10 @@ def chart_stiffness_values(
     for s in range(starts[e], starts[e + 1]):
         payload = order[s]
         if payload >= face_keys:
-            value += anchor
+            if per_row:
+                value += out_anchor[payload - face_keys]
+            else:
+                value += anchor
         else:
             f = payload // TWO_LEVEL_FACE_KEYS
             a = (payload // 3) % 3
@@ -1264,7 +1307,7 @@ def dirichlet_start_system(
             else:
                 out_values[e] = weight
     if diagonal >= 0:
-        free_diagonal = wp.where(uniform != 0, degree, values[diagonal] - anchor[0])
+        free_diagonal = wp.where(uniform != 0, degree, values[diagonal] - stored_anchor(anchor, i))
         out_values[diagonal] = wp.where(pinned, wp.float64(1.0), free_diagonal)
     if pinned:
         u = fixed_values[0, i]
@@ -1272,6 +1315,195 @@ def dirichlet_start_system(
         wp.atomic_add(out_fixed_count, 0, 1)
     out_rhs[0, i] = u
     out_rhs[1, i] = v
+
+
+# ``parametrization.arap_parametrization_components``' start: every component's longest boundary
+# loop on its own unit circle, the components' Dirichlet starts solved as one system over the
+# proximal system's pattern (``dirichlet_start_system``), and each scaled by its own sums.
+
+
+@wp.kernel
+def component_roots(face_labels: wp.array[wp.int32], out_roots: wp.array[wp.int32]) -> None:
+    # One where face ``f`` names its component (``face_connected_component_labels`` names each by
+    # its smallest face): the counts whose scan ranks the components in that order.
+    f = wp.int32(wp.tid())
+    out_roots[f] = wp.where(face_labels[f] == f, 1, 0)
+
+
+@wp.kernel
+def component_labels(
+    faces: wp.array[wp.int32],
+    face_labels: wp.array[wp.int32],
+    root_offsets: wp.array[wp.int32],
+    out_face_components: wp.array[wp.int32],
+    out_vertex_components: wp.array[wp.int32],
+) -> None:
+    # Face ``f``'s component rank, onto the face and its corners. Corners shared by faces of one
+    # component receive the same rank from each, so their racing writes agree.
+    f = wp.int32(wp.tid())
+    component = root_offsets[face_labels[f]]
+    out_face_components[f] = component
+    a, b, c = corner_triple(faces, f)
+    out_vertex_components[a] = component
+    out_vertex_components[b] = component
+    out_vertex_components[c] = component
+
+
+@wp.kernel
+def unused_vertex_pins(
+    vertex_components: wp.array[wp.int32],
+    out_fixed_mask: wp.array[wp.bool],
+    out_fixed_values: wp.array2d[wp.float64],
+    out_vertex_counts: wp.array[wp.int32],
+) -> None:
+    # The start's mask, every vertex free but those no face uses, pinned at the origin: their rows
+    # of ``K`` are empty, which leaves them nothing else to be. ``component_circle_pins`` pins the
+    # loops after it. Each component's vertices are counted (zeroed beforehand), the rows its
+    # anchor's mean is over (``component_anchors``).
+    i = wp.int32(wp.tid())
+    component = vertex_components[i]
+    unused = component < 0
+    out_fixed_mask[i] = unused
+    if unused:
+        out_fixed_values[0, i] = wp.float64(0.0)
+        out_fixed_values[1, i] = wp.float64(0.0)
+    else:
+        wp.atomic_add(out_vertex_counts, component, 1)
+
+
+@wp.kernel
+def component_longest_loops(
+    loops: wp.array[wp.int32],
+    loop_offsets: wp.array[wp.int32],
+    vertex_components: wp.array[wp.int32],
+    out_best: wp.array[wp.int64],
+) -> None:
+    # Each component's longest packed loop, as ``boundary.longest_loop_key`` picks the mesh's
+    # (``ranked_loop_key``), into the component's slot of ``out_best`` (``-1`` beforehand: a
+    # component left at ``-1`` has no boundary).
+    ell = wp.int32(wp.tid())
+    component = vertex_components[loops[loop_offsets[ell]]]
+    wp.atomic_max(out_best, component, ranked_loop_key(loop_offsets, ell))
+
+
+@wp.kernel
+def component_circle_pins(
+    loops: wp.array[wp.int32],
+    best: wp.array[wp.int64],
+    vertices: wp.array[wp.vec3],
+    out_circle: wp.array[wp.vec2],
+    out_fixed_mask: wp.array[wp.bool],
+    out_fixed_values: wp.array2d[wp.float64],
+) -> None:
+    # Block ``c`` places component ``c``'s longest loop (``component_longest_loops``; every
+    # component has one, checked by the caller) on the unit circle (``circle_positions_span``,
+    # staged in the loop's own slots of ``out_circle``) and pins its vertices there.
+    component, lane = wp.tid()
+    lanes = wp.block_dim()
+    key = best[component]
+    start = unpack_ranked_index(key)
+    n = wp.int32(wp.uint64(key) >> wp.uint64(32))
+    circle_positions_span(loops, vertices, start, n, lane, lanes, out_circle)
+    # Each lane reads back only the slots it wrote.
+    for i in range(lane, n, lanes):
+        vertex = loops[start + i]
+        position = out_circle[start + i]
+        out_fixed_mask[vertex] = True
+        out_fixed_values[0, vertex] = wp.float64(position[0])
+        out_fixed_values[1, vertex] = wp.float64(position[1])
+
+
+@wp.kernel
+def scatter_start_chart_terms(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    uv: wp.array[wp.vec2],
+    face_components: wp.array[wp.int32],
+    sums: GroupSumPass,
+    out_sums: wp.array[wp.float64],
+) -> None:
+    # Each face's start terms (``start_chart_face_terms``) into its component's three sums, slots
+    # ``3 * component + k``: scalar groups, since an area in the mesh's units and one in the
+    # chart's share no scale (``scatter.scatter_add``; a few components, hot across the launch).
+    f = wp.int32(wp.tid())
+    terms = start_chart_face_terms(vertices, faces, uv, f)
+    slot = 3 * face_components[f]
+    for k in range(3):
+        scatter_add(out_sums, sums, slot + k, terms[k], ARRIVAL_POOL_PEERS)
+
+
+@wp.kernel
+def scaled_start_components(
+    uv: wp.array[wp.vec2],
+    vertex_components: wp.array[wp.int32],
+    component_sums: wp.array[wp.float64],
+    sums: GroupSumPass,
+    out_chart: wp.array2d[wp.float64],
+) -> None:
+    # A start chart with each component scaled and mirrored by its own sums
+    # (``scatter_start_chart_terms``, read through ``reduce.read_group_sum`` from the fused
+    # finish's ``sums.out``); a vertex no face uses keeps its position.
+    i = wp.int32(wp.tid())
+    component = vertex_components[i]
+    totals = wp.vec3d()
+    if component >= 0:
+        slot = 3 * component
+        totals = wp.vec3d(
+            read_group_sum(component_sums, sums, slot),
+            read_group_sum(component_sums, sums, slot + 1),
+            read_group_sum(component_sums, sums, slot + 2),
+        )
+    store_scaled_start(uv, totals, i, out_chart)
+
+
+@wp.kernel
+def scatter_component_traces(
+    points: wp.array[wp.vec3d],
+    faces: wp.array[wp.int32],
+    face_components: wp.array[wp.int32],
+    sums: GroupSumPass,
+    out_traces: wp.array[wp.float64],
+) -> None:
+    # Each face's share of the stiffness diagonal's sum (``stiffness_trace_term``) into its
+    # component's: the sum ``chart_stiffness_setup`` folds over the whole mesh, a component at a
+    # time (``scatter.scatter_add``).
+    f = wp.int32(wp.tid())
+    p0, p1, p2 = face_vertices(points, faces, f)
+    g0, g1, g2, area = face_gradients(p0, p1, p2)
+    term = stiffness_trace_term(g0, g1, g2, area)
+    scatter_add(out_traces, sums, face_components[f], term, ARRIVAL_POOL_PEERS)
+
+
+@wp.kernel
+def component_anchors(
+    vertex_components: wp.array[wp.int32],
+    vertex_counts: wp.array[wp.int32],
+    trace: wp.array[wp.float64],
+    traces: wp.array[wp.float64],
+    sums: GroupSumPass,
+    out_anchor: wp.array[wp.float64],
+) -> None:
+    # Each row's proximal anchor, its component's ``epsilon``: ``TWO_LEVEL_ANCHOR`` times the mean
+    # of the component's stiffness diagonal (``scatter_component_traces``, read through
+    # ``reduce.read_group_sum`` from the fused finish's ``sums.out``; ``vertex_counts`` rows), as
+    # ``chart_stiffness_values`` sets the whole mesh's; a vertex no face uses takes the whole
+    # mesh's (``trace``).
+    i = wp.int32(wp.tid())
+    component = vertex_components[i]
+    if component >= 0:
+        total = read_group_sum(traces, sums, component)
+        out_anchor[i] = TWO_LEVEL_ANCHOR * total / wp.float64(vertex_counts[component])
+    else:
+        out_anchor[i] = TWO_LEVEL_ANCHOR * trace[0] / wp.float64(vertex_components.shape[0])
+
+
+@wp.kernel
+def fixed_uv_at(
+    pins: wp.array[wp.int32], fixed_values: wp.array2d[wp.float64], out_uv: wp.array[wp.vec2]
+) -> None:
+    # The fixed UV of each listed pin, for a start map that takes them as a list.
+    k = wp.int32(wp.tid())
+    out_uv[k] = column_uv(fixed_values, pins[k])
 
 
 @wp.kernel
@@ -1332,7 +1564,7 @@ def proximal_rhs(
     for s in range(vertex_offsets[v], vertex_offsets[v + 1]):
         f = vertex_faces[s]
         rotated += rotated_gradient(faces, gradients, areas, rotations[f], f, v)
-    store_chart_point(out_rhs, v, rotated + anchor[0] * uv)
+    store_chart_point(out_rhs, v, rotated + stored_anchor(anchor, v) * uv)
     store_chart_point(out_previous, v, uv)
 
 
@@ -1636,6 +1868,18 @@ def face_surface_area(
     return wp.float64(0.5) * wp.length(wp.cross(p1 - p0, p2 - p0))
 
 
+@wp.func
+def start_chart_face_terms(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], uv: wp.array[wp.vec2], f: wp.int32
+) -> wp.vec3d:
+    # Face ``f``'s terms of a start chart's sums: ``(surface area, |UV area|, signed UV area)``.
+    # The first two sums scale the chart to the mesh's units; the third's sign says whether it
+    # winds clockwise, which ARAP cannot undo.
+    q0, q1, q2 = face_vertices(uv, faces, f)
+    signed = wp.float64(0.5) * wp.float64(cross2(q1 - q0, q2 - q0))
+    return wp.vec3d(face_surface_area(vertices, faces, f), wp.abs(signed), signed)
+
+
 @wp.kernel
 def start_chart_areas(
     vertices: wp.array[wp.vec3],
@@ -1643,28 +1887,24 @@ def start_chart_areas(
     uv: wp.array[wp.vec2],
     out_partials: wp.array[wp.vec3d],
 ) -> None:
-    # A start chart's sums over the faces, lane-strided, into slot 0 of a ``_launch.block_partials``
-    # buffer: ``(surface area, |UV area|, signed UV area)``. The first two scale the chart to the
-    # mesh's units; the third's sign says whether it winds clockwise, which ARAP cannot undo.
+    # A start chart's sums over the faces (``start_chart_face_terms``), lane-strided, into slot 0
+    # of a ``_launch.block_partials`` buffer. ``scatter_start_chart_terms`` sums them a component
+    # at a time.
     block, lane = wp.tid()
     offset, count = block_chunk_1d(faces.shape[0] // 3, block)
     sums = wp.vec3d()
     for k in range(lane, count, wp.block_dim()):
-        f = offset + k
-        q0, q1, q2 = face_vertices(uv, faces, f)
-        signed = wp.float64(0.5) * wp.float64(cross2(q1 - q0, q2 - q0))
-        sums += wp.vec3d(face_surface_area(vertices, faces, f), wp.abs(signed), signed)
+        sums += start_chart_face_terms(vertices, faces, uv, offset + k)
     store_block_total(block, lane, sums, out_partials, 0, 1, last_ticket_vector)
 
 
-@wp.kernel
-def scaled_start_chart(
-    uv: wp.array[wp.vec2], areas: wp.array[wp.vec3d], out_chart: wp.array2d[wp.float64]
-) -> None:
-    # A start chart as a ``(2, n)`` ``float64`` chart, scaled by ``sqrt(surface / UV area)`` to the
-    # mesh's units and mirrored in v if its faces wind clockwise on the whole.
-    i = wp.int32(wp.tid())
-    totals = areas[0]
+@wp.func
+def store_scaled_start(
+    uv: wp.array[wp.vec2], totals: wp.vec3d, i: wp.int32, out_chart: wp.array2d[wp.float64]
+):
+    # Vertex ``i`` of a start chart into column ``i`` of a ``(2, n)`` ``float64`` chart, scaled by
+    # ``sqrt(surface / UV area)`` to the mesh's units and mirrored in v if its faces wind
+    # clockwise on the whole, from its sums ``totals`` (``start_chart_face_terms``).
     scale = wp.float64(1.0)
     if totals[1] > wp.float64(0.0):
         scale = wp.sqrt(totals[0] / totals[1])
@@ -1672,6 +1912,16 @@ def scaled_start_chart(
     p = uv[i]
     out_chart[0, i] = scale * wp.float64(p[0])
     out_chart[1, i] = mirror * scale * wp.float64(p[1])
+
+
+@wp.kernel
+def scaled_start_chart(
+    uv: wp.array[wp.vec2], areas: wp.array[wp.vec3d], out_chart: wp.array2d[wp.float64]
+) -> None:
+    # A start chart scaled by its whole sums (``store_scaled_start``); ``scaled_start_components``
+    # scales each component by its own.
+    i = wp.int32(wp.tid())
+    store_scaled_start(uv, areas[0], i, out_chart)
 
 
 @wp.kernel

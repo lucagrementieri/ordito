@@ -805,9 +805,18 @@ def loop_directed_areas_ordered(
         out_directed_area[ell] = wp.float32(0.5) * total
 
 
+@wp.func
+def ranked_loop_key(loop_offsets: wp.array[wp.int32], ell: wp.int32) -> wp.int64:
+    # Packed loop ``ell``'s rank among loops: its vertex count, then its start in the packed buffer
+    # (``pack_ranked_key``: lowest start on a tie). ``longest_loop_key`` reduces it over every loop,
+    # ``parametrization.component_longest_loops`` over each component's.
+    start = loop_offsets[ell]
+    return pack_ranked_key(loop_offsets[ell + 1] - start, start)
+
+
 @wp.kernel
 def longest_loop_key(loop_offsets: wp.array[wp.int32], out_best: wp.array[wp.int64]) -> None:
-    # The longest packed loop, as one ``wp.atomic_max`` over ``pack_ranked_key``. The low half
+    # The longest packed loop, as one ``wp.atomic_max`` over ``ranked_loop_key``. The low half
     # carries the loop's *start* rather than its index, which is what lets a single readback of
     # this key give the caller both halves of the answer -- a second read of ``loop_offsets`` at
     # the winning index would otherwise cost as much again as the reduction. Starts increase with
@@ -819,8 +828,7 @@ def longest_loop_key(loop_offsets: wp.array[wp.int32], out_best: wp.array[wp.int
     # did -- 1.8x on the whole public call at 384, and 4.1x on a mesh with several thousand. The
     # win grows with the rim count because the host form was linear in it and this is not.
     ell = wp.int32(wp.tid())
-    start = loop_offsets[ell]
-    wp.atomic_max(out_best, 0, pack_ranked_key(loop_offsets[ell + 1] - start, start))
+    wp.atomic_max(out_best, 0, ranked_loop_key(loop_offsets, ell))
 
 
 def _declare_block_dims() -> None:

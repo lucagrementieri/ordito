@@ -543,6 +543,36 @@ def test_arap_parametrization_direct(bench_case: BenchCase, init: str) -> None:
     assert uv.size == vertices.size
 
 
+@pytest.mark.benchmark(group="arap_parametrization_components")
+@pytest.mark.benchaxis("patch")
+@pytest.mark.benchlibs("ordito")
+def test_arap_parametrization_components(bench_case: BenchCase) -> None:
+    """
+    Free ARAP charts of three pieces in one call: the patch, and two half-size copies beside it.
+
+    The shape of a jaw's context components (one large, smaller ones), where the call issues one
+    chart's launches for all three; read against three ``arap_parametrization`` (harmonic) rows of
+    the pieces. Building the joined mesh is outside the timing. ordito's only row.
+    """
+    points_np = bench_case.vertices_np.astype(np.float32)
+    corners_np = bench_case.faces_np.astype(np.int32)
+    n = points_np.shape[0]
+    extent = float(np.ptp(points_np, axis=0).max())
+    copies = [points_np] + [0.5 * points_np + [2.0 * k * extent, 0.0, 0.0] for k in (1, 2)]
+    device = bench_case.device
+    vertices = wp.array(np.concatenate(copies), dtype=wp.vec3, device=device)
+    faces = wp.array(
+        np.concatenate([corners_np + k * n for k in range(3)]).ravel(),
+        dtype=wp.int32,
+        device=device,
+    )
+    uv, labels = bench_case.run(
+        lambda: od.parametrization.arap_parametrization_components(vertices, faces)
+    )
+    assert uv.size == vertices.size
+    assert labels.size == vertices.size
+
+
 @pytest.mark.benchmark(group="slim_parametrization")
 @pytest.mark.benchaxis("patch")
 @pytest.mark.benchlibs("ordito")

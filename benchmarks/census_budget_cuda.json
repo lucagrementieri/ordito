@@ -5904,6 +5904,28 @@
    "sort": 19
   }
  },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_components[hemisphere-ordito-cuda]": {
+  "counts": {
+   "launch": 649,
+   "alloc": 76,
+   "memset": 36,
+   "d2h": 13,
+   "sync": 2,
+   "scan": 24,
+   "sort": 21
+  }
+ },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_components[saddle_small-ordito-cuda]": {
+  "counts": {
+   "launch": 591,
+   "alloc": 76,
+   "memset": 36,
+   "d2h": 15,
+   "sync": 2,
+   "scan": 22,
+   "sort": 19
+  }
+ },
  "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle-ordito-cuda-lscm]": {
   "counts": {
    "launch": 779,

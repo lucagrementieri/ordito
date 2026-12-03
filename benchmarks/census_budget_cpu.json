@@ -5353,6 +5353,24 @@
    "sort": 19
   }
  },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_components[hemisphere-ordito-cpu]": {
+  "counts": {
+   "launch": 191,
+   "alloc": 74,
+   "readback": 11,
+   "scan": 22,
+   "sort": 21
+  }
+ },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_components[saddle_small-ordito-cpu]": {
+  "counts": {
+   "launch": 289,
+   "alloc": 74,
+   "readback": 13,
+   "scan": 20,
+   "sort": 19
+  }
+ },
  "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle-ordito-cpu-lscm]": {
   "counts": {
    "launch": 307,
