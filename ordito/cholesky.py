@@ -187,7 +187,7 @@ class SparseCholesky:
         self.refactor(matrix)
         self._constructing = False
 
-    def refactor(self, matrix: odt.BsrMatrix[wp.float64]) -> None:
+    def refactor(self, matrix: odt.BsrMatrix[wp.float64], *, retain: bool = True) -> None:
         """
         Factor a new operator of the same sparsity pattern in place.
 
@@ -202,6 +202,12 @@ class SparseCholesky:
             factorization was built for (the same row offsets and column indices). Only its
             shape and its storage's sizes are checked; another pattern of as many stored entries
             is not detected and factors a wrong operator.
+        retain
+            Keep storage for refactoring again (the default): the operator's values copied into
+            arrays this factorization owns, its front storage, and the factorization recorded
+            once on the CUDA device and replayed by every later ``refactor``. ``False`` factors
+            with transient storage, as construction does, for a last refactor: solves then read
+            ``matrix`` itself, which must stay alive and unchanged while it is solved.
 
         Raises
         ------
@@ -238,7 +244,7 @@ class SparseCholesky:
         sign = -1.0 if self.negated else 1.0
         # The factor is overwritten from here on: unusable until the pivots are read back good.
         self._valid = False
-        if self._constructing:
+        if self._constructing or not retain:
             _factor(plan, matrix, self._numeric, sign)
         else:
             # ``matrix``'s values into this factorization's own storage of its pattern.

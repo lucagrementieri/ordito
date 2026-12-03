@@ -1731,6 +1731,8 @@ def arap_parametrization(
     faces turn counter-clockwise; a ``"lscm"`` start keeps its two vertices where its scaled map
     puts them. Given positions are kept exactly, neither scaled nor mirrored. Pinned, a harmonic
     start solves the same system as every ARAP step, so one factorization serves the whole call.
+    Free, a harmonic or Tutte start fixes rows of the same pattern the steps solve, so one
+    analysis of it serves the start and the steps.
 
     The mesh needs one connected component with a boundary loop, but need not be a disk. On a
     surface with a handle or several holes the start inverts some faces (a handle forces it), and
@@ -1759,14 +1761,15 @@ def arap_parametrization(
     pin_boundary
         Keep the start's fixed vertices pinned through the iterations, rather than free.
     solver
-        How the start's system is solved: ``"auto"`` (default) as
+        How a start solved on its own is solved: ``"auto"`` (default) as
         [`harmonic`][ordito.parametrization.harmonic], [`tutte`][ordito.parametrization.tutte] or
         [`lscm`][ordito.parametrization.lscm] solve it by default, ``"direct"`` by a factorization
-        made at once. Under ``"auto"`` a harmonic or Tutte start is iterated first and factored
+        made at once. That is an LSCM start, a pinned Tutte start, and any start at
+        ``iterations=0``; every other start is solved over the iterations' own factorization
+        (see above), under either. Under ``"auto"`` a Tutte start is iterated first and factored
         only when the iteration fails its check, which on a mesh of very uneven triangles (a scan)
         it usually does: there ``"direct"`` returns the same chart without the failed iteration.
-        On an evenly meshed surface ``"auto"`` is the faster. A pinned harmonic start is the
-        iterations' own factored solve under either, and the iterations are factored either way.
+        On an evenly meshed surface ``"auto"`` is the faster.
 
     Returns
     -------
@@ -1875,17 +1878,30 @@ def arap_parametrization(
             name, vertices, faces, init, iterations, settled, boundary_indices, boundary_uv, solver
         )
     vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=vertices.size)
+    points = od.array.astype(vertices, wp.vec3d)
+    pins, pins_uv, system, start = boundary_indices, boundary_uv, None, None
+    if iterations > 0 and init != "lscm" and (pins is None or pins.size > 0):
+        # A harmonic or Tutte start fixes the same rows the iterations then free: its system is
+        # written over the proximal system's pattern and factored over its analysis.
+        if pins is None or pins_uv is None:
+            pins, pins_uv = _start_pins(name, vertices, faces, init, None)
+        stiffness = _chart_stiffness(points, faces)
+        factorization, start = _shared_start(
+            vertices, faces, init, stiffness, pins, pins_uv, boundary_indices is not None
+        )
+        system = (stiffness, factorization)
+    if start is None:
+        start = _start_chart(name, vertices, faces, init, pins=pins, pins_uv=pins_uv, solver=solver)
     chart, _ = _proximal_arap(
-        od.array.astype(vertices, wp.vec3d),
+        points,
         vertices,
         faces,
         vertex_faces,
         offsets,
         iterations,
         settled,
-        start=_start_chart(
-            name, vertices, faces, init, pins=boundary_indices, pins_uv=boundary_uv, solver=solver
-        ),
+        start=start,
+        system=system,
     )
     return _chart_uv(chart)
 
@@ -1972,6 +1988,66 @@ def _pinned_arap_chart(
         settled=settled,
     )
     return _pinned_uv(system, sol)
+
+
+def _shared_start(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    init: str,
+    stiffness: _ChartStiffness,
+    pins: wp.array[wp.int32],
+    pins_uv: wp.array[wp.vec2],
+    given: bool,
+) -> tuple[od.cholesky.SparseCholesky, odt.Array2dFloat64 | None]:
+    """
+    ``arap_parametrization``'s harmonic or Tutte start, and the proximal system's factorization.
+
+    The start's Dirichlet system is written over the stored pattern of the proximal system's
+    ``K + epsilon I`` (``kernels/parametrization.dirichlet_start_system``): ``K`` is the cotangent
+    Laplacian [`harmonic`][ordito.parametrization.harmonic] solves, and Tutte's uniform weights
+    sit on the same entries. So it is factored and solved first, and the same factorization is
+    then refactored in place for ``K + epsilon I``, once, with transient storage: one symbolic
+    analysis, and one numeric factor held at a time. The start equals the map's own up to the
+    solve's rounding, scaled as ``_start_chart`` returns it; ``None`` when its system cannot be
+    factored, for the caller's own start (``K + epsilon I`` is then factored on its own).
+    ``given`` pins are checked distinct and in range, as the map checks them.
+
+    Raises
+    ------
+    ValueError
+        If ``given`` pins repeat a vertex or hold one outside ``[0, n_vertices)``, or
+        ``pins_uv`` has another length.
+    """
+    device = vertices.device
+    n = vertices.size
+    fixed_mask, fixed_values = _scatter_constraints(n, pins, pins_uv, device)
+    values = _launch.empty(stiffness.matrix.values.size, dtype=wp.float64, device=device)
+    rhs = odt.as_array2d(_launch.empty((2, n), dtype=wp.float64, device=device), wp.float64)
+    fixed_count = _launch.zeros(1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_parametrization.dirichlet_start_system,
+        dim=n,
+        inputs=[stiffness.offsets, stiffness.columns, stiffness.matrix.values, stiffness.anchor,
+                fixed_mask, fixed_values, wp.int32(1 if init == "tutte" else 0)],
+        outputs=[values, rhs, fixed_count],
+        device=device,
+    )  # fmt: skip
+    if given:
+        # Read back: whether the caller's pins are distinct and in range, as the map checks them.
+        _require_fixed_count(int(read_scalar(fixed_count, 0)), pins.size, init)
+    operator = od.array.bsr_from_csr(n, n, stiffness.offsets, stiffness.columns, values)
+    try:
+        factorization = od.cholesky.sparse_cholesky(operator, vertices)
+    except od.cholesky.NotPositiveDefiniteError:
+        return od.cholesky.sparse_cholesky(stiffness.matrix, vertices), None
+    solution = odt.as_array2d(_launch.zeros((2, n), dtype=wp.float64, device=device), wp.float64)
+    factorization.solve(rhs, solution, tol=_CG_TOLERANCE)
+    start = _scaled_chart(vertices, faces, _chart_uv(solution))
+    # The start's buffers go before the proximal factor is built; its operator stays, read by the
+    # factorization until the refactor replaces it.
+    del fixed_mask, fixed_values, rhs, solution
+    factorization.refactor(stiffness.matrix, retain=False)
+    return factorization, start
 
 
 def slim_parametrization(
@@ -2481,13 +2557,15 @@ def _proximal_arap(
     normal: wp.vec3d | None = None,
     refine: bool = True,
     expandable: bool = False,
+    system: tuple[_ChartStiffness, od.cholesky.SparseCholesky] | None = None,
 ) -> tuple[odt.Array2dFloat64, tuple[_ChartStiffness, od.cholesky.SparseCholesky] | None]:
     """
     Pin-free ARAP iterated from ``start``, each global step a factored solve.
 
     ``start`` is a ``(2, n_points)`` chart, iterated in place; ``None`` starts from the points'
     projection onto the plane of unit ``normal``, their best-fit plane when it is zero or
-    ``None``.
+    ``None``. ``system`` is the chart stiffness and its factorization when the caller already
+    built them (``_proximal_system``).
 
     Returns the ``(2, n_points)`` chart, and the chart stiffness with its factorization (built
     ``expandable`` on request; ``None`` with no iteration). The stiffness matrix alone is
@@ -2526,9 +2604,10 @@ def _proximal_arap(
     if iterations == 0:
         return chart, None
 
-    stiffness = _chart_stiffness(points, faces)
+    if system is None:
+        system = _proximal_system(points, points_f32, faces, expandable=expandable)
+    stiffness, factorization = system
     gradients, areas, anchor = stiffness.gradients, stiffness.areas, stiffness.anchor
-    factorization = od.cholesky.sparse_cholesky(stiffness.matrix, points_f32, expandable=expandable)
     # Every iteration solves into the same two buffers: recorded on the first solve, replayed.
     factorization.records_at_once = True
 
@@ -2572,6 +2651,20 @@ def _proximal_arap(
             if float(read_scalar(moves, iteration)) <= settled:
                 break
     return chart, (stiffness, factorization)
+
+
+def _proximal_system(
+    points: wp.array[wp.vec3d],
+    points_f32: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    *,
+    expandable: bool = False,
+) -> tuple[_ChartStiffness, od.cholesky.SparseCholesky]:
+    """Return the chart stiffness ``K + epsilon I`` of ``points`` and its factorization."""
+    stiffness = _chart_stiffness(points, faces)
+    return stiffness, od.cholesky.sparse_cholesky(
+        stiffness.matrix, points_f32, expandable=expandable
+    )
 
 
 class _ChartStiffness(NamedTuple):

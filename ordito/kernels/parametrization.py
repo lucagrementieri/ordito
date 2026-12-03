@@ -1223,6 +1223,58 @@ def chart_stiffness_values(
 
 
 @wp.kernel
+def dirichlet_start_system(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    values: wp.array[wp.float64],
+    anchor: wp.array[wp.float64],
+    fixed_mask: wp.array[wp.bool],
+    fixed_values: wp.array2d[wp.float64],
+    uniform: wp.int32,
+    out_values: wp.array[wp.float64],
+    out_rhs: wp.array2d[wp.float64],
+    out_fixed_count: wp.array[wp.int32],
+) -> None:
+    # Row ``i`` of a fixed-boundary start's system written over the stored pattern of
+    # ``chart_stiffness_values``' ``K + epsilon I``, so the start factors over the proximal
+    # system's own analysis (``parametrization._shared_start``). ``K`` is the cotangent Laplacian
+    # (a harmonic start); with ``uniform`` every neighbour weighs one (Tutte). A free row keeps
+    # its free neighbours' weights and its diagonal without ``epsilon``, and moves its fixed
+    # neighbours to the right-hand side; a fixed row is an identity row, and every entry coupling
+    # it to another row is a stored zero. Fixed rows are counted, for the caller's check that the
+    # pins it was given are distinct and in range.
+    i = wp.int32(wp.tid())
+    pinned = fixed_mask[i]
+    u = wp.float64(0.0)
+    v = wp.float64(0.0)
+    degree = wp.float64(0.0)
+    diagonal = wp.int32(-1)
+    for e in range(offsets[i], offsets[i + 1]):
+        j = columns[e]
+        if j == i:
+            diagonal = e
+        else:
+            weight = wp.where(uniform != 0, wp.float64(-1.0), values[e])
+            degree -= weight
+            if pinned or fixed_mask[j]:
+                out_values[e] = wp.float64(0.0)
+                if not pinned:
+                    u -= weight * fixed_values[0, j]
+                    v -= weight * fixed_values[1, j]
+            else:
+                out_values[e] = weight
+    if diagonal >= 0:
+        free_diagonal = wp.where(uniform != 0, degree, values[diagonal] - anchor[0])
+        out_values[diagonal] = wp.where(pinned, wp.float64(1.0), free_diagonal)
+    if pinned:
+        u = fixed_values[0, i]
+        v = fixed_values[1, i]
+        wp.atomic_add(out_fixed_count, 0, 1)
+    out_rhs[0, i] = u
+    out_rhs[1, i] = v
+
+
+@wp.kernel
 def proximal_rotations(
     faces: wp.array[wp.int32],
     gradients: wp.array2d[wp.vec2d],

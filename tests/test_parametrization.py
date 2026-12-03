@@ -1925,7 +1925,8 @@ def test_arap_parametrization_direct_start_matches_auto(
 
     The keyword only changes how the start's system is solved, so both charts agree to the
     start's solve tolerance carried through the iterations; the start map is asked for
-    ``"direct"`` (none is called for a pinned harmonic start, the iterations' own solve).
+    ``"direct"``. None is called for a pinned harmonic start, nor a free harmonic or Tutte one:
+    both are solved over the iterations' own factorization.
     """
     _, mesh_wp = saddle_graded
     asked: list[object] = []
@@ -1955,9 +1956,44 @@ def test_arap_parametrization_direct_start_matches_auto(
     auto_np = chart("auto")
     asked.clear()
     direct_np = chart("direct")
-    assert asked == ([] if pin_boundary and init == "harmonic" else ["direct"])
+    shared = init == "harmonic" if pin_boundary else init != "lscm"
+    assert asked == ([] if shared else ["direct"])
     assert np.ptp(auto_np) > 1e-3
     assert np.allclose(direct_np, auto_np, rtol=1e-5, atol=1e-5 * np.ptp(auto_np))
+
+
+@pytest.mark.parametrize("init", ["harmonic", "tutte"])
+def test_arap_parametrization_free_start_is_the_maps(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh], init: str
+):
+    """
+    Ordito against ordito: the free start factored over the iterations' analysis is the map's.
+
+    ``arap_parametrization`` writes a free harmonic or Tutte start's Dirichlet system over the
+    proximal system's pattern and solves it with that factorization's analysis
+    (``_shared_start``); the chart must be the one [`harmonic`][ordito.parametrization.harmonic] or
+    [`tutte`][ordito.parametrization.tutte] gives, scaled the same way (``_start_chart``), to
+    ``float32`` rounding of the map's ``wp.vec2`` answer.
+    """
+    _, mesh_wp = saddle_graded
+    vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    parametrization = od.parametrization
+    pins_wp, pins_uv_wp = parametrization._start_pins(  # pyright: ignore[reportPrivateUsage]
+        "test", vertices_wp, faces_wp, init, None
+    )
+    stiffness = parametrization._chart_stiffness(  # pyright: ignore[reportPrivateUsage]
+        od.array.astype(vertices_wp, wp.vec3d), faces_wp
+    )
+    _, shared = parametrization._shared_start(  # pyright: ignore[reportPrivateUsage]
+        vertices_wp, faces_wp, init, stiffness, pins_wp, pins_uv_wp, False
+    )
+    assert shared is not None
+    shared_np = shared.numpy()
+    start_np = parametrization._start_chart(  # pyright: ignore[reportPrivateUsage]
+        "test", vertices_wp, faces_wp, init, pins=pins_wp, pins_uv=pins_uv_wp
+    ).numpy()
+    assert np.ptp(start_np) > 1e-3
+    assert np.allclose(shared_np, start_np, rtol=1e-5, atol=1e-5 * np.ptp(start_np))
 
 
 def test_arap_parametrization_rejects_an_unknown_solver(saddle_graded: tuple[tm.Trimesh, wp.Mesh]):

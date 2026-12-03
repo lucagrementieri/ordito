@@ -517,17 +517,18 @@ def test_arap_parametrization_pinned(bench_case: BenchCase, init: str) -> None:
 @pytest.mark.benchmark(group="arap_parametrization_direct")
 @pytest.mark.benchaxis("quality")
 @pytest.mark.benchlibs("ordito")
-@pytest.mark.parametrize("init", ["harmonic", "tutte"])
+@pytest.mark.parametrize("init", ["tutte", "lscm"])
 def test_arap_parametrization_direct(bench_case: BenchCase, init: str) -> None:
     """
-    ``arap_parametrization(solver="direct")``: the start's system factored at once.
+    ``arap_parametrization(solver="direct")``: a start solved on its own, factored at once.
 
-    Read against the ``arap_parametrization`` group. On ``saddle`` the start's verified iteration
-    converges and ``"direct"`` only adds a factorization; on ``saddle_graded`` (same connectivity,
-    graded spacing) it fails its check and ``"auto"`` factors after it, so ``"direct"`` saves the
-    failed rounds for the same chart. Scanned jaw charts behave as the graded one (64-117 k
-    vertices, harmonic start, 20 iterations, CUDA: 0.77-0.82x the ``"auto"`` call; see
-    ``reference/component-status.md``). ordito's only row.
+    Read against the ``arap_parametrization_pinned`` (Tutte, pinned) and
+    ``arap_parametrization`` (LSCM, free) groups: the starts the keyword governs, a free harmonic
+    or Tutte one being solved over the iterations' own analysis under either value. On ``saddle``
+    a Tutte start's verified iteration converges and ``"direct"`` only adds a factorization; on
+    ``saddle_graded`` (same connectivity, graded spacing) it fails its check and ``"auto"``
+    factors after it, so ``"direct"`` saves the failed rounds for the same chart. ordito's only
+    row.
     """
     vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
     uv = bench_case.run(
@@ -535,6 +536,7 @@ def test_arap_parametrization_direct(bench_case: BenchCase, init: str) -> None:
             vertices,
             faces,
             init=init,  # pyright: ignore[reportArgumentType]
+            pin_boundary=init == "tutte",
             solver="direct",
         )
     )

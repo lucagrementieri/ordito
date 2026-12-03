@@ -314,6 +314,39 @@ def test_refactor_rejects_another_operator_shape(
     assert np.allclose(solution.numpy(), expected, rtol=1e-12, atol=1e-12 * np.abs(expected).max())
 
 
+def test_refactor_without_retaining_solves_the_new_operator(
+    device: str, saddle_graded: tuple[tm.Trimesh, wp.Mesh]
+) -> None:
+    """
+    Class A at 1e-12 against ``scipy.sparse.linalg.spsolve``: ``refactor(retain=False)``.
+
+    The solves before it ran twice, so the second replays a recording of the first operator's
+    storage; after the refactor the solves read the new operator itself, and must not replay that
+    recording. Nothing is retained: the factorization's size is unchanged.
+    """
+    _, mesh_wp = saddle_graded
+    system_np = bsr_to_csr(_heat_system(mesh_wp))
+    n = system_np.shape[0]
+    rhs = wp.array(np.random.default_rng(23).standard_normal(n), dtype=wp.float64, device=device)
+    factor = od.cholesky.sparse_cholesky(scipy_to_bsr(system_np, device), mesh_wp.points)
+    solution = wp.zeros(n, dtype=wp.float64, device=device)
+    for _ in range(2):
+        solution.zero_()
+        factor.solve(rhs, solution)
+    held = factor.nbytes
+    scaled = scipy_to_bsr(sp.csr_matrix(3.0 * system_np), device)
+    factor.refactor(scaled, retain=False)
+    assert factor.nbytes == held
+    expected = spla.spsolve((3.0 * system_np).tocsc(), rhs.numpy())
+    assert np.ptp(expected) > 1e-3
+    for _ in range(2):
+        solution.zero_()
+        factor.solve(rhs, solution)
+        assert np.allclose(
+            solution.numpy(), expected, rtol=1e-12, atol=1e-12 * np.abs(expected).max()
+        )
+
+
 def test_a_failed_refactor_leaves_no_factor_until_the_next(
     device: str, saddle_graded: tuple[tm.Trimesh, wp.Mesh]
 ) -> None:
