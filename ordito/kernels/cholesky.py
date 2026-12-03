@@ -53,6 +53,7 @@ from ordito.kernels.reduce import (
     take_ticket,
     warp_group_sum_float,
 )
+from ordito.kernels.scatter import EXTREMUM_MAX, peer_commit_extremum
 
 wp.set_module_options({"enable_backward": False})
 
@@ -1296,10 +1297,11 @@ def refine_start(
         state[REFINE_PENDING] = 0
         state[REFINE_ROUND] = 0
     if componentwise == 0:
-        magnitude = wp.abs(rhs[column * n + i])
-        # Read first: the column's maximum only grows, so most rows skip the contended atomic.
-        if magnitude > rhs_scale[column]:
-            wp.atomic_max(rhs_scale, column, magnitude)
+        # The lanes of a warp sharing a column reduce in registers and the lowest commits once
+        # (``peer_commit_extremum``), the same maximum bit for bit: a ``float64`` maximum is a
+        # compare-and-swap loop, which a lane-per-row commit serialized on a long column even
+        # reading first.
+        peer_commit_extremum(rhs_scale, column, wp.abs(rhs[column * n + i]), EXTREMUM_MAX)
 
 
 @wp.kernel

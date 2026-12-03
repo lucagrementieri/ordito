@@ -706,7 +706,7 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("cholesky", "factor_panel_tiled"): frozenset({"fronts", "scratch", "status"}),
     ("cholesky", "update_panel_entries"): frozenset({"fronts", "blocks"}),
     ("cholesky", "update_panel_tiles"): frozenset({"fronts", "blocks"}),
-    ("cholesky", "refine_start"): frozenset({"state", "rhs_scale"}),
+    ("cholesky", "refine_start"): frozenset({"state"}),
     ("cholesky", "residual_test"): frozenset({"state"}),
     # The dissection's per-depth state, carried across its depths in place: the partial moments'
     # per-segment tickets and the crossing counts, each cleared by the block that reads it last,
