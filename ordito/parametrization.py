@@ -1703,6 +1703,7 @@ def arap_parametrization(
     boundary_indices: wp.array[wp.int32] | None = None,
     boundary_uv: wp.array[wp.vec2] | None = None,
     pin_boundary: bool = False,
+    solver: Literal["auto", "direct"] = "auto",
 ) -> wp.array[wp.vec2]:
     """
     Chart of low ARAP distortion, from a harmonic, Tutte or LSCM start.
@@ -1757,6 +1758,15 @@ def arap_parametrization(
         rows there.
     pin_boundary
         Keep the start's fixed vertices pinned through the iterations, rather than free.
+    solver
+        How the start's system is solved: ``"auto"`` (default) as
+        [`harmonic`][ordito.parametrization.harmonic], [`tutte`][ordito.parametrization.tutte] or
+        [`lscm`][ordito.parametrization.lscm] solve it by default, ``"direct"`` by a factorization
+        made at once. Under ``"auto"`` a harmonic or Tutte start is iterated first and factored
+        only when the iteration fails its check, which on a mesh of very uneven triangles (a scan)
+        it usually does: there ``"direct"`` returns the same chart without the failed iteration.
+        On an evenly meshed surface ``"auto"`` is the faster. A pinned harmonic start is the
+        iterations' own factored solve under either, and the iterations are factored either way.
 
     Returns
     -------
@@ -1773,8 +1783,9 @@ def arap_parametrization(
         entries, if ``init`` is not one of the three, if ``iterations`` is negative, if a vertex
         coordinate is not finite, if no face has a positive area, if the mesh has no boundary loop
         or more than one connected component (with no ``boundary_indices``), if only one of
-        ``boundary_indices`` and ``boundary_uv`` is given or their lengths differ, or if
-        ``boundary_indices`` repeats a vertex or holds one outside ``[0, n_vertices)``.
+        ``boundary_indices`` and ``boundary_uv`` is given or their lengths differ, if
+        ``boundary_indices`` repeats a vertex or holds one outside ``[0, n_vertices)``, or if
+        ``solver`` is not ``"auto"`` or ``"direct"``.
     RuntimeError
         If ``vertices``, ``faces``, ``boundary_indices`` and ``boundary_uv`` are not on one
         device.
@@ -1853,6 +1864,7 @@ def arap_parametrization(
     bounds = _low_distortion_bounds(name, vertices, faces, (("iterations", iterations),))
     if init not in _MAP_STARTS:
         raise ValueError(f"{name} init must be one of {_MAP_STARTS}, got {init!r}")
+    _require_solver_name(solver, name)
     if (boundary_indices is None) != (boundary_uv is None):
         raise ValueError(f"{name} takes boundary_indices and boundary_uv together, or neither")
     if bounds is None:
@@ -1860,7 +1872,7 @@ def arap_parametrization(
     settled = _TWO_LEVEL_SETTLED * _DEFAULT_CELL_EDGES * od.edges.mean_edge_length(vertices, faces)
     if pin_boundary:
         return _pinned_arap_chart(
-            name, vertices, faces, init, iterations, settled, boundary_indices, boundary_uv
+            name, vertices, faces, init, iterations, settled, boundary_indices, boundary_uv, solver
         )
     vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=vertices.size)
     chart, _ = _proximal_arap(
@@ -1871,7 +1883,9 @@ def arap_parametrization(
         offsets,
         iterations,
         settled,
-        start=_start_chart(name, vertices, faces, init, pins=boundary_indices, pins_uv=boundary_uv),
+        start=_start_chart(
+            name, vertices, faces, init, pins=boundary_indices, pins_uv=boundary_uv, solver=solver
+        ),
     )
     return _chart_uv(chart)
 
@@ -1885,6 +1899,7 @@ def _pinned_arap_chart(
     settled: float,
     pins: wp.array[wp.int32] | None,
     pins_uv: wp.array[wp.vec2] | None,
+    solver: Literal["auto", "direct"],
 ) -> wp.array[wp.vec2]:
     """
     ``arap_parametrization(pin_boundary=True)``: the start's fixed vertices stay where it put them.
@@ -1899,7 +1914,9 @@ def _pinned_arap_chart(
         if init == "lscm":
             # Two pins at unit distance fix no scale: pin them where the scaled start puts them.
             start = _chart_uv(
-                _scaled_chart(vertices, faces, _start_uv(vertices, faces, init, pins, pins_uv))
+                _scaled_chart(
+                    vertices, faces, _start_uv(vertices, faces, init, pins, pins_uv, solver)
+                )
             )
             pins_uv = cast("wp.array[wp.vec2]", od.array.gather(start, pins))
         else:
@@ -1938,7 +1955,7 @@ def _pinned_arap_chart(
     if system.n_interior == 0:
         return _pinned_uv(system, None)
     if start is None and init != "harmonic":
-        start = _start_uv(vertices, faces, init, pins, pins_uv)
+        start = _start_uv(vertices, faces, init, pins, pins_uv, solver)
     held = _arap_factorization(system.q_uu, vertices, system.fixed_mask, system.interior_map)
     if start is None and held is None:
         # Not factorable: the harmonic start is solved on its own, and the steps iterate.
@@ -2201,13 +2218,14 @@ def _start_chart(
     loop: wp.array[wp.int32] | None = None,
     pins: wp.array[wp.int32] | None = None,
     pins_uv: wp.array[wp.vec2] | None = None,
+    solver: Literal["auto", "direct"] = "auto",
 ) -> odt.Array2dFloat64:
     """
     Return the map ``arap_parametrization`` starts from, as a ``(2, n)`` chart.
 
     The start fixes ``pins`` at ``pins_uv`` when they are given, and otherwise places ``loop``
     (``_start_pins``); scaled to the mesh's area and mirrored if its faces wind clockwise on the
-    whole.
+    whole. ``solver`` is the start map's own.
 
     Raises
     ------
@@ -2217,7 +2235,7 @@ def _start_chart(
     """
     if pins is None or pins_uv is None:
         pins, pins_uv = _start_pins(name, vertices, faces, init, loop)
-    return _scaled_chart(vertices, faces, _start_uv(vertices, faces, init, pins, pins_uv))
+    return _scaled_chart(vertices, faces, _start_uv(vertices, faces, init, pins, pins_uv, solver))
 
 
 def _start_pins(
@@ -2265,12 +2283,13 @@ def _start_uv(
     init: str,
     pins: wp.array[wp.int32],
     pins_uv: wp.array[wp.vec2],
+    solver: Literal["auto", "direct"] = "auto",
 ) -> wp.array[wp.vec2]:
-    """Return the ``init`` map fixing ``pins`` at ``pins_uv``, unscaled."""
+    """Return the ``init`` map fixing ``pins`` at ``pins_uv``, unscaled, solved by ``solver``."""
     if init == "lscm":
-        return lscm(vertices, faces, pins, pins_uv)
+        return lscm(vertices, faces, pins, pins_uv, solver=solver)
     boundary_map = harmonic if init == "harmonic" else tutte
-    return boundary_map(vertices, faces, pins, pins_uv)
+    return boundary_map(vertices, faces, pins, pins_uv, solver=solver)
 
 
 def _scaled_chart(

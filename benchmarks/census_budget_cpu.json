@@ -5353,6 +5353,42 @@
    "sort": 20
   }
  },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle-ordito-cpu-harmonic]": {
+  "counts": {
+   "launch": 406,
+   "alloc": 98,
+   "readback": 15,
+   "scan": 39,
+   "sort": 40
+  }
+ },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle-ordito-cpu-tutte]": {
+  "counts": {
+   "launch": 354,
+   "alloc": 98,
+   "readback": 14,
+   "scan": 39,
+   "sort": 40
+  }
+ },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle_graded-ordito-cpu-harmonic]": {
+  "counts": {
+   "launch": 408,
+   "alloc": 98,
+   "readback": 15,
+   "scan": 39,
+   "sort": 40
+  }
+ },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle_graded-ordito-cpu-tutte]": {
+  "counts": {
+   "launch": 568,
+   "alloc": 98,
+   "readback": 18,
+   "scan": 39,
+   "sort": 40
+  }
+ },
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[hemisphere-ordito-cpu-harmonic]": {
   "counts": {
    "launch": 175,

@@ -5904,6 +5904,50 @@
    "sort": 20
   }
  },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle-ordito-cuda-harmonic]": {
+  "counts": {
+   "launch": 702,
+   "alloc": 100,
+   "memset": 43,
+   "d2h": 17,
+   "sync": 2,
+   "scan": 42,
+   "sort": 40
+  }
+ },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle-ordito-cuda-tutte]": {
+  "counts": {
+   "launch": 678,
+   "alloc": 100,
+   "memset": 42,
+   "d2h": 16,
+   "sync": 2,
+   "scan": 42,
+   "sort": 40
+  }
+ },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle_graded-ordito-cuda-harmonic]": {
+  "counts": {
+   "launch": 737,
+   "alloc": 100,
+   "memset": 43,
+   "d2h": 17,
+   "sync": 2,
+   "scan": 42,
+   "sort": 40
+  }
+ },
+ "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle_graded-ordito-cuda-tutte]": {
+  "counts": {
+   "launch": 809,
+   "alloc": 100,
+   "memset": 42,
+   "d2h": 20,
+   "sync": 2,
+   "scan": 42,
+   "sort": 40
+  }
+ },
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[hemisphere-ordito-cuda-harmonic]": {
   "counts": {
    "launch": 395,

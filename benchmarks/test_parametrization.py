@@ -514,6 +514,33 @@ def test_arap_parametrization_pinned(bench_case: BenchCase, init: str) -> None:
     assert uv.size == vertices.size
 
 
+@pytest.mark.benchmark(group="arap_parametrization_direct")
+@pytest.mark.benchaxis("quality")
+@pytest.mark.benchlibs("ordito")
+@pytest.mark.parametrize("init", ["harmonic", "tutte"])
+def test_arap_parametrization_direct(bench_case: BenchCase, init: str) -> None:
+    """
+    ``arap_parametrization(solver="direct")``: the start's system factored at once.
+
+    Read against the ``arap_parametrization`` group. On ``saddle`` the start's verified iteration
+    converges and ``"direct"`` only adds a factorization; on ``saddle_graded`` (same connectivity,
+    graded spacing) it fails its check and ``"auto"`` factors after it, so ``"direct"`` saves the
+    failed rounds for the same chart. Scanned jaw charts behave as the graded one (64-117 k
+    vertices, harmonic start, 20 iterations, CUDA: 0.77-0.82x the ``"auto"`` call; see
+    ``reference/component-status.md``). ordito's only row.
+    """
+    vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
+    uv = bench_case.run(
+        lambda: od.parametrization.arap_parametrization(
+            vertices,
+            faces,
+            init=init,  # pyright: ignore[reportArgumentType]
+            solver="direct",
+        )
+    )
+    assert uv.size == vertices.size
+
+
 @pytest.mark.benchmark(group="slim_parametrization")
 @pytest.mark.benchaxis("patch")
 @pytest.mark.benchlibs("ordito")

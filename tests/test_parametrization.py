@@ -1913,6 +1913,65 @@ def test_arap_parametrization_given_default_boundary_changes_nothing(
 
 
 @pytest.mark.parametrize("pin_boundary", [False, True])
+@pytest.mark.parametrize("init", _MAP_STARTS)
+def test_arap_parametrization_direct_start_matches_auto(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh],
+    init: str,
+    pin_boundary: bool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """
+    Ordito against ordito: ``solver="direct"`` reaches the ``"auto"`` chart, its start factored.
+
+    The keyword only changes how the start's system is solved, so both charts agree to the
+    start's solve tolerance carried through the iterations; the start map is asked for
+    ``"direct"`` (none is called for a pinned harmonic start, the iterations' own solve).
+    """
+    _, mesh_wp = saddle_graded
+    asked: list[object] = []
+    for name in _MAP_STARTS:
+        original = getattr(od.parametrization, name)
+
+        def started(*args: Any, _original: Any = original, **kwargs: Any):
+            asked.append(kwargs.get("solver"))
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(od.parametrization, name, started)
+
+    def chart(solver: str) -> np.ndarray:
+        return (
+            od.parametrization.arap_parametrization(
+                mesh_wp.points,
+                mesh_wp.indices,
+                init=init,  # pyright: ignore[reportArgumentType]
+                iterations=20,
+                pin_boundary=pin_boundary,
+                solver=solver,  # pyright: ignore[reportArgumentType]
+            )
+            .numpy()
+            .astype(np.float64)
+        )
+
+    auto_np = chart("auto")
+    asked.clear()
+    direct_np = chart("direct")
+    assert asked == ([] if pin_boundary and init == "harmonic" else ["direct"])
+    assert np.ptp(auto_np) > 1e-3
+    assert np.allclose(direct_np, auto_np, rtol=1e-5, atol=1e-5 * np.ptp(auto_np))
+
+
+def test_arap_parametrization_rejects_an_unknown_solver(saddle_graded: tuple[tm.Trimesh, wp.Mesh]):
+    """Not a library comparison: ``solver`` outside ``"auto"`` / ``"direct"`` raises."""
+    _, mesh_wp = saddle_graded
+    with pytest.raises(ValueError, match="solver must be"):
+        od.parametrization.arap_parametrization(
+            mesh_wp.points,
+            mesh_wp.indices,
+            solver="cg",  # pyright: ignore[reportArgumentType]
+        )
+
+
+@pytest.mark.parametrize("pin_boundary", [False, True])
 def test_arap_parametrization_rejects_a_malformed_boundary(
     saddle_graded: tuple[tm.Trimesh, wp.Mesh], pin_boundary: bool
 ):
