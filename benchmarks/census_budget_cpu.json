@@ -3148,7 +3148,7 @@
  "benchmarks/test_holes.py::test_join_closest_components[open_parts_16-ordito-cpu]": {
   "counts": {
    "launch": 10,
-   "alloc": 11,
+   "alloc": 9,
    "h2h": 3,
    "readback": 3,
    "scan": 1,
@@ -3158,7 +3158,7 @@
  "benchmarks/test_holes.py::test_join_closest_components[open_parts_4-ordito-cpu]": {
   "counts": {
    "launch": 10,
-   "alloc": 11,
+   "alloc": 9,
    "h2h": 3,
    "readback": 3,
    "scan": 1,
@@ -3168,7 +3168,7 @@
  "benchmarks/test_holes.py::test_join_closest_components[open_parts_64-ordito-cpu]": {
   "counts": {
    "launch": 10,
-   "alloc": 11,
+   "alloc": 9,
    "h2h": 3,
    "readback": 3,
    "scan": 1,

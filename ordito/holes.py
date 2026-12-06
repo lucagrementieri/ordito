@@ -84,7 +84,6 @@ from ordito.constants import TOLERANCE_ZERO
 from ordito.kernels import array as kernel_array
 from ordito.kernels import boundary as kernel_boundary
 from ordito.kernels import holes as kernel_holes
-from ordito.kernels import scatter as kernel_scatter
 
 
 class _LoopTables(NamedTuple):
@@ -5052,6 +5051,9 @@ def join_closest_components(
     rims, this answers *"these are several open shells; make them one"* -- which no other entry
     point here does, because the question it has to settle first is *which* pieces to join.
 
+    A component here is a set of faces connected through shared **vertices**, so two pieces that
+    touch at a single vertex (a bowtie) are already one component and are not bridged.
+
     The rule is greedy nearest-link agglomeration, i.e. Kruskal over the components with the
     distance between their boundary vertices as the edge weight: take the globally closest pair of
     boundary vertices belonging to different components, bridge it, and repeat while a cross-
@@ -5203,9 +5205,9 @@ class _JoinRim(NamedTuple):
     key, and the pairing breaks ties by row, so it sees exactly the rows, the row order and the
     label equalities a regroup would give.
 
-    That holds while the boundary is edge-manifold around the joins: a chord between two components
-    cannot already be an edge, and a bridged edge occurred once, so the patch's edges are all that
-    change in the count of each key.
+    That holds while the boundary is edge-manifold around the joins: the components are labelled by
+    vertex connectivity, so a chord between two of them cannot already be an edge, and a bridged
+    edge occurred once, so the patch's edges are all that change in the count of each key.
 
     The table, the labels and the patch live on the device and each round is one launch of
     ``kernels/holes.join_round``, which pairs and bridges with nothing crossing to the host (on the
@@ -5239,21 +5241,18 @@ def _join_rim(
 ) -> _JoinRim | None:
     """Build the rim of ``faces``, or return ``None`` when it has no boundary."""
     device = faces.device
-    # One pairing for both the rim and the components; the rim rows come in halfedge order and are
-    # put in key order with the host read below.
-    mates = od.halfedge.halfedge_mates(faces, vertices.size)
-    boundary = od.boundary.oriented_boundary_edges(vertices, faces, mates=mates)
+    # The rim rows come in halfedge order and are put in key order with the host read below.
+    boundary = od.boundary.oriented_boundary_edges(vertices, faces)
     n_rows = int(boundary.shape[0])
     if n_rows == 0:
         return None
-    n_faces = faces.size // 3
-    face_labels = od.adjacency.face_connected_component_labels(faces, mates=mates)
-    vertex_labels = _launch.full(vertices.size, -1, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_scatter.scatter_face_labels_to_vertices,
-        dim=3 * n_faces,
-        inputs=[faces, face_labels, vertex_labels],
-        device=device,
+    # Components by *vertex* connectivity, each face joining its three corners: two face components
+    # that share a vertex (a bowtie) are one component, and every vertex has exactly one label. A
+    # rim vertex of one component is then joined by an edge to no vertex of another, so no bridge
+    # chord can repeat an edge and no patch can repeat a face; face labels gave the shared vertex
+    # to one side and let a bridge reverse an input face across it.
+    vertex_labels = od.graph.connected_component_labels_from_edges(
+        od.edges.faces_to_edges(faces), vertices.size, validate=False
     )
     table = odt.empty_2d((n_rows, 3), wp.int32, device=device)
     _launch.launch(

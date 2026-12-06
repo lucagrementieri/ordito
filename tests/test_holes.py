@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
@@ -4801,6 +4802,52 @@ def test_join_closest_components_leaves_closed_and_single_meshes_alone(
         joined_wp = od.holes.join_closest_components(vertices_wp, faces_wp)
         assert np.array_equal(joined_wp.numpy(), faces_wp.numpy())
         assert joined_wp.ptr != faces_wp.ptr
+
+
+def test_join_closest_components_treats_a_shared_vertex_as_connected(
+    device: str, t_vertex_patch: tuple[np.ndarray, np.ndarray]
+) -> None:
+    """
+    Not a library comparison: pymeshfix's loader rewrites a bowtie before it joins anything.
+
+    Two face components that share a vertex (a bowtie) are one component, so nothing is bridged.
+    Labelled by face adjacency instead, the shared vertex went to one side and the closest rim pair
+    could be the two ends of an interior edge: the patch then reversed an input face across it and
+    left an edge with three faces (1 421 of 3 000 random placements of the first connectivity
+    below). ``t_vertex_patch`` shares two vertices between its face components. Each input is
+    checked edge-manifold first, so the unchanged output is the answer and not a skipped input; a
+    copy with one triangle moved off the shared vertex still joins, with two triangles.
+    """
+    bowtie_np = np.array([[0, 1, 2], [1, 0, 3], [0, 4, 5]], dtype=np.int32)
+    rng = np.random.default_rng(0)
+    cases = []
+    for _ in range(20):
+        vertices_np = rng.normal(size=(6, 3))
+        vertices_np[0] = 0.0
+        cases.append((vertices_np, bowtie_np))
+    cases.append(t_vertex_patch)
+    for vertices_np, faces_np in cases:
+        assert max(_edge_face_counts(faces_np).values()) <= 2
+        vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+        joined_wp = od.holes.join_closest_components(vertices_wp, faces_wp)
+        assert np.array_equal(joined_wp.numpy(), faces_wp.numpy())
+
+    # Vertex 0 of the lone triangle split off as a new vertex 6: two components, one bridge.
+    vertices_np = np.vstack([cases[0][0], np.array([[0.0, 0.0, 0.5]])])
+    split_np = np.array([[0, 1, 2], [1, 0, 3], [6, 4, 5]], dtype=np.int32)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, split_np, device)
+    joined_np = od.holes.join_closest_components(vertices_wp, faces_wp).numpy().reshape(-1, 3)
+    assert joined_np.shape[0] == split_np.shape[0] + 2
+    assert max(_edge_face_counts(joined_np).values()) <= 2
+
+
+def _edge_face_counts(faces_np: np.ndarray) -> collections.Counter[tuple[int, int]]:
+    """Faces on each undirected edge of a ``(n_faces, 3)`` face array."""
+    counts: collections.Counter[tuple[int, int]] = collections.Counter()
+    for a, b, c in faces_np.tolist():
+        for u, v in ((a, b), (b, c), (c, a)):
+            counts[min(u, v), max(u, v)] += 1
+    return counts
 
 
 def test_join_closest_components_reports_provenance(
