@@ -35,6 +35,7 @@ from ordito.config import is_deterministic
 from ordito.constants import ITEMS_PER_SLICE_CPU, ITEMS_PER_SLICE_CUDA, TILE_1D
 from ordito.kernels import array as kernel_array
 from ordito.kernels import reduce as kernel_reduce
+from ordito.kernels.algorithms import connected_components as kernel_connected_components
 
 T = TypeVar("T")
 
@@ -1393,3 +1394,61 @@ def launch_radix_select(
             device=device,
         )
     return state
+
+
+def component_forest(
+    prehook: odt.Kernel,
+    hook: odt.Kernel,
+    inputs: Sequence[object],
+    dim: int,
+    n_nodes: int,
+    device: wp.DeviceLike,
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32]]:
+    """
+    Return a union-find forest over ``n_nodes`` nodes, hooked from edges two kernels form.
+
+    ``prehook`` and ``hook`` are launched over ``dim`` with ``inputs`` and the forest last; they run
+    ``kernels/algorithms/connected_components.ecl_prehook_pair`` and ``ecl_hook_pair`` (or
+    ``ecl_hook_edge``) over the same edges, which they form from their inputs instead of reading an
+    edge table: the labelling is the edge-list one's exactly, without the table, its allocation
+    and the launch that writes it. Returns the forest and an unwritten ``(n_nodes,)`` label buffer
+    carved beside it, for ``ecl_flatten`` (``component_labels``) or a flatten of the caller's own.
+    """
+    parents, labels = _launch.carve(wp.int32, [n_nodes, n_nodes], device)
+    _launch.launch(kernel_array.ARANGE[wp.int32], dim=n_nodes, inputs=[parents], device=device)
+    if dim > 0:
+        _launch.launch(prehook, dim=dim, inputs=[*inputs, parents], device=device)
+        if n_nodes >= kernel_connected_components.ECL_COMPRESS_FROM:
+            _launch.launch(
+                kernel_connected_components.ecl_compress,
+                dim=n_nodes,
+                inputs=[parents],
+                device=device,
+            )
+        _launch.launch(hook, dim=dim, inputs=[*inputs, parents], device=device)
+    return parents, labels
+
+
+def component_labels(
+    prehook: odt.Kernel,
+    hook: odt.Kernel,
+    inputs: Sequence[object],
+    dim: int,
+    n_nodes: int,
+    device: wp.DeviceLike,
+) -> wp.array[wp.int32]:
+    """
+    Label each of ``n_nodes`` nodes by the smallest node of its component (``component_forest``).
+
+    The answer
+    [`graph.connected_component_labels_from_edges`][ordito.graph.connected_component_labels_from_edges]
+    gives for the edges the two kernels form.
+    """
+    parents, labels = component_forest(prehook, hook, inputs, dim, n_nodes, device)
+    _launch.launch(
+        kernel_connected_components.ecl_flatten,
+        dim=n_nodes,
+        inputs=[parents, labels, None],
+        device=device,
+    )
+    return labels

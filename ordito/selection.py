@@ -9,11 +9,17 @@ import warp as wp
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import read_array, read_scalar, read_values, require_same_device, scan_count
+from ordito._common import (
+    component_forest,
+    read_array,
+    read_scalar,
+    read_values,
+    require_same_device,
+    scan_count,
+)
 from ordito.constants import INDEX_RADIX_PAIR
 from ordito.grouping import _sorted_run_ranks  # pyright: ignore[reportPrivateUsage]
 from ordito.halfedge import halfedge_twins, require_matching_twins
-from ordito.kernels import array as kernel_array
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import selection as kernel_selection
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
@@ -363,50 +369,24 @@ def exclude_fully_selected_components(
     # multiplicity of the unions, so the faces' own edges, formed in the thread, give the identical
     # labels without an edge table. The endpoints are the face buffer's indices, which this
     # function trusts to be below ``n_vertices`` as the rest of its caller's pipeline does. The
-    # forest and the labels its flatten writes share one allocation.
-    parents, labels = _launch.carve(wp.int32, [n_vertices, n_vertices], device)
-    _launch.launch(kernel_array.ARANGE[wp.int32], dim=n_vertices, inputs=[parents], device=device)
+    # forest and the labels its flatten writes share one allocation (``_common.component_forest``).
     if unique_edges is None:
-        n_faces = faces.size // 3
-        if n_faces > 0:
-            _launch.launch(
-                kernel_connected_components.ecl_init_parent_faces,
-                dim=n_faces,
-                inputs=[faces, parents],
-                device=device,
-            )
-            if n_vertices >= kernel_connected_components.ECL_COMPRESS_FROM:
-                _launch.launch(
-                    kernel_connected_components.ecl_compress,
-                    dim=n_vertices,
-                    inputs=[parents],
-                    device=device,
-                )
-            _launch.launch(
-                kernel_connected_components.ecl_hook_faces,
-                dim=n_faces,
-                inputs=[faces, parents],
-                device=device,
-            )
-    elif int(unique_edges.shape[0]) > 0:
-        _launch.launch(
-            kernel_connected_components.ecl_init_parent_edges,
-            dim=int(unique_edges.shape[0]),
-            inputs=[unique_edges, parents],
-            device=device,
+        parents, labels = component_forest(
+            kernel_connected_components.ecl_init_parent_faces,
+            kernel_connected_components.ecl_hook_faces,
+            [faces],
+            faces.size // 3,
+            n_vertices,
+            device,
         )
-        if n_vertices >= kernel_connected_components.ECL_COMPRESS_FROM:
-            _launch.launch(
-                kernel_connected_components.ecl_compress,
-                dim=n_vertices,
-                inputs=[parents],
-                device=device,
-            )
-        _launch.launch(
+    else:
+        parents, labels = component_forest(
+            kernel_connected_components.ecl_init_parent_edges,
             kernel_connected_components.ecl_hook_edges,
-            dim=int(unique_edges.shape[0]),
-            inputs=[unique_edges, parents],
-            device=device,
+            [unique_edges],
+            int(unique_edges.shape[0]),
+            n_vertices,
+            device,
         )
     # One flatten that also flags each component holding an unselected vertex -- one that is not
     # fully selected, and so keeps its selection.

@@ -32,6 +32,7 @@ properties (``CreateProperties``).
 import warp as wp
 
 from ordito.kernels import polyline as kernel_polyline
+from ordito.kernels.algorithms.connected_components import ecl_hook_pair, ecl_prehook_pair
 from ordito.kernels.halfedge import halfedge_next, next3
 from ordito.kernels.predicates import project, shadow_edge_face, shadow_vertex_face
 
@@ -217,20 +218,34 @@ def mark_broken_edges(
     out_broken[mates[h]] = 1
 
 
-@wp.kernel
-def unbroken_edge_rows(
-    faces: wp.array[wp.int32], broken: wp.array[wp.int32], out_edges: wp.array2d[wp.int32]
-) -> None:
-    # The union-find edges of ``Winding03``: every unbroken forward halfedge joins its ends; every
-    # other halfedge writes a self loop, which joins nothing.
-    h = wp.int32(wp.tid())
+@wp.func
+def unbroken_edge_end(
+    faces: wp.array[wp.int32], broken: wp.array[wp.int32], h: wp.int32
+) -> wp.int32:
+    # The union-find edge of halfedge ``h`` in ``Winding03``: an unbroken forward halfedge joins its
+    # ends; every other halfedge is a self loop at its start, which joins nothing. Returns the far
+    # end. Shared by the pre-hook and the hook, which form the edge rather than reading a table.
     start = faces[h]
     end = faces[halfedge_next(h)]
-    out_edges[h, 0] = start
-    if start < end and broken[h] == 0:
-        out_edges[h, 1] = end
-    else:
-        out_edges[h, 1] = start
+    return wp.where(start < end and broken[h] == 0, end, start)
+
+
+@wp.kernel
+def prehook_unbroken_edges(
+    faces: wp.array[wp.int32], broken: wp.array[wp.int32], parents: wp.array[wp.int32]
+) -> None:
+    # ``ecl_init_parent_edges`` over the unbroken halfedges (``unbroken_edge_end``).
+    h = wp.int32(wp.tid())
+    ecl_prehook_pair(parents, faces[h], unbroken_edge_end(faces, broken, h))
+
+
+@wp.kernel
+def hook_unbroken_edges(
+    faces: wp.array[wp.int32], broken: wp.array[wp.int32], parents: wp.array[wp.int32]
+) -> None:
+    # ``ecl_hook_edges`` over the same halfedges, after ``prehook_unbroken_edges``.
+    h = wp.int32(wp.tid())
+    ecl_hook_pair(parents, faces[h], unbroken_edge_end(faces, broken, h))
 
 
 @wp.kernel

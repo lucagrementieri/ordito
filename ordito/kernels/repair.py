@@ -1,7 +1,11 @@
 import warp as wp
 
 from ordito.constants import INDEX_RADIX_PAIR
-from ordito.kernels.algorithms.connected_components import write_corner_component_rank
+from ordito.kernels.algorithms.connected_components import (
+    ecl_hook_pair,
+    ecl_prehook_pair,
+    write_corner_component_rank,
+)
 from ordito.kernels.array import (
     append_slot,
     binary_search_sorted_contains,
@@ -878,37 +882,62 @@ def triangle_small(v0: wp.vec3, v1: wp.vec3, v2: wp.vec3, min_dbl_area: wp.float
     return triangle_double_area(v0, v1, v2) < min_dbl_area
 
 
+@wp.func
+def small_triangle_edge(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32, min_dbl_area: wp.float32
+) -> tuple[wp.int32, wp.int32]:
+    # The edge face ``f`` collapses (libigl): its shortest edge when its double area is below
+    # ``min_dbl_area``, else the self-loop ``(i0, i0)``, which unions nothing.
+    i0, i1, i2 = corner_triple(faces, f)
+    v0 = vertices[i0]
+    v1 = vertices[i1]
+    v2 = vertices[i2]
+    a = i0
+    b = i0
+    if triangle_small(v0, v1, v2, min_dbl_area):
+        # Shortest of the three edges (0,1), (1,2), (2,0); collapse its endpoints together.
+        best = wp.length_sq(v1 - v0)
+        b = i1
+        update_argmin_pair(best, a, b, wp.length_sq(v2 - v1), i1, i2)
+        update_argmin_pair(best, a, b, wp.length_sq(v0 - v2), i2, i0)
+    return a, b
+
+
 @wp.kernel(enable_backward=False)
-def small_triangle_collapse_edges(
+def union_small_triangle_edges(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     min_dbl_area: wp.float32,
+    prehook: wp.int32,
+    parents: wp.array[wp.int32],
     out_pairs: wp.array2d[wp.int32],
     out_count: wp.array[wp.int32],
 ) -> None:
-    """Emit the shortest edge of each face with double-area below ``min_dbl_area`` (libigl)."""
+    # Union each small face's collapse edge (``small_triangle_edge``) into the identity forest as it
+    # is formed, and count the small faces. ``prehook`` (warp-uniform) picks how:
+    #
+    # - ``0`` (CUDA) hooks the edge outright and writes no pairs: the forest is all the collapse
+    #   reads of them, and the hook finishes in this launch.
+    # - ``1`` (CPU) pre-hooks it and writes it as row ``f`` of ``out_pairs`` for
+    #   ``ecl_hook_edges``. The CPU's serial threads build long chains along runs of needles
+    #   without the pre-hook (1.3-1.5x a call on ``saddle_graded`` and ``dragon``); on CUDA the
+    #   pre-hook and its second pass over the pairs cost more than they save (lucy 1.15x a call).
+    #
     # ``out_count`` is how many faces were small, which is all the caller's loop reads: one
     # *conditional* append per small face (``append_slot``, one atomic a warp) -- contention
     # scales with the (rare) hits, not with the launch -- in place of a per-face flag buffer the
     # caller would reduce and read back.
     f = wp.int32(wp.tid())
-    i0, i1, i2 = corner_triple(faces, f)
-    v0 = vertices[i0]
-    v1 = vertices[i1]
-    v2 = vertices[i2]
-    if triangle_small(v0, v1, v2, min_dbl_area):
-        # Shortest of the three edges (0,1), (1,2), (2,0); collapse its endpoints together.
-        best = wp.length_sq(v1 - v0)
-        a = i0
-        b = i1
-        update_argmin_pair(best, a, b, wp.length_sq(v2 - v1), i1, i2)
-        update_argmin_pair(best, a, b, wp.length_sq(v0 - v2), i2, i0)
+    a, b = small_triangle_edge(vertices, faces, f, min_dbl_area)
+    if prehook != 0:
         out_pairs[f, 0] = a
         out_pairs[f, 1] = b
+    if a != b:
+        if prehook != 0:
+            ecl_prehook_pair(parents, a, b)
+        else:
+            ecl_hook_pair(parents, a, b)
         append_slot(out_count, 0)
-    else:
-        out_pairs[f, 0] = i0
-        out_pairs[f, 1] = i0
 
 
 @wp.func
@@ -1174,7 +1203,7 @@ def remap_mark_nondegenerate_faces(
     # remapped triangle with ``face_nondegenerate_mask``'s predicate, and mark the survivors for the
     # submesh compaction, which reads ``out_faces`` as its face buffer. A survivor that is still
     # small is counted in ``out_small``: the compaction keeps its corners' positions and order, so
-    # this is the count the next pass's ``small_triangle_collapse_edges`` would find, and a pass
+    # this is the count the next pass's ``union_small_triangle_edges`` would find, and a pass
     # that leaves none ends the loop without that launch.
     f = wp.int32(wp.tid())
     i0, i1, i2 = corner_triple(faces, f)

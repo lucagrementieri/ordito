@@ -2747,6 +2747,7 @@ def collapse_small_triangles(
     n_small = _launch.zeros(2, dtype=wp.int32, device=device)
     n_left = odt.as_dense(n_small[1:])
     small_so_far = 0
+    is_cpu = wp.get_device(device).is_cpu
     # The passes' provenances chained, each a compaction's vertex map and kept faces.
     provenance = (
         od.interpolation.Provenance.identity(vertices.size, n_faces, device)
@@ -2759,28 +2760,60 @@ def collapse_small_triangles(
             break
 
         n_vertices = current_vertices.size
-        # The pass's unfilled ``int32`` tables in one allocation: the collapse pairs and the
-        # remapped corners, both written whole. The submesh marks need their zero, which a pass
-        # that collapses nothing would pay for, so they are allocated past that test.
-        pair_rows, remapped_faces = _launch.carve(
-            wp.int32, [2 * n_current, current_faces.size], device
+        # The pass's ``int32`` tables in one allocation: the union-find forest the small faces'
+        # edges hook into, its labels and the remapped corners, all written whole. The CPU's
+        # collapse pairs ride in the remapped corners' first ``2 * n_current`` entries, which the
+        # remap pass overwrites only after the hook's last read; CUDA hooks them as it forms them
+        # (``kernel_repair.union_small_triangle_edges``). The submesh marks need their zero, which
+        # a pass that collapses nothing would pay for, so they are allocated past that test.
+        parents, labels, remapped_faces = _launch.carve(
+            wp.int32, [n_vertices, n_vertices, current_faces.size], device
         )
-        pairs = odt.as_array2d(pair_rows.reshape((n_current, 2)), wp.int32)
+        pairs = odt.as_array2d(
+            _launch.view(remapped_faces, 0, 2 * n_current).reshape((n_current, 2)), wp.int32
+        )
         _launch.launch(
-            kernel_repair.small_triangle_collapse_edges,
+            kernel_array.ARANGE[wp.int32], dim=n_vertices, inputs=[parents], device=device
+        )
+        # Non-flagged faces emit a self-pair (i0, i0); these are self-loops that leave the
+        # connected-components closure unchanged, so all rows are hooked without filtering. The
+        # pairs are vertex indices read straight out of the face buffer this function is
+        # repairing, which every kernel around it already indexes unchecked.
+        _launch.launch(
+            kernel_repair.union_small_triangle_edges,
             dim=n_current,
-            inputs=[current_vertices, current_faces, min_dbl_area, pairs, n_small],
+            inputs=[
+                current_vertices,
+                current_faces,
+                min_dbl_area,
+                wp.int32(1 if is_cpu else 0),
+                parents,
+                pairs,
+                n_small,
+            ],
             device=device,
         )
         if iteration == 0 and int(read_scalar(n_small, 0)) == 0:
             break
-
-        # Non-flagged faces emit a self-pair (i0, i0); these are self-loops that leave the
-        # connected-components closure unchanged, so all rows can be passed without filtering.
-        # ``validate=False``: the pairs are vertex indices read straight out of the face buffer
-        # this function is repairing, which every kernel around it already indexes unchecked.
-        labels = od.graph.connected_component_labels_from_edges(
-            pairs, node_count=n_vertices, validate=False
+        if is_cpu:
+            if n_vertices >= kernel_connected_components.ECL_COMPRESS_FROM:
+                _launch.launch(
+                    kernel_connected_components.ecl_compress,
+                    dim=n_vertices,
+                    inputs=[parents],
+                    device=device,
+                )
+            _launch.launch(
+                kernel_connected_components.ecl_hook_edges,
+                dim=n_current,
+                inputs=[pairs, parents],
+                device=device,
+            )
+        _launch.launch(
+            kernel_connected_components.ecl_flatten,
+            dim=n_vertices,
+            inputs=[parents, labels, None],
+            device=device,
         )
 
         # Each label is its class's smallest vertex, so remapping every corner to its label points

@@ -38,7 +38,14 @@ from warp._src.codegen import StructInstance
 
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import offsets_buffer, read_array, read_values, require_same_device, scan_count
+from ordito._common import (
+    component_labels,
+    offsets_buffer,
+    read_array,
+    read_values,
+    require_same_device,
+    scan_count,
+)
 from ordito._solid import (
     FLOAT32_EPSILON,
     Solid,
@@ -51,7 +58,6 @@ from ordito._solid import (
     solid_from_mesh,
     solid_from_positions,
 )
-from ordito.graph import connected_component_labels_from_edges
 from ordito.halfedge import halfedge_twins
 from ordito.kernels import boolean as kernel_boolean
 from ordito.kernels import polyline as kernel_polyline
@@ -1583,15 +1589,15 @@ def _windings(
             outputs=[broken],
             device=device,
         )
-    edges = odt.empty_2d((a.solid.faces.size, 2), wp.int32, device=device)
-    _launch.launch(
-        kernel_boolean.unbroken_edge_rows,
-        dim=a.solid.faces.size,
-        inputs=[a.solid.faces, broken],
-        outputs=[edges],
-        device=device,
+    # The unbroken halfedges are hooked as the threads form them, with no edge table.
+    labels = component_labels(
+        kernel_boolean.prehook_unbroken_edges,
+        kernel_boolean.hook_unbroken_edges,
+        [a.solid.faces, broken],
+        a.solid.faces.size,
+        a.solid.n_vertices,
+        device,
     )
-    labels = connected_component_labels_from_edges(edges, a.solid.n_vertices, validate=False)
     windings = _launch.zeros(a.solid.n_vertices, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_boolean.component_windings,

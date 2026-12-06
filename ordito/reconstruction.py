@@ -42,6 +42,7 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    component_labels,
     prefers_tiled_reduction,
     read_array,
     read_scalar,
@@ -61,6 +62,7 @@ from ordito.kernels import remesh as kernel_remesh
 from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels.algorithms import ball_pivoting as kernel_bpa
 from ordito.kernels.algorithms import conjugate_gradient as kernel_cg
+from ordito.kernels.algorithms import connected_components as kernel_connected_components
 from ordito.kernels.algorithms import mesh_builder as kernel_mesh_builder
 from ordito.kernels.algorithms import poisson_band as kernel_poisson_band
 from ordito.kernels.algorithms import poisson_octree as kernel_octree
@@ -1187,18 +1189,18 @@ def _builder_groups(
     row_group = np.zeros(n_rows, dtype=np.uint8)
     vertex_group = np.zeros(vertices.size, dtype=np.uint8)
     if n_groups > 1:
-        edges = odt.empty_2d((2 * n_rows, 2), wp.int32, device=rows.device)
-        _launch.launch(
-            kernel_reconstruction.contested_row_edges,
-            dim=n_rows,
-            inputs=[rows],
-            outputs=[edges],
-            device=rows.device,
-        )
         # Readback: the grouping is host bookkeeping for the host builder. A label is the
-        # smallest vertex of its component, so the sizes are a count by label.
+        # smallest vertex of its component, so the sizes are a count by label. The rows are
+        # triangles, hooked as the threads form their edges from the flat buffer.
         labels = read_array(
-            od.graph.connected_component_labels_from_edges(edges, n_vertices, validate=False)
+            component_labels(
+                kernel_connected_components.ecl_init_parent_faces,
+                kernel_connected_components.ecl_hook_faces,
+                [rows.flatten()],
+                n_rows,
+                n_vertices,
+                rows.device,
+            )
         )
         row_labels = labels[rows_np[:, 0]]
         sizes = np.bincount(row_labels, minlength=n_vertices)

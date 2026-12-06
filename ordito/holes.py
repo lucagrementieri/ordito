@@ -78,7 +78,14 @@ from warp._src.codegen import StructInstance
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch, _serial_mesh
-from ordito._common import read_array, read_scalar, read_values, require_same_device, scoped_capture
+from ordito._common import (
+    component_labels,
+    read_array,
+    read_scalar,
+    read_values,
+    require_same_device,
+    scoped_capture,
+)
 from ordito.config import is_deterministic
 from ordito.constants import TOLERANCE_ZERO
 from ordito.kernels import array as kernel_array
@@ -5252,36 +5259,14 @@ def _join_rim(
     # rim vertex of one component is then joined by an edge to no vertex of another, so no bridge
     # chord can repeat an edge and no patch can repeat a face; face labels gave the shared vertex
     # to one side and let a bridge reverse an input face across it.
-    # The faces' own edges are hooked as the threads form them, with no edge table; the forest and
-    # the labels its flatten writes share one allocation.
-    n_vertices = vertices.size
-    parents, vertex_labels = _launch.carve(wp.int32, [n_vertices, n_vertices], device)
-    _launch.launch(kernel_array.ARANGE[wp.int32], dim=n_vertices, inputs=[parents], device=device)
-    n_faces = faces.size // 3
-    _launch.launch(
+    # The faces' own edges are hooked as the threads form them, with no edge table.
+    vertex_labels = component_labels(
         kernel_connected_components.ecl_init_parent_faces,
-        dim=n_faces,
-        inputs=[faces, parents],
-        device=device,
-    )
-    if n_vertices >= kernel_connected_components.ECL_COMPRESS_FROM:
-        _launch.launch(
-            kernel_connected_components.ecl_compress,
-            dim=n_vertices,
-            inputs=[parents],
-            device=device,
-        )
-    _launch.launch(
         kernel_connected_components.ecl_hook_faces,
-        dim=n_faces,
-        inputs=[faces, parents],
-        device=device,
-    )
-    _launch.launch(
-        kernel_connected_components.ecl_flatten,
-        dim=n_vertices,
-        inputs=[parents, vertex_labels, None],
-        device=device,
+        [faces],
+        faces.size // 3,
+        vertices.size,
+        device,
     )
     table = odt.empty_2d((n_rows, 3), wp.int32, device=device)
     _launch.launch(
