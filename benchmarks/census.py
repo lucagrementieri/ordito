@@ -148,6 +148,9 @@ def _count_native(core: Any, name: str, key: str) -> None:
                 _SEQUENCE.append((f"<{key}>", "-", _ordito_site()))
         return original(*args)
 
+    # ``_launch`` reads a native's ``argtypes`` to tell Warp 1.20's scan signature from 1.19's.
+    if hasattr(original, "argtypes"):
+        counted.argtypes = original.argtypes  # pyright: ignore[reportFunctionMemberAccess]
     setattr(core, name, counted)
 
 
