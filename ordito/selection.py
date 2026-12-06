@@ -370,7 +370,7 @@ def exclude_fully_selected_components(
         n_faces = faces.size // 3
         if n_faces > 0:
             _launch.launch(
-                kernel_selection.prehook_face_edges,
+                kernel_connected_components.ecl_init_parent_faces,
                 dim=n_faces,
                 inputs=[faces, parents],
                 device=device,
@@ -383,7 +383,7 @@ def exclude_fully_selected_components(
                     device=device,
                 )
             _launch.launch(
-                kernel_selection.hook_face_edges,
+                kernel_connected_components.ecl_hook_faces,
                 dim=n_faces,
                 inputs=[faces, parents],
                 device=device,

@@ -5,7 +5,6 @@ from ordito.kernels.adjacency import write_edge_row, write_face_edge_keys
 from ordito.kernels.algorithms.connected_components import (
     ecl_compress_node,
     ecl_hook_pair,
-    ecl_prehook_pair,
     find_representative,
 )
 from ordito.kernels.array import (
@@ -526,28 +525,6 @@ def emit_region_seam(
         out_edges[row, 1] = b
     else:
         write_edge_row(faces, h, row, out_edges)
-
-
-@wp.kernel
-def prehook_face_edges(faces: wp.array[wp.int32], parents: wp.array[wp.int32]) -> None:
-    # ``ecl_init_parent_edges`` over the three directed edges of each face, formed in the thread:
-    # the components are labelled by their smallest vertex whatever the multiplicity and order of
-    # the unions, so the faces' own edges serve without an edge table.
-    f = wp.int32(wp.tid())
-    a, b, c = corner_triple(faces, f)
-    ecl_prehook_pair(parents, a, b)
-    ecl_prehook_pair(parents, b, c)
-    ecl_prehook_pair(parents, c, a)
-
-
-@wp.kernel
-def hook_face_edges(faces: wp.array[wp.int32], parents: wp.array[wp.int32]) -> None:
-    # ``ecl_hook_edges`` over the same face edges, after ``prehook_face_edges`` has finished.
-    f = wp.int32(wp.tid())
-    a, b, c = corner_triple(faces, f)
-    ecl_hook_pair(parents, a, b)
-    ecl_hook_pair(parents, b, c)
-    ecl_hook_pair(parents, c, a)
 
 
 @wp.kernel

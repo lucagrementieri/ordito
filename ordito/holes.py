@@ -84,6 +84,7 @@ from ordito.constants import TOLERANCE_ZERO
 from ordito.kernels import array as kernel_array
 from ordito.kernels import boundary as kernel_boundary
 from ordito.kernels import holes as kernel_holes
+from ordito.kernels.algorithms import connected_components as kernel_connected_components
 
 
 class _LoopTables(NamedTuple):
@@ -5251,8 +5252,36 @@ def _join_rim(
     # rim vertex of one component is then joined by an edge to no vertex of another, so no bridge
     # chord can repeat an edge and no patch can repeat a face; face labels gave the shared vertex
     # to one side and let a bridge reverse an input face across it.
-    vertex_labels = od.graph.connected_component_labels_from_edges(
-        od.edges.faces_to_edges(faces), vertices.size, validate=False
+    # The faces' own edges are hooked as the threads form them, with no edge table; the forest and
+    # the labels its flatten writes share one allocation.
+    n_vertices = vertices.size
+    parents, vertex_labels = _launch.carve(wp.int32, [n_vertices, n_vertices], device)
+    _launch.launch(kernel_array.ARANGE[wp.int32], dim=n_vertices, inputs=[parents], device=device)
+    n_faces = faces.size // 3
+    _launch.launch(
+        kernel_connected_components.ecl_init_parent_faces,
+        dim=n_faces,
+        inputs=[faces, parents],
+        device=device,
+    )
+    if n_vertices >= kernel_connected_components.ECL_COMPRESS_FROM:
+        _launch.launch(
+            kernel_connected_components.ecl_compress,
+            dim=n_vertices,
+            inputs=[parents],
+            device=device,
+        )
+    _launch.launch(
+        kernel_connected_components.ecl_hook_faces,
+        dim=n_faces,
+        inputs=[faces, parents],
+        device=device,
+    )
+    _launch.launch(
+        kernel_connected_components.ecl_flatten,
+        dim=n_vertices,
+        inputs=[parents, vertex_labels, None],
+        device=device,
     )
     table = odt.empty_2d((n_rows, 3), wp.int32, device=device)
     _launch.launch(

@@ -16,6 +16,7 @@ from typing import Any
 import warp as wp
 
 from ordito.kernels.reduce import peer_counted_add
+from ordito.kernels.triangles import corner_triple
 
 wp.set_module_options({"enable_backward": False})
 
@@ -127,6 +128,18 @@ def ecl_init_parent_edges(edges: wp.array2d[wp.int32], parents: wp.array[wp.int3
     ecl_prehook_pair(parents, edges[e, 0], edges[e, 1])
 
 
+@wp.kernel
+def ecl_init_parent_faces(faces: wp.array[wp.int32], parents: wp.array[wp.int32]) -> None:
+    # ``ecl_init_parent_edges`` over a triangle's edges, formed in the thread from the flat face
+    # buffer: the components are labelled by their smallest vertex whatever the multiplicity and
+    # order of the unions, so the faces' own edges serve without an edge table, and two of a
+    # triangle's three edges already join its corners. ``ecl_hook_faces`` hooks the same two.
+    f = wp.int32(wp.tid())
+    a, b, c = corner_triple(faces, f)
+    ecl_prehook_pair(parents, a, b)
+    ecl_prehook_pair(parents, a, c)
+
+
 # Node count from which a pre-hooked forest is compressed before the hook (``ecl_compress``).
 # Python-scope only: callers compare a node count against it to decide whether to launch.
 ECL_COMPRESS_FROM = 1 << 21
@@ -170,6 +183,17 @@ def ecl_hook_edges(edges: wp.array2d[wp.int32], parents: wp.array[wp.int32]) -> 
     # thread per incident edge rather than one thread walking them all.
     e = wp.int32(wp.tid())
     ecl_hook_pair(parents, edges[e, 0], edges[e, 1])
+
+
+@wp.kernel
+def ecl_hook_faces(faces: wp.array[wp.int32], parents: wp.array[wp.int32]) -> None:
+    # ``ecl_hook_edges`` over the two triangle edges ``ecl_init_parent_faces`` pre-hooked, after it
+    # has finished; the first corner's representative is carried across both.
+    f = wp.int32(wp.tid())
+    # A repeated corner is a self-loop, whose representatives already agree.
+    a, b, c = corner_triple(faces, f)
+    rep_a = ecl_hook_edge(parents, find_representative(parents, a), b)
+    ecl_hook_edge(parents, rep_a, c)
 
 
 @wp.kernel

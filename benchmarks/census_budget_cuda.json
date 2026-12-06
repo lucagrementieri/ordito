@@ -3460,8 +3460,8 @@
  },
  "benchmarks/test_holes.py::test_join_closest_components[open_parts_16-ordito-cuda]": {
   "counts": {
-   "launch": 24,
-   "alloc": 10,
+   "launch": 23,
+   "alloc": 8,
    "memset": 2,
    "d2d": 2,
    "h2d": 1,
@@ -3472,8 +3472,8 @@
  },
  "benchmarks/test_holes.py::test_join_closest_components[open_parts_4-ordito-cuda]": {
   "counts": {
-   "launch": 12,
-   "alloc": 10,
+   "launch": 11,
+   "alloc": 8,
    "memset": 2,
    "d2d": 2,
    "h2d": 1,
@@ -3484,8 +3484,8 @@
  },
  "benchmarks/test_holes.py::test_join_closest_components[open_parts_64-ordito-cuda]": {
   "counts": {
-   "launch": 72,
-   "alloc": 10,
+   "launch": 71,
+   "alloc": 8,
    "memset": 2,
    "d2d": 2,
    "h2d": 1,
