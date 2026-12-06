@@ -22,6 +22,37 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-06
+
+- `parametrization.arap_parametrization_components`: the free ARAP chart of every face-connected
+  component of a mesh in one call, each component's longest boundary loop on its own circle and
+  one set of iterations over the whole mesh, so a mesh of several pieces costs about one
+  `arap_parametrization` call rather than one a piece. Returns the charts in one `uv` array and
+  each vertex's component; a closed component raises a `ValueError` naming it.
+- `parametrization.arap_parametrization(solver="direct")` factors a start it solves on its own
+  at once, instead of trying conjugate gradient first; on scanned charts where the iterative
+  start fails anyway it saves the wasted rounds. The default `"auto"` is unchanged.
+- `arap_parametrization` is faster: its harmonic or Tutte start shares the iterations'
+  factorization, and on CUDA its steps skip a refinement that changed nothing (about a third less
+  time on charts of 60 000 to 120 000 vertices).
+- `holes.refill_region` and `remesh.subdivide_region_to_size` are faster on large meshes: on a
+  mesh of 2^18 faces or more, when the region and the faces around it are at most half the mesh,
+  the Delaunay flips run on that patch alone instead of scanning every edge of the mesh each round
+  (refilling a small patch of a 28 M-face scan takes about half the time it did in 0.6.0). In
+  rare cases the flips settle on a slightly different triangulation of the patch than before;
+  the result is still deterministic.
+- `repair.collapse_small_triangles` and the stitching and filling functions of `ordito.holes`
+  with `method="meshlib"` are faster, the latter where many new faces meet at one vertex.
+- `holes.join_closest_components` treats two pieces that share only a vertex as connected and
+  leaves them as they are. It used to bridge them, and when the closest pair of boundary vertices
+  were the two ends of an edge the patch repeated an existing face reversed, leaving an edge with
+  three faces.
+- `linalg.solve_spd_columns` and `linalg.spd_column_solver` raise a `ValueError` for a
+  right-hand side that is not `(n_rhs, n)` for the matrix, or a solution of another shape. A
+  transposed `(n, 1)` buffer used to be accepted and written past its end, corrupting other
+  arrays.
+- Tested and locked against `warp-lang` 1.20; 1.19 is still supported.
+
 ## [0.6.0] - 2026-12-02
 
 - `ordito.clustering`, one module for clustering. `kmeans` partitions points of any dimension by
@@ -424,7 +455,8 @@ The first public release.
 - Runs on CUDA when available and on Warp's CPU backend otherwise; see
   [Platform support](https://lucagrementieri.github.io/ordito/getting-started/#platform-support).
 
-[Unreleased]: https://github.com/lucagrementieri/ordito/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/lucagrementieri/ordito/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/lucagrementieri/ordito/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/lucagrementieri/ordito/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/lucagrementieri/ordito/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/lucagrementieri/ordito/compare/v0.5.0...v0.5.1
