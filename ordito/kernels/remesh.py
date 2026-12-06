@@ -2169,6 +2169,49 @@ def _delone_flip_wanted(
 
 
 @wp.kernel
+def mark_region_face_vertices(
+    faces: wp.array[wp.int32], region_flags: wp.array[wp.int32], out_mask: wp.array[wp.bool]
+) -> None:
+    # The corners of the flip region's faces, in a zeroed per-vertex mask: the vertices whose
+    # faces a region-scoped flip loop keeps (``remesh._flip_region``). Racing writers all store
+    # ``True``.
+    f = wp.int32(wp.tid())
+    if region_flags[f] == 0:
+        return
+    a, b, c = corner_triple(faces, f)
+    out_mask[a] = True
+    out_mask[b] = True
+    out_mask[c] = True
+
+
+@wp.kernel
+def gather_ring_faces(
+    faces: wp.array[wp.int32],
+    region_flags: wp.array[wp.int32],
+    index: wp.array[wp.int32],
+    out_faces: wp.array[wp.int32],
+    out_flags: wp.array[wp.int32],
+) -> None:
+    # Face ``index[i]``'s corners and region flag as face ``i`` of the scoped flip loop's face
+    # buffer. ``scatter_ring_faces`` writes the corners back.
+    i = wp.int32(wp.tid())
+    f = index[i]
+    a, b, c = corner_triple(faces, f)
+    write_corner_triple(out_faces, i, a, b, c)
+    out_flags[i] = region_flags[f]
+
+
+@wp.kernel
+def scatter_ring_faces(
+    ring_faces: wp.array[wp.int32], index: wp.array[wp.int32], out_faces: wp.array[wp.int32]
+) -> None:
+    # ``gather_ring_faces`` inverted, after the scoped loop flipped some of them.
+    i = wp.int32(wp.tid())
+    a, b, c = corner_triple(ring_faces, i)
+    write_corner_triple(out_faces, index[i], a, b, c)
+
+
+@wp.kernel
 def delone_flip_candidates(
     round_state: wp.array[wp.int32],
     vertices: wp.array[wp.vec3],

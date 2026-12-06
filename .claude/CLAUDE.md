@@ -989,9 +989,3 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
   `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported
   (`marching_cubes(method="openvdb")`, Class A) and whose OpenVDB `meshToLevelSet` band field is
   not. Scoped, with source availability and licensing, in `reference/component-status.md` (16.0b).
-- **`remesh.subdivide_region_to_size`'s flip loop over the whole mesh** (2026-12-06): on lucy's
-  `refill_region` each round still scans every interior edge of the 22 M-face output (candidates
-  18 of 215 ms) and the edge-set adoption every halfedge once (8.6 ms), for a patch of thousands
-  of faces. A flip topology over the region and its one-ring would cut both, but its smaller
-  edge-claim table collides differently, so flips may differ from the whole-mesh loop: an output
-  change for the user to accept. Details in `reference/component-status.md` (flip loop).

@@ -67,6 +67,7 @@ from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import remesh as kernel_remesh
 from ordito.kernels import scatter as kernel_scatter
+from ordito.kernels import selection as kernel_selection
 from ordito.kernels.algorithms import solid as kernel_solid
 from ordito.laplacian import mollify_intrinsic
 
@@ -165,6 +166,15 @@ _FLIP_CAPTURE_FROM_ROUND = 5
 # budget (``_FlipTopology.flips_left``), which the host checks at each readback.
 _FLIP_REPLAYS_PER_READ = 4
 _FLIP_BATCH_ROWS = 1 << 18
+# A region flip pass over a mesh of at least this many faces runs on the faces with a corner in
+# the region only when they are at most ``1 / _SCOPED_FLIP_MAX_SHARE`` of the mesh
+# (``_flip_region``): its rounds then scan the patch's rows, not every row of the mesh, at the
+# price of a mark, a compaction, a gather and a scatter of the patch, and of the whole-mesh
+# topology the next pass would reuse. Scoped over unscoped, CUDA ``refill_region`` and
+# ``subdivide_region_to_size`` over a fifth of the mesh: 1.03-1.09x up to ``sphere_med`` (82 k
+# faces), 0.96-0.97x on ``sphere_large`` and ``dragon``, 0.68x on lucy; over all of it 1.02-1.18x.
+_SCOPED_FLIP_FROM_FACES = 1 << 18
+_SCOPED_FLIP_MAX_SHARE = 2
 
 # The claim table's value at an unclaimed vertex (``kernel_remesh.UNCLAIMED_KEY``), for the host's
 # reset between ``_collapse_pass`` rounds.
@@ -5698,6 +5708,8 @@ def subdivide_region_to_size(
     # The flip pass's working set over ``current_faces``, kept while that buffer lives: its edge
     # sort already is the next pass's ``edges_unique``, and the closing flip pass starts from it.
     topology: _FlipTopology | None = None
+    # Whether the last flip pass's flips ended at their fixpoint (none ran yet).
+    flips_settled = False
     # The last pass's edge grouping, which is of the faces the loop leaves (``return_edges``).
     unique_edges: odt.Array2dInt32 | None = None
     inverse: wp.array[wp.int32] | None = None
@@ -5811,15 +5823,16 @@ def subdivide_region_to_size(
 
         topology = None
         if delaunay:
-            topology = _FlipTopology(current_faces, current_vertices.size)
-            _flip_region_faces(
+            # A large mesh may flip its region's patch alone (``_flip_region``); no topology over
+            # the whole mesh is held then, so the next pass sorts its own edges and settles nothing
+            # ahead.
+            flips_settled, topology = _flip_region(
                 current_vertices,
                 current_faces,
                 region_flags,
                 max_angle_change,
                 max_deviation,
                 8,
-                topology,
                 carried_flags=region_flags if settling is not None else None,
             )
 
@@ -5834,12 +5847,10 @@ def subdivide_region_to_size(
     # Every exit from the loop above follows its grouping and precedes any split, so a pass whose
     # flips ended at their fixpoint left the faces the closing pass would start from: the same
     # predicate over them flips nothing, and the loop's last grouping is already of them.
-    if delaunay and (topology is None or not topology.at_fixpoint):
-        # The closing pass builds the topology it is handed, so one held here outlives it and
-        # carries the sort its edge grouping needs.
-        if return_edges and topology is None:
-            topology = _FlipTopology(current_faces, current_vertices.size)
-        _flip_region_faces(
+    if delaunay and not flips_settled:
+        # The closing pass reuses a topology the loop held, and when it builds one returns it with
+        # the sort its edge grouping needs.
+        _settled, topology = _flip_region(
             current_vertices,
             current_faces,
             region_flags,
@@ -6187,7 +6198,7 @@ def refine_region_to_density(
         current_region = out_region
 
         if region_flags is not None:
-            _flip_region_faces(
+            _flip_region(
                 current_vertices, current_faces, region_flags, max_angle_change, max_deviation, 8
             )
 
@@ -6741,6 +6752,100 @@ def _split_ranked_edges(
     # Whether the caller's refinement loop has another pass to run.
     long_left = bool(read_scalar(face_offsets, n_faces + 1))
     return new_vertices, out_faces.reshape(-1), out_index, long_left
+
+
+def _flip_region(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    region_flags: wp.array[wp.int32],
+    max_angle_change: float | None,
+    max_deviation: float | None,
+    max_iter: int,
+    topology: _FlipTopology | None = None,
+    *,
+    carried_flags: wp.array[wp.int32] | None = None,
+) -> tuple[bool, _FlipTopology | None]:
+    """
+    Run ``_flip_region_faces`` in place; return whether it ended at a fixpoint, and its topology.
+
+    From ``_SCOPED_FLIP_FROM_FACES`` faces, when the faces with a corner in the region are at most
+    ``1 / _SCOPED_FLIP_MAX_SHARE`` of the mesh, the loop runs on them alone, gathered into a buffer
+    of their own and scattered back, and no topology comes back. A candidate needs both its faces
+    in the region, so every candidate row is there with both its faces, and so is every edge at a
+    region vertex, which is every edge the duplicate-edge guard can ask about (a new diagonal joins
+    two apexes of region faces). The rows differ from the whole mesh's only at the patch's rim,
+    between faces outside the region, which never flip. The claims rank by the same edge keys, but
+    the patch's smaller edge-claim table collides elsewhere than the mesh's, so a flip may wait a
+    round it would not have waited and the loop may settle on other flips.
+
+    Otherwise the loop runs over the whole mesh on ``topology`` (a fresh one when ``None``) and
+    returns it; ``carried_flags`` is ``_flip_region_faces``'.
+    """
+    device = faces.device
+    n_faces = faces.size // 3
+    if n_faces >= _SCOPED_FLIP_FROM_FACES:
+        vertex_mask = _launch.zeros(vertices.size, dtype=wp.bool, device=device)
+        _launch.launch(
+            kernel_remesh.mark_region_face_vertices,
+            dim=n_faces,
+            inputs=[faces, region_flags],
+            outputs=[vertex_mask],
+            device=device,
+        )
+        flags = _launch.empty(n_faces, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_selection.face_flags_from_vertex_mask,
+            dim=n_faces,
+            inputs=[faces, vertex_mask, False],
+            outputs=[flags],
+            device=device,
+        )
+        # The count is read back with the indices; it sizes the patch and decides the scope.
+        index = od.array.flatnonzero_in_place(flags)
+        n_ring = index.size
+        if n_ring == 0:
+            return True, None
+        if n_ring * _SCOPED_FLIP_MAX_SHARE <= n_faces:
+            ring_faces, ring_flags = _launch.carve(wp.int32, [3 * n_ring, n_ring], device)
+            _launch.launch(
+                kernel_remesh.gather_ring_faces,
+                dim=n_ring,
+                inputs=[faces, region_flags, index],
+                outputs=[ring_faces, ring_flags],
+                device=device,
+            )
+            ring_topology = _FlipTopology(ring_faces, vertices.size)
+            flips = _flip_region_faces(
+                vertices,
+                ring_faces,
+                ring_flags,
+                max_angle_change,
+                max_deviation,
+                max_iter,
+                ring_topology,
+            )
+            if flips > 0:
+                _launch.launch(
+                    kernel_remesh.scatter_ring_faces,
+                    dim=n_ring,
+                    inputs=[ring_faces, index],
+                    outputs=[faces],
+                    device=device,
+                )
+            return ring_topology.at_fixpoint, None
+    if topology is None:
+        topology = _FlipTopology(faces, vertices.size)
+    _flip_region_faces(
+        vertices,
+        faces,
+        region_flags,
+        max_angle_change,
+        max_deviation,
+        max_iter,
+        topology,
+        carried_flags=carried_flags,
+    )
+    return topology.at_fixpoint, topology
 
 
 def _flip_region_faces(

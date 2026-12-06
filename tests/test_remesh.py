@@ -1338,6 +1338,80 @@ def test_subdivide_region_to_size_carried_flip_verdicts_change_nothing(
         assert np.array_equal(carried_wp.numpy(), plain_wp.numpy())
 
 
+@pytest.mark.parametrize("fraction", [0.5, 0.35])
+def test_subdivide_region_to_size_scoped_flips_match_the_whole_mesh(
+    device: str, monkeypatch: pytest.MonkeyPatch, fraction: float
+) -> None:
+    """
+    Ordito against ordito: flipping on the region's patch alone gives the whole-mesh loop's result.
+
+    Large meshes run the flip passes on the faces with a corner in the region
+    (``remesh._flip_region``); with the size and share gates lowered a jittered sphere takes that
+    path, and the same call with the size gate out of reach is the oracle. Skipping the scatter
+    changes the result here, and scattering the patch to shifted slots breaks the mesh the next
+    pass reads. The two may differ where the patch's smaller edge-claim table collides and the
+    mesh's does not, which these inputs do not reach. The one-ring the duplicate-edge guard reads
+    is the next test's.
+    """
+    vertices_np, faces_np = (
+        array.numpy() for array in od.creation.icosphere(subdivisions=5, device="cpu")
+    )
+    vertices_np = vertices_np + np.random.default_rng(5).normal(scale=0.004, size=vertices_np.shape)
+    vertices, faces = numpy_to_warp(vertices_np, faces_np.reshape(-1, 3), device)
+    centroid_x = vertices_np[faces_np.reshape(-1, 3), 0].mean(axis=1)
+    region = wp.array(centroid_x < np.quantile(centroid_x, 0.25), dtype=wp.bool, device=device)
+    max_edge = fraction * float(od.edges.mean_unique_edge_length(vertices, faces))
+
+    flip_region = od.remesh._flip_region
+    scoped_passes: list[bool] = []
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        settled, topology = flip_region(*args, **kwargs)
+        scoped_passes.append(topology is None)
+        return settled, topology
+
+    monkeypatch.setattr(od.remesh, "_flip_region", recording)
+    # The refined region outgrows half the mesh, so the share gate is lowered with the size gate.
+    monkeypatch.setattr(od.remesh, "_SCOPED_FLIP_FROM_FACES", 0)
+    monkeypatch.setattr(od.remesh, "_SCOPED_FLIP_MAX_SHARE", 1)
+    scoped = od.remesh.subdivide_region_to_size(vertices, faces, region, max_edge)
+    assert scoped_passes
+    assert all(scoped_passes)
+    monkeypatch.setattr(od.remesh, "_SCOPED_FLIP_FROM_FACES", 1 << 62)
+    plain = od.remesh.subdivide_region_to_size(vertices, faces, region, max_edge)
+    assert not any(scoped_passes[-1:])
+    for scoped_wp, plain_wp in zip(scoped, plain, strict=True):
+        assert np.array_equal(scoped_wp.numpy(), plain_wp.numpy())
+
+
+def test_flip_region_scoped_sees_edges_outside_the_region(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: the scoped flip loop keeps the one-ring its duplicate-edge guard reads.
+
+    Two region faces of a flat tetrahedron want their shared edge flipped, but the new diagonal is
+    already the edge the other two faces share, so the whole-mesh loop leaves the mesh as it is.
+    The scoped loop (``remesh._flip_region``, size and share gates lowered) must too: gathering the
+    two region faces alone hides that edge from the guard, and the flip then doubles both faces.
+    """
+    vertices_np = np.array([[-1, 0, 0], [0, 0.2, 0.1], [1, 0, 0], [0, -0.2, 0.1]], np.float32)
+    faces_np = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]], np.int32)
+    flags = wp.array(np.array([1, 1, 0, 0], np.int32), device=device)
+    flip_region = od.remesh._flip_region
+    monkeypatch.setattr(od.remesh, "_SCOPED_FLIP_MAX_SHARE", 1)
+    results: list[np.ndarray] = []
+    for gate, scoped in ((0, True), (1 << 62, False)):
+        monkeypatch.setattr(od.remesh, "_SCOPED_FLIP_FROM_FACES", gate)
+        vertices, faces = numpy_to_warp(vertices_np, faces_np, device)
+        settled, topology = flip_region(vertices, faces, flags, None, None, 8)
+        assert settled
+        assert (topology is None) == scoped
+        results.append(faces.numpy())
+    assert np.array_equal(results[0], faces_np.reshape(-1))
+    assert np.array_equal(results[1], faces_np.reshape(-1))
+
+
 def _referenced_mesh(
     vertices_np: np.ndarray, faces_np: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
