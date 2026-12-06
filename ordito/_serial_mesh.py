@@ -581,6 +581,8 @@ def _build_face_by_face(tris_np: np.ndarray, n_vertices: int) -> Topology:
     """
     tris = [(int(r[0]), int(r[1]), int(r[2])) for r in tris_np]
     n = len(tris)
+    corners_np = tris_np[tris_np >= 0]
+    indexed = corners_np.size > 0 and int(np.bincount(corners_np).max()) >= _INDEXED_BUILD_VALENCE
     n_parts = min((n + _TRIANGLES_PER_PART - 1) // _TRIANGLES_PER_PART, _MAX_PARTS)
     if n_parts > 1:
         # Build by parts of whole vertex ranges, then link the triangles between them.
@@ -609,7 +611,7 @@ def _build_face_by_face(tris_np: np.ndarray, n_vertices: int) -> Topology:
             if local:
                 sub.edge_per_vertex = [-1] * (max(max(t) for t in local) + 1)
                 sub.edge_per_face = [-1] * len(local)
-                rem = _add_triangles(sub, local, range(len(local)), shift=0)
+                rem = _add_triangles(sub, local, range(len(local)), shift=0, indexed=indexed)
             parts.append((sub, fmap, vmap, rem))
 
         topology = Topology()
@@ -630,31 +632,46 @@ def _build_face_by_face(tris_np: np.ndarray, n_vertices: int) -> Topology:
             topology.lft.extend(fmap[f] if f >= 0 else -1 for f in sub.lft)
             for f in rem:
                 region[fmap[f]] = True
-        _add_triangles(topology, tris, [f for f in range(n) if region[f]], shift=0)
+        _add_triangles(topology, tris, [f for f in range(n) if region[f]], shift=0, indexed=indexed)
         return topology
     topology = Topology()
     topology.edge_per_vertex = [-1] * max(n_vertices, max(max(t) for t in tris) + 1)
     topology.edge_per_face = [-1] * n
-    _add_triangles(topology, tris, range(n), shift=0)
+    _add_triangles(topology, tris, range(n), shift=0, indexed=indexed)
     return topology
 
 
 def _add_triangles(
-    topology: Topology, tris: Sequence[tuple[int, int, int]], order: Sequence[int], shift: int
+    topology: Topology,
+    tris: Sequence[tuple[int, int, int]],
+    order: Sequence[int],
+    shift: int,
+    *,
+    indexed: bool = False,
 ) -> list[int]:
     """
     Link triangles ``order`` in passes until a pass places none; return the ones never placed.
 
     A triangle whose placement is ambiguous now waits for a later pass; a degenerate or
-    non-manifold one is dropped.
+    non-manifold one is dropped. ``indexed`` keeps the finished edges in an index for
+    ``_open_edge``, for a triangle list with a vertex of high valence; the topology is the same.
     """
     active = list(order)
     bad: list[int] = []
+    # Every finished edge by its undirected key, so ``_open_edge`` need not walk a vertex's ring: a
+    # fan's hub has every face's edge in it, and the walks made a fan of ``k`` faces cost ``k^2``.
+    edge_index: dict[tuple[int, int], int] | None = None
+    if indexed:
+        edge_index = {}
+        org = topology.org
+        for e in range(0, len(org), 2):
+            if org[e] >= 0 and org[e + 1] >= 0:
+                _index_edge(edge_index, org[e], org[e + 1], e)
     while True:
         placed = 0
         waiting: list[int] = []
         for f in active:
-            result = _add_face(topology, f + shift, tris[f])
+            result = _add_face(topology, f + shift, tris[f], edge_index)
             if result == _TRY_LATER:
                 waiting.append(f)
             elif result == _ADDED:
@@ -669,9 +686,38 @@ def _add_triangles(
 
 _ADDED, _TRY_LATER, _FAILED = 0, 1, 2
 
+# The vertex valence from which ``_build_face_by_face`` indexes its edges. Below it a ring walk is a
+# few steps, and keeping the index cost the fills and refills of low-valence meshes 1.01-1.07x.
+_INDEXED_BUILD_VALENCE = 64
 
-def _open_edge(topology: Topology, o: int, d: int) -> int:
-    """Find a half-edge from ``o`` to ``d`` with no left face, else ``-1``."""
+# ``_add_triangles``' edge index entry for a key that two or more edges share.
+_SHARED_EDGE = -2
+
+
+def _index_edge(edge_index: dict[tuple[int, int], int], a: int, b: int, e: int) -> None:
+    """Record edge ``e`` (its even half-edge) under the undirected key of ``a`` and ``b``."""
+    key = (a, b) if a < b else (b, a)
+    edge_index[key] = _SHARED_EDGE if key in edge_index else e
+
+
+def _open_edge(
+    topology: Topology, o: int, d: int, edge_index: dict[tuple[int, int], int] | None = None
+) -> int:
+    """
+    Find a half-edge from ``o`` to ``d`` with no left face, else ``-1``.
+
+    ``edge_index`` holds every finished edge of a topology under construction. With it, a key no
+    edge has is answered at once, and a key one edge has by that edge: a vertex's half-edges form
+    one ring, so the walk below would reach that one edge, and only it. A key several edges share
+    takes the walk, which finds the first in ring order.
+    """
+    if edge_index is not None:
+        e = edge_index.get((o, d) if o < d else (d, o), -1)
+        if e == -1:
+            return -1
+        if e != _SHARED_EDGE:
+            h = e if topology.org[e] == o else e ^ 1
+            return h if topology.lft[h] < 0 else -1
     e0 = topology.edge_per_vertex[o]
     if e0 < 0:
         return -1
@@ -702,8 +748,18 @@ def _single_gap(topology: Topology, a: int) -> int:
     return eh
 
 
-def _add_face(topology: Topology, face: int, verts: tuple[int, int, int]) -> int:
-    """Link one triangle into the open edges and gaps around its vertices, if unambiguous."""
+def _add_face(
+    topology: Topology,
+    face: int,
+    verts: tuple[int, int, int],
+    edge_index: dict[tuple[int, int], int] | None = None,
+) -> int:
+    """
+    Link one triangle into the open edges and gaps around its vertices, if unambiguous.
+
+    ``edge_index`` is ``_add_triangles``' index of the finished edges, which a placed triangle's
+    new edges join.
+    """
     if len(set(verts)) < 3:
         return _FAILED
     epv = topology.edge_per_vertex
@@ -715,7 +771,7 @@ def _add_face(topology: Topology, face: int, verts: tuple[int, int, int]) -> int
             simple[i] = True
             continue
         i1 = (i + 1) % 3
-        edges[i] = _open_edge(topology, verts[i], verts[i1])
+        edges[i] = _open_edge(topology, verts[i], verts[i1], edge_index)
         if edges[i] >= 0:
             simple[i] = True
             simple[i1] = True
@@ -727,9 +783,11 @@ def _add_face(topology: Topology, face: int, verts: tuple[int, int, int]) -> int
             gaps[i] = _single_gap(topology, verts[i])
             if gaps[i] < 0:
                 return _TRY_LATER
+    made = [False, False, False]
     for i in range(3):
         if edges[i] < 0:
             edges[i] = topology.make_edge()
+            made[i] = True
     for i in range(3):
         i2 = (i + 2) % 3
         if topology.org[edges[i]] == verts[i] and topology.org[edges[i2] ^ 1] == verts[i]:
@@ -739,6 +797,10 @@ def _add_face(topology: Topology, face: int, verts: tuple[int, int, int]) -> int
         topology.splice(edges[i], topology.prv[edges[i2] ^ 1])
         topology.set_org(edges[i], verts[i])
     topology.set_left(edges[0], face)
+    if edge_index is not None:
+        for i in range(3):
+            if made[i]:
+                _index_edge(edge_index, verts[i], verts[(i + 1) % 3], edges[i])
     return _ADDED
 
 

@@ -40,6 +40,17 @@ def _shuffled(faces_np: np.ndarray) -> np.ndarray:
     return faces_np[np.random.default_rng(7).permutation(faces_np.shape[0])]
 
 
+def _fan_faces(n_rim: int) -> np.ndarray:
+    """Return a closed fan of ``n_rim`` triangles about vertex ``n_rim``, a hub of that valence."""
+    ring = np.arange(n_rim, dtype=np.int64)
+    return np.stack([np.full(n_rim, n_rim), ring, np.roll(ring, -1)], axis=1)
+
+
+def _with_twin_edge(faces_np: np.ndarray) -> np.ndarray:
+    """Add a triangle using the first face's first edge the same way, which both builders skip."""
+    return np.vstack([faces_np, [faces_np[0, 0], faces_np[0, 1], faces_np.max() + 1]])
+
+
 # The builder's three forms, by size and manifoldness: under 8 192 triangles, face at a time; from
 # there a manifold list numbered by corners (closed, and open with a skipped degenerate face); a
 # non-manifold one face at a time again, in one part below 32 768 triangles and by vertex-range
@@ -53,6 +64,9 @@ def _shuffled(faces_np: np.ndarray) -> np.ndarray:
         pytest.param(_with_fin(_icosphere_faces(5)), id="non-manifold"),
         pytest.param(_with_fin(_icosphere_faces(6)), id="partitioned"),
         pytest.param(_shuffled(_with_fin(_icosphere_faces(6))), id="partitioned-shuffled"),
+        pytest.param(_fan_faces(1024), id="hub"),
+        pytest.param(_shuffled(_fan_faces(1024)), id="hub-shuffled"),
+        pytest.param(_with_twin_edge(_fan_faces(1024)), id="hub-twin-edge"),
     ],
 )
 def test_build_numbers_edges_as_meshlib(faces_np: np.ndarray) -> None:
@@ -62,6 +76,8 @@ def test_build_numbers_edges_as_meshlib(faces_np: np.ndarray) -> None:
     Every tie the ``method="meshlib"`` options break (a split queue's, a band search's) reads
     edge ids, so the builder must number edges, link rings and pick each vertex's and face's edge
     exactly as MeshLib does, for each of its builders. The non-manifold fin is left out by both.
+    The hubs take the face-at-a-time builder's edge index (``_INDEXED_BUILD_VALENCE``); on the
+    twin edge it finds the edge already faced that way, and both skip the triangle.
     """
     topology_ml = mm.topologyFromTriangles(numpy_to_meshlib_triangulation(faces_np))
     records_ml = meshlib_topology_to_numpy(topology_ml)
