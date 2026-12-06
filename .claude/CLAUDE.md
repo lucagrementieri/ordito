@@ -989,3 +989,11 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
   `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported
   (`marching_cubes(method="openvdb")`, Class A) and whose OpenVDB `meshToLevelSet` band field is
   not. Scoped, with source availability and licensing, in `reference/component-status.md` (16.0b).
+- **Edge tables built only for a labelling** (2026-12-06, from the `holes` sweep): `boolean`'s
+  `unbroken_edge_rows`, `reconstruction`'s `contested_row_edges` and `repair`'s
+  `small_triangle_collapse_edges` pairs each write an `(m, 2)` table that
+  `connected_component_labels_from_edges` only hooks; forming the edges in a pre-hook and a hook
+  kernel, as `kernels/algorithms/connected_components.ecl_init_parent_faces` does, drops the
+  table and its allocation. Not priced; outside that sweep's scope.
+- **`remesh.subdivide_region_to_size`'s flip loop** (2026-12-06): 135 of `refill_region`'s 288 ms
+  on lucy (refined), over the patch, a readback a round. Not examined.
