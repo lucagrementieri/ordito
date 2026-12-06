@@ -19028,6 +19028,8 @@ pipeline's output into a <strong>single</strong> solid rather than several. Wher
 edges the caller names and <a class="autorefs autorefs-internal" title="stitch_loops" href="./#ordito.holes.stitch_loops"><code>stitch_loops</code></a> consumes two complete
 rims, this answers <em>"these are several open shells; make them one"</em> -- which no other entry
 point here does, because the question it has to settle first is <em>which</em> pieces to join.</p>
+<p>A component here is a set of faces connected through shared <strong>vertices</strong>, so two pieces that
+touch at a single vertex (a bowtie) are already one component and are not bridged.</p>
 <p>The rule is greedy nearest-link agglomeration, i.e. Kruskal over the components with the
 distance between their boundary vertices as the edge weight: take the globally closest pair of
 boundary vertices belonging to different components, bridge it, and repeat while a cross-
@@ -19409,7 +19411,10 @@ one bridge welds them into a single component:</p>
 <span class="normal">5179</span>
 <span class="normal">5180</span>
 <span class="normal">5181</span>
-<span class="normal">5182</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">join_closest_components</span><span class="p">(</span>
+<span class="normal">5182</span>
+<span class="normal">5183</span>
+<span class="normal">5184</span>
+<span class="normal">5185</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">join_closest_components</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -19425,6 +19430,9 @@ one bridge welds them into a single component:</p>
 <span class="sd">    edges the caller names and [`stitch_loops`][ordito.holes.stitch_loops] consumes two complete</span>
 <span class="sd">    rims, this answers *"these are several open shells; make them one"* -- which no other entry</span>
 <span class="sd">    point here does, because the question it has to settle first is *which* pieces to join.</span>
+
+<span class="sd">    A component here is a set of faces connected through shared **vertices**, so two pieces that</span>
+<span class="sd">    touch at a single vertex (a bowtie) are already one component and are not bridged.</span>
 
 <span class="sd">    The rule is greedy nearest-link agglomeration, i.e. Kruskal over the components with the</span>
 <span class="sd">    distance between their boundary vertices as the edge weight: take the globally closest pair of</span>

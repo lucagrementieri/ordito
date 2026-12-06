@@ -8236,7 +8236,7 @@ selected vertex:</p>
         <span class="n">n_faces</span> <span class="o">=</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span>
         <span class="k">if</span> <span class="n">n_faces</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
             <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-                <span class="n">kernel_selection</span><span class="o">.</span><span class="n">prehook_face_edges</span><span class="p">,</span>
+                <span class="n">kernel_connected_components</span><span class="o">.</span><span class="n">ecl_init_parent_faces</span><span class="p">,</span>
                 <span class="n">dim</span><span class="o">=</span><span class="n">n_faces</span><span class="p">,</span>
                 <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">faces</span><span class="p">,</span> <span class="n">parents</span><span class="p">],</span>
                 <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
@@ -8249,7 +8249,7 @@ selected vertex:</p>
                     <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
                 <span class="p">)</span>
             <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-                <span class="n">kernel_selection</span><span class="o">.</span><span class="n">hook_face_edges</span><span class="p">,</span>
+                <span class="n">kernel_connected_components</span><span class="o">.</span><span class="n">ecl_hook_faces</span><span class="p">,</span>
                 <span class="n">dim</span><span class="o">=</span><span class="n">n_faces</span><span class="p">,</span>
                 <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">faces</span><span class="p">,</span> <span class="n">parents</span><span class="p">],</span>
                 <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
