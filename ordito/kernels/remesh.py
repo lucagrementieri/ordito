@@ -1641,39 +1641,75 @@ def emit_flip_topology(
 
 
 @wp.func
+def new_diagonal_claim_slot(
+    quad: wp.array2d[wp.int32], key_base: wp.uint64, edge_claim_mask: wp.int32, k: wp.int32
+) -> wp.int32:
+    # The edge-claim slot of candidate ``k``'s new diagonal ``b-d``: the one address ``claim_flips``
+    # writes and ``commit_flips_at`` reads it back from, so the two cannot disagree on it.
+    return hash_slot(pack_edge_key(quad[k, 1], quad[k, 3], key_base), edge_claim_mask)
+
+
+@wp.func
 def refresh_flip_row(
     faces: wp.array[wp.int32],
     row_halfedges: wp.array2d[wp.int32],
+    flip: wp.array[wp.bool],
+    quad: wp.array2d[wp.int32],
+    key_base: wp.uint64,
+    edge_claim_mask: wp.int32,
     k: wp.int32,
-    stride: wp.int32,
+    rewrite: wp.bool,
     out_adjacency: wp.array2d[wp.int32],
     out_adjacency_edges: wp.array2d[wp.int32],
     out_unshared: wp.array2d[wp.int32],
     out_face_claim: wp.array[wp.uint64],
     out_edge_claim: wp.array[wp.uint64],
 ) -> None:
-    # Row ``k`` of the flip tables again, from the halfedges ``commit_flips`` kept current: the row
+    # Row ``k`` of the flip tables again, when ``rewrite`` says it may have moved
+    # (``flip_row_moved``), from the halfedges ``commit_flips`` kept current: the row
     # ``emit_flip_topology`` would write after a full regroup, except that each edge keeps the row
     # it had instead of moving to its new key's rank -- which the flip loop does not depend on,
     # since ``claim_flips`` ranks candidates by key rather than by row.
     #
     # Also re-arms the next round's two claim tables, which this round's commit was the last to
-    # read and the next round's candidates never read: two memsets fewer per round, the launch's
-    # ``stride`` threads striding over tables longer than their count.
-    for f in range(k, out_face_claim.shape[0], stride):
-        out_face_claim[f] = UINT64_MAX_CONSTANT
-    for s in range(k, out_edge_claim.shape[0], stride):
-        out_edge_claim[s] = UINT64_MAX_CONSTANT
-    if k < row_halfedges.shape[0]:
-        write_flip_row(
-            faces,
-            row_halfedges[k, 0],
-            row_halfedges[k, 1],
-            k,
-            out_adjacency,
-            out_adjacency_edges,
-            out_unshared,
+    # read and the next round's candidates never read: a candidate's row resets the three slots
+    # its claim wrote (``claim_flips_at``: its two faces, read off the row before it is rewritten,
+    # and its new diagonal's slot), which are the only slots the round moved off the unclaimed
+    # key. Filling both tables whole instead wrote 16 bytes a face and 32 a row each round, most
+    # of a refresh on a large mesh with a small region.
+    if k >= row_halfedges.shape[0]:
+        return
+    if flip[k]:
+        out_face_claim[out_adjacency[k, 0]] = UINT64_MAX_CONSTANT
+        out_face_claim[out_adjacency[k, 1]] = UINT64_MAX_CONSTANT
+        out_edge_claim[new_diagonal_claim_slot(quad, key_base, edge_claim_mask, k)] = (
+            UINT64_MAX_CONSTANT
         )
+    if not rewrite:
+        return
+    write_flip_row(
+        faces,
+        row_halfedges[k, 0],
+        row_halfedges[k, 1],
+        k,
+        out_adjacency,
+        out_adjacency_edges,
+        out_unshared,
+    )
+
+
+@wp.func
+def flip_row_moved(
+    settled: wp.array[wp.int32], row_halfedges: wp.array2d[wp.int32], k: wp.int32
+) -> wp.bool:
+    # Whether this round's commits may have moved row ``k``: every row a commit moves (each row
+    # with a halfedge in the two faces it rewrites) leaves the commit unsettled
+    # (``clear_moved_flip_rows``), so a settled row reads what it read. An unsettled row that did
+    # not move is rewritten as it was, which is harmless. With no states (empty ``settled``) every
+    # row is rewritten.
+    if settled.shape[0] == 0 or k >= row_halfedges.shape[0]:
+        return True
+    return settled[k] == 0
 
 
 @wp.kernel
@@ -1681,6 +1717,11 @@ def refresh_flip_rows(
     round_state: wp.array[wp.int32],
     faces: wp.array[wp.int32],
     row_halfedges: wp.array2d[wp.int32],
+    flip: wp.array[wp.bool],
+    quad: wp.array2d[wp.int32],
+    key_base: wp.uint64,
+    edge_claim_mask: wp.int32,
+    settled: wp.array[wp.int32],
     out_adjacency: wp.array2d[wp.int32],
     out_adjacency_edges: wp.array2d[wp.int32],
     out_unshared: wp.array2d[wp.int32],
@@ -1708,8 +1749,12 @@ def refresh_flip_rows(
     refresh_flip_row(
         faces,
         row_halfedges,
+        flip,
+        quad,
+        key_base,
+        edge_claim_mask,
         k,
-        row_halfedges.shape[0],
+        flip_row_moved(settled, row_halfedges, k),
         out_adjacency,
         out_adjacency_edges,
         out_unshared,
@@ -1723,7 +1768,10 @@ def adopt_flip_edge_set(
     faces: wp.array[wp.int32],
     halfedge_row: wp.array[wp.int32],
     row_halfedges: wp.array2d[wp.int32],
+    flip: wp.array[wp.bool],
+    quad: wp.array2d[wp.int32],
     base: wp.uint64,
+    edge_claim_mask: wp.int32,
     edge_set_mask: wp.int32,
     edge_set: wp.array[wp.uint64],
     out_adjacency: wp.array2d[wp.int32],
@@ -1748,8 +1796,12 @@ def adopt_flip_edge_set(
     refresh_flip_row(
         faces,
         row_halfedges,
+        flip,
+        quad,
+        base,
+        edge_claim_mask,
         h,
-        halfedge_row.shape[0],
+        True,
         out_adjacency,
         out_adjacency_edges,
         out_unshared,
@@ -1794,53 +1846,39 @@ def edge_key_exists(
 
 @wp.func
 def flip_row_settled(
-    round_state: wp.array[wp.int32],
-    settled: wp.array[wp.int32],
-    adjacency: wp.array2d[wp.int32],
-    k: wp.int32,
+    round_state: wp.array[wp.int32], settled: wp.array[wp.int32], k: wp.int32
 ) -> wp.bool:
     # Whether row ``k``'s last verdict still holds: it was a final "no" (``settle_flip_row``) and
-    # no commit has rewritten either of its faces since. A geometric predicate reads only the
-    # row's two faces, the fixed positions and the region, so with neither face rewritten it would
-    # answer the same: the rounds after a call's first re-test only the rows a flip touched.
+    # no commit has rewritten either of its faces since (a commit unsettles every row of the two
+    # faces it rewrites, ``clear_moved_flip_rows``). A geometric predicate reads only the row's two
+    # faces, the fixed positions and the region, so with neither face rewritten it would answer the
+    # same: the rounds after a call's first re-test only the rows a flip touched.
     #
-    # ``settled`` is ``_FlipTopology.settled``: a state a row in its first ``m`` entries, then a
-    # stamp a face (``stamp_flipped_faces``). Nothing in it is filled: a round before any commit of
-    # the loop (a zero flip total: the first, since a round that commits nothing ends the loop)
-    # reads none of it, and writes every row's state and clears the stamps of every face a row
-    # names (``settle_flip_row``); a build inside the loop clears the rows. Empty, nothing is
-    # settled.
+    # ``settled`` is ``_FlipTopology.settled``, a state a row. Nothing in it is filled: a round
+    # before any commit of the loop (a zero flip total: the first, since a round that commits
+    # nothing ends the loop) reads none of it and writes every row's state; a build inside the
+    # loop clears the rows. Empty, nothing is settled.
     if settled.shape[0] == 0 or round_state[FLIP_TOTAL] == 0:
         return False
-    row_state = settled[k]
-    if row_state == 0:
-        return False
-    m = adjacency.shape[0]
-    return settled[m + adjacency[k, 0]] < row_state and settled[m + adjacency[k, 1]] < row_state
+    return settled[k] != 0
 
 
 @wp.func
 def settle_flip_row(
     round_state: wp.array[wp.int32],
     settled: wp.array[wp.int32],
-    adjacency: wp.array2d[wp.int32],
     a: wp.int32,
     wanted: wp.bool,
     k: wp.int32,
 ) -> None:
     # Record row ``k``'s verdict for ``flip_row_settled``: settled when it is a final "no" (not
     # wanted and not rejected by the duplicate-edge guard), at the flip total this round started
-    # from plus one, which every commit before this round stamped below and every commit from it on
-    # stamps at or above; ``0`` otherwise. The loop's first round, before any commit, also clears
-    # its two faces' stamps (every row's thread writes the same zero).
+    # from plus one, any nonzero state; ``0`` otherwise.
     if settled.shape[0] == 0:
         return
-    total = round_state[FLIP_TOTAL]
-    if total == 0:
-        m = adjacency.shape[0]
-        settled[m + adjacency[k, 0]] = wp.int32(0)
-        settled[m + adjacency[k, 1]] = wp.int32(0)
-    settled[k] = wp.where(wanted or a == FLIP_QUAD_DUPLICATE, wp.int32(0), total + 1)
+    settled[k] = wp.where(
+        wanted or a == FLIP_QUAD_DUPLICATE, wp.int32(0), round_state[FLIP_TOTAL] + 1
+    )
 
 
 @wp.func
@@ -2158,7 +2196,7 @@ def delone_flip_candidates(
     if flip_round_idle(round_state):
         return
     out_flip[k] = wp.bool(False)
-    if flip_row_settled(round_state, settled, adjacency, k):
+    if flip_row_settled(round_state, settled, k):
         return
     # Row ``k``'s verdict was settled before this flip loop began when, in its first round (a zero
     # flip total), both its faces carry ``REGION_FLIP_SETTLED`` in ``carried_flags``. Such a face is
@@ -2169,7 +2207,7 @@ def delone_flip_candidates(
         if (carried_flags[adjacency[k, 0]] & REGION_FLIP_SETTLED) != 0 and (
             carried_flags[adjacency[k, 1]] & REGION_FLIP_SETTLED
         ) != 0:
-            settle_flip_row(round_state, settled, adjacency, wp.int32(-1), wp.bool(False), k)
+            settle_flip_row(round_state, settled, wp.int32(-1), wp.bool(False), k)
             return
     a, b, c, d = _resolve_flip_quad_in_region(
         faces,
@@ -2190,7 +2228,7 @@ def delone_flip_candidates(
             vertices, a, b, c, d, max_angle_change, max_deviation_sq, critical_aspect, criterion
         )
     out_flip[k] = wanted
-    settle_flip_row(round_state, settled, adjacency, a, wanted, k)
+    settle_flip_row(round_state, settled, a, wanted, k)
 
 
 @wp.kernel
@@ -2213,7 +2251,7 @@ def incircle_flip_candidates(
     if flip_round_idle(round_state):
         return
     out_flip[k] = wp.bool(False)
-    if flip_row_settled(round_state, settled, adjacency, k):
+    if flip_row_settled(round_state, settled, k):
         return
     f0 = adjacency[k, 0]
     a, b, c, d = _resolve_flip_quad_guarded(
@@ -2253,7 +2291,7 @@ def incircle_flip_candidates(
             )
             wanted = incircle > wp.float64(0.0)
     out_flip[k] = wanted
-    settle_flip_row(round_state, settled, adjacency, a, wanted, k)
+    settle_flip_row(round_state, settled, a, wanted, k)
 
 
 @wp.func
@@ -2265,15 +2303,6 @@ def flip_priority(
     # smallest row index there -- the claims pick the same winners whether or not the rows have
     # been regrouped since, which is what lets the flip loop keep its rows across rounds.
     return pack_edge_key(adjacency_edges[k, 0], adjacency_edges[k, 1], key_base)
-
-
-@wp.func
-def new_diagonal_claim_slot(
-    quad: wp.array2d[wp.int32], key_base: wp.uint64, edge_claim_mask: wp.int32, k: wp.int32
-) -> wp.int32:
-    # The edge-claim slot of candidate ``k``'s new diagonal ``b-d``: the one address ``claim_flips``
-    # writes and ``commit_flips_at`` reads it back from, so the two cannot disagree on it.
-    return hash_slot(pack_edge_key(quad[k, 1], quad[k, 3], key_base), edge_claim_mask)
 
 
 @wp.func
@@ -2380,16 +2409,29 @@ def move_row_halfedge(
 
 
 @wp.func
-def stamp_flipped_faces(
-    settled: wp.array[wp.int32], m: wp.int32, f0: wp.int32, f1: wp.int32, slot: wp.int32
+def clear_moved_flip_rows(
+    settled: wp.array[wp.int32],
+    k: wp.int32,
+    row_ab: wp.int32,
+    row_da: wp.int32,
+    row_cd: wp.int32,
+    row_bc: wp.int32,
 ) -> None:
-    # Mark the two faces a flip rewrote as rewritten at flip total ``slot + 1`` (``slot`` is the
-    # flip's place in the running total), in the face half of ``settled`` past its ``m`` rows; see
-    # ``flip_row_settled``. Empty, nothing is stamped.
+    # Unsettle the rows a flip moved: its own and its quad's four sides (``-1`` for a side with no
+    # row), every row with a halfedge in the two faces it rewrote, whose verdicts and tables no
+    # longer stand (``flip_row_settled``, ``flip_row_moved``). Two flips sharing a side write the
+    # same zero. Empty, nothing is cleared.
     if settled.shape[0] == 0:
         return
-    settled[m + f0] = slot + 1
-    settled[m + f1] = slot + 1
+    settled[k] = wp.int32(0)
+    if row_ab >= 0:
+        settled[row_ab] = wp.int32(0)
+    if row_da >= 0:
+        settled[row_da] = wp.int32(0)
+    if row_cd >= 0:
+        settled[row_cd] = wp.int32(0)
+    if row_bc >= 0:
+        settled[row_bc] = wp.int32(0)
 
 
 @wp.func
@@ -2425,8 +2467,8 @@ def commit_flips_at(
     # them into ``(a, b, d)`` and ``(c, d, b)``. Each side edge keeps its row but changes halfedge:
     # ``a-b`` and ``b-c`` were ``f1``'s, ``c-d`` and ``d-a`` ``f0``'s, and afterwards ``a-b`` and
     # ``d-a`` are ``f0``'s, ``c-d`` and ``b-c`` ``f1``'s. Shared by ``commit_flips`` (a thread a
-    # row) and ``claim_and_commit_flips``. Both faces are stamped in ``settled`` with the flip's
-    # place in the running total (``stamp_flipped_faces``).
+    # row) and ``claim_and_commit_flips``. The rows it moves are unsettled
+    # (``clear_moved_flip_rows``).
     #
     # A row commits only when it won every claim ``claim_flips`` wrote: both its faces and the
     # hashed slot of the new diagonal it would create.
@@ -2444,9 +2486,9 @@ def commit_flips_at(
     c = quad[k, 2]
     d = quad[k, 3]
     if halfedge_row.shape[0] == 0:
-        # No halfedge maps to keep: the caller regroups.
+        # No halfedge maps to keep: the caller regroups, which clears the rows' states.
         write_flipped_quad(out_faces, f0, f1, a, b, c, d)
-        stamp_flipped_faces(settled, adjacency.shape[0], f0, f1, append_slot(out_count, 0))
+        append_slot(out_count, 0)
         return
     j = local_directed_edge(out_faces, f0, a, c)
     i = local_directed_edge(out_faces, f1, c, a)
@@ -2483,7 +2525,8 @@ def commit_flips_at(
         wp.atomic_sub(valence, c, 1)
         wp.atomic_add(valence, b, 1)
         wp.atomic_add(valence, d, 1)
-    stamp_flipped_faces(settled, adjacency.shape[0], f0, f1, append_slot(out_count, 0))
+    clear_moved_flip_rows(settled, k, row_ab, row_da, row_cd, row_bc)
+    append_slot(out_count, 0)
 
 
 @wp.kernel
@@ -5110,7 +5153,7 @@ def objective_flip_candidates(
     if flip_round_idle(round_state):
         return
     out_flip[k] = wp.bool(False)
-    if flip_row_settled(round_state, settled, adjacency, k):
+    if flip_row_settled(round_state, settled, k):
         return
     a, b, c, d = _resolve_flip_quad_in_region(
         faces,
@@ -5131,7 +5174,7 @@ def objective_flip_candidates(
             vertices, a, b, c, d, objective, metric, planar_cos, aspect_threshold
         )
     out_flip[k] = wanted
-    settle_flip_row(round_state, settled, adjacency, a, wanted, k)
+    settle_flip_row(round_state, settled, a, wanted, k)
 
 
 # ---------------------------------------------------------------------------

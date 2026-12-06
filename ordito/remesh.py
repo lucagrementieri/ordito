@@ -89,7 +89,7 @@ _LaunchCandidates = Callable[
         "wp.uint64",  # key base (n_vertices)
         "wp.array[wp.bool]",  # out_flip (m,)
         odt.Array2dInt32,  # out_quad (m, 4)
-        "wp.array[wp.int32]",  # settled rows and rewritten faces (_FlipTopology.settled)
+        "wp.array[wp.int32]",  # settled rows (_FlipTopology.settled)
     ],
     None,
 ]
@@ -1976,10 +1976,9 @@ class _FlipTopology:
     claims_armed : bool
         Whether ``face_claim`` and ``edge_claim`` currently hold the unclaimed key everywhere.
     settled : wp.array[wp.int32]
-        Length ``m + n_faces`` (empty with no rows): each row's settled verdict, then each face's
-        last rewrite, which the predicate kernels read to re-test only the rows a flip touched since
-        they last said no (``kernel_remesh.flip_row_settled``, which says why none of it needs a
-        fill).
+        Length ``m``: each row's settled verdict, which the predicate kernels read to re-test only
+        the rows a flip touched since they last said no, and the refresh to rewrite only those
+        (``kernel_remesh.flip_row_settled``, which says why none of it needs a fill).
     at_fixpoint : bool
         Whether the last ``_flip_interior_edges`` call over this topology ended on a round that
         flipped nothing, so that a call with the same predicate over the same faces and vertices
@@ -2167,7 +2166,7 @@ class _FlipTopology:
 
     def refresh(self, round_state: wp.array[wp.int32]) -> None:
         """
-        Rewrite every row from the halfedges ``commit_flips`` kept current, in one launch.
+        Rewrite the rows the round's commits moved, from the halfedges they kept, in one launch.
 
         The same launch re-arms both claim tables for the next round. ``round_state`` is the flip
         loop's (``kernel_remesh.FLIP_ROUND_STATE_SIZE``), whose idle slot gates the launch.
@@ -2179,6 +2178,11 @@ class _FlipTopology:
                 round_state,
                 self._faces,
                 self.row_halfedges,
+                self.flip,
+                self.quad,
+                self._radix,
+                wp.int32(self.edge_claim_mask),
+                self.settled,
                 self.adjacency,
                 self.adjacency_edges,
                 self.unshared,
@@ -2208,7 +2212,10 @@ class _FlipTopology:
                 self._faces,
                 self.halfedge_row,
                 self.row_halfedges,
+                self.flip,
+                self.quad,
                 self._radix,
+                wp.int32(self.edge_claim_mask),
                 wp.int32(self.edge_set_mask),
                 self.edge_set,
                 self.adjacency,
@@ -2312,18 +2319,15 @@ class _FlipTopology:
         """(Re)allocate the ``m``-row tables and the hashed edge-claim table sized from them."""
         self._rows = m
         # The four ``int32`` row tables in one allocation, the row -> halfedges map an
-        # incremental build adopts, and the settled rows and rewritten faces. No rows flip
-        # nothing, so the face stamps go too: the constructor's zero-row tables allocate nothing,
-        # and an empty ``settled`` carries no settled face (``emit_size_faces_settling``).
-        face_stamps = self._n_faces if m > 0 else 0
+        # incremental build adopts, and the rows' settled states.
         adjacency, adjacency_edges, unshared, quad, row_halfedges, settled = _split_buffer(
-            _launch.empty(13 * m + face_stamps, dtype=wp.int32, device=self._device),
+            _launch.empty(13 * m, dtype=wp.int32, device=self._device),
             2 * m,
             2 * m,
             2 * m,
             4 * m,
             2 * m,
-            m + face_stamps,
+            m,
         )
         self.settled = settled
         self._row_halfedges_store = odt.as_array2d(row_halfedges.reshape((m, 2)), wp.int32)
