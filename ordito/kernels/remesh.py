@@ -137,11 +137,6 @@ FLIP_IDLE = wp.int32(1)
 FLIP_SNAPSHOT = wp.int32(2)
 FLIP_ROUND_STATE_SIZE = 3
 
-# ``_resolve_flip_quad_guarded``'s ``a`` for a quad rejected because its new diagonal already is
-# an edge: the one rejection a flip elsewhere can lift (by removing that edge), so the only one a
-# row is not settled on (``settle_flip_row``).
-FLIP_QUAD_DUPLICATE = wp.int32(-2)
-
 
 @wp.func
 def flip_round_idle(round_state: wp.array[wp.int32]) -> wp.bool:
@@ -983,7 +978,7 @@ def face_flip_rows_settled(
 ) -> wp.bool:
     # Whether every flip row of face ``f``'s edges (``halfedge_row``, ``-1`` for an edge with no
     # row) holds a settled state in ``_FlipTopology.settled``. After a flip loop that ended at its
-    # fixpoint, that is a final "no" not from the duplicate-edge guard, of the faces as they are.
+    # fixpoint, that is a geometric "no" of the faces as they are.
     for j in range(3):
         row = halfedge_row[3 * f + j]
         if row >= 0 and settled[row] == 0:
@@ -1865,41 +1860,32 @@ def flip_row_settled(
 
 @wp.func
 def settle_flip_row(
-    round_state: wp.array[wp.int32],
-    settled: wp.array[wp.int32],
-    a: wp.int32,
-    wanted: wp.bool,
-    k: wp.int32,
+    round_state: wp.array[wp.int32], settled: wp.array[wp.int32], wanted: wp.bool, k: wp.int32
 ) -> None:
-    # Record row ``k``'s verdict for ``flip_row_settled``: settled when it is a final "no" (not
-    # wanted and not rejected by the duplicate-edge guard), at the flip total this round started
-    # from plus one, any nonzero state; ``0`` otherwise.
+    # Record row ``k``'s verdict for ``flip_row_settled``: settled when its geometric verdict is
+    # "no", at the flip total this round started from plus one, any nonzero state; ``0``
+    # otherwise. ``wanted`` is the verdict before ``admit_flip_quad``'s duplicate-edge guard: a row
+    # the guard rejected stays unsettled, the guard being the one rejection a flip elsewhere can
+    # lift (by removing the edge), while a "no" read off the row's two faces stands until a commit
+    # rewrites one of them.
     if settled.shape[0] == 0:
         return
-    settled[k] = wp.where(
-        wanted or a == FLIP_QUAD_DUPLICATE, wp.int32(0), round_state[FLIP_TOTAL] + 1
-    )
+    settled[k] = wp.where(wanted, wp.int32(0), round_state[FLIP_TOTAL] + 1)
 
 
 @wp.func
-def _resolve_flip_quad_guarded(
+def _resolve_flip_quad_shape(
     faces: wp.array[wp.int32],
     adjacency_edges: wp.array2d[wp.int32],
     unshared: wp.array2d[wp.int32],
-    sorted_edge_keys: wp.array[wp.uint64],
-    edge_set: wp.array[wp.uint64],
-    edge_set_mask: wp.int32,
-    key_base: wp.uint64,
     k: wp.int32,
     f0: wp.int32,
-    out_quad: wp.array2d[wp.int32],
 ) -> tuple[wp.int32, wp.int32, wp.int32, wp.int32]:
-    # Shared flip-candidate preamble: reject missing apexes, inconsistent winding, b == d, and
-    # flips that would duplicate an existing edge. Returns the unpacked ``(a, b, c, d)`` with
-    # a < 0 when not flippable (``FLIP_QUAD_DUPLICATE`` for the last), so every candidate kernel
-    # opens with the same two lines; out_quad[k]
-    # is written only for valid quads (claim/commit read quad[k] only when the caller has set
-    # out_flip[k], which stays False for rejected/non-flipped edges).
+    # Shared flip-candidate preamble: reject missing apexes, inconsistent winding and b == d.
+    # Returns the unpacked ``(a, b, c, d)`` with a < 0 when not flippable, so every candidate
+    # kernel opens with the same two lines. The duplicate-edge guard is not here: it is a search
+    # over every edge key, where the caller's geometric test is a few loads that reject most rows
+    # near a fixpoint, so it runs after that test, on the rows it wants (``admit_flip_quad``).
     a = wp.int32(-1)
     b = wp.int32(-1)
     c = wp.int32(-1)
@@ -1909,20 +1895,37 @@ def _resolve_flip_quad_guarded(
     if d0 >= 0 and d1 >= 0:
         quad = _resolve_flip_quad(faces, f0, adjacency_edges[k, 0], adjacency_edges[k, 1], d0, d1)
         if quad[0] >= 0 and quad[1] != quad[3]:
-            if edge_key_exists(
-                sorted_edge_keys, edge_set, edge_set_mask, pack_edge_key(quad[1], quad[3], key_base)
-            ):
-                a = FLIP_QUAD_DUPLICATE
-            else:
-                a = quad[0]
-                b = quad[1]
-                c = quad[2]
-                d = quad[3]
-                out_quad[k, 0] = a
-                out_quad[k, 1] = b
-                out_quad[k, 2] = c
-                out_quad[k, 3] = d
+            a = quad[0]
+            b = quad[1]
+            c = quad[2]
+            d = quad[3]
     return a, b, c, d
+
+
+@wp.func
+def admit_flip_quad(
+    sorted_edge_keys: wp.array[wp.uint64],
+    edge_set: wp.array[wp.uint64],
+    edge_set_mask: wp.int32,
+    key_base: wp.uint64,
+    k: wp.int32,
+    a: wp.int32,
+    b: wp.int32,
+    c: wp.int32,
+    d: wp.int32,
+    out_quad: wp.array2d[wp.int32],
+) -> wp.bool:
+    # The duplicate-edge guard on a flip the caller's geometric test wants: whether the new
+    # diagonal ``b-d`` is not yet an edge, and so the flip may proceed. An admitted quad is written
+    # to ``out_quad[k]``, which claim and commit read only for rows whose ``out_flip`` is set. Both
+    # tests are pure, so running this one second changes no row's verdict.
+    if edge_key_exists(sorted_edge_keys, edge_set, edge_set_mask, pack_edge_key(b, d, key_base)):
+        return False
+    out_quad[k, 0] = a
+    out_quad[k, 1] = b
+    out_quad[k, 2] = c
+    out_quad[k, 3] = d
+    return True
 
 
 @wp.func
@@ -1932,14 +1935,9 @@ def _resolve_flip_quad_in_region(
     adjacency_edges: wp.array2d[wp.int32],
     unshared: wp.array2d[wp.int32],
     region_flags: wp.array[wp.int32],
-    sorted_edge_keys: wp.array[wp.uint64],
-    edge_set: wp.array[wp.uint64],
-    edge_set_mask: wp.int32,
-    key_base: wp.uint64,
     k: wp.int32,
-    out_quad: wp.array2d[wp.int32],
 ) -> tuple[wp.int32, wp.int32, wp.int32, wp.int32]:
-    # ``_resolve_flip_quad_guarded`` plus the region test, folded into its ``a < 0`` contract: an
+    # ``_resolve_flip_quad_shape`` plus the region test, folded into its ``a < 0`` contract: an
     # edge with either incident face outside the region is not flippable, for the same reason a
     # missing apex is not.
     #
@@ -1950,18 +1948,7 @@ def _resolve_flip_quad_in_region(
     f0 = adjacency[k, 0]
     if region_flags.shape[0] > 0 and (region_flags[f0] == 0 or region_flags[adjacency[k, 1]] == 0):
         return wp.int32(-1), wp.int32(-1), wp.int32(-1), wp.int32(-1)
-    return _resolve_flip_quad_guarded(
-        faces,
-        adjacency_edges,
-        unshared,
-        sorted_edge_keys,
-        edge_set,
-        edge_set_mask,
-        key_base,
-        k,
-        f0,
-        out_quad,
-    )
+    return _resolve_flip_quad_shape(faces, adjacency_edges, unshared, k, f0)
 
 
 @wp.func
@@ -2250,28 +2237,23 @@ def delone_flip_candidates(
         if (carried_flags[adjacency[k, 0]] & REGION_FLIP_SETTLED) != 0 and (
             carried_flags[adjacency[k, 1]] & REGION_FLIP_SETTLED
         ) != 0:
-            settle_flip_row(round_state, settled, wp.int32(-1), wp.bool(False), k)
+            settle_flip_row(round_state, settled, wp.bool(False), k)
             return
     a, b, c, d = _resolve_flip_quad_in_region(
-        faces,
-        adjacency,
-        adjacency_edges,
-        unshared,
-        region_flags,
-        sorted_edge_keys,
-        edge_set,
-        edge_set_mask,
-        key_base,
-        k,
-        out_quad,
+        faces, adjacency, adjacency_edges, unshared, region_flags, k
     )
     wanted = wp.bool(False)
+    admitted = wp.bool(False)
     if a >= 0:
         wanted = _delone_flip_wanted(
             vertices, a, b, c, d, max_angle_change, max_deviation_sq, critical_aspect, criterion
         )
-    out_flip[k] = wanted
-    settle_flip_row(round_state, settled, a, wanted, k)
+        if wanted:
+            admitted = admit_flip_quad(
+                sorted_edge_keys, edge_set, edge_set_mask, key_base, k, a, b, c, d, out_quad
+            )
+    out_flip[k] = admitted
+    settle_flip_row(round_state, settled, wanted, k)
 
 
 @wp.kernel
@@ -2297,19 +2279,9 @@ def incircle_flip_candidates(
     if flip_row_settled(round_state, settled, k):
         return
     f0 = adjacency[k, 0]
-    a, b, c, d = _resolve_flip_quad_guarded(
-        faces,
-        adjacency_edges,
-        unshared,
-        sorted_edge_keys,
-        edge_set,
-        edge_set_mask,
-        key_base,
-        k,
-        f0,
-        out_quad,
-    )
+    a, b, c, d = _resolve_flip_quad_shape(faces, adjacency_edges, unshared, k, f0)
     wanted = wp.bool(False)
+    admitted = wp.bool(False)
     if a >= 0:
         ap = to_vec2d(points[a])
         bp = to_vec2d(points[b])
@@ -2333,8 +2305,12 @@ def incircle_flip_candidates(
                 + a2 * (cb[0] * db[1] - cb[1] * db[0])
             )
             wanted = incircle > wp.float64(0.0)
-    out_flip[k] = wanted
-    settle_flip_row(round_state, settled, a, wanted, k)
+        if wanted:
+            admitted = admit_flip_quad(
+                sorted_edge_keys, edge_set, edge_set_mask, key_base, k, a, b, c, d, out_quad
+            )
+    out_flip[k] = admitted
+    settle_flip_row(round_state, settled, wanted, k)
 
 
 @wp.func
@@ -3762,18 +3738,7 @@ def valence_flip_candidates(
     # is a *branch*, so the lost digits change a flip decision rather than a printed number.
     if face_pair_angle(vertices, faces, f0, f1) > feature_angle:
         return
-    a, b, c, d = _resolve_flip_quad_guarded(
-        faces,
-        adjacency_edges,
-        unshared,
-        sorted_edge_keys,
-        edge_set,
-        edge_set_mask,
-        key_base,
-        k,
-        f0,
-        out_quad,
-    )
+    a, b, c, d = _resolve_flip_quad_shape(faces, adjacency_edges, unshared, k, f0)
     if a < 0:
         return
     # **Deciding on the integer valence objective first** and running the ``float64`` convexity
@@ -3819,7 +3784,10 @@ def valence_flip_candidates(
         + (vc - 1 - tc) * (vc - 1 - tc)
         + (vd + 1 - td) * (vd + 1 - td)
     )
-    out_flip[k] = after < before
+    if after < before:
+        out_flip[k] = admit_flip_quad(
+            sorted_edge_keys, edge_set, edge_set_mask, key_base, k, a, b, c, d, out_quad
+        )
 
 
 @wp.kernel
@@ -5199,25 +5167,20 @@ def objective_flip_candidates(
     if flip_row_settled(round_state, settled, k):
         return
     a, b, c, d = _resolve_flip_quad_in_region(
-        faces,
-        adjacency,
-        adjacency_edges,
-        unshared,
-        region_flags,
-        sorted_edge_keys,
-        edge_set,
-        edge_set_mask,
-        key_base,
-        k,
-        out_quad,
+        faces, adjacency, adjacency_edges, unshared, region_flags, k
     )
     wanted = wp.bool(False)
+    admitted = wp.bool(False)
     if a >= 0:
         wanted = _objective_flip_wanted(
             vertices, a, b, c, d, objective, metric, planar_cos, aspect_threshold
         )
-    out_flip[k] = wanted
-    settle_flip_row(round_state, settled, a, wanted, k)
+        if wanted:
+            admitted = admit_flip_quad(
+                sorted_edge_keys, edge_set, edge_set_mask, key_base, k, a, b, c, d, out_quad
+            )
+    out_flip[k] = admitted
+    settle_flip_row(round_state, settled, wanted, k)
 
 
 # ---------------------------------------------------------------------------

@@ -1724,7 +1724,7 @@ def _flip_interior_edges(
         topology = _FlipTopology(faces, n_vertices)
     key_base = wp.uint64(n_vertices)
     # The one readback of the row count. A committed flip trades one two-face edge for a new one
-    # (the duplicate-edge guard every candidate kernel opens with rejects a flip whose new edge
+    # (the duplicate-edge guard every candidate kernel closes with rejects a flip whose new edge
     # already exists, and the claim table stops two flips creating the same one) and leaves the
     # quad's four sides alone, so the interior-edge count is fixed from here on and every row keeps
     # describing one edge. A tracked valence is seeded by a build, so it forces one.

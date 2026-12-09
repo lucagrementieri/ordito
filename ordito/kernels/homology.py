@@ -384,7 +384,7 @@ def boruvka_cross_edge(
     # The two components edge ``e`` joins this Boruvka round, or ``(-1, -1)`` when it joins none --
     # it is not a candidate, or both its faces already sit in one component. The sentinel form
     # rather than an early return, because a ``@wp.func`` cannot return for its caller; this is the
-    # convention ``remesh._resolve_flip_quad_guarded`` already uses in this tree.
+    # convention ``remesh._resolve_flip_quad_shape`` already uses in this tree.
     #
     # Reading ``roots`` rather than ``labels`` is the whole point and is why the two round kernels
     # must open identically: ``roots`` is the round's frozen snapshot, so both the proposal and the
