@@ -69,9 +69,14 @@ or against Warp's own stream. Two consequences:
   (`wp.wait_stream`, `torch.cuda.current_stream().wait_stream(...)`), or run both on the side
   stream as above.
 - Warp returns a freed array's memory on the legacy stream, which does not wait for a
-  non-blocking one. Keep every array (and every tensor viewing one through `wp.to_torch`) alive
-  until the work using it on a side stream has finished, or synchronize that stream before
-  dropping it. Warp's own documentation covers this under *non-blocking streams*.
+  non-blocking one. With the pool's release threshold at Warp's default of 0, a synchronization
+  in any thread can then hand the block back to the driver while a kernel on the side stream still
+  reads it: an illegal memory access, after which the CUDA context is unusable. ordito's own
+  temporaries are safe: when the current stream is non-blocking, ordito makes the legacy stream
+  wait for it before freeing one. For arrays you allocate yourself, keep every array (and every
+  tensor viewing one through `wp.to_torch`) alive until the work using it on a side stream has
+  finished, or synchronize that stream before dropping it. Warp's own documentation covers this
+  under *non-blocking streams*.
 
 ## Torch in another thread
 
@@ -151,11 +156,13 @@ of their own.
 
 ## Two memory pools
 
-Warp allocates from the CUDA memory pool and PyTorch from its own caching allocator. Each keeps
+Warp allocates from the CUDA memory pool and PyTorch from its own caching allocator. Each can keep
 memory it has freed for its own reuse, so a pipeline alternating between them can run out of
 memory while both pools hold free blocks. ordito leaves both settings to you:
 
-- `wp.set_mempool_release_threshold(device, threshold)` makes Warp return the pooled memory it
-  holds beyond `threshold` (bytes, or a fraction of the device's memory) to the driver at the
-  next synchronization, where torch can allocate it.
+- `wp.set_mempool_release_threshold(device, threshold)` sets how much freed memory Warp's pool
+  keeps: it returns what it holds beyond `threshold` (bytes, or a fraction of the device's
+  memory) to the driver at the next synchronization, where torch can allocate it. Warp's default
+  is 0, so every synchronization empties the pool; a larger threshold keeps that memory for
+  Warp's reuse instead (see [Side streams and freed memory](#side-streams-and-freed-memory)).
 - `torch.cuda.empty_cache()` does the same for torch.

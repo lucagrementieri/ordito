@@ -8,7 +8,10 @@ exercises the fallbacks, which must be Warp itself.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import TypedDict
 
 import numpy as np
@@ -467,3 +470,67 @@ def test_array_upload_rejects_a_scalar_like_wp_array(device: str) -> None:
         wp.array(3, dtype=wp.int32, device=device)  # pyright: ignore[reportArgumentType]  # deliberately a scalar
     with pytest.raises(RuntimeError):
         _launch.array(3, dtype=wp.int32, device=device)
+
+
+_SIDE_STREAM_FREE_SCRIPT = """
+import threading, time
+import torch, warp as wp
+from ordito import _launch
+
+wp.config.quiet = True
+wp.init()
+wp.set_mempool_release_threshold("cuda:0", 0)  # Warp's default: freed blocks go back at every sync
+
+
+@wp.kernel
+def slow_read(src: wp.array(dtype=wp.float32), out: wp.array(dtype=wp.float32), rounds: int):
+    i = wp.tid()
+    acc = float(0.0)
+    for r in range(rounds):
+        acc += src[(i * 7919 + r * 104729) % src.shape[0]]
+    out[i] = acc
+
+
+stop = threading.Event()
+
+
+def synchronize_legacy_stream():
+    while not stop.is_set():
+        torch.cuda.default_stream().synchronize()
+        time.sleep(0.0002)
+
+
+side = torch.cuda.Stream()
+out = wp.zeros(1 << 16, dtype=wp.float32, device="cuda:0")
+threading.Thread(target=synchronize_legacy_stream, daemon=True).start()
+try:
+    for _ in range(30):
+        with torch.cuda.stream(side), wp.ScopedStream(wp.stream_from_torch(side)):
+            src = _launch.full(64 << 20, 1.0, dtype=wp.float32, device="cuda:0")
+            wp.launch(slow_read, dim=out.shape[0], inputs=[src, out, 10000], device="cuda:0")
+            del src  # freed while slow_read still reads it on the side stream
+        side.synchronize()
+    print("clean", flush=True)
+except Exception as error:
+    print(f"fault: {error}", flush=True)
+stop.set()
+time.sleep(0.05)
+"""
+
+
+def test_a_block_freed_under_a_side_stream_kernel_stays_mapped(tmp_path: Path) -> None:
+    """
+    A stamped array dropped on a torch side stream outlives the kernels queued there before it.
+
+    Warp frees on the legacy stream, and with the pool's release threshold at 0 a legacy
+    synchronization in another thread would return the block to the driver under the running
+    kernel, an illegal memory access. Run in a subprocess, since that fault breaks the context.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("needs CUDA")
+    script = tmp_path / "side_stream_free.py"
+    script.write_text(_SIDE_STREAM_FREE_SCRIPT)
+    completed = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, timeout=600, check=False
+    )
+    assert "clean" in completed.stdout, completed.stdout + completed.stderr[-2000:]

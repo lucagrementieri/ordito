@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ctypes
 import struct
+import threading
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, cast, overload
 
@@ -1440,16 +1441,60 @@ _WP_CURRENT_STREAM = ctypes.c_void_p(0xFFFFFFFFFFFFFFFF)
 _unguarded_classes: dict[type[Any], type[Any]] = {}
 
 
+# ``CU_EVENT_DISABLE_TIMING``: the event only orders work.
+_EVENT_DISABLE_TIMING = 2
+_free_order_events: dict[int, int] = {}
+_free_order_lock = threading.Lock()
+
+
+def _deallocate_in_stream_order(self: Any, ptr: Any, _size_in_bytes: int) -> None:
+    """
+    Free a pool block only after the work queued on a non-blocking current stream.
+
+    Warp frees every pool block on the legacy default stream, which does not wait for a
+    non-blocking stream (a torch side stream, the pattern of the streams guide). ordito drops
+    temporaries while kernels using them may still be queued there, such as the fronts arena of a
+    first sparse Cholesky factorization. With the pool's release threshold at its default of 0, a
+    synchronization in any thread then returns the block to the driver under those kernels: an
+    illegal memory access, which leaves the context unusable. So the legacy stream first waits for
+    the current stream, through one event per context, and the free follows that wait. On a
+    blocking or the legacy stream, and while any graph is recorded, the free is Warp's own.
+    """
+    runtime = _ctx.runtime
+    # ``_ctx.runtime`` is ``None`` at interpreter shutdown; Warp annotates it as always set.
+    if runtime is not None and not runtime.captures and runtime._apic_capture is None:  # pyright: ignore[reportUnnecessaryComparison]
+        current = self.device._stream
+        if current is not None and current.cuda_stream and not current.is_blocking:
+            core = runtime.core
+            context = self.device.context
+            with _free_order_lock:
+                event = _free_order_events.get(context)
+                if event is None:
+                    event = core.wp_cuda_event_create(context, _EVENT_DISABLE_TIMING)
+                    _free_order_events[context] = event
+                # The wait is enqueued at once, so one event serves every free under the lock.
+                core.wp_cuda_stream_wait_stream(None, current.cuda_stream, event, False)
+                core.wp_free_device_async(context, ptr, None)
+            return
+    _ctx.runtime.core.wp_free_device_async(self.device.context, ptr, None)
+
+
 def _unguarded(allocator: Any) -> Any | None:
-    """``allocator`` as an instance of a subclass freeing without the Python context guard."""
+    """
+    ``allocator`` as an instance of a subclass freeing without the Python context guard.
+
+    A pool allocator's subclass also frees only after the work of a non-blocking current stream
+    ([`_deallocate_in_stream_order`][ordito._launch._deallocate_in_stream_order]).
+    """
     cls = type(allocator)
     if cls not in (_ctx.CudaMempoolAllocator, _ctx.CudaDefaultAllocator):
         return None
     sub = _unguarded_classes.get(cls)
     if sub is None:
-        sub = _unguarded_classes[cls] = type(
-            f"_Unguarded{cls.__name__}", (cls,), {"deallocate_requires_context_guard": False}
-        )
+        members: dict[str, Any] = {"deallocate_requires_context_guard": False}
+        if cls is _ctx.CudaMempoolAllocator:
+            members["deallocate"] = _deallocate_in_stream_order
+        sub = _unguarded_classes[cls] = type(f"_Unguarded{cls.__name__}", (cls,), members)
     shim = object.__new__(sub)
     shim.__dict__.update(allocator.__dict__)
     return shim

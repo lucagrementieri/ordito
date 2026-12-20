@@ -22,6 +22,14 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- Fixed an illegal memory access on a non-blocking stream, such as a torch side stream. Warp frees
+  a pool block on the legacy stream, which does not wait for a non-blocking one, so with the
+  pool's release threshold at its default of 0 a synchronization in another thread could return a
+  temporary of ordito's to the driver while a kernel on the side stream was still using it, and
+  the CUDA context was then unusable. One case was the fronts arena of a first sparse Cholesky
+  factorization. ordito now makes the legacy stream wait for the current non-blocking stream
+  before it frees a temporary.
+
 ## [0.7.0] - 2026-12-06
 
 - `parametrization.arap_parametrization_components`: the free ARAP chart of every face-connected
