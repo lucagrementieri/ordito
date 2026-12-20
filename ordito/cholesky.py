@@ -18,8 +18,12 @@ norm achieves: on an M-matrix the factor and both triangular solves add terms of
 entry is formed by cancellation.
 
 A component of the operator's graph whose rows all sum to zero (a Laplacian's constant null space)
-is solved up to that constant, which is then set to the initial guess's mean: the answer conjugate
-gradient gives from the same guess on a consistent right-hand side.
+is solved up to that constant, which is then set to the initial guess's mean: the answer
+unpreconditioned conjugate gradient gives from the same guess on a consistent right-hand side,
+whose every step lies in the operator's range. A preconditioned solve fixes the constant
+differently: [`solve_spd`][ordito.linalg.solve_spd]'s Jacobi steps leave that range, so its
+answer can differ from this one by a constant on each such component. Remove each component's
+mean before comparing the two.
 
 Notes
 -----
