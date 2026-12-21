@@ -22,13 +22,18 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
-- Fixed an illegal memory access on a non-blocking stream, such as a torch side stream. Warp frees
-  a pool block on the legacy stream, which does not wait for a non-blocking one, so with the
-  pool's release threshold at its default of 0 a synchronization in another thread could return a
-  temporary of ordito's to the driver while a kernel on the side stream was still using it, and
-  the CUDA context was then unusable. One case was the fronts arena of a first sparse Cholesky
-  factorization. ordito now makes the legacy stream wait for the current non-blocking stream
-  before it frees a temporary.
+## [0.7.1] - 2026-12-21
+
+- Fixed a crash in multi-threaded data pipelines that run ordito on a non-blocking stream, such as
+  a torch side stream, while another thread synchronizes the device. Warp frees a pool block on
+  the legacy stream, which does not wait for a non-blocking one, so with the pool's release
+  threshold at its default of 0 a synchronization in another thread could return a temporary of
+  ordito's to the driver while a kernel on the side stream was still using it: an illegal memory
+  access, after which the CUDA context was unusable. One case was the fronts arena of a first
+  sparse Cholesky factorization. ordito now makes the legacy stream wait for the current
+  non-blocking stream before it frees a temporary. Arrays you allocate yourself still need to
+  outlive the side-stream work using them; see the
+  [streams guide](https://lucagrementieri.github.io/ordito/streams/).
 
 ## [0.7.0] - 2026-12-06
 
@@ -463,7 +468,8 @@ The first public release.
 - Runs on CUDA when available and on Warp's CPU backend otherwise; see
   [Platform support](https://lucagrementieri.github.io/ordito/getting-started/#platform-support).
 
-[Unreleased]: https://github.com/lucagrementieri/ordito/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/lucagrementieri/ordito/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/lucagrementieri/ordito/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/lucagrementieri/ordito/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/lucagrementieri/ordito/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/lucagrementieri/ordito/compare/v0.5.1...v0.5.2
