@@ -1,4 +1,6 @@
 
+
+
 <!doctype html>
 <html lang="en" class="no-js">
   <head>
@@ -14,6 +16,7 @@
       
       
       
+      
         <link rel="prev" href="../energies/">
       
       
@@ -24,19 +27,20 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.1">
+      <meta name="generator" content="zensical-0.1.7">
     
     <title>ordito.linalg API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.ebb7f775.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
       
         
           
         
         <link rel="stylesheet" href="../../../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
       
       
 
@@ -57,7 +61,7 @@
     
       <link rel="stylesheet" href="../../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    <script>__md_scope=new URL("../../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce((e,t)=>(e<<5)-e+t.charCodeAt(0),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
     
       
 
@@ -14661,9 +14665,9 @@ against the lumped masses recovers the constant:</p>
 
           
     <details class="doc doc-backlinks ordito-backlinks">
-      <summary>Referenced by 11 places</summary>
+      <summary>Referenced by 12 places</summary>
         <p><span class="ordito-backlinks-section">API Reference</span>
-<span class="ordito-backlink"><a href="../array/#ordito.array">array</a> › <a href="../array/#ordito.array.block_diag">block_diag</a></span> · <span class="ordito-backlink"><a href="../heat/#ordito.heat">heat</a> › <a href="../heat/#ordito.heat.heat_operators">heat_operators</a></span> · <span class="ordito-backlink"><a href="../smoothing/#ordito.smoothing">smoothing</a> › <a href="../smoothing/#ordito.smoothing.filter_implicit_fairing">filter_implicit_fairing</a></span> · <span class="ordito-backlink"><a href="../cholesky/#ordito.cholesky">cholesky</a> › <a href="../cholesky/#ordito.cholesky.sparse_cholesky">sparse_cholesky</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.chebyshev_preconditioner">chebyshev_preconditioner</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.jacobi_preconditioner">jacobi_preconditioner</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.multigrid_preconditioner">multigrid_preconditioner</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.solve_spd_columns">solve_spd_columns</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.solve_spd_settled">solve_spd_settled</a></span></p>
+<span class="ordito-backlink"><a href="../array/#ordito.array">array</a> › <a href="../array/#ordito.array.block_diag">block_diag</a></span> · <span class="ordito-backlink"><a href="../heat/#ordito.heat">heat</a> › <a href="../heat/#ordito.heat.heat_operators">heat_operators</a></span> · <span class="ordito-backlink"><a href="../smoothing/#ordito.smoothing">smoothing</a> › <a href="../smoothing/#ordito.smoothing.filter_implicit_fairing">filter_implicit_fairing</a></span> · <span class="ordito-backlink"><a href="../cholesky/#ordito.cholesky">cholesky</a></span> · <span class="ordito-backlink"><a href="../cholesky/#ordito.cholesky">cholesky</a> › <a href="../cholesky/#ordito.cholesky.sparse_cholesky">sparse_cholesky</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.chebyshev_preconditioner">chebyshev_preconditioner</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.jacobi_preconditioner">jacobi_preconditioner</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.multigrid_preconditioner">multigrid_preconditioner</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.solve_spd_columns">solve_spd_columns</a></span> · <span class="ordito-backlink"><a href="./#ordito.linalg">linalg</a> › <a href="./#ordito.linalg.solve_spd_settled">solve_spd_settled</a></span></p>
         <p><span class="ordito-backlinks-section">Migrating from another library</span>
 <span class="ordito-backlink"><a href="../../../migrating-from/igl/#migrating-from-libigl">Migrating from libigl</a> › <a href="../../../migrating-from/igl/#whats-different-not-just-renamed">What's different, not just renamed</a></span></p>
     </details>
@@ -19895,7 +19899,8 @@ three times:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      
       
     
   </body>

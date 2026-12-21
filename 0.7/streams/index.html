@@ -1,4 +1,6 @@
 
+
+
 <!doctype html>
 <html lang="en" class="no-js">
   <head>
@@ -14,6 +16,7 @@
       
       
       
+      
         <link rel="prev" href="../reproducibility/">
       
       
@@ -24,19 +27,20 @@
       
       
       <link rel="icon" href="../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.1">
+      <meta name="generator" content="zensical-0.1.7">
     
     <title>Using ordito beside PyTorch and other CUDA libraries - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../assets/stylesheets/modern/main.ebb7f775.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/modern/main.eb881c21.min.css">
       
         
           
         
         <link rel="stylesheet" href="../assets/stylesheets/modern/palette.b60ce83d.min.css">
+      
       
       
 
@@ -57,7 +61,7 @@
     
       <link rel="stylesheet" href="../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    <script>__md_scope=new URL("..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce((e,t)=>(e<<5)-e+t.charCodeAt(0),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
     
       
 
@@ -6499,9 +6503,14 @@ or against Warp's own stream. Two consequences:</p>
   (<code>wp.wait_stream</code>, <code>torch.cuda.current_stream().wait_stream(...)</code>), or run both on the side
   stream as above.</li>
 <li>Warp returns a freed array's memory on the legacy stream, which does not wait for a
-  non-blocking one. Keep every array (and every tensor viewing one through <code>wp.to_torch</code>) alive
-  until the work using it on a side stream has finished, or synchronize that stream before
-  dropping it. Warp's own documentation covers this under <em>non-blocking streams</em>.</li>
+  non-blocking one. With the pool's release threshold at Warp's default of 0, a synchronization
+  in any thread can then hand the block back to the driver while a kernel on the side stream still
+  reads it: an illegal memory access, after which the CUDA context is unusable. ordito's own
+  temporaries are safe: when the current stream is non-blocking, ordito makes the legacy stream
+  wait for it before freeing one. For arrays you allocate yourself, keep every array (and every
+  tensor viewing one through <code>wp.to_torch</code>) alive until the work using it on a side stream has
+  finished, or synchronize that stream before dropping it. Warp's own documentation covers this
+  under <em>non-blocking streams</em>.</li>
 </ul>
 <h2 id="torch-in-another-thread">Torch in another thread</h2>
 <p>While a graph is being recorded on a <em>blocking</em> stream, CUDA refuses work on the legacy default
@@ -6567,13 +6576,15 @@ previous section describes.</p>
 size or a convergence flag back to the host, which a capture forbids, and the loops record graphs
 of their own.</p>
 <h2 id="two-memory-pools">Two memory pools</h2>
-<p>Warp allocates from the CUDA memory pool and PyTorch from its own caching allocator. Each keeps
+<p>Warp allocates from the CUDA memory pool and PyTorch from its own caching allocator. Each can keep
 memory it has freed for its own reuse, so a pipeline alternating between them can run out of
 memory while both pools hold free blocks. ordito leaves both settings to you:</p>
 <ul>
-<li><code>wp.set_mempool_release_threshold(device, threshold)</code> makes Warp return the pooled memory it
-  holds beyond <code>threshold</code> (bytes, or a fraction of the device's memory) to the driver at the
-  next synchronization, where torch can allocate it.</li>
+<li><code>wp.set_mempool_release_threshold(device, threshold)</code> sets how much freed memory Warp's pool
+  keeps: it returns what it holds beyond <code>threshold</code> (bytes, or a fraction of the device's
+  memory) to the driver at the next synchronization, where torch can allocate it. Warp's default
+  is 0, so every synchronization empties the pool; a larger threshold keeps that memory for
+  Warp's reuse instead (see <a href="#side-streams-and-freed-memory">Side streams and freed memory</a>).</li>
 <li><code>torch.cuda.empty_cache()</code> does the same for torch.</li>
 </ul>
 
@@ -6643,7 +6654,8 @@ memory while both pools hold free blocks. ordito leaves both settings to you:</p
       <script id="__config" type="application/json">{"annotate":null,"base":"..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../assets/javascripts/bundle.3cb411a8.min.js"></script>
+      <script src="../assets/javascripts/bundle.40ef154a.min.js"></script>
+      
       
     
   </body>
