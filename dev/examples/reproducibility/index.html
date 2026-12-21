@@ -6367,7 +6367,7 @@ returns the first call's points bit for bit. The red segments join a sample's tw
     <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"deterministic=</span><span class="si">{</span><span class="n">enabled</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">moved</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">}</span><span class="s2"> of 100000 samples moved"</span><span class="p">)</span>
     <span class="n">pairs</span><span class="p">[</span><span class="n">enabled</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">first</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">moved</span><span class="p">],</span> <span class="n">second</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">moved</span><span class="p">])</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>deterministic=False: 329 of 100000 samples moved
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>deterministic=False: 1297 of 100000 samples moved
 deterministic=True: 0 of 100000 samples moved
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/rp1.webp"><img alt="A seeded sampler, called twice" src="../../assets/examples/rp1.webp" /></a></p>
@@ -6405,7 +6405,7 @@ once, so with the setting on its result is also the same on the CPU and the CUDA
     <span class="p">}</span>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"CPU and CUDA group sums identical:"</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">sums</span><span class="p">[</span><span class="s2">"cpu"</span><span class="p">],</span> <span class="n">sums</span><span class="p">[</span><span class="n">device</span><span class="p">]))</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>deterministic=False: 13 distinct volumes
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>deterministic=False: 11 distinct volumes
 deterministic=True: 1 distinct volumes
 CPU and CUDA group sums identical: True
 </code></pre></div>

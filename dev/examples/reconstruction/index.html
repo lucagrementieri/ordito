@@ -6485,7 +6485,7 @@ of a dense grid.</p>
 </code></pre></div>
 <div class="highlight"><span class="filename">Output</span><pre><span></span><code>dense depth 6: 23720 faces
 dense depth 8: 377948 faces
-adaptive depth 8: 378540 faces
+adaptive depth 8: 378028 faces
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/rr1.webp"><img alt="Screened Poisson reconstruction" src="../../assets/examples/rr1.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://www.open3d.org/docs/release/tutorial/geometry/surface_reconstruction.html">Open3D: Poisson surface reconstruction</a> · <a href="https://pymeshlab.readthedocs.io/en/latest/filter_list.html">PyMeshLab: screened Poisson</a></p>
@@ -6511,7 +6511,7 @@ sampling is sparser than the ball, which
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">holes</span><span class="p">)</span><span class="si">}</span><span class="s2"> boundary loops left open"</span><span class="p">)</span>
 </code></pre></div>
 <div class="highlight"><span class="filename">Output</span><pre><span></span><code>58697 triangles over 30000 points
-29 boundary loops left open
+30 boundary loops left open
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/rr2.webp"><img alt="Ball pivoting" src="../../assets/examples/rr2.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://www.open3d.org/docs/release/tutorial/geometry/surface_reconstruction.html">Open3D: ball pivoting</a> · <a href="https://pymeshlab.readthedocs.io/en/latest/filter_list.html">PyMeshLab: ball pivoting</a></p>
@@ -6540,8 +6540,8 @@ holes, at the cost of detail thinner than a voxel.</p>
 <span class="n">watertight</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"resampled: </span><span class="si">{</span><span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="mi">3</span><span class="si">}</span><span class="s2"> faces, watertight </span><span class="si">{</span><span class="n">watertight</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>local triangulation: 59903 faces, 8 holes
-resampled: 74560 faces, watertight True
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>local triangulation: 59981 faces, 2 holes
+resampled: 74564 faces, watertight True
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/rr3.webp"><img alt="Local triangulation and uniform resampling" src="../../assets/examples/rr3.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://meshlib.io/documentation/ExamplePointsToMesh.html">MeshLib: points to mesh</a> · <a href="https://docs.pyvista.org/examples/01-filter/surface_reconstruction">PyVista: reconstruct surface</a> · <a href="https://pymeshlab.readthedocs.io/en/latest/filter_list.html">PyMeshLab: uniform mesh resampling</a></p>
@@ -6621,8 +6621,8 @@ deviation, and both recover the pose.</p>
     <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">kernel</span><span class="si">:</span><span class="s2">&gt;5</span><span class="si">}</span><span class="s2">: recovered a rotation of </span><span class="si">{</span><span class="n">angle</span><span class="si">:</span><span class="s2">.1f</span><span class="si">}</span><span class="s2"> degrees (true: 15.0)"</span><span class="p">)</span>
 </code></pre></div>
 <div class="highlight"><span class="filename">Output</span><pre><span></span><code> none: recovered a rotation of 28.2 degrees (true: 15.0)
-huber: recovered a rotation of 15.4 degrees (true: 15.0)
-tukey: recovered a rotation of 15.6 degrees (true: 15.0)
+huber: recovered a rotation of 15.5 degrees (true: 15.0)
+tukey: recovered a rotation of 15.7 degrees (true: 15.0)
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/rr5.webp"><img alt="Robust ICP with outliers" src="../../assets/examples/rr5.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://www.open3d.org/docs/release/tutorial/pipelines/robust_kernels.html">Open3D: robust kernels</a></p>
@@ -6689,10 +6689,10 @@ ball falls through, while the same number of points spread evenly by
     <span class="n">holes</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">boundary</span><span class="o">.</span><span class="n">boundary_loops</span><span class="p">(</span><span class="o">*</span><span class="n">pivoted</span><span class="p">[</span><span class="n">name</span><span class="p">])</span>
     <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"ball pivoting, </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> sample of </span><span class="si">{</span><span class="n">points</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">holes</span><span class="p">)</span><span class="si">}</span><span class="s2"> holes"</span><span class="p">)</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>screened Poisson: 119100 faces
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>screened Poisson: 119072 faces
 watertight: True
-ball pivoting, random sample of 20000: 1238 holes
-ball pivoting, even sample of 19918: 26 holes
+ball pivoting, random sample of 20000: 1874 holes
+ball pivoting, even sample of 19931: 27 holes
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/rr7.webp"><img alt="From a bare scan: normals, then Poisson or ball pivoting" src="../../assets/examples/rr7.webp" /></a></p>
 <p><strong>Orienting normals on a real scan.</strong> A plane fit fixes each normal's line, not its sign. The

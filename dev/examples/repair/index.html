@@ -6635,8 +6635,8 @@ the components before and after.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"components: </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">before</span><span class="p">)</span><span class="o">.</span><span class="n">size</span><span class="si">}</span><span class="s2"> -&gt; </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">after</span><span class="p">)</span><span class="o">.</span><span class="n">size</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"bridge triangles: </span><span class="si">{</span><span class="p">(</span><span class="n">joined</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="mi">3</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>components: 4 -&gt; 1
-bridge triangles: 6
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>components: 4 -&gt; 3
+bridge triangles: 2
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/h4.webp"><img alt="Joining nearby open components" src="../../assets/examples/h4.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://meshlib.io/documentation/Examples.html">MeshLib examples</a></p>

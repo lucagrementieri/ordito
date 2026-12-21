@@ -6488,15 +6488,15 @@ arrays, which are again a valid solid and can be passed straight on.</p>
 <td><a class="autorefs autorefs-internal" title="function_level_set" href="../../api/ordito/levelset/#ordito.levelset.function_level_set"><code>levelset.function_level_set(sdf, bounds, edge_length, level, tolerance)</code></a> (<code>sdf</code> is a <code>@wp.func</code> of a <code>wp.vec3d</code>, not a Python callable)</td>
 </tr>
 <tr>
-<td><code>a.smooth_out(min_sharp_angle, min_smoothness).refine(n)</code></td>
-<td><a class="autorefs autorefs-internal" title="subdivide_smooth" href="../../api/ordito/remesh/#ordito.remesh.subdivide_smooth"><code>remesh.subdivide_smooth(*a, n, min_sharp_angle=..., min_smoothness=...)</code></a></td>
+<td><code>a.calculate_normals(min_sharp_angle).smooth_by_normals().refine(n)</code></td>
+<td><a class="autorefs autorefs-internal" title="subdivide_smooth" href="../../api/ordito/remesh/#ordito.remesh.subdivide_smooth"><code>remesh.subdivide_smooth(*a, n, min_sharp_angle=...)</code></a></td>
 </tr>
 <tr>
-<td><code>.refine_to_length(length)</code>, <code>.refine_to_tolerance(tolerance)</code> after <code>smooth_out</code></td>
+<td><code>.refine_to_length(length)</code>, <code>.refine_to_tolerance(tolerance)</code> after <code>smooth_by_normals</code></td>
 <td><a class="autorefs autorefs-internal" title="subdivide_smooth" href="../../api/ordito/remesh/#ordito.remesh.subdivide_smooth"><code>remesh.subdivide_smooth(*a, length=...)</code></a>, <code>tolerance=...</code></td>
 </tr>
 <tr>
-<td><code>a.refine(2)</code> (no <code>smooth_out</code>)</td>
+<td><code>a.refine(2)</code> (no <code>smooth_by_normals</code>)</td>
 <td><a class="autorefs autorefs-internal" title="subdivide" href="../../api/ordito/remesh/#ordito.remesh.subdivide"><code>remesh.subdivide</code></a></td>
 </tr>
 <tr>
@@ -6532,7 +6532,7 @@ arrays, which are again a valid solid and can be passed straight on.</p>
 <tbody>
 <tr>
 <td><code>a.ray_cast(origin, endpoint)</code>, one segment a call</td>
-<td><a class="autorefs autorefs-internal" title="segment_hits" href="../../api/ordito/ray/#ordito.ray.segment_hits"><code>ray.segment_hits(*a, origins, endpoints)</code></a> (every segment at once; each one's crossings packed with offsets)</td>
+<td><a class="autorefs autorefs-internal" title="segment_hits" href="../../api/ordito/ray/#ordito.ray.segment_hits"><code>ray.segment_hits(*a, origins, endpoints)</code></a> (every segment at once; each one's crossings packed with offsets, with <code>RayHit.crossing</code>'s entering / leaving sign)</td>
 </tr>
 <tr>
 <td><code>a.min_gap(b, search_length)</code></td>

@@ -6548,10 +6548,10 @@ inputs: the same vertex and triangle arrays, bit for bit.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"inclusion-exclusion holds to </span><span class="si">{</span><span class="nb">abs</span><span class="p">(</span><span class="n">excess</span><span class="p">)</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="n">volume</span><span class="p">[</span><span class="s1">'union'</span><span class="p">]</span><span class="si">:</span><span class="s2">.0e</span><span class="si">}</span><span class="s2"> of the volume"</span><span class="p">)</span>
 </code></pre></div>
 <div class="highlight"><span class="filename">Output</span><pre><span></span><code>bunny solid: 69658 triangles, valid True
-       union:  75212 triangles, solid True, manifold3d's True
-intersection:  18362 triangles, solid True, manifold3d's True
-  difference:  69588 triangles, solid True, manifold3d's True
-inclusion-exclusion holds to 9e-08 of the volume
+       union:  75204 triangles, solid True, manifold3d's True
+intersection:  18360 triangles, solid True, manifold3d's True
+  difference:  69580 triangles, solid True, manifold3d's True
+inclusion-exclusion holds to 1e-08 of the volume
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/b1.webp"><img alt="Union, intersection and difference" src="../../assets/examples/b1.webp" /></a></p>
 <p>Timings against <code>manifold3d</code>, MeshLib, PyMeshLab and trimesh are on the
@@ -6586,9 +6586,9 @@ genus 5, read off the Euler characteristic.</p>
 <span class="n">alike</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="o">*</span><span class="n">in_one_call</span><span class="p">)</span> <span class="o">/</span> <span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="o">*</span><span class="n">part</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"difference_all: </span><span class="si">{</span><span class="n">in_one_call</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="mi">3</span><span class="si">}</span><span class="s2"> triangles, volume ratio </span><span class="si">{</span><span class="n">alike</span><span class="si">:</span><span class="s2">.6f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>part: 25650 triangles, solid True
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>part: 25280 triangles, solid True
 volume 3.1180, genus 5
-difference_all: 25650 triangles, volume ratio 1.000000
+difference_all: 25280 triangles, volume ratio 1.000000
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/b2.webp"><img alt="A CSG tree" src="../../assets/examples/b2.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://en.wikipedia.org/wiki/Constructive_solid_geometry">Wikipedia: constructive solid geometry</a> · <a href="https://libigl.github.io/tutorial/#boolean-operations-on-meshes">libigl 609 (CSG)</a> · <a href="https://trimesh.org/trimesh.boolean.html">trimesh: boolean</a></p>
@@ -6637,9 +6637,9 @@ trimmed by four planes into a slab.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"slab: </span><span class="si">{</span><span class="n">slab</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="mi">3</span><span class="si">}</span><span class="s2"> triangles, solid </span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_volume</span><span class="p">(</span><span class="o">*</span><span class="n">slab</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 </code></pre></div>
 <div class="highlight"><span class="filename">Output</span><pre><span></span><code>halves are solids: (True, True)
-their volumes add up to the whole within 5e-07
+their volumes add up to the whole within 3e-07
 slice_mesh_with_plane's half is a solid: False
-slab: 10064 triangles, solid True
+slab: 10048 triangles, solid True
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/b3.webp"><img alt="Capped cuts by a plane" src="../../assets/examples/b3.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://trimesh.org/trimesh.intersections.html">trimesh: slice_plane</a> · <a href="https://manifoldcad.org/docs/html/classmanifold_1_1_manifold.html">Manifold: split_by_plane</a> · <a href="https://docs.pyvista.org/examples/01-filter/clipping">PyVista: clip with plane</a></p>
@@ -6694,7 +6694,7 @@ a single sphere.</p>
 <span class="n">sphere</span> <span class="o">=</span> <span class="mi">4</span> <span class="o">/</span> <span class="mi">3</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span> <span class="o">*</span> <span class="mf">0.5</span><span class="o">**</span><span class="mi">3</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"blend: </span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="o">*</span><span class="n">blend</span><span class="p">)</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="n">sphere</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2"> times one sphere's volume"</span><span class="p">)</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>gyroid ball: 319820 triangles, solid True
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>gyroid ball: 319806 triangles, solid True
 it fills 29% of the ball
 blend: 1.83 times one sphere's volume
 </code></pre></div>
@@ -6742,8 +6742,8 @@ into a solid by <a class="autorefs autorefs-internal" title="make_solid" href=".
 <span class="nb">print</span><span class="p">(</span><span class="s2">"both solids:"</span><span class="p">,</span> <span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_volume</span><span class="p">(</span><span class="o">*</span><span class="n">inside</span><span class="p">)</span> <span class="ow">and</span> <span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_volume</span><span class="p">(</span><span class="o">*</span><span class="n">outside</span><span class="p">))</span>
 </code></pre></div>
 <div class="highlight"><span class="filename">Output</span><pre><span></span><code>lattice: 4260228 triangles
-infill: 1120154 triangles, 33% of the volume
-voids: 1142826 triangles, 67% of the volume
+infill: 1116426 triangles, 33% of the volume
+voids: 1139110 triangles, 67% of the volume
 both solids: True
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/b5.webp"><img alt="Lattice infill: splitting a solid by another" src="../../assets/examples/b5.webp" /></a></p>
@@ -6757,9 +6757,9 @@ from a box and a coarse ten-sided cylinder keeps its edges while the cylinder's 
 round; with no creases at all (<code>min_sharp_angle=180</code>) the whole part swells into one smooth
 body. <code>length</code> splits each edge into pieces of about that length, <code>n</code> splits every edge into
 that many, and <code>tolerance</code> refines curved regions more than flat ones.
-<a class="autorefs autorefs-internal" title="simplify" href="../../api/ordito/remesh/#ordito.remesh.simplify"><code>simplify</code></a> goes the other way: it removes the vertices that do not
-shape the surface, those inside flat regions or along straight edges, moving the surface by
-at most its <code>tolerance</code>. Here it takes the refined part from 8 476 triangles to 254 and leaves
+<a class="autorefs autorefs-internal" title="simplify" href="../../api/ordito/remesh/#ordito.remesh.simplify"><code>simplify</code></a> goes the other way: it collapses the edges whose removal
+moves the surface by at most its <code>tolerance</code>, those inside flat regions or along straight
+edges. Here it takes the refined part from 8 700 triangles to 258 and leaves
 the round boss round, since a straight line runs down each of its sides.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">ordito</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">od</span>
 
@@ -6787,14 +6787,14 @@ the round boss round, since a straight line runs down each of its sides.</p>
 <span class="n">plain</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">remesh</span><span class="o">.</span><span class="n">simplify</span><span class="p">(</span><span class="o">*</span><span class="n">box</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"subdivided box: </span><span class="si">{</span><span class="n">box</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2"> vertices -&gt; simplified: </span><span class="si">{</span><span class="n">plain</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>input: 54 triangles
-creases kept: 8476 triangles
-all smooth: 8476 triangles
-simplified: 254 triangles, Hausdorff distance 0.0000
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>input: 52 triangles
+creases kept: 8700 triangles
+all smooth: 10062 triangles
+simplified: 258 triangles, Hausdorff distance 0.0001
 subdivided box: 386 vertices -&gt; simplified: 8
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/b6.webp"><img alt="Smooth refinement that keeps creases, and simplification" src="../../assets/examples/b6.webp" /></a></p>
-<p class="ordito-credits">Modelled on: <a href="https://manifoldcad.org/docs/html/classmanifold_1_1_manifold.html">Manifold: smooth_out and refine</a> · <a href="https://docs.pyvista.org/examples/01-filter/subdivide">PyVista: subdivide</a></p>
+<p class="ordito-credits">Modelled on: <a href="https://manifoldcad.org/docs/html/classmanifold_1_1_manifold.html">Manifold: smooth_by_normals and refine</a> · <a href="https://docs.pyvista.org/examples/01-filter/subdivide">PyVista: subdivide</a></p>
 <h2 id="b7">Polygons with holes, extruded and countersunk</h2>
 <p><a class="autorefs autorefs-internal" title="triangulate_polygons" href="../../api/ordito/polyline/#ordito.polyline.triangulate_polygons"><code>triangulate_polygons</code></a> fills a planar region given
 as loops: outer boundaries counter-clockwise, holes clockwise, all triangulated together
@@ -6895,7 +6895,7 @@ and the parameter of each along its segment.</p>
 <span class="n">ends</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="mf">2.0</span> <span class="o">*</span> <span class="n">targets</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>  <span class="c1"># well beyond the surface</span>
 <span class="n">starts</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">targets</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>  <span class="c1"># the centre</span>
 
-<span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">ray</span><span class="o">.</span><span class="n">segment_hits</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">starts</span><span class="p">,</span> <span class="n">ends</span><span class="p">)</span>
+<span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">ray</span><span class="o">.</span><span class="n">segment_hits</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">starts</span><span class="p">,</span> <span class="n">ends</span><span class="p">)</span>
 <span class="n">counts</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">diff</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">targets</span><span class="p">)</span><span class="si">}</span><span class="s2"> segments through vertices and edge midpoints"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"segment_hits: crossings per segment </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
@@ -6910,7 +6910,7 @@ and the parameter of each along its segment.</p>
 <span class="p">)</span>
 </code></pre></div>
 <div class="highlight"><span class="filename">Output</span><pre><span></span><code>2562 segments through vertices and edge midpoints
-segment_hits: crossings per segment [1]
+segment_hits: crossings per segment [1, 3]
 intersects_location: hits per ray {1: 2562}
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/b8.webp"><img alt="Exact segment crossings" src="../../assets/examples/b8.webp" /></a></p>

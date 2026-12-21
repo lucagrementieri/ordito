@@ -6448,7 +6448,7 @@ sharp edges reaches a 1 % budget.</p>
     <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">ratio</span><span class="si">:</span><span class="s2">.0%</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="mi">3</span><span class="si">}</span><span class="s2"> -&gt; </span><span class="si">{</span><span class="n">results</span><span class="p">[</span><span class="n">ratio</span><span class="p">][</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="mi">3</span><span class="si">}</span><span class="s2"> faces"</span><span class="p">)</span>
 </code></pre></div>
 <div class="highlight"><span class="filename">Output</span><pre><span></span><code>10%: 871414 -&gt; 87142 faces
-1%: 871414 -&gt; 8714 faces
+1%: 871414 -&gt; 8715 faces
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/r1.webp"><img alt="Quadric decimation" src="../../assets/examples/r1.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://meshlib.io/documentation/ExampleMeshDecimate.html">MeshLib: decimate</a> · <a href="https://www.open3d.org/docs/release/tutorial/geometry/mesh.html">Open3D: mesh simplification</a> · <a href="https://docs.pyvista.org/examples/01-filter/decimate">PyVista: decimation</a> · <a href="https://pymeshlab.readthedocs.io/en/latest/filter_list.html">PyMeshLab</a> · <a href="https://libigl.github.io/tutorial/#mesh-decimation">libigl 703</a></p>
@@ -6475,8 +6475,8 @@ narrower than a cell can weld together.</p>
         <span class="sa">f</span><span class="s2">"cells of </span><span class="si">{</span><span class="n">fraction</span><span class="si">:</span><span class="s2">.1%</span><span class="si">}</span><span class="s2"> of the diagonal: </span><span class="si">{</span><span class="n">results</span><span class="p">[</span><span class="n">fraction</span><span class="p">][</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="mi">3</span><span class="si">}</span><span class="s2"> faces"</span>
     <span class="p">)</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>cells of 0.5% of the diagonal: 103143 faces
-cells of 1.5% of the diagonal: 12628 faces
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>cells of 0.5% of the diagonal: 104433 faces
+cells of 1.5% of the diagonal: 12992 faces
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/r2.webp"><img alt="Vertex clustering" src="../../assets/examples/r2.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://www.open3d.org/docs/release/tutorial/geometry/mesh.html">Open3D: vertex clustering</a> · <a href="https://pymeshlab.readthedocs.io/en/latest/filter_list.html">PyMeshLab</a></p>
@@ -6499,7 +6499,7 @@ bunny decimated to a few hundred faces by
     <span class="n">loop</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">remesh</span><span class="o">.</span><span class="n">subdivide_loop</span><span class="p">(</span><span class="o">*</span><span class="n">loop</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]))</span>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"faces per level:"</span><span class="p">,</span> <span class="p">[</span><span class="n">f</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">loop</span><span class="p">])</span>
 </code></pre></div>
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code>faces per level: [499, 1996, 7984, 31936]
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code>faces per level: [500, 2000, 8000, 32000]
 </code></pre></div>
 <p><a class="glightbox" data-type="image" href="../../assets/examples/r3.webp"><img alt="Subdivision: midpoint and Loop" src="../../assets/examples/r3.webp" /></a></p>
 <p class="ordito-credits">Modelled on: <a href="https://libigl.github.io/tutorial/#subdivision-surfaces">libigl 711</a> · <a href="https://www.open3d.org/docs/release/tutorial/geometry/mesh.html">Open3D: mesh subdivision</a> · <a href="https://docs.pyvista.org/examples/01-filter/subdivide">PyVista: subdivide</a> · <a href="https://pymeshlab.readthedocs.io/en/latest/filter_list.html">PyMeshLab</a></p>
