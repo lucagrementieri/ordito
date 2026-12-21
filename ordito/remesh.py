@@ -48,17 +48,18 @@ from ordito._common import (
 )
 from ordito._solid import (
     Solid,
-    coplanar_groups,
     finish_solid,
     halfedge_mesh_from_solid,
+    launch_on_host,
     mesh_from_solid,
     positions_box,
+    remove_degenerates,
     simplify_topology,
     solid_from_mesh,
     solid_from_positions,
 )
 from ordito.config import is_deterministic
-from ordito.constants import INT64_MAX, TOLERANCE_MOLLIFY, UINT64_MAX
+from ordito.constants import INT32_MAX, INT64_MAX, TOLERANCE_MOLLIFY, UINT64_MAX
 from ordito.halfedge import halfedge_twins
 from ordito.kernels import adjacency as kernel_adjacency
 from ordito.kernels import array as kernel_array
@@ -69,6 +70,7 @@ from ordito.kernels import remesh as kernel_remesh
 from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels import selection as kernel_selection
 from ordito.kernels.algorithms import solid as kernel_solid
+from ordito.kernels.algorithms import solid_topology as kernel_solid_topology
 from ordito.laplacian import mollify_intrinsic
 
 # ``cluster_decimate(method="meshlib")``'s most cells along one axis: a finer ``voxel_size``
@@ -6951,11 +6953,13 @@ def simplify(
     vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], tolerance: float = 0.0
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
-    Return a closed mesh with its redundant vertices removed, its surface moved under ``tolerance``.
+    Return a closed mesh decimated by edge collapses that move its surface less than ``tolerance``.
 
-    Faces within ``tolerance`` of one plane are treated as one face, and the vertices inside
-    such a face or along a straight edge between two are collapsed; slivers go too. The result
-    keeps a subset of the vertices.
+    Degenerate triangles go first, and vertices on a straight line or inside a flat region of
+    their neighbours. Then edges collapse cheapest first, each to the point nearest the planes of
+    the faces around it, while the surface moves less than ``tolerance``, no triangle turns over
+    and no corner opens much past 120 degrees; a flat triangle's long edge is flipped instead.
+    Collapsed vertices may move.
 
     Parameters
     ----------
@@ -6968,7 +6972,7 @@ def simplify(
     Returns
     -------
     vertices : wp.array[wp.vec3]
-        ``(n_vertices,)`` the vertices kept.
+        ``(n_vertices,)`` the vertices kept, where collapses left them.
     faces : wp.array[wp.int32]
         ``(3 * n_faces,)`` result triangles.
 
@@ -7007,29 +7011,64 @@ def simplify(
     solid = solid_from_mesh(vertices, faces, 0, "")
     if solid.is_empty:
         return mesh_from_solid(solid, device)
-    # ``Manifold::Simplify``: the whole mesh's ``SimplifyTopology`` at a raised tolerance. A
-    # tolerance above the solid's regroups its coplanar faces at it first
-    # (``SetNormalsAndCoplanar`` on the sorted mesh); the result keeps the solid's own tolerance.
-    old_tolerance = solid.tolerance
-    raised = float(tolerance)
-    if raised == 0.0:
-        raised = old_tolerance
-    if raised > old_tolerance:
-        solid = _regrouped_solid(solid, raised)
+    # ``Manifold::Simplify``: ``RemoveDegenerates``, then ``Decimate(tolerance)`` (its own
+    # ``CleanupTopology``, then the collapse rounds) and ``SortGeometry`` in the box the solid had
+    # before (it does not ``CalculateBBox``).
+    epsilon = solid.epsilon
     mesh = halfedge_mesh_from_solid(solid)
-    sizes = simplify_topology(
-        mesh,
-        (solid.faces.size, solid.n_vertices),
-        0,
-        solid.epsilon,
-        max(raised, old_tolerance),
-        device,
-    )
-    # ``Simplify`` sorts in the box the solid had before (it does not ``CalculateBBox``).
+    sizes = remove_degenerates(mesh, (solid.faces.size, solid.n_vertices), epsilon, device)
+    sizes = simplify_topology(mesh, sizes, 0, epsilon, epsilon, device, cleanup_only=True)
+    sizes = _decimate(mesh, sizes, epsilon, max(epsilon, float(tolerance)) ** 2)
     return mesh_from_solid(
-        finish_solid(mesh, sizes, solid.epsilon, old_tolerance, device, (solid.lower, solid.upper)),
+        finish_solid(mesh, sizes, epsilon, solid.tolerance, device, (solid.lower, solid.upper)),
         device,
     )
+
+
+def _decimate(
+    mesh: object, sizes: tuple[int, int], epsilon: float, max_cost: float
+) -> tuple[int, int]:
+    """
+    ``Decimate``'s collapse rounds on a halfedge mesh, in place; returns its new counts.
+
+    One thread runs them, on the CPU: a CUDA mesh goes to the host and back.
+    """
+    fields = (
+        "start",
+        "pair",
+        "tri_mesh",
+        "tri_coplanar",
+        "tri_normal",
+        "tri_source",
+        "pos",
+        "sizes",
+    )
+    arrays = {name: cast(odt.ArrayNd, getattr(mesh, name)) for name in fields}
+    host = wp.get_device("cpu")
+    n_h = sizes[0]
+    capacity = int(arrays["pos"].shape[0])
+    scratch = [
+        _launch.empty(n_h, dtype=wp.int32, device=host),
+        _launch.empty(n_h, dtype=wp.int32, device=host),
+        _launch.empty(n_h, dtype=wp.int32, device=host),
+        _launch.empty(n_h, dtype=wp.int32, device=host),
+        _launch.empty(n_h, dtype=wp.vec3d, device=host),
+        _launch.empty(n_h, dtype=wp.vec3d, device=host),
+        _launch.empty(capacity, dtype=wp.int32, device=host),
+        _launch.empty(capacity, dtype=wp.float64, device=host),
+    ]
+    struct = kernel_solid_topology.HalfedgeMesh()
+    if wp.get_device(arrays["start"].device).is_cpu:
+        for name, array in arrays.items():
+            setattr(struct, name, array)
+        _launch.launch(
+            kernel_remesh.decimate, dim=1, inputs=[struct, epsilon, max_cost, *scratch], device=host
+        )
+    else:
+        launch_on_host(kernel_remesh.decimate, [struct, epsilon, max_cost, *scratch], [], arrays)
+    # Host readback: the rounds split vertices, and the counts size the compaction.
+    n_h_out, n_v_out = read_values(arrays["sizes"], 0, 2)
+    return int(n_h_out), int(n_v_out)
 
 
 def subdivide_smooth(
@@ -7040,16 +7079,15 @@ def subdivide_smooth(
     length: float | None = None,
     tolerance: float | None = None,
     min_sharp_angle: float = 52.5,
-    min_smoothness: float = 0.0,
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
     Return a closed mesh refined onto a smooth surface through its vertices, keeping sharp edges.
 
     Each edge becomes a curve leaving its ends along the surface's tangent planes, circular where
     it can be, and each face a patch between its edges' curves. Edges bent past
-    ``min_sharp_angle`` stay creases; faces of three or more coplanar triangles stay flat, and
-    two coplanar triangles are smoothed as one quad. The refinement is chosen by exactly one of
-    ``n``, ``length`` and ``tolerance``.
+    ``min_sharp_angle`` stay creases: a vertex takes one normal for each group of faces between
+    them. Pairs of triangles whose four corners are near right angles are smoothed as one quad.
+    The refinement is chosen by exactly one of ``n``, ``length`` and ``tolerance``.
 
     Parameters
     ----------
@@ -7065,8 +7103,6 @@ def subdivide_smooth(
         surface instead; curved regions take more vertices than flat ones.
     min_sharp_angle
         Degrees: edges whose faces meet at more than this stay sharp.
-    min_smoothness
-        How smooth a sharp edge still is, from ``0`` (a crease) to ``1`` (as smooth as any).
 
     Returns
     -------
@@ -7081,8 +7117,9 @@ def subdivide_smooth(
         If ``vertices`` and ``faces`` are not on one device.
     ValueError
         If not exactly one of ``n``, ``length`` and ``tolerance`` is given, ``n`` is below one,
-        ``length`` or ``tolerance`` is zero or not finite, or the mesh is not closed, has an edge
-        shared by more than two faces, or is not consistently wound.
+        ``length`` or ``tolerance`` is zero or not finite, the mesh is not closed, has an edge
+        shared by more than two faces, or is not consistently wound, or the result would have
+        more triangles than ``int32`` indices can number.
 
     See Also
     --------
@@ -7091,8 +7128,8 @@ def subdivide_smooth(
 
     Notes
     -----
-    Manifold's ``Manifold.smooth_out`` followed by ``refine``, ``refine_to_length`` or
-    ``refine_to_tolerance``.
+    Manifold's ``Manifold.calculate_normals(min_sharp_angle).smooth_by_normals()`` followed by
+    ``refine``, ``refine_to_length`` or ``refine_to_tolerance``.
 
     Examples
     --------
@@ -7115,12 +7152,12 @@ def subdivide_smooth(
     solid = solid_from_mesh(vertices, faces, 0, "")
     if solid.is_empty or n == 1:
         return mesh_from_solid(solid, device)
-    # ``SmoothOut`` then ``Refine(n)``, ``RefineToLength`` or ``RefineToTolerance``: tangents from
-    # the geometry, then the refined vertices on the surface they define, normals and coplanar
-    # groups recomputed and sorted in the new box.
+    # ``CalculateNormals`` and ``SmoothByNormals``, then ``Refine(n)``, ``RefineToLength`` or
+    # ``RefineToTolerance``: tangents from the normals, then the refined vertices on the surface
+    # they define, normals and coplanar groups recomputed and sorted in the new box.
     n_h = solid.faces.size
     twins = halfedge_twins(solid.faces, solid.n_vertices, validate=False)
-    tangents = _smoothing_tangents(solid, twins, float(min_sharp_angle), float(min_smoothness))
+    tangents = _smoothing_tangents(solid, twins, float(min_sharp_angle))
     inside = _launch.empty(n_h, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_remesh.quad_diagonal_flags,
@@ -7154,17 +7191,17 @@ def subdivide_smooth(
 
 
 def _smoothing_tangents(
-    solid: Solid, twins: wp.array[wp.int32], min_sharp_angle: float, min_smoothness: float
+    solid: Solid, twins: wp.array[wp.int32], min_sharp_angle: float
 ) -> wp.array[wp.vec4d]:
     """
-    ``CreateTangents(SharpenEdges(min_sharp_angle, min_smoothness))``.
+    ``SetNormals(min_sharp_angle)`` then ``CreateTangents()``.
 
-    Each halfedge's weighted cubic Bezier tangent, a quad's diagonal marked with weight ``-1``.
+    Each halfedge's weighted cubic Bezier tangent from its start's normal property, a quad's
+    diagonal marked with weight ``-1``.
     """
     device = solid.positions.device
     n_h = solid.faces.size
     n_v = solid.n_vertices
-    n_t = solid.n_faces
     first = _launch.full(n_v, 2147483647, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_solid.least_outgoing_halfedges,
@@ -7173,87 +7210,67 @@ def _smoothing_tangents(
         outputs=[first],
         device=device,
     )
-    flat = _launch.zeros(n_t, dtype=wp.int32, device=device)
+    normals = _launch.empty(n_h, dtype=wp.vec3d, device=device)
     _launch.launch(
-        kernel_remesh.flat_faces,
-        dim=n_t,
-        inputs=[twins, solid.face_mesh, solid.face_coplanar],
-        outputs=[flat],
-        device=device,
-    )
-    normals = _launch.empty(n_v, dtype=wp.vec3d, device=device)
-    _launch.launch(
-        kernel_remesh.smoothing_vertex_normals,
+        kernel_remesh.smoothing_corner_normals,
         dim=n_v,
         inputs=[
+            solid.positions,
+            solid.faces,
             twins,
-            solid.face_mesh,
-            solid.face_coplanar,
-            flat,
-            first,
             solid.face_normals,
             solid.vertex_normals,
+            first,
+            max(min_sharp_angle, 1e-4),
         ],
         outputs=[normals],
         device=device,
     )
     tangents = _launch.empty(n_h, dtype=wp.vec4d, device=device)
+    fixed = _launch.zeros(n_h, dtype=wp.int32, device=device)
     _launch.launch(
-        kernel_remesh.initial_tangents,
-        dim=n_h,
+        kernel_remesh.create_tangents,
+        dim=n_v,
         inputs=[
             solid.positions,
             solid.faces,
             twins,
-            solid.face_mesh,
-            solid.face_coplanar,
             solid.face_normals,
+            solid.vertex_normals,
             normals,
+            first,
         ],
-        outputs=[tangents],
-        device=device,
-    )
-    present = _launch.zeros(n_h, dtype=wp.int32, device=device)
-    smoothness = _launch.empty(n_h, dtype=wp.vec2d, device=device)
-    min_radians = max(min_sharp_angle, 1e-4) * math.pi / 180
-    _launch.launch(
-        kernel_remesh.edge_smoothness,
-        dim=n_h,
-        inputs=[
-            solid.faces,
-            twins,
-            solid.face_mesh,
-            solid.face_coplanar,
-            flat,
-            solid.face_normals,
-            min_radians,
-            min_smoothness,
-        ],
-        outputs=[present, smoothness],
-        device=device,
-    )
-    fixed = _launch.zeros(n_h, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_remesh.sharpen_vertex_tangents,
-        dim=n_v,
-        inputs=[solid.positions, solid.faces, twins, flat, first, present, smoothness],
         outputs=[tangents, fixed],
-        device=device,
-    )
-    _launch.launch(
-        kernel_remesh.linearize_flat_tangents,
-        dim=n_h,
-        inputs=[solid.positions, solid.faces, twins],
-        outputs=[tangents],
         device=device,
     )
     _launch.launch(
         kernel_remesh.distribute_tangents,
         dim=n_h,
-        inputs=[solid.positions, solid.faces, twins, solid.vertex_normals, fixed],
-        outputs=[tangents],
+        inputs=[solid.positions, solid.faces, twins, solid.vertex_normals, tangents, fixed],
         device=device,
     )
+    # ``MarkQuads``: the candidates' costs on the device, their stable order on the host, the
+    # greedy pass in one thread.
+    costs = _launch.empty(n_h, dtype=wp.float64, device=device)
+    _launch.launch(
+        kernel_remesh.quad_costs,
+        dim=n_h,
+        inputs=[solid.faces, twins, tangents, fixed],
+        outputs=[costs],
+        device=device,
+    )
+    # Host readback: the greedy pass takes the candidates in ``std::stable_sort``'s cost order.
+    costs_np = read_array(costs)
+    candidates = np.flatnonzero(costs_np >= 0.0)
+    if candidates.size > 0:
+        order = candidates[np.argsort(costs_np[candidates], kind="stable")]
+        _launch.launch(
+            kernel_remesh.mark_quads,
+            dim=1,
+            inputs=[_launch.array(order.astype(np.int32), dtype=wp.int32, device=device), twins],
+            outputs=[tangents],
+            device=device,
+        )
     return tangents
 
 
@@ -7342,6 +7359,9 @@ def _subdivide(
     )
     # Host readback: the partitions are built on the host, one per distinct set of divisions.
     keys_np = read_array(keys)
+    # The result's indices are ``int32``: its size is checked before any partition is built.
+    if float(np.minimum(_triangle_bound(keys_np), INT32_MAX).sum()) > INT32_MAX // 3:
+        raise ValueError("the refinement has too many triangles for int32 indices")
     # ``np.unique(keys_np, axis=0, return_inverse=True)`` through one key a row: each row packs into
     # an ``int64``, its first entry most significant and every entry offset to be non-negative, so
     # the keys sort as the rows do lexicographically, where ``axis=0`` sorts a structured view at
@@ -7431,6 +7451,34 @@ def _subdivide(
         device=device,
     )
     return _Subdivision(faces, face_normals, face_mesh, face_coplanar, bary_tri, bary_uvw)
+
+
+def _triangle_bound(keys_np: np.ndarray) -> np.ndarray:
+    """
+    ``Partition::NumTriBound`` of each face's sorted divisions, zero for a quad's upper half.
+
+    A quad's ``2 (max(n0, n2) + 1) (max(n1, n3) + 1)``; a triangle's interior bounded by the product
+    of its two shorter sides, or for an obtuse one by its strips' height, plus its perimeter.
+    """
+    n = keys_np.astype(np.float64)
+    quad = 2.0 * (np.maximum(n[:, 0], n[:, 2]) + 1) * (np.maximum(n[:, 1], n[:, 3]) + 1)
+    s = -np.sort(-n[:, :3], axis=1)
+    perimeter = s[:, 0] + s[:, 1] + s[:, 2]
+    bound = 2.0 * (s[:, 1] + 1) * (s[:, 2] + 1) + perimeter
+    # ``ObtuseSplit``'s height, zero for a triangle it does not split.
+    f = s[:, 2] * s[:, 2] + s[:, 0] * s[:, 0]
+    split = (s[:, 1] != 1) & ~(s[:, 1] * s[:, 1] > f - math.sqrt(2.0) * s[:, 0] * s[:, 2])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ns = np.minimum(s[:, 0] - 2, _round_half_away_np((f - s[:, 1] * s[:, 1]) / (2.0 * s[:, 0])))
+        nh = np.fmax(1.0, _round_half_away_np(np.sqrt(s[:, 2] * s[:, 2] - ns * ns)))
+    split_bound = np.minimum(bound, 2.0 * (s[:, 1] + s[:, 2] + 2) * (nh + 1) + perimeter)
+    triangle = np.where(split, split_bound, bound)
+    return np.where(n[:, 0] == 0, 0.0, np.where(n[:, 3] > 0, quad, triangle))
+
+
+def _round_half_away_np(x: np.ndarray) -> np.ndarray:
+    """``std::round`` of each entry: to the nearest integer, halves away from zero."""
+    return np.copysign(np.floor(np.abs(x) + 0.5), x)
 
 
 def _partition(
@@ -7661,46 +7709,3 @@ def _partition_quad(
     new_offsets[2] = offsets[3]
     new_forward[1] = forward[2]
     _partition_quad(tris, bary, new_corners, new_offsets, new_added, new_forward)
-
-
-def _regrouped_solid(solid: Solid, tolerance: float) -> Solid:
-    """``SetNormalsAndCoplanar`` again, at ``tolerance``, on the solid as it is ordered."""
-    device = solid.positions.device
-    n_faces = solid.n_faces
-    twins = halfedge_twins(solid.faces, solid.n_vertices, validate=False)
-    face_normals = _launch.empty(n_faces, dtype=wp.vec3d, device=device)
-    _launch.launch(
-        kernel_solid.mesh_face_normals,
-        dim=n_faces,
-        inputs=[solid.positions, solid.faces],
-        outputs=[face_normals],
-        device=device,
-    )
-    coplanar = coplanar_groups(solid.positions, solid.faces, twins, face_normals, tolerance)
-    first_halfedge = _launch.full(solid.n_vertices, 2147483647, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_solid.operand_boxes,
-        dim=n_faces,
-        inputs=[solid.positions, solid.faces, twins, 0.0],
-        outputs=[
-            _launch.empty(n_faces, dtype=wp.vec3, device=device),
-            _launch.empty(n_faces, dtype=wp.vec3, device=device),
-            first_halfedge,
-            _launch.zeros(1, dtype=wp.int32, device=device),
-        ],
-        device=device,
-    )
-    vertex_normals = _launch.empty(solid.n_vertices, dtype=wp.vec3d, device=device)
-    _launch.launch(
-        kernel_solid.vertex_pseudo_normals,
-        dim=solid.n_vertices,
-        inputs=[solid.faces, twins, solid.positions, face_normals, first_halfedge],
-        outputs=[vertex_normals],
-        device=device,
-    )
-    return solid._replace(
-        face_normals=face_normals,
-        vertex_normals=vertex_normals,
-        face_coplanar=coplanar,
-        tolerance=tolerance,
-    )

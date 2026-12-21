@@ -478,7 +478,7 @@ def _corner_normals_row(bench_case: BenchCase, creased: bool) -> None:
         # property vertices (one row a distinct corner normal); no crease bound means none.
         manifold_m3 = bench_case.manifold_m3
         angle = crease_angle if creased else 180.0
-        mesh_m3 = bench_case.run(lambda: manifold_m3.calculate_normals(0, angle).to_mesh())
+        mesh_m3 = bench_case.run(lambda: manifold_m3.calculate_normals(angle).to_mesh())
         assert len(mesh_m3.tri_verts) == bench_case.n_faces
         return
     if bench_case.kind == "meshlib":

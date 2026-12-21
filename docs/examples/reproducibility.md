@@ -37,7 +37,7 @@ for enabled in (False, True):
 ```
 
 ```text title="Output"
-deterministic=False: 329 of 100000 samples moved
+deterministic=False: 1297 of 100000 samples moved
 deterministic=True: 0 of 100000 samples moved
 ```
 
@@ -83,7 +83,7 @@ print("CPU and CUDA group sums identical:", np.array_equal(sums["cpu"], sums[dev
 ```
 
 ```text title="Output"
-deterministic=False: 13 distinct volumes
+deterministic=False: 11 distinct volumes
 deterministic=True: 1 distinct volumes
 CPU and CUDA group sums identical: True
 ```

@@ -5,9 +5,10 @@ A solid is a closed, edge-manifold mesh with ``float64`` positions in Morton ord
 normal and coplanar group, each vertex's pseudo-normal and the tolerances. This module builds
 solids from meshes (``solid_from_mesh``, ``solid_from_positions``), lays them out again as
 ``float32`` meshes (``mesh_from_solid``), and runs the topology passes on a halfedge result
-(``simplify_topology``, ``finish_solid``). It ports the Manifold library's ``Impl``, so every
-answer built on it is Manifold's bit for bit. Its kernels are ``kernels/algorithms/solid`` and
-``kernels/algorithms/solid_topology``; ``ray.segment_hits`` builds its solids here too.
+(``remove_degenerates``, ``simplify_topology``, ``finish_solid``). It ports the Manifold
+library's ``Impl`` (v4.0.0), so every answer built on it is Manifold's bit for bit. Its kernels
+are ``kernels/algorithms/solid`` and ``kernels/algorithms/solid_topology``; ``ray.segment_hits``
+builds its solids here too.
 """
 
 from __future__ import annotations
@@ -28,6 +29,11 @@ from ordito.kernels.algorithms import solid as kernel_solid
 from ordito.kernels.algorithms import solid_topology as kernel_solid_topology
 
 FLOAT32_EPSILON = 1.1920929e-07
+
+# Manifold's ``kDefaultRelativePrecision`` (``std::numeric_limits<float>::epsilon()``): the
+# relative precision of a solid built from a ``float32`` mesh, whose ``epsilon`` is this times
+# its box's scale (``CalculateBBox``). A Boolean's result keeps the smaller of its operands'.
+RELATIVE_PRECISION = 2.0**-23
 
 
 # A collapse, dedupe or swap pass on CUDA of at most this many flagged edges, plus one for every
@@ -68,6 +74,9 @@ class Solid(NamedTuple):
     upper: tuple[float, float, float]
     # For a solid built from a caller's mesh: each face's index in that mesh.
     face_source: wp.array[wp.int32] | None = None
+    # An upper bound on ``face_mesh``: Manifold's mesh ids, of which only the order matters (the
+    # output's runs and ``Continuous``), offset past it where ids of two solids meet.
+    max_mesh: int = 0
 
     @property
     def n_vertices(self) -> int:
@@ -130,14 +139,13 @@ def solid_from_mesh(
     """
     Build a solid from a ``float32`` mesh, as Manifold's ``MeshGL`` constructor does.
 
-    The positions widened to ``float64`` and the tolerances set from their box (``SetEpsilon``);
-    a triangle naming one vertex twice dropped; then ``CleanupTopology`` (pinched vertices split),
-    ``SetNormalsAndCoplanar``, ``RemoveDegenerates`` (edges shorter than the precision collapsed,
-    degenerate triangles' long edges swapped), ``RemoveUnreferencedVerts`` and ``SortGeometry`` in
-    the input's box. ``face_source`` names each face's triangle of the caller's mesh: the one it
-    was cut from, or whose reference it took in a swap. A mesh with none of those defects, which
-    one pass over its halfedges finds, is the one ``solid_from_positions`` builds, and the cleanup
-    does not run.
+    The positions widened to ``float64``; a triangle naming one vertex twice dropped; then
+    ``CleanupTopology`` (pinched vertices split, duplicate edges separated),
+    ``SetFaceAndVertNormals``, ``RemoveUnreferencedVerts``, ``CalculateBBox`` (the referenced
+    vertices' box, whose scale times ``RELATIVE_PRECISION`` is ``epsilon``) and ``SortGeometry``
+    in that box. No degenerate triangle is removed. ``face_source`` names each face's triangle of
+    the caller's mesh: the one it was cut from. A mesh with none of those defects, which one pass
+    over its halfedges finds, skips the cleanup.
 
     Raises
     ------
@@ -156,11 +164,6 @@ def solid_from_mesh(
         outputs=[widened],
         device=device,
     )
-    lower, upper = positions_box(widened)
-    scale = max(abs(x) for x in (*lower, *upper))
-    epsilon = kernel_solid.PRECISION * scale
-    # ``SetEpsilon(-1, useSingle=true)``: a single-precision mesh's tolerance.
-    tolerance = max(epsilon, FLOAT32_EPSILON * scale)
     twins, first_halfedge, defects = _paired_halfedges(widened, faces)
     source: wp.array[wp.int32] | None = None
     if any(defects):
@@ -192,44 +195,38 @@ def solid_from_mesh(
                 return empty_solid(device)
             twins, first_halfedge, defects = _paired_halfedges(widened, faces)
         _require_closed(defects, name)
-    face_normals, coplanar = _normals_and_coplanar(widened, faces, twins, tolerance)
-    paired = (widened, faces, twins, first_halfedge, face_normals, coplanar)
     if source is None:
-        # Whether the cleanup would change the paired mesh at all: a pinched vertex, an edge
-        # shorter than ``epsilon``, a degenerate triangle's long edge to swap (projected on its
-        # coplanar group's normal) or a vertex no face uses.
-        nothing = _launch.empty(0, dtype=wp.int32, device=device)
-        view = cast(_HalfedgeMesh, kernel_solid_topology.HalfedgeMesh())
-        view.start = faces
-        view.pair = twins
-        view.tri_mesh = nothing
-        view.tri_coplanar = coplanar
-        view.tri_normal = face_normals
-        view.tri_source = nothing
-        view.pos = widened
-        view.sizes = nothing
+        # Whether the cleanup would change the paired mesh at all: a pinched vertex or a vertex no
+        # face uses (a duplicate edge pairs as a non-manifold one and was refused above).
+        found = _launch.zeros(1, dtype=wp.int32, device=device)
         outgoing = _launch.zeros(first_halfedge.size, dtype=wp.int32, device=device)
         _launch.launch(
-            kernel_solid_topology.count_outgoing_halfedges,
+            kernel_solid_topology.count_corner_outgoing,
             dim=faces.size,
-            inputs=[view],
+            inputs=[faces],
             outputs=[outgoing],
             device=device,
         )
-        found = _launch.zeros(1, dtype=wp.int32, device=device)
         _launch.launch(
-            kernel_solid_topology.flag_cleanup_candidates,
-            dim=max(faces.size // 3, first_halfedge.size),
-            inputs=[view, first_halfedge, outgoing, tolerance, epsilon],
+            kernel_solid_topology.flag_ingest_defects,
+            dim=first_halfedge.size,
+            inputs=[twins, first_halfedge, outgoing],
             outputs=[found],
             device=device,
         )
         # Host readback: whether the cleanup's passes run at all.
         if int(read_scalar(found, 0)) == 0:
-            return _paired_solid(paired, mesh_id, epsilon, tolerance, lower, upper)
-    return _cleaned_solid(
-        widened, faces, twins, source, mesh_id, epsilon, tolerance, (lower, upper)
-    )
+            lower, upper = positions_box(widened)
+            epsilon = RELATIVE_PRECISION * box_scale(lower, upper)
+            face_normals, coplanar = _normals_and_coplanar(widened, faces, twins, epsilon)
+            paired = (widened, faces, twins, first_halfedge, face_normals, coplanar)
+            return _paired_solid(paired, mesh_id, epsilon, epsilon, lower, upper)
+    return _cleaned_solid(widened, faces, twins, source, mesh_id)
+
+
+def box_scale(lower: tuple[float, float, float], upper: tuple[float, float, float]) -> float:
+    """``Box::Scale``: the largest absolute coordinate of the box."""
+    return max(abs(x) for x in (*lower, *upper))
 
 
 def _cleaned_solid(
@@ -238,9 +235,6 @@ def _cleaned_solid(
     twins: wp.array[wp.int32],
     source: wp.array[wp.int32] | None,
     mesh_id: int,
-    epsilon: float,
-    tolerance: float,
-    box: tuple[tuple[float, float, float], tuple[float, float, float]],
 ) -> Solid:
     """
     ``CleanupTopology`` through ``SortGeometry``, as the ``MeshGL`` constructor runs them.
@@ -255,7 +249,6 @@ def _cleaned_solid(
     _launch.copy(mesh.start, faces, count=3 * n_faces)
     _launch.copy(mesh.pair, twins, count=3 * n_faces)
     _launch.view(mesh.tri_mesh, 0, n_faces).fill_(mesh_id)
-    # ``coplanarID`` starts as the triangle's index; ``SetNormalsAndCoplanar`` replaces it.
     _launch.launch(
         kernel_array.ARANGE[wp.int32],
         dim=n_faces,
@@ -272,29 +265,19 @@ def _cleaned_solid(
     else:
         _launch.copy(mesh.tri_source, source, count=n_faces)
     n_h, n_v = simplify_topology(
-        mesh, (3 * n_faces, n_vertices), 0, epsilon, tolerance, device, cleanup_only=True
+        mesh, (3 * n_faces, n_vertices), 0, 0.0, 0.0, device, cleanup_only=True
     )
-    # ``SetNormalsAndCoplanar`` on the cleaned triangles, written into the mesh's own rows.
+    # ``SetFaceAndVertNormals`` on the cleaned triangles, written into the mesh's own rows.
     n_t = n_h // 3
-    cleaned_faces = _launch.view(mesh.start, 0, n_h)
-    cleaned_positions = _launch.view(mesh.pos, 0, n_v)
-    face_normals = _launch.view(mesh.tri_normal, 0, n_t)
     _launch.launch(
         kernel_solid.mesh_face_normals,
         dim=n_t,
-        inputs=[cleaned_positions, cleaned_faces],
-        outputs=[face_normals],
+        inputs=[_launch.view(mesh.pos, 0, n_v), _launch.view(mesh.start, 0, n_h)],
+        outputs=[_launch.view(mesh.tri_normal, 0, n_t)],
         device=device,
     )
-    coplanar = coplanar_groups(
-        cleaned_positions, cleaned_faces, _launch.view(mesh.pair, 0, n_h), face_normals, tolerance
-    )
-    _launch.copy(mesh.tri_coplanar, coplanar, count=n_t)
-    # ``RemoveDegenerates``, whose own ``CleanupTopology`` the call above has just done.
-    sizes = simplify_topology(
-        mesh, (n_h, n_v), 0, epsilon, tolerance, device, colinear=False, cleanup=False
-    )
-    return finish_solid(mesh, sizes, epsilon, tolerance, device, box)
+    # ``RemoveUnreferencedVerts``, ``CalculateBBox`` on what is left, then ``SortGeometry``.
+    return finish_solid(mesh, (n_h, n_v), 0.0, 0.0, device, max_mesh=mesh_id, ingest=True)
 
 
 def solid_from_positions(
@@ -337,7 +320,13 @@ def _normals_and_coplanar(
     twins: wp.array[wp.int32],
     tolerance: float,
 ) -> tuple[wp.array[wp.vec3d], wp.array[wp.int32]]:
-    """``SetNormalsAndCoplanar``'s face half: each face's normal and coplanar group."""
+    """
+    ``SetFaceAndVertNormals``' face half: each face's own normal, and its index as its group.
+
+    Manifold v4.0.0 groups no coplanar faces; the group array is kept for its readers, each face
+    its own. ``twins`` and ``tolerance`` are no longer read.
+    """
+    del twins, tolerance
     n_faces = faces.size // 3
     face_normals = _launch.empty(n_faces, dtype=wp.vec3d, device=positions.device)
     _launch.launch(
@@ -347,7 +336,10 @@ def _normals_and_coplanar(
         outputs=[face_normals],
         device=positions.device,
     )
-    coplanar = coplanar_groups(positions, faces, twins, face_normals, tolerance)
+    coplanar = _launch.empty(n_faces, dtype=wp.int32, device=positions.device)
+    _launch.launch(
+        kernel_array.ARANGE[wp.int32], dim=n_faces, outputs=[coplanar], device=positions.device
+    )
     return face_normals, coplanar
 
 
@@ -398,8 +390,9 @@ def _paired_solid(
             tolerance,
             lower,
             upper,
+            max_mesh=mesh_id,
         )
-    return _sorted_solid(
+    return sorted_solid(
         positions,
         faces,
         vertex_normals,
@@ -410,7 +403,7 @@ def _paired_solid(
         tolerance,
         lower,
         upper,
-    )
+    )._replace(max_mesh=mesh_id)
 
 
 def _paired_halfedges(
@@ -982,6 +975,58 @@ def simplify_topology(
     return known[0], known[1]
 
 
+def remove_degenerates(
+    result: _HalfedgeMesh,
+    sizes: tuple[int, int],
+    epsilon: float,
+    device: wp.DeviceLike,
+    *,
+    colinear: bool = True,
+) -> tuple[int, int]:
+    """
+    ``RemoveDegenerates`` (Manifold v4.0.0) on the result's halfedges, in place.
+
+    ``CleanupTopology`` first (pinched vertices split, duplicate edges removed), then one serial
+    pass: short edges collapsed, colinear triangles swapped or their quads split, colinear edges
+    collapsed (not without ``colinear``), short edges again, and the triangles still flat swapped,
+    their normals replaced. ``sizes`` are the halfedge and vertex counts the mesh holds; the counts
+    it holds afterwards are returned.
+    """
+    known = simplify_topology(result, sizes, 0, epsilon, epsilon, device, cleanup_only=True)
+    n_h = known[0]
+    if n_h == 0:
+        return known
+    found = _launch.zeros(1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_solid_topology.flag_degenerate_work,
+        dim=n_h,
+        inputs=[result, epsilon, int(colinear)],
+        outputs=[found],
+        device=device,
+    )
+    # Host readback: the serial pass, which runs on the host from CUDA, is skipped where the mesh
+    # holds nothing it would change.
+    if int(read_values(found, 0, 1)[0]) == 0:
+        return known
+    capacity = result.start.size
+    n_pos = result.pos.shape[0]
+    scratch = [_HostScratch(capacity), _HostScratch(8 * capacity), _HostScratch(n_pos)]
+    scratch.append(_HostScratch(capacity))
+    if wp.get_device(device).is_cpu:
+        plain: list[object] = [
+            _launch.empty(item.size, dtype=wp.int32, device=device) for item in scratch
+        ]
+    else:
+        plain = list(scratch)
+    return _launch_serial(
+        result,
+        known,
+        kernel_solid_topology.remove_degenerates,
+        [epsilon, int(colinear), *plain],
+        [],
+    )
+
+
 def _launch_serial(
     result: _HalfedgeMesh,
     sizes: tuple[int, int],
@@ -1119,14 +1164,21 @@ def finish_solid(
     tolerance: float,
     device: wp.DeviceLike,
     box: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
+    *,
+    max_mesh: int = 0,
+    ingest: bool = False,
+    tight_box: bool = False,
 ) -> Solid:
     """
     Return the simplified result as a solid.
 
-    ``CalculateVertNormals`` (the end of ``SimplifyTopology``) on the halfedges as they stand,
-    ``RemoveUnreferencedVerts`` with the collapsed triangles, then ``SortGeometry`` in the kept
-    vertices' box (``CalculateBBox``), or in ``box`` where the caller never recalculates it.
-    ``sizes`` are the halfedge and vertex counts ``simplify_topology`` returned.
+    ``CalculateVertNormals`` on the halfedges as they stand, ``RemoveUnreferencedVerts`` with
+    the collapsed triangles, then ``SortGeometry`` in the kept vertices' box (``CalculateBBox``),
+    or in ``box`` where the caller computed it before the cleanup. With ``ingest`` the box is the
+    kept vertices' and ``epsilon`` (and ``tolerance``) its scale times ``RELATIVE_PRECISION``, as
+    the ``MeshGL`` constructor sets them; with ``tight_box`` the solid records the kept vertices'
+    box (``SortGeometry``'s collider box) rather than ``box``. ``sizes`` are the halfedge and
+    vertex counts the passes returned; ``max_mesh`` bounds the triangles' mesh ids.
     """
     mesh = result
     n_h, n_v = sizes
@@ -1151,8 +1203,14 @@ def finish_solid(
     if kept is None:
         return empty_solid(device)
     positions, faces, kept_normals, face_normals, face_mesh, face_coplanar, source = kept
-    lower, upper = positions_box(positions) if box is None else box
-    solid = _sorted_solid(
+    if box is None or ingest:
+        lower, upper = positions_box(positions)
+    else:
+        lower, upper = box
+    if ingest:
+        epsilon = RELATIVE_PRECISION * box_scale(lower, upper)
+        tolerance = epsilon
+    solid = sorted_solid(
         positions,
         faces,
         kept_normals,
@@ -1163,7 +1221,10 @@ def finish_solid(
         tolerance,
         lower,
         upper,
-    )
+    )._replace(max_mesh=max_mesh)
+    if tight_box:
+        tight_lower, tight_upper = positions_box(positions)
+        solid = solid._replace(lower=tight_lower, upper=tight_upper)
     if source is None or solid.face_source is None:
         return solid
     # Each sorted face's source: the kept face it was, read through the kept faces' sources.
@@ -1234,7 +1295,7 @@ def compacted(
     return positions, faces, kept_normals, face_normals, face_mesh, face_coplanar, face_source
 
 
-def _sorted_solid(
+def sorted_solid(
     positions: wp.array[wp.vec3d],
     faces: wp.array[wp.int32],
     vertex_normals: wp.array[wp.vec3d],

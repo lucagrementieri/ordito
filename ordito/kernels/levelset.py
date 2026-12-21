@@ -1585,7 +1585,9 @@ def shell_mesh(
 # back. Each point owns seven of its fourteen edges (``level_set_neighbor`` 0-6, the rest their
 # opposites). The near-surface points go into Manifold's linear-probing hash table in index order
 # (one thread, as ``canParallel = false`` inserts them), and the edge vertices and triangles are
-# numbered in the table's slot order, as its serial loops number them.
+# numbered in the table's slot order. Manifold 4 then sorts the vertices by a key (the point's
+# index, then the edge's, 7 for a snapped point) and the triangles by their vertices, so the
+# output follows from the grid alone; ``levelset._level_set_solid`` sorts them so on the host.
 
 LEVEL_SET_OPEN = wp.uint64(0xFFFFFFFFFFFFFFFF)
 
@@ -1704,6 +1706,17 @@ def level_set_bounded(
 
 
 @wp.func
+def level_set_crossing_fraction(d0: wp.float64, d1: wp.float64) -> wp.float64:
+    # ``CrossingFraction``: where the line through the two values crosses zero, from ``d0``'s
+    # end; halving two finite values whose difference overflows keeps it representable.
+    delta = d0 - d1
+    if wp.isfinite(delta):
+        return d0 / delta
+    two = wp.float64(2.0)
+    return (d0 / two) / (d0 / two - d1 / two)
+
+
+@wp.func
 def level_set_find_surface(
     p0_in: wp.vec3d,
     d0_in: wp.float64,
@@ -1729,7 +1742,7 @@ def level_set_find_surface(
     bi_frac = wp.float64(1.0)
     half = wp.float64(0.5)
     while frac > check:
-        t = (d0 / (d0 - d1)) * (wp.float64(1.0) - k) + half * k
+        t = level_set_crossing_fraction(d0, d1) * (wp.float64(1.0) - k) + half * k
         r = bi_frac / frac - half
         x = t
         if not (wp.abs(t - half) < r):
@@ -1745,7 +1758,7 @@ def level_set_find_surface(
             p1 = mid
             frac = frac * x
         bi_frac = bi_frac / wp.float64(2.0)
-    return wp.lerp(p0, p1, d0 / (d0 - d1))
+    return wp.lerp(p0, p1, level_set_crossing_fraction(d0, d1))
 
 
 @wp.func
@@ -2095,9 +2108,11 @@ def level_set_number_moved(
     out_distance: wp.array[wp.float64],
     out_edge_verts: wp.array[wp.int32],
     out_positions: wp.array[wp.vec3d],
+    out_vertex_keys: wp.array[wp.uint64],
 ) -> None:
-    # Snapped points' vertex numbers (``NearSurface``'s serial counter), their crossing edges set
-    # to that vertex and the rest cleared; every entry's distance from the voxels.
+    # Snapped points' vertex numbers (``NearSurface``'s serial counter) and sort keys (the
+    # point's index, then 7 past its seven edges), their crossing edges set to that vertex and
+    # the rest cleared; every entry's distance from the voxels.
     e = wp.int32(wp.tid())
     key = entry_keys[e]
     g = level_set_decode(key, pw)
@@ -2106,6 +2121,7 @@ def level_set_number_moved(
     if moved_offsets[e + 1] != moved_offsets[e]:
         moved = moved_offsets[e]
         out_positions[moved] = moved_pos_dense[wp.int32(key)]
+        out_vertex_keys[moved] = key * wp.uint64(8) + wp.uint64(7)
     out_moved[e] = moved
     for i in range(7):
         v = out_edge_verts[7 * e + i]
@@ -2226,9 +2242,11 @@ def level_set_kernels(sdf: object) -> tuple[object, object, object]:
         tol: wp.float64,
         out_edge_verts: wp.array[wp.int32],
         out_positions: wp.array[wp.vec3d],
+        out_vertex_keys: wp.array[wp.uint64],
     ) -> None:
         # ``ComputeVerts``: each unsnapped point's crossing edges take the neighbour's snapped
-        # vertex or a new one on the surface, numbered in slot order.
+        # vertex or a new one on the surface, numbered in slot order, its sort key the point's
+        # index then the edge's.
         slot = wp.int32(wp.tid())
         e = slot_entry[slot]
         if e < 0 or entry_moved[e] >= 0:
@@ -2255,6 +2273,8 @@ def level_set_kernels(sdf: object) -> tuple[object, object, object]:
                     position, distance, level_set_position(n, origin, spacing), val, tol, level, sdf
                 )
                 out_positions[at] = level_set_bound(pos, origin, spacing, grid)
+                edge = wp.int32(i)
+                out_vertex_keys[at] = entry_keys[e] * wp.uint64(8) + wp.uint64(edge)
                 out_edge_verts[7 * e + i] = at
                 at += 1
 

@@ -330,11 +330,14 @@ def test_split_with_offsets_matches_split(three_parts: list[MeshPair]) -> None:
 @pytest.mark.parity("split", "manifold3d")
 def test_split_matches_manifold3d(device: str) -> None:
     """
-    ``split`` is Manifold's ``decompose``: the same pieces, each equal up to its numbering.
+    ``split``'s components are Manifold's ``decompose`` pieces, a cavity's wall apart.
 
-    Class A through ``equality.meshes_allclose``: Manifold Morton-sorts each piece where ordito
-    keeps the input's order. A box, a sphere and a hollow box (its outer wall and its cavity's
-    are two pieces): four.
+    Class B, after one named transform: Manifold's ``decompose`` returns solids, keeping each
+    cavity's wall in the piece around it, where ``split`` returns face-connected components; so
+    each component is assigned the piece holding its first vertex, and each piece must equal its
+    components concatenated, up to numbering (``equality.meshes_allclose``: Manifold Morton-sorts
+    each piece where ordito keeps the input's order). A box, a sphere and a hollow box: three
+    pieces, four components, the hollow box's piece taking two.
     """
 
     def solid_m3(mesh_tm: tm.Trimesh) -> m3.Manifold:
@@ -351,22 +354,26 @@ def test_split_matches_manifold3d(device: str) -> None:
     )
     whole_m3 = solid_m3(tm.creation.box()) + solid_m3(ball_tm) + hollow_m3
     pieces_m3 = [piece.to_mesh() for piece in whole_m3.decompose()]
-    assert len(pieces_m3) == 4
+    assert len(pieces_m3) == 3
     whole = whole_m3.to_mesh()
     vertices, faces = numpy_to_warp(
         np.array(whole.vert_properties)[:, :3], np.array(whole.tri_verts), device
     )
     pieces = od.combine.split(vertices, faces)
-    assert len(pieces) == len(pieces_m3)
+    assert len(pieces) == 4
+    piece_vertices_m3 = [np.array(piece_m3.vert_properties)[:, :3] for piece_m3 in pieces_m3]
+    groups: list[list[tuple[wp.array[wp.vec3], wp.array[wp.int32]]]] = [[] for _ in pieces_m3]
     for piece_vertices, piece_faces in pieces:
-        assert any(
-            od.equality.meshes_allclose(
-                piece_vertices,
-                piece_faces,
-                wp.array(np.array(piece_m3.vert_properties)[:, :3], dtype=wp.vec3, device=device),
-                wp.array(np.array(piece_m3.tri_verts, dtype=np.int32).reshape(-1), device=device),
-            )
-            for piece_m3 in pieces_m3
+        first = piece_vertices.numpy()[0]
+        owners = [i for i, v in enumerate(piece_vertices_m3) if (v == first).all(axis=1).any()]
+        assert len(owners) == 1
+        groups[owners[0]].append((piece_vertices, piece_faces))
+    assert sorted(len(group) for group in groups) == [1, 1, 2]
+    for group, piece_m3 in zip(groups, pieces_m3, strict=True):
+        assert od.equality.meshes_allclose(
+            *od.combine.concatenate(group),
+            wp.array(np.array(piece_m3.vert_properties)[:, :3], dtype=wp.vec3, device=device),
+            wp.array(np.array(piece_m3.tri_verts, dtype=np.int32).reshape(-1), device=device),
         )
 
 

@@ -33,9 +33,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
 
+import manifold3d as m3
 import numpy as np
 import numpy.typing as npt
 import trimesh as tm
+from trimesh.iteration import reduce_cascade
 
 # Where the scan meshes are cached. ``ORDITO_BENCHMARK_DATA`` points it elsewhere (a CI cache, a
 # directory shared between checkouts); ``fetch.py`` downloads into it on first use.
@@ -403,7 +405,7 @@ def _cone_fan(sections: int) -> _Arrays:
     return mesh.vertices, mesh.faces
 
 
-def _handles(holes_per_side: int, max_edge: float = 0.195, span: float = 16.0) -> _Arrays:
+def _handles(holes_per_side: int, cells: int, span: float = 16.0) -> _Arrays:
     """
     Punch ``holes_per_side ** 2`` tunnels through a closed slab: a surface of that genus.
 
@@ -411,17 +413,19 @@ def _handles(holes_per_side: int, max_edge: float = 0.195, span: float = 16.0) -
     in either registry has -- every scan mesh and every other feature mesh is genus 0, and
     ``ordito.homology`` needs a closed surface with handles or it has nothing to find.
 
-    Built in the order that makes the face count a smooth knob: subdivide the slab *first*, then cut
-    the holes. Cutting first and subdividing after quantizes the count in powers of four, because
-    the slab's six big faces subdivide together, which makes matching the two ends of the axis
-    impossible. This way both ends take the identical ``max_edge`` and land within a few percent of
-    each other and of the control.
+    The slab is a regular grid of ``cells`` squares a side (``_grid_slab``), cut afterwards. The
+    grid's cell count is a continuous knob, where a subdivision of the box quantizes the count in
+    powers of four, so each end of the genus axis takes the count that lands its faces on the
+    control's: the cut's triangles grow with the tunnels' total perimeter (eight times longer at
+    64 tunnels than at one), which one shared tessellation scale cannot absorb.
 
     The hole radius scales with the spacing, so the two ends differ in genus and in nothing else a
-    homology basis can see: same footprint, same tessellation scale, same wall-to-slab proportion.
+    homology basis can see: same footprint, same removed area, same wall-to-slab proportion.
+
+    The cut is Manifold's, with a face ID for each of the slab's triangles: Manifold 4 collapses
+    coplanar triangles of one face, which would undo the grid (``trimesh.boolean`` passes none).
     """
-    slab = tm.creation.box(extents=[span, span, 1.0])
-    vertices, faces = tm.remesh.subdivide_to_size(slab.vertices, slab.faces, max_edge=max_edge)[:2]
+    vertices, faces = _grid_slab(cells, span)
     step = span / holes_per_side
     tunnels = []
     for i in range(holes_per_side):
@@ -430,9 +434,55 @@ def _handles(holes_per_side: int, max_edge: float = 0.195, span: float = 16.0) -
             tunnel.apply_translation(
                 [-0.5 * span + step * (i + 0.5), -0.5 * span + step * (j + 0.5), 0.0]
             )
-            tunnels.append(tunnel)
-    mesh = tm.boolean.difference([tm.Trimesh(vertices, faces, process=False), *tunnels])
-    return mesh.vertices, mesh.faces
+            tunnels.append(_solid_m3(tunnel.vertices, tunnel.faces))
+    face_ids = np.arange(len(faces), dtype=np.uint32)
+    tunnels_m3 = reduce_cascade(lambda a, b: a + b, tunnels)
+    assert tunnels_m3 is not None
+    cut = _solid_m3(vertices, faces, face_ids) - tunnels_m3
+    mesh = cut.to_mesh()
+    return np.asarray(mesh.vert_properties)[:, :3].astype(np.float64), np.asarray(mesh.tri_verts)
+
+
+def _grid_slab(cells: int, span: float, thickness: float = 1.0) -> _Arrays:
+    """Return a closed ``span x span x thickness`` box tiled by a grid of near-square cells."""
+    size = span / cells
+    rows = max(1, round(thickness / size))
+    across = np.linspace(-0.5 * span, 0.5 * span, cells + 1)
+    through = np.linspace(-0.5 * thickness, 0.5 * thickness, rows + 1)
+    half, top = 0.5 * span, 0.5 * thickness
+    sheets = [
+        (across, across, lambda u, v: np.c_[u, v, np.full_like(u, top)]),
+        (across, across, lambda u, v: np.c_[u, v, np.full_like(u, -top)]),
+        (across, through, lambda u, v: np.c_[u, np.full_like(u, half), v]),
+        (across, through, lambda u, v: np.c_[u, np.full_like(u, -half), v]),
+        (across, through, lambda u, v: np.c_[np.full_like(u, half), u, v]),
+        (across, through, lambda u, v: np.c_[np.full_like(u, -half), u, v]),
+    ]
+    points, triangles, offset = [], [], 0
+    for first, second, place in sheets:
+        grid_u, grid_v = np.meshgrid(first, second, indexing="ij")
+        index = np.arange(grid_u.size).reshape(grid_u.shape) + offset
+        a, b = index[:-1, :-1].ravel(), index[1:, :-1].ravel()
+        c, d = index[1:, 1:].ravel(), index[:-1, 1:].ravel()
+        points.append(place(grid_u.ravel(), grid_v.ravel()))
+        triangles.append(np.vstack([np.c_[a, b, c], np.c_[a, c, d]]))
+        offset += grid_u.size
+    # The sheets share their rims' coordinates exactly (one ``linspace`` each): welding merges them.
+    slab = tm.Trimesh(np.vstack(points), np.vstack(triangles), process=True)
+    slab.fix_normals()
+    return slab.vertices, slab.faces
+
+
+def _solid_m3(
+    vertices: npt.ArrayLike, faces: npt.ArrayLike, face_ids: npt.NDArray[np.uint32] | None = None
+) -> m3.Manifold:
+    """Return a mesh as a Manifold of its ``float32`` coordinates, with ``face_ids`` if given."""
+    mesh = m3.Mesh(
+        vert_properties=np.asarray(vertices, dtype=np.float32),
+        tri_verts=np.asarray(faces, dtype=np.uint32),
+        face_id=face_ids,
+    )
+    return m3.Manifold(mesh)
 
 
 def _hemisphere(subdivisions: int) -> _Arrays:
@@ -472,8 +522,8 @@ FEATURE_MESHES: list[MeshSpec] = [
     _mesh("tangle_2", "", 20_484, 40_960, "overlap"),
     _mesh("tangle_torus_small", "", 4_096, 8_192, "tangle"),
     _mesh("tangle_torus", "", 81_920, 163_840, "tangle"),
-    _mesh("handles_1", "", 44_580, 89_160, "genus"),
-    _mesh("handles_64", "", 46_862, 93_976, "genus"),
+    _mesh("handles_1", "", 40_776, 81_552, "genus"),
+    _mesh("handles_64", "", 41_034, 82_320, "genus"),
 ]
 FEATURE_MESHES_BY_NAME = {mesh["name"]: mesh for mesh in FEATURE_MESHES}
 ALL_MESHES_BY_NAME = {**MESHES_BY_NAME, **FEATURE_MESHES_BY_NAME}
@@ -502,8 +552,8 @@ BUILDERS: dict[str, Callable[[], _Arrays]] = {
     "tangle_2": lambda: _spheres(5, 2, "overlap"),
     "tangle_torus_small": lambda: _tangled_torus(64, 64),
     "tangle_torus": lambda: _tangled_torus(320, 256),
-    "handles_1": lambda: _handles(1),
-    "handles_64": lambda: _handles(8),
+    "handles_1": lambda: _handles(1, cells=152),
+    "handles_64": lambda: _handles(8, cells=134),
 }
 
 
@@ -553,7 +603,7 @@ AXES: dict[str, tuple[str, ...]] = {
     # leads at the small end and loses the lead as the mesh grows, so a one-size row reports
     # whichever side of it the mesh landed on.
     "tangle": ("tangle_torus_small", "tangle_torus"),
-    # Genus 0 -> 1 -> 64 at ~90 000 faces: the number of handles, which is the only thing a
+    # Genus 0 -> 1 -> 64 at ~82 000 faces: the number of handles, which is the only thing a
     # homology basis is looking for and the only property no other mesh here varies.
     "genus": ("sphere_med", "handles_1", "handles_64"),
 }

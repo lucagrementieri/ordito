@@ -101,10 +101,9 @@ docs = [
 test = [
     "embreex>=4.4",
     "libigl>=2.6.3",
-    # Below 4: ordito.boolean is compared array for array against 3.x, and 4.0 changed Boolean
-    # output (per-Manifold precision, coplanar cleanup), replaced Simplify and dropped SmoothOut,
-    # the oracle of ``remesh.subdivide_smooth``. Moving to 4.x is a port, not a lock bump.
-    "manifold3d>=3.5.5,<4",
+    # ordito ports Manifold 4.0 and is compared with it array for array: a new major version is a
+    # port, not a lock bump.
+    "manifold3d>=4.0.0,<5",
     "meshio>=5.3",
     "meshlib>=3.2.0.75",
     "moderngl>=5.10",

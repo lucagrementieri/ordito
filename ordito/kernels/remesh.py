@@ -3,6 +3,7 @@ from typing import Any
 import warp as wp
 
 from ordito.constants import INT32_MAX_CONSTANT, TOLERANCE_ZERO_CONSTANT, UINT64_MAX_CONSTANT
+from ordito.kernels import polyline as kernel_polyline
 from ordito.kernels.adjacency import (
     edge_endpoints,
     edge_pair_topology,
@@ -15,7 +16,17 @@ from ordito.kernels.algorithms.portable_trigonometry import (
     portable_cos,
     portable_sin,
 )
-from ordito.kernels.algorithms.solid import same_face
+from ordito.kernels.algorithms.solid_topology import (
+    HalfedgeMesh,
+    hm_collapse_tri,
+    hm_end,
+    hm_form_loop,
+    hm_nan,
+    hm_project,
+    hm_remove_if_folded,
+    hm_swap_edge,
+    hm_update_vert,
+)
 from ordito.kernels.array import (
     LOOP_CONDITION,
     LOOP_ROUND,
@@ -6998,9 +7009,9 @@ def quadric_pass_tail(
 
 
 # -- float64 vector helpers, in linalg's operation order -----------------------------------------
-# ``subdivide_smooth``: Manifold's ``Subdivide``, ``SmoothOut`` and ``InterpTri``. Its kernels build
-# unfused, each in a module of its own (``fuse_fp`` is a module option), so every vertex is
-# Manifold's bit for bit.
+# ``simplify`` and ``subdivide_smooth``: Manifold's ``Decimate``, ``Subdivide``, ``SmoothByNormals``
+# and ``InterpTri``. Their kernels build unfused, each in a module of its own (``fuse_fp`` is a
+# module option), so every vertex is Manifold's bit for bit.
 # (linalg's ``dot`` is ``predicates.linalg_dot``; ``cross``, ``lerp``, ``*`` and ``/`` round as
 # linalg's and are Warp's own.)
 
@@ -7028,6 +7039,473 @@ def safe_normalize(a: wp.vec3d) -> wp.vec3d:
 @wp.func
 def xyz(v: wp.vec4d) -> wp.vec3d:
     return wp.vec3d(v[0], v[1], v[2])
+
+
+# -- decimation (``simplify``: Manifold's ``Decimate``) --------------------------------------------
+#
+# ``edge_op.cpp``'s quadric decimator, one thread over the halfedge mesh: each round prices every
+# edge whose neighbourhood changed (a swap for the long edge of a flat triangle, a collapse to the
+# point of least squared distance from the faces around it otherwise), sorts the affordable ones by
+# cost and collapses them greedily, at most one per vertex a round. The topology edits are
+# ``solid_topology``'s; the module builds unfused so every vertex is Manifold's bit for bit.
+
+DECIMATE_SHORT = wp.float64(-2.0)
+
+
+DECIMATE_SWAP = wp.float64(-1.0)
+
+
+@wp.func
+def std_max(a: wp.float64, b: wp.float64) -> wp.float64:
+    # ``std::max``: ``a < b ? b : a`` (the first argument where either is NaN).
+    return wp.where(a < b, b, a)
+
+
+@wp.func
+def std_min(a: wp.float64, b: wp.float64) -> wp.float64:
+    # ``std::min``: ``b < a ? b : a``.
+    return wp.where(b < a, b, a)
+
+
+@wp.func
+def is01_longest_d(v0: wp.vec3d, v1: wp.vec3d, v2: wp.vec3d) -> wp.bool:
+    # ``Is01Longest``: the edge ``v0 v1`` is strictly the longest.
+    e0 = v1 - v0
+    e1 = v2 - v1
+    e2 = v0 - v2
+    l0 = linalg_dot(e0, e0)
+    return l0 > linalg_dot(e1, e1) and l0 > linalg_dot(e2, e2)
+
+
+@wp.func
+def decimate_swappable(m: HalfedgeMesh, edge: wp.int32, epsilon: wp.float64) -> wp.bool:
+    # ``Swappable``: ``edge`` is the long edge of its flat triangle, and across it the
+    # neighbour's long edge too or a convex quad.
+    pair = m.pair[edge]
+    v0 = m.pos[m.start[edge]]
+    v1 = m.pos[m.start[halfedge_next(edge)]]
+    v2 = m.pos[m.start[halfedge_prev(edge)]]
+    v3 = m.pos[m.start[halfedge_prev(pair)]]
+    tri = edge // 3
+    if kernel_polyline.ccw(
+        hm_project(m, tri, v0), hm_project(m, tri, v1), hm_project(m, tri, v2), epsilon
+    ) > 0 or not is01_longest_d(v0, v1, v2):
+        return False
+    other = pair // 3
+    p0 = hm_project(m, other, v0)
+    p1 = hm_project(m, other, v1)
+    p2 = hm_project(m, other, v2)
+    p3 = hm_project(m, other, v3)
+    return is01_longest_d(v1, v0, v3) or (
+        kernel_polyline.ccw(p1, p0, p3, epsilon) > 0
+        and kernel_polyline.ccw(p1, p2, p3, epsilon) > 0
+        and kernel_polyline.ccw(p2, p0, p3, epsilon) > 0
+    )
+
+
+@wp.func
+def decimate_face_cost(
+    m: HalfedgeMesh,
+    first_edge: wp.int32,
+    mid: wp.vec3d,
+    a: wp.mat33d,
+    b: wp.vec3d,
+    c: wp.float64,
+    c_faces: wp.float64,
+) -> tuple[wp.mat33d, wp.vec3d, wp.float64, wp.float64]:
+    # ``CheckEdge``'s ``addTri`` around ``first_edge``'s start, ``first_edge``'s own triangle
+    # excepted: each face plane's quadric about ``mid``.
+    current = first_edge
+    steps = wp.int32(0)
+    while steps < m.sizes[0]:
+        current = halfedge_next(m.pair[current])
+        if current == first_edge:
+            break
+        normal = m.tri_normal[current // 3]
+        d = linalg_dot(normal, m.pos[m.start[current]] - mid)
+        for j in range(3):
+            for i in range(3):
+                a[i, j] = a[i, j] + normal[i] * normal[j]
+        b = b + (normal) * (d)
+        c = c + d * d
+        c_faces = c_faces + d * d
+        steps += 1
+    return a, b, c, c_faces
+
+
+@wp.func
+def decimate_check_edge(
+    m: HalfedgeMesh, edge: wp.int32, epsilon: wp.float64
+) -> tuple[wp.vec3d, wp.vec3d]:
+    # ``CheckEdge``: the collapse's added cost, total cost and interpolation, and the new position.
+    # The position is the least-squares point of the faces' planes on the plane through the edge
+    # and its mean normal; a singular system costs the midpoint's distance from the planes.
+    pair = m.pair[edge]
+    p_start = m.pos[m.start[edge]]
+    delta = m.pos[m.start[halfedge_next(edge)]] - p_start
+    len_sq = linalg_dot(delta, delta)
+    mid = p_start + (delta) / (wp.float64(2.0))
+    half = wp.float64(0.5)
+    if len_sq < epsilon * epsilon:
+        return wp.vec3d(wp.float64(0.0), DECIMATE_SHORT, half), mid
+    a = wp.mat33d()
+    b = wp.vec3d()
+    c = wp.float64(0.0)
+    c_faces = wp.float64(0.0)
+    a, b, c, c_faces = decimate_face_cost(m, edge, mid, a, b, c, c_faces)
+    a, b, c, c_faces = decimate_face_cost(m, pair, mid, a, b, c, c_faces)
+    q0 = delta
+    q1 = (m.tri_normal[edge // 3] + m.tri_normal[pair // 3]) / (wp.float64(2.0))
+    # ``transpose(P) * A`` (rows ``i``, columns ``j``), then ``* P`` and ``transpose(P) * b``, each
+    # entry summed in linalg's column order.
+    t0 = wp.vec3d()
+    t1 = wp.vec3d()
+    for j in range(3):
+        t0[j] = q0[0] * a[0, j] + q0[1] * a[1, j] + q0[2] * a[2, j]
+        t1[j] = q1[0] * a[0, j] + q1[1] * a[1, j] + q1[2] * a[2, j]
+    a00 = t0[0] * q0[0] + t0[1] * q0[1] + t0[2] * q0[2]
+    a10 = t1[0] * q0[0] + t1[1] * q0[1] + t1[2] * q0[2]
+    a01 = t0[0] * q1[0] + t0[1] * q1[1] + t0[2] * q1[2]
+    a11 = t1[0] * q1[0] + t1[1] * q1[1] + t1[2] * q1[2]
+    b0 = q0[0] * b[0] + q0[1] * b[1] + q0[2] * b[2]
+    b1 = q1[0] * b[0] + q1[1] * b[1] + q1[2] * b[2]
+    # ``inverse(A2) * b2``: the adjugate over the determinant.
+    det = a00 * a11 - a10 * a01
+    minus = wp.float64(-1.0)
+    u0 = (a11 / det) * b0 + ((minus * a01) / det) * b1
+    u1 = ((minus * a10) / det) * b0 + (a00 / det) * b1
+    if not wp.isfinite(u0):
+        return wp.vec3d(c_faces, c_faces, half), mid
+    u0 = wp.where(u0 < wp.float64(-0.5), wp.float64(-0.5), wp.where(u0 < half, u0, half))
+    w0 = a00 * u0 + a01 * u1
+    w1 = a10 * u0 + a11 * u1
+    quad = wp.float64(0.0) + u0 * w0 + u1 * w1
+    linear = wp.float64(0.0) + b0 * u0 + b1 * u1
+    cost = std_max(wp.float64(0.0), quad - wp.float64(2.0) * linear + c)
+    return wp.vec3d(cost, cost, u0 + half), mid + ((q0) * (u0) + (q1) * (u1))
+
+
+@wp.func
+def decimate_tri_worst(
+    m: HalfedgeMesh, first_edge: wp.int32, new_pos: wp.vec3d, worst: wp.vec2d
+) -> wp.vec3d:
+    # ``CollapseEdge``'s ``checkTri`` around ``first_edge``'s start, the collapsing triangles
+    # excepted: whether a triangle would invert (``z`` zero), and the worst corner cosines before
+    # and after moving the start to ``new_pos``.
+    old_worst = worst[0]
+    new_worst = worst[1]
+    current = first_edge
+    steps = wp.int32(0)
+    while steps < m.sizes[0]:
+        current = halfedge_next(m.pair[current])
+        last = m.pair[halfedge_prev(current)]
+        if current != first_edge and last != first_edge:
+            p_old = m.pos[m.start[current]]
+            p_curr = m.pos[m.start[halfedge_next(current)]]
+            p_last = m.pos[m.start[halfedge_next(last)]]
+            o0 = la_normalize(p_old - p_last)
+            o1 = la_normalize(p_last - p_curr)
+            o2 = la_normalize(p_curr - p_old)
+            n0 = la_normalize(new_pos - p_last)
+            n1 = o1
+            n2 = la_normalize(p_curr - new_pos)
+            if linalg_dot(wp.cross(n1, n0), m.tri_normal[current // 3]) < wp.float64(0.0):
+                return wp.vec3d(old_worst, new_worst, wp.float64(0.0))
+            old_worst = std_max(old_worst, linalg_dot(o0, o1))
+            new_worst = std_max(new_worst, linalg_dot(n0, n1))
+            old_worst = std_max(old_worst, linalg_dot(o1, o2))
+            new_worst = std_max(new_worst, linalg_dot(n1, n2))
+            old_worst = std_max(old_worst, linalg_dot(o2, o0))
+            new_worst = std_max(new_worst, linalg_dot(n2, n0))
+        steps += 1
+        if current == first_edge:
+            break
+    return wp.vec3d(old_worst, new_worst, wp.float64(1.0))
+
+
+@wp.func
+def decimate_collapse_edge(
+    m: HalfedgeMesh,
+    edge: wp.int32,
+    cost: wp.vec3d,
+    new_pos: wp.vec3d,
+    epsilon: wp.float64,
+    orbit: wp.array[wp.int32],
+) -> wp.bool:
+    # ``CollapseEdge`` with a merger: unless short, refuse a collapse inverting a triangle or
+    # worsening the worst corner past 120 degrees (past 8 where it costs nothing); then move the
+    # end vertex to ``new_pos``, drop the start, and split the mesh where an edge would join four
+    # triangles.
+    pair = m.pair[edge]
+    if pair < 0:
+        return False
+    t0 = wp.vec3i(edge, halfedge_next(edge), halfedge_prev(edge))
+    t1 = wp.vec3i(pair, halfedge_next(pair), halfedge_prev(pair))
+    start_vert = m.start[t0[0]]
+    end_vert = m.start[t0[1]]
+    if cost[1] != DECIMATE_SHORT:
+        worst = decimate_tri_worst(m, edge, new_pos, wp.vec2d())
+        if worst[2] == wp.float64(0.0):
+            return False
+        worst = decimate_tri_worst(m, pair, new_pos, wp.vec2d(worst[0], worst[1]))
+        if worst[2] == wp.float64(0.0):
+            return False
+        threshold = wp.where(cost[0] > epsilon * epsilon, wp.float64(0.5), wp.float64(0.99))
+        if worst[1] > threshold and worst[1] > worst[0]:
+            return False
+    # Orbit the end vertex.
+    n_orbit = wp.int32(0)
+    current = m.pair[t0[1]]
+    steps = wp.int32(0)
+    while current != t1[2] and steps < m.sizes[0]:
+        current = halfedge_next(current)
+        orbit[n_orbit] = current
+        n_orbit += 1
+        current = m.pair[current]
+        steps += 1
+    start = m.pair[t1[1]]
+    m.pos[start_vert] = hm_nan()
+    m.pos[end_vert] = new_pos
+    hm_collapse_tri(m, t1)
+    # Orbit the start vertex.
+    current = start
+    steps = wp.int32(0)
+    while current != t0[2] and steps < m.sizes[0]:
+        current = halfedge_next(current)
+        vert = hm_end(m, current)
+        nxt = m.pair[current]
+        for i in range(n_orbit):
+            if vert == hm_end(m, orbit[i]):
+                hm_form_loop(m, orbit[i], current)
+                start = nxt
+                n_orbit = i
+                break
+        current = nxt
+        steps += 1
+    hm_update_vert(m, end_vert, start, t0[2])
+    hm_collapse_tri(m, t0)
+    hm_remove_if_folded(m, start)
+    return True
+
+
+@wp.func
+def decimate_price_edges(
+    m: HalfedgeMesh,
+    end: wp.int32,
+    epsilon: wp.float64,
+    edges: wp.array[wp.int32],
+    merger_cost: wp.array[wp.vec3d],
+    merger_pos: wp.array[wp.vec3d],
+    visited: wp.array[wp.int32],
+    total_cost: wp.array[wp.float64],
+) -> None:
+    # ``Decimate``'s pricing pass over the live edges, forward halfedges only, each result copied to
+    # its pair: a merger is kept while no vertex of its two triangles (a collapse's: its ends)
+    # moved last round.
+    nan = wp.float64(0.0) / wp.float64(0.0)
+    for k in range(end):
+        edge = edges[k]
+        pair = m.pair[edge]
+        if pair < 0:
+            continue
+        s = m.start[edge]
+        e = m.start[halfedge_next(edge)]
+        if s >= e:
+            continue
+        valid = wp.isfinite(merger_cost[edge][0])
+        if (
+            valid
+            and visited[s] == 0
+            and visited[e] == 0
+            and visited[m.start[halfedge_prev(edge)]] == 0
+            and visited[m.start[halfedge_prev(pair)]] == 0
+        ):
+            continue
+        swap_edge = decimate_swappable(m, edge, epsilon)
+        if swap_edge or decimate_swappable(m, pair, epsilon):
+            v0 = m.pos[s]
+            d01 = m.pos[e] - v0
+            l01 = wp.sqrt(linalg_dot(d01, d01))
+            third = wp.where(swap_edge, halfedge_prev(edge), halfedge_prev(pair))
+            d02 = m.pos[m.start[third]] - v0
+            l02 = wp.sqrt(linalg_dot(d02, d02))
+            ratio = std_max(wp.float64(0.0), std_min(wp.float64(1.0), l02 / l01))
+            target = wp.where(swap_edge, edge, pair)
+            merger_cost[target] = wp.vec3d(
+                wp.float64(0.0), DECIMATE_SWAP, wp.where(swap_edge, ratio, wp.float64(1.0) - ratio)
+            )
+            merger_pos[target] = wp.vec3d(nan, nan, nan)
+            continue
+        if valid and visited[s] == 0 and visited[e] == 0:
+            continue
+        cost, new_pos = decimate_check_edge(m, edge, epsilon)
+        cost[1] = cost[1] + std_max(total_cost[s], total_cost[e])
+        merger_cost[edge] = cost
+        merger_pos[edge] = new_pos
+        merger_cost[pair] = wp.vec3d(cost[0], cost[1], wp.float64(1.0) - cost[2])
+        merger_pos[pair] = new_pos
+
+
+@wp.func
+def decimate_sort_candidates(
+    count: wp.int32,
+    merger_cost: wp.array[wp.vec3d],
+    candidates: wp.array[wp.int32],
+    scratch: wp.array[wp.int32],
+) -> None:
+    # ``stable_sort`` of the candidates by total cost: a bottom-up merge sort, ties kept in order.
+    width = wp.int32(1)
+    while width < count:
+        lo = wp.int32(0)
+        while lo < count:
+            mid = wp.min(lo + width, count)
+            hi = wp.min(lo + 2 * width, count)
+            i = lo
+            j = mid
+            k = lo
+            while k < hi:
+                take_right = False
+                if i >= mid:
+                    take_right = True
+                elif j < hi:
+                    take_right = merger_cost[candidates[j]][1] < merger_cost[candidates[i]][1]
+                if take_right:
+                    scratch[k] = candidates[j]
+                    j += 1
+                else:
+                    scratch[k] = candidates[i]
+                    i += 1
+                k += 1
+            lo = hi
+        for k in range(count):
+            candidates[k] = scratch[k]
+        width = width * 2
+
+
+@wp.func
+def decimate_grow(
+    m: HalfedgeMesh, known: wp.int32, visited: wp.array[wp.int32], total_cost: wp.array[wp.float64]
+) -> wp.int32:
+    # ``vertsVisited.resize(vertPos_.size(), true)`` and ``totalCost.resize(.., 0)``: the
+    # vertices an edit added count as moved.
+    n_v = m.sizes[1]
+    for v in range(known, n_v):
+        visited[v] = 1
+        total_cost[v] = wp.float64(0.0)
+    return n_v
+
+
+@wp.func
+def decimate_partition(m: HalfedgeMesh, end: wp.int32, edges: wp.array[wp.int32]) -> wp.int32:
+    # ``std::partition`` of the edges by validity, as libstdc++ runs it: from both ends, swapping.
+    first = wp.int32(0)
+    last = end
+    while True:
+        while first != last and m.pair[edges[first]] >= 0:
+            first += 1
+        if first == last:
+            return first
+        last -= 1
+        while first != last and m.pair[edges[last]] < 0:
+            last -= 1
+        if first == last:
+            return first
+        swap = edges[first]
+        edges[first] = edges[last]
+        edges[last] = swap
+        first += 1
+    return first
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def decimate(
+    m: HalfedgeMesh,
+    epsilon: wp.float64,
+    max_cost: wp.float64,
+    edges: wp.array[wp.int32],
+    candidates: wp.array[wp.int32],
+    sort_scratch: wp.array[wp.int32],
+    orbit: wp.array[wp.int32],
+    merger_cost: wp.array[wp.vec3d],
+    merger_pos: wp.array[wp.vec3d],
+    visited: wp.array[wp.int32],
+    total_cost: wp.array[wp.float64],
+) -> None:
+    # ``Decimate``'s rounds, in one thread: price, sort the affordable mergers, edit greedily
+    # (short collapses alone first, until none is left), then refresh the moved faces' normals.
+    n_h = m.sizes[0]
+    inf = wp.float64(1.0) / wp.float64(0.0)
+    nan = wp.float64(0.0) / wp.float64(0.0)
+    for e in range(n_h):
+        edges[e] = e
+        merger_cost[e] = wp.vec3d(inf, inf, nan)
+        merger_pos[e] = wp.vec3d(nan, nan, nan)
+    known = m.sizes[1]
+    for v in range(known):
+        visited[v] = 0
+        total_cost[v] = wp.float64(0.0)
+    end = n_h
+    while end > 0:
+        decimate_price_edges(m, end, epsilon, edges, merger_cost, merger_pos, visited, total_cost)
+        count = wp.int32(0)
+        for k in range(end):
+            edge = edges[k]
+            if m.pair[edge] >= 0 and merger_cost[edge][1] <= max_cost:
+                candidates[count] = edge
+                count += 1
+        if count == 0:
+            break
+        decimate_sort_candidates(count, merger_cost, candidates, sort_scratch)
+        for v in range(known):
+            visited[v] = 0
+        short = merger_cost[candidates[0]][1] == DECIMATE_SHORT
+        changed = wp.int32(0)
+        for k in range(count):
+            edge = candidates[k]
+            pair = m.pair[edge]
+            if pair < 0:
+                continue
+            cost = merger_cost[edge]
+            if short and not (cost[1] < wp.float64(0.0)):
+                break
+            s = m.start[edge]
+            e = m.start[halfedge_next(edge)]
+            if not short and (visited[s] != 0 or visited[e] != 0):
+                continue
+            if cost[1] == DECIMATE_SWAP:
+                visited[s] = 1
+                visited[e] = 1
+                visited[m.start[halfedge_prev(edge)]] = 1
+                visited[m.start[halfedge_prev(pair)]] = 1
+                hm_swap_edge(
+                    m,
+                    wp.vec3i(edge, halfedge_next(edge), halfedge_prev(edge)),
+                    wp.vec3i(pair, halfedge_next(pair), halfedge_prev(pair)),
+                )
+                known = decimate_grow(m, known, visited, total_cost)
+                changed += 1
+                continue
+            collapsed = decimate_collapse_edge(m, edge, cost, merger_pos[edge], epsilon, orbit)
+            known = decimate_grow(m, known, visited, total_cost)
+            if collapsed:
+                total_cost[s] = total_cost[s] + cost[0]
+                total_cost[e] = total_cost[e] + cost[0]
+                visited[s] = 1
+                visited[e] = 1
+                changed += 1
+        end = decimate_partition(m, end, edges)
+        if changed == 0:
+            break
+        for tri in range(n_h // 3):
+            if m.pair[3 * tri] >= 0:
+                v0 = m.start[3 * tri]
+                v1 = m.start[3 * tri + 1]
+                v2 = m.start[3 * tri + 2]
+                if visited[v0] != 0 or visited[v1] != 0 or visited[v2] != 0:
+                    center = m.pos[v0]
+                    m.tri_normal[tri] = safe_normalize(
+                        wp.cross(m.pos[v1] - center, m.pos[v2] - center)
+                    )
 
 
 # -- refinement (``Subdivide``) --------------------------------------------------------------------
@@ -7103,6 +7581,18 @@ def bary_indices(inside: wp.array[wp.int32], twins: wp.array[wp.int32], h: wp.in
     return wp.vec3i(tri, idx, (idx + 1) % 4)
 
 
+REFINE_MAX_EDGE_ADDED = wp.int32(536870911)
+
+
+@wp.func
+def refine_divisions(x: wp.float64) -> wp.int32:
+    # ``ToDivisions``, capped at ``kMaxEdgeAdded`` (``INT_MAX / 4``): a count past ``INT_MAX``, or
+    # NaN, saturates.
+    if x < wp.float64(2147483647.0):
+        return wp.min(wp.int32(x), REFINE_MAX_EDGE_ADDED)
+    return REFINE_MAX_EDGE_ADDED
+
+
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
 def refine_edge_added(
     positions: wp.array[wp.vec3d],
@@ -7120,7 +7610,7 @@ def refine_edge_added(
     # Each edge's added vertices, by a warp-uniform selector: ``Refine``'s ``n - 1``,
     # ``RefineToLength``'s truncated ``length(edge) / length`` when ``length`` is positive, or
     # ``RefineToTolerance``'s count from the tangents' bulge when ``tolerance`` is; none on a
-    # quad's diagonal.
+    # quad's diagonal. Every count is capped at ``kMaxEdgeAdded``.
     h = wp.int32(wp.tid())
     start = faces[h]
     end = faces[halfedge_next(h)]
@@ -7130,10 +7620,10 @@ def refine_edge_added(
     out_edge_halfedge[e] = h
     if inside[h] != 0:
         return
-    count = added
+    count = wp.min(added, REFINE_MAX_EDGE_ADDED)
     d = positions[start] - positions[end]
     if length > wp.float64(0.0):
-        count = wp.int32(wp.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / length)
+        count = refine_divisions(wp.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / length)
     elif tolerance > wp.float64(0.0):
         edge_norm = la_normalize(d)
         t_start = xyz(tangents[h])
@@ -7144,11 +7634,7 @@ def refine_edge_added(
         bulge = wp.float64(0.5) * (wp.sqrt(linalg_dot(a, a)) + wp.sqrt(linalg_dot(b, b))) + wp.sqrt(
             linalg_dot(ab, ab)
         )
-        # A crease corner's ``0 / 0`` smoothness leaves NaN tangents, whose count Manifold
-        # converts without a check (undefined, and in practice unbounded); none are added here.
-        count = 0
-        if wp.isfinite(bulge):
-            count = wp.int32(wp.sqrt(wp.float64(3.0) * bulge / (wp.float64(4.0) * tolerance)))
+        count = refine_divisions(wp.sqrt(wp.float64(3.0) * bulge / (wp.float64(4.0) * tolerance)))
     out_added[e] = count
 
 
@@ -7163,25 +7649,26 @@ def interior_extra(
     this_added: wp.int32,
 ) -> wp.int32:
     # ``Subdivide``'s ``Added``: the extra divisions a short side of ``h``'s triangle takes so a
-    # long side's strip has some thickness.
+    # long side's strip has some thickness. The sums are ``int64``, as the counts may be near
+    # ``kMaxEdgeAdded``.
     longest = wp.int32(0)
-    total = wp.int32(0)
+    total = wp.int64(0)
     current = h
     for _ in range(3):
         a = added[refine_edge_of(faces, twins, ranks, current)]
         longest = wp.max(longest, a)
-        total = total + a
+        total = total + wp.int64(a)
         current = halfedge_next(current)
         if inside[current] != 0:
             longest = 0
-            total = 1
+            total = wp.int64(1)
             break
-    min_extra = wp.int32(wp.float64(longest) * wp.float64(0.2) + wp.float64(1.0))
-    extra = 2 * longest + min_extra - total
+    min_extra = wp.int64(wp.float64(longest) * wp.float64(0.2) + wp.float64(1.0))
+    extra = wp.int64(2) * wp.int64(longest) + min_extra - total
     if longest == 0:
         return 0
-    if extra > 0:
-        return (extra * (longest - this_added)) // longest
+    if extra > wp.int64(0):
+        return wp.int32((extra * wp.int64(longest - this_added)) // wp.int64(longest))
     return 0
 
 
@@ -7488,7 +7975,7 @@ def refine_faces(
         out_uvw[interior + s] = wp.vec4d(b[r_idx[0]], b[r_idx[1]], b[r_idx[2]], b[r_idx[3]])
 
 
-# -- smoothing (``SmoothOut``'s tangents and ``InterpTri``) ----------------------------------------
+# -- smoothing (``CalculateNormals``, ``SmoothByNormals``' tangents, ``InterpTri``) ---------------
 #
 # Manifold's own ``sin`` and ``cos`` (``include/manifold/math.h``, fdlibm's) for the rotations, and
 # exact negation (``-1 *``, where kernel-scope unary minus is ``0 - x`` and loses a negative zero).
@@ -7536,330 +8023,266 @@ def circular_tangent(tangent: wp.vec3d, edge: wp.vec3d) -> wp.vec4d:
 
 
 @wp.func
-def is_inside_quad(
-    twins: wp.array[wp.int32], mesh: wp.array[wp.int32], coplanar: wp.array[wp.int32], h: wp.int32
-) -> wp.bool:
-    # ``IsInsideQuad`` before tangents: the halfedge joins two triangles of one face, and neither
-    # has another neighbour in it.
-    tri = h // 3
-    pair = twins[h]
-    pair_tri = pair // 3
-    if not same_face(mesh, coplanar, tri, pair_tri):
-        return False
-    n1 = halfedge_next(h)
-    if same_face(mesh, coplanar, tri, twins[n1] // 3):
-        return False
-    if same_face(mesh, coplanar, tri, twins[halfedge_next(n1)] // 3):
-        return False
-    m1 = halfedge_next(pair)
-    if same_face(mesh, coplanar, pair_tri, twins[m1] // 3):
-        return False
-    if same_face(mesh, coplanar, pair_tri, twins[halfedge_next(m1)] // 3):
-        return False
-    return True
+def nonzero3(v: wp.vec3d) -> wp.bool:
+    # ``v != vec3(0.)``: any component other than zero (NaN included).
+    zero = wp.float64(0.0)
+    return not (v[0] == zero and v[1] == zero and v[2] == zero)
 
 
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def flat_faces(
-    twins: wp.array[wp.int32],
-    mesh: wp.array[wp.int32],
-    coplanar: wp.array[wp.int32],
-    out_flat: wp.array[wp.int32],
-) -> None:
-    # ``FlatFaces``: a triangle with two or more neighbours in its face, and those neighbours.
-    tri = wp.int32(wp.tid())
-    count = wp.int32(0)
-    for j in range(3):
-        if same_face(mesh, coplanar, tri, twins[3 * tri + j] // 3):
-            count += 1
-    if count > 1:
-        out_flat[tri] = 1
-        for j in range(3):
-            other = twins[3 * tri + j] // 3
-            if same_face(mesh, coplanar, tri, other):
-                out_flat[other] = 1
+@wp.func
+def equal3(a: wp.vec3d, b: wp.vec3d) -> wp.bool:
+    # ``a == b`` of two vectors, component by component.
+    return a[0] == b[0] and a[1] == b[1] and a[2] == b[2]
 
 
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def smoothing_vertex_normals(
-    twins: wp.array[wp.int32],
-    mesh: wp.array[wp.int32],
-    coplanar: wp.array[wp.int32],
-    flat: wp.array[wp.int32],
-    first_halfedge: wp.array[wp.int32],
+@wp.func
+def sharp_halfedge(
     face_normals: wp.array[wp.vec3d],
-    vertex_normals: wp.array[wp.vec3d],
+    twins: wp.array[wp.int32],
+    h: wp.int32,
+    min_degrees: wp.float64,
+) -> wp.bool:
+    # ``SetNormals``' sharp edge: its faces meet at more than ``min_degrees`` (``degrees`` of
+    # ``AngleBetween``, ``a * 180 / kPi``).
+    angle = angle_between(face_normals[h // 3], face_normals[twins[h] // 3])
+    return (angle * wp.float64(180.0)) / SMOOTH_PI > min_degrees
+
+
+@wp.func
+def write_normal_group(
+    twins: wp.array[wp.int32],
+    after: wp.int32,
+    last: wp.int32,
+    normal: wp.vec3d,
     out_normals: wp.array[wp.vec3d],
 ) -> None:
-    # ``VertFlatFace``: a vertex on one flat face only takes that face's normal (the face's
-    # first triangle in index order), otherwise its pseudo-normal.
-    v = wp.int32(wp.tid())
-    first = first_halfedge[v]
-    least = wp.int32(2147483647)
-    current = first
+    # One normal group's halfedges: those after the sharp ``after`` up to the sharp ``last``.
+    current = after
     steps = wp.int32(0)
     while steps < twins.shape[0]:
         current = halfedge_next(twins[current])
-        if flat[current // 3] != 0:
-            least = wp.min(least, current // 3)
+        out_normals[current] = normal
         steps += 1
-        if current == first:
+        if current == last:
             break
-    normal = vertex_normals[v]
-    if least < 2147483647:
-        one = wp.int32(1)
-        current = first
-        steps = wp.int32(0)
-        while steps < twins.shape[0]:
-            current = halfedge_next(twins[current])
-            tri = current // 3
-            if flat[tri] != 0 and not same_face(mesh, coplanar, tri, least):
-                one = 0
-            steps += 1
-            if current == first:
-                break
-        if one != 0:
-            normal = face_normals[least]
-    out_normals[v] = normal
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def initial_tangents(
+def smoothing_corner_normals(
     positions: wp.array[wp.vec3d],
     faces: wp.array[wp.int32],
     twins: wp.array[wp.int32],
-    mesh: wp.array[wp.int32],
-    coplanar: wp.array[wp.int32],
     face_normals: wp.array[wp.vec3d],
-    normals: wp.array[wp.vec3d],
-    out_tangents: wp.array[wp.vec4d],
+    vertex_normals: wp.array[wp.vec3d],
+    first_halfedge: wp.array[wp.int32],
+    min_degrees: wp.float64,
+    out_normals: wp.array[wp.vec3d],
 ) -> None:
-    # A quad's diagonal is marked ``w = -1``; every other halfedge takes ``TangentFromNormal``:
-    # the circular arc leaving its start orthogonal to the vertex's normal.
-    h = wp.int32(wp.tid())
-    if is_inside_quad(twins, mesh, coplanar, h):
-        out_tangents[h] = wp.vec4d(
-            wp.float64(0.0), wp.float64(0.0), wp.float64(0.0), wp.float64(-1.0)
-        )
+    # ``SetNormals``: each outgoing halfedge's normal property. A vertex on fewer than two sharp
+    # edges takes its pseudo-normal; otherwise each group of faces between two sharp edges takes
+    # its angle-weighted normal, summed in the walk's order from the first sharp edge after the
+    # vertex's least halfedge.
+    v = wp.int32(wp.tid())
+    first = first_halfedge[v]
+    if first >= faces.shape[0]:
         return
+    n_sharp = wp.int32(0)
+    end = wp.int32(-1)
+    current = first
+    steps = wp.int32(0)
+    while steps < faces.shape[0]:
+        if sharp_halfedge(face_normals, twins, current, min_degrees):
+            n_sharp += 1
+            if end < 0:
+                end = current
+        current = halfedge_next(twins[current])
+        steps += 1
+        if current == first:
+            break
+    if n_sharp < 2:
+        write_normal_group(twins, first, first, vertex_normals[v], out_normals)
+        return
+    center = positions[v]
+    group = end
+    total = wp.vec3d()
+    here = safe_normalize(positions[faces[halfedge_next(end)]] - center)
+    current = end
+    steps = wp.int32(0)
+    while steps < faces.shape[0]:
+        nxt = halfedge_next(twins[current])
+        there = safe_normalize(positions[faces[halfedge_next(nxt)]] - center)
+        if current != end and sharp_halfedge(face_normals, twins, current, min_degrees):
+            write_normal_group(twins, group, current, safe_normalize(total), out_normals)
+            group = current
+            total = wp.vec3d()
+        direction = safe_normalize(wp.cross(there, here))
+        total = total + (direction) * (angle_between(here, there))
+        here = there
+        current = nxt
+        steps += 1
+        if current == end:
+            break
+    write_normal_group(twins, group, end, safe_normalize(total), out_normals)
+
+
+@wp.func
+def tangent_from_normal(
+    positions: wp.array[wp.vec3d],
+    faces: wp.array[wp.int32],
+    twins: wp.array[wp.int32],
+    face_normals: wp.array[wp.vec3d],
+    normal: wp.vec3d,
+    h: wp.int32,
+) -> wp.vec4d:
+    # ``TangentFromNormal``: the circular arc leaving the start orthogonal to ``normal``, its
+    # bitangent from the edge's two faces where ``normal`` points against them.
     start = faces[h]
-    normal = normals[start]
     edge = positions[faces[halfedge_next(h)]] - positions[start]
     edge_normal = face_normals[h // 3] + face_normals[twins[h] // 3]
     bi_tangent = wp.cross(normal, edge)
     if linalg_dot(normal, edge_normal) < wp.float64(0.0):
         bi_tangent = wp.cross(edge_normal, edge)
-    out_tangents[h] = circular_tangent(wp.cross(bi_tangent, normal), edge)
+    return circular_tangent(wp.cross(bi_tangent, normal), edge)
 
 
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def edge_smoothness(
+@wp.func
+def crease_tangent(
+    positions: wp.array[wp.vec3d],
     faces: wp.array[wp.int32],
-    twins: wp.array[wp.int32],
-    mesh: wp.array[wp.int32],
-    coplanar: wp.array[wp.int32],
-    flat: wp.array[wp.int32],
-    face_normals: wp.array[wp.vec3d],
-    min_radians: wp.float64,
-    min_smoothness: wp.float64,
-    out_present: wp.array[wp.int32],
-    out_smoothness: wp.array[wp.vec2d],
-) -> None:
-    # ``SharpenEdges`` and ``CreateTangents``' edge map, per forward halfedge: whether the edge is
-    # sharpened, and each side's least smoothness (1 where none). An edge is sharp past the
-    # dihedral angle; a flat face's rim is sharp (0) on the face's side.
-    f = wp.int32(wp.tid())
-    if faces[f] > faces[halfedge_next(f)]:
-        return
-    p = twins[f]
-    tf = f // 3
-    tp = p // 3
-    present = wp.int32(0)
-    sf = wp.float64(1.0)
-    sp = wp.float64(1.0)
-    if angle_between(
-        face_normals[tf], face_normals[tp]
-    ) > min_radians and min_smoothness < wp.float64(1.0):
-        present = 1
-        sf = wp.min(sf, min_smoothness)
-        sp = wp.min(sp, min_smoothness)
-    same = same_face(mesh, coplanar, tf, tp)
-    if flat[tf] != 0 and (flat[tp] == 0 or not same):
-        present = 1
-        sf = wp.min(sf, wp.float64(0.0))
-    if flat[tp] != 0 and (flat[tf] == 0 or not same):
-        present = 1
-        sp = wp.min(sp, wp.float64(0.0))
-    out_present[f] = present
-    out_smoothness[f] = wp.vec2d(sf, sp)
-
-
-@wp.func
-def sharpen_tangent(tangents: wp.array[wp.vec4d], h: wp.int32, smoothness: wp.float64) -> None:
-    # ``SharpenTangent``: the tangent scaled, its weight zero only for zero smoothness.
-    t = tangents[h]
-    w = t[3]
-    if smoothness == wp.float64(0.0):
-        w = wp.float64(0.0)
-    tangents[h] = wp.vec4d(smoothness * t[0], smoothness * t[1], smoothness * t[2], w)
-
-
-@wp.func
-def forward_of(faces: wp.array[wp.int32], twins: wp.array[wp.int32], h: wp.int32) -> wp.int32:
-    if faces[h] < faces[halfedge_next(h)]:
-        return h
-    return twins[h]
-
-
-@wp.func
-def outgoing_smoothness(
-    faces: wp.array[wp.int32],
-    twins: wp.array[wp.int32],
-    smoothness: wp.array[wp.vec2d],
+    prev_normal: wp.vec3d,
+    next_normal: wp.vec3d,
     h: wp.int32,
-) -> wp.vec2d:
-    # The edge's smoothness on the side of outgoing ``h``, then the other side.
-    f = forward_of(faces, twins, h)
-    s = smoothness[f]
-    if f == h:
-        return s
-    return wp.vec2d(s[1], s[0])
+) -> wp.vec4d:
+    # ``calculateTangent`` between two normals: the arc along their crease, turned toward the edge.
+    edge = positions[faces[halfedge_next(h)]] - positions[faces[h]]
+    direction = wp.cross(prev_normal, next_normal)
+    sign = wp.where(
+        linalg_dot(direction, edge) < wp.float64(0.0), wp.float64(-1.0), wp.float64(1.0)
+    )
+    return circular_tangent((direction) * (sign), edge)
 
 
-@wp.func
-def next_sharp_outgoing(
-    faces: wp.array[wp.int32],
-    twins: wp.array[wp.int32],
-    present: wp.array[wp.int32],
-    first: wp.int32,
-    after: wp.int32,
-) -> wp.int32:
-    # The outgoing halfedge around the vertex whose sharpened edge has the least forward index
-    # above ``after`` (the order of ``vertTangents``), or -1.
-    best = wp.int32(-1)
-    best_edge = wp.int32(2147483647)
-    current = first
-    steps = wp.int32(0)
-    while steps < twins.shape[0]:
-        current = halfedge_next(twins[current])
-        f = forward_of(faces, twins, current)
-        if present[f] != 0 and f > after and f < best_edge:
-            best = current
-            best_edge = f
-        steps += 1
-        if current == first:
-            break
-    return best
+SMOOTH_MISSING_NORMAL = wp.float64(-3.0)
+
+
+SMOOTH_INSIDE_QUAD = wp.float64(-1.0)
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def sharpen_vertex_tangents(
+def create_tangents(
     positions: wp.array[wp.vec3d],
     faces: wp.array[wp.int32],
     twins: wp.array[wp.int32],
-    flat: wp.array[wp.int32],
+    face_normals: wp.array[wp.vec3d],
+    vertex_normals: wp.array[wp.vec3d],
+    normals: wp.array[wp.vec3d],
     first_halfedge: wp.array[wp.int32],
-    present: wp.array[wp.int32],
-    smoothness: wp.array[wp.vec2d],
-    tangents: wp.array[wp.vec4d],
-    fixed: wp.array[wp.int32],
+    out_tangents: wp.array[wp.vec4d],
+    out_fixed: wp.array[wp.int32],
 ) -> None:
-    # ``CreateTangents``' vertex pass over its sharpened edges in edge order: none fixes the
-    # vertex's first halfedge; two make the crease continuous and sharpen the tangents between
-    # them; three or more sharpen every tangent uniformly. Each vertex writes only its own
-    # outgoing halfedges.
+    # ``CreateTangents``' vertex pass from the vertex's least halfedge: a halfedge between two equal
+    # normals takes ``TangentFromNormal``, one between two different ones the crease's direction
+    # and is fixed. A vertex of one normal fixes its first halfedge for the distribution pass.
+    # Missing (zero) normals defer to their neighbours, backwards around the vertex; a vertex with
+    # none takes its pseudo-normal, and one whose only normal sits on one side of two halfedges
+    # aligns them. Each vertex writes only its own outgoing halfedges.
     v = wp.int32(wp.tid())
-    first = first_halfedge[v]
-    if first >= faces.shape[0]:
+    e = first_halfedge[v]
+    if e >= faces.shape[0]:
         return
-    h0 = next_sharp_outgoing(faces, twins, present, first, -1)
-    if h0 < 0:
-        fixed[first] = 1
-        return
-    h1 = next_sharp_outgoing(faces, twins, present, first, forward_of(faces, twins, h0))
-    if h1 < 0:
-        return
-    h2 = next_sharp_outgoing(faces, twins, present, first, forward_of(faces, twins, h1))
-    s0 = outgoing_smoothness(faces, twins, smoothness, h0)
-    s1 = outgoing_smoothness(faces, twins, smoothness, h1)
-    if h2 < 0:
-        fixed[h0] = 1
-        fixed[h1] = 1
-        new_tangent = la_normalize(xyz(tangents[h0]) - xyz(tangents[h1]))
-        pos = positions[faces[h0]]
-        tangents[h0] = circular_tangent(new_tangent, positions[faces[halfedge_next(h0)]] - pos)
-        tangents[h1] = circular_tangent(
-            negated3(new_tangent), positions[faces[halfedge_next(h1)]] - pos
-        )
-        s = (s0[1] + s1[0]) / wp.float64(2.0)
-        current = h0
+    face0 = wp.int32(-1)
+    face1 = wp.int32(-1)
+    start = wp.int32(-1)
+    last_normal = wp.vec3d()
+    here = normals[e]
+    current = e
+    steps = wp.int32(0)
+    while steps < faces.shape[0]:
+        nxt = halfedge_next(twins[current])
+        there = normals[nxt]
+        if nonzero3(there) and nonzero3(here):
+            if equal3(there, here):
+                out_tangents[current] = tangent_from_normal(
+                    positions, faces, twins, face_normals, here, current
+                )
+            else:
+                out_fixed[current] = 1
+                face0 = -2
+                out_tangents[current] = crease_tangent(positions, faces, here, there, current)
+        else:
+            if nonzero3(here) or nonzero3(there):
+                # ``markToAlign``.
+                if face0 == -1:
+                    face0 = current
+                elif face1 == -1:
+                    face1 = current
+                else:
+                    face0 = -2
+                if nonzero3(here):
+                    last_normal = here
+                elif start < 0:
+                    start = current
+            elif start < 0:
+                start = -2
+            out_tangents[current] = wp.vec4d(
+                last_normal[0], last_normal[1], last_normal[2], SMOOTH_MISSING_NORMAL
+            )
+        here = there
+        current = nxt
+        steps += 1
+        if current == e:
+            break
+    if start == -1 and face0 == -1:
+        out_fixed[e] = 1
+    if start != -1 and not nonzero3(last_normal):
+        normal = vertex_normals[v]
+        out_fixed[e] = 1
+        current = e
         steps = wp.int32(0)
-        while steps < twins.shape[0]:
+        while steps < faces.shape[0]:
             current = halfedge_next(twins[current])
-            if current == h1:
-                s = (s1[1] + s0[0]) / wp.float64(2.0)
-            elif current != h0 and tangents[current][3] >= wp.float64(0.0):
-                sharpen_tangent(tangents, current, s)
+            out_tangents[current] = tangent_from_normal(
+                positions, faces, twins, face_normals, normal, current
+            )
             steps += 1
-            if current == h0:
+            if current == e:
                 break
         return
-    total = wp.float64(0.0)
-    denom = wp.float64(0.0)
-    h = h0
-    while h >= 0:
-        sides = outgoing_smoothness(faces, twins, smoothness, h)
-        total = total + sides[0]
-        total = total + sides[1]
-        denom = denom + wp.where(sides[0] == wp.float64(0.0), wp.float64(0.0), wp.float64(1.0))
-        denom = denom + wp.where(sides[1] == wp.float64(0.0), wp.float64(0.0), wp.float64(1.0))
-        h = next_sharp_outgoing(faces, twins, present, first, forward_of(faces, twins, h))
-    total = total / denom
-    current = h0
-    steps = wp.int32(0)
-    while steps < twins.shape[0]:
-        current = halfedge_next(twins[current])
-        if tangents[current][3] >= wp.float64(0.0):
-            uniform = total
-            if flat[current // 3] != 0 or flat[twins[current] // 3] != 0:
-                uniform = wp.float64(0.0)
-            sharpen_tangent(tangents, current, uniform)
-        steps += 1
-        if current == h0:
-            break
-
-
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def linearize_flat_tangents(
-    positions: wp.array[wp.vec3d],
-    faces: wp.array[wp.int32],
-    twins: wp.array[wp.int32],
-    tangents: wp.array[wp.vec4d],
-) -> None:
-    # ``LinearizeFlatTangents``: an edge with a zero-weight end becomes a straight segment there.
-    h = wp.int32(wp.tid())
-    if faces[h] > faces[halfedge_next(h)]:
-        return
-    p = twins[h]
-    t = tangents[h]
-    o = tangents[p]
-    flat0 = t[3] == wp.float64(0.0)
-    flat1 = o[3] == wp.float64(0.0)
-    if not flat0 and not flat1:
-        return
-    edge = positions[faces[halfedge_next(h)]] - positions[faces[h]]
-    one = wp.float64(1.0)
-    if flat0 and flat1:
-        e = (edge) / (wp.float64(3.0))
-        tangents[h] = wp.vec4d(e[0], e[1], e[2], one)
-        n = (negated3(edge)) / (wp.float64(3.0))
-        tangents[p] = wp.vec4d(n[0], n[1], n[2], one)
-    elif flat0:
-        e = (edge + xyz(o)) / (wp.float64(2.0))
-        tangents[h] = wp.vec4d(e[0], e[1], e[2], one)
-    else:
-        e = (negated3(edge) + xyz(t)) / (wp.float64(2.0))
-        tangents[p] = wp.vec4d(e[0], e[1], e[2], one)
+    if start >= 0:
+        current = start
+        prev_normal = normals[halfedge_next(twins[current])]
+        steps = wp.int32(0)
+        while steps < faces.shape[0]:
+            if out_tangents[current][3] == SMOOTH_MISSING_NORMAL:
+                next_normal = xyz(out_tangents[current])
+                if not nonzero3(next_normal):
+                    next_normal = last_normal
+                if equal3(next_normal, prev_normal):
+                    out_tangents[current] = tangent_from_normal(
+                        positions, faces, twins, face_normals, prev_normal, current
+                    )
+                else:
+                    out_fixed[current] = 1
+                    face0 = -2
+                    out_tangents[current] = crease_tangent(
+                        positions, faces, prev_normal, next_normal, current
+                    )
+            current_normal = normals[current]
+            if nonzero3(current_normal):
+                prev_normal = current_normal
+            current = twins[halfedge_prev(current)]
+            steps += 1
+            if current == start:
+                break
+    if face0 >= 0 and face1 >= 0:
+        p0 = positions[faces[face0]]
+        edge0 = positions[faces[halfedge_next(face0)]] - p0
+        edge1 = positions[faces[halfedge_next(face1)]] - positions[faces[face1]]
+        new_tangent = la_normalize(edge0) - la_normalize(edge1)
+        out_tangents[face0] = circular_tangent(new_tangent, edge0)
+        out_tangents[face1] = circular_tangent(negated3(new_tangent), edge1)
+        out_fixed[face0] = 1
+        out_fixed[face1] = 1
 
 
 @wp.func
@@ -7923,14 +8346,16 @@ def distribute_tangents(
     faces: wp.array[wp.int32],
     twins: wp.array[wp.int32],
     vertex_normals: wp.array[wp.vec3d],
-    fixed: wp.array[wp.int32],
     tangents: wp.array[wp.vec4d],
+    fixed: wp.array[wp.int32],
 ) -> None:
     # ``DistributeTangents``: from each fixed halfedge to the next, rotate the free tangents so
     # their angles share the ratios of the triangle angles between their edges. With one fixed
-    # halfedge the whole circle turns to an average offset. The arcs are disjoint.
+    # halfedge the whole circle turns to an average offset and that halfedge is no longer fixed,
+    # so the quads may take its edge. The arcs are disjoint, and a vertex of one fixed halfedge
+    # has no other thread to read its flag.
     h = wp.int32(wp.tid())
-    if fixed[h] == 0 or tangents[h][3] < wp.float64(0.0):
+    if fixed[h] == 0:
         return
     approx_normal = vertex_normals[faces[h]]
     center = positions[faces[h]]
@@ -7946,22 +8371,19 @@ def distribute_tangents(
     steps = wp.int32(0)
     while steps < twins.shape[0]:
         current = halfedge_next(twins[current])
-        if tangents[current][3] >= wp.float64(0.0):
-            this_edge = distribute_step(positions, faces, tangents, current, center)
-            this_tangent = safe_normalize(xyz(tangents[current]))
-            normal = normal + wp.cross(this_tangent, last_tangent)
-            desired = angle_between(this_edge, last_edge) + desired
-            if current == h:
-                current_angle = SMOOTH_TWO_PI
-            else:
-                current_angle = angle_between(this_tangent, first_tangent)
-                if linalg_dot(approx_normal, wp.cross(this_tangent, first_tangent)) < wp.float64(
-                    0.0
-                ):
-                    current_angle = SMOOTH_TWO_PI - current_angle
-            count += 1
-            last_edge = this_edge
-            last_tangent = this_tangent
+        this_edge = distribute_step(positions, faces, tangents, current, center)
+        this_tangent = safe_normalize(xyz(tangents[current]))
+        normal = normal + wp.cross(this_tangent, last_tangent)
+        desired = angle_between(this_edge, last_edge) + desired
+        if current == h:
+            current_angle = SMOOTH_TWO_PI
+        else:
+            current_angle = angle_between(this_tangent, first_tangent)
+            if linalg_dot(approx_normal, wp.cross(this_tangent, first_tangent)) < wp.float64(0.0):
+                current_angle = SMOOTH_TWO_PI - current_angle
+        count += 1
+        last_edge = this_edge
+        last_tangent = this_tangent
         steps += 1
         if fixed[current] != 0:
             break
@@ -7978,19 +8400,18 @@ def distribute_tangents(
         steps = wp.int32(0)
         while steps < twins.shape[0]:
             current = halfedge_next(twins[current])
-            if tangents[current][3] >= wp.float64(0.0):
-                this_edge = distribute_step(positions, faces, tangents, current, center)
-                this_tangent = safe_normalize(xyz(tangents[current]))
-                desired = angle_between(this_edge, last_edge) + desired
-                angle = SMOOTH_TWO_PI
-                if current != h:
-                    angle = angle_between(this_tangent, first_tangent)
-                    if linalg_dot(
-                        approx_normal, wp.cross(this_tangent, first_tangent)
-                    ) < wp.float64(0.0):
-                        angle = SMOOTH_TWO_PI - angle
-                offset = offset + wrap_angle(angle - scale * desired)
-                last_edge = this_edge
+            this_edge = distribute_step(positions, faces, tangents, current, center)
+            this_tangent = safe_normalize(xyz(tangents[current]))
+            desired = angle_between(this_edge, last_edge) + desired
+            angle = SMOOTH_TWO_PI
+            if current != h:
+                angle = angle_between(this_tangent, first_tangent)
+                if linalg_dot(approx_normal, wp.cross(this_tangent, first_tangent)) < wp.float64(
+                    0.0
+                ):
+                    angle = SMOOTH_TWO_PI - angle
+            offset = offset + wrap_angle(angle - scale * desired)
+            last_edge = this_edge
             steps += 1
             if fixed[current] != 0:
                 break
@@ -7998,7 +8419,7 @@ def distribute_tangents(
     axis = la_normalize(normal)
     # Third walk: rotate, the desired angles scaled and clamped against their neighbours. Each
     # entry's current angle and raw cumulative desired angle are recomputed from the tangents
-    # as they were, the next entry's looked up one step ahead.
+    # as they were, the next entry's raw angle from the next halfedge.
     last_edge = distribute_step(positions, faces, tangents, h, center)
     raw = wp.float64(0.0)
     previous = wp.float64(0.0)
@@ -8009,49 +8430,101 @@ def distribute_tangents(
         current = halfedge_next(twins[current])
         if current != h and fixed[current] != 0:
             break
-        if tangents[current][3] >= wp.float64(0.0):
-            this_edge = distribute_step(positions, faces, tangents, current, center)
-            tangent = xyz(tangents[current])
-            this_tangent = safe_normalize(tangent)
-            raw = angle_between(this_edge, last_edge) + raw
-            angle_now = SMOOTH_TWO_PI
-            if current != h:
-                angle_now = angle_between(this_tangent, first_tangent)
-                if linalg_dot(approx_normal, wp.cross(this_tangent, first_tangent)) < wp.float64(
-                    0.0
-                ):
-                    angle_now = SMOOTH_TWO_PI - angle_now
-            d = raw * scale
-            if d - previous > SMOOTH_PI:
-                d = previous + SMOOTH_PI
-            elif i + 1 < count:
-                # The next entry's raw cumulative angle.
-                look = current
-                look_steps = wp.int32(0)
-                next_raw = raw
-                while look_steps < twins.shape[0]:
-                    look = halfedge_next(twins[look])
-                    if tangents[look][3] >= wp.float64(0.0):
-                        next_raw = (
-                            angle_between(
-                                distribute_step(positions, faces, tangents, look, center), this_edge
-                            )
-                            + raw
-                        )
-                        break
-                    look_steps += 1
-                if scale * next_raw - d > SMOOTH_PI:
-                    d = scale * next_raw - SMOOTH_PI
-            angle = angle_now - d - offset
-            q = axis_angle_quat(axis, angle)
-            rotated = qrot(q, tangent)
-            tangents[current] = wp.vec4d(rotated[0], rotated[1], rotated[2], tangents[current][3])
-            previous = d
-            last_edge = this_edge
-            i += 1
+        this_edge = distribute_step(positions, faces, tangents, current, center)
+        tangent = xyz(tangents[current])
+        this_tangent = safe_normalize(tangent)
+        raw = angle_between(this_edge, last_edge) + raw
+        angle_now = SMOOTH_TWO_PI
+        if current != h:
+            angle_now = angle_between(this_tangent, first_tangent)
+            if linalg_dot(approx_normal, wp.cross(this_tangent, first_tangent)) < wp.float64(0.0):
+                angle_now = SMOOTH_TWO_PI - angle_now
+        d = raw * scale
+        if d - previous > SMOOTH_PI:
+            d = previous + SMOOTH_PI
+        elif i + 1 < count:
+            look = halfedge_next(twins[current])
+            next_raw = (
+                angle_between(distribute_step(positions, faces, tangents, look, center), this_edge)
+                + raw
+            )
+            if scale * next_raw - d > SMOOTH_PI:
+                d = scale * next_raw - SMOOTH_PI
+        angle = angle_now - d - offset
+        q = axis_angle_quat(axis, angle)
+        rotated = qrot(q, tangent)
+        tangents[current] = wp.vec4d(rotated[0], rotated[1], rotated[2], tangents[current][3])
+        previous = d
+        last_edge = this_edge
+        i += 1
         steps += 1
         if fixed[current] != 0:
             break
+    if end == h:
+        fixed[h] = 0
+
+
+@wp.func
+def quad_edge_direction(tangents: wp.array[wp.vec4d], h: wp.int32) -> wp.vec3d:
+    # ``MarkQuads``' ``edgeDir``.
+    return safe_normalize(xyz(tangents[h]))
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def quad_costs(
+    faces: wp.array[wp.int32],
+    twins: wp.array[wp.int32],
+    tangents: wp.array[wp.vec4d],
+    fixed: wp.array[wp.int32],
+    out_cost: wp.array[wp.float64],
+) -> None:
+    # ``MarkQuads``' candidates: an edge fixed on neither side whose two triangles make a quad
+    # whose corners' tangents are near square (a rectangle costs zero); -1 for any other halfedge.
+    e = wp.int32(wp.tid())
+    cost = wp.float64(-1.0)
+    pair = twins[e]
+    if faces[e] < faces[halfedge_next(e)] and fixed[e] == 0 and fixed[pair] == 0:
+        q0 = halfedge_next(e)
+        q1 = halfedge_prev(e)
+        q2 = halfedge_next(pair)
+        q3 = halfedge_prev(pair)
+        p0 = linalg_dot(quad_edge_direction(tangents, twins[q0]), quad_edge_direction(tangents, q1))
+        p1 = linalg_dot(quad_edge_direction(tangents, twins[q2]), quad_edge_direction(tangents, q3))
+        p2 = linalg_dot(quad_edge_direction(tangents, q0), quad_edge_direction(tangents, twins[q3]))
+        p3 = linalg_dot(quad_edge_direction(tangents, q2), quad_edge_direction(tangents, twins[q1]))
+        total = wp.abs(p0 + p1) + wp.abs(p2 + p3)
+        sqrt3 = wp.sqrt(wp.float64(3.0))
+        largest = wp.max(wp.max(wp.abs(p0), wp.abs(p1)), wp.max(wp.abs(p2), wp.abs(p3)))
+        if total < sqrt3 and largest < sqrt3 / wp.float64(2.0):
+            cost = total
+    out_cost[e] = cost
+
+
+@wp.func
+def marked_inside_quad(tangents: wp.array[wp.vec4d], h: wp.int32) -> wp.bool:
+    # ``IsMarkedInsideQuad``.
+    return tangents[h][3] == SMOOTH_INSIDE_QUAD
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def mark_quads(
+    order: wp.array[wp.int32], twins: wp.array[wp.int32], tangents: wp.array[wp.vec4d]
+) -> None:
+    # ``MarkQuads``' greedy pass, one thread: in cost order, an edge whose two triangles have no
+    # marked side becomes a quad's diagonal on both halfedges.
+    for i in range(order.shape[0]):
+        e = order[i]
+        pair = twins[e]
+        if (
+            marked_inside_quad(tangents, halfedge_next(e))
+            or marked_inside_quad(tangents, halfedge_prev(e))
+            or marked_inside_quad(tangents, halfedge_next(pair))
+            or marked_inside_quad(tangents, halfedge_prev(pair))
+        ):
+            continue
+        zero = wp.float64(0.0)
+        tangents[e] = wp.vec4d(zero, zero, zero, SMOOTH_INSIDE_QUAD)
+        tangents[pair] = wp.vec4d(zero, zero, zero, SMOOTH_INSIDE_QUAD)
 
 
 @wp.func
@@ -8356,9 +8829,9 @@ def interp_tri_positions(
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
 def quad_diagonal_flags(tangents: wp.array[wp.vec4d], out_inside: wp.array[wp.int32]) -> None:
-    # ``IsMarkedInsideQuad``: a negative tangent weight marks a quad's diagonal.
+    # ``IsMarkedInsideQuad``: a quad's diagonal.
     h = wp.int32(wp.tid())
-    out_inside[h] = wp.where(tangents[h][3] < wp.float64(0.0), 1, 0)
+    out_inside[h] = wp.where(marked_inside_quad(tangents, h), 1, 0)
 
 
 # The scale attribute's sum: ``float32`` in arrival order, ``float64`` exact under the

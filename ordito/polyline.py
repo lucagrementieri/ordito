@@ -2413,8 +2413,9 @@ def triangulate_polygons(
         The distance below which points count as coincident and turns as straight. Negative takes
         ``1e-12`` times the points' largest coordinate.
     allow_convex
-        When every loop is convex, triangulate each by an alternating fan instead of clipping ears:
-        faster, lower-quality triangles.
+        When every loop is convex, triangulate each by clipping every other vertex of its ring
+        until one triangle is left, instead of clipping ears one at a time: faster, though the
+        triangles may be less well shaped.
 
     Returns
     -------
@@ -2489,7 +2490,8 @@ def triangulate_polygons_from_offsets(
         The distance below which points count as coincident and turns as straight. Negative takes
         ``1e-12`` times the points' largest coordinate.
     allow_convex
-        When every loop is convex, triangulate each by an alternating fan instead of clipping ears.
+        When every loop is convex, triangulate each by clipping every other vertex of its ring
+        until one triangle is left, instead of clipping ears one at a time.
 
     Returns
     -------

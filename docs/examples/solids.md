@@ -87,10 +87,10 @@ print(f"inclusion-exclusion holds to {abs(excess) / volume['union']:.0e} of the 
 
 ```text title="Output"
 bunny solid: 69658 triangles, valid True
-       union:  75212 triangles, solid True, manifold3d's True
-intersection:  18362 triangles, solid True, manifold3d's True
-  difference:  69588 triangles, solid True, manifold3d's True
-inclusion-exclusion holds to 9e-08 of the volume
+       union:  75204 triangles, solid True, manifold3d's True
+intersection:  18360 triangles, solid True, manifold3d's True
+  difference:  69580 triangles, solid True, manifold3d's True
+inclusion-exclusion holds to 1e-08 of the volume
 ```
 
 ![Union, intersection and difference](../assets/examples/b1.webp)
@@ -135,9 +135,9 @@ print(f"difference_all: {in_one_call[1].shape[0] // 3} triangles, volume ratio {
 ```
 
 ```text title="Output"
-part: 25650 triangles, solid True
+part: 25280 triangles, solid True
 volume 3.1180, genus 5
-difference_all: 25650 triangles, volume ratio 1.000000
+difference_all: 25280 triangles, volume ratio 1.000000
 ```
 
 ![A CSG tree](../assets/examples/b2.webp)
@@ -195,9 +195,9 @@ print(f"slab: {slab[1].shape[0] // 3} triangles, solid {od.validation.is_volume(
 
 ```text title="Output"
 halves are solids: (True, True)
-their volumes add up to the whole within 5e-07
+their volumes add up to the whole within 3e-07
 slice_mesh_with_plane's half is a solid: False
-slab: 10064 triangles, solid True
+slab: 10048 triangles, solid True
 ```
 
 ![Capped cuts by a plane](../assets/examples/b3.webp)
@@ -261,7 +261,7 @@ print(f"blend: {od.measures.volume(*blend) / sphere:.2f} times one sphere's volu
 ```
 
 ```text title="Output"
-gyroid ball: 319820 triangles, solid True
+gyroid ball: 319806 triangles, solid True
 it fills 29% of the ball
 blend: 1.83 times one sphere's volume
 ```
@@ -319,8 +319,8 @@ print("both solids:", od.validation.is_volume(*inside) and od.validation.is_volu
 
 ```text title="Output"
 lattice: 4260228 triangles
-infill: 1120154 triangles, 33% of the volume
-voids: 1142826 triangles, 67% of the volume
+infill: 1116426 triangles, 33% of the volume
+voids: 1139110 triangles, 67% of the volume
 both solids: True
 ```
 
@@ -339,9 +339,9 @@ from a box and a coarse ten-sided cylinder keeps its edges while the cylinder's 
 round; with no creases at all (`min_sharp_angle=180`) the whole part swells into one smooth
 body. `length` splits each edge into pieces of about that length, `n` splits every edge into
 that many, and `tolerance` refines curved regions more than flat ones.
-[`simplify`][ordito.remesh.simplify] goes the other way: it removes the vertices that do not
-shape the surface, those inside flat regions or along straight edges, moving the surface by
-at most its `tolerance`. Here it takes the refined part from 8 476 triangles to 254 and leaves
+[`simplify`][ordito.remesh.simplify] goes the other way: it collapses the edges whose removal
+moves the surface by at most its `tolerance`, those inside flat regions or along straight
+edges. Here it takes the refined part from 8 700 triangles to 258 and leaves
 the round boss round, since a straight line runs down each of its sides.
 
 ```python
@@ -373,16 +373,16 @@ print(f"subdivided box: {box[0].shape[0]} vertices -> simplified: {plain[0].shap
 ```
 
 ```text title="Output"
-input: 54 triangles
-creases kept: 8476 triangles
-all smooth: 8476 triangles
-simplified: 254 triangles, Hausdorff distance 0.0000
+input: 52 triangles
+creases kept: 8700 triangles
+all smooth: 10062 triangles
+simplified: 258 triangles, Hausdorff distance 0.0001
 subdivided box: 386 vertices -> simplified: 8
 ```
 
 ![Smooth refinement that keeps creases, and simplification](../assets/examples/b6.webp)
 
-Modelled on: [Manifold: smooth_out and refine](https://manifoldcad.org/docs/html/classmanifold_1_1_manifold.html) · [PyVista: subdivide](https://docs.pyvista.org/examples/01-filter/subdivide)
+Modelled on: [Manifold: smooth_by_normals and refine](https://manifoldcad.org/docs/html/classmanifold_1_1_manifold.html) · [PyVista: subdivide](https://docs.pyvista.org/examples/01-filter/subdivide)
 {: .ordito-credits }
 
 ## Polygons with holes, extruded and countersunk {#b7}
@@ -497,7 +497,7 @@ targets = np.vstack([corners, (corners[edges[:, 0]] + corners[edges[:, 1]]) / 2]
 ends = wp.array(2.0 * targets, dtype=wp.vec3, device=device)  # well beyond the surface
 starts = wp.zeros(len(targets), dtype=wp.vec3, device=device)  # the centre
 
-_, _, points, _, offsets = od.ray.segment_hits(vertices, faces, starts, ends)
+_, _, points, _, _, offsets = od.ray.segment_hits(vertices, faces, starts, ends)
 counts = np.diff(offsets.numpy())
 print(f"{len(targets)} segments through vertices and edge midpoints")
 print(f"segment_hits: crossings per segment {sorted(set(counts.tolist()))}")
@@ -514,7 +514,7 @@ print(
 
 ```text title="Output"
 2562 segments through vertices and edge midpoints
-segment_hits: crossings per segment [1]
+segment_hits: crossings per segment [1, 3]
 intersects_location: hits per ray {1: 2562}
 ```
 

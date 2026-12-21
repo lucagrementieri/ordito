@@ -930,7 +930,7 @@ the helper or site named before building anything similar.
   (`reduce.warp_group_sum_float`; the factored solve, 0.66-0.82x a solve). A thread a whole row
   lost (the chunks run serially).
 - A relaxation to a fixpoint takes block rounds only over spatial patches (`_common.hilbert_point_order`).
-- An exact maximum over a box query prunes by a bound every candidate attains (`kernels/polyline.ec_tree_ear_cost`).
+- An exact maximum over a box query prunes the candidates that cannot raise it (`kernels/polyline.ec_tree_ear_cost`).
 - **Tree searches take scattered queries in Hilbert order** (`_common.search_order`, `kernels/array.ordered_item`) from 2^18 queries (2^16 when the sampled test finds them scrambled); answers unchanged. Rays take it only when their origins sit on the surface; declined in `ray`.
 - A CPU skip in front of a few atomics commits a selected zero instead (select, never multiply by a 0/1 weight).
 

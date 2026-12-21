@@ -30,7 +30,7 @@ for ratio in (0.1, 0.01):
 
 ```text title="Output"
 10%: 871414 -> 87142 faces
-1%: 871414 -> 8714 faces
+1%: 871414 -> 8715 faces
 ```
 
 ![Quadric decimation](../assets/examples/r1.webp)
@@ -66,8 +66,8 @@ for fraction in (0.005, 0.015):
 ```
 
 ```text title="Output"
-cells of 0.5% of the diagonal: 103143 faces
-cells of 1.5% of the diagonal: 12628 faces
+cells of 0.5% of the diagonal: 104433 faces
+cells of 1.5% of the diagonal: 12992 faces
 ```
 
 ![Vertex clustering](../assets/examples/r2.webp)
@@ -99,7 +99,7 @@ print("faces per level:", [f.shape[0] // 3 for _, f in loop])
 ```
 
 ```text title="Output"
-faces per level: [499, 1996, 7984, 31936]
+faces per level: [500, 2000, 8000, 32000]
 ```
 
 ![Subdivision: midpoint and Loop](../assets/examples/r3.webp)

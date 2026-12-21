@@ -464,8 +464,8 @@ print(f"{medial.sum()} of {radii.size} balls above a tenth of the largest")
 ```
 
 ```text title="Output"
-largest inscribed ball: radius 0.1191, median 0.0148
-41522 of 69451 balls above a tenth of the largest
+largest inscribed ball: radius 0.0412, median 0.0148
+62493 of 69451 balls above a tenth of the largest
 ```
 
 ![Maximal inscribed spheres and the medial axis](../assets/examples/d10.webp)

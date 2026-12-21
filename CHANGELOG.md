@@ -22,6 +22,32 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- The Manifold ports follow Manifold 4.0 (was 3.5.5), and the test suite now compares them with
+  `manifold3d` 4.0 array for array. Outputs change wherever Manifold's did:
+    - `boolean`'s Booleans, batch Booleans, `split_by_mesh` and plane cuts break ties with 4.0's
+      single consistent perturbation, size their precision from each solid's own bounding box, and
+      clean their results with 4.0's degenerate-triangle removal; the result's faces come in one
+      spatially sorted run rather than grouped by operand. An input's degenerate triangles are no
+      longer removed on entry (`union_all([mesh])` keeps them, as Manifold does), a plane cut that
+      misses the mesh returns it unchanged, and `collapse_collinear` applies to every vertex of
+      the result.
+    - `polyline.triangulate_polygons` and `triangulate_polygons_from_offsets` clip the shortest
+      valid ear first, and with `allow_convex` split a convex polygon by halving its ring, which
+      avoids long fans on finely sampled outlines.
+    - **Breaking:** `remesh.subdivide_smooth` no longer takes `min_smoothness`. It smooths as
+      Manifold's `calculate_normals(min_sharp_angle).smooth_by_normals()` does: one normal per
+      group of faces between creases, and near-rectangular triangle pairs smoothed as quads. It
+      raises `ValueError` when the refinement would not fit `int32` indices.
+    - `remesh.simplify` collapses edges by quadric error, moving vertices, instead of only removing
+      vertices that lie in a plane or on a line with their neighbours, so a given `tolerance`
+      removes a different set of vertices (an icosphere of 642 vertices keeps all of them at 0.01).
+    - **Breaking:** `ray.segment_hits` returns a sixth array, `crossings` (before `offsets`): +1
+      where a segment enters the solid, -1 where it leaves. Hits at equal distance are ordered by
+      Manifold's internal triangle order.
+    - `levelset.function_level_set` numbers its vertices and triangles independently of thread
+      scheduling, as Manifold 4.0 does, accepts a box thinner than one `edge_length` along an axis,
+      and returns an empty mesh for a flat box or the default (empty) box instead of raising.
+
 ## [0.7.1] - 2026-12-21
 
 - Fixed a crash in multi-threaded data pipelines that run ordito on a non-blocking stream, such as

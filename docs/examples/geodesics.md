@@ -157,7 +157,7 @@ print(f"edge crossings per torus ray: up to {max(len(ray) for ray in torus_rays)
 
 ```text title="Output"
 torus ray lengths: 4.000 to 4.000
-edge crossings per torus ray: up to 247
+edge crossings per torus ray: up to 246
 ```
 
 ![Tracing straightest geodesics (the exponential map)](../assets/examples/g3.webp)
@@ -261,7 +261,7 @@ print(f"weights sum to 1 within {np.abs(weights.sum(axis=0) - 1).max():.1e}")
 ```text title="Output"
 sources: [0, 11471, 12277, 24751, 26517, 4047, 13357, 21519]
 vertices per cell: [8898, 3126, 3366, 1835, 4533, 4181, 3913, 4982]
-weights sum to 1 within 1.1e-15
+weights sum to 1 within 6.7e-16
 ```
 
 ![Extending values from a few points (geodesic Voronoi cells)](../assets/examples/g5.webp)
@@ -354,9 +354,9 @@ for name, t in (("random", None), ("t = 1e-3", 1e-3), ("t = 1e-2", 1e-2)):
 ```
 
 ```text title="Output"
-   random: mean cosine between neighbours -0.001
- t = 1e-3: mean cosine between neighbours 0.975
- t = 1e-2: mean cosine between neighbours 0.982
+   random: mean cosine between neighbours 0.001
+ t = 1e-3: mean cosine between neighbours 0.966
+ t = 1e-2: mean cosine between neighbours 0.972
 ```
 
 ![Smoothing a tangent vector field](../assets/examples/g7.webp)
@@ -396,7 +396,7 @@ for name in ("torus", "handles"):
 
 ```text title="Output"
 torus: 2 loops, length 10.74 -> 8.00 (65 sweeps)
-handles: 18 loops, length 381.73 -> 357.38 (10 sweeps)
+handles: 18 loops, length 418.03 -> 403.93 (12 sweeps)
 ```
 
 ![Shortening non-contractible loops](../assets/examples/g8.webp)

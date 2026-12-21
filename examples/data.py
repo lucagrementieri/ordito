@@ -425,7 +425,7 @@ def _handles() -> MeshArrays:
     """Return a slab with 3 x 3 tunnels punched through it: a closed surface of genus 9."""
     from benchmarks.meshes import _handles as build  # pyright: ignore[reportPrivateUsage]
 
-    return build(3, max_edge=0.3)
+    return build(3, cells=54)
 
 
 @_register("self_intersecting_torus", Camera(direction=(0.0, -0.7, 1.0), up=(0.0, 0.0, 1.0)))

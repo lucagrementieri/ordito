@@ -1,3 +1,3 @@
-part: 25650 triangles, solid True
+part: 25280 triangles, solid True
 volume 3.1180, genus 5
-difference_all: 25650 triangles, volume ratio 1.000000
+difference_all: 25280 triangles, volume ratio 1.000000

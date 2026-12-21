@@ -1419,14 +1419,16 @@ def test_remove_duplicated_vertices_welds_a_soup_like_manifold3d(
     """
     Class A: the weld's partition of the soup, and the welded mesh up to numbering.
 
-    ``Mesh.merge`` does not rewrite the mesh: it fills ``merge_from_vert`` / ``merge_to_vert``, a
-    map from each merged vertex to the one it joins, and welds only vertices on open edges -- which
-    on a soup is every vertex. Following that map to its fixpoint gives each soup position a class,
-    compared with ordito's inverse map as a partition (``od.equality.partitions_equal``), and the
-    faces relabelled by it give the welded mesh, compared with ordito's through
+    ``Mesh.merge`` does not rewrite the mesh: it returns a copy whose ``merge_from_vert`` /
+    ``merge_to_vert`` map each merged vertex to the one it joins, and welds only vertices on open
+    edges -- which on a soup is every vertex. Following that map to its fixpoint gives each soup
+    position a class, compared with ordito's inverse map as a partition
+    (``od.equality.partitions_equal``), and the faces relabelled by it give the welded mesh,
+    compared with ordito's through
     ``od.equality.meshes_allclose`` (Manifold names a class by a member it picks, ordito by its
-    first occurrence). ``tolerance`` is the same ``epsilon`` on both sides. Measured: 2 988 soup
-    positions, 2 488 merged, 500 classes, at both values.
+    first occurrence). ``merge`` takes the same ``epsilon``, raised to its own floor of
+    ``float32`` epsilon times the bounding box's scale, which joins no further pair of this soup.
+    Measured: 2 988 soup positions, 2 488 merged, 500 classes, at both values.
     """
     mesh_tm, _mesh_wp = sphere_irregular
     soup_np, faces_np = _soup_of(mesh_tm)
@@ -1436,11 +1438,9 @@ def test_remove_duplicated_vertices_welds_a_soup_like_manifold3d(
     )
 
     mesh_m3 = m3.Mesh(
-        vert_properties=soup_np.astype(np.float32),
-        tri_verts=faces_np.astype(np.uint32),
-        tolerance=epsilon,
-    )
-    assert mesh_m3.merge()  # non-vacuity: Manifold found merges to make
+        vert_properties=soup_np.astype(np.float32), tri_verts=faces_np.astype(np.uint32)
+    ).merge(epsilon)
+    assert len(mesh_m3.merge_from_vert) > 0  # non-vacuity: Manifold found merges to make
     class_m3 = np.arange(soup_np.shape[0])
     class_m3[np.asarray(mesh_m3.merge_from_vert)] = np.asarray(mesh_m3.merge_to_vert)
     while not np.array_equal(class_m3, class_m3[class_m3]):
@@ -5187,7 +5187,7 @@ def slab_with_nine_tunnels(device: str) -> tuple[tm.Trimesh, wp.Mesh]:
     and the slab's rim are thinner, 4.13 to 4.4 round along the edges: at a ``max_length`` of 5
     exactly the eight outer tunnels are thin, and the centre one, ringed by 6.3 bars, stays.
     """
-    vertices_np, faces_np = handles_slab(3, max_edge=0.3)
+    vertices_np, faces_np = handles_slab(3, cells=54)
     mesh = tm.Trimesh(vertices_np, faces_np, process=False)
     return mesh, trimesh_to_warp(mesh, device)
 

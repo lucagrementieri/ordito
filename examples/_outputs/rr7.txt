@@ -1,4 +1,4 @@
-screened Poisson: 119100 faces
+screened Poisson: 119072 faces
 watertight: True
-ball pivoting, random sample of 20000: 1238 holes
-ball pivoting, even sample of 19918: 26 holes
+ball pivoting, random sample of 20000: 1874 holes
+ball pivoting, even sample of 19931: 27 holes

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import manifold3d as m3
 import numpy as np
 import open3d as o3d
 import pytest
@@ -16,7 +17,6 @@ from tests.conversions import (
     numpy_to_warp,
     points_to_pyvista,
     points_to_warp,
-    trimesh_to_manifold3d,
     trimesh_to_meshlib,
     trimesh_to_open3d_t,
     trimesh_to_pyvista,
@@ -709,12 +709,13 @@ def test_segment_hits_match_manifold3d(
     request: pytest.FixtureRequest, device: str, shape: str
 ) -> None:
     """
-    Each segment's crossings are Manifold's ``ray_cast``: faces, parameters and points.
+    Each segment's crossings are Manifold's ``ray_cast``: faces, parameters, points, signs.
 
-    Class A, after one named transform: Manifold numbers faces in its internal order, ordito in
-    the caller's, so each hit's face is compared as the triangle it names. Segments through the
-    box's vertices, edges and face centres are the ties; the rest are random, crossing and
-    missing. The reference is non-vacuous: some segments cross, some miss.
+    Class A. Manifold reports the ``face_id`` its input gave the crossed triangle, here each
+    triangle's own index, the face ordito reports; its ``crossing`` is ordito's ``crossings``
+    and its order along the segment, ties included, is ordito's. Segments through the box's
+    vertices, edges and face centres are the ties; the rest are random, crossing and missing.
+    The reference is non-vacuous: some segments cross, some miss, and both signs occur.
     """
     if shape == "sphere_irregular":
         mesh_tm = float32_trimesh(request.getfixturevalue("sphere_irregular")[0])
@@ -729,32 +730,32 @@ def test_segment_hits_match_manifold3d(
     endpoints_np = (centre + rng.uniform(-span, span, (64, 3))).astype(np.float32)
     origins_np[:4] = [[0.5, 0.5, -1.0], [0.0, 0.0, -1.0], [0.5, 0.0, -1.0], [1.0, 1.0, 2.0]]
     endpoints_np[:4] = [[0.5, 0.5, 2.0], [0.0, 0.0, 2.0], [0.5, 0.0, 2.0], [1.0, 1.0, -1.0]]
-    mesh_m3 = trimesh_to_manifold3d(mesh_tm)
-    mesh_out_m3 = mesh_m3.to_mesh()
-    vertices_m3 = np.asarray(mesh_out_m3.vert_properties)[:, :3]
-    faces_m3 = np.asarray(mesh_out_m3.tri_verts)
-    hit_faces, parameters, points, _, offsets = od.ray.segment_hits(
+    mesh_m3 = m3.Manifold(
+        m3.Mesh(
+            vert_properties=np.asarray(mesh_tm.vertices, dtype=np.float32),
+            tri_verts=np.asarray(mesh_tm.faces, dtype=np.uint32),
+            face_id=np.arange(len(mesh_tm.faces), dtype=np.uint32),
+        )
+    )
+    hit_faces, parameters, points, _, crossings, offsets = od.ray.segment_hits(
         *numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, device),
         wp.array(origins_np, dtype=wp.vec3, device=device),
         wp.array(endpoints_np, dtype=wp.vec3, device=device),
     )
-    offsets_np = offsets.numpy()
-    vertices_np = np.asarray(mesh_tm.vertices, dtype=np.float32)
-    faces_np = np.asarray(mesh_tm.faces)
+    hit_faces_np, parameters_np, points_np = hit_faces.numpy(), parameters.numpy(), points.numpy()
+    crossings_np, offsets_np = crossings.numpy(), offsets.numpy()
     n_crossing = 0
     for s in range(len(origins_np)):
         hits_m3 = mesh_m3.ray_cast(tuple(origins_np[s].tolist()), tuple(endpoints_np[s].tolist()))
-        hits_m3 = sorted(hits_m3, key=lambda hit: hit.distance)
-        ours = range(int(offsets_np[s]), int(offsets_np[s + 1]))
-        assert len(ours) == len(hits_m3)
+        ours = slice(int(offsets_np[s]), int(offsets_np[s + 1]))
+        assert np.array_equal(hit_faces_np[ours], [hit.face_id for hit in hits_m3])
+        assert np.array_equal(parameters_np[ours], [hit.distance for hit in hits_m3])
+        assert np.array_equal(crossings_np[ours], [hit.crossing for hit in hits_m3])
+        positions_m3 = np.asarray([hit.position for hit in hits_m3], dtype=np.float32)
+        assert np.array_equal(points_np[ours], positions_m3.reshape(-1, 3))
         n_crossing += len(hits_m3) > 0
-        for hit_m3, k in zip(hits_m3, ours, strict=True):
-            triangle_m3 = sorted(map(tuple, vertices_m3[faces_m3[hit_m3.face_id]].tolist()))
-            triangle_np = sorted(map(tuple, vertices_np[faces_np[hit_faces.numpy()[k]]].tolist()))
-            assert triangle_np == triangle_m3
-            assert parameters.numpy()[k] == hit_m3.distance
-            assert np.array_equal(points.numpy()[k], np.asarray(hit_m3.position, dtype=np.float32))
     assert 0 < n_crossing < len(origins_np)
+    assert np.unique(crossings_np).tolist() == [-1, 1]
 
 
 @pytest.mark.parity(
@@ -783,7 +784,7 @@ def test_segment_hits_match_pyvista(request: pytest.FixtureRequest, device: str,
     span = float(np.max(mesh_tm.extents))
     origins_np = (centre + rng.uniform(-span, span, (128, 3))).astype(np.float32)
     endpoints_np = (centre + rng.uniform(-span, span, (128, 3))).astype(np.float32)
-    hit_faces, _parameters, points, _normals, offsets = od.ray.segment_hits(
+    hit_faces, _parameters, points, _normals, _crossings, offsets = od.ray.segment_hits(
         *numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, device),
         wp.array(origins_np, dtype=wp.vec3, device=device),
         wp.array(endpoints_np, dtype=wp.vec3, device=device),
@@ -819,8 +820,9 @@ def test_segment_hits_name_the_callers_faces(device: str) -> None:
     """
     Crossings name the caller's faces even where building the solid dropped one before them.
 
-    Not a library comparison: Manifold reports the faces of the solid it built, not of the mesh
-    it was handed. A face naming one vertex twice, listed first, is dropped as the solid is built,
+    Not a library comparison: Manifold reports the ``face_id`` the caller gave each triangle,
+    and builds no solid from a face naming one vertex twice. Such a face, listed first, is
+    dropped as the solid is built,
     so every other face's index shifts by one inside it; the crossings must still name the box's
     faces as the caller numbered them, the same faces as on the box alone, one later.
     """

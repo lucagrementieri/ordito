@@ -36,7 +36,7 @@ print(f"blue noise: {blue.shape[0]}")
 ```text title="Output"
 437645 input points
 voxel grid: 6269, farthest point: 6269
-blue noise: 6186
+blue noise: 6184
 ```
 
 ![Down-sampling: voxel grid, farthest point and blue noise](../assets/examples/pc1.webp)
@@ -707,8 +707,8 @@ print(f"points on a crease (variation > 0.02): {np.mean(variation > 0.02):.1%}")
 ```
 
 ```text title="Output"
-surface variation: median 0.0000, max 0.201
-points on a crease (variation > 0.02): 13.7%
+surface variation: median 0.0000, max 0.221
+points on a crease (variation > 0.02): 13.4%
 ```
 
 ![Local frames and surface variation](../assets/examples/pc15.webp)

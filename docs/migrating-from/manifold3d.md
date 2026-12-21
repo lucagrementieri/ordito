@@ -66,9 +66,9 @@ print(od.equality.meshes_allclose(vertices, faces, vertices_od, faces_od))  # Tr
 | manifold3d | ordito |
 |---|---|
 | `Manifold.level_set(sdf, bounds, edge_length, level, tolerance)` | [`levelset.function_level_set(sdf, bounds, edge_length, level, tolerance)`][ordito.levelset.function_level_set] (`sdf` is a `@wp.func` of a `wp.vec3d`, not a Python callable) |
-| `a.smooth_out(min_sharp_angle, min_smoothness).refine(n)` | [`remesh.subdivide_smooth(*a, n, min_sharp_angle=..., min_smoothness=...)`][ordito.remesh.subdivide_smooth] |
-| `.refine_to_length(length)`, `.refine_to_tolerance(tolerance)` after `smooth_out` | [`remesh.subdivide_smooth(*a, length=...)`][ordito.remesh.subdivide_smooth], `tolerance=...` |
-| `a.refine(2)` (no `smooth_out`) | [`remesh.subdivide`][ordito.remesh.subdivide] |
+| `a.calculate_normals(min_sharp_angle).smooth_by_normals().refine(n)` | [`remesh.subdivide_smooth(*a, n, min_sharp_angle=...)`][ordito.remesh.subdivide_smooth] |
+| `.refine_to_length(length)`, `.refine_to_tolerance(tolerance)` after `smooth_by_normals` | [`remesh.subdivide_smooth(*a, length=...)`][ordito.remesh.subdivide_smooth], `tolerance=...` |
+| `a.refine(2)` (no `smooth_by_normals`) | [`remesh.subdivide`][ordito.remesh.subdivide] |
 | `a.simplify(tolerance)` | [`remesh.simplify(*a, tolerance)`][ordito.remesh.simplify] |
 | `Manifold.hull_points(points)`, `a.hull()` | [`points.convex_hull`][ordito.points.convex_hull] (triangles indexing the input points; compact them with [`repair.remove_unreferenced_vertices`][ordito.repair.remove_unreferenced_vertices]) |
 | `CrossSection.extrude(height)` of a polygon | [`polyline.triangulate_polygons`][ordito.polyline.triangulate_polygons], then [`creation.extrude_triangulation`][ordito.creation.extrude_triangulation] |
@@ -79,7 +79,7 @@ print(od.equality.meshes_allclose(vertices, faces, vertices_od, faces_od))  # Tr
 
 | manifold3d | ordito |
 |---|---|
-| `a.ray_cast(origin, endpoint)`, one segment a call | [`ray.segment_hits(*a, origins, endpoints)`][ordito.ray.segment_hits] (every segment at once; each one's crossings packed with offsets) |
+| `a.ray_cast(origin, endpoint)`, one segment a call | [`ray.segment_hits(*a, origins, endpoints)`][ordito.ray.segment_hits] (every segment at once; each one's crossings packed with offsets, with `RayHit.crossing`'s entering / leaving sign) |
 | `a.min_gap(b, search_length)` | [`proximity.mesh_to_mesh_distance`][ordito.proximity.mesh_to_mesh_distance] |
 | `a.volume()`, `a.surface_area()` | [`measures.volume`][ordito.measures.volume], `Trimesh.area` |
 | `a.genus()` | `(2 - `[`measures.euler_characteristic`][ordito.measures.euler_characteristic]`(faces)) // 2` for one component |

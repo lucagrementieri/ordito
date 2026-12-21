@@ -5641,7 +5641,7 @@ def _split_every_edge(mesh_wp: wp.Mesh, **kwargs: Any) -> tuple[Any, ...]:
 @pytest.mark.parity("simplify", "manifold3d")
 @pytest.mark.parametrize(
     ("shape", "tolerance"),
-    [("subdivided_box", 0.0), ("sphere", 0.01), ("sphere", 0.05), ("sphere_irregular", 0.0)],
+    [("subdivided_box", 0.0), ("sphere", 0.02), ("sphere", 0.05), ("sphere_irregular", 0.0)],
 )
 def test_simplify_matches_manifold3d(
     request: pytest.FixtureRequest, device: str, shape: str, tolerance: float
@@ -5649,9 +5649,10 @@ def test_simplify_matches_manifold3d(
     """
     ``simplify`` is Manifold's ``Manifold.simplify``, array for array.
 
-    Class A. A subdivided box collapses to its twelve triangles at the mesh's own precision;
-    an icosphere loses the vertices within the tolerance of a plane through their neighbours;
-    ``sphere_irregular``'s needles stay where nothing is collinear.
+    Class A. A subdivided box collapses to its twelve triangles at the mesh's own precision; an
+    icosphere loses the vertices whose collapse moves its surface less than the tolerance (at
+    ``0.01`` Manifold v4.0.0 keeps all 642, at ``0.02`` 302); ``sphere_irregular``'s needles stay
+    where nothing is collinear.
     """
     if shape == "subdivided_box":
         mesh_tm = tm.creation.box(bounds=[[0, 0, 0], [1, 1, 1]]).subdivide().subdivide()
@@ -5686,7 +5687,7 @@ def _smooth_mesh_tm(request: pytest.FixtureRequest, shape: str) -> tm.Trimesh:
         return float32_trimesh(tm.creation.torus(1.0, 0.3, 16, 8))
     if shape == "plate_and_boss":
         plate_m3 = m3.Manifold.cube((2.0, 1.2, 0.4), center=True)
-        boss_m3 = m3.Manifold.cylinder(0.9, 0.45, circular_segments=10).translate((0.4, 0.0, 0.0))
+        boss_m3 = m3.Manifold.cylinder(0.9, 0.45, quality=10).translate((0.4, 0.0, 0.0))
         return manifold3d_to_trimesh(plate_m3 + boss_m3)
     if shape == "box_minus_ball":
         ball_tm = float32_trimesh(tm.creation.icosphere(subdivisions=2, radius=0.7))
@@ -5697,18 +5698,15 @@ def _smooth_mesh_tm(request: pytest.FixtureRequest, shape: str) -> tm.Trimesh:
     return _refine_mesh_tm(request, shape)
 
 
-# ``tolerance`` runs only where no corner joins three creases of zero smoothness: there Manifold's
-# ``0 / 0`` smoothness makes NaN tangents, whose edge counts it converts unchecked (it crashes on
-# ``sphere_irregular``'s needles and never returns on the box); ordito adds nothing on them.
 _SMOOTH_CASES = [
-    (shape, mode, angle, smoothness)
+    (shape, mode, angle)
     for shape in _SMOOTH_SHAPES
-    for mode, angle, smoothness in [("n", 52.5, 0.0), ("n", 30.0, 0.5), ("length", 40.0, 0.2)]
+    for mode, angle in [("n", 52.5), ("n", 30.0), ("length", 40.0)]
 ] + [
-    ("sphere_irregular", "tolerance", 30.0, 0.5),
-    ("box_minus_ball", "tolerance", 52.5, 0.3),
-    ("torus", "tolerance", 52.5, 0.0),
-    ("plate_and_boss", "tolerance", 52.5, 0.1),
+    ("sphere_irregular", "tolerance", 30.0),
+    ("box_minus_ball", "tolerance", 52.5),
+    ("torus", "tolerance", 52.5),
+    ("plate_and_boss", "tolerance", 52.5),
 ]
 # A tolerance fraction of the extent other than 1 %: the plate's long thin faces split as obtuse
 # triangles whose base share exceeds their short side, where Manifold's partition height takes
@@ -5716,56 +5714,48 @@ _SMOOTH_CASES = [
 _SMOOTH_TOLERANCE = {"plate_and_boss": 0.0025}
 
 
+def _without_properties(solid_m3: m3.Manifold) -> m3.Manifold:
+    """Return ``solid_m3`` with its normal properties dropped, its geometry and order kept."""
+    return solid_m3.set_properties(0, lambda _position, _old: [])
+
+
 @pytest.mark.parity("subdivide_smooth", "manifold3d")
-@pytest.mark.parametrize(("shape", "mode", "min_sharp_angle", "min_smoothness"), _SMOOTH_CASES)
+@pytest.mark.parametrize(("shape", "mode", "min_sharp_angle"), _SMOOTH_CASES)
 def test_subdivide_smooth_matches_manifold3d(
-    request: pytest.FixtureRequest,
-    device: str,
-    shape: str,
-    mode: str,
-    min_sharp_angle: float,
-    min_smoothness: float,
+    request: pytest.FixtureRequest, device: str, shape: str, mode: str, min_sharp_angle: float
 ) -> None:
     """
-    ``subdivide_smooth`` is Manifold's ``smooth_out`` then its refinement, array for array.
+    ``subdivide_smooth`` is Manifold's smoothing by normals then its refinement, array for array.
 
-    Class A. ``n`` against ``refine``, ``length`` against ``refine_to_length``, ``tolerance``
-    against ``refine_to_tolerance``. The box smooths its faces as quads, the cylinder keeps its
-    caps flat and its rims creased, ``sphere_irregular``'s needles take the Bezier patches'
-    degenerate branches, and the box less a ball holds flat faces, sharp creases and a curved
-    cavity at once; a nonzero smoothness leaves the creases partly smooth. The plate with a
-    ten-sided boss refines long thin faces through the partition's obtuse branch.
+    Class A: ``calculate_normals(min_sharp_angle).smooth_by_normals()``, then ``refine`` (``n``),
+    ``refine_to_length`` (``length``) or ``refine_to_tolerance`` (``tolerance``), its normal
+    properties dropped before ``to_mesh()`` so it lists its vertices in its own order, as ordito
+    does, rather than once per normal. The box smooths its faces as quads, the cylinder keeps its
+    rims creased, ``sphere_irregular``'s needles take the Bezier patches' degenerate branches, and
+    the box less a ball holds flat faces, sharp creases and a curved cavity at once. The plate
+    with a ten-sided boss refines long thin faces through the partition's obtuse branch.
     """
     mesh_tm = _smooth_mesh_tm(request, shape)
     extent = float(np.ptp(mesh_tm.vertices, axis=0).max())
-    smoothed_m3 = trimesh_to_manifold3d(mesh_tm).smooth_out(min_sharp_angle, min_smoothness)
+    smoothed_m3 = trimesh_to_manifold3d(mesh_tm).calculate_normals(min_sharp_angle)
+    smoothed_m3 = smoothed_m3.smooth_by_normals()
     vertices, faces = numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, device)
     if mode == "n":
         result_m3 = smoothed_m3.refine(3)
-        result = od.remesh.subdivide_smooth(
-            vertices, faces, 3, min_sharp_angle=min_sharp_angle, min_smoothness=min_smoothness
-        )
+        result = od.remesh.subdivide_smooth(vertices, faces, 3, min_sharp_angle=min_sharp_angle)
     elif mode == "length":
         result_m3 = smoothed_m3.refine_to_length(0.15 * extent)
         result = od.remesh.subdivide_smooth(
-            vertices,
-            faces,
-            length=0.15 * extent,
-            min_sharp_angle=min_sharp_angle,
-            min_smoothness=min_smoothness,
+            vertices, faces, length=0.15 * extent, min_sharp_angle=min_sharp_angle
         )
     else:
         tolerance = _SMOOTH_TOLERANCE.get(shape, 0.01) * extent
         result_m3 = smoothed_m3.refine_to_tolerance(tolerance)
         result = od.remesh.subdivide_smooth(
-            vertices,
-            faces,
-            tolerance=tolerance,
-            min_sharp_angle=min_sharp_angle,
-            min_smoothness=min_smoothness,
+            vertices, faces, tolerance=tolerance, min_sharp_angle=min_sharp_angle
         )
     assert result_m3.num_vert() > len(mesh_tm.vertices)
-    assert_same_as_manifold3d(result, result_m3)
+    assert_same_as_manifold3d(result, _without_properties(result_m3))
 
 
 def test_subdivide_smooth_takes_exactly_one_refinement(device: str) -> None:
@@ -5784,3 +5774,19 @@ def test_subdivide_smooth_takes_exactly_one_refinement(device: str) -> None:
         od.remesh.subdivide_smooth(vertices, faces, tolerance=0.0)
     with pytest.raises(ValueError, match="n must be at least 1"):
         od.remesh.subdivide_smooth(vertices, faces, 0)
+
+
+def test_subdivide_smooth_rejects_a_refinement_too_large_for_int32(device: str) -> None:
+    """
+    A refinement whose triangles ``int32`` cannot number raises before it is built.
+
+    Not a library comparison: Manifold returns an empty result with ``ResultTooLarge`` there. A
+    millionth of the box's edge splits each edge a million times, about ``10**12`` triangles a
+    face; a hundredth stays far below the bound.
+    """
+    box_tm = tm.creation.box(bounds=[[0, 0, 0], [1, 1, 1]])
+    vertices, faces = numpy_to_warp(box_tm.vertices, box_tm.faces, device)
+    with pytest.raises(ValueError, match="too many triangles"):
+        od.remesh.subdivide_smooth(vertices, faces, length=1e-6)
+    _, refined = od.remesh.subdivide_smooth(vertices, faces, length=0.01)
+    assert refined.size > faces.size

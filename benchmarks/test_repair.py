@@ -759,8 +759,7 @@ def test_remove_duplicated_vertices(bench_case: BenchCase, epsilon: float) -> No
         faces_np = np.ascontiguousarray(np.arange(soup_np.shape[0], dtype=np.uint32).reshape(-1, 3))
 
         def merge_m3() -> int:
-            mesh_m3 = m3.Mesh(vert_properties=soup_np, tri_verts=faces_np, tolerance=epsilon)
-            mesh_m3.merge()
+            mesh_m3 = m3.Mesh(vert_properties=soup_np, tri_verts=faces_np).merge(epsilon)
             return len(mesh_m3.merge_from_vert)
 
         assert 0 < bench_case.run(merge_m3) < soup_np.shape[0]

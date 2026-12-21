@@ -671,10 +671,16 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ),
     ("algorithms.solid_topology", "split_pinched_fans"): frozenset({"m"}),
     # The smoothing passes refine each halfedge's ``tangents`` in place, in ``CreateTangents``'
-    # order; the vertex pass marks the ``fixed`` halfedges the distribution pass turns between.
-    ("remesh", "sharpen_vertex_tangents"): frozenset({"tangents", "fixed"}),
-    ("remesh", "linearize_flat_tangents"): frozenset({"tangents"}),
-    ("remesh", "distribute_tangents"): frozenset({"tangents"}),
+    # order: the distribution pass turns them between the ``fixed`` halfedges and unfixes a
+    # vertex's lone one; the quad pass marks diagonals greedily, reading the marks it made.
+    ("remesh", "distribute_tangents"): frozenset({"tangents", "fixed"}),
+    ("remesh", "mark_quads"): frozenset({"tangents"}),
+    # ``simplify``'s one-thread decimation edits the halfedge mesh ``m`` in place, keeping its
+    # rounds' state in the live ``edges``, the sorted ``candidates``, each halfedge's merger
+    # (``merger_cost`` / ``merger_pos``) and each vertex's ``visited`` flag and ``total_cost``.
+    ("remesh", "decimate"): frozenset(
+        {"m", "edges", "candidates", "merger_cost", "merger_pos", "visited", "total_cost"}
+    ),
     # The multifrontal factorization works in place: ``fronts`` holds each front's operator
     # entries, then its factor and the Schur complement its parent extends; ``blocks`` the solve
     # blocks each panel's update rewrites. The refinement loop's ``state`` / ``rhs_scale`` are its

@@ -3987,15 +3987,17 @@ _declare_block_dims()
 # -- ear clipping of polygons with holes (Manifold's ``EarClip``, ``polygon.cpp``) -----------------
 #
 # A port of the Manifold library's triangulator (Apache-2.0, https://github.com/elalish/manifold,
-# v3.5.5; Copyright 2021 The Manifold Authors): David Eberly's ear clipping, holes keyholed to
-# their outer polygon first, the sharpest valid ear clipped next, every geometric test within an
-# epsilon. ``ordito.boolean`` triangulates its cut faces with it. What differs from the C++: the
-# ``std::multiset`` of ears is an indexed binary heap on the same ``(cost, insertion)`` key, the
-# 2-d tree the polygon's vertices sorted by x, searched for the box's slab, and the recursion
-# an explicit stack -- the same choices in the same order. A scan of every vertex for the least
-# ear and for each ear's intruders made a clip linear in the polygon (2026-11-21: an 8 000-point
-# wavy ring 0.5 s, 0.18 s after). A hashed 2-d grid of the vertices did not
-# serve: a ring fills a box's cells along a line, and walking the empty ones cost what the scan did.
+# v4.0.0; Copyright 2021 The Manifold Authors): David Eberly's ear clipping, holes keyholed to
+# their outer polygon first, the valid ear with the shortest open side clipped next (a folded one
+# before any), every geometric test within an epsilon. ``ordito.boolean`` triangulates its cut
+# faces with it. What differs from the C++: the ``std::multiset`` of ears is an indexed binary heap
+# on the same ``(cost, insertion)`` key, the 2-d tree (and its rebuild once half a large one's
+# vertices are clipped, which changes no answer) the polygon's vertices sorted by x, searched for
+# the box's slab, and the recursion an explicit stack -- the same choices in the same order. A
+# scan of every vertex for the least ear and for each ear's intruders made a clip linear in the
+# polygon (2026-11-21: an 8 000-point wavy ring 0.5 s, 0.18 s after). A hashed 2-d grid of the
+# vertices did not serve: a ring fills a box's cells along a line, and walking the empty ones cost
+# what the scan did.
 # Built in ``float64``; Manifold's ``CCW`` and friends compare near-zero areas against epsilon,
 # so the arithmetic must not fuse (the callers' modules build unfused, and so does this one's
 # functions where those modules inline them).
@@ -4258,15 +4260,14 @@ def ec_intrusion(
     test: wp.int32,
     box_lo: wp.vec2d,
     box_hi: wp.vec2d,
-    center: wp.vec2d,
     open_side: wp.vec2d,
-    scale: wp.float64,
     eps: wp.float64,
     total: wp.float64,
 ) -> wp.float64:
     # One vertex's part of ``Vert::EarCost``: ``total`` raised to its intrusion into the ear if it
-    # lies in the ear's box and is not one of the ear's corners. A maximum, so the order the
-    # vertices come in (and a vertex coming twice) decides nothing.
+    # lies in the ear's box, is not one of the ear's corners and intrudes (its cost at least
+    # ``-eps``). A maximum, so the order the vertices come in (and a vertex coming twice) decides
+    # nothing.
     p = ec.pos[test]
     if p[0] < box_lo[0] or p[1] < box_lo[1] or p[0] > box_hi[0] or p[1] > box_hi[1]:
         return total
@@ -4284,34 +4285,24 @@ def ec_intrusion(
         ec_signed_dist(ec, v, test, ec.right_dir[left], eps),
     )
     cost = wp.min(cost, cross2(open_side, p - ec.pos[ec.right[v]]))
-    if cost < wp.float64(0.0) - eps:
-        diff = p - center
-        cost = wp.float64(0.0) - eps - scale * wp.dot(diff, diff)
-    if cost > total:
+    if cost >= wp.float64(0.0) - eps and cost > total:
         return cost
     return total
 
 
 # The intruder query over a kd-tree, for a polygon of ``EC_TREE_FROM`` vertices or more (a plane
-# cut's cap): ``ec_ear_cost``'s slab held ~480 live vertices an ear on a nearly cocircular
-# 1 482-gon, whose near-tied ears are clipped fan-wise into long ones, and the cap was quadratic.
-# The tree prunes them exactly. Every vertex in the box adds at least ``-eps - scale d^2``
-# (``d`` its distance from the ear's open side's midpoint): an intruder adds its intrusion,
-# ``>= -eps``, any other that value itself. A vertex certainly beyond the open side (its
-# ``ec_intrusion`` term there below ``-eps`` whatever the rounding) is not an intruder, so once a
-# contributing vertex at ``best`` is evaluated, one beyond the side and farther than ``best``
-# cannot raise the cost: the walk skips a node whose box is outside the ear's box, holds no live
-# vertex, or lies wholly beyond the side and farther than ``best``, and evaluates every other
-# vertex through ``ec_intrusion``, nearest node first. The cost is the slab's bit for bit; on the
-# 1 482-gon an ear needs ~4 such evaluations against ~480. Nodes are the polygon's vertices
-# ordered by median splits on the wider axis (node ``[lo, hi)`` at ``mid = (lo + hi) // 2``, its
-# halves ``[lo, mid)`` and ``[mid + 1, hi)``), in ``by_x``; while ``ec_triangulate_poly`` runs,
-# the keyhole stage's rows are free and hold each node's box (``hole_box``) and live count
-# (``outers``), each vertex's node (``stack``) and the walk's stack (``holes``).
+# cut's cap), where an ear's slab of x can hold hundreds of live vertices. Only an intruder
+# (``ec_intrusion``'s term at least ``-eps``) moves an ear's cost, and a vertex certainly beyond the
+# ear's open side (its term there below ``-eps`` whatever the rounding) is none, so the walk skips a
+# node whose box is outside the ear's box, holds no live vertex, or lies wholly beyond the side, and
+# evaluates every other vertex through ``ec_intrusion``: the cost is the slab scan's bit for bit.
+# Nodes are the polygon's vertices ordered by median splits on the wider axis (node ``[lo, hi)``
+# at ``mid = (lo + hi) // 2``, its halves ``[lo, mid)`` and ``[mid + 1, hi)``), in ``by_x``; while
+# ``ec_triangulate_poly`` runs, the keyhole stage's rows are free and hold each node's box
+# (``hole_box``) and live count (``outers``), each vertex's node (``stack``) and the walk's stack
+# (``holes``).
 EC_TREE_FROM = wp.int32(256)
-# A distance bound's slack against rounding (``ec_intrusion`` forms ``d^2`` its own way), and the
-# open-side margin, relative to the coordinates' magnitude.
-EC_TREE_SLACK = wp.float64(1e-9)
+# The open-side margin against rounding, relative to the coordinates' magnitude.
 EC_TREE_MARGIN = wp.float64(1e-12)
 # A node of at most this many vertices is a leaf, its vertices scanned in turn.
 EC_TREE_LEAF = wp.int32(8)
@@ -4408,14 +4399,6 @@ def ec_tree_clip(ec: EarClipState, base: wp.int32, n: wp.int32, v: wp.int32):
 
 
 @wp.func
-def ec_tree_gap(box: wp.vec4d, center: wp.vec2d) -> wp.float64:
-    # The squared distance from ``center`` to a node's box.
-    dx = wp.max(wp.max(box[0] - center[0], center[0] - box[2]), wp.float64(0.0))
-    dy = wp.max(wp.max(box[1] - center[1], center[1] - box[3]), wp.float64(0.0))
-    return dx * dx + dy * dy
-
-
-@wp.func
 def ec_tree_beyond(q: wp.vec2d, open_side: wp.vec2d, right: wp.vec2d, eps: wp.float64) -> wp.bool:
     # Whether ``q`` is certainly beyond the ear's open side: its ``ec_intrusion`` term there
     # (``cross2(open_side, q - right)``) below ``-eps`` by more than either rounding.
@@ -4440,19 +4423,13 @@ def ec_tree_ear_cost(
     n: wp.int32,
     box_lo: wp.vec2d,
     box_hi: wp.vec2d,
-    center: wp.vec2d,
     open_side: wp.vec2d,
-    scale: wp.float64,
     eps: wp.float64,
     start: wp.float64,
 ) -> wp.float64:
     # ``ec_ear_cost``'s slab scan as a pruned walk of the tree (``EC_TREE_FROM``).
     total = start
     right = ec.pos[ec.right[v]]
-    corner_v = ec.idx[v]
-    corner_left = ec.idx[ec.left[v]]
-    corner_right = ec.idx[ec.right[v]]
-    best = wp.float64(1.0e308) * wp.float64(10.0)
     top = ec_tree_push(ec, base, wp.int32(0), wp.int32(0), n)
     while top > 0:
         top -= 2
@@ -4466,15 +4443,14 @@ def ec_tree_ear_cost(
         box = ec.hole_box[base + mid]
         if box[2] < box_lo[0] or box[0] > box_hi[0] or box[3] < box_lo[1] or box[1] > box_hi[1]:
             continue
-        if ec_tree_gap(box, center) > best + EC_TREE_SLACK * best:
-            # Skip a node whose whole box is certainly beyond the open side (the term is linear).
-            if (
-                ec_tree_beyond(wp.vec2d(box[0], box[1]), open_side, right, eps)
-                and ec_tree_beyond(wp.vec2d(box[2], box[1]), open_side, right, eps)
-                and ec_tree_beyond(wp.vec2d(box[0], box[3]), open_side, right, eps)
-                and ec_tree_beyond(wp.vec2d(box[2], box[3]), open_side, right, eps)
-            ):
-                continue
+        # Skip a node whose whole box is certainly beyond the open side (the term is linear).
+        if (
+            ec_tree_beyond(wp.vec2d(box[0], box[1]), open_side, right, eps)
+            and ec_tree_beyond(wp.vec2d(box[2], box[1]), open_side, right, eps)
+            and ec_tree_beyond(wp.vec2d(box[0], box[3]), open_side, right, eps)
+            and ec_tree_beyond(wp.vec2d(box[2], box[3]), open_side, right, eps)
+        ):
+            continue
         # A leaf's vertices, or an inner node's own (its median).
         first = mid
         last = mid + 1
@@ -4483,38 +4459,11 @@ def ec_tree_ear_cost(
             first = lo
             last = hi
         for k in range(first, last):
-            test = ec.starts[base + k]
-            q = ec.pos[test]
-            if q[0] < box_lo[0] or q[1] < box_lo[1] or q[0] > box_hi[0] or q[1] > box_hi[1]:
-                continue
-            if ec_clipped(ec, test):
-                continue
-            diff = q - center
-            d2 = wp.dot(diff, diff)
-            if d2 <= best + EC_TREE_SLACK * best or not ec_tree_beyond(q, open_side, right, eps):
-                total = ec_intrusion(
-                    ec, v, test, box_lo, box_hi, center, open_side, scale, eps, total
-                )
-                tid = ec.idx[test]
-                if tid != corner_v and tid != corner_left and tid != corner_right:
-                    best = wp.min(best, d2)
+            total = ec_intrusion(ec, v, ec.starts[base + k], box_lo, box_hi, open_side, eps, total)
         if leaf:
             continue
-        # The nearer half last, so it is walked first.
-        near_lo = lo
-        near_hi = mid
-        far_lo = mid + 1
-        far_hi = hi
-        if far_lo < far_hi and near_lo < near_hi:
-            if ec_tree_gap(ec.hole_box[base + (far_lo + far_hi) // 2], center) < ec_tree_gap(
-                ec.hole_box[base + (near_lo + near_hi) // 2], center
-            ):
-                near_lo = mid + 1
-                near_hi = hi
-                far_lo = lo
-                far_hi = mid
-        top = ec_tree_push(ec, base, top, far_lo, far_hi)
-        top = ec_tree_push(ec, base, top, near_lo, near_hi)
+        top = ec_tree_push(ec, base, top, lo, mid)
+        top = ec_tree_push(ec, base, top, mid + 1, hi)
     return total
 
 
@@ -4523,23 +4472,25 @@ def ec_ear_cost(
     ec: EarClipState,
     v: wp.int32,
     eps: wp.float64,
+    scale: wp.float64,
     collider_base: wp.int32,
     n_collider: wp.int32,
     tree: wp.bool,
 ) -> wp.float64:
-    # ``Vert::EarCost``: how far the worst vertex in the ear's box intrudes, the Delaunay term
-    # ranking the valid ears. The box's vertices are those of the slab of x it spans in the
-    # polygon's vertices sorted by x (``ec_sort_by_x``).
+    # ``Vert::EarCost``: a folded ear by its sharpness, first; any other by its open side's length,
+    # shortest first (``scale`` is the polygons' bounding-box diagonal), raised to the worst
+    # intrusion of a vertex in the ear's box. The box's vertices are those of the slab of x it
+    # spans in the polygon's vertices sorted by x (``ec_sort_by_x``).
     left = ec.left[v]
     right = ec.right[v]
     open_side = ec.pos[left] - ec.pos[right]
     center = wp.float64(0.5) * (ec.pos[left] + ec.pos[right])
-    scale = wp.float64(4.0) / wp.dot(open_side, open_side)
-    radius = wp.length(open_side) / wp.float64(2.0)
+    open_length = wp.length(open_side)
+    radius = open_length / wp.float64(2.0)
     open_side = open_side / wp.length(open_side)
-    total = wp.dot(ec.right_dir[left], ec.right_dir[v]) - wp.float64(1.0) - eps
     if ccw(ec.pos[v], ec.pos[left], ec.pos[right], eps) == 0:
-        return total
+        return wp.dot(ec.right_dir[left], ec.right_dir[v]) - wp.float64(1.0) - eps
+    total = wp.float64(-1.0) - eps - scale / (scale + open_length)
     box_lo = wp.vec2d(center[0] - radius, center[1] - radius)
     box_hi = wp.vec2d(center[0] + radius, center[1] + radius)
     box_lo = wp.min(box_lo, ec.pos[v]) - wp.vec2d(eps, eps)
@@ -4562,24 +4513,14 @@ def ec_ear_cost(
         if probe < n_collider:
             if ec.pos[ec.by_x[collider_base + probe]][0] <= box_hi[0]:
                 return ec_tree_ear_cost(
-                    ec,
-                    v,
-                    collider_base,
-                    n_collider,
-                    box_lo,
-                    box_hi,
-                    center,
-                    open_side,
-                    scale,
-                    eps,
-                    total,
+                    ec, v, collider_base, n_collider, box_lo, box_hi, open_side, eps, total
                 )
     k = lo
     while k < n_collider:
         test = ec.by_x[collider_base + k]
         if ec.pos[test][0] > box_hi[0]:
             break
-        total = ec_intrusion(ec, v, test, box_lo, box_hi, center, open_side, scale, eps, total)
+        total = ec_intrusion(ec, v, test, box_lo, box_hi, open_side, eps, total)
         k += 1
     return total
 
@@ -4625,6 +4566,7 @@ def ec_process_ear(
     ec: EarClipState,
     v: wp.int32,
     eps: wp.float64,
+    scale: wp.float64,
     collider_base: wp.int32,
     n_collider: wp.int32,
     tree: wp.bool,
@@ -4638,7 +4580,7 @@ def ec_process_ear(
         ec.seq[v] = next_seq
         return next_seq + 1
     if ccw(ec.pos[ec.left[v]], ec.pos[v], ec.pos[ec.right[v]], wp.float64(2.0) * eps) >= 0:
-        ec.cost[v] = ec_ear_cost(ec, v, eps, collider_base, n_collider, tree)
+        ec.cost[v] = ec_ear_cost(ec, v, eps, scale, collider_base, n_collider, tree)
         ec.seq[v] = next_seq
         return next_seq + 1
     ec.cost[v] = wp.float64(1.0)
@@ -4766,6 +4708,7 @@ def ec_triangulate_poly(
     ec: EarClipState,
     start: wp.int32,
     eps: wp.float64,
+    scale: wp.float64,
     base: wp.int32,
     limit: wp.int32,
     n_tris: wp.int32,
@@ -4793,7 +4736,7 @@ def ec_triangulate_poly(
     walk = ec_loop(ec, start, ec.visit, base, limit)
     for i in range(walk[0]):
         u = ec.visit[base + i]
-        next_seq = ec_process_ear(ec, u, eps, base, n_collider, tree, next_seq)
+        next_seq = ec_process_ear(ec, u, eps, scale, base, n_collider, tree, next_seq)
         unordered = unordered or (ec.seq[u] >= 0 and wp.isnan(ec.cost[u]))
         size = ec_heap_fix(ec, base, u, size)
         num_tri += 1
@@ -4832,7 +4775,7 @@ def ec_triangulate_poly(
             u = ec.left[v]
             if side == 1:
                 u = ec.right[v]
-            next_seq = ec_process_ear(ec, u, eps, base, n_collider, tree, next_seq)
+            next_seq = ec_process_ear(ec, u, eps, scale, base, n_collider, tree, next_seq)
             unordered = unordered or (ec.seq[u] >= 0 and wp.isnan(ec.cost[u]))
             if not unordered:
                 size = ec_heap_fix(ec, base, u, size)
@@ -4853,6 +4796,13 @@ def ear_clip(
     # ``base``: ``n_verts`` vertices in loop order, loop ``l`` starting at ``ec.starts[base + l]``.
     # Returns the triangle count, the triangles in ``ec.tris[base:]``.
     limit = 4 * cap + 16
+    # The polygons' bounding-box diagonal, which scales the ear costs (``bBox_``).
+    bbox_lo = ec.pos[base]
+    bbox_hi = bbox_lo
+    for i in range(1, n_verts):
+        bbox_lo = wp.min(bbox_lo, ec.pos[base + i])
+        bbox_hi = wp.max(bbox_hi, ec.pos[base + i])
+    scale = wp.length(bbox_hi - bbox_lo)
     n_tris = wp.int32(0)
     for i in range(n_verts):
         n_tris = ec_clip_if_degenerate(ec, base + i, eps, base, cap, n_tris)
@@ -4963,7 +4913,7 @@ def ear_clip(
         n_tris = ec_clip_if_degenerate(ec, connector, eps, base, cap, n_tris)
         n_tris = ec_clip_if_degenerate(ec, new_connector, eps, base, cap, n_tris)
     for i in range(n_simples):
-        n_tris = ec_triangulate_poly(ec, ec.simples[base + i], eps, base, limit, n_tris)
+        n_tris = ec_triangulate_poly(ec, ec.simples[base + i], eps, scale, base, limit, n_tris)
     return n_tris
 
 
@@ -5003,7 +4953,7 @@ def triangulate_polygon_set(
     out_count: wp.array[wp.int32],
 ) -> None:
     # ``TriangulateIdx`` of every loop at once (outer loops counter-clockwise, holes clockwise), one
-    # thread: the alternating fan of ``TriangulateConvex`` when every loop is convex and that is
+    # thread: ``TriangulateConvex``'s ring halving when every loop is convex and that is
     # allowed, else ``EarClip``. Loops of fewer than three points are dropped. Triangles reference
     # ``points``; unbuilt Python-scope inputs are as in ``manifold::Triangulate``.
     n_loops_in = offsets.shape[0] - 1
@@ -5037,18 +4987,30 @@ def triangulate_polygon_set(
             last = n_verts
             if loop + 1 < n_loops:
                 last = ec.starts[loop + 1]
-            i = first
-            k = last - 1
-            right = wp.bool(True)
-            while i + 1 < k:
-                j = wp.where(right, i + 1, k - 1)
-                ec.tris[count] = wp.vec3i(ec.idx[i], ec.idx[j], ec.idx[k])
+            # Each pass clips every other vertex of the ring, halving it in place in ``visit``
+            # (a pass writes slot ``i // 2`` after reading slots ``i`` to ``i + 2``, and slot 0
+            # keeps its vertex), until one triangle is left.
+            size = last - first
+            for i in range(size):
+                ec.visit[i] = ec.idx[first + i]
+            while size > 3:
+                kept = wp.int32(0)
+                i = wp.int32(0)
+                while i + 1 < size:
+                    ec.tris[count] = wp.vec3i(
+                        ec.visit[i], ec.visit[i + 1], ec.visit[(i + 2) % size]
+                    )
+                    count += 1
+                    ec.visit[kept] = ec.visit[i]
+                    kept += 1
+                    i += 2
+                if i < size:
+                    ec.visit[kept] = ec.visit[i]
+                    kept += 1
+                size = kept
+            if size == 3:
+                ec.tris[count] = wp.vec3i(ec.visit[0], ec.visit[1], ec.visit[2])
                 count += 1
-                if right:
-                    i = j
-                else:
-                    k = j
-                right = not right
         out_count[0] = count
         return
     eps = epsilon

@@ -155,8 +155,8 @@ print(f"bridge triangles: {(joined.shape[0] - faces.shape[0]) // 3}")
 ```
 
 ```text title="Output"
-components: 4 -> 1
-bridge triangles: 6
+components: 4 -> 3
+bridge triangles: 2
 ```
 
 ![Joining nearby open components](../assets/examples/h4.webp)

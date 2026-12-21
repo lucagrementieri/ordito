@@ -2,14 +2,15 @@
 Kernels for Boolean operations on closed meshes (``ordito.boolean``).
 
 A port of the Boolean of the Manifold library (Apache-2.0, https://github.com/elalish/manifold,
-v3.5.5: ``src/boolean3.cpp``, ``src/boolean_result.cpp``, ``src/face_op.cpp``,
+v4.0.0: ``src/boolean3.cpp``, ``src/boolean_result.cpp``, ``src/face_op.cpp``,
 ``src/polygon.cpp``; Copyright 2021 The Manifold Authors). The notation follows theirs: the
 operands are P and Q, the result R; a digit names a dimension (vertex 0, edge 1, face 2,
 solid 3), so ``x12`` is the signed crossing of an edge of P with a face of Q and ``w03`` the
 winding number of a vertex of P with respect to Q. Every predicate is evaluated in ``float64``
-from the ``float32`` input coordinates, which ``float64`` holds exactly, and ties are broken by
-Manifold's symbolic perturbation along the vertex and face normals, so every crossing, every
-winding number and every polygon the result is cut into is decided consistently with every other.
+from the ``float32`` input coordinates, which ``float64`` holds exactly. Coordinates within the
+smaller operand's ``epsilon`` of each other are ties, decided by one small real displacement of
+both operands' vertices (``Moved``, ``kernels/predicates``), so every crossing, every winding
+number and every polygon the result is cut into is decided consistently with every other.
 
 The whole module builds unfused (``fuse_fp``): the predicates compare interpolated coordinates
 for exact equality, and a contraction nvcc chooses by the code around it would decide a tie
@@ -19,14 +20,11 @@ What differs from the C++, none of it in an answer: the serial ``std::map`` gath
 assembly are a sort of group keys and a thread a group; the ear clipper's ``std::multiset`` of
 ears is a scan for the least ``(cost, insertion)`` pair, its 2-d tree a scan of the polygon's
 vertices through the same box, and its recursion an explicit stack -- the same choices in the
-same order. The serial parts of ``SetNormalsAndCoplanar`` and ``SimplifyTopology`` (``edge_op.cpp``)
-run as one thread, over the faces and edges a parallel pass flags, as Manifold's ``FlagStore``
-runs them; the coplanar flood visits only the faces that would claim a neighbour, which leaves
-every group as the full serial loop forms it. The operands are renumbered in Morton order first
-(``SortGeometry``), so every tie Manifold breaks by index falls the same way. Not ported: the
-input-side ``CleanupTopology`` / ``RemoveDegenerates`` (a closed, edge-manifold input with no
-pinched vertex and no degenerate triangle is what they leave unchanged) and the per-vertex
-properties (``CreateProperties``).
+same order. The result's ``RemoveDegenerates`` (``edge_op.cpp``) runs as one thread, on the host
+from CUDA, after a parallel pass finds whether it has anything to do. The operands are
+renumbered in Morton order first (``SortGeometry``), so every tie Manifold breaks by index falls
+the same way. Not ported: the per-vertex properties (``CreateProperties``) and the mesh
+relations beyond each triangle's mesh id, which ordito's meshes carry none of.
 """
 
 import warp as wp
@@ -34,23 +32,12 @@ import warp as wp
 from ordito.kernels import polyline as kernel_polyline
 from ordito.kernels.algorithms.connected_components import ecl_hook_pair, ecl_prehook_pair
 from ordito.kernels.halfedge import halfedge_next, next3
-from ordito.kernels.predicates import project, shadow_edge_face, shadow_vertex_face
+from ordito.kernels.predicates import TieOperand, project, tie_edge_face, tie_vertex_face
 
 wp.set_module_options({"enable_backward": False, "fuse_fp": False})
 
 # The collision id of a retained vertex in an edge's sort, after every crossing's.
 RETAINED_COLLISION = wp.int32(2147483647)
-
-
-@wp.struct
-class CrossingOperand:
-    """One operand of the edge-face crossing kernels: its faces, positions, normals and mates."""
-
-    faces: wp.array[wp.int32]
-    positions: wp.array[wp.vec3d]
-    vertex_normals: wp.array[wp.vec3d]
-    face_normals: wp.array[wp.vec3d]
-    mates: wp.array[wp.int32]
 
 
 # -- edge-face crossings (``Intersect12``) ---------------------------------------------------------
@@ -68,7 +55,7 @@ def edge_query_box(
 
 
 # Each edge's crossings are found in four passes: its box walks B's face tree twice, counting its
-# candidate faces and then writing them sorted by face; ``shadow_edge_face`` decides each
+# candidate faces and then writing them sorted by face; ``tie_edge_face`` decides each
 # (edge, face) candidate in a thread of its own; the crossings are compacted in candidate order,
 # which is edge-major and face-minor, as ``Intersect12`` sorts them. A thread an edge deciding
 # its candidates in turn, once to count and again to write, held a launch at its slowest edge's
@@ -133,9 +120,9 @@ def write_edge_candidates(
 
 @wp.kernel
 def decide_edge_candidates(
-    a: CrossingOperand,
-    b: CrossingOperand,
-    expand: wp.int32,
+    a: TieOperand,
+    b: TieOperand,
+    tol: wp.float64,
     forward: wp.int32,
     edges: wp.array[wp.int32],
     candidate_faces: wp.array[wp.int32],
@@ -148,22 +135,7 @@ def decide_edge_candidates(
     c = wp.int32(wp.tid())
     if c == 0:
         out_offsets[0] = 0
-    x12, v12 = shadow_edge_face(
-        edges[c],
-        candidate_faces[c],
-        a.faces,
-        a.positions,
-        a.vertex_normals,
-        a.face_normals,
-        a.mates,
-        b.faces,
-        b.positions,
-        b.vertex_normals,
-        b.face_normals,
-        b.mates,
-        expand,
-        forward,
-    )
+    x12, v12 = tie_edge_face(edges[c], candidate_faces[c], a, b, tol, forward)
     out_offsets[c + 1] = wp.where(x12 != 0, 1, 0)
     out_crossing[c] = x12
     out_point[c] = v12
@@ -251,46 +223,31 @@ def hook_unbroken_edges(
 @wp.kernel
 def component_windings(
     labels: wp.array[wp.int32],
-    pos_a: wp.array[wp.vec3d],
-    vnormal_a: wp.array[wp.vec3d],
-    faces_b: wp.array[wp.int32],
-    pos_b: wp.array[wp.vec3d],
-    vnormal_b: wp.array[wp.vec3d],
-    fnormal_b: wp.array[wp.vec3d],
-    mates_b: wp.array[wp.int32],
+    a: TieOperand,
+    b: TieOperand,
     bvh_b: wp.uint64,
     z_low: wp.float32,
     z_high: wp.float32,
     pad: wp.float32,
-    expand: wp.int32,
+    tol: wp.float64,
     forward: wp.int32,
     out_winding: wp.array[wp.int32],
 ) -> None:
     # The winding number of each component's representative (its least vertex) with respect to
     # B, from the faces of B above or below it in z; every other vertex reads its root's later.
+    # The query reaches ``pad`` (at least twice the tie tolerance, ``VerticalQueryBox``) to the
+    # sides, where a tie can still decide a face.
     v = wp.int32(wp.tid())
     if labels[v] != v:
         return
-    p = wp.vec3(pos_a[v])
+    p = wp.vec3(a.positions[v])
     lower = wp.vec3(p[0] - pad, p[1] - pad, z_low)
     upper = wp.vec3(p[0] + pad, p[1] + pad, z_high)
     query = wp.bvh_query_aabb(bvh_b, lower, upper)
     face = wp.int32(0)
     winding = wp.int32(0)
     while wp.bvh_query_next(query, face):
-        s02, _z02, ok = shadow_vertex_face(
-            v,
-            face,
-            pos_a,
-            vnormal_a,
-            faces_b,
-            pos_b,
-            vnormal_b,
-            fnormal_b,
-            mates_b,
-            expand,
-            forward,
-        )
+        s02, _z02, ok = tie_vertex_face(v, face, a, b, tol, forward)
         if ok:
             winding += s02
     out_winding[v] = wp.where(forward != 0, winding, wp.int32(0) - winding)
@@ -325,19 +282,19 @@ def vertex_inclusions(
 # instead of a thread an edge walking the face tree, which leaves a large operand's faces to a
 # handful of threads when the few edges are long (a half-space cutter's). Flags scanned in edge-
 # major, face-minor order place each edge's run sorted by face, as ``write_edge_candidates``'
-# insertion leaves it; ``shadow_edge_face`` alone decides, so the box test only skips work.
+# insertion leaves it; ``tie_edge_face`` alone decides, so the box test only skips work.
 
 
 @wp.func
 def pair_crossing(
     p: wp.int32,
     n_faces_b: wp.int32,
-    a: CrossingOperand,
-    b: CrossingOperand,
+    a: TieOperand,
+    b: TieOperand,
     lowers_b: wp.array[wp.vec3],
     uppers_b: wp.array[wp.vec3],
     pad: wp.float32,
-    expand: wp.int32,
+    tol: wp.float64,
     forward: wp.int32,
 ) -> tuple[wp.int32, wp.vec3d]:
     h = p // n_faces_b
@@ -358,38 +315,23 @@ def pair_crossing(
         or lo[2] > upper[2]
     ):
         return 0, wp.vec3d()
-    return shadow_edge_face(
-        h,
-        face,
-        a.faces,
-        a.positions,
-        a.vertex_normals,
-        a.face_normals,
-        a.mates,
-        b.faces,
-        b.positions,
-        b.vertex_normals,
-        b.face_normals,
-        b.mates,
-        expand,
-        forward,
-    )
+    return tie_edge_face(h, face, a, b, tol, forward)
 
 
 @wp.kernel
 def count_pair_crossings(
     n_faces_b: wp.int32,
-    a: CrossingOperand,
-    b: CrossingOperand,
+    a: TieOperand,
+    b: TieOperand,
     lowers_b: wp.array[wp.vec3],
     uppers_b: wp.array[wp.vec3],
     pad: wp.float32,
-    expand: wp.int32,
+    tol: wp.float64,
     forward: wp.int32,
     out_flags: wp.array[wp.int32],
 ) -> None:
     p = wp.int32(wp.tid())
-    x12, _v12 = pair_crossing(p, n_faces_b, a, b, lowers_b, uppers_b, pad, expand, forward)
+    x12, _v12 = pair_crossing(p, n_faces_b, a, b, lowers_b, uppers_b, pad, tol, forward)
     out_flags[p] = wp.where(x12 != 0, 1, 0)
 
 
@@ -405,12 +347,12 @@ def edge_offsets_from_pairs(
 @wp.kernel
 def write_pair_crossings(
     n_faces_b: wp.int32,
-    a: CrossingOperand,
-    b: CrossingOperand,
+    a: TieOperand,
+    b: TieOperand,
     lowers_b: wp.array[wp.vec3],
     uppers_b: wp.array[wp.vec3],
     pad: wp.float32,
-    expand: wp.int32,
+    tol: wp.float64,
     forward: wp.int32,
     pair_offsets: wp.array[wp.int32],
     record_base: wp.int32,
@@ -422,7 +364,7 @@ def write_pair_crossings(
     p = wp.int32(wp.tid())
     if pair_offsets[p + 1] == pair_offsets[p]:
         return
-    x12, v12 = pair_crossing(p, n_faces_b, a, b, lowers_b, uppers_b, pad, expand, forward)
+    x12, v12 = pair_crossing(p, n_faces_b, a, b, lowers_b, uppers_b, pad, tol, forward)
     r = record_base + pair_offsets[p]
     h = p // n_faces_b
     out_edge[r] = h
@@ -1266,6 +1208,14 @@ def offset_indices(
 ) -> None:
     i = wp.int32(wp.tid())
     out_indices[i] = indices[i] + offset
+
+
+@wp.kernel
+def offset_mesh_ids(ids: wp.array[wp.int32], offset: wp.int32, out_ids: wp.array[wp.int32]) -> None:
+    # ``UpdateReference``: Q's mesh ids move past P's, all but the untracked id 0, which both
+    # operands share.
+    i = wp.int32(wp.tid())
+    out_ids[i] = wp.where(ids[i] == 0, ids[i], ids[i] + offset)
 
 
 # -- the result's halfedges ------------------------------------------------------------------------

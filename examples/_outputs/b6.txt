@@ -1,5 +1,5 @@
-input: 54 triangles
-creases kept: 8476 triangles
-all smooth: 8476 triangles
-simplified: 254 triangles, Hausdorff distance 0.0000
+input: 52 triangles
+creases kept: 8700 triangles
+all smooth: 10062 triangles
+simplified: 258 triangles, Hausdorff distance 0.0001
 subdivided box: 386 vertices -> simplified: 8

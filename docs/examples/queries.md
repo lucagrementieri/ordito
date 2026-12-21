@@ -305,8 +305,8 @@ for ratio in (0.05, 0.01):
 ```
 
 ```text title="Output"
-3473 faces: chamfer 1.99e-04, hausdorff 0.0009
-695 faces: chamfer 7.87e-04, hausdorff 0.0021
+3473 faces: chamfer 1.96e-04, hausdorff 0.0011
+694 faces: chamfer 7.61e-04, hausdorff 0.0021
 ```
 
 ![Chamfer and Hausdorff distances](../assets/examples/q7.webp)

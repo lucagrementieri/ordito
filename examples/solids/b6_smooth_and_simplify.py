@@ -17,14 +17,14 @@ META = Meta(
     round; with no creases at all (`min_sharp_angle=180`) the whole part swells into one smooth
     body. `length` splits each edge into pieces of about that length, `n` splits every edge into
     that many, and `tolerance` refines curved regions more than flat ones.
-    [`simplify`][ordito.remesh.simplify] goes the other way: it removes the vertices that do not
-    shape the surface, those inside flat regions or along straight edges, moving the surface by
-    at most its `tolerance`. Here it takes the refined part from 8 476 triangles to 254 and leaves
+    [`simplify`][ordito.remesh.simplify] goes the other way: it collapses the edges whose removal
+    moves the surface by at most its `tolerance`, those inside flat regions or along straight
+    edges. Here it takes the refined part from 8 700 triangles to 258 and leaves
     the round boss round, since a straight line runs down each of its sides.
     """,
     credits=(
         (
-            "Manifold: smooth_out and refine",
+            "Manifold: smooth_by_normals and refine",
             "https://manifoldcad.org/docs/html/classmanifold_1_1_manifold.html",
         ),
         ("PyVista: subdivide", "https://docs.pyvista.org/examples/01-filter/subdivide"),

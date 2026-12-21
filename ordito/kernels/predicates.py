@@ -1741,6 +1741,424 @@ def shadow_edge_face(
     return x12, v12
 
 
+# -- Manifold v4.0.0's tie decisions: one consistent perturbation of both operands -----------------
+# Coordinates within ``tol`` (the smaller operand's ``epsilon``, ``TieTol``) are ties, decided by
+# how much one real displacement of the vertices (``Moved``) changes each side, so values equal up
+# to rounding are taken as equal and every tie falls one way. The functions below are
+# ``boolean3.cpp``'s ``Shadow01``, ``Kernel11``, ``Kernel02`` and ``Kernel12`` with ``shared.h``'s
+# ``Interpolate``, ``InterpolateLine``, ``Intersect`` and ``IntersectZ``; like the ones above they
+# compare interpolated coordinates exactly, so call them only from unfused kernels.
+
+
+@wp.struct
+class TieOperand:
+    """
+    One operand of the tie-deciding predicates: its faces, positions, mates and their ``Moved``.
+
+    A vertex moves to ``positions[v] + move_scale * directions[v] + move_shift``
+    (``positions[v] + move_shift`` when ``move_scale`` is zero, ``Moved::Still``): its
+    ``Displacements`` for a Boolean operand, its pseudo-normal for a queried mesh (``Queried``).
+    """
+
+    faces: wp.array[wp.int32]
+    positions: wp.array[wp.vec3d]
+    mates: wp.array[wp.int32]
+    directions: wp.array[wp.vec3d]
+    move_scale: wp.float64
+    move_shift: wp.vec3d
+
+
+@wp.func
+def tie_moved(m: TieOperand, v: wp.int32) -> wp.vec3d:
+    # ``Moved::operator[]``.
+    if m.move_scale == wp.float64(0.0):
+        return m.positions[v] + m.move_shift
+    return m.positions[v] + m.move_scale * m.directions[v] + m.move_shift
+
+
+@wp.func
+def tie_shadows(
+    p: wp.float64, q: wp.float64, moved_p: wp.float64, moved_q: wp.float64, tol: wp.float64
+) -> wp.bool:
+    # ``Shadows``: p < q, or at a tie (within tol) whichever the moves change less.
+    if wp.abs(p - q) > tol:
+        return p < q
+    return moved_p - p < moved_q - q
+
+
+@wp.func
+def tie_shadows_x(
+    p: wp.float64,
+    q: wp.float64,
+    vp: wp.int32,
+    vq: wp.int32,
+    m_p: TieOperand,
+    m_q: TieOperand,
+    tol: wp.float64,
+) -> wp.bool:
+    # ``ShadowsX``: ``tie_shadows`` of two vertices' x, the moves formed only at a tie.
+    if wp.abs(p - q) > tol:
+        return p < q
+    return tie_moved(m_p, vp)[0] - p < tie_moved(m_q, vq)[0] - q
+
+
+@wp.func
+def interpolate_clamped(a_left: wp.vec3d, a_right: wp.vec3d, x: wp.float64) -> wp.vec2d:
+    # v4.0.0's ``Interpolate``: x clamped to the segment's span first, then as ``interpolate``.
+    lo = wp.min(a_left[0], a_right[0])
+    hi = wp.max(a_left[0], a_right[0])
+    xc = wp.min(wp.max(x, lo), hi)
+    return interpolate(a_left, a_right, xc)
+
+
+@wp.func
+def interpolate_line(a_left: wp.vec3d, a_right: wp.vec3d, x: wp.float64) -> wp.vec2d:
+    # ``InterpolateLine``: the (y, z) of the whole line at x, always measured from a_left.
+    dx = a_right[0] - a_left[0]
+    t = wp.float64(0.5)
+    if dx != wp.float64(0.0):
+        t = (x - a_left[0]) / dx
+    return wp.vec2d(
+        a_left[1] + t * (a_right[1] - a_left[1]), a_left[2] + t * (a_right[2] - a_left[2])
+    )
+
+
+@wp.func
+def intersect_snapped(
+    a_left: wp.vec3d, a_right: wp.vec3d, b_left_in: wp.vec3d, b_right_in: wp.vec3d, tol: wp.float64
+) -> wp.vec4d:
+    # v4.0.0's ``Intersect``: b's ends snapped to a's y within tol, the parameter clamped to the
+    # segment, then as ``intersect``.
+    b_left = b_left_in
+    b_right = b_right_in
+    if wp.abs(b_left[1] - a_left[1]) <= tol:
+        b_left = wp.vec3d(b_left[0], a_left[1], b_left[2])
+    if wp.abs(b_right[1] - a_right[1]) <= tol:
+        b_right = wp.vec3d(b_right[0], a_right[1], b_right[2])
+    dy_left = b_left[1] - a_left[1]
+    dy_right = b_right[1] - a_right[1]
+    use_left = wp.abs(dy_left) < wp.abs(dy_right)
+    dx = a_right[0] - a_left[0]
+    lam = wp.where(use_left, dy_left, dy_right) / (dy_left - dy_right)
+    if not wp.isfinite(lam):
+        lam = wp.float64(0.0)
+    if use_left:
+        lam = wp.min(wp.max(lam, wp.float64(0.0)), wp.float64(1.0))
+    else:
+        lam = wp.min(wp.max(lam, wp.float64(-1.0)), wp.float64(0.0))
+    x = lam * dx + wp.where(use_left, a_left[0], a_right[0])
+    a_dy = a_right[1] - a_left[1]
+    b_dy = b_right[1] - b_left[1]
+    use_a = wp.abs(a_dy) < wp.abs(b_dy)
+    y0 = wp.where(use_a, a_left[1], b_left[1])
+    y1 = wp.where(use_a, a_right[1], b_right[1])
+    y = lam * wp.where(use_a, a_dy, b_dy) + wp.where(use_left, y0, y1)
+    z = lam * (a_right[2] - a_left[2]) + wp.where(use_left, a_left[2], a_right[2])
+    w = lam * (b_right[2] - b_left[2]) + wp.where(use_left, b_left[2], b_right[2])
+    return wp.vec4d(x, y, z, w)
+
+
+@wp.func
+def intersect_z(
+    a_left: wp.vec3d, a_right: wp.vec3d, b_left: wp.vec3d, b_right: wp.vec3d
+) -> wp.vec2d:
+    # ``IntersectZ``: the two z of ``Intersect`` on the whole lines, measured from the left.
+    dy_left = b_left[1] - a_left[1]
+    dy_right = b_right[1] - a_right[1]
+    t = wp.float64(0.5)
+    if dy_left != dy_right:
+        t = dy_left / (dy_left - dy_right)
+    return wp.vec2d(
+        a_left[2] + t * (a_right[2] - a_left[2]), b_left[2] + t * (b_right[2] - b_left[2])
+    )
+
+
+@wp.func
+def tie_vertex_edge(
+    a0: wp.int32,
+    b1s: wp.int32,
+    b1e: wp.int32,
+    m_a: TieOperand,
+    m_b: TieOperand,
+    tol: wp.float64,
+    forward: wp.int32,
+) -> tuple[wp.int32, wp.vec2d, wp.bool]:
+    # ``Shadow01``: whether vertex a0 shadows edge b1s-b1e (in x, then y), and the edge's (y, z)
+    # at the vertex's x; the flag is "yz01 is finite", the vertex's x within the edge's.
+    a0x = m_a.positions[a0][0]
+    b1sx = m_b.positions[b1s][0]
+    b1ex = m_b.positions[b1e][0]
+    s01 = wp.int32(0)
+    if forward != 0:
+        s01 = shadow_step(tie_shadows_x(a0x, b1ex, a0, b1e, m_a, m_b, tol)) - shadow_step(
+            tie_shadows_x(a0x, b1sx, a0, b1s, m_a, m_b, tol)
+        )
+    else:
+        s01 = shadow_step(tie_shadows_x(b1sx, a0x, b1s, a0, m_b, m_a, tol)) - shadow_step(
+            tie_shadows_x(b1ex, a0x, b1e, a0, m_b, m_a, tol)
+        )
+    yz = wp.vec2d(wp.float64(0.0), wp.float64(0.0))
+    valid = wp.bool(False)
+    if s01 != 0:
+        valid = True
+        ps = m_b.positions[b1s]
+        pe = m_b.positions[b1e]
+        yz = interpolate_clamped(ps, pe, a0x)
+        ay = m_a.positions[a0][1]
+        y = yz[0]
+        may = ay
+        myz = yz[0]
+        if wp.abs(ay - yz[0]) <= tol:
+            ma0 = tie_moved(m_a, a0)
+            y = interpolate_line(ps, pe, a0x)[0]
+            may = ma0[1]
+            myz = interpolate_line(tie_moved(m_b, b1s), tie_moved(m_b, b1e), ma0[0])[0]
+        shadows = wp.bool(False)
+        if forward != 0:
+            shadows = tie_shadows(ay, y, may, myz, tol)
+        else:
+            shadows = tie_shadows(y, ay, myz, may, tol)
+        if not shadows:
+            s01 = wp.int32(0)
+    return s01, yz, valid
+
+
+@wp.func
+def tie_edge_edge(
+    p1s: wp.int32,
+    p1e: wp.int32,
+    q1s: wp.int32,
+    q1e: wp.int32,
+    m_p: TieOperand,
+    m_q: TieOperand,
+    tol: wp.float64,
+) -> tuple[wp.int32, wp.vec4d, wp.bool]:
+    # ``Kernel11``: whether edge p1s-p1e of P passes above or below edge q1s-q1e of Q where they
+    # cross in the xy projection, and the crossing (x, y, z of p, z of q).
+    k = wp.int32(0)
+    s11 = wp.int32(0)
+    flag = wp.bool(False)
+    p_left = wp.vec3d()
+    p_right = wp.vec3d()
+    q_left = wp.vec3d()
+    q_right = wp.vec3d()
+    # Which vertex each of the left and right came from, and whether it is P's.
+    vert_left = wp.int32(0)
+    vert_right = wp.int32(0)
+    of_p_left = wp.bool(False)
+    of_p_right = wp.bool(False)
+    for i in range(2):
+        p0 = wp.where(i == 0, p1s, p1e)
+        s01, yz, ok = tie_vertex_edge(p0, q1s, q1e, m_p, m_q, tol, 1)
+        if ok:
+            s11 += s01 * wp.where(i == 0, wp.int32(-1), wp.int32(1))
+            if k < 2 and (k == 0 or (s01 != 0) != flag):
+                flag = s01 != 0
+                p = m_p.positions[p0]
+                q = wp.vec3d(p[0], yz[0], yz[1])
+                if k == 0:
+                    p_left = p
+                    q_left = q
+                    vert_left = p0
+                    of_p_left = True
+                else:
+                    p_right = p
+                    q_right = q
+                    vert_right = p0
+                    of_p_right = True
+                k += 1
+    for i in range(2):
+        q0 = wp.where(i == 0, q1s, q1e)
+        s10, yz, ok = tie_vertex_edge(q0, p1s, p1e, m_q, m_p, tol, 0)
+        if ok:
+            s11 += s10 * wp.where(i == 0, wp.int32(-1), wp.int32(1))
+            if k < 2 and (k == 0 or (s10 != 0) != flag):
+                flag = s10 != 0
+                q = m_q.positions[q0]
+                p = wp.vec3d(q[0], yz[0], yz[1])
+                if k == 0:
+                    p_left = p
+                    q_left = q
+                    vert_left = q0
+                    of_p_left = False
+                else:
+                    p_right = p
+                    q_right = q
+                    vert_right = q0
+                    of_p_right = False
+                k += 1
+    xyzz = wp.vec4d()
+    if s11 == 0:
+        return s11, xyzz, False
+    xyzz = intersect_snapped(p_left, p_right, q_left, q_right, tol)
+    z = xyzz[2]
+    w = xyzz[3]
+    mz = z
+    mw = w
+    if wp.abs(z - w) <= tol:
+        # The crossing as it is and as moved, by the same formula.
+        mp_left = wp.vec3d()
+        mq_left = wp.vec3d()
+        mp_right = wp.vec3d()
+        mq_right = wp.vec3d()
+        for j in range(2):
+            vert = wp.where(j == 0, vert_left, vert_right)
+            of_p = wp.where(j == 0, of_p_left, of_p_right)
+            mp = wp.vec3d()
+            mq = wp.vec3d()
+            if of_p:
+                mp = tie_moved(m_p, vert)
+                yz = interpolate_line(tie_moved(m_q, q1s), tie_moved(m_q, q1e), mp[0])
+                mq = wp.vec3d(mp[0], yz[0], yz[1])
+            else:
+                mq = tie_moved(m_q, vert)
+                yz = interpolate_line(tie_moved(m_p, p1s), tie_moved(m_p, p1e), mq[0])
+                mp = wp.vec3d(mq[0], yz[0], yz[1])
+            if j == 0:
+                mp_left = mp
+                mq_left = mq
+            else:
+                mp_right = mp
+                mq_right = mq
+        zw = intersect_z(p_left, p_right, q_left, q_right)
+        mzw = intersect_z(mp_left, mp_right, mq_left, mq_right)
+        z = zw[0]
+        w = zw[1]
+        mz = mzw[0]
+        mw = mzw[1]
+    if not tie_shadows(z, w, mz, mw, tol):
+        s11 = wp.int32(0)
+    return s11, xyzz, True
+
+
+@wp.func
+def tie_vertex_face(
+    a0: wp.int32, b2: wp.int32, m_a: TieOperand, m_b: TieOperand, tol: wp.float64, forward: wp.int32
+) -> tuple[wp.int32, wp.float64, wp.bool]:
+    # ``Kernel02``: whether vertex a0 lies below (forward) or above face b2 in z, and the face's z
+    # under the vertex; the flag is "z02 is finite".
+    k = wp.int32(0)
+    s02 = wp.int32(0)
+    flag = wp.bool(False)
+    yzz_left = wp.vec3d()
+    yzz_right = wp.vec3d()
+    edge_left = wp.vec4i()
+    edge_right = wp.vec4i()
+    for i in range(3):
+        edge = face_edge(m_b.faces, m_b.mates, b2, i)
+        s01, yz, ok = tie_vertex_edge(a0, edge[1], edge[2], m_a, m_b, tol, forward)
+        if ok:
+            same = (forward != 0) == (edge[3] != 0)
+            s02 += s01 * wp.where(same, wp.int32(-1), wp.int32(1))
+            if k < 2 and (k == 0 or (s01 != 0) != flag):
+                flag = s01 != 0
+                yzz = wp.vec3d(yz[0], yz[1], yz[1])
+                if k == 0:
+                    yzz_left = yzz
+                    edge_left = edge
+                else:
+                    yzz_right = yzz
+                    edge_right = edge
+                k += 1
+    if s02 == 0:
+        return s02, wp.float64(0.0), False
+    a = m_a.positions[a0]
+    z02 = interpolate_clamped(yzz_left, yzz_right, a[1])[1]
+    z = z02
+    maz = a[2]
+    mz02 = z02
+    if wp.abs(a[2] - z02) <= tol:
+        # The face's z under the vertex as it is and as moved, by the same formula.
+        ma = tie_moved(m_a, a0)
+        yz_l = interpolate_line(m_b.positions[edge_left[1]], m_b.positions[edge_left[2]], a[0])
+        yz_r = interpolate_line(m_b.positions[edge_right[1]], m_b.positions[edge_right[2]], a[0])
+        myz_l = interpolate_line(tie_moved(m_b, edge_left[1]), tie_moved(m_b, edge_left[2]), ma[0])
+        myz_r = interpolate_line(
+            tie_moved(m_b, edge_right[1]), tie_moved(m_b, edge_right[2]), ma[0]
+        )
+        z = interpolate_line(
+            wp.vec3d(yz_l[0], yz_l[1], yz_l[1]), wp.vec3d(yz_r[0], yz_r[1], yz_r[1]), a[1]
+        )[1]
+        maz = ma[2]
+        mz02 = interpolate_line(
+            wp.vec3d(myz_l[0], myz_l[1], myz_l[1]), wp.vec3d(myz_r[0], myz_r[1], myz_r[1]), ma[1]
+        )[1]
+    shadows = wp.bool(False)
+    if forward != 0:
+        shadows = tie_shadows(a[2], z, maz, mz02, tol)
+    else:
+        shadows = tie_shadows(z, a[2], mz02, maz, tol)
+    if not shadows:
+        s02 = wp.int32(0)
+    return s02, z02, True
+
+
+@wp.func
+def tie_edge_face(
+    a1: wp.int32, b2: wp.int32, m_a: TieOperand, m_b: TieOperand, tol: wp.float64, forward: wp.int32
+) -> tuple[wp.int32, wp.vec3d]:
+    # ``Kernel12``: the signed crossing of edge a1 (its forward halfedge) with face b2, and where.
+    # A is P and B is Q when ``forward``, the other way round otherwise. Zero is no crossing.
+    k = wp.int32(0)
+    x12 = wp.int32(0)
+    flag = wp.bool(False)
+    lr0_left = wp.vec3d()
+    lr0_right = wp.vec3d()
+    lr1_left = wp.vec3d()
+    lr1_right = wp.vec3d()
+    edge_start = m_a.faces[a1]
+    edge_end = m_a.faces[halfedge_next(a1)]
+    for j in range(2):
+        vert = wp.where(j == 0, edge_start, edge_end)
+        s, z, ok = tie_vertex_face(vert, b2, m_a, m_b, tol, forward)
+        if ok:
+            x12 += s * wp.where((j == 0) == (forward != 0), wp.int32(1), wp.int32(-1))
+            if k < 2 and (k == 0 or (s != 0) != flag):
+                flag = s != 0
+                p = m_a.positions[vert]
+                l0 = wp.vec3d(p[0], p[2], p[1])
+                l1 = wp.vec3d(p[0], z, p[1])
+                if k == 0:
+                    lr0_left = l0
+                    lr1_left = l1
+                else:
+                    lr0_right = l0
+                    lr1_right = l1
+                k += 1
+    for i in range(3):
+        edge = face_edge(m_b.faces, m_b.mates, b2, i)
+        s = wp.int32(0)
+        xyzz = wp.vec4d()
+        ok = wp.bool(False)
+        if forward != 0:
+            s, xyzz, ok = tie_edge_edge(edge_start, edge_end, edge[1], edge[2], m_a, m_b, tol)
+        else:
+            s, xyzz, ok = tie_edge_edge(edge[1], edge[2], edge_start, edge_end, m_b, m_a, tol)
+        if ok:
+            x12 -= s * wp.where(edge[3] != 0, wp.int32(1), wp.int32(-1))
+            if k < 2 and (k == 0 or (s != 0) != flag):
+                flag = s != 0
+                z0 = xyzz[2]
+                z1 = xyzz[3]
+                if forward == 0:
+                    z0 = xyzz[3]
+                    z1 = xyzz[2]
+                l0 = wp.vec3d(xyzz[0], z0, xyzz[1])
+                l1 = wp.vec3d(xyzz[0], z1, xyzz[1])
+                if k == 0:
+                    lr0_left = l0
+                    lr1_left = l1
+                else:
+                    lr0_right = l0
+                    lr1_right = l1
+                k += 1
+    v12 = wp.vec3d()
+    if x12 != 0:
+        xzyy = intersect_snapped(lr0_left, lr0_right, lr1_left, lr1_right, tol)
+        v12 = wp.vec3d(xzyy[0], xzyy[2], xzyy[1])
+    return x12, v12
+
+
 @wp.func
 def project(normal: wp.vec3d, p: wp.vec3d) -> wp.vec2d:
     # ``GetAxisAlignedProjection``: drop the normal's dominant axis, keeping the polygon CCW.

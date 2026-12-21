@@ -2034,8 +2034,9 @@ _LEVEL_SETS = {
         ([-1.5, -1.5, -1.5, 1.5, 1.5, 1.5], 0.2, 0.0, -1.0),
         ([-1.3, -1.1, -0.2, 1.2, 1.4, 0.25], 0.07, 0.05, -1.0),
         ([-1.5, -1.5, -1.5, 1.5, 1.5, 1.5], 0.15, -0.05, 0.002),
+        ([-1.5, -1.5, -0.3, 1.5, 1.5, 0.3], 0.7, 0.0, -1.0),
     ],
-    ids=["plain", "clipped", "refined"],
+    ids=["plain", "clipped", "refined", "coarse"],
 )
 def test_function_level_set_matches_manifold3d(
     device: str, shape: str, bounds: list[float], edge_length: float, level: float, tolerance: float
@@ -2047,7 +2048,8 @@ def test_function_level_set_matches_manifold3d(
     same (``sqrt``, ``abs``, ``max``, arithmetic). A box clipping the surface caps it; a level
     offsets it; a tolerance refines each vertex by root finding. The cube's flat faces snap whole
     grid points onto the surface; the two blobs meet in a saddle; the fine grid overflows
-    Manifold's first hash table.
+    Manifold's first hash table; the coarse box is thinner than one edge along ``z``, which still
+    takes one grid interval.
     """
     sdf, sdf_py = _LEVEL_SETS[shape]
     result_m3 = m3.Manifold.level_set(sdf_py, bounds, edge_length, level, tolerance)
@@ -2058,22 +2060,39 @@ def test_function_level_set_matches_manifold3d(
     assert_same_as_manifold3d(result, result_m3)
 
 
+@pytest.mark.parametrize(
+    "bounds",
+    [[-1.0, -1.0, 0.0, 1.0, 1.0, 0.0], [math.inf] * 3 + [-math.inf] * 3],
+    ids=["flat", "nothing"],
+)
+def test_function_level_set_of_an_empty_box_is_empty(device: str, bounds: list[float]) -> None:
+    """
+    A box flat along an axis, and the bounds of nothing, give an empty mesh without raising.
+
+    Class A: Manifold's ``Manifold.level_set`` returns an empty Manifold with no error for both,
+    and the cube's surface crosses the flat box's plane, so a wrong grid would cut triangles.
+    """
+    sdf = level_set_functions.cube_sdf
+    result_m3 = m3.Manifold.level_set(level_set_functions.cube_sdf_py, bounds, 0.1, 0.0, -1.0)
+    assert result_m3.status() == m3.Error.NoError
+    assert result_m3.num_vert() == 0
+    result = od.levelset.function_level_set(sdf, bounds, 0.1, device=device)
+    assert_same_as_manifold3d(result, result_m3)
+
+
 def test_function_level_set_rejects_a_bad_grid(device: str) -> None:
     """
-    Malformed bounds, a grid too coarse, too fine or too large to index raise.
+    Malformed bounds, a grid too fine or too large to index raise.
 
     Not a library comparison: guards. Each is checked before the function is evaluated: bounds of
-    the wrong length or not finite, an edge longer than the box (one point along an axis), more
-    than ``2**28`` points along an axis, and a grid of 1 000 points a side, whose index fields
-    need more than 30 bits.
+    the wrong length or not finite, more than ``2**28`` points along an axis, and a grid of
+    1 000 points a side, whose index fields need more than 30 bits.
     """
     sdf = level_set_functions.cube_sdf
     with pytest.raises(ValueError, match="six finite values"):
         od.levelset.function_level_set(sdf, [0, 0, 0, 1, 1], 0.1, device=device)
     with pytest.raises(ValueError, match="six finite values"):
         od.levelset.function_level_set(sdf, [0, 0, 0, 1, 1, math.inf], 0.1, device=device)
-    with pytest.raises(ValueError, match="two points along each axis"):
-        od.levelset.function_level_set(sdf, [0, 0, 0, 1, 1, 1], 2.0, device=device)
     with pytest.raises(ValueError, match="the grid is too large: "):
         od.levelset.function_level_set(sdf, [0, 0, 0, 1, 1, 1], 1e-9, device=device)
     with pytest.raises(ValueError, match="too large to index"):

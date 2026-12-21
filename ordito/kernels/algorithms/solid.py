@@ -5,9 +5,10 @@ A solid is a closed, edge-manifold mesh as ``ordito._solid`` carries it: ``float
 renumbered in Morton order, faces sorted by their centres' Morton codes, each face's normal and
 coplanar group and each vertex's pseudo-normal. The Booleans, ``remesh.simplify`` and
 ``subdivide_smooth``, ``levelset.function_level_set`` and ``ray.segment_hits`` share it. A port of
-the Manifold library's ``SortGeometry`` and ``SetNormalsAndCoplanar`` (Apache-2.0,
-https://github.com/elalish/manifold, v3.5.5; Copyright 2021 The Manifold Authors), so every tie
-Manifold breaks by index falls the same way.
+the Manifold library's ``SortGeometry`` and ``SetFaceAndVertNormals`` (Apache-2.0,
+https://github.com/elalish/manifold, v4.0.0; Copyright 2021 The Manifold Authors), so every tie
+Manifold breaks by index falls the same way. Since v4.0.0 Manifold forms no coplanar groups; the
+flood below (``coplanar_groups``) is kept for ``remesh``.
 
 The whole module builds unfused (``fuse_fp``): the ports compare their results with Manifold's bit
 for bit, and a contraction nvcc chooses by the code around it would round differently from the CPU
@@ -26,8 +27,8 @@ from ordito.kernels.triangles import corner_triple, write_corner_triple
 wp.set_module_options({"enable_backward": False, "fuse_fp": False})
 
 
-# Manifold's ``kPrecision``: the triangulator's epsilon is this times the inputs' largest
-# absolute coordinate.
+# Manifold v3.5.5's ``kPrecision`` (v4.0.0 has none: a solid's ``epsilon`` is its relative
+# precision times its box's scale, ``ordito._solid.RELATIVE_PRECISION``); read by ``levelset``.
 PRECISION = 1e-12
 
 
@@ -176,20 +177,25 @@ def widen_positions(vertices: wp.array[wp.vec3], out_positions: wp.array[wp.vec3
     out_positions[v] = wp.vec3d(vertices[v])
 
 
+@wp.func
+def safe_normalize(v: wp.vec3d) -> wp.vec3d:
+    # ``SafeNormalize``: ``v / length(v)``, zero where that is not finite.
+    n = v / wp.length(v)
+    if not wp.isfinite(n[0]):
+        return wp.vec3d()
+    return n
+
+
 @wp.kernel
 def mesh_face_normals(
     positions: wp.array[wp.vec3d], faces: wp.array[wp.int32], out_face_normals: wp.array[wp.vec3d]
 ) -> None:
-    # Each face's ``float64`` normal (``SetNormalsAndCoplanar`` before the coplanar merge); a
-    # degenerate face's is +z.
+    # Each face's ``float64`` normal (``SetFaceAndVertNormals``): ``SafeNormalize`` of the corners'
+    # cross product, zero for a degenerate face.
     f = wp.int32(wp.tid())
     a = positions[faces[3 * f]]
     n = wp.cross(positions[faces[3 * f + 1]] - a, positions[faces[3 * f + 2]] - a)
-    length = wp.length(n)
-    normal = wp.vec3d(wp.float64(0.0), wp.float64(0.0), wp.float64(1.0))
-    if length > wp.float64(0.0) and wp.isfinite(length):
-        normal = n / length
-    out_face_normals[f] = normal
+    out_face_normals[f] = safe_normalize(n)
 
 
 @wp.kernel
@@ -315,6 +321,88 @@ def vertex_pseudo_normals(
     out_vertex_normals[v] = pseudo_normal(
         faces, twins, positions, face_normals, first_halfedge[v], faces.shape[0]
     )
+
+
+# Two face normals within this of parallel (``1 - dot``) are one plane of ``Displacements``, and
+# three planes whose determinant is within it meet in a line (``kPlaneTolerance``).
+TIE_PLANE_TOLERANCE = wp.float64(1e-9)
+
+
+@wp.kernel
+def tie_displacements(
+    faces: wp.array[wp.int32],
+    twins: wp.array[wp.int32],
+    face_normals: wp.array[wp.vec3d],
+    vertex_normals: wp.array[wp.vec3d],
+    first_halfedge: wp.array[wp.int32],
+    out_directions: wp.array[wp.vec3d],
+) -> None:
+    # ``Displacements``: the direction each vertex moves to decide a Boolean's ties. Where the
+    # vertex's faces, taken in index order, span at most three distinct planes, the move that
+    # offsets each of them outward by the same distance; elsewhere its pseudo-normal; at most
+    # twice a normal's length. The faces come in index order by a scan of the fan for the next
+    # larger index: fans are short, and the scan stops at the fourth plane.
+    v = wp.int32(wp.tid())
+    direction = vertex_normals[v]
+    first = first_halfedge[v]
+    n_halfedges = faces.shape[0]
+    if first < n_halfedges:
+        n0 = wp.vec3d()
+        n1 = wp.vec3d()
+        n2 = wp.vec3d()
+        n_planes = wp.int32(0)
+        last = wp.int32(-1)
+        threshold = wp.float64(1.0) - TIE_PLANE_TOLERANCE
+        rounds = wp.int32(0)
+        while rounds < n_halfedges:
+            rounds += 1
+            best = wp.int32(2147483647)
+            current = first
+            steps = wp.int32(0)
+            while steps < n_halfedges:
+                steps += 1
+                tri = current // 3
+                if tri > last and tri < best:
+                    best = tri
+                p = twins[current]
+                if p < 0:
+                    break
+                current = halfedge_next(p)
+                if current == first:
+                    break
+            if best == 2147483647:
+                break
+            last = best
+            n = face_normals[best]
+            seen = False
+            if n_planes > 0 and wp.dot(n0, n) > threshold:
+                seen = True
+            if n_planes > 1 and wp.dot(n1, n) > threshold:
+                seen = True
+            if n_planes > 2 and wp.dot(n2, n) > threshold:
+                seen = True
+            if not seen:
+                if n_planes == 3:
+                    n_planes = -1
+                    break
+                if n_planes == 0:
+                    n0 = n
+                elif n_planes == 1:
+                    n1 = n
+                else:
+                    n2 = n
+                n_planes += 1
+        if n_planes == 1:
+            direction = n0
+        elif n_planes == 2:
+            direction = (n0 + n1) / (wp.float64(1.0) + wp.dot(n0, n1))
+        elif n_planes == 3:
+            det = wp.dot(n0, wp.cross(n1, n2))
+            if wp.abs(det) > TIE_PLANE_TOLERANCE:
+                direction = (wp.cross(n1, n2) + wp.cross(n2, n0) + wp.cross(n0, n1)) / det
+    if wp.length(direction) > wp.float64(2.0):
+        direction = wp.float64(2.0) * wp.normalize(direction)
+    out_directions[v] = direction
 
 
 # -- coplanar groups of the inputs (``SetNormalsAndCoplanar``) -------------------------------------

@@ -245,7 +245,7 @@ print(f"area- and angle-weighted vertex normals differ by up to {gap.max():.1f} 
 ```
 
 ```text title="Output"
-area- and angle-weighted vertex normals differ by up to 41.9 degrees
+area- and angle-weighted vertex normals differ by up to 45.0 degrees
 ```
 
 ![Normals: per face, per vertex, per corner](../assets/examples/i6.webp)
@@ -290,7 +290,7 @@ print(f"total loop length {before:.1f} before shortening, {after:.1f} after ({sw
 ```text title="Output"
 torus: 2 generators (genus 1)
 slab: 18 generators (genus 9)
-total loop length 381.7 before shortening, 357.4 after (10 sweeps)
+total loop length 418.0 before shortening, 403.9 after (12 sweeps)
 ```
 
 ![Homology generators: handles and tunnels](../assets/examples/i7.webp)

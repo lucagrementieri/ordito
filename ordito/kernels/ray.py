@@ -7,7 +7,7 @@ from ordito.kernels.array import (
     map_probe,
     map_probe_single,
 )
-from ordito.kernels.predicates import shadow_edge_face
+from ordito.kernels.predicates import TieOperand, tie_edge_face
 
 wp.set_module_options({"enable_backward": False})
 
@@ -191,7 +191,7 @@ def longest_ray_distance(
 
 
 # -- segment casts (``Impl::RayCast``) -------------------------------------------------------------
-# ``segment_hits``: Manifold's ``RayCast``, through ``predicates.shadow_edge_face``. Its kernels
+# ``segment_hits``: Manifold's ``RayCast``, through ``predicates.tie_edge_face``. Its kernels
 # build unfused, each in a module of its own (``fuse_fp`` is a module option), so every hit is
 # Manifold's bit for bit.
 
@@ -203,10 +203,9 @@ def segment_edge_mesh(
     out_positions: wp.array[wp.vec3d],
     out_faces: wp.array[wp.int32],
     out_mates: wp.array[wp.int32],
-    out_normals: wp.array[wp.vec3d],
 ) -> None:
     # ``RayCast``'s one-edge mesh a segment: halfedge ``3 s`` runs origin -> endpoint, ``3 s + 1``
-    # back, the third closes the storage; every normal zero, so the segment perturbs nothing.
+    # back, the third closes the storage.
     s = wp.int32(wp.tid())
     out_positions[2 * s] = wp.vec3d(origins[s])
     out_positions[2 * s + 1] = wp.vec3d(endpoints[s])
@@ -216,8 +215,6 @@ def segment_edge_mesh(
     out_mates[3 * s] = 3 * s + 1
     out_mates[3 * s + 1] = 3 * s
     out_mates[3 * s + 2] = -1
-    out_normals[2 * s] = wp.vec3d()
-    out_normals[2 * s + 1] = wp.vec3d()
 
 
 @wp.func
@@ -277,50 +274,31 @@ def write_segment_candidates(
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
 def decide_segment_candidates(
-    ray_faces: wp.array[wp.int32],
-    ray_pos: wp.array[wp.vec3d],
-    ray_normals: wp.array[wp.vec3d],
-    ray_mates: wp.array[wp.int32],
-    faces_b: wp.array[wp.int32],
-    pos_b: wp.array[wp.vec3d],
-    vnormal_b: wp.array[wp.vec3d],
-    fnormal_b: wp.array[wp.vec3d],
-    mates_b: wp.array[wp.int32],
+    rays: TieOperand,
+    mesh: TieOperand,
+    tol: wp.float64,
     segments: wp.array[wp.int32],
     candidate_faces: wp.array[wp.int32],
     out_offsets: wp.array[wp.int32],
     out_parameters: wp.array[wp.float64],
     out_points: wp.array[wp.vec3d],
+    out_signs: wp.array[wp.int32],
 ) -> None:
     # One (segment, face) candidate: whether the segment crosses the face, its parameter there in
-    # [0, 1] along the segment's dominant axis, and the crossing (``Kernel12`` of the segment's
-    # forward halfedge); the hit flag goes into the unzeroed ``(n_candidates + 1,)`` offsets after
-    # their leading zero.
+    # [0, 1] along the segment's dominant axis, the crossing (``Kernel12`` of the segment's
+    # forward halfedge, the segments still and the mesh moved, ``Moved::Still`` and
+    # ``Moved::Queried``) and its sign, negative where the segment enters; the hit flag goes into
+    # the unzeroed ``(n_candidates + 1,)`` offsets after their leading zero.
     c = wp.int32(wp.tid())
     if c == 0:
         out_offsets[0] = 0
     s = segments[c]
-    x12, point = shadow_edge_face(
-        3 * s,
-        candidate_faces[c],
-        ray_faces,
-        ray_pos,
-        ray_normals,
-        ray_normals,
-        ray_mates,
-        faces_b,
-        pos_b,
-        vnormal_b,
-        fnormal_b,
-        mates_b,
-        0,
-        1,
-    )
+    x12, point = tie_edge_face(3 * s, candidate_faces[c], rays, mesh, tol, 1)
     hit = wp.bool(False)
     t = wp.float64(0.0)
     if x12 != 0 and wp.isfinite(point[0]):
-        origin = ray_pos[2 * s]
-        direction = ray_pos[2 * s + 1] - origin
+        origin = rays.positions[2 * s]
+        direction = rays.positions[2 * s + 1] - origin
         a = wp.vec3d(wp.abs(direction[0]), wp.abs(direction[1]), wp.abs(direction[2]))
         axis = wp.int32(2)
         if a[0] > a[1] and a[0] > a[2]:
@@ -332,6 +310,7 @@ def decide_segment_candidates(
     out_offsets[c + 1] = wp.where(hit, 1, 0)
     out_parameters[c] = t
     out_points[c] = point
+    out_signs[c] = x12
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -341,6 +320,7 @@ def write_segment_hits(
     candidate_faces: wp.array[wp.int32],
     parameters: wp.array[wp.float64],
     points: wp.array[wp.vec3d],
+    signs: wp.array[wp.int32],
     fnormal_b: wp.array[wp.vec3d],
     face_to_input: wp.array[wp.int32],
     out_offsets: wp.array[wp.int32],
@@ -348,10 +328,12 @@ def write_segment_hits(
     out_parameters: wp.array[wp.float64],
     out_points: wp.array[wp.vec3],
     out_normals: wp.array[wp.vec3],
+    out_crossings: wp.array[wp.int32],
 ) -> None:
-    # Each segment's hits in order along it, ties by the face's input index then the walk's
-    # order: the face (as the caller numbered it), the parameter, the crossing and the face's
-    # normal; and its first hit's slot, a thread past the last segment writing the total.
+    # Each segment's hits in order along it, ties by the face's index in the solid (``RayCast``'s
+    # internal triangle order): the face (as the caller numbered it), the parameter, the
+    # crossing, the face's normal and the crossing's direction (+1 entering, ``-Kernel12``); and
+    # its first hit's slot, a thread past the last segment writing the total.
     s = wp.int32(wp.tid())
     first_candidate = candidate_offsets[s]
     first = hit_offsets[first_candidate]
@@ -363,23 +345,27 @@ def write_segment_hits(
         if hit_offsets[c + 1] == hit_offsets[c]:
             continue
         face = candidate_faces[c]
-        index = face_to_input[face]
         t = parameters[c]
         at = slot
         while at > first and (
             out_parameters[at - 1] > t
-            or (out_parameters[at - 1] == t and out_faces[at - 1] > index)
+            or (out_parameters[at - 1] == t and candidate_faces[out_crossings[at - 1]] > face)
         ):
             out_faces[at] = out_faces[at - 1]
             out_parameters[at] = out_parameters[at - 1]
             out_points[at] = out_points[at - 1]
             out_normals[at] = out_normals[at - 1]
+            out_crossings[at] = out_crossings[at - 1]
             at -= 1
-        out_faces[at] = index
+        out_faces[at] = face_to_input[face]
         out_parameters[at] = t
         out_points[at] = wp.vec3(points[c])
         out_normals[at] = wp.vec3(fnormal_b[face])
+        # The candidate, until every hit is placed: its solid face orders ties.
+        out_crossings[at] = c
         slot += 1
+    for k in range(first, slot):
+        out_crossings[k] = wp.int32(0) - signs[out_crossings[k]]
 
 
 def _declare_map_kernels() -> None:

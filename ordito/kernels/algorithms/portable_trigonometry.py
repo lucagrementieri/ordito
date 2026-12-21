@@ -5,7 +5,7 @@ The pseudo-normals' angle weights and the smoothing tangents' rotations decide t
 directions cancel, so they must round identically on the CPU and on CUDA, whose ``acos``, ``sin``
 and ``cos`` differ from the C library's, and from each other, in the last bit. These are the
 Manifold library's own (``include/manifold/math.h``, after fdlibm) (Apache-2.0,
-https://github.com/elalish/manifold, v3.5.5; Copyright 2021 The Manifold Authors), in plain
+https://github.com/elalish/manifold, v4.0.0; Copyright 2021 The Manifold Authors), in plain
 ``float64`` arithmetic; their callers build unfused (``fuse_fp``) so no contraction moves a bit.
 """
 

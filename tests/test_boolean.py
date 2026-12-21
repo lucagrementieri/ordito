@@ -725,10 +725,12 @@ def test_solids_are_cleaned_as_manifold3d_cleans_them(device: str, case: str) ->
     A mesh with a defect Manifold's solid constructor repairs gives Manifold's answers.
 
     Class A, array for array. Manifold drops a triangle naming a vertex twice, splits a pinched
-    vertex, collapses a zero-length edge, swaps degenerate triangles and drops unused vertices as
-    it builds a solid, and ordito builds its solids the same way: the solid alone (a one-mesh
-    ``union_all``) and its difference with a ball. The case's own counts are asserted so each
-    repair is seen to happen (or, for the collinear triangle, Manifold to keep it).
+    vertex and drops unused vertices as it builds a solid, and ordito builds its solids the same
+    way: the solid alone (a one-mesh ``union_all``) and its difference with a ball. Since v4.0.0
+    it removes no degenerate triangle at construction, so the zero-length edge and the collinear
+    triangle stay in the solid alone; the difference's cleanup removes what is left of them. The
+    case's own counts are asserted so each repair is seen to happen (or Manifold to keep the
+    degenerate ones).
     """
     mesh_tm = _defective_box(case)
     ball_tm = float32_trimesh(tm.creation.icosphere(subdivisions=2, radius=0.6))
@@ -738,7 +740,7 @@ def test_solids_are_cleaned_as_manifold3d_cleans_them(device: str, case: str) ->
     expected = {
         "pinched": (16, 24),
         "collinear": (9, 14),
-        "short_edge": (8, 12),
+        "short_edge": (9, 14),
         "repeated_index": (8, 12),
         "unused_vertex": (8, 12),
     }[case]
@@ -802,16 +804,16 @@ def test_boolean_with_only_degenerate_triangles_is_an_empty_operand(device: str)
     Class A against Manifold's solid of the box alone, for the union and the difference; the
     intersection is empty. Manifold drops such triangles as it builds a solid (see
     ``test_solids_are_cleaned_as_manifold3d_cleans_them``'s ``repeated_index``), but given only
-    those it refuses the mesh (``NotManifold``), so the operand is held to the set algebra of an
-    empty one. Excludes keeping a degenerate triangle (the union would gain faces) and failing the
-    pairing on an operand left with no faces.
+    those it refuses the mesh (``ManifoldError: Not manifold``), so the operand is held to the set
+    algebra of an empty one. Excludes keeping a degenerate triangle (the union would gain faces)
+    and failing the pairing on an operand left with no faces.
     """
     box_tm = _box([0, 0, 0], [1, 1, 1])
     box_wp = numpy_to_warp(box_tm.vertices, box_tm.faces, device)
     vertices_np = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
     faces_np = np.array([[0, 0, 1], [1, 2, 2], [2, 0, 0]], dtype=np.int32)
-    degenerate_m3 = m3.Manifold(m3.Mesh(vertices_np, faces_np.astype(np.uint32)))
-    assert degenerate_m3.status() == m3.Error.NotManifold
+    with pytest.raises(m3.ManifoldError, match="Not manifold"):
+        m3.Manifold(m3.Mesh(vertices_np, faces_np.astype(np.uint32)))
     degenerate_wp = numpy_to_warp(vertices_np, faces_np, device)
     box_m3 = trimesh_to_manifold3d(box_tm)
     assert_same_as_manifold3d(od.boolean.union(*box_wp, *degenerate_wp), box_m3)

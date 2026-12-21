@@ -45,7 +45,7 @@ for name, depth, method in runs:
 ```text title="Output"
 dense depth 6: 23720 faces
 dense depth 8: 377948 faces
-adaptive depth 8: 378540 faces
+adaptive depth 8: 378028 faces
 ```
 
 ![Screened Poisson reconstruction](../assets/examples/rr1.webp)
@@ -80,7 +80,7 @@ print(f"{len(holes)} boundary loops left open")
 
 ```text title="Output"
 58697 triangles over 30000 points
-29 boundary loops left open
+30 boundary loops left open
 ```
 
 ![Ball pivoting](../assets/examples/rr2.webp)
@@ -118,8 +118,8 @@ print(f"resampled: {faces.shape[0] // 3} faces, watertight {watertight}")
 ```
 
 ```text title="Output"
-local triangulation: 59903 faces, 8 holes
-resampled: 74560 faces, watertight True
+local triangulation: 59981 faces, 2 holes
+resampled: 74564 faces, watertight True
 ```
 
 ![Local triangulation and uniform resampling](../assets/examples/rr3.webp)
@@ -220,8 +220,8 @@ for kernel in ("none", "huber", "tukey"):
 
 ```text title="Output"
  none: recovered a rotation of 28.2 degrees (true: 15.0)
-huber: recovered a rotation of 15.4 degrees (true: 15.0)
-tukey: recovered a rotation of 15.6 degrees (true: 15.0)
+huber: recovered a rotation of 15.5 degrees (true: 15.0)
+tukey: recovered a rotation of 15.7 degrees (true: 15.0)
 ```
 
 ![Robust ICP with outliers](../assets/examples/rr5.webp)
@@ -306,10 +306,10 @@ for name, points in (("random", random_points), ("even", even_points)):
 ```
 
 ```text title="Output"
-screened Poisson: 119100 faces
+screened Poisson: 119072 faces
 watertight: True
-ball pivoting, random sample of 20000: 1238 holes
-ball pivoting, even sample of 19918: 26 holes
+ball pivoting, random sample of 20000: 1874 holes
+ball pivoting, even sample of 19931: 27 holes
 ```
 
 ![From a bare scan: normals, then Poisson or ball pivoting](../assets/examples/rr7.webp)

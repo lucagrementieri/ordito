@@ -1,1 +1,1 @@
-area- and angle-weighted vertex normals differ by up to 41.9 degrees
+area- and angle-weighted vertex normals differ by up to 45.0 degrees

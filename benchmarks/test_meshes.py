@@ -74,8 +74,8 @@ _TOPOLOGY: dict[str, tuple[int, bool, int, int]] = {
     "tangle_torus": (1, True, 0, 6),
     # The two genus meshes come out of a boolean, so their valence peaks are whatever the
     # retriangulation around a tunnel produced -- recorded rather than designed, unlike the rest.
-    "handles_1": (1, True, 0, 16),
-    "handles_64": (1, True, 0, 14),
+    "handles_1": (1, True, 0, 22),
+    "handles_64": (1, True, 0, 10),
 }
 
 
@@ -143,7 +143,7 @@ def test_diameter_and_valence_axes_pin_vertex_count() -> None:
 
 def test_genus_axis_pins_the_face_count_and_varies_only_the_genus() -> None:
     """
-    0 -> 1 -> 64 handles at ~90 000 faces, on one footprint at one tessellation scale.
+    0 -> 1 -> 64 handles at ~82 000 faces on one footprint, slab grids 13 % apart in cell size.
 
     The face counts cannot be pinned *exactly* -- a boolean decides how many triangles a tunnel
     costs -- so what is asserted is that they stay within 15 % of each other, which is what keeps a

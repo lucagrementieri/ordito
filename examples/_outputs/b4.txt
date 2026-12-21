@@ -1,3 +1,3 @@
-gyroid ball: 319820 triangles, solid True
+gyroid ball: 319806 triangles, solid True
 it fills 29% of the ball
 blend: 1.83 times one sphere's volume

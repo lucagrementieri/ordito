@@ -1,12 +1,14 @@
 """
 A solid's topology passes: duplicate edges, pinched fans, short and colinear edges, thin faces.
 
-The Manifold library's ``SimplifyTopology`` (``edge_op.cpp``) (Apache-2.0,
-https://github.com/elalish/manifold, v3.5.5; Copyright 2021 The Manifold Authors): duplicate edges
-are split apart, pinched vertex fans separated, edges shorter than the tolerance or colinear with
-their neighbours collapsed and triangles thinner than it swapped across their longest edge; then the
-kept vertices and faces are compacted. Each pass flags its edges in parallel and edits them serially
-in flag order, as Manifold's ``FlagStore`` runs it (``ordito._solid.simplify_topology``).
+The Manifold library's topology cleanup (``edge_op.cpp``) (Apache-2.0,
+https://github.com/elalish/manifold, v4.0.0; Copyright 2021 The Manifold Authors):
+``CleanupTopology`` splits duplicate edges apart and separates pinched vertex fans, each pass
+flagging its edges in parallel and editing them serially in flag order;
+``RemoveDegenerates`` (``remove_degenerates``) then collapses short and colinear edges and swaps
+or splits degenerate triangles in one serial pass, as Manifold runs it; and the kept vertices and
+faces are compacted. The v3.5.5 passes (``SimplifyTopology``: ``collapse_flagged``,
+``swap_flagged``) stay for ``remesh`` (``ordito._solid.simplify_topology``).
 
 The whole module builds unfused (``fuse_fp``), as ``kernels/algorithms/solid`` does.
 """
@@ -14,14 +16,14 @@ The whole module builds unfused (``fuse_fp``), as ``kernels/algorithms/solid`` d
 import warp as wp
 
 from ordito.kernels import polyline as kernel_polyline
-from ordito.kernels.algorithms.solid import pseudo_normal, same_face
-from ordito.kernels.halfedge import halfedge_next
+from ordito.kernels.algorithms.solid import pseudo_normal, safe_normalize, same_face
+from ordito.kernels.halfedge import halfedge_next, halfedge_prev
 from ordito.kernels.predicates import project
 
 wp.set_module_options({"enable_backward": False, "fuse_fp": False})
 
 
-# -- topology simplification (``SimplifyTopology``, ``edge_op.cpp``) -------------------------------
+# -- topology simplification (``edge_op.cpp``) -----------------------------------------------------
 
 
 @wp.struct
@@ -659,65 +661,69 @@ def flag_swappable_edges(
 
 
 @wp.kernel
-def flag_cleanup_candidates(
-    m: HalfedgeMesh,
+def count_corner_outgoing(faces: wp.array[wp.int32], out_outgoing: wp.array[wp.int32]) -> None:
+    # Each vertex's outgoing halfedges, for ``flag_ingest_defects``' pinch test.
+    h = wp.int32(wp.tid())
+    wp.atomic_add(out_outgoing, faces[h], 1)
+
+
+@wp.kernel
+def flag_ingest_defects(
+    pair: wp.array[wp.int32],
     first_halfedge: wp.array[wp.int32],
     outgoing: wp.array[wp.int32],
-    tol: wp.float64,
-    eps: wp.float64,
     out_found: wp.array[wp.int32],
 ) -> None:
-    # Whether the ``MeshGL`` constructor's cleanup has anything to do on a freshly paired mesh
-    # (every ``first_new_vert`` is 0). Thread ``i`` tests vertex ``i``: unused (no outgoing
-    # halfedge, ``RemoveUnreferencedVerts``) or pinched (the fan from its least outgoing halfedge
-    # holds fewer than its ``outgoing`` count, the test ``count_pinched_fans`` makes fan by fan);
-    # and face ``i``: an edge ``CollapseShortEdges`` or ``SwapDegenerates`` would flag, its
-    # corners projected once for all three. A plain store, every writer storing 1.
+    # Whether the ``MeshGL`` constructor's cleanup has anything to do on a freshly paired mesh: a
+    # vertex unused (no outgoing halfedge, ``RemoveUnreferencedVerts``) or pinched (the fan from
+    # its least outgoing halfedge holds fewer than its ``outgoing`` count, the test
+    # ``count_pinched_fans`` makes fan by fan). A plain store, every writer storing 1.
     i = wp.int32(wp.tid())
+    h = first_halfedge[i]
     found = False
-    if i < first_halfedge.shape[0]:
-        h = first_halfedge[i]
-        if h == 2147483647:
-            found = True
-        else:
-            fan = wp.int32(1)
-            current = halfedge_next(m.pair[h])
-            while current != h and fan <= outgoing[i]:
-                fan += 1
-                current = halfedge_next(m.pair[current])
-            found = fan != outgoing[i]
-    if i < m.start.shape[0] // 3:
-        tri = i
-        c = wp.vec3i(3 * tri, 3 * tri + 1, 3 * tri + 2)
-        p0 = hm_project(m, tri, m.pos[m.start[c[0]]])
-        p1 = hm_project(m, tri, m.pos[m.start[c[1]]])
-        p2 = hm_project(m, tri, m.pos[m.start[c[2]]])
-        if hm_short_edge(m, c[0], 0, tol, eps) or hm_short_edge(m, c[1], 0, tol, eps):
-            found = True
-        elif hm_short_edge(m, c[2], 0, tol, eps):
-            found = True
-        elif hm_swappable_projected(m, c[0], p0, p1, p2, tol):
-            found = True
-        elif hm_swappable_projected(m, c[1], p1, p2, p0, tol):
-            found = True
-        elif hm_swappable_projected(m, c[2], p2, p0, p1, tol):
-            found = True
+    if h == 2147483647:
+        found = True
+    else:
+        fan = wp.int32(1)
+        current = halfedge_next(pair[h])
+        while current != h and fan <= outgoing[i]:
+            fan += 1
+            current = halfedge_next(pair[current])
+        found = fan != outgoing[i]
     if found:
         out_found[0] = 1
 
 
-@wp.kernel
-def count_outgoing_halfedges(m: HalfedgeMesh, out_outgoing: wp.array[wp.int32]) -> None:
-    # Each vertex's outgoing halfedges, for ``flag_cleanup_candidates``' pinch test.
-    h = wp.int32(wp.tid())
-    wp.atomic_add(out_outgoing, m.start[h], 1)
+@wp.func
+def hm_is_duplicated(m: HalfedgeMesh, edge: wp.int32) -> wp.bool:
+    # ``IsDuplicated``: another halfedge leaving ``edge``'s start also ends at its end.
+    if m.start[edge] < 0:
+        return False
+    end = hm_end(m, edge)
+    current = edge
+    limit = m.sizes[0]
+    steps = wp.int32(0)
+    while steps < limit:
+        steps += 1
+        p = m.pair[current]
+        if p < 0:
+            return False
+        current = halfedge_next(p)
+        if current == edge:
+            return False
+        if hm_end(m, current) == end:
+            return True
+    return False
 
 
 @wp.kernel
 def dedupe_flagged(m: HalfedgeMesh, flagged: wp.array[wp.int32], count: wp.int32) -> None:
-    # ``DedupeEdges``' serial pass over the flagged edges, in index order.
+    # ``DedupeEdges``' serial pass over the flagged edges, in index order. An entry an earlier
+    # repair of the pass already resolved is skipped (``IsDuplicated``): the next pass collects
+    # again.
     for i in range(count):
-        hm_dedupe_edge(m, flagged[i])
+        if hm_is_duplicated(m, flagged[i]):
+            hm_dedupe_edge(m, flagged[i])
 
 
 @wp.kernel
@@ -767,6 +773,485 @@ def swap_flagged(
             )
             top = state[0]
             tag = state[1]
+
+
+# -- ``RemoveDegenerates`` (``edge_op.cpp``, v4.0.0) ----------------------------------------------
+
+
+@wp.func
+def hm_valid(m: HalfedgeMesh, edge: wp.int32) -> wp.bool:
+    # ``Halfedges::Valid``: a halfedge is live while it has a pair.
+    return m.pair[edge] >= 0
+
+
+@wp.func
+def hm_continuous(m: HalfedgeMesh, edge: wp.int32) -> wp.bool:
+    # ``Continuous``: both sides of the edge come from one mesh's face (``triRef`` meshID and
+    # faceID); a solid built from a mesh carries no face ids or properties, so the mesh alone.
+    return m.tri_mesh[edge // 3] == m.tri_mesh[m.pair[edge] // 3]
+
+
+@wp.func
+def is_colinear(long_edge: wp.vec3d, short_edge: wp.vec3d, eps: wp.float64) -> wp.bool:
+    # ``IsColinear``: the short edge lies within ``eps`` of the long one's line.
+    c = wp.cross(long_edge, short_edge)
+    return wp.dot(c, c) <= wp.dot(long_edge, long_edge) * eps * eps
+
+
+@wp.func
+def hm_copy_ref(m: HalfedgeMesh, to_tri: wp.int32, from_tri: wp.int32) -> None:
+    # A triangle taking another's ``triRef``.
+    m.tri_mesh[to_tri] = m.tri_mesh[from_tri]
+    m.tri_coplanar[to_tri] = m.tri_coplanar[from_tri]
+    hm_copy_source(m, to_tri, from_tri)
+
+
+@wp.func
+def hm_collapse_degenerate(m: HalfedgeMesh, edge: wp.int32, edges: wp.array[wp.int32]) -> None:
+    # ``CollapseDegenerate``: remove ``edge``'s start vertex into its end, unconditionally; may
+    # split the mesh where the collapse would make an edge non-manifold.
+    pair = m.pair[edge]
+    if pair < 0:
+        return
+    t0 = wp.vec3i(edge, halfedge_next(edge), halfedge_next(halfedge_next(edge)))
+    t1 = wp.vec3i(pair, halfedge_next(pair), halfedge_next(halfedge_next(pair)))
+    start_vert = m.start[t0[0]]
+    end_vert = m.start[t0[1]]
+    limit = m.sizes[0]
+    # Orbit the end vertex.
+    n_edges = wp.int32(0)
+    current = m.pair[t0[1]]
+    steps = wp.int32(0)
+    while current != t1[2] and current >= 0 and steps < limit:
+        steps += 1
+        current = halfedge_next(current)
+        if n_edges < edges.shape[0]:
+            edges[n_edges] = current
+            n_edges += 1
+        current = m.pair[current]
+    start = m.pair[t1[1]]
+    m.pos[start_vert] = hm_nan()
+    hm_collapse_tri(m, t1)
+    # Orbit the start vertex.
+    current = start
+    steps = wp.int32(0)
+    while current != t0[2] and current >= 0 and steps < limit:
+        steps += 1
+        current = halfedge_next(current)
+        vert = hm_end(m, current)
+        nxt = m.pair[current]
+        for i in range(n_edges):
+            if vert == hm_end(m, edges[i]):
+                hm_form_loop(m, edges[i], current)
+                start = nxt
+                n_edges = i
+                break
+        current = nxt
+    hm_update_vert(m, end_vert, start, t0[2])
+    hm_collapse_tri(m, t0)
+    hm_remove_if_folded(m, start)
+
+
+@wp.func
+def hm_aligned(
+    m: HalfedgeMesh,
+    current: wp.int32,
+    p_next: wp.vec3d,
+    p_new: wp.vec3d,
+    p_old: wp.vec3d,
+    eps: wp.float64,
+) -> wp.bool:
+    # ``Colinear``'s ``alignedProps``: the edge is continuous, or the old vertex lies on the line
+    # from the new one across it.
+    if hm_continuous(m, current):
+        return True
+    across = p_next - p_new
+    c = wp.cross(across, p_old - p_new)
+    return wp.dot(c, c) <= eps * eps * wp.dot(across, across)
+
+
+@wp.func
+def hm_colinear(m: HalfedgeMesh, edge: wp.int32, eps: wp.float64) -> wp.bool:
+    # ``Colinear``: whether collapsing ``edge``'s start into its end moves no surface by more than
+    # ``eps`` and inverts no triangle.
+    pair = m.pair[edge]
+    t0 = wp.vec3i(edge, halfedge_next(edge), halfedge_next(halfedge_next(edge)))
+    t1 = wp.vec3i(pair, halfedge_next(pair), halfedge_next(halfedge_next(pair)))
+    p_new = m.pos[m.start[t0[1]]]
+    p_old = m.pos[m.start[t0[0]]]
+    start = m.pair[t1[1]]
+    p_last = m.pos[m.start[t1[2]]]
+    if not hm_aligned(m, start, p_last, p_new, p_old, eps):
+        return False
+    current = start
+    limit = m.sizes[0]
+    steps = wp.int32(0)
+    while current != t0[2] and current >= 0 and steps < limit:
+        steps += 1
+        current = halfedge_next(current)
+        p_next = m.pos[hm_end(m, current)]
+        tri = current // 3
+        normal = m.tri_normal[tri]
+        if wp.abs(wp.dot(p_new - p_old, normal)) > eps:
+            return False
+        turn = kernel_polyline.ccw(
+            project(normal, p_next), project(normal, p_last), project(normal, p_new), eps
+        )
+        if turn <= 0 or not hm_aligned(m, current, p_next, p_new, p_old, eps):
+            return False
+        p_last = p_next
+        current = m.pair[current]
+    return True
+
+
+@wp.func
+def hm_is_degenerate(m: HalfedgeMesh, tri: wp.int32, eps: wp.float64) -> wp.vec2i:
+    # ``IsDegenerate``: (whether the triangle is colinear within ``eps``, its longest edge).
+    if not hm_valid(m, 3 * tri):
+        return wp.vec2i(1, -1)
+    v0 = m.pos[m.start[3 * tri]]
+    v1 = m.pos[m.start[3 * tri + 1]]
+    v2 = m.pos[m.start[3 * tri + 2]]
+    e0 = v0 - v1
+    e1 = v1 - v2
+    e2 = v2 - v0
+    l0 = wp.dot(e0, e0)
+    l1 = wp.dot(e1, e1)
+    l2 = wp.dot(e2, e2)
+    # ``argmax``: the first strict maximum.
+    edge = wp.int32(0)
+    long_len = l0
+    if l1 > long_len:
+        edge = 1
+        long_len = l1
+    if l2 > long_len:
+        edge = 2
+    colinear = wp.int32(0)
+    if edge == 0:
+        colinear = wp.where(is_colinear(e0, e1, eps), 1, 0)
+    elif edge == 1:
+        colinear = wp.where(is_colinear(e1, e2, eps), 1, 0)
+    else:
+        colinear = wp.where(is_colinear(e2, e0, eps), 1, 0)
+    return wp.vec2i(colinear, edge)
+
+
+@wp.func
+def hm_is_flat(m: HalfedgeMesh, tri: wp.int32, normal: wp.vec3d, eps: wp.float64) -> wp.bool:
+    # ``IsFlat``: the triangle has no area within half ``eps`` along ``normal``'s projection.
+    a = project(normal, m.pos[m.start[3 * tri]])
+    b = project(normal, m.pos[m.start[3 * tri + 1]])
+    c = project(normal, m.pos[m.start[3 * tri + 2]])
+    return kernel_polyline.ccw(a, b, c, eps / wp.float64(2.0)) == 0
+
+
+@wp.func
+def hm_set_tri(m: HalfedgeMesh, tri: wp.int32, a: wp.int32, b: wp.int32, c: wp.int32) -> None:
+    m.start[3 * tri] = a
+    m.start[3 * tri + 1] = b
+    m.start[3 * tri + 2] = c
+
+
+@wp.func
+def hm_split_quad(m: HalfedgeMesh, edge: wp.int32, next_diag: wp.bool, eps: wp.float64) -> wp.bool:
+    # ``SplitQuad``: a new vertex along ``edge`` nearest the centre of the quad's far side; the
+    # quad becomes three triangles fanned around it and the triangle across ``edge`` two. Returns
+    # whether it split (not where the result would stay degenerate, nor past the capacity).
+    pair = m.pair[edge]
+    next0 = halfedge_next(edge)
+    prev0 = halfedge_next(next0)
+    dp = m.pair[prev0]
+    if next_diag:
+        dp = m.pair[next0]
+    h1 = halfedge_next(dp)
+    if next_diag:
+        h1 = halfedge_next(halfedge_next(dp))
+    next_p0 = halfedge_next(pair)
+    prev_p0 = halfedge_next(next_p0)
+    edge_start = m.start[edge]
+    edge_end = m.start[next0]
+    base = edge_start
+    end = m.start[prev0]
+    last = edge_end
+    nxt = hm_end(m, h1)
+    if next_diag:
+        base = m.start[prev0]
+        end = edge_end
+        last = edge_start
+        nxt = m.start[h1]
+    c = m.start[prev_p0]
+    if c == nxt:
+        return False
+    if is_colinear(m.pos[end] - m.pos[last], m.pos[nxt] - m.pos[last], eps):
+        return False
+    ps = m.pos[edge_start]
+    edge_vec = m.pos[edge_end] - ps
+    center = (m.pos[m.start[h1]] + m.pos[hm_end(m, h1)]) / wp.float64(2.0)
+    len2 = wp.dot(edge_vec, edge_vec)
+    t = wp.float64(0.5)
+    if len2 > wp.float64(0.0):
+        t = wp.clamp(wp.dot(center - ps, edge_vec) / len2, wp.float64(0.0), wp.float64(1.0))
+    one = wp.float64(1.0)
+    if t * t * len2 <= eps * eps or (one - t) * (one - t) * len2 <= eps * eps:
+        return False
+    n_h = m.sizes[0]
+    new_vert = m.sizes[1]
+    if n_h + 6 > m.sizes[2] or new_vert >= m.sizes[3]:
+        return False
+    m.pos[new_vert] = ps + t * edge_vec
+    m.sizes[1] = new_vert + 1
+    ext_c0 = m.pair[prev_p0]
+    ext_c1 = m.pair[next_p0]
+    ext_a = m.pair[next0]
+    ext_b0 = m.pair[halfedge_next(halfedge_next(dp))]
+    if next_diag:
+        ext_a = m.pair[prev0]
+        ext_b0 = m.pair[halfedge_next(dp)]
+    ext_b1 = m.pair[h1]
+    tri_a = edge // 3
+    tri_b = h1 // 3
+    tri_c = pair // 3
+    tri_n = n_h // 3
+    tri_s = tri_n + 1
+    for i in range(6):
+        m.start[n_h + i] = -1
+        m.pair[n_h + i] = -1
+    m.sizes[0] = n_h + 6
+    hm_copy_ref(m, tri_b, tri_a)
+    hm_copy_ref(m, tri_n, tri_a)
+    hm_copy_ref(m, tri_s, tri_c)
+    normal_a = m.tri_normal[tri_a]
+    normal_c = m.tri_normal[tri_c]
+    m.tri_normal[tri_b] = normal_a
+    m.tri_normal[tri_n] = normal_a
+    m.tri_normal[tri_s] = normal_c
+    hm_set_tri(m, tri_c, edge_end, new_vert, c)
+    hm_set_tri(m, tri_s, new_vert, edge_start, c)
+    hm_pair_up(m, 3 * tri_c + 2, ext_c0)
+    hm_pair_up(m, 3 * tri_s + 1, ext_c1)
+    hm_pair_up(m, 3 * tri_c + 1, 3 * tri_s + 2)
+    if next_diag:
+        hm_set_tri(m, tri_a, last, new_vert, base)
+        hm_set_tri(m, tri_b, new_vert, end, nxt)
+        hm_set_tri(m, tri_n, new_vert, nxt, base)
+        hm_pair_up(m, 3 * tri_a, 3 * tri_s)
+        hm_pair_up(m, 3 * tri_a + 1, 3 * tri_n + 2)
+        hm_pair_up(m, 3 * tri_a + 2, ext_a)
+        hm_pair_up(m, 3 * tri_b, 3 * tri_c)
+        hm_pair_up(m, 3 * tri_b + 1, ext_b0)
+        hm_pair_up(m, 3 * tri_b + 2, 3 * tri_n)
+        hm_pair_up(m, 3 * tri_n + 1, ext_b1)
+    else:
+        hm_set_tri(m, tri_a, new_vert, last, end)
+        hm_set_tri(m, tri_b, base, new_vert, nxt)
+        hm_set_tri(m, tri_n, new_vert, end, nxt)
+        hm_pair_up(m, 3 * tri_a, 3 * tri_c)
+        hm_pair_up(m, 3 * tri_a + 1, ext_a)
+        hm_pair_up(m, 3 * tri_a + 2, 3 * tri_n)
+        hm_pair_up(m, 3 * tri_b, 3 * tri_s)
+        hm_pair_up(m, 3 * tri_b + 1, 3 * tri_n + 2)
+        hm_pair_up(m, 3 * tri_b + 2, ext_b0)
+        hm_pair_up(m, 3 * tri_n + 1, ext_b1)
+    return True
+
+
+@wp.func
+def hm_push(stack: wp.array[wp.int32], top: wp.int32, tri: wp.int32) -> wp.int32:
+    # Push onto the swap stack; a full stack drops the entry (its capacity is sized not to fill).
+    if top < stack.shape[0]:
+        stack[top] = tri
+        return top + 1
+    return top
+
+
+# ``kMaxSwapsPerEdge``: guards against swap cycles between coincident triangulations.
+SWAP_LIMIT_PER_EDGE = wp.int32(255)
+
+
+@wp.func
+def hm_swap_degenerate_edges(
+    m: HalfedgeMesh,
+    eps: wp.float64,
+    near_flat_only: wp.bool,
+    swap_count: wp.array[wp.int32],
+    stack: wp.array[wp.int32],
+    near_flat: wp.array[wp.int32],
+    edges: wp.array[wp.int32],
+) -> None:
+    # ``SwapDegenerateEdges``: swap each colinear triangle's longest edge (or split the quad where
+    # the swap would leave the other triangle colinear), working the triangles off a stack.
+    n_tri = m.sizes[0] // 3
+    for h in range(m.sizes[2]):
+        swap_count[h] = 0
+    if near_flat_only:
+        for v in range(m.sizes[1]):
+            near_flat[v] = 0
+        for tri in range(n_tri):
+            if hm_valid(m, 3 * tri) and hm_is_flat(m, tri, m.tri_normal[tri], eps):
+                for i in range(3):
+                    near_flat[m.start[3 * tri + i]] = 1
+    top = wp.int32(0)
+    for tri in range(n_tri):
+        if near_flat_only:
+            if not hm_valid(m, 3 * tri):
+                continue
+            if (
+                near_flat[m.start[3 * tri]] == 0
+                and near_flat[m.start[3 * tri + 1]] == 0
+                and near_flat[m.start[3 * tri + 2]] == 0
+            ):
+                continue
+        top = hm_push(stack, top, tri)
+    splits_left = n_tri
+    while top > 0:
+        top -= 1
+        t = stack[top]
+        if not hm_valid(m, 3 * t):
+            continue
+        tri_result = hm_is_degenerate(m, t, eps)
+        if tri_result[0] == 0:
+            continue
+        edge = 3 * t + tri_result[1]
+        pair = m.pair[edge]
+        if pair < 0:
+            continue
+        slot = wp.min(edge, pair)
+        if swap_count[slot] >= SWAP_LIMIT_PER_EDGE:
+            continue
+        pair_result = hm_is_degenerate(m, pair // 3, eps)
+        if pair_result[0] != 0 and pair_result[1] != pair % 3:
+            continue
+        neighbor0 = m.pair[halfedge_next(edge)] // 3
+        neighbor1 = m.pair[halfedge_prev(edge)] // 3
+        neighbor2 = m.pair[halfedge_next(pair)] // 3
+        neighbor3 = m.pair[halfedge_prev(pair)] // 3
+        new_center = halfedge_prev(edge)
+        new_center_pair = halfedge_prev(pair)
+        p_next = m.pos[m.start[new_center]]
+        p_last = m.pos[m.start[new_center_pair]]
+        base = m.pos[m.start[edge]]
+        end = m.pos[hm_end(m, edge)]
+        if pair_result[0] == 0:
+            new_diag = p_next - p_last
+            if is_colinear(new_diag, base - p_last, eps) or is_colinear(
+                new_diag, end - p_last, eps
+            ):
+                long_edge = 3 * (pair // 3) + pair_result[1]
+                if long_edge != pair and wp.dot(p_last - base, end - p_next) < wp.float64(0.0):
+                    if splits_left == 0:
+                        continue
+                    if hm_split_quad(m, long_edge, halfedge_next(long_edge) == pair, eps):
+                        splits_left -= 1
+                        swap_count[slot] = swap_count[slot] + 1
+                        n_now = m.sizes[0] // 3
+                        top = hm_push(stack, top, t)
+                        top = hm_push(stack, top, pair // 3)
+                        top = hm_push(stack, top, n_now - 1)
+                        top = hm_push(stack, top, n_now - 2)
+                        top = hm_push(stack, top, neighbor0)
+                        top = hm_push(stack, top, neighbor1)
+                        top = hm_push(stack, top, neighbor2)
+                        top = hm_push(stack, top, neighbor3)
+                        continue
+        hm_swap_edge(
+            m,
+            wp.vec3i(edge, halfedge_next(edge), halfedge_next(halfedge_next(edge))),
+            wp.vec3i(pair, halfedge_next(pair), halfedge_next(halfedge_next(pair))),
+        )
+        swap_count[slot] = swap_count[slot] + 1
+        d = p_next - p_last
+        if wp.dot(d, d) < eps * eps:
+            hm_collapse_degenerate(m, new_center, edges)
+        top = hm_push(stack, top, t)
+        top = hm_push(stack, top, pair // 3)
+        top = hm_push(stack, top, neighbor0)
+        top = hm_push(stack, top, neighbor1)
+        top = hm_push(stack, top, neighbor2)
+        top = hm_push(stack, top, neighbor3)
+
+
+@wp.func
+def hm_collapse_short_edges(
+    m: HalfedgeMesh, eps: wp.float64, keep_new_verts: wp.bool, edges: wp.array[wp.int32]
+) -> None:
+    # ``collapseShortEdges``: every live edge no longer than ``eps`` collapses, toward its greater
+    # vertex with ``keep_new_verts`` (forward halfedges) and toward its lesser one without.
+    n_h = m.sizes[0]
+    for edge in range(n_h):
+        if not hm_valid(m, edge):
+            continue
+        d = m.pos[hm_end(m, edge)] - m.pos[m.start[edge]]
+        if wp.dot(d, d) > eps * eps:
+            continue
+        forward = m.start[edge] < hm_end(m, edge)
+        if forward == keep_new_verts:
+            hm_collapse_degenerate(m, edge, edges)
+        else:
+            hm_collapse_degenerate(m, m.pair[edge], edges)
+
+
+@wp.func
+def hm_replace_flat_normals(m: HalfedgeMesh, eps: wp.float64) -> None:
+    # ``replaceFlatNormals``: a triangle flat along its face normal but not along its own normal
+    # takes its own.
+    for tri in range(m.sizes[0] // 3):
+        if not hm_valid(m, 3 * tri) or not hm_is_flat(m, tri, m.tri_normal[tri], eps):
+            continue
+        v0 = m.pos[m.start[3 * tri]]
+        normal = safe_normalize(
+            wp.cross(m.pos[m.start[3 * tri + 1]] - v0, m.pos[m.start[3 * tri + 2]] - v0)
+        )
+        nonzero = normal[0] != wp.float64(0.0) or normal[1] != wp.float64(0.0)
+        if (nonzero or normal[2] != wp.float64(0.0)) and not hm_is_flat(m, tri, normal, eps):
+            m.tri_normal[tri] = normal
+
+
+@wp.kernel
+def remove_degenerates(
+    m: HalfedgeMesh,
+    eps: wp.float64,
+    colinear: wp.int32,
+    swap_count: wp.array[wp.int32],
+    stack: wp.array[wp.int32],
+    near_flat: wp.array[wp.int32],
+    edges: wp.array[wp.int32],
+) -> None:
+    # ``RemoveDegenerates`` after ``CleanupTopology``, one thread: short edges collapse keeping
+    # the new vertices, colinear triangles swap, colinear edges collapse (unless ``colinear`` is
+    # zero), short edges collapse keeping the old vertices, and the triangles still flat swap
+    # again, their normals replaced around it.
+    hm_collapse_short_edges(m, eps, True, edges)
+    hm_swap_degenerate_edges(m, eps, False, swap_count, stack, near_flat, edges)
+    if colinear != 0:
+        edge = wp.int32(0)
+        while edge < m.sizes[0]:
+            if hm_valid(m, edge) and hm_colinear(m, edge, eps):
+                hm_collapse_degenerate(m, edge, edges)
+            edge += 1
+    hm_collapse_short_edges(m, eps, False, edges)
+    hm_replace_flat_normals(m, eps)
+    hm_swap_degenerate_edges(m, eps, True, swap_count, stack, near_flat, edges)
+    hm_replace_flat_normals(m, eps)
+
+
+@wp.kernel
+def flag_degenerate_work(
+    m: HalfedgeMesh, eps: wp.float64, colinear: wp.int32, out_found: wp.array[wp.int32]
+) -> None:
+    # Whether ``remove_degenerates`` has anything to do: a short or colinear edge, or a colinear
+    # or flat triangle. Without one every pass of it leaves the mesh as it is.
+    edge = wp.int32(wp.tid())
+    if not hm_valid(m, edge):
+        return
+    d = m.pos[hm_end(m, edge)] - m.pos[m.start[edge]]
+    found = wp.dot(d, d) <= eps * eps
+    if not found and colinear != 0:
+        found = hm_colinear(m, edge, eps)
+    if not found and edge % 3 == 0:
+        tri = edge // 3
+        found = hm_is_degenerate(m, tri, eps)[0] != 0 or hm_is_flat(m, tri, m.tri_normal[tri], eps)
+    if found:
+        out_found[0] = 1
 
 
 # -- the simplified result -------------------------------------------------------------------------

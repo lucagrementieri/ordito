@@ -43,7 +43,7 @@ def run(device: str) -> dict[str, Any]:
     ends = wp.array(2.0 * targets, dtype=wp.vec3, device=device)  # well beyond the surface
     starts = wp.zeros(len(targets), dtype=wp.vec3, device=device)  # the centre
 
-    _, _, points, _, offsets = od.ray.segment_hits(vertices, faces, starts, ends)
+    _, _, points, _, _, offsets = od.ray.segment_hits(vertices, faces, starts, ends)
     counts = np.diff(offsets.numpy())
     print(f"{len(targets)} segments through vertices and edge midpoints")
     print(f"segment_hits: crossings per segment {sorted(set(counts.tolist()))}")

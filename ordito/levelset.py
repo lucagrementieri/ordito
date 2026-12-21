@@ -57,7 +57,9 @@ from ordito._common import (
     scatter_normal_sums,
 )
 from ordito._solid import (
+    RELATIVE_PRECISION,
     Solid,
+    box_scale,
     compacted,
     empty_solid,
     halfedge_mesh,
@@ -75,7 +77,6 @@ from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels.algorithms import dual_marching_cubes as kernel_dmc
 from ordito.kernels.algorithms import marching_cubes_33 as kernel_mc33
-from ordito.kernels.algorithms import solid as kernel_solid
 
 # Bounds on the automatic ``voxel_size``, both expressed as a sample count across a span, and both
 # load-bearing rather than defensive. The spans differ, which is the part to read carefully: the
@@ -1600,9 +1601,12 @@ def function_level_set(
         A ``@wp.func`` (or Warp builtin) taking a ``wp.vec3d`` point and returning its
         ``wp.float64`` value, positive inside. It need not be a true distance, nor continuous.
     bounds
-        ``(6,)`` the box sampled: its lower corner, then its upper corner.
+        ``(6,)`` the box sampled: its lower corner, then its upper corner. A box flat along an
+        axis, or the bounds of nothing (``inf`` three times, then ``-inf`` three times), gives
+        an empty result.
     edge_length
-        The grid spacing to aim for, and about the longest edge of the result.
+        The grid spacing to aim for, and about the longest edge of the result. An axis shorter
+        than it still takes one grid interval.
     level
         The value whose surface is extracted: positive insets the surface, negative outsets it.
     tolerance
@@ -1622,9 +1626,9 @@ def function_level_set(
     Raises
     ------
     ValueError
-        If ``bounds`` is not six finite values with the upper corner above the lower one, or
-        ``edge_length`` is not positive and finite, or the grid has fewer than two points along
-        an axis or is too large to index.
+        If ``edge_length`` is not positive and finite, or ``bounds`` is not six finite values
+        with the upper corner not below the lower one (the bounds of nothing aside), or the grid
+        is too large to index.
 
     See Also
     --------
@@ -1653,20 +1657,24 @@ def function_level_set(
     device = wp.get_device(device)
     box = [float(x) for x in bounds]
     edge = float(edge_length)
+    if not (edge > 0.0 and math.isfinite(edge)):
+        raise ValueError(f"edge_length must be positive and finite, got {edge_length}")
+    # The bounds of nothing (every lower coordinate infinite, every upper one minus infinite).
+    if box == [math.inf] * 3 + [-math.inf] * 3:
+        return mesh_from_solid(empty_solid(device), device)
     if len(box) != 6 or not all(math.isfinite(x) for x in box):
         raise ValueError("bounds must be six finite values: lower corner, then upper corner")
     if any(box[3 + k] < box[k] for k in range(3)):
         raise ValueError("bounds' upper corner must not lie below its lower corner")
-    if not (edge > 0.0 and math.isfinite(edge)):
-        raise ValueError(f"edge_length must be positive and finite, got {edge_length}")
     # The grid, sized as ``CreateLevelSet`` sizes it, in its ``float64`` operation order.
     dim = [box[3 + k] - box[k] for k in range(3)]
     size_d = [d / edge + 1.0 for d in dim]
     if max(size_d) > (1 << 28):
         raise ValueError("the grid is too large: raise edge_length or shrink bounds")
-    size = tuple(int(x) for x in size_d)
-    if min(size) < 2:
-        raise ValueError("the grid needs two points along each axis: lower edge_length")
+    # A flat box holds no volume, so no surface; any other axis keeps both of its ends.
+    if min(dim) == 0.0:
+        return mesh_from_solid(empty_solid(device), device)
+    size = tuple(max(int(x), 2) for x in size_d)
     spacing = tuple(dim[k] / float(size[k] - 1) for k in range(3))
     pw = tuple(_ceil_log2(n + 2 + 1) for n in size)
     if 1 + sum(pw) + 3 > 64 or 1 + sum(pw) > 30:
@@ -1757,11 +1765,12 @@ def _solid_level_set(
     entry_moved = _launch.empty(n_entries, dtype=wp.int32, device=device)
     entry_distance = _launch.empty(n_entries, dtype=wp.float64, device=device)
     moved_positions = _launch.empty(max(n_moved, 1), dtype=wp.vec3d, device=device)
+    moved_keys = _launch.empty(max(n_moved, 1), dtype=wp.uint64, device=device)
     _launch.launch(
         kernel_levelset.level_set_number_moved,
         dim=n_entries,
         inputs=[moved_offsets, entry_keys, voxels, pw, moved_pos_dense],
-        outputs=[entry_moved, entry_distance, edge_verts, moved_positions],
+        outputs=[entry_moved, entry_distance, edge_verts, moved_positions, moved_keys],
         device=device,
     )
     table_size = _level_set_table_size(grid, n_entries, moved_offsets, moved_positions)
@@ -1790,8 +1799,10 @@ def _solid_level_set(
     n_edge = scan_count(vert_counts)
     n_vertices = n_moved + n_edge
     positions = _launch.empty(max(n_vertices, 1), dtype=wp.vec3d, device=device)
+    vertex_keys = _launch.empty(max(n_vertices, 1), dtype=wp.uint64, device=device)
     if n_moved > 0:
         _launch.copy(positions, moved_positions, count=n_moved)
+        _launch.copy(vertex_keys, moved_keys, count=n_moved)
     _launch.launch(
         edge_kernel,
         dim=table_size,
@@ -1811,7 +1822,7 @@ def _solid_level_set(
             level,
             tol,
         ],
-        outputs=[edge_verts, positions],
+        outputs=[edge_verts, positions, vertex_keys],
         device=device,
     )
     tri_offsets, tri_counts = offsets_buffer(table_size, device)
@@ -1835,7 +1846,12 @@ def _solid_level_set(
         outputs=[tris],
         device=device,
     )
-    return _level_set_solid(_launch.view(positions, 0, n_vertices), tris, device)
+    return _level_set_solid(
+        _launch.view(positions, 0, n_vertices),
+        _launch.view(vertex_keys, 0, n_vertices),
+        tris,
+        device,
+    )
 
 
 def _level_set_table_size(
@@ -1871,17 +1887,35 @@ def _level_set_table_size(
 
 
 def _level_set_solid(
-    positions: wp.array[wp.vec3d], tris: wp.array[wp.vec3i], device: wp.Device
+    positions: wp.array[wp.vec3d],
+    vertex_keys: wp.array[wp.uint64],
+    tris: wp.array[wp.vec3i],
+    device: wp.Device,
 ) -> Solid:
     """
     Finish the level set's triangles as ``CreateLevelSet`` does.
 
-    ``CreateHalfedges`` (opposed triangle pairs dropped, each edge's k-th backward halfedge
-    paired with its k-th forward one), ``CleanupTopology`` (pinched vertices split, duplicate
-    edges removed), ``RemoveUnreferencedVerts``, then the shape layout.
+    The vertices sorted by their keys (grid point, then edge) and the triangles, each turned to
+    start at its least vertex, sorted by their vertices, so that the order follows from the
+    grid alone; then ``CreateHalfedges`` (opposed triangle pairs dropped, each edge's k-th
+    backward halfedge paired with its k-th forward one), ``CleanupTopology`` (pinched vertices
+    split, duplicate edges removed), ``RemoveUnreferencedVerts``, then the shape layout.
     """
-    # Host readback: the pairing is a sort of the halfedges' edges on the host.
-    tris_np = _without_opposed_triangles(read_array(tris).astype(np.int64).reshape(-1, 3))
+    # Host readback: the keys' sort and the pairing (a sort of the halfedges' edges) run on the
+    # host; the keys are distinct, so no sort needs to be stable.
+    new_to_old = np.argsort(read_array(vertex_keys)).astype(np.int32)
+    old_to_new = np.empty_like(new_to_old)
+    old_to_new[new_to_old] = np.arange(len(new_to_old), dtype=np.int32)
+    positions = cast(
+        wp.array[wp.vec3d],
+        od.array.gather(positions, _launch.array(new_to_old, dtype=wp.int32, device=device)),
+    )
+    renumbered = old_to_new[read_array(tris).reshape(-1, 3)].astype(np.int64)
+    first = np.argmin(renumbered, axis=1)
+    rows = np.arange(len(renumbered))[:, None]
+    turned = renumbered[rows, (first[:, None] + np.arange(3)) % 3]
+    ordered = turned[np.lexsort((turned[:, 2], turned[:, 1], turned[:, 0]))]
+    tris_np = _without_opposed_triangles(ordered)
     n_tris = len(tris_np)
     starts = tris_np.reshape(-1)
     ends = tris_np[:, [1, 2, 0]].reshape(-1)
@@ -1923,7 +1957,8 @@ def _level_set_solid(
         return empty_solid(device)
     kept_positions, faces = kept[0], kept[1]
     lower, upper = positions_box(kept_positions)
-    epsilon = kernel_solid.PRECISION * max(abs(x) for x in (*lower, *upper))
+    # A level set's precision is Manifold's default relative one (``CalculateBBox``).
+    epsilon = RELATIVE_PRECISION * box_scale(lower, upper)
     return solid_from_positions(
         kept_positions, faces, 0, epsilon, epsilon, lower, upper, "level set", sort_first=True
     )

@@ -2658,8 +2658,9 @@ def test_triangulate_polygons_matches_manifold3d(
     """
     The triangles of a region of loops are ``manifold3d.triangulate``'s, in its order.
 
-    Class A, array for array: the same ear clipper (keyholed holes, the sharpest valid ear first)
-    and, where every loop is convex and that is allowed, the same alternating fan. Both entry
+    Class A, array for array: the same ear clipper (keyholed holes, the valid ear with the
+    shortest open side first) and, where every loop is convex and that is allowed, the same ring
+    halving (every other vertex clipped a pass). Both entry
     points, the list and the packed loops. The reference is non-vacuous: it has triangles.
     """
     polygons_np = _POLYGON_SETS[case]

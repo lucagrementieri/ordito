@@ -228,7 +228,7 @@ def test_corner_normals_match_manifold3d(
     )
     creases = od.seams.crease_edges(vertices, faces, angle)
     normals = od.triangles.corner_normals(vertices, faces, creases, weighting="angle")
-    split = mesh_m3.calculate_normals(0, angle).to_mesh()
+    split = mesh_m3.calculate_normals(angle).to_mesh()
     corners_m3 = np.array(split.vert_properties)[np.array(split.tri_verts).reshape(-1), 3:6]
     assert np.allclose(normals.numpy().reshape(-1, 3), corners_m3, rtol=0.0, atol=1e-6)
 

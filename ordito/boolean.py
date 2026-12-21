@@ -12,16 +12,18 @@ and [`trim_by_plane`][ordito.boolean.trim_by_plane] cut a solid into capped part
 Boolean this module ports: the same meshes, vertex and triangle order included.
 
 Each input is cleaned first, as Manifold cleans a mesh it builds a solid from: a triangle naming
-one vertex twice is dropped, a vertex where two fans of faces meet is split, edges shorter than
-the mesh's precision are collapsed, degenerate triangles' long edges are swapped and unused
-vertices are dropped. A clean mesh is left as it is; a scan with degenerate triangles is repaired
-the way Manifold repairs it, so the answers agree on the raw scan.
+one vertex twice is dropped, a vertex where two fans of faces meet is split, an edge shared by
+more than two faces is separated and unused vertices are dropped. Degenerate triangles are kept
+until a result is cleaned: edges shorter than its precision (its size times ``2**-23``) are
+collapsed and degenerate triangles' long edges swapped, the way Manifold cleans its results, so
+the answers agree on a raw scan too.
 
 Every crossing of an edge of one mesh with a face of the other, and every vertex's winding number
-with respect to the other mesh, is decided exactly from the ``float32`` coordinates. Ties --
-surfaces that touch, overlap in a plane or coincide -- are broken by one consistent symbolic
-perturbation, so the result is closed and manifold whatever the inputs' relative position, and
-the slivers such contacts leave are collapsed afterwards.
+with respect to the other mesh, is decided from the ``float32`` coordinates. Ties -- coordinates
+within the smaller mesh precision, where surfaces touch, overlap in a plane or coincide -- are
+broken by one consistent small displacement of both meshes, so the result is closed and
+manifold whatever the inputs' relative position, and the slivers such contacts leave are
+collapsed afterwards.
 """
 
 from __future__ import annotations
@@ -48,19 +50,23 @@ from ordito._common import (
 )
 from ordito._solid import (
     FLOAT32_EPSILON,
+    RELATIVE_PRECISION,
     Solid,
+    box_scale,
     empty_solid,
     finish_solid,
     halfedge_mesh,
-    halfedge_mesh_from_solid,
     mesh_from_solid,
-    simplify_topology,
+    positions_box,
+    remove_degenerates,
     solid_from_mesh,
     solid_from_positions,
+    sorted_solid,
 )
 from ordito.halfedge import halfedge_twins
 from ordito.kernels import boolean as kernel_boolean
 from ordito.kernels import polyline as kernel_polyline
+from ordito.kernels import predicates as kernel_predicates
 from ordito.kernels.algorithms import solid as kernel_solid
 
 _Operation = Literal["union", "intersection", "difference"]
@@ -107,12 +113,12 @@ def union(
     vertices_b, faces_b
         ``(n_vertices_b,)`` and ``(3 * n_faces_b,)`` second closed, consistently wound mesh.
     collapse_collinear
-        Whether a crossing vertex whose surrounding triangles lie in at most two planes -- one
-        on a straight crease or inside a flat face -- is collapsed into a neighbour, as Manifold
-        does. ``False`` keeps every vertex of the two surfaces' arrangement but those closer than
-        the solids' tolerance: the vertices an exact-arithmetic Boolean such as libigl's CGAL
-        one returns. Only flat regions crossed along straight lines have such vertices; on
-        curved inputs both settings give the same mesh.
+        Whether a vertex that collapses into a neighbour without moving the surface by more than
+        the result's precision -- one inside a flat face or on a straight crease -- is collapsed,
+        as Manifold does. ``False`` keeps every vertex of the two surfaces' arrangement but those
+        closer than the result's precision: the vertices an exact-arithmetic Boolean such as
+        libigl's CGAL one returns. Only flat regions crossed along straight lines have such
+        vertices; on curved inputs both settings give the same mesh.
 
     Returns
     -------
@@ -138,8 +144,8 @@ def union(
     Notes
     -----
     A port of the Boolean of Manifold (https://github.com/elalish/manifold, Apache-2.0), the
-    engine [`trimesh.boolean.union`][] calls by default: the same exact predicates and symbolic
-    perturbation, the same polygon triangulation and the same topology cleanup, so on the same
+    engine [`trimesh.boolean.union`][] calls by default: the same predicates and tie-breaking
+    displacement, the same polygon triangulation and the same topology cleanup, so on the same
     ``float32`` inputs the two return the same mesh up to vertex numbering and face order. The
     inputs are cleaned as Manifold cleans the meshes it builds its solids from (see
     [`ordito.boolean`][ordito.boolean]), so this holds for inputs with degenerate triangles too.
@@ -180,12 +186,12 @@ def intersection(
     vertices_b, faces_b
         ``(n_vertices_b,)`` and ``(3 * n_faces_b,)`` second closed, consistently wound mesh.
     collapse_collinear
-        Whether a crossing vertex whose surrounding triangles lie in at most two planes -- one
-        on a straight crease or inside a flat face -- is collapsed into a neighbour, as Manifold
-        does. ``False`` keeps every vertex of the two surfaces' arrangement but those closer than
-        the solids' tolerance: the vertices an exact-arithmetic Boolean such as libigl's CGAL
-        one returns. Only flat regions crossed along straight lines have such vertices; on
-        curved inputs both settings give the same mesh.
+        Whether a vertex that collapses into a neighbour without moving the surface by more than
+        the result's precision -- one inside a flat face or on a straight crease -- is collapsed,
+        as Manifold does. ``False`` keeps every vertex of the two surfaces' arrangement but those
+        closer than the result's precision: the vertices an exact-arithmetic Boolean such as
+        libigl's CGAL one returns. Only flat regions crossed along straight lines have such
+        vertices; on curved inputs both settings give the same mesh.
 
     Returns
     -------
@@ -250,12 +256,12 @@ def difference(
     vertices_b, faces_b
         ``(n_vertices_b,)`` and ``(3 * n_faces_b,)`` closed, consistently wound mesh to remove.
     collapse_collinear
-        Whether a crossing vertex whose surrounding triangles lie in at most two planes -- one
-        on a straight crease or inside a flat face -- is collapsed into a neighbour, as Manifold
-        does. ``False`` keeps every vertex of the two surfaces' arrangement but those closer than
-        the solids' tolerance: the vertices an exact-arithmetic Boolean such as libigl's CGAL
-        one returns. Only flat regions crossed along straight lines have such vertices; on
-        curved inputs both settings give the same mesh.
+        Whether a vertex that collapses into a neighbour without moving the surface by more than
+        the result's precision -- one inside a flat face or on a straight crease -- is collapsed,
+        as Manifold does. ``False`` keeps every vertex of the two surfaces' arrangement but those
+        closer than the result's precision: the vertices an exact-arithmetic Boolean such as
+        libigl's CGAL one returns. Only flat regions crossed along straight lines have such
+        vertices; on curved inputs both settings give the same mesh.
 
     Returns
     -------
@@ -363,8 +369,9 @@ def split_by_mesh(
         vertices_a=vertices_a, faces_a=faces_a, vertices_b=vertices_b, faces_b=faces_b
     )
     device = vertices_a.device
+    # A mesh is untracked (``originalID`` 0): both operands carry mesh id 0.
     p = solid_from_mesh(vertices_a, faces_a, 0, "a")
-    q = solid_from_mesh(vertices_b, faces_b, 1, "b")
+    q = solid_from_mesh(vertices_b, faces_b, 0, "b")
     inside, outside = _solid_split(p, q)
     return mesh_from_solid(inside, device), mesh_from_solid(outside, device)
 
@@ -432,11 +439,19 @@ def split_by_plane(
     """
     require_same_device(vertices=vertices, faces=faces)
     device = vertices.device
+    unit = _unit_normal(normal)
     solid = solid_from_mesh(vertices, faces, 0, "")
     if solid.is_empty:
         empty = mesh_from_solid(solid, device)
         return empty, mesh_from_solid(solid, device)
-    above, below = _solid_split(solid, _halfspace_solid(solid, normal, origin_offset, 1))
+    side = _box_plane_side(solid, unit, float(origin_offset))
+    if side != 0:
+        # The whole mesh lies on one side: no Boolean, the solid as built.
+        whole = mesh_from_solid(solid, device)
+        nothing = mesh_from_solid(empty_solid(device), device)
+        return (whole, nothing) if side > 0 else (nothing, whole)
+    halfspace = _halfspace_solid(solid, normal, origin_offset, 0)
+    above, below = _solid_split(solid, halfspace)
     return mesh_from_solid(above, device), mesh_from_solid(below, device)
 
 
@@ -495,10 +510,16 @@ def trim_by_plane(
     """
     require_same_device(vertices=vertices, faces=faces)
     device = vertices.device
+    unit = _unit_normal(normal)
     solid = solid_from_mesh(vertices, faces, 0, "")
     if solid.is_empty:
         return mesh_from_solid(solid, device)
-    halfspace = _halfspace_solid(solid, normal, origin_offset, 1)
+    side = _box_plane_side(solid, unit, float(origin_offset))
+    if side < 0:
+        return mesh_from_solid(empty_solid(device), device)
+    if side > 0:
+        return mesh_from_solid(solid, device)
+    halfspace = _halfspace_solid(solid, normal, origin_offset, 0)
     return mesh_from_solid(_solid_boolean(solid, halfspace, "intersection"), device)
 
 
@@ -676,12 +697,13 @@ def difference_all(
 
 
 class _Operand(NamedTuple):
-    """A solid with its halfedge pairing and face tree, ready for the crossing passes."""
+    """A solid with its halfedge pairing, face tree and tie directions, ready for the crossings."""
 
     solid: Solid
     mates: wp.array[wp.int32]
     first_halfedge: wp.array[wp.int32]
     bvh: wp.Bvh
+    directions: wp.array[wp.vec3d]
 
 
 class _Crossings(NamedTuple):
@@ -690,6 +712,7 @@ class _Crossings(NamedTuple):
     p: _Operand
     q: _Operand
     expand: int
+    tol: float
     n12: int
     n21: int
     run_offsets_p: wp.array[wp.int32]
@@ -727,8 +750,9 @@ def _boolean(
     require_same_device(
         vertices_a=vertices_a, faces_a=faces_a, vertices_b=vertices_b, faces_b=faces_b
     )
+    # A mesh is untracked (``originalID`` 0): both operands carry mesh id 0.
     p = solid_from_mesh(vertices_a, faces_a, 0, "a")
-    q = solid_from_mesh(vertices_b, faces_b, 1, "b")
+    q = solid_from_mesh(vertices_b, faces_b, 0, "b")
     if operation == "union":
         # ``a + b`` is a two-child ``BatchUnion``: meshes whose boxes are apart are composed.
         return mesh_from_solid(
@@ -766,7 +790,7 @@ def _batch_solids(
     require_same_device(meshes=[array for mesh in meshes for array in mesh])
     device = wp.get_device(meshes[0][0].device)
     solids = [
-        solid_from_mesh(vertices, faces, index, str(index))
+        solid_from_mesh(vertices, faces, 0, str(index))
         for index, (vertices, faces) in enumerate(meshes)
     ]
     return solids, device
@@ -776,18 +800,22 @@ def _batch_union(children: list[Solid], *, collapse_collinear: bool = True) -> S
     """
     ``BatchUnion``: compose the meshes whose boxes are pairwise apart, then unite the groups.
 
-    Each mesh joins the first group none of whose boxes it touches (``Box::DoesOverlap``,
-    closed); a group of several is joined by ``Compose``, and the groups go to
-    ``BatchBoolean``. Manifold works through its children a thousand at a time from the back.
+    Each mesh joins the first group none of whose boxes it touches within the pair's smaller
+    ``epsilon`` (``Box::DoesOverlap``, closed); a group of several is joined by ``Compose``, and
+    the groups go to ``BatchBoolean``. Manifold works through its children a thousand at a time
+    from the back.
     """
     children = list(children)
     while len(children) > 1:
         start = max(len(children) - _MAX_UNION_SIZE, 0)
         boxes = [(child.lower, child.upper) for child in children[start:]]
+        epsilons = [RELATIVE_PRECISION * box_scale(*box) for box in boxes]
         groups: list[list[int]] = []
         for i, box in enumerate(boxes):
             for group in groups:
-                if not any(_boxes_overlap(box, boxes[j]) for j in group):
+                if not any(
+                    _boxes_overlap(box, boxes[j], min(epsilons[i], epsilons[j])) for j in group
+                ):
                     group.append(i)
                     break
             else:
@@ -809,19 +837,20 @@ def _batch_union(children: list[Solid], *, collapse_collinear: bool = True) -> S
 def _boxes_overlap(
     a: tuple[tuple[float, float, float], tuple[float, float, float]],
     b: tuple[tuple[float, float, float], tuple[float, float, float]],
+    tol: float,
 ) -> bool:
-    """``Box::DoesOverlap``: whether two closed boxes share a point."""
-    return all(a[0][i] <= b[1][i] and a[1][i] >= b[0][i] for i in range(3))
+    """``Box::DoesOverlap`` of ``a`` grown by ``tol``: whether the closed boxes share a point."""
+    return all(a[0][i] - tol <= b[1][i] and a[1][i] + tol >= b[0][i] for i in range(3))
 
 
 def _batch_boolean(
     results: list[Solid], operation: _Operation, *, collapse_collinear: bool = True
 ) -> Solid:
     """
-    ``BatchBoolean``: combine pairwise, the two with the most vertices first, four pairs a round.
+    ``BatchBoolean``: combine pairwise, the two with the fewest vertices first, four pairs a round.
 
-    Manifold's heap pops the largest by ``(vertex count, insertion number)``; each round pairs up
-    to four times and returns its results, numbered on, together.
+    Manifold's heap pops the fewest vertices first, the latest inserted among equal counts; each
+    round pairs up to four times and returns its results, numbered on, together.
     """
     if len(results) == 1:
         return results[0]
@@ -829,7 +858,7 @@ def _batch_boolean(
         return _solid_boolean(
             results[0], results[1], operation, collapse_collinear=collapse_collinear
         )
-    heap = [(-solid.n_vertices, -serial, serial, solid) for serial, solid in enumerate(results)]
+    heap = [(solid.n_vertices, -serial, serial, solid) for serial, solid in enumerate(results)]
     heapq.heapify(heap)
     next_serial = len(results)
     while len(heap) > 1:
@@ -840,7 +869,7 @@ def _batch_boolean(
             a = heapq.heappop(heap)[3]
             b = heapq.heappop(heap)[3]
             result = _solid_boolean(a, b, operation, collapse_collinear=collapse_collinear)
-            done.append((-result.n_vertices, -next_serial, next_serial, result))
+            done.append((result.n_vertices, -next_serial, next_serial, result))
             next_serial += 1
         for item in done:
             heapq.heappush(heap, item)
@@ -851,7 +880,8 @@ def _compose(solids: list[Solid]) -> Solid:
     """
     ``CsgLeafNode::Compose``: meshes known apart, joined into one solid.
 
-    Their vertices, faces and references concatenated, ``RemoveDegenerates``, ``SortGeometry``.
+    Their vertices, faces and references concatenated, each node's mesh ids moved past the nodes
+    before it, then ``SortGeometry`` in the union of their boxes, whose scale sets ``epsilon``.
     """
     device = solids[0].positions.device
     positions = _concatenate([solid.positions for solid in solids], wp.vec3d, device)
@@ -864,31 +894,28 @@ def _compose(solids: list[Solid]) -> Solid:
         wp.int32,
         device,
     )
-    face_normals = _concatenate([solid.face_normals for solid in solids], wp.vec3d, device)
-    face_mesh = _concatenate([solid.face_mesh for solid in solids], wp.int32, device)
-    face_coplanar = _concatenate([solid.face_coplanar for solid in solids], wp.int32, device)
-    epsilon = max(max(solid.epsilon, kernel_solid.PRECISION * solid.scale) for solid in solids)
-    tolerance = max(solid.tolerance for solid in solids)
+    # Node i's mesh ids, the untracked 0 included, move by i times an id past every node's.
+    stride = max(solid.max_mesh for solid in solids) + 1
+    face_mesh = _concatenate(
+        [_offset_faces(solid.face_mesh, i * stride) for i, solid in enumerate(solids)],
+        wp.int32,
+        device,
+    )
     lower = tuple(min(solid.lower[i] for solid in solids) for i in range(3))
     upper = tuple(max(solid.upper[i] for solid in solids) for i in range(3))
-    combined = Solid(
+    box = ((lower[0], lower[1], lower[2]), (upper[0], upper[1], upper[2]))
+    epsilon = RELATIVE_PRECISION * box_scale(*box)
+    return sorted_solid(
         positions,
         faces,
-        face_normals,
         _concatenate([solid.vertex_normals for solid in solids], wp.vec3d, device),
+        _concatenate([solid.face_normals for solid in solids], wp.vec3d, device),
         face_mesh,
-        face_coplanar,
+        _concatenate([solid.face_coplanar for solid in solids], wp.int32, device),
         epsilon,
-        tolerance,
-        (lower[0], lower[1], lower[2]),
-        (upper[0], upper[1], upper[2]),
-    )
-    mesh = halfedge_mesh_from_solid(combined)
-    sizes = simplify_topology(
-        mesh, (faces.size, combined.n_vertices), 0, epsilon, tolerance, device, colinear=False
-    )
-    # ``Compose`` sorts in the union of its parts' boxes, never recalculated.
-    return finish_solid(mesh, sizes, epsilon, tolerance, device, (combined.lower, combined.upper))
+        epsilon,
+        *box,
+    )._replace(max_mesh=(len(solids) - 1) * stride + stride - 1)
 
 
 def _concatenate(arrays: list[odt.ArrayNd], dtype: object, device: wp.DeviceLike) -> odt.ArrayNd:
@@ -955,32 +982,48 @@ def _operand(solid: Solid) -> _Operand:
         outputs=[lowers, uppers, first_halfedge, _launch.zeros(1, dtype=wp.int32, device=device)],
         device=device,
     )
-    return _Operand(solid, twins, first_halfedge, wp.Bvh(lowers, uppers))
+    directions = _launch.empty(solid.n_vertices, dtype=wp.vec3d, device=device)
+    _launch.launch(
+        kernel_solid.tie_displacements,
+        dim=solid.n_vertices,
+        inputs=[solid.faces, twins, solid.face_normals, solid.vertex_normals, first_halfedge],
+        outputs=[directions],
+        device=device,
+    )
+    return _Operand(solid, twins, first_halfedge, wp.Bvh(lowers, uppers), directions)
 
 
 def _boolean3(p: _Operand, q: _Operand, expand: int) -> _Crossings:
-    """``Boolean3``: the edge-face crossings both ways and the vertices' winding numbers."""
+    """
+    ``Boolean3``: the edge-face crossings both ways and the vertices' winding numbers.
+
+    Coordinates within ``tol``, the smaller operand's ``epsilon`` (``TieTol``), are ties, decided
+    by the operands' moves (``Moved::P``, ``Moved::Q``).
+    """
     device = p.solid.positions.device
     scale = max(p.solid.scale, q.solid.scale)
+    tol = min(p.solid.epsilon, q.solid.epsilon)
     # The face trees' query boxes are padded by a few float32 ulps of the scene: a superset of the
-    # candidates the exact predicates then decide.
-    pad = max(scale, 1.0) * 4.0 * FLOAT32_EPSILON
-    run_offsets_p, n12, pairs_p = _count_crossings(p, q, pad, expand, forward=True)
-    run_offsets_q, n21, pairs_q = _count_crossings(q, p, pad, expand, forward=False)
+    # candidates the exact predicates then decide, which reach twice ``tol`` beyond an edge.
+    pad = max(max(scale, 1.0) * 4.0 * FLOAT32_EPSILON, 4.0 * tol)
+    moved = (_tie_operand(p, tol, expand, is_p=True), _tie_operand(q, tol, expand, is_p=False))
+    run_offsets_p, n12, pairs_p = _count_crossings(p, q, pad, tol, moved, forward=True)
+    run_offsets_q, n21, pairs_q = _count_crossings(q, p, pad, tol, moved, forward=False)
     size = max(n12 + n21, 1)
     record_edge = _launch.empty(size, dtype=wp.int32, device=device)
     record_face = _launch.empty(size, dtype=wp.int32, device=device)
     record_crossing = _launch.empty(size, dtype=wp.int32, device=device)
     record_point = _launch.empty(size, dtype=wp.vec3d, device=device)
     records = [record_edge, record_face, record_crossing, record_point]
-    _write_crossings(p, q, pad, expand, True, run_offsets_p, pairs_p, 0, records)
-    _write_crossings(q, p, pad, expand, False, run_offsets_q, pairs_q, n12, records)
-    broken_p, labels_p, windings_p = _windings(p, q, record_edge, 0, n12, pad, expand, True)
-    broken_q, labels_q, windings_q = _windings(q, p, record_edge, n12, n21, pad, expand, False)
+    _write_crossings(p, q, pad, tol, moved, True, run_offsets_p, pairs_p, 0, records)
+    _write_crossings(q, p, pad, tol, moved, False, run_offsets_q, pairs_q, n12, records)
+    broken_p, labels_p, windings_p = _windings(p, q, record_edge, 0, n12, pad, tol, moved, True)
+    broken_q, labels_q, windings_q = _windings(q, p, record_edge, n12, n21, pad, tol, moved, False)
     return _Crossings(
         p,
         q,
         expand,
+        tol,
         n12,
         n21,
         run_offsets_p,
@@ -1015,9 +1058,6 @@ def _result(
     c2 = 1 if operation == "union" else 0
     c3 = 1 if operation == "intersection" else -1
     invert_q = operation == "difference"
-    epsilon = max(p.solid.epsilon, q.solid.epsilon)
-    tolerance = max(p.solid.tolerance, q.solid.tolerance)
-
     # Level 4: the inclusions and the result's vertices.
     n_records = n12 + n21
     size = max(n_records, 1)
@@ -1060,9 +1100,6 @@ def _result(
     n_result_vertices = scan_count(abs_inclusion)
     if n_result_vertices == 0:
         return empty_solid(device)
-    # Host readback: the retained vertices come first, and the simplification moves only those
-    # after them, so it needs their count.
-    first_new_vert = int(read_values(vertex_offsets, n_vp + n_vq, 1)[0])
     positions = _launch.empty(n_result_vertices, dtype=wp.vec3d, device=device)
     _launch.launch(
         kernel_boolean.place_result_vertices,
@@ -1086,6 +1123,11 @@ def _result(
     record_inclusion = (
         inclusion if n_records == 0 else _launch.view(inclusion, n_vp + n_vq, n_items)
     )
+    # ``CalculateBBox`` on every placed vertex: the result's ``epsilon`` (its relative precision,
+    # the smaller operand's, times the box's scale) decides the triangulation and the cleanup, and
+    # the box the Morton sort.
+    box = positions_box(positions)
+    epsilon = RELATIVE_PRECISION * box_scale(*box)
 
     # The polygon sides of every face of P and Q (``SizeOutput``).
     n_fp = p.solid.n_faces
@@ -1309,7 +1351,7 @@ def _result(
         p.solid.face_coplanar,
         q.solid.face_coplanar,
         p.solid.face_mesh,
-        q.solid.face_mesh,
+        _offset_mesh_ids(q.solid.face_mesh, q.solid.max_mesh, p.solid.max_mesh + 1),
         n_fp,
         1 if invert_q else 0,
         _HEAVY_FACE_SIDES,
@@ -1378,20 +1420,40 @@ def _result(
         outputs=[mesh.pair],
         device=device,
     )
-    sizes = simplify_topology(
-        mesh,
-        (3 * n_triangles, n_result_vertices),
-        first_new_vert,
-        epsilon,
-        tolerance,
-        device,
-        colinear=collapse_collinear,
+    sizes = remove_degenerates(
+        mesh, (3 * n_triangles, n_result_vertices), epsilon, device, colinear=collapse_collinear
     )
-    return finish_solid(mesh, sizes, epsilon, tolerance, device)
+    max_mesh = max(p.solid.max_mesh, q.solid.max_mesh + p.solid.max_mesh + 1)
+    if q.solid.max_mesh == 0:
+        max_mesh = p.solid.max_mesh
+    return finish_solid(
+        mesh, sizes, epsilon, epsilon, device, box, max_mesh=max_mesh, tight_box=True
+    )
+
+
+def _offset_mesh_ids(ids: wp.array[wp.int32], max_mesh: int, offset: int) -> wp.array[wp.int32]:
+    """``UpdateReference``: Q's mesh ids, every one but the untracked 0 moved by ``offset``."""
+    if max_mesh == 0 or ids.size == 0:
+        return ids
+    out = _launch.empty(ids.size, dtype=wp.int32, device=ids.device)
+    _launch.launch(
+        kernel_boolean.offset_mesh_ids,
+        dim=ids.size,
+        inputs=[ids, offset],
+        outputs=[out],
+        device=ids.device,
+    )
+    return out
 
 
 def _count_crossings(
-    a: _Operand, b: _Operand, pad: float, expand: int, *, forward: bool
+    a: _Operand,
+    b: _Operand,
+    pad: float,
+    tol: float,
+    moved: tuple[StructInstance, StructInstance],
+    *,
+    forward: bool,
 ) -> tuple[wp.array[wp.int32], int, wp.array[wp.int32] | _Candidates | None]:
     """
     Find each edge of ``a``'s crossings with ``b``'s faces; their run offsets and total.
@@ -1410,7 +1472,7 @@ def _count_crossings(
         _launch.launch(
             kernel_boolean.count_pair_crossings,
             dim=n_h * n_faces_b,
-            inputs=[n_faces_b, *_crossing_operands(a, b, pad, expand, forward)],
+            inputs=[n_faces_b, *_crossing_operands(b, pad, tol, moved, forward)],
             outputs=[flags],
             device=device,
         )
@@ -1453,14 +1515,7 @@ def _count_crossings(
     _launch.launch(
         kernel_boolean.decide_edge_candidates,
         dim=n_candidates,
-        inputs=[
-            _crossing_operand(a),
-            _crossing_operand(b),
-            expand,
-            1 if forward else 0,
-            edges,
-            candidate_faces,
-        ],
+        inputs=[*_ordered(moved, forward), tol, 1 if forward else 0, edges, candidate_faces],
         outputs=[crossing_offsets, crossing, point],
         device=device,
     )
@@ -1499,28 +1554,39 @@ def _crossings_by_pairs(n_halfedges: int, n_faces_b: int) -> bool:
 
 
 def _crossing_operands(
-    a: _Operand, b: _Operand, pad: float, expand: int, forward: bool
+    b: _Operand, pad: float, tol: float, moved: tuple[StructInstance, StructInstance], forward: bool
 ) -> list[object]:
     """Return the pair kernels' shared arguments: both operands, ``b``'s face boxes, the side."""
-    return [
-        _crossing_operand(a),
-        _crossing_operand(b),
-        b.bvh.lowers,
-        b.bvh.uppers,
-        pad,
-        expand,
-        1 if forward else 0,
-    ]
+    return [*_ordered(moved, forward), b.bvh.lowers, b.bvh.uppers, pad, tol, 1 if forward else 0]
 
 
-def _crossing_operand(operand: _Operand) -> StructInstance:
-    """Bundle one operand's arrays the crossing kernels read into their struct argument."""
-    bundle = kernel_boolean.CrossingOperand()
+def _ordered(
+    moved: tuple[StructInstance, StructInstance], forward: bool
+) -> tuple[StructInstance, StructInstance]:
+    """Return the moved operands as (A, B) of a pass: (P, Q) when ``forward``, else (Q, P)."""
+    return moved if forward else (moved[1], moved[0])
+
+
+def _tie_operand(operand: _Operand, tol: float, expand: int, *, is_p: bool) -> StructInstance:
+    """
+    Bundle one operand and its move for the tie-deciding kernels (``Moved::P``, ``Moved::Q``).
+
+    Both move along their ``Displacements`` by a quarter of ``tol``: Q outward, P outward when
+    the operation expands it (a union) and inward otherwise, an eighth further, and shifted a
+    little more along each axis, by a different amount on each.
+    """
+    step = tol / 4.0
+    bundle = kernel_predicates.TieOperand()
     bundle.faces = operand.solid.faces
     bundle.positions = operand.solid.positions
-    bundle.vertex_normals = operand.solid.vertex_normals
-    bundle.face_normals = operand.solid.face_normals
     bundle.mates = operand.mates
+    bundle.directions = operand.directions
+    if is_p:
+        bundle.move_scale = (1.125 if expand else -1.125) * step
+        bundle.move_shift = wp.vec3d(step * (1.0 / 61), step * (1.0 / 89), step * (1.0 / 113))
+    else:
+        bundle.move_scale = step
+        bundle.move_shift = wp.vec3d(0.0, 0.0, 0.0)
     return bundle
 
 
@@ -1528,7 +1594,8 @@ def _write_crossings(
     a: _Operand,
     b: _Operand,
     pad: float,
-    expand: int,
+    tol: float,
+    moved: tuple[StructInstance, StructInstance],
     forward: bool,
     offsets: wp.array[wp.int32],
     found: wp.array[wp.int32] | _Candidates | None,
@@ -1562,7 +1629,7 @@ def _write_crossings(
     _launch.launch(
         kernel_boolean.write_pair_crossings,
         dim=a.solid.faces.size * n_faces_b,
-        inputs=[n_faces_b, *_crossing_operands(a, b, pad, expand, forward), found, record_base],
+        inputs=[n_faces_b, *_crossing_operands(b, pad, tol, moved, forward), found, record_base],
         outputs=records,
         device=device,
     )
@@ -1575,7 +1642,8 @@ def _windings(
     first: int,
     count: int,
     pad: float,
-    expand: int,
+    tol: float,
+    moved: tuple[StructInstance, StructInstance],
     forward: bool,
 ) -> tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32]]:
     """Return ``a``'s broken-halfedge flags, vertex components and roots' windings in ``b``."""
@@ -1604,18 +1672,12 @@ def _windings(
         dim=a.solid.n_vertices,
         inputs=[
             labels,
-            a.solid.positions,
-            a.solid.vertex_normals,
-            b.solid.faces,
-            b.solid.positions,
-            b.solid.vertex_normals,
-            b.solid.face_normals,
-            b.mates,
+            *_ordered(moved, forward),
             b.bvh.id,
             b.solid.lower[2] - 1.0,
             b.solid.upper[2] + 1.0,
             pad,
-            expand,
+            tol,
             1 if forward else 0,
         ],
         outputs=[windings],
@@ -1875,11 +1937,7 @@ def _halfspace_solid(
         If ``normal`` is zero or not finite.
     """
     device = solid.positions.device
-    nx, ny, nz = (float(c) for c in normal)
-    length = math.sqrt(nx * nx + ny * ny + nz * nz)
-    if not (length > 0.0 and math.isfinite(length)):
-        raise ValueError(f"normal must be finite and nonzero, got {tuple(normal)}")
-    n = (nx / length, ny / length, nz / length)
+    n = _unit_normal(normal)
     offset = float(origin_offset)
     # ``Manifold::Cube(vec3(2.0), true)``: Manifold's cube, its vertices and faces in its order.
     corners = [
@@ -1897,8 +1955,8 @@ def _halfspace_solid(
     positions_np = np.array([[2.0 * c - 1.0 for c in corner] for corner in corners])
     positions = _launch.array(positions_np, dtype=wp.vec3d, device=device)
     faces = _launch.array(np.array(triangles, dtype=np.int32), dtype=wp.int32, device=device)
-    # ``SetEpsilon()`` on a box of scale one: both tolerances ``kPrecision``.
-    epsilon = kernel_solid.PRECISION
+    # ``CalculateBBox`` on a box of scale one.
+    epsilon = RELATIVE_PRECISION
     box = ((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0))
     cube = solid_from_positions(
         positions, faces, mesh_id, epsilon, epsilon, *box, "cube", sort_first=True
@@ -1920,6 +1978,46 @@ def _halfspace_solid(
     return _transformed_solid(cube, transform)
 
 
+def _unit_normal(normal: Sequence[float]) -> tuple[float, float, float]:
+    """
+    ``UnitNormal``: ``normal`` divided by its largest magnitude, then normalized.
+
+    Raises
+    ------
+    ValueError
+        If ``normal`` is zero or not finite.
+    """
+    nx, ny, nz = (float(c) for c in normal)
+    largest = max(abs(nx), abs(ny), abs(nz))
+    scaled = (nx / largest, ny / largest, nz / largest) if largest > 0.0 else (math.nan,) * 3
+    if not all(math.isfinite(c) for c in scaled):
+        raise ValueError(f"normal must be finite and nonzero, got {tuple(normal)}")
+    length = math.sqrt(scaled[0] * scaled[0] + scaled[1] * scaled[1] + scaled[2] * scaled[2])
+    return scaled[0] / length, scaled[1] / length, scaled[2] / length
+
+
+def _box_plane_side(solid: Solid, normal: tuple[float, float, float], origin_offset: float) -> int:
+    """
+    ``BoxPlaneSide``: the side of the plane holding the solid's whole box, or zero.
+
+    Zero also where the box comes within twice the solid's ``epsilon`` of the plane.
+    """
+    low = 0.0
+    high = 0.0
+    for axis in range(3):
+        a = normal[axis] * solid.lower[axis]
+        b = normal[axis] * solid.upper[axis]
+        low += min(a, b)
+        high += max(a, b)
+    if not (math.isfinite(low) and math.isfinite(high)):
+        return 0
+    if low - origin_offset > 2 * solid.epsilon:
+        return 1
+    if high - origin_offset < -2 * solid.epsilon:
+        return -1
+    return 0
+
+
 def _m_asin(x: float) -> float:
     """``math::asin``."""
     if not math.isfinite(x) or x < -1.0 or x > 1.0:
@@ -1928,6 +2026,9 @@ def _m_asin(x: float) -> float:
         return _HALF_PI
     if x == -1.0:
         return -_HALF_PI
+    # Shallow angles skip the subtraction of nearly equal ones.
+    if abs(x) < 0.5:
+        return x + x * _acos_ratio(x * x)
     return _HALF_PI - _m_acos(x)
 
 
@@ -2223,12 +2324,8 @@ def _transformed_solid(solid: Solid, transform: _Affine) -> Solid:
     verts_n = np.array([_transform_normal(normal_transform, v) for v in vertex_normals.tolist()])
     lower = (float(moved[:, 0].min()), float(moved[:, 1].min()), float(moved[:, 2].min()))
     upper = (float(moved[:, 0].max()), float(moved[:, 1].max()), float(moved[:, 2].max()))
-    linear = np.array([transform[c] for c in range(3)]).T
-    spectral = float(np.linalg.svd(linear, compute_uv=False)[0])
-    scale = max(abs(x) for x in (*lower, *upper))
-    # ``SetEpsilon(epsilon * SpectralNorm)``, the tolerance at least the new epsilon.
-    epsilon = max(solid.epsilon * spectral, kernel_solid.PRECISION * scale)
-    tolerance = max(solid.tolerance, epsilon)
+    # ``CalculateBBox``: the moved box's scale sets ``epsilon``, the relative precision kept.
+    epsilon = RELATIVE_PRECISION * box_scale(lower, upper)
     return Solid(
         _launch.array(moved, dtype=wp.vec3d, device=device),
         solid.faces,
@@ -2237,9 +2334,10 @@ def _transformed_solid(solid: Solid, transform: _Affine) -> Solid:
         solid.face_mesh,
         solid.face_coplanar,
         epsilon,
-        tolerance,
+        epsilon,
         lower,
         upper,
+        max_mesh=solid.max_mesh,
     )
 
 

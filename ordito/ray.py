@@ -12,6 +12,7 @@ from ordito._solid import FLOAT32_EPSILON, positions_box, solid_from_mesh
 from ordito.config import is_deterministic
 from ordito.constants import TOLERANCE_PLANAR
 from ordito.halfedge import halfedge_twins
+from ordito.kernels import predicates as kernel_predicates
 from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels import ray as kernel_ray
 from ordito.kernels.algorithms import solid as kernel_solid
@@ -638,6 +639,7 @@ def segment_hits(
     wp.array[wp.vec3],
     wp.array[wp.vec3],
     wp.array[wp.int32],
+    wp.array[wp.int32],
 ]:
     """
     Return every crossing of each segment with a closed mesh's surface, in order along it.
@@ -665,6 +667,10 @@ def segment_hits(
         ``(n_hits,)`` each crossing.
     normals : wp.array[wp.vec3]
         ``(n_hits,)`` the crossed face's unit normal (shared by every face of a planar region).
+    crossings : wp.array[wp.int32]
+        ``(n_hits,)`` +1 where the segment enters the solid, -1 where it leaves: summed along a
+        segment, the change in winding number from its origin to its endpoint. Decided by the
+        exact predicates, so trust it over the sign of a normal against the direction.
     offsets : wp.array[wp.int32]
         ``(n_segments + 1,)`` segment ``s``'s crossings are ``offsets[s]:offsets[s + 1]``, nearest
         the origin first.
@@ -697,9 +703,12 @@ def segment_hits(
     vertices, faces = od.creation.box(bounds=[[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
     origins = wp.array([[0.3, 0.4, -1.0]], dtype=wp.vec3)
     endpoints = wp.array([[0.3, 0.4, 2.0]], dtype=wp.vec3)
-    _, parameters, points, _, offsets = od.ray.segment_hits(vertices, faces, origins, endpoints)
+    _, parameters, points, _, crossings, offsets = od.ray.segment_hits(
+        vertices, faces, origins, endpoints
+    )
     print(offsets.numpy().tolist())  # [0, 2]
     print([round(float(z), 4) for z in points.numpy()[:, 2]])  # [0.0, 1.0]
+    print(crossings.numpy().tolist())  # [1, -1]
     ```
     """
     require_same_device(vertices=vertices, faces=faces, origins=origins, endpoints=endpoints)
@@ -718,23 +727,24 @@ def segment_hits(
             _launch.empty(0, dtype=wp.float64, device=device),
             _launch.empty(0, dtype=wp.vec3, device=device),
             _launch.empty(0, dtype=wp.vec3, device=device),
+            _launch.empty(0, dtype=wp.int32, device=device),
             offsets,
         )
     mates = halfedge_twins(solid.faces, solid.n_vertices, validate=False)
     ray_positions = _launch.empty(2 * n_segments, dtype=wp.vec3d, device=device)
     ray_faces = _launch.empty(3 * n_segments, dtype=wp.int32, device=device)
     ray_mates = _launch.empty(3 * n_segments, dtype=wp.int32, device=device)
-    ray_normals = _launch.empty(2 * n_segments, dtype=wp.vec3d, device=device)
     _launch.launch(
         kernel_ray.segment_edge_mesh,
         dim=n_segments,
         inputs=[origins, endpoints],
-        outputs=[ray_positions, ray_faces, ray_mates, ray_normals],
+        outputs=[ray_positions, ray_faces, ray_mates],
         device=device,
     )
     segment_box_lower, segment_box_upper = positions_box(ray_positions)
     scale = max(solid.scale, *(abs(x) for x in (*segment_box_lower, *segment_box_upper)))
-    pad = max(scale, 1.0) * 4.0 * FLOAT32_EPSILON
+    # Ties reach twice the mesh's ``epsilon`` beyond a face (``RayCast`` pads its box by it).
+    pad = max(max(scale, 1.0) * 4.0 * FLOAT32_EPSILON, 4.0 * solid.epsilon)
     # The face tree for the segments' ray walks: boxes padded past the walk's ``float32`` rounding.
     lowers = _launch.empty(solid.n_faces, dtype=wp.vec3, device=device)
     uppers = _launch.empty(solid.n_faces, dtype=wp.vec3, device=device)
@@ -766,19 +776,26 @@ def segment_hits(
             _launch.empty(0, dtype=wp.float64, device=device),
             _launch.empty(0, dtype=wp.vec3, device=device),
             _launch.empty(0, dtype=wp.vec3, device=device),
+            _launch.empty(0, dtype=wp.int32, device=device),
             offsets,
         )
-    segments, candidate_faces, hit_offsets, candidate_parameters, candidate_points = (
-        _launch.carve_typed(
-            [
-                (wp.int32, n_candidates),
-                (wp.int32, n_candidates),
-                (wp.int32, n_candidates + 1),
-                (wp.float64, n_candidates),
-                (wp.vec3d, n_candidates),
-            ],
-            device,
-        )
+    (
+        segments,
+        candidate_faces,
+        hit_offsets,
+        candidate_parameters,
+        candidate_points,
+        candidate_signs,
+    ) = _launch.carve_typed(
+        [
+            (wp.int32, n_candidates),
+            (wp.int32, n_candidates),
+            (wp.int32, n_candidates + 1),
+            (wp.float64, n_candidates),
+            (wp.vec3d, n_candidates),
+            (wp.int32, n_candidates),
+        ],
+        device,
     )
     _launch.launch(
         kernel_ray.write_segment_candidates,
@@ -787,23 +804,28 @@ def segment_hits(
         outputs=[segments, candidate_faces],
         device=device,
     )
+    # The segments stay still and the mesh moves out along its vertex normals by a quarter of its
+    # ``epsilon``, the tie tolerance of both (``Moved::Still``, ``Moved::Queried``); a still
+    # operand's directions are never read.
+    rays = kernel_predicates.TieOperand()
+    rays.faces = ray_faces
+    rays.positions = ray_positions
+    rays.mates = ray_mates
+    rays.directions = ray_positions
+    rays.move_scale = 0.0
+    rays.move_shift = wp.vec3d(0.0, 0.0, 0.0)
+    mesh = kernel_predicates.TieOperand()
+    mesh.faces = solid.faces
+    mesh.positions = solid.positions
+    mesh.mates = mates
+    mesh.directions = solid.vertex_normals
+    mesh.move_scale = solid.epsilon / 4.0
+    mesh.move_shift = wp.vec3d(0.0, 0.0, 0.0)
     _launch.launch(
         kernel_ray.decide_segment_candidates,
         dim=n_candidates,
-        inputs=[
-            ray_faces,
-            ray_positions,
-            ray_normals,
-            ray_mates,
-            solid.faces,
-            solid.positions,
-            solid.vertex_normals,
-            solid.face_normals,
-            mates,
-            segments,
-            candidate_faces,
-        ],
-        outputs=[hit_offsets, candidate_parameters, candidate_points],
+        inputs=[rays, mesh, solid.epsilon, segments, candidate_faces],
+        outputs=[hit_offsets, candidate_parameters, candidate_points, candidate_signs],
         device=device,
     )
     n_hits = scan_count(_launch.view(hit_offsets, 1, n_candidates + 1))
@@ -811,6 +833,7 @@ def segment_hits(
     parameters = _launch.empty(n_hits, dtype=wp.float64, device=device)
     points = _launch.empty(n_hits, dtype=wp.vec3, device=device)
     normals = _launch.empty(n_hits, dtype=wp.vec3, device=device)
+    crossings = _launch.empty(n_hits, dtype=wp.int32, device=device)
     assert solid.face_source is not None
     _launch.launch(
         kernel_ray.write_segment_hits,
@@ -821,10 +844,11 @@ def segment_hits(
             candidate_faces,
             candidate_parameters,
             candidate_points,
+            candidate_signs,
             solid.face_normals,
             solid.face_source,
         ],
-        outputs=[offsets, hit_faces, parameters, points, normals],
+        outputs=[offsets, hit_faces, parameters, points, normals, crossings],
         device=device,
     )
-    return hit_faces, parameters, points, normals, offsets
+    return hit_faces, parameters, points, normals, crossings, offsets

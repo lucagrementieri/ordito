@@ -1,2 +1,2 @@
-components: 4 -> 1
-bridge triangles: 6
+components: 4 -> 3
+bridge triangles: 2

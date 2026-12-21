@@ -97,8 +97,9 @@ reference for ``subdivide_to_size`` stops at ``bunny`` for a ratio the smaller m
 establish, and the pymeshlab one skips ``sphere_large`` for the same reason.
 
 **manifold3d** is the reference of ``simplify`` and ``subdivide_smooth``, which port its
-``simplify`` and ``smooth_out`` then ``refine``; each row forces Manifold's lazy result with a
-face count. Their answers equal ordito's array for array (``tests/test_remesh.py``, Class A).
+``simplify`` and ``calculate_normals`` then ``smooth_by_normals`` and ``refine``; each row forces
+Manifold's lazy result with a face count. Their answers equal ordito's array for array
+(``tests/test_remesh.py``, Class A).
 """
 
 from __future__ import annotations
@@ -996,7 +997,9 @@ def test_subdivide_smooth(bench_case: BenchCase) -> None:
     """``od.remesh.subdivide_smooth`` of the sphere into two pieces an edge."""
     if bench_case.kind == "manifold3d":
         a_m3 = bench_case.manifold_m3
-        n_faces_m3 = bench_case.run(lambda: a_m3.smooth_out().refine(2).num_tri())
+        n_faces_m3 = bench_case.run(
+            lambda: a_m3.calculate_normals(52.5).smooth_by_normals().refine(2).num_tri()
+        )
         assert n_faces_m3 > 0
         return
     vertices_wp, faces_wp = bench_case.vertices_wp, bench_case.faces_wp
