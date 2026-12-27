@@ -101,14 +101,15 @@ from ordito.kernels.neighbors import (
     hash_grid_box,
     hash_grid_box_axis,
     hash_grid_box_span,
+    hash_grid_slot_point,
     warp_grid_chunk,
     warp_grid_point,
 )
 from ordito.kernels.predicates import dihedral_angle, float_inf, triangle_normal
-from ordito.kernels.proximity import flag_overfull_leaf, meets_overfull_leaf, straggler_slab
 from ordito.kernels.reduce import (
     block_argmin,
     block_min,
+    sync_block,
     warp_ballot,
     warp_broadcast,
     warp_deposit,
@@ -167,9 +168,9 @@ CNT_PREV_SEED_FAILED = 12  # ... as of the start of this wave (the other progres
 CNT_SEED_POINTS = 13  # points ``list_seed_points`` listed
 BPA_COUNTERS = 14
 
-# Lanes per front edge in the cooperative pivot search. One warp: the block-cooperative BVH walk
-# hands one candidate per lane per step, and 32 covers the ~88 candidates an edge enumerates in
-# three steps while keeping the tile reductions on Warp's single-warp fast path.
+# Lanes per front edge in the cooperative pivot search. One warp, which the grid walk's shuffles
+# need (``neighbors.warp_grid_chunk``) and which keeps the tile reductions on Warp's single-warp
+# fast path; the ~45 points an edge gathers are two rounds of it.
 BPA_PIVOT_BLOCK = 32
 # Lanes a block of ``seed_triangles``: a warp, as for the pivot search.
 BPA_SEED_BLOCK = 32
@@ -444,11 +445,6 @@ def ball_is_empty(
     # the hash grid's best case and not the BVH's: the grid was built with cell width ``radius``, so
     # a probe reaches its cells by address arithmetic and stops, while the BVH pays a root-to-leaf
     # descent per call and there are millions of calls.
-    #
-    # **Do not read the win ``pivot_front_edges`` gets from ``wp.tile_bvh_query_aabb`` as
-    # transferring to here**: that one is a *block-cooperative* walk over a ``2 * radius`` reach
-    # with enough candidates to split across 32 lanes, and every part of that description is
-    # load-bearing.
     #
     # A point nearer the sphere than float32 can resolve (``sphere_band_width``) is decided by
     # ``band_point_inside``, in float64 and, at an exact tie, by index; every other point by its
@@ -1263,6 +1259,14 @@ def candidate_prefilter(
 
 
 @wp.func
+def candidate_manifold(src: wp.int32, tgt: wp.int32, c: wp.int32, edges: BpaEdgeTable) -> wp.bool:
+    # Neither edge a face ``(tgt, src, c)`` adds is already shared by two faces.
+    if edge_is_interior(src, c, edges):
+        return False
+    return not edge_is_interior(tgt, c, edges)
+
+
+@wp.func
 def candidate_accepted(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
@@ -1272,15 +1276,13 @@ def candidate_accepted(
     src: wp.int32,
     tgt: wp.int32,
     c: wp.int32,
-    center: wp.vec3,
-    grid_id: wp.uint64,
-    radius: wp.float32,
     crease_cos: wp.float32,
     edges: BpaEdgeTable,
 ) -> wp.bool:
-    # The expensive half: crease, manifoldness, normal compatibility and the empty-ball test, in
-    # increasing order of cost. Shared verbatim between the full search and the O(1) re-validation
-    # of a cached candidate, so the two can never disagree about what a valid candidate is.
+    # The expensive half less the empty ball, which costs most and comes last: crease, manifoldness
+    # and normal compatibility, in increasing order of cost. All but the manifold test depend on
+    # the points alone, so a candidate a search chose is re-validated by ``candidate_prefilter`` and
+    # ``candidate_manifold``.
     #
     # ``tri_norm`` (the pivoting triangle's normal) is loop-invariant and passed in.
     if (
@@ -1288,23 +1290,9 @@ def candidate_accepted(
         and wp.abs(wp.dot(tri_norm, triangle_normal(p_src, p_tgt, points[c]))) < crease_cos
     ):
         return False
-    if edge_is_interior(src, c, edges):
+    if not candidate_manifold(src, tgt, c, edges):
         return False
-    if edge_is_interior(tgt, c, edges):
-        return False
-    if not is_compatible(p_src, p_tgt, points[c], normals[src], normals[tgt], normals[c]):
-        return False
-    return ball_is_empty(grid_id, points, center, radius, src, tgt, c)
-
-
-@wp.kernel(enable_backward=False)
-def mark_overfull_point_leaves(bvh: wp.uint64, out_flags: wp.array[wp.int32]) -> None:
-    # ``kernels.proximity.flag_overfull_leaf`` over the point BVH into the zeroed node bitset
-    # ``out_flags``, so ``meets_overfull_leaf`` routes a pivot search away from
-    # ``wp.tile_bvh_query_aabb`` only when it may meet such a leaf. Warp's BVH builders make a node
-    # at depth 32 a leaf whatever its size, which a cluster of points sharing one Morton key
-    # reaches. ``dim`` is at least the node count; nodes past it return.
-    flag_overfull_leaf(bvh, wp.int32(wp.tid()), out_flags)
+    return is_compatible(p_src, p_tgt, points[c], normals[src], normals[tgt], normals[c])
 
 
 @wp.func
@@ -1324,32 +1312,26 @@ def pivot_candidate(
     min_cluster_sq: wp.float32,
     point_used: wp.array[wp.bool],
     boundary_degree: wp.array[wp.int32],
-    grid_id: wp.uint64,
     radius: wp.float32,
     crease_cos: wp.float32,
     edges: BpaEdgeTable,
     best_angle: wp.float32,
     best: wp.int32,
-) -> tuple[wp.float32, wp.int32]:
-    # One candidate ``c`` of a lane's pivot search folded into its running ``(best_angle, best)``.
-    # Shared by ``pivot_front_edges``' two walks, which differ only in how they enumerate the box.
+) -> tuple[wp.float32, wp.vec3]:
+    # The rotation to candidate ``c`` of a lane's pivot search and the centre of its ball, for a
+    # candidate that beats ``best_angle`` and passes every test but the empty ball, which the caller
+    # runs next; ``TWO_PI``, which beats nothing, for any other. Shared by the pivot search's walks,
+    # which differ in how they enumerate the box and test the ball.
     #
-    # ``0 <= c < n_points`` is load-bearing, not defensive: a lane with no candidate in a step of
-    # the cooperative walk gets -1, and Warp's BVH walks are bound-checked wherever they are used
-    # (``wp.tile_bvh_query_aabb`` can overrun its result buffer on leaves of more than four
-    # primitives). An index outside the range is never a primitive of this BVH, so the test rejects
-    # nothing the walk was entitled to return.
-    if c < 0 or c >= points.shape[0]:
-        return best_angle, best
     if not candidate_prefilter(
         points, p_src, p_tgt, src, tgt, opp, c, min_cluster_sq, point_used, boundary_degree
     ):
-        return best_angle, best
+        return TWO_PI, wp.vec3(0.0)
     new_center = compute_ball_center(
         p_src, p_tgt, points[c], normals[src] + normals[tgt] + normals[c], radius
     )
     if new_center[0] == wp.inf:
-        return best_angle, best
+        return TWO_PI, wp.vec3(0.0)
     b_dir = wp.normalize(new_center - mp)
     # Rotation about the edge from the current ball centre to this candidate's, signed by ``axis``
     # and folded into [0, 2pi).
@@ -1374,12 +1356,147 @@ def pivot_candidate(
     angle = dihedral_angle(a_dir, b_dir, axis)
     if angle < 0.0:
         angle = wp.min(angle + TWO_PI, PIVOT_ANGLE_MAX)
-    if angle < best_angle and candidate_accepted(
-        points, normals, p_src, p_tgt, tri_norm, src, tgt, c, new_center,
-        grid_id, radius, crease_cos, edges,
-    ):  # fmt: skip
-        return angle, c
-    return best_angle, best
+    # Equal angles go to the lower index, as ``block_argmin`` settles them between lanes, so the
+    # winner does not depend on the order a walk hands the candidates over in.
+    if angle > best_angle or (angle == best_angle and c >= best):
+        return TWO_PI, new_center
+    if candidate_accepted(points, normals, p_src, p_tgt, tri_norm, src, tgt, c, crease_cos, edges):
+        return angle, new_center
+    return TWO_PI, new_center
+
+
+# Points around a front edge a pivot search's block holds in shared memory: several times the ~45 of
+# a scan at the default radius. A neighbourhood holding more takes the hash-grid ball test.
+BPA_BOX_POINTS = wp.int32(256)
+
+# The points around a front edge, in the shared memory of a CUDA block. One function holds every
+# access, since a buffer declared in a native snippet belongs to it:
+#
+# * ``at >= 0``: store point ``j`` at ``p``, or, for ``j < 0``, return the point stored there;
+# * ``at < 0``: ``ball_is_empty``'s first walk over the ``count`` points held, for the ball centred
+#   at ``p`` through ``a``, ``b`` and ``c``. 1 for a point inside it beyond float32 round-off, 2 for
+#   none inside and one in the band around the sphere (``ball_band_blocks`` decides), else 0.
+#
+# Not a ``wp.tile_zeros`` tile, whose dynamic shared memory hung the walk that filled it.
+_PIVOT_BOX = f"""
+#if defined(__CUDA_ARCH__)
+__shared__ float held[{int(BPA_BOX_POINTS)} * 3];
+__shared__ int held_index[{int(BPA_BOX_POINTS)}];
+if (at >= 0) {{
+    if (j < 0)
+        return held_index[at];
+    held[3 * at] = p[0];
+    held[3 * at + 1] = p[1];
+    held[3 * at + 2] = p[2];
+    held_index[at] = j;
+    return j;
+}}
+int verdict = 0;
+for (int t = 0; t < count; ++t) {{
+    const wp::vec3 q(held[3 * t], held[3 * t + 1], held[3 * t + 2]);
+    const float distance_sq = wp::length_sq(wp::sub(p, q));
+    if (distance_sq < outer_sq) {{
+        const int i = held_index[t];
+        if (i != a && i != b && i != c) {{
+            if (distance_sq < inner_sq)
+                return 1;
+            verdict = 2;
+        }}
+    }}
+}}
+return verdict;
+#else
+return -1;
+#endif
+"""
+
+
+@wp.func_native(_PIVOT_BOX)
+def pivot_box(
+    at: wp.int32,
+    j: wp.int32,
+    p: wp.vec3,
+    count: wp.int32,
+    inner_sq: wp.float32,
+    outer_sq: wp.float32,
+    a: wp.int32,
+    b: wp.int32,
+    c: wp.int32,
+) -> wp.int32: ...
+
+
+@wp.func
+def box_store(at: wp.int32, j: wp.int32, p: wp.vec3) -> None:
+    pivot_box(at, j, p, 0, wp.float32(0.0), wp.float32(0.0), 0, 0, 0)
+
+
+@wp.func
+def box_point(at: wp.int32) -> wp.int32:
+    return pivot_box(at, -1, wp.vec3(0.0), 0, wp.float32(0.0), wp.float32(0.0), 0, 0, 0)
+
+
+@wp.func
+def gather_pivot_box(
+    lane: wp.int32, grid_id: wp.uint64, points: wp.array[wp.vec3], mp: wp.vec3, reach: wp.float32
+) -> wp.int32:
+    # Store the points within ``reach`` of ``mp`` in the block's shared box and return how many
+    # there are, past ``BPA_BOX_POINTS`` when the box does not hold them all. Every lane of a
+    # ``BPA_PIVOT_BLOCK`` calls it (``neighbors.warp_grid_chunk``) and may read the box after it.
+    width = wp.block_dim()
+    first, counts = hash_grid_box(grid_id, mp, reach)
+    cells = counts[0] * counts[1] * counts[2]
+    held = wp.int32(0)
+    base = wp.int32(0)
+    while base < cells and held <= BPA_BOX_POINTS:
+        span = hash_grid_box_span(grid_id, first, counts, base + lane)
+        through, total = warp_grid_chunk(span)
+        head = wp.int32(0)
+        while head < total and held <= BPA_BOX_POINTS:
+            j = warp_grid_point(grid_id, span, through, total, head + lane)
+            near = wp.bool(False)
+            p_j = wp.vec3(0.0)
+            if j >= 0:
+                p_j = points[j]
+                near = wp.length_sq(p_j - mp) <= reach * reach
+            lanes = warp_ballot(-1, wp.int32(near))
+            at = held + warp_lane_rank(lanes)
+            if near and at < BPA_BOX_POINTS:
+                box_store(at, j, p_j)
+            held += popcount32(wp.uint32(lanes))
+            head += width
+        base += width
+    sync_block()
+    return held
+
+
+@wp.func
+def pivot_ball_is_empty(
+    count: wp.int32,
+    mp: wp.vec3,
+    reach: wp.float32,
+    grid_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    center: wp.vec3,
+    radius: wp.float32,
+    a: wp.int32,
+    b: wp.int32,
+    c: wp.int32,
+) -> wp.bool:
+    # ``ball_is_empty`` against the ``count`` points the block holds, all those within ``reach`` of
+    # the edge's midpoint ``mp``. That is every point the ball could hold while its centre is within
+    # ``radius`` of ``mp``, as the centre of a ball through the edge's ends is. The ``float32``
+    # centre over an edge between two near-coincident points is not: its barycentric weights grow
+    # to thousands and cancel (``compute_ball_center``), which put it up to seven radii away on
+    # ``lucy``, among points the block does not hold. Such a ball walks the grid.
+    band = sphere_band_width(center, radius)
+    inner = radius - band
+    outer = radius + band
+    if wp.length(center - mp) + outer > reach:
+        return ball_is_empty(grid_id, points, center, radius, a, b, c)
+    verdict = pivot_box(-1, 0, center, count, inner * inner, outer * outer, a, b, c)
+    if verdict == 2:
+        return not ball_band_blocks(grid_id, points, center, radius, a, b, c)
+    return verdict == 0
 
 
 @wp.func
@@ -1389,8 +1506,6 @@ def pivot_front_edges_block(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     grid_id: wp.uint64,
-    bvh_id: wp.uint64,
-    overfull: wp.array[wp.int32],
     radius: wp.float32,
     clustering: wp.float32,
     crease_cos: wp.float32,
@@ -1411,21 +1526,12 @@ def pivot_front_edges_block(
     # edge, and a wave has only a few hundred live edges, so thread-per-edge left the device idle:
     # the wave cost was nearly flat in the front size. A warp an edge is what fills it.
     #
-    # The candidate walk therefore runs on the **BVH**, not the hash grid: Warp's hash grid exposes
-    # only a sequential per-thread iterator with no per-cell entry point, so its walk cannot be
-    # split across lanes -- and the walk is most of a query's cost. ``tile_bvh_query_aabb`` hands
-    # one candidate per lane per step instead, which is several-fold faster at the front sizes a
-    # wave actually has. (A *serial* BVH walk is slower than the hash grid, so the win is the
-    # cooperation, not the tree.)
-    #
-    # The box the BVH returns is a different superset of the true candidate set than the grid's
-    # cells were -- both are supersets, and ``candidate_prefilter`` plus ``compute_ball_center``'s
-    # ``inf`` do the actual rejecting, so the accepted set is unchanged.
-    #
-    # ``ball_is_empty`` inside ``candidate_accepted`` stays a per-lane serial hash-grid query: at
-    # that point every lane is testing a *different* candidate ball, so there is nothing for the
-    # block to cooperate on. It runs 32-way concurrently instead, which is where its speedup comes
-    # from.
+    # The block gathers the points within reach of the edge once, by a hash-grid walk its lanes
+    # share, and then each lane takes its share of them as candidates and tests their balls against
+    # the gathered points in shared memory. A walk of the grid a ball was most of a search, about
+    # thirteen balls each: ``lucy``'s run is 0.33x with the gather, ``dragon``'s 0.75x. The gather
+    # replaced ``wp.tile_bvh_query_aabb`` over a BVH of the points, whose shared stack was 12 KB a
+    # block and whose result buffer a deep leaf overran.
     if counters[CNT_CONTINUE] == 0:
         return
     seeding = counters[CNT_SEEDING] != 0
@@ -1453,25 +1559,25 @@ def pivot_front_edges_block(
 
         # Re-validate the cached argmin first. It stays the argmin while it stays valid (the
         # candidate set only shrinks), and most front edges lose the vertex claim each wave and come
-        # back here unchanged, so this is the difference from a full neighbourhood search. Every
-        # lane evaluates it on identical data -- the loads broadcast, so the redundancy is free --
-        # and only lane 0 acts on the result.
+        # back here unchanged, so this is the difference from a full neighbourhood search. Only the
+        # state is asked again (``candidate_prefilter``, ``candidate_manifold``): the crease, the
+        # normals and the empty ball are functions of the points alone, settled when the search
+        # accepted the candidate. Every lane evaluates it on identical data -- the loads broadcast,
+        # so the redundancy is free -- and only lane 0 acts on the result.
         cached = edges.cand[slot]
-        if cached >= 0 and candidate_prefilter(
-            points, p_src, p_tgt, src, tgt, opp, cached, min_cluster_sq, point_used, boundary_degree
-        ):
-            cached_center = compute_ball_center(
-                p_src, p_tgt, points[cached], normals[src] + normals[tgt] + normals[cached], radius
+        if (
+            cached >= 0
+            and candidate_prefilter(
+                points, p_src, p_tgt, src, tgt, opp, cached, min_cluster_sq, point_used,
+                boundary_degree,
             )
-            if cached_center[0] != wp.inf and candidate_accepted(
-                points, normals, p_src, p_tgt, tri_norm, src, tgt, cached, cached_center,
-                grid_id, radius, crease_cos, edges,
-            ):  # fmt: skip
-                if lane == 0:
-                    propose_triangle(
-                        tgt, src, cached, front_capacity, counters, out_owner, out_a, out_b, out_c
-                    )
-                continue
+            and candidate_manifold(src, tgt, cached, edges)
+        ):  # fmt: skip
+            if lane == 0:
+                propose_triangle(
+                    tgt, src, cached, front_capacity, counters, out_owner, out_a, out_b, out_c
+                )
+            continue
 
         center = compute_ball_center(
             p_src, p_tgt, points[opp], normals[src] + normals[tgt] + normals[opp], radius
@@ -1493,40 +1599,44 @@ def pivot_front_edges_block(
         # minima, and the extra acceptance tests are paid for by their own 32-way concurrency.
         best_angle = TWO_PI
         best = wp.int32(-1)
-        reach = wp.vec3(2.0 * radius)
-        # **The box is walked by ``wp.tile_bvh_query_aabb`` only when it meets no overfull leaf**
-        # (``mark_overfull_point_leaves``): that builtin overruns its shared result buffer on a
-        # round meeting a leaf of more than ``TILE_WALK_LEAF_MAX`` points, dropping candidates and
-        # reading past the buffer inside the builtin, where no check on the index it returns can
-        # reach (``kernels.proximity``, above ``TILE_WALK_LEAF_MAX``). Every lane computes the same
-        # answer from the same box, so the branch is block-uniform and the builtin's collective
-        # walk is reached by every lane or by none. Any other box is cut into one slab per lane
-        # (``straggler_slab``), each walked by the serial ``wp.bvh_query_aabb``, which drops
-        # nothing; a point on a cut is tested twice, which only repeats a test. On the cpu device
-        # (one lane a block) both walks are the same serial query over the whole box.
-        lower = mp - reach
-        upper = mp + reach
-        if meets_overfull_leaf(bvh_id, overfull, lower, upper):
-            slab_lower, slab_upper = straggler_slab(lower, upper, lane, wp.block_dim())
-            serial = wp.bvh_query_aabb(bvh_id, slab_lower, slab_upper)
-            c = wp.int32(0)
-            while wp.bvh_query_next(serial, c):
-                best_angle, best = pivot_candidate(
+        # A candidate is within ``2 * radius`` of the edge's midpoint, and so is every point its
+        # ball could hold, since that ball is centred within ``radius`` of it.
+        reach = 2.0 * radius + 2.0 * sphere_band_width(mp, 2.0 * radius)
+        held = wp.int32(0)
+        if device_is_cpu() == 0:
+            held = gather_pivot_box(lane, grid_id, points, mp, reach)
+        if held > 0 and held <= BPA_BOX_POINTS:
+            for t in range(lane, held, wp.block_dim()):
+                c = box_point(t)
+                angle, new_center = pivot_candidate(
                     points, normals, p_src, p_tgt, tri_norm, src, tgt, opp, c, mp, axis, a_dir,
-                    min_cluster_sq, point_used, boundary_degree, grid_id, radius, crease_cos,
-                    edges, best_angle, best,
+                    min_cluster_sq, point_used, boundary_degree, radius, crease_cos, edges,
+                    best_angle, best,
                 )  # fmt: skip
+                if angle < TWO_PI and pivot_ball_is_empty(
+                    held, mp, reach, grid_id, points, new_center, radius, src, tgt, c
+                ):
+                    best_angle = angle
+                    best = c
         else:
-            query = wp.tile_bvh_query_aabb(bvh_id, lower, upper)
-            while wp.tile_query_valid(query):
-                # A lane with no candidate this step gets -1; the tile is block-wide, so it cannot
-                # simply leave the loop.
-                c = wp.untile(wp.tile_bvh_query_next(query))
-                best_angle, best = pivot_candidate(
-                    points, normals, p_src, p_tgt, tri_norm, src, tgt, opp, c, mp, axis, a_dir,
-                    min_cluster_sq, point_used, boundary_degree, grid_id, radius, crease_cos,
-                    edges, best_angle, best,
-                )  # fmt: skip
+            # The CPU device, and a neighbourhood too dense for the box: each lane walks its share
+            # of the cells, and each ball walks the grid.
+            first, counts = hash_grid_box(grid_id, mp, reach)
+            cells = counts[0] * counts[1] * counts[2]
+            for cell in range(lane, cells, wp.block_dim()):
+                span = hash_grid_box_span(grid_id, first, counts, cell)
+                for k in range(span[1]):
+                    c = hash_grid_slot_point(grid_id, span[0] + k)
+                    angle, new_center = pivot_candidate(
+                        points, normals, p_src, p_tgt, tri_norm, src, tgt, opp, c, mp, axis, a_dir,
+                        min_cluster_sq, point_used, boundary_degree, radius, crease_cos, edges,
+                        best_angle, best,
+                    )  # fmt: skip
+                    if angle < TWO_PI and ball_is_empty(
+                        grid_id, points, new_center, radius, src, tgt, c
+                    ):
+                        best_angle = angle
+                        best = c
 
         # The winner must not depend on which lane happened to see it, which is what
         # ``block_argmin``'s second stage is for. When no lane found anything every lane still holds
@@ -1553,8 +1663,6 @@ def pivot_front_edges(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     grid_id: wp.uint64,
-    bvh_id: wp.uint64,
-    overfull: wp.array[wp.int32],
     radius: wp.float32,
     clustering: wp.float32,
     crease_cos: wp.float32,
@@ -1579,8 +1687,6 @@ def pivot_front_edges(
         points,
         normals,
         grid_id,
-        bvh_id,
-        overfull,
         radius,
         clustering,
         crease_cos,
@@ -1925,8 +2031,6 @@ def wave_serial(
     seed_blocker: wp.array[wp.int32],
     seed_stamps: wp.array3d[wp.int32],
     grid_id: wp.uint64,
-    bvh_id: wp.uint64,
-    overfull: wp.array[wp.int32],
     radius: wp.float32,
     clustering: wp.float32,
     crease_cos: wp.float32,
@@ -1954,7 +2058,7 @@ def wave_serial(
             )  # fmt: skip
     for block in range(front_grid):
         pivot_front_edges_block(
-            block, 0, points, normals, grid_id, bvh_id, overfull, radius, clustering, crease_cos,
+            block, 0, points, normals, grid_id, radius, clustering, crease_cos,
             point_used, boundary_degree, front_in, front_grid, front_capacity, counters, edges,
             owner, front_out, tri_a, tri_b, tri_c,
         )  # fmt: skip
@@ -1988,8 +2092,6 @@ def waves_serial(
     seed_blocker: wp.array[wp.int32],
     seed_stamps: wp.array3d[wp.int32],
     grid_id: wp.uint64,
-    bvh_id: wp.uint64,
-    overfull: wp.array[wp.int32],
     radius: wp.float32,
     clustering: wp.float32,
     crease_cos: wp.float32,
@@ -2020,15 +2122,15 @@ def waves_serial(
         if wave % 2 == 0:
             wave_serial(
                 seed_points, n, hold_seeding, front_grid, claim_grid, max_waves, max_faces, points,
-                normals, point_used, seed_failed_wave, seed_blocker, seed_stamps, grid_id, bvh_id,
-                overfull, radius, clustering, crease_cos, boundary_degree, front_a,
+                normals, point_used, seed_failed_wave, seed_blocker, seed_stamps, grid_id,
+                radius, clustering, crease_cos, boundary_degree, front_a,
                 front_capacity, counters, edges, owner, front_b, tri_a, tri_b, tri_c, out_faces,
             )  # fmt: skip
         else:
             wave_serial(
                 seed_points, n, hold_seeding, front_grid, claim_grid, max_waves, max_faces, points,
-                normals, point_used, seed_failed_wave, seed_blocker, seed_stamps, grid_id, bvh_id,
-                overfull, radius, clustering, crease_cos, boundary_degree, front_b,
+                normals, point_used, seed_failed_wave, seed_blocker, seed_stamps, grid_id,
+                radius, clustering, crease_cos, boundary_degree, front_b,
                 front_capacity, counters, edges, owner, front_a, tri_a, tri_b, tri_c, out_faces,
             )  # fmt: skip
 

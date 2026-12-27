@@ -111,6 +111,20 @@ def block_barrier() -> None:
     _ = block_sum(wp.int32(0))
 
 
+_SYNC_BLOCK = """
+#if defined(__CUDA_ARCH__)
+__syncthreads();
+#endif
+"""
+
+
+# ``block_barrier`` as a bare ``__syncthreads``, for a CUDA-only pass: nothing on the CPU device,
+# whose lanes it does not hold back under ``wp.config.enable_cpu_blocks``. The reduction in its
+# place took the narrow rounds of ``kernels/reconstruction`` 1.18x.
+@wp.func_native(_SYNC_BLOCK)
+def sync_block(): ...
+
+
 @wp.func
 def block_min(value: Any):
     """Minimum of a scalar ``value`` over the block's lanes."""

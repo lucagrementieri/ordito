@@ -42,8 +42,9 @@ from the one matching its tag — so prose sections do not belong between them.
   watertight and describe the same solid.
 - `boolean`'s `"full"` cleanup and `remesh.simplify` run more of their passes in parallel, with
   unchanged output.
-- `reconstruction.ball_pivoting` is about twelve times faster on a 14-million-point scan and almost
-  three times on a 400-thousand-point one, with the same triangles.
+- `reconstruction.ball_pivoting` is about fifty times faster on a 14-million-point scan and five
+  times on a 400-thousand-point one, with the same triangles. Where scan points coincide, a face may
+  name another copy of the point.
 - The API pages link each timed function, method and `Trimesh` member to its benchmarks.
 
 - The Manifold ports follow Manifold 4.0 (was 3.5.5), and the test suite now compares them with

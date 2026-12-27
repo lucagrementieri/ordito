@@ -43,7 +43,6 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     component_labels,
-    prefers_tiled_reduction,
     read_array,
     read_scalar,
     read_values,
@@ -4870,14 +4869,9 @@ def ball_pivoting(
     # radius makes it enumerate roughly 8x the points it needs. Going finer than this loses more to
     # cell-probe overhead than it saves in point tests.
     grid = od.neighbors.hashgrid_from_points(points, radius)
-    # The pivot search walks this cooperatively (one warp an edge); the empty-ball test inside
-    # it stays on the hash grid, which is the better structure for a *serial* per-lane query.
-    bvh = od.neighbors.bvh_from_points(points)
     crease_cos = math.cos(crease_angle) if crease_angle < math.pi else -1.0
 
-    cloud, budget = _bpa_state(
-        points, normals, grid, bvh, radius, clustering, crease_cos, 4 * n + 16
-    )
+    cloud, budget = _bpa_state(points, normals, grid, radius, clustering, crease_cos, 4 * n + 16)
     count, budget = _bpa_run(cloud, budget, max_waves if max_waves > 0 else 16 * n)
     # A prefix view, not a copy: nothing writes the face buffer after the run, and the cleanup
     # below returns faces of its own, so the view never reaches the caller.
@@ -4907,7 +4901,6 @@ class _BpaCloud(NamedTuple):
     points: wp.array[wp.vec3]
     normals: wp.array[wp.vec3]
     grid: wp.HashGrid
-    bvh: wp.Bvh
     radius: wp.float32
     clustering: wp.float32
     crease_cos: wp.float32
@@ -4917,7 +4910,6 @@ class _BpaCloud(NamedTuple):
     boundary_degree: wp.array[wp.int32]
     seed_failed_wave: wp.array[wp.int32]
     counters: wp.array[wp.int32]
-    overfull: wp.array[wp.int32]
     point_used: wp.array[wp.bool]
     seed_blocker: wp.array[wp.int32]
     seed_stamps: odt.ArrayNdInt32
@@ -4962,7 +4954,6 @@ def _bpa_state(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     grid: wp.HashGrid,
-    bvh: wp.Bvh,
     radius: float,
     clustering: float,
     crease_cos: float,
@@ -4973,33 +4964,14 @@ def _bpa_state(
     n = points.size
     key_base = wp.uint64(n)
 
-    # One zeroed allocation holds the counters and, after them, the node bitset of the point
-    # BVH's leaves too large for ``pivot_front_edges``' cooperative walk
-    # (``kernel_bpa.mark_overfull_point_leaves``); a binary tree over ``n`` points has fewer
-    # than ``2 * n`` nodes. ``counters`` is a prefix view, so its readbacks stay small.
-    #
-    # The bitset is filled only where a block runs more than one lane
-    # (``prefers_tiled_reduction``: CUDA, or the CPU under ``wp.config.enable_cpu_blocks``).
-    # On the plain cpu device the cooperative walk is a serial query with no result buffer to
-    # overrun, so the bitset stays zero there and every pivot search takes the builtin.
-    n_nodes = 2 * n
-    # ``boundary_degree`` and ``seed_failed_wave`` are zeroed too, and ride in the same
+    # The counters, ``boundary_degree`` and ``seed_failed_wave`` start at zero and share one
     # allocation. ``seed_failed_wave`` persists across every seeding wave for the run's whole
     # lifetime -- see ``kernel_bpa.seed_triangles`` for why a point that once exhausted its
     # candidates without seeding can never succeed later (its candidate set only shrinks),
     # which is what makes never resetting it safe.
-    state_words, boundary_degree, seed_failed_wave = _launch.carve(
-        wp.int32, [kernel_bpa.BPA_COUNTERS + (n_nodes + 31) // 32, n, n], device, zeroed=True
+    counters, boundary_degree, seed_failed_wave = _launch.carve(
+        wp.int32, [kernel_bpa.BPA_COUNTERS, n, n], device, zeroed=True
     )
-    counters = odt.as_dense(state_words[: kernel_bpa.BPA_COUNTERS])
-    overfull = odt.as_dense(state_words[kernel_bpa.BPA_COUNTERS :])
-    if prefers_tiled_reduction(device):
-        _launch.launch(
-            kernel_bpa.mark_overfull_point_leaves,
-            dim=n_nodes,
-            inputs=[bvh.id, overfull],
-            device=device,
-        )
     _launch.fill_(counters[kernel_bpa.CNT_SEEDING : kernel_bpa.CNT_SEEDING + 1], 1)
     point_used = _launch.zeros(n, dtype=wp.bool, device=device)
     # The orphan each point last deferred to, or whether it can ever seed; see the same kernel.
@@ -5016,7 +4988,6 @@ def _bpa_state(
         points,
         normals,
         grid,
-        bvh,
         wp.float32(radius),
         wp.float32(clustering),
         wp.float32(crease_cos),
@@ -5026,7 +4997,6 @@ def _bpa_state(
         boundary_degree,
         seed_failed_wave,
         counters,
-        overfull,
         point_used,
         seed_blocker,
         seed_stamps,
@@ -5171,8 +5141,6 @@ def _bpa_waves_serial(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, b
             cloud.seed_blocker,
             cloud.seed_stamps,
             cloud.grid.id,
-            cloud.bvh.id,
-            cloud.overfull,
             cloud.radius,
             cloud.clustering,
             cloud.crease_cos,
@@ -5240,8 +5208,6 @@ def _bpa_wave(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, begin: bo
             cloud.points,
             cloud.normals,
             cloud.grid.id,
-            cloud.bvh.id,
-            cloud.overfull,
             cloud.radius,
             cloud.clustering,
             cloud.crease_cos,

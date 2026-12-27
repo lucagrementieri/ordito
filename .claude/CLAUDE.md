@@ -903,7 +903,11 @@ the helper or site named before building anything similar.
   sources it leaves go to the plain walk a warp each.
 - A relaxation that moves as a front over millions of nodes runs off a list of touched blocks,
   confirmed by the plain pass (`kernels/graph.envelope_listed_blocks_pass`); size-gated.
-- **Cooperative BVH walks** pay only with few concurrent queries (`ball_pivoting`'s pivot search); do not re-run the tree-wide sweep.
+- **Cooperative BVH walks** pay only with few concurrent queries; do not re-run the tree-wide sweep.
+- A search that tests many balls inside one neighbourhood gathers its points once into the block's
+  shared memory and tests there, where a grid walk a ball was most of it
+  (`ball_pivoting.gather_pivot_box`, 0.25x on `lucy`); a ball the gather does not provably cover
+  still walks. Count what a re-validation repeats: a test of fixed geometry need not run again.
 - A lone serial hash-grid walk splits across a warp (`kernels/neighbors.warp_grid_chunk`) only where few walks run; many short walks side by side lose.
 - A walk with costly candidates leaves its traversal loop with one candidate a lane (`kernels/proximity.nearest_offset_within`).
 - A counted-then-written walk with costly candidates decides each candidate once, a thread a candidate (`kernels/boolean.decide_edge_candidates`); where the walk is the cost it stages instead (§2.3), declined where the walk is no share of the call.

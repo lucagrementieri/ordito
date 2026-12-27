@@ -63,6 +63,7 @@ from ordito.kernels.reduce import (
     block_chunk_1d,
     block_sum,
     store_sum_and_count,
+    sync_block,
     term_sum_1d,
     warp_min_at_lead,
 )
@@ -1724,19 +1725,6 @@ NARROW_SEED = 8
 NARROW_INERT = 9
 NARROW_SEED_HIGH = 10
 NARROW_WORDS = 12
-
-_SYNC_BLOCK = """
-#if defined(__CUDA_ARCH__)
-__syncthreads();
-#endif
-"""
-
-
-# A bare block barrier, for a kernel only CUDA launches: ``block_barrier``'s reduction in its place
-# took the narrow rounds 1.18x.
-@wp.func_native(_SYNC_BLOCK)
-def sync_block(): ...
-
 
 _WARP_HIGHEST_SET = """
 #if defined(__CUDA_ARCH__)

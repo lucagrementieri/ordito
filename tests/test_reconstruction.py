@@ -30,7 +30,6 @@ from scipy.spatial import ConvexHull, cKDTree
 
 import ordito as od
 import ordito.typing as odt
-from ordito import _launch
 from ordito.kernels import reconstruction as kernel_reconstruction
 from ordito.kernels.algorithms import ball_pivoting as kernel_bpa
 from tests.comparisons import (
@@ -2635,11 +2634,10 @@ def test_ball_pivoting_is_reproducible(device: str):
     radius = _bpa_radius(points_wp)
 
     grid = od.neighbors.hashgrid_from_points(points_wp, radius)
-    bvh = od.neighbors.bvh_from_points(points_wp)
     raw_runs = []
     for _ in range(2):
         cloud, budget = od.reconstruction._bpa_state(  # pyright: ignore[reportPrivateUsage]
-            points_wp, normals_wp, grid, bvh, radius, 0.2, -1.0, 4 * n_points + 16
+            points_wp, normals_wp, grid, radius, 0.2, -1.0, 4 * n_points + 16
         )
         n_faces, budget = od.reconstruction._bpa_run(cloud, budget, 16 * n_points)  # pyright: ignore[reportPrivateUsage]
         raw_runs.append(budget.all_faces.numpy()[: n_faces * 3].reshape(-1, 3))
@@ -2681,9 +2679,8 @@ def test_ball_pivoting_seeds_no_triangle_twice(device: str):
     radius = 4.0 / math.sqrt(n_points)
 
     grid = od.neighbors.hashgrid_from_points(points_wp, radius)
-    bvh = od.neighbors.bvh_from_points(points_wp)
     cloud, budget = od.reconstruction._bpa_state(  # pyright: ignore[reportPrivateUsage]
-        points_wp, normals_wp, grid, bvh, radius, 0.2, -1.0, 4 * n_points + 16
+        points_wp, normals_wp, grid, radius, 0.2, -1.0, 4 * n_points + 16
     )
     n_faces, budget = od.reconstruction._bpa_run(cloud, budget, 16 * n_points)  # pyright: ignore[reportPrivateUsage]
     sorted_np = np.sort(budget.all_faces.numpy()[: n_faces * 3].reshape(-1, 3), axis=1)
@@ -2712,7 +2709,6 @@ def test_ball_pivoting_remembers_failed_seed_walks(device: str, monkeypatch: pyt
     points_wp, normals_wp = _to_warp(points_np, directions_np, device)
     radius = 0.113
     grid = od.neighbors.hashgrid_from_points(points_wp, radius)
-    bvh = od.neighbors.bvh_from_points(points_wp)
     # One wave a batch, so that every wave follows a fresh mark on the CPU device too.
     monkeypatch.setattr(od.reconstruction, "_BPA_WAVES_PER_BATCH", 1)
     run_batch_name = "_bpa_waves_serial" if wp.get_device(device).is_cpu else "_bpa_wave"
@@ -2732,7 +2728,7 @@ def test_ball_pivoting_remembers_failed_seed_walks(device: str, monkeypatch: pyt
 
         monkeypatch.setattr(od.reconstruction, run_batch_name, marked_batch)
         cloud, budget = od.reconstruction._bpa_state(  # pyright: ignore[reportPrivateUsage]
-            points_wp, normals_wp, grid, bvh, radius, 0.2, -1.0, 4 * points_wp.size + 16
+            points_wp, normals_wp, grid, radius, 0.2, -1.0, 4 * points_wp.size + 16
         )
         n_faces, budget = od.reconstruction._bpa_run(  # pyright: ignore[reportPrivateUsage]
             cloud, budget, 16 * points_wp.size
@@ -2755,12 +2751,11 @@ def test_ball_pivoting_grows_the_triangle_budget(device: str):
     points_np, normals_np = _sphere_cloud(3)
     points_wp, normals_wp = _to_warp(points_np, normals_np, device)
     grid = od.neighbors.hashgrid_from_points(points_wp, 2.0 * 0.2)
-    bvh = od.neighbors.bvh_from_points(points_wp)
 
     faces_per_budget = []
     for start_budget in (64, 4 * points_np.shape[0] + 16):
         cloud, budget = od.reconstruction._bpa_state(  # pyright: ignore[reportPrivateUsage]
-            points_wp, normals_wp, grid, bvh, 0.2, 0.2, math.cos(math.pi / 2.0), start_budget
+            points_wp, normals_wp, grid, 0.2, 0.2, math.cos(math.pi / 2.0), start_budget
         )
         max_waves = 16 * points_np.shape[0]
         od.reconstruction._bpa_run(cloud, budget, max_waves)  # pyright: ignore[reportPrivateUsage]
@@ -2815,9 +2810,8 @@ def test_bpa_front_swap_tracks_the_waves_that_ran(
     n_points = points_wp.size
     radius = 0.2
     grid = od.neighbors.hashgrid_from_points(points_wp, radius)
-    bvh = od.neighbors.bvh_from_points(points_wp)
     cloud, budget = od.reconstruction._bpa_state(  # pyright: ignore[reportPrivateUsage]
-        points_wp, normals_wp, grid, bvh, radius, 0.2, -1.0, 4 * n_points + 16
+        points_wp, normals_wp, grid, radius, 0.2, -1.0, 4 * n_points + 16
     )
 
     # The buffer that should be live, appended to by whatever last established it.
@@ -2889,81 +2883,118 @@ def test_bpa_front_swap_tracks_the_waves_that_ran(
     )
 
 
-def test_ball_pivoting_on_a_bvh_leaf_past_the_tile_walk_buffer(
-    device: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Ordito against ordito: an overfull point-BVH leaf leaves the reconstruction unchanged.
-
-    The patch is a jittered 24 x 24 grid of spacing 0.005 inside one Morton cell, followed by 31
-    far points that pin the Morton normalisation and form a 30-step chain -- one point in each cell
-    whose index has a single bit set, plus the far corner -- so on CUDA the LBVH builder stops at
-    depth 32 with the whole patch (575 points) in one leaf. At radius 0.02 every pivot search box
-    meets about 270 of them, past the 160-entry shared buffer of ``wp.tile_bvh_query_aabb``
-    (``kernels.proximity.TILE_WALK_LEAF_MAX``): before the slab walk in ``pivot_front_edges`` this
-    faulted with CUDA error 700. The far points sit after the patch and are never triangulated, so
-    the patch alone -- whose tree has no such leaf and takes the cooperative walk -- is the oracle,
-    on the vertices and on the wound triangles. The jitter breaks the regular grid's co-circular
-    quadruples, whose tie-broken reconstruction is not what this test is about.
-
-    On CUDA the overfull bitset is asserted non-empty for the chained cloud and empty for the patch,
-    so the test cannot pass by both runs taking the builtin's walk. The cpu device builds a
-    different tree (no overfull leaf here), walks serially and marks nothing, so there it only pins
-    agreement; under ``--cpu-blocks`` it runs the bitset pass over that tree, which must flag
-    nothing.
-    """
-    side, spacing = 24, 0.005
+def _jittered_patch(side: int, spacing: float) -> tuple[np.ndarray, np.ndarray]:
+    """Return a flat ``side`` x ``side`` jittered grid and its normals, off the axes' origin."""
     positions = 0.4 + spacing * np.arange(side)
     grid_x, grid_y = np.meshgrid(positions, positions, indexing="ij")
     patch_np = np.stack([grid_x.ravel(), grid_y.ravel(), np.full(grid_x.size, 0.25)], axis=1)
     patch_np[:, :2] += np.random.default_rng(0).uniform(-0.2, 0.2, (grid_x.size, 2)) * spacing
-    chain_np = np.array(
-        [np.eye(3)[axis] * 2**bit + 0.5 for bit in range(10) for axis in range(3)]
-        + [np.full(3, 1023.5)]
-    )
+    return patch_np, np.tile([0.0, 0.0, 1.0], (patch_np.shape[0], 1))
 
-    flags: list[wp.array[wp.int32]] = []
 
-    def capturing(real_launch: Callable[..., object]):
-        def capturing_launch(*args: object, **kwargs: object):
-            if kwargs.get("kernel", args[0] if args else None) is (
-                kernel_bpa.mark_overfull_point_leaves
-            ):
-                flags.append(cast("list[wp.array[wp.int32]]", kwargs["inputs"])[1])
-            return real_launch(*args, **kwargs)
+@pytest.mark.parametrize(("radius", "dense"), [(0.0075, False), (0.04, True)])
+def test_ball_pivoting_neighbourhood_past_the_shared_box(radius: float, dense: bool):
+    """
+    Ordito against ordito: a pivot search answers the same whether its block holds the points.
 
-        return capturing_launch
-
-    monkeypatch.setattr(_launch, "launch", capturing(_launch.launch))
-    monkeypatch.setattr(wp, "launch", capturing(wp.launch))
-
-    results = []
-    for points_np in (np.concatenate([patch_np, chain_np]), patch_np):
-        normals_np = np.tile([0.0, 0.0, 1.0], (points_np.shape[0], 1))
-        points_wp, normals_wp = _to_warp(points_np, normals_np, device)
-        vertices_wp, faces_wp = od.reconstruction.ball_pivoting(points_wp, normals_wp, radius=0.02)
-        results.append((vertices_wp.numpy(), faces_wp.numpy()))
-
-    if wp.get_device(device).is_cuda:
-        # ``_launch.launch`` may forward to the patched ``wp.launch``: one launch can record twice.
-        flags = list({id(bitset): bitset for bitset in flags}.values())
-        assert len(flags) == 2
-        assert flags[0].numpy().any(), "the chained cloud's tree must hold an overfull leaf"
-        assert not flags[1].numpy().any()
-    elif wp.config.enable_cpu_blocks:
-        flags = list({id(bitset): bitset for bitset in flags}.values())
-        assert len(flags) == 2
-        # The bitset pass runs wherever blocks have several lanes, but the cpu device's tree has
-        # no overfull leaf here, so both bitsets stay empty.
-        assert not any(bitset.numpy().any() for bitset in flags)
-    else:
-        assert not flags
-    (chained_vertices_np, chained_faces_np), (patch_vertices_np, patch_faces_np) = results
-    assert patch_faces_np.shape[0] > 3 * patch_np.shape[0]
-    assert np.array_equal(chained_vertices_np, patch_vertices_np)
+    On CUDA a front edge's neighbours are gathered into a shared buffer of ``BPA_BOX_POINTS`` and
+    its balls tested against them, and a neighbourhood past that buffer walks the grid a ball; the
+    CPU device always walks the grid, so it is the oracle for both. ``dense`` is asserted from the
+    neighbour counts, so neither case can drift onto the other's path. The jitter breaks the
+    grid's co-circular quadruples, where the two devices may break a tie differently.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("the shared box is filled on CUDA only")
+    patch_np, normals_np = _jittered_patch(40, 0.005)
+    tree = cKDTree(patch_np)
+    counts = np.asarray(tree.query_ball_point(patch_np, 2.0 * radius, return_length=True))
+    capacity = int(kernel_bpa.BPA_BOX_POINTS)
+    assert np.median(counts) > 2 * capacity if dense else counts.max() <= capacity
+    faces_np = []
+    for device in ("cuda:0", "cpu"):
+        points_wp, normals_wp = _to_warp(patch_np, normals_np, device)
+        _, faces_wp = od.reconstruction.ball_pivoting(
+            points_wp, normals_wp, radius=radius, clustering=0.02
+        )
+        faces_np.append(faces_wp.numpy())
+    assert faces_np[0].shape[0] > 3 * patch_np.shape[0]
     assert_unordered_rows_equal(
-        canonical_winding(chained_faces_np), canonical_winding(patch_faces_np)
+        canonical_winding(faces_np[0].reshape(-1, 3)), canonical_winding(faces_np[1].reshape(-1, 3))
     )
+
+
+# Kernel scope is untyped to basedpyright, which these two names keep out of its way.
+_warp_scope: Any = wp
+_bpa_scope: Any = kernel_bpa
+
+
+@_warp_scope.kernel(module="unique", enable_backward=False)
+def _box_and_grid_ball_tests(
+    grid_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    radius: wp.float32,
+    midpoints: wp.array[wp.vec3],
+    centers: wp.array[wp.vec3],
+    out_held: wp.array[wp.int32],
+    out_empty: wp.array2d[wp.bool],
+) -> None:
+    query, lane = _warp_scope.tid()
+    mp = midpoints[query]
+    reach = wp.float32(2.001) * radius
+    held = _bpa_scope.gather_pivot_box(lane, grid_id, points, mp, reach)
+    boxed = _bpa_scope.pivot_ball_is_empty(
+        held, mp, reach, grid_id, points, centers[query], radius, 0, 1, 2
+    )
+    walked = _bpa_scope.ball_is_empty(grid_id, points, centers[query], radius, 0, 1, 2)
+    if lane == 0:
+        out_held[query] = held  # pyright: ignore[reportIndexIssue]
+        out_empty[query, 0] = boxed  # pyright: ignore[reportIndexIssue]
+        out_empty[query, 1] = walked  # pyright: ignore[reportIndexIssue]
+
+
+def test_pivot_box_answers_as_the_grid_walk():
+    """
+    Ordito against ordito: the shared box and the grid walk agree on every ball, near or far.
+
+    A ball centred farther than ``radius`` from the edge's midpoint can hold points the box does
+    not: the ``float32`` centre over a near-coincident pair of points lands there. ``near`` and
+    ``far`` queries are asserted to give both answers each, so the test bites on the guard that
+    sends the far ones to the grid (without it every far ball over the surface reads as empty) and
+    on the box scan itself.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("the shared box is filled on CUDA only")
+    points_np, _ = _jittered_patch(48, 0.005)
+    radius = 0.01
+    rng = np.random.default_rng(1)
+    # Lifted off the patch, so a near ball may be empty too.
+    midpoints_np = points_np[rng.integers(0, points_np.shape[0], 2000)]
+    midpoints_np[:, 2] += rng.uniform(0.0, 1.5, 2000) * radius
+    direction = rng.normal(size=midpoints_np.shape)
+    direction /= np.linalg.norm(direction, axis=1, keepdims=True)
+    far = np.arange(2000) % 2 == 1
+    distance = np.where(far, rng.uniform(2.0, 6.0, 2000), rng.uniform(0.0, 0.999, 2000)) * radius
+    centers_np = midpoints_np + direction * distance[:, None]
+
+    points_wp, midpoints_wp = _to_warp(points_np, midpoints_np, "cuda:0")
+    centers_wp = wp.array(centers_np.astype(np.float32), dtype=wp.vec3, device="cuda:0")
+    grid = od.neighbors.hashgrid_from_points(points_wp, radius)
+    held_wp = wp.zeros(2000, dtype=wp.int32, device="cuda:0")
+    empty_wp = wp.zeros((2000, 2), dtype=wp.bool, device="cuda:0")
+    wp.launch_tiled(
+        _box_and_grid_ball_tests,
+        dim=[2000],
+        inputs=[grid.id, points_wp, wp.float32(radius), midpoints_wp, centers_wp],
+        outputs=[held_wp, empty_wp],
+        block_dim=kernel_bpa.BPA_PIVOT_BLOCK,
+        device="cuda:0",
+    )
+    empty_np = empty_wp.numpy()
+    counts = cKDTree(points_np).query_ball_point(midpoints_np, 2.001 * radius, return_length=True)
+    assert np.count_nonzero(held_wp.numpy() != counts) <= 2  # points on the reach's own sphere
+    for group in (far, ~far):
+        assert 0 < np.count_nonzero(empty_np[group, 1]) < np.count_nonzero(group)
+    assert np.array_equal(empty_np[:, 0], empty_np[:, 1])
 
 
 @pytest.mark.parametrize("frame", ["axis_aligned", "rotated_offset"])
@@ -2998,7 +3029,7 @@ def test_ball_pivoting_triangulates_an_unjittered_grid(
     normals, an overlap adds area); ordito's validators and an independent count of edge
     incidences and directed half-edges rule out a non-manifold or inconsistently wound result. The
     chain is the 31-point Morton chain of
-    ``test_ball_pivoting_on_a_bvh_leaf_past_the_tile_walk_buffer``, which the reported reproducer
+    ``test_ball_pivoting_neighbourhood_past_the_shared_box``, which the reported reproducer
     appended; it is far from the grid and never triangulated. The rotated, translated frame moves
     the ball centres away from the origin, where the float32 round-off the band must absorb
     grows with the coordinates.
