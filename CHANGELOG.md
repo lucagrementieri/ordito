@@ -22,6 +22,13 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `graph.shortest_path_envelope` on a CUDA device relaxes only the parts of a large graph (a
+  million nodes and more) that still move: a distance over a 14 M-vertex scan takes an eighth of
+  the time. The answer is unchanged.
+- `smoothing.relax_approx(method="meshlib")` and the other edge-path neighbourhoods stop reading
+  once a row is full, and `visibility`'s ray bundles trace in a coherent direction order; both are
+  faster on large meshes. `visibility.obscurance` moves by rounding only, and
+  `visibility.shape_diameter` where rays tie at its trimming threshold.
 - `boolean`'s unions, intersections, differences, their batch forms, `split_by_mesh`,
   `split_by_plane` and `trim_by_plane` take `cleanup="seam"` (default) or `"full"`. `"seam"` cleans
   up around the cut only, which is faster and can leave more triangles; `"full"` runs Manifold

@@ -1102,6 +1102,60 @@ def test_shortest_path_envelope_in_place_matches_the_capped_passes(
     assert np.array_equal(values_wp.numpy(), seeded_np)
 
 
+@pytest.mark.parametrize("field", ["source", "random"])
+@pytest.mark.parametrize("numbering", ["own", "shuffled"])
+@pytest.mark.parametrize("directed", [False, True])
+def test_shortest_path_envelope_listed_blocks_match_the_capped_passes(
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    numbering: str,
+    directed: bool,
+) -> None:
+    """
+    Ordito against ordito: the large-graph CUDA form and the capped passes agree bit for bit.
+
+    ``kernels/graph.envelope_listed_blocks_pass`` is taken from a node count no fixture has, so
+    the gate is lowered to 0. It lists a fallen node's neighbours through the node's own row, which
+    a directed adjacency (here the lower triangle) does not answer for: the plain passes after it
+    must finish that one. An ``order`` given is unused by it.
+    """
+    mesh_tm, mesh_wp = sphere_irregular
+    n_vertices = mesh_tm.vertices.shape[0]
+    rng = np.random.default_rng(11)
+    edges_np = mesh_tm.edges_unique
+    weights_np = mesh_tm.edges_unique_length
+    renumber_np = rng.permutation(n_vertices) if numbering == "shuffled" else np.arange(n_vertices)
+    cols_np, rows_np = np.sort(renumber_np[edges_np], axis=1).T
+    matrix_sp = sp.coo_matrix((weights_np, (rows_np, cols_np)), shape=(n_vertices, n_vertices))
+    adjacency_sp = matrix_sp.tocsr() if directed else (matrix_sp + matrix_sp.T).tocsr()
+    adjacency = od.array.bsr_from_csr(
+        n_vertices,
+        n_vertices,
+        wp.array(adjacency_sp.indptr, dtype=wp.int32, device=mesh_wp.device),
+        wp.array(adjacency_sp.indices, dtype=wp.int32, device=mesh_wp.device),
+        wp.array(adjacency_sp.data, dtype=wp.float32, device=mesh_wp.device),
+    )
+    if field == "source":
+        seeded_np = np.full(n_vertices, 1e6, dtype=np.float32)
+        seeded_np[0] = 0.0
+    else:
+        seeded_np = rng.random(n_vertices).astype(np.float32)
+    values_wp = wp.array(seeded_np, dtype=wp.float32, device=mesh_wp.device)
+    order_wp = wp.array(rng.permutation(n_vertices).astype(np.int32), device=mesh_wp.device)
+
+    monkeypatch.setattr(od.graph, "_ENVELOPE_LISTED_FROM", 0)
+    listed_np = od.graph.shortest_path_envelope(adjacency, values_wp).numpy()
+    ordered_np = od.graph.shortest_path_envelope(adjacency, values_wp, order=order_wp).numpy()
+    capped_np = od.graph.shortest_path_envelope(
+        adjacency, values_wp, max_iterations=n_vertices
+    ).numpy()
+
+    assert np.any(listed_np < seeded_np)
+    assert np.array_equal(listed_np.view(np.int32), capped_np.view(np.int32))
+    assert np.array_equal(ordered_np.view(np.int32), capped_np.view(np.int32))
+
+
 def test_shortest_path_envelope_of_an_empty_graph(device: str) -> None:
     """Not a library comparison: a graph with no node has no value to cap."""
     adjacency = od.graph.edges_to_csr(0, odt.empty_2d((0, 2), wp.int32, device=device))

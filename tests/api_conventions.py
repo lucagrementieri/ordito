@@ -771,6 +771,10 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``shortest_path_envelope_patch_pass`` lowers ``labels`` in place, as the plain pass does with
     # ``out_labels`` aliasing it.
     ("graph", "shortest_path_envelope_patch_pass"): frozenset({"labels"}),
+    # ``envelope_listed_blocks_pass`` lowers ``labels`` in place too, and ``advance_envelope_list``
+    # closes the state word that persists across its passes.
+    ("graph", "envelope_listed_blocks_pass"): frozenset({"labels"}),
+    ("graph", "advance_envelope_list"): frozenset({"state"}),
     # ``signed_distance_level_set``'s winding lattice: ``column_suffix_sums`` turns each column's
     # per-node crossing deltas into suffix sums where they lie; ``take_exact_winding`` and
     # ``warp_winding_sign`` overwrite the lattice winding number of the nodes in doubt, and the

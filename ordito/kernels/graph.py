@@ -363,7 +363,8 @@ def shortest_path_envelope_pass(
     # capped answer is exactly that many passes on every device.
     #
     # Declined, a block a range of nodes relaxing in place behind a barrier until its range stops
-    # moving (``wp.tile_sum`` of the moved flags, at most 8 rounds a pass): passes fell 668 -> 168
+    # moving (``wp.tile_sum`` of the moved flags, at most 8 rounds a pass; the listed form,
+    # ``envelope_listed_blocks_pass``, is taken on large graphs): passes fell 668 -> 168
     # on ``dragon`` and the call 0.58x there and 0.50x on ``lucy``, but it was 1.2-1.7x from
     # ``sphere_small`` to ``bunny`` and 1.18x on a scrambled ``dragon``, where a front block's
     # rounds each move a few nodes while it holds its SM (2026-11-08). Two rounds: 0.51x ``lucy``,
@@ -452,6 +453,106 @@ def shortest_path_envelope_patch_pass(
         moved_any = wp.int32(1)
     if moved_any != 0 and lane == 0:
         out_state[kernel_array.LOOP_PROGRESS] = 1
+
+
+# Lanes of an ``envelope_listed_blocks_pass`` block, the nodes it relaxes together, the rounds it
+# takes at most and the blocks a pass launches (plain: launch arguments). Swept together over a
+# source and a random field on ``dragon`` and ``lucy`` (2026-12-27): 64 lanes, 2 rounds and 8 192
+# blocks ran 0.12x the plain passes on ``lucy``'s source field; 32 or 128 lanes, 4 or 8 rounds or
+# 2 048 blocks 0.14-0.28x.
+ENVELOPE_LIST_LANES = 64
+ENVELOPE_LIST_ROUNDS = 2
+ENVELOPE_LIST_GRID = 1 << 13
+# Slots of its state word: the pass number, the blocks listed for it (the loop's condition) and the
+# blocks listed so far for the next one.
+ENVELOPE_LIST_PASS = wp.int32(0)
+ENVELOPE_LIST_COUNT = wp.int32(1)
+ENVELOPE_LIST_NEXT = wp.int32(2)
+
+
+@wp.func
+def list_envelope_block(
+    block: wp.int32,
+    pass_index: wp.int32,
+    stamps: wp.array[wp.int32],
+    lists: wp.array2d[wp.int32],
+    state: wp.array[wp.int32],
+) -> None:
+    # List ``block`` for the pass after ``pass_index``, once: the first to raise its stamp appends.
+    # The plain read spares the atomic where the block is listed already.
+    if stamps[block] < pass_index and wp.atomic_max(stamps, block, pass_index) < pass_index:
+        slot = wp.atomic_add(state, ENVELOPE_LIST_NEXT, 1)
+        lists[(pass_index + 1) & 1, slot] = block
+
+
+# Its own module: a launch's block width is a compile-time parameter of the module launched.
+@wp.kernel(module="unique")
+def envelope_listed_blocks_pass(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    weights: wp.array[wp.float32],
+    rounds: wp.int32,
+    grid_stride: wp.int32,
+    labels: wp.array[wp.float32],
+    stamps: wp.array[wp.int32],
+    lists: wp.array2d[wp.int32],
+    state: wp.array[wp.int32],
+) -> None:
+    # The uncapped CUDA pass on a large graph, tiled: only the blocks of consecutive nodes (of
+    # ``order``, or of the graph's own numbering where it is empty) with a node to lower are
+    # relaxed, in place, off a list. A node that falls lists the block of every neighbour for the
+    # next pass, so a block outside the list has nothing to do: no label it reads has moved since it
+    # last settled. A plain pass visits every node instead, and a distance from one source moves a
+    # front: ``lucy``'s 14 M nodes were read for 1 900 passes, of which this makes 2 700 of about a
+    # seventh of the nodes each (call 1.93 -> 0.24 s; a random field 22 -> 8 ms).
+    #
+    # A block repeats while a node that moved has a neighbour inside it (a scrambled numbering has
+    # none, and takes one round), at most ``rounds`` times, then lists itself. ``wp.tile_sum`` is
+    # the rounds' barrier, which makes the block's own stores visible to its lanes; another block's
+    # may be read late, and its listing covers that, since the next launch reads them all. Labels
+    # only fall and each is an upper bound, so any schedule reaches the plain passes' fixpoint bit
+    # for bit (``shortest_path_envelope_pass``).
+    #
+    # Consecutive nodes near each other in the graph are what a block gains by; on a scrambled
+    # numbering (``lucy``) the call is at par with the plain passes.
+    #
+    # Listing the neighbours of a node takes its own row for the rows that read it, which holds for
+    # an undirected adjacency; the caller confirms with plain passes, so a directed one stays exact.
+    # Below ``graph._ENVELOPE_LISTED_FROM`` nodes the plain passes win (``dragon`` 1.04x, bunny
+    # 2.4x): a pass of theirs is a launch over nodes that fit the device at once.
+    thread, lane = wp.tid()
+    width = wp.block_dim()
+    pass_index = state[ENVELOPE_LIST_PASS]
+    listed = state[ENVELOPE_LIST_COUNT]
+    for entry in range(thread, listed, grid_stride):
+        block = lists[pass_index & 1, entry]
+        v = block * width + lane
+        settled = wp.bool(False)
+        for _round in range(rounds):
+            moved_inside = wp.int32(0)
+            if v < labels.shape[0]:
+                best, _lowest = envelope_relaxed_label_chunked(v, offsets, columns, weights, labels)
+                if best < labels[v]:
+                    labels[v] = best
+                    for k in range(offsets[v], offsets[v + 1]):
+                        neighbor_block = columns[k] // width
+                        if neighbor_block == block:
+                            moved_inside = wp.int32(1)
+                        else:
+                            list_envelope_block(neighbor_block, pass_index, stamps, lists, state)
+            if wp.tile_sum(wp.tile(moved_inside))[0] == 0:
+                settled = wp.bool(True)
+                break
+        if lane == 0 and not settled:
+            list_envelope_block(block, pass_index, stamps, lists, state)
+
+
+@wp.kernel
+def advance_envelope_list(state: wp.array[wp.int32]) -> None:
+    # dim=1. Close an ``envelope_listed_blocks_pass``: its listings become the next pass's list.
+    state[ENVELOPE_LIST_PASS] = state[ENVELOPE_LIST_PASS] + 1
+    state[ENVELOPE_LIST_COUNT] = state[ENVELOPE_LIST_NEXT]
+    state[ENVELOPE_LIST_NEXT] = 0
 
 
 @wp.kernel
@@ -938,6 +1039,7 @@ def scatter_closed_cycles(
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(__name__, (TILE_1D,))
+    declare_block_dims(envelope_listed_blocks_pass, (ENVELOPE_LIST_LANES,))
 
 
 _declare_block_dims()

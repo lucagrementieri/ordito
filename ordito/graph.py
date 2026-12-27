@@ -1182,10 +1182,11 @@ def shortest_path_envelope(
     order
         ``(node_count,)`` every node once, in an order whose consecutive nodes lie close together
         in the graph, such as the vertices sorted along a space-filling curve. Trusted, not
-        checked: a node it misses is never relaxed. On a CUDA device without ``max_iterations``,
-        the passes after the first then relax patches of consecutive nodes several times over, so
-        a label crosses a patch in a pass. That pays on a field many passes deep, a distance from
-        a few sources; on one a few passes settle, the extra rounds can cost more than they save.
+        checked: a node it misses may never be relaxed. On a CUDA device without
+        ``max_iterations``, on a graph of up to about a million nodes, the passes after the first
+        then relax patches of consecutive nodes several times over, so a label crosses a patch in a
+        pass. That pays on a field many passes deep, a distance from a few sources; on one a few
+        passes settle, the extra rounds can cost more than they save.
         Elsewhere it is unused. The answer is identical either way.
 
     Returns
@@ -1378,16 +1379,21 @@ def shortest_path_envelope(
     _, condition, _, negative = read_values(state, 0, kernel_graph.ENVELOPE_STATE_SIZE)
     if negative != 0:
         _raise_negative_weights()
+    listed = condition != 0 and relaxed is labels and node_count >= _ENVELOPE_LISTED_FROM
+    if listed:
+        # The plain loop below then only confirms the fixpoint, in one pass on an undirected graph.
+        _relax_listed_blocks(offsets, columns, weights, labels)
     # The rest of the passes run on-device via ``wp.capture_while``, so their convergence checks
     # and the cap cost no host readback.
-    patches[0] = order is not None and relaxed is labels
+    patches[0] = order is not None and relaxed is labels and not listed
     if relaxed is labels:
         # In place, a pass past the fixpoint moves nothing, so a replayed body runs several and
         # the loop's conditional node and closing launch come once a body. A capped call keeps one
         # pass a body: its answer is exactly that many passes.
-        passes_per_body[0] = (
-            _ENVELOPE_PATCH_PASSES_PER_BODY if patches[0] else _ENVELOPE_PASSES_PER_BODY
-        )
+        if not listed:
+            passes_per_body[0] = (
+                _ENVELOPE_PATCH_PASSES_PER_BODY if patches[0] else _ENVELOPE_PASSES_PER_BODY
+            )
     if condition != 0:
         run_device_loop(
             device, odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]), envelope_pass_body
@@ -1403,9 +1409,64 @@ def shortest_path_envelope(
 _ENVELOPE_PASSES_PER_BODY = 4
 _ENVELOPE_PATCH_PASSES_PER_BODY = 2
 
+# Nodes from which an uncapped CUDA call relaxes only the listed blocks (``_relax_listed_blocks``),
+# and the passes a replayed body of its loop runs. It takes the graph's own numbering whether or not
+# the caller gave an ``order``: against the ordered patches it ran a source field in 0.25x on
+# ``lucy``, 0.35x on a 2.6 M-node icosphere, 0.54x / 1.18x on the two scrambled, and read through
+# the order it lost on ``lucy`` (1.16x the patches). Below the gate the plain passes win a random
+# field (0.45 against 0.67 ms at 655 k nodes) and ``dragon``'s source field (2026-12-27).
+_ENVELOPE_LISTED_FROM = 1 << 20
+_ENVELOPE_LISTED_PASSES_PER_BODY = 8
+
 # Lanes of a ``shortest_path_envelope_patch_pass`` block, a patch: ``_launch.launch``'s width,
 # which a tiled launch of the module must share or build it again.
 _ENVELOPE_PATCH_LANES = 256
+
+
+def _relax_listed_blocks(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    weights: wp.array[wp.float32],
+    labels: wp.array[wp.float32],
+) -> None:
+    """
+    Relax ``labels`` in place to the envelope's fixpoint, visiting only blocks with work to do.
+
+    For an undirected adjacency on a CUDA device (``kernels/graph.envelope_listed_blocks_pass``).
+    """
+    device = labels.device
+    n = labels.size
+    n_blocks = -(-n // kernel_graph.ENVELOPE_LIST_LANES)
+    stamps = _launch.zeros(n_blocks, dtype=wp.int32, device=device)
+    lists = odt.empty_2d((2, n_blocks), wp.int32, device=device)
+    # Pass 1 takes every block; it reads the odd list.
+    _launch.launch(kernel_array.ARANGE[wp.int32], dim=n_blocks, outputs=[lists[1]], device=device)
+    state = _launch.array([1, n_blocks, 0], dtype=wp.int32, device=device)
+    grid = min(n_blocks, kernel_graph.ENVELOPE_LIST_GRID)
+
+    def listed_passes_body() -> None:
+        for _ in range(_ENVELOPE_LISTED_PASSES_PER_BODY):
+            _launch.launch_tiled(
+                kernel_graph.envelope_listed_blocks_pass,
+                dim=[grid],
+                inputs=[
+                    offsets,
+                    columns,
+                    weights,
+                    kernel_graph.ENVELOPE_LIST_ROUNDS,
+                    grid,
+                    labels,
+                    stamps,
+                    lists,
+                    state,
+                ],
+                block_dim=kernel_graph.ENVELOPE_LIST_LANES,
+                device=device,
+            )
+            _launch.launch(kernel_graph.advance_envelope_list, dim=1, inputs=[state], device=device)
+
+    listed = int(kernel_graph.ENVELOPE_LIST_COUNT)
+    run_device_loop(device, odt.as_dense(state[listed : listed + 1]), listed_passes_body)
 
 
 def _raise_negative_weights() -> None:
