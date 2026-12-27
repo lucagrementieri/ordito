@@ -16,6 +16,11 @@ from ordito.kernels.array import (
 from ordito.kernels.predicates import any_perpendicular
 from ordito.kernels.proximity import (
     box_diagonal_d,
+    bvh_node_bound,
+    bvh_node_index,
+    bvh_node_is_leaf,
+    bvh_primitive,
+    bvh_root,
     closest_face_normal,
     closest_point_query_within,
     face_offset_d,
@@ -801,6 +806,25 @@ SUPPORT_ARGMAX_SLICED = RegisterBlockedTable(
 )
 
 
+@wp.func
+def support_sphere(p: wp.vec3, n: wp.vec3, support: wp.vec3) -> tuple[wp.float32, wp.bool]:
+    # The tangent sphere through a query's support point, as ``(radius, found)``. A support point
+    # not above the tangent plane leaves no finite sphere, and nothing to shrink.
+    radius = wp.float32(wp.inf)
+    found = wp.bool(False)
+    max_proj = wp.dot(support, n) - wp.dot(p, n)
+    # `denom` is algebraically `2 * max_proj` (both are `2 * dot(support - p, n)`), so
+    # ``tangent_sphere_radius``'s own guard looks redundant against this one -- it is not, on
+    # float32: the two are computed by differently-associated expressions
+    # (`dot(a, n) - dot(b, n)` here, `dot(a - b, n)` there), so they can disagree by a rounding
+    # error this check already cleared. Keep both; do not "simplify" by reusing `max_proj` in
+    # place of `denom`.
+    if not (max_proj < TOLERANCE_PLANAR_CONSTANT):
+        radius, found = tangent_sphere_radius(p, n, support)
+        radius = wp.where(found, radius, wp.float32(wp.inf))
+    return radius, found
+
+
 @wp.kernel
 def seed_support_spheres(
     mesh_vertices: wp.array[wp.vec3],
@@ -814,9 +838,8 @@ def seed_support_spheres(
 ) -> None:
     # Tail pass over the deferred subset: the support-point seed in place of the longest ray's,
     # scattered back into the full arrays by the query's index. The seed is the tangent sphere
-    # through the support point ``packed_support[q]`` names (``support_argmax_sliced``'s key), if
-    # any. No support point, or one not above the tangent plane: no finite sphere, and nothing to
-    # shrink.
+    # (``support_sphere``) through the support point ``packed_support[q]`` names
+    # (``support_argmax_sliced``'s key), if any.
     q = wp.int32(wp.tid())
     tid = support_indices[q]
     p = points[tid]
@@ -826,16 +849,108 @@ def seed_support_spheres(
     found = wp.bool(False)
     if packed != wp.uint64(0):
         best = wp.int32(~wp.uint32(packed & wp.uint64(0xFFFFFFFF)))
-        max_proj = wp.dot(mesh_vertices[best], n) - wp.dot(p, n)
-        # `denom` is algebraically `2 * max_proj` (both are `2 * dot(mesh_vertices[best] - p, n)`),
-        # so ``tangent_sphere_radius``'s own guard looks redundant against this one -- it is not,
-        # on float32: the two are computed by differently-associated expressions
-        # (`dot(a, n) - dot(b, n)` here, `dot(a - b, n)` there), so they can disagree by a rounding
-        # error this check already cleared. Keep both; do not "simplify" by reusing `max_proj` in
-        # place of `denom`.
-        if not (max_proj < TOLERANCE_PLANAR_CONSTANT):
-            radius, found = tangent_sphere_radius(p, n, mesh_vertices[best])
-            radius = wp.where(found, radius, wp.float32(wp.inf))
+        radius, found = support_sphere(p, n, mesh_vertices[best])
+    out_radii[tid] = radius
+    out_not_converged[tid] = found
+    out_centers[tid] = sphere_center(p, n, radius)
+
+
+# Entries of the support walk's node stack: a depth-first walk holds one node a level, and no
+# builder places a node below depth 32.
+_SUPPORT_STACK = 64
+_SupportStack = wp.types.vector(length=_SUPPORT_STACK, dtype=wp.int32)
+_SupportBounds = wp.types.vector(length=_SUPPORT_STACK, dtype=wp.float32)
+
+# The support walk's prune margin, relative to the magnitude of the terms: over the ``float32``
+# rounding of a box's bound and of a vertex's projection together (three products and two sums).
+_SUPPORT_SLACK = wp.float32(1e-6)
+
+
+@wp.func
+def support_bound(lower: wp.vec3, upper: wp.vec3, direction: wp.vec3) -> wp.float32:
+    # An upper bound of the ``float32`` projection of every point of the box on ``direction``.
+    at_lower = wp.cw_mul(lower, direction)
+    at_upper = wp.cw_mul(upper, direction)
+    top = wp.max(at_lower, at_upper)
+    size = wp.max(wp.abs(at_lower), wp.abs(at_upper))
+    return top[0] + top[1] + top[2] + _SUPPORT_SLACK * (size[0] + size[1] + size[2])
+
+
+@wp.kernel
+def seed_support_spheres_by_tree(
+    mesh_id: wp.uint64,
+    mesh_vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    points: wp.array[wp.vec3],
+    normals: wp.array[wp.vec3],
+    support_indices: wp.array[wp.int32],
+    max_visits: wp.int32,
+    lanes: wp.int32,
+    out_radii: wp.array[wp.float32],
+    out_centers: wp.array[wp.vec3],
+    out_not_converged: wp.array[wp.bool],
+    out_left_indices: wp.array[wp.int32],
+    out_n_left: wp.array[wp.int32],
+) -> None:
+    # ``support_argmax_sliced`` and ``seed_support_spheres`` for a deferred query, its support
+    # point found by a branch-and-bound walk of the mesh's tree, the nearer-to-extreme child
+    # first: the same vertex, the lowest index among equal projections, since a node is dropped
+    # only when its bound is strictly below the best. The mesh must reference every vertex, or the
+    # tree misses some the exhaustive pass sees. A query past ``max_visits`` nodes is listed
+    # in ``out_left_indices`` (arrival order, which nothing observes) for that pass: a direction a
+    # flat side of the mesh faces, where every vertex of the side ties and none can be dropped.
+    q = walk_item(wp.int32(wp.tid()), lanes)
+    if q < 0:
+        return
+    tid = support_indices[q]
+    n = normals[tid]
+    bvh = wp.mesh_get_bvh(mesh_id)
+    stack = _SupportStack()
+    bounds = _SupportBounds()
+    root = bvh_root(bvh)
+    stack[0] = root
+    bounds[0] = support_bound(bvh_node_bound(bvh, root, 0), bvh_node_bound(bvh, root, 1), n)
+    top = wp.int32(1)
+    visits = wp.int32(0)
+    best = wp.float32(-wp.inf)
+    best_index = wp.int32(-1)
+    while top > 0 and visits <= max_visits:
+        top -= 1
+        if bounds[top] < best:
+            continue
+        visits += 1
+        node = stack[top]
+        first = bvh_node_index(bvh, node, 0)
+        second = bvh_node_index(bvh, node, 1)
+        if bvh_node_is_leaf(bvh, node) != 0:
+            for position in range(first, second):
+                f = bvh_primitive(bvh, position)
+                for corner in range(3):
+                    v = faces[3 * f + corner]
+                    projection = wp.dot(mesh_vertices[v], n)
+                    if projection > best or (projection == best and v < best_index):
+                        best = projection
+                        best_index = v
+            continue
+        first_bound = support_bound(bvh_node_bound(bvh, first, 0), bvh_node_bound(bvh, first, 1), n)
+        second_bound = support_bound(
+            bvh_node_bound(bvh, second, 0), bvh_node_bound(bvh, second, 1), n
+        )
+        # The child reaching further is popped first.
+        swap = first_bound > second_bound
+        stack[top] = wp.where(swap, second, first)
+        bounds[top] = wp.where(swap, second_bound, first_bound)
+        stack[top + 1] = wp.where(swap, first, second)
+        bounds[top + 1] = wp.where(swap, first_bound, second_bound)
+        top += 2
+    if visits > max_visits:
+        out_left_indices[append_slot(out_n_left, 0)] = tid
+        return
+    p = points[tid]
+    radius = wp.float32(wp.inf)
+    found = wp.bool(False)
+    if best_index >= 0 and not wp.isinf(best):
+        radius, found = support_sphere(p, n, mesh_vertices[best_index])
     out_radii[tid] = radius
     out_not_converged[tid] = found
     out_centers[tid] = sphere_center(p, n, radius)

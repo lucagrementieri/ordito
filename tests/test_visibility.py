@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import igl.embree as igl_embree
 import numpy as np
@@ -17,10 +17,12 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
+from ordito import _launch
 from tests.comparisons import assert_nonconstant, lexsort_rows
 from tests.conversions import (
     mesh_igl,
     meshlib_scalars_to_numpy,
+    numpy_to_warp,
     points_to_warp,
     trimesh_to_meshlib,
     trimesh_to_pymeshlab,
@@ -962,6 +964,72 @@ def test_max_tangent_sphere_matches_meshlib(ellipsoid: tuple[tm.Trimesh, wp.Mesh
     relative = np.abs(diameter_wp - diameter_ml) / diameter_ml
     assert np.median(relative) < 0.015  # 3x the measured 0.00503, which is the offset itself
     assert np.corrcoef(diameter_wp, diameter_ml)[0, 1] > 0.93
+
+
+@pytest.mark.parametrize("case", ["curved", "flat_sides", "loose_vertex"])
+def test_max_tangent_sphere_support_tree_matches_the_exhaustive_pass(
+    device: str, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """
+    Ordito against ordito: the tree walk and the exhaustive arg-max seed the same spheres.
+
+    The trimesh comparisons above run below the size where the walk is taken. ``curved`` is answered
+    by the walk alone. ``flat_sides`` queries finely divided boxes along their faces' normals, where
+    a side's vertices all tie: the lowest index must win, and the queries past the visit budget must
+    reach the exhaustive pass. ``loose_vertex`` is the farthest point of the cloud and no corner of
+    a face, which the tree cannot see. Excludes a bound that drops the extreme vertex, a tie broken
+    by the walk's order and a query lost between the passes.
+    """
+    if case == "flat_sides":
+        # A low box beside a tall one: the low top's directions reach the tall top, all of it.
+        low, tall = tm.creation.box((1.0, 1.0, 1.0)), tm.creation.box((1.0, 1.0, 3.0))
+        tall.apply_translation([1.5, 0.25, 0.5])
+        mesh_tm = cast("tm.Trimesh", tm.util.concatenate([low, tall]))
+        for _ in range(4):
+            mesh_tm = mesh_tm.subdivide()
+    else:
+        mesh_tm = tm.creation.torus(2.0, 0.7, major_sections=64, minor_sections=32)
+        mesh_tm.apply_scale([1.0, 1.4, 0.7])
+    vertices_np = np.asarray(mesh_tm.vertices, dtype=np.float32)
+    faces_np = np.asarray(mesh_tm.faces, dtype=np.int32)
+    points = points_to_warp(np.asarray(mesh_tm.triangles_center)[::3], device)
+    normals = points_to_warp(np.asarray(mesh_tm.face_normals)[::3], device)
+    if case == "loose_vertex":
+        vertices_np = np.vstack([vertices_np, np.array([[3.0, 3.0, 3.0]], dtype=np.float32)])
+    mesh_wp = wp.Mesh(*numpy_to_warp(vertices_np, faces_np, device))
+
+    walks: list[str] = []
+    launch = _launch.launch
+
+    def counting(kernel: wp.Kernel, *args: Any, **kwargs: Any) -> object:
+        walks.append(kernel.key)
+        return launch(kernel, *args, **kwargs)
+
+    monkeypatch.setattr(_launch, "launch", counting)
+    answers: list[tuple[np.ndarray, np.ndarray]] = []
+    # A budget of 20 nodes: enough for the curved walks' descent, too few for a flat side.
+    vertices_per_visit = 1 if case == "curved" else vertices_np.shape[0] // 20
+    monkeypatch.setattr(od.visibility, "_SUPPORT_VERTICES_PER_VISIT", vertices_per_visit)
+    monkeypatch.setattr(od.visibility, "_SUPPORT_TREE_MIN_VERTICES", 0)
+    for min_tests in (1 << 62, 0):
+        monkeypatch.setattr(od.visibility, "_SUPPORT_TREE_MIN_TESTS_CUDA", min_tests)
+        monkeypatch.setattr(od.visibility, "_SUPPORT_TREE_MIN_TESTS_CPU", min_tests)
+        walks.clear()
+        centers, radii = od.visibility.max_tangent_sphere(
+            mesh_wp, points, normals=normals, inwards=False
+        )
+        answers.append((centers.numpy(), radii.numpy()))
+    walked = any("seed_support_spheres_by_tree" in key for key in walks)
+    exhausted = any("support_argmax_sliced" in key for key in walks)
+    assert (walked, exhausted) == {
+        "curved": (True, False),
+        "flat_sides": (True, True),
+        "loose_vertex": (False, True),
+    }[case]
+    # A convex body's exterior spheres are all unbounded, whatever support point seeds them.
+    assert 0.1 < np.isfinite(answers[0][1]).mean() < 1.0
+    assert np.array_equal(answers[0][0], answers[1][0], equal_nan=True)
+    assert np.array_equal(answers[0][1], answers[1][1])
 
 
 def test_max_tangent_sphere_normalizes_a_non_unit_normal(

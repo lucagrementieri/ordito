@@ -41,10 +41,17 @@ import warp as wp
 
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import read_scalar, require_same_device, search_order, space_filling_order
+from ordito._common import (
+    read_scalar,
+    require_same_device,
+    scan_count,
+    search_order,
+    space_filling_order,
+)
 from ordito.constants import TOLERANCE_PLANAR
 from ordito.kernels import array as kernel_array
 from ordito.kernels import reduce as kernel_reduce
+from ordito.kernels import repair as kernel_repair
 from ordito.kernels import visibility as kernel_visibility
 from ordito.proximity import (
     ITEMS_PER_QUERY_SLICE,
@@ -65,6 +72,22 @@ _SURFACE_OFFSET = 1e-4
 # random vertex subsets of a 14 M-point scan at 64 rays: break-even at ~2-4 M points (0.96x the
 # speed at 1 M, 1.02x at 4 M, 1.16x at 14 M, sort included).
 _OCCLUSION_POINT_MAJOR_FROM = 4_000_000
+
+
+# Vertex tests of the exhaustive support-point pass (escaped rays times mesh vertices) from which
+# ``_tangent_spheres`` first walks the mesh's tree (``seed_support_spheres_by_tree``), and the
+# vertices one visit of that walk stands for: a walk gives up after ``n_vertices / 1024`` nodes, so
+# where a flat side ties every one of its vertices the walks lost add a tenth or so to the pass that
+# still answers them. Pass alone on CUDA at 10 000 exterior queries: ``lucy`` 276 -> 9.6 ms,
+# ``dragon`` 3.7 -> 1.8, a box subdivided to 0.4 M vertices 4.0 -> 4.5. Below the gate the marking,
+# the scan and the two reads cost what the walk saves (``dragon`` at 2 000 queries 0.97x). Call time
+# on the CPU: ``dragon`` 0.56x at 16 queries, 0.31x at 2 000. Below 0.1 M vertices the walk loses at
+# any query count and any budget (1.0-1.4x at 2 to 128 nodes on five bodies of 2.5-98 k vertices),
+# hence the vertex gate.
+_SUPPORT_TREE_MIN_VERTICES = 1 << 17
+_SUPPORT_TREE_MIN_TESTS_CUDA = 1 << 32
+_SUPPORT_TREE_MIN_TESTS_CPU = 1 << 22
+_SUPPORT_VERTICES_PER_VISIT = 1024
 
 _WEIGHT_MODES: dict[str, wp.int32] = {
     "cosine": kernel_visibility.WEIGHT_COSINE,
@@ -783,10 +806,41 @@ def _tangent_spheres(
     )
     # Escaped rays (typically exterior/reach queries) need the support point of the vertex cloud
     # in the ray direction. The seed lists them -- interior queries usually leave the subset empty
-    # -- then one grid-stride packed-argmax pass runs over the vertices for just that subset
-    # instead of a serial all-vertices loop per query thread.
+    # -- then, past a size, the mesh's tree answers what it can of that subset, and one grid-stride
+    # packed-argmax pass over the vertices the rest.
     # Host readback: the deferred count sizes the support passes.
     k = int(read_scalar(n_support, 0))
+    on_cpu = wp.get_device(device).is_cpu
+    min_tests = _SUPPORT_TREE_MIN_TESTS_CPU if on_cpu else _SUPPORT_TREE_MIN_TESTS_CUDA
+    if (
+        n_verts >= _SUPPORT_TREE_MIN_VERTICES
+        and k * n_verts >= min_tests
+        and _references_every_vertex(mesh)
+    ):
+        # The mesh's tree finds the support points, all but those of a direction a flat side
+        # faces, which it lists for the exhaustive pass below.
+        left = _launch.empty(k, dtype=wp.int32, device=device)
+        n_left = _launch.zeros(1, dtype=wp.int32, device=device)
+        lanes = _launch.walk_lanes(k, device, _launch.WALK_THREADS_NARROW)
+        _launch.launch(
+            kernel_visibility.seed_support_spheres_by_tree,
+            dim=k * lanes,
+            inputs=[
+                wp.uint64(mesh.id),
+                mesh.points,
+                mesh.indices,
+                points,
+                ray_dirs,
+                support_indices,
+                wp.int32(n_verts // _SUPPORT_VERTICES_PER_VISIT),
+                wp.int32(lanes),
+            ],
+            outputs=[radii, centers, not_converged, left, n_left],
+            device=device,
+        )
+        support_indices = left
+        # Host readback: the count left sizes the exhaustive pass.
+        k = int(read_scalar(n_left, 0))
     if k > 0:
         support_indices = odt.as_dense(support_indices[:k])
         n_vert_slices = kernel_visibility.SUPPORT_ARGMAX_SLICED.slice_count(
@@ -840,6 +894,22 @@ def _tangent_spheres(
         device=device,
     )
     return centers, radii
+
+
+def _references_every_vertex(mesh: wp.Mesh) -> bool:
+    """Whether every vertex of ``mesh`` is a corner of some face, so its tree covers them all."""
+    n_faces = mesh.indices.size // 3
+    if n_faces == 0:
+        return False
+    flags = _launch.zeros(mesh.points.size, dtype=wp.int32, device=mesh.device)
+    _launch.launch(
+        kernel_repair.mark_referenced,
+        dim=mesh.indices.size,
+        inputs=[mesh.indices, flags],
+        device=mesh.device,
+    )
+    # Host readback: the count decides which pass runs.
+    return scan_count(flags) == mesh.points.size
 
 
 def _resolve_normals(
