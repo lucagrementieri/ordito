@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.holes API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7017,7 +7104,7 @@ was no hole to fill, so a caller may write into the result without disturbing it
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fill every boundary hole with a triangle fan from each loop's first vertex.</p>
 <p>A boundary loop of <code>B</code> vertices is sealed with <code>B - 2</code> triangles all sharing the loop's
 first vertex, reusing only existing vertices (<code>trimesh.repair.fill_holes(use_fan=True)</code>).
@@ -7215,7 +7302,8 @@ rim; a fan of three triangles closes it:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">filled</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 315 318</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">filled</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#without-a-reference"><code>fill_fan</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -7493,7 +7581,7 @@ rim; a fan of three triangles closes it:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fill every boundary hole by coning it onto a new centroid vertex.</p>
 <p>A boundary loop of <code>B</code> vertices is sealed with <code>B</code> triangles fanning from one new vertex
 placed at the loop's centroid (<code>igl::topological_hole_fill</code>,
@@ -7704,7 +7792,8 @@ rim; the cone adds one vertex at its centre and five triangles:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">filled_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 320</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">filled_vertices</span><span class="p">,</span> <span class="n">filled_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#fill_cone"><code>fill_cone</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -7986,7 +8075,7 @@ rim; the cone adds one vertex at its centre and five triangles:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fill every boundary hole with a minimum-weight triangulation over its existing vertices.</p>
 <p>The classic Liepa/Klincsek interval dynamic program: each boundary loop of <code>B</code> vertices is
 sealed with the <code>B - 2</code> triangles that minimize a geometric metric, reusing only existing
@@ -8304,7 +8393,8 @@ wound (see <a class="autorefs autorefs-internal" title="make_winding_consistent"
 <span class="nb">print</span><span class="p">(</span><span class="n">filled</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">boundary</span><span class="o">.</span><span class="n">boundary_loops</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">filled</span><span class="p">)))</span>  <span class="c1"># 318 0</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">filled</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#fill_min_weight"><code>fill_min_weight</code></a>, <a href="../../../benchmarks/holes/#without-a-reference"><code>fill_min_weight_chords</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 26 places</summary>
@@ -8699,7 +8789,7 @@ wound (see <a class="autorefs autorefs-internal" title="make_winding_consistent"
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Min-weight-triangulate the given boundary <code>loops</code> and append the fill faces.</p>
 <p>The loop-selecting form of <a class="autorefs autorefs-internal" title="fill_min_weight" href="./#ordito.holes.fill_min_weight"><code>fill_min_weight</code></a>: same engine, but
 the caller names which boundary loops to close rather than getting every one of them. Both
@@ -8950,7 +9040,8 @@ deleted (a 6-vertex rim): only the loop passed in is filled:</p>
 <span class="n">filled</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">holes</span><span class="o">.</span><span class="n">fill_loops_min_weight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">small</span><span class="p">,</span> <span class="s2">"plane_normalized"</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">boundary</span><span class="o">.</span><span class="n">boundary_loops</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">filled</span><span class="p">)))</span>  <span class="c1"># 1</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#without-a-reference"><code>fill_loops_min_weight</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9218,7 +9309,7 @@ deleted (a 6-vertex rim): only the loop passed in is filled:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fill only the <em>small</em> boundary loops, sized either by perimeter or by boundary-edge count.</p>
 <p>Intended open boundaries (large loops) are left untouched; spurious small holes are sealed by
 the shared min-weight interval DP
@@ -9483,7 +9574,8 @@ deleted (a 6-vertex rim): either bound fills the small hole and leaves the large
 <span class="n">filled</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">holes</span><span class="o">.</span><span class="n">fill_small</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">max_edges</span><span class="o">=</span><span class="mi">6</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">boundary</span><span class="o">.</span><span class="n">boundary_loops</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">filled</span><span class="p">)))</span>  <span class="c1"># 1</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#without-a-reference"><code>fill_small</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9907,7 +9999,7 @@ deleted (a 6-vertex rim): either bound fills the small hole and leaves the large
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fill every boundary hole with a smooth, refined patch.</p>
 <p>Runs the full three-stage pipeline: a minimum-weight triangulation seals each hole over its
 existing rim vertices (<a class="autorefs autorefs-internal" title="fill_min_weight" href="./#ordito.holes.fill_min_weight"><code>fill_min_weight</code></a>),
@@ -10399,7 +10491,8 @@ deleted (a 6-vertex rim): both are patched, and the patches gain interior vertic
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">filled_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (146,) (198,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">filled_vertices</span><span class="p">,</span> <span class="n">filled_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#fill_smooth"><code>fill_smooth</code></a>, <a href="../../../benchmarks/holes/#fill_smooth_meshlib"><code>fill_smooth_meshlib</code></a>, <a href="../../../benchmarks/holes/#without-a-reference"><code>fill_smooth_target_edge</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 11 places</summary>
@@ -11109,7 +11202,7 @@ deleted (a 6-vertex rim): both are patched, and the patches gain interior vertic
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Replace a face region with a fresh patch: delete it, then fill the hole nicely.</p>
 <p><a class="autorefs autorefs-internal" title="fill_smooth" href="./#ordito.holes.fill_smooth"><code>fill_smooth</code></a> applied to a region rather than to the mesh's own
 holes -- the operation for <em>rebuilding</em> a piece of surface that is wrong rather than missing: a
@@ -11449,7 +11542,8 @@ surrounding resolution:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">patch</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 380 96</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#refill_region"><code>refill_region</code></a>, <a href="../../../benchmarks/holes/#refill_region_meshlib"><code>refill_region_meshlib</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -11932,7 +12026,7 @@ surrounding resolution:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extend every boundary rim out to a plane, adding the ruled surface between them.</p>
 <p>Each rim vertex is projected orthogonally onto the plane, and the rim is bridged to that ring of
 projections with two triangles per rim edge. The result is open again -- the new rim lies
@@ -12180,7 +12274,8 @@ closed flat:</p>
 <span class="n">closed</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">holes</span><span class="o">.</span><span class="n">fill_min_weight</span><span class="p">(</span><span class="n">extended_vertices</span><span class="p">,</span> <span class="n">extended_faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">extended_vertices</span><span class="p">,</span> <span class="n">closed</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#extend_hole"><code>extend_hole</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12481,7 +12576,7 @@ closed flat:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extend every boundary rim down to a flat base placed under its own lowest vertex.</p>
 <p>This is <a class="autorefs autorefs-internal" title="extend_hole" href="./#ordito.holes.extend_hole"><code>extend_hole</code></a> with the plane chosen for you: for each rim
 separately, the plane with normal <code>direction</code> through that rim's most extreme vertex in the
@@ -12713,7 +12808,8 @@ have no source (<code>-1</code>).</p>
 <span class="n">lower</span><span class="p">,</span> <span class="n">upper</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">bounds</span><span class="o">.</span><span class="n">aabb</span><span class="p">(</span><span class="n">based_vertices</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">based_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">lower</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># (85,) 0.000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#build_bottom"><code>build_bottom</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12975,7 +13071,7 @@ have no source (<code>-1</code>).</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Which boundary loops a min-weight fill can close without producing an invalid mesh.</p>
 <p><a class="autorefs autorefs-internal" title="fill_min_weight" href="./#ordito.holes.fill_min_weight"><code>fill_min_weight</code></a> triangulates a rim over its <strong>own</strong> vertices,
 which fails in two combinatorial ways that have nothing to do with the metric. This names them
@@ -13166,7 +13262,8 @@ rim, which the fill can close:</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">submesh_from_face_mask</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">keep</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">holes</span><span class="o">.</span><span class="n">fillable_loop_mask</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [True]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#fillable_loop_mask"><code>fillable_loop_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -13536,7 +13633,7 @@ rim, which the fill can close:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Stitch two single-boundary open meshes into one watertight mesh.</p>
 <p>Extracts the single boundary loop of each mesh
 (<a class="autorefs autorefs-internal" title="boundary_loops" href="../boundary/#ordito.boundary.boundary_loops"><code>boundary_loops</code></a>) and joins them with
@@ -13783,7 +13880,8 @@ closed body:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (122,) 240</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#without-a-reference"><code>stitch</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -14069,7 +14167,7 @@ closed body:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Stitch two single-boundary open meshes with a minimum-weight band.</p>
 <p>Like <a class="autorefs autorefs-internal" title="stitch" href="./#ordito.holes.stitch"><code>stitch</code></a> but joins the two rims with the metric-minimizing band
 of <a class="autorefs autorefs-internal" title="stitch_loops_min_weight" href="./#ordito.holes.stitch_loops_min_weight"><code>stitch_loops_min_weight</code></a>
@@ -14388,7 +14486,8 @@ closed body:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (122,) 240</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#stitch_min_weight"><code>stitch_min_weight</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -14834,7 +14933,7 @@ closed body:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Stitch two open meshes with a smooth, refined band.</p>
 <p>Like <a class="autorefs autorefs-internal" title="stitch_min_weight" href="./#ordito.holes.stitch_min_weight"><code>stitch_min_weight</code></a> but the connecting band is then
 subdivided and smoothed by the same finisher as
@@ -15347,7 +15446,8 @@ threshold (see Notes):</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 4.53</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#stitch_smooth"><code>stitch_smooth</code></a>, <a href="../../../benchmarks/holes/#stitch_smooth_meshlib"><code>stitch_smooth_meshlib</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -15973,7 +16073,7 @@ threshold (see Notes):</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Join two meshes by triangulating the band between one boundary loop on each.</p>
 <p>The two rims are zippered into a watertight seam by a greedy, order-preserving correspondence
 -- the gap-bridging problem Barequet and Sharir (1995) pose, solved here by the standard
@@ -16251,7 +16351,8 @@ closed body, naming the two rims:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">loop_top</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (24,) 240</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#without-a-reference"><code>stitch_loops</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -16857,7 +16958,7 @@ closed body, naming the two rims:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Join two meshes with a <strong>minimum-weight</strong> cylindrical band between one boundary loop on each.</p>
 <p>The two rims are aligned at their closest vertex pair and zippered by the band of
 <code>len(loop_a) + len(loop_b)</code> triangles that minimizes a stitch metric, found by a grid dynamic
@@ -17181,7 +17282,8 @@ closed body, naming the two rims:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 240</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#without-a-reference"><code>stitch_loops_min_weight</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -17764,7 +17866,7 @@ closed body, naming the two rims:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Join two boundary edges with a two-triangle patch, leaving the rest of both rims open.</p>
 <p>Where <a class="autorefs autorefs-internal" title="stitch_loops" href="./#ordito.holes.stitch_loops"><code>stitch_loops</code></a> consumes two <em>complete</em> rims, this is the
 local operation underneath it: pick one edge on each side and close only that gap. Two open
@@ -17999,7 +18101,8 @@ rims into one:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">bridged</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="o">-</span><span class="mi">6</span><span class="p">:]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 0, 10, 0, 9, 10]</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">boundary</span><span class="o">.</span><span class="n">boundary_loops</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">bridged</span><span class="p">)))</span>  <span class="c1"># 1</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#bridge_edges"><code>bridge_edges</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -18296,7 +18399,7 @@ rims into one:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Join two boundary edges with a curved strip that leaves both surfaces smoothly.</p>
 <p><a class="autorefs autorefs-internal" title="bridge_edges" href="./#ordito.holes.bridge_edges"><code>bridge_edges</code></a> spans the gap with a flat patch, which creases
 against both surfaces as soon as the two edges are more than a triangle apart. This spans it
@@ -18595,7 +18698,8 @@ quarter unit:</p>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">boundary</span><span class="o">.</span><span class="n">boundary_loops</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">)))</span>  <span class="c1"># 1</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_winding_consistent</span><span class="p">(</span><span class="n">new_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#bridge_edges_smooth"><code>bridge_edges_smooth</code></a>, <a href="../../../benchmarks/holes/#bridge_edges_smooth_meshlib"><code>bridge_edges_smooth_meshlib</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -19025,7 +19129,7 @@ quarter unit:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Bridge the closest pairs of <em>open</em> components until the mesh is connected.</p>
 <p>The driver over <a class="autorefs autorefs-internal" title="bridge_edges" href="./#ordito.holes.bridge_edges"><code>bridge_edges</code></a>, and the step that turns a repair
 pipeline's output into a <strong>single</strong> solid rather than several. Where <code>bridge_edges</code> joins two
@@ -19258,7 +19362,8 @@ one bridge welds them into a single component:</p>
 <span class="n">labels</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">adjacency</span><span class="o">.</span><span class="n">face_connected_component_labels</span><span class="p">(</span><span class="n">joined</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">labels</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">joined</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 1 18</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/holes/#join_closest_components"><code>join_closest_components</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -19646,7 +19751,7 @@ one bridge welds them into a single component:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

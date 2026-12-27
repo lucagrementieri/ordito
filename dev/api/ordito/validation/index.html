@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.validation API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6856,7 +6943,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether every undirected mesh edge is shared by a manifold number of faces.</p>
 <p>Counts how many faces share each undirected edge. With <code>allow_boundary_edges=True</code> an edge is
 manifold when it belongs to one or two faces; with <code>allow_boundary_edges=False</code> it must belong
@@ -7055,7 +7142,8 @@ three faces, which is never manifold:</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">5</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_edge_manifold</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#is_edge_manifold"><code>is_edge_manifold</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -7350,7 +7438,7 @@ three faces, which is never manifold:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-face flag: whether all three of each face's undirected edges are edge-manifold.</p>
 <p>An edge is manifold when shared by one or two faces (<code>allow_boundary_edges=True</code>) or by
 exactly two faces (<code>allow_boundary_edges=False</code>); a face is flagged <code>True</code> only when all
@@ -7536,7 +7624,8 @@ the halfedges. Not checked against <code>faces</code>.
 <span class="n">faces</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">5</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">edge_manifold_mask</span><span class="p">(</span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [False, False, True, False]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#edge_manifold_mask"><code>edge_manifold_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -7773,7 +7862,7 @@ the halfedges. Not checked against <code>faces</code>.
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether every vertex up to <code>max(faces)</code> is used and has a single edge-connected fan of faces.</p>
 <p>A vertex is manifold when the faces incident to it form one connected group under
 "shares an edge through this vertex" adjacency; two fans meeting only at the vertex (a bow-tie)
@@ -7987,7 +8076,8 @@ sized to a caller-provided vertex buffer.</p>
 <span class="n">bow_tie</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_vertex_manifold</span><span class="p">(</span><span class="n">bow_tie</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#is_vertex_manifold"><code>is_vertex_manifold</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -8258,7 +8348,7 @@ sized to a caller-provided vertex buffer.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-vertex flag: whether each vertex has a single edge-connected fan of faces.</p>
 <p>A vertex is manifold when the faces incident to it form one connected group under
 "shares an edge through this vertex" adjacency; two fans meeting only at the vertex (a bow-tie)
@@ -8396,7 +8486,8 @@ the halfedges. Not checked against <code>faces</code>.
 <span class="n">mask</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">vertex_manifold_mask</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [False, True, True, True, True, False]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#vertex_manifold_mask"><code>vertex_manifold_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -8572,7 +8663,7 @@ the halfedges. Not checked against <code>faces</code>.
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether any two non-adjacent triangles of the mesh intersect.</p>
 <p>Broad phase queries each triangle's AABB against <code>mesh</code>'s BVH for candidate overlaps;
 narrow phase runs Moller's interval test on each candidate pair, skipping pairs that share a
@@ -8683,7 +8774,8 @@ meshes with fewer than two faces.</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_self_intersecting</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">(</span><span class="n">points</span><span class="o">=</span><span class="n">vertices</span><span class="p">,</span> <span class="n">indices</span><span class="o">=</span><span class="n">faces</span><span class="p">)))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#is_self_intersecting"><code>is_self_intersecting</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -8833,7 +8925,7 @@ meshes with fewer than two faces.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-face flag: whether each triangle intersects some non-adjacent triangle.</p>
 <p>Broad phase builds a <code>warp.Mesh</code> and queries each triangle's AABB for candidate overlaps;
 narrow phase runs Moller's interval test on each candidate pair (skipping pairs that share a
@@ -9006,7 +9098,8 @@ broad phase otherwise pays on every call. Purely an optimization, and not checke
 <span class="n">mask</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">face_self_intersecting_mask</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [True, True]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#face_self_intersecting_mask"><code>face_self_intersecting_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -9207,7 +9300,7 @@ broad phase otherwise pays on every call. Purely an optimization, and not checke
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether every shared edge is traversed in opposite directions by its two faces.</p>
 <p>A mesh has consistent winding when, for each edge shared by two faces, the two faces list the
 edge's endpoints in opposite order (so their normals agree locally). This is a property of the
@@ -9352,7 +9445,8 @@ although flipping one would fix them (see <a class="autorefs autorefs-internal" 
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_winding_consistent</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># False</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_orientable</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#is_winding_consistent"><code>is_winding_consistent</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -9542,7 +9636,7 @@ although flipping one would fix them (see <a class="autorefs autorefs-internal" 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per shared-edge flag: whether an undirected edge's two faces traverse it in opposite directions.</p>
 <p>Built over the undirected edges shared by exactly two faces (edge groups of length two). An
 entry is <code>True</code> when the two directed half-edges are reversed (locally consistent normals);
@@ -9669,7 +9763,8 @@ entry is <code>True</code>.</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">edge_winding_consistent_mask</span><span class="p">(</span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [False]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#without-a-reference"><code>edge_winding_consistent_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9852,7 +9947,7 @@ entry is <code>True</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-face Z2 orientation bits (relative to each component seed) plus signed face-adjacency edges.</p>
 <p><code>orient[f]</code> is <code>0</code> for a face that agrees with its connected component's seed and <code>1</code> for
 a face that must be flipped to agree — the flip mask consumed by
@@ -10084,7 +10179,8 @@ with <code>face_adjacency_edges</code>.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">orient</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">signed_edges</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="n">m</span><span class="p">)</span>  <span class="c1"># [[0, 1]] 1</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#face_orientation_bits"><code>face_orientation_bits</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10431,7 +10527,7 @@ with <code>face_adjacency_edges</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether the faces admit a consistent orientation (allowing per-face flips).</p>
 <p>A mesh is orientable when each face can be assigned a flip bit so that every pair of
 edge-adjacent faces traverses their shared edge in opposite directions. This is a topological
@@ -10586,7 +10682,8 @@ faces are flipped:</p>
 <span class="n">mobius</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_orientable</span><span class="p">(</span><span class="n">mobius</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#is_orientable"><code>is_orientable</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -10789,7 +10886,7 @@ faces are flipped:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-face flag: whether a face must be flipped to make winding consistent within its patch.</p>
 <p>Runs the Z2 orientation propagation over the face-adjacency graph and returns <code>True</code> for
 every face whose winding disagrees with its connected component's seed, the component's
@@ -10960,7 +11057,8 @@ them gives a consistent, inward-facing cube:</p>
 <span class="n">flips</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">face_flip_mask</span><span class="p">(</span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">flips</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span> <span class="nb">bool</span><span class="p">(</span><span class="n">flips</span><span class="p">[</span><span class="mi">0</span><span class="p">]))</span>  <span class="c1"># 11 False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#face_flip_mask"><code>face_flip_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -11200,7 +11298,7 @@ them gives a consistent, inward-facing cube:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether the mesh bounds a closed volume with no self-intersections.</p>
 <p>Follows Open3D's <code>IsWatertight</code>: the mesh must be edge-manifold with no boundary edges,
 vertex-manifold, and free of self-intersections. Vertices no face uses are ignored, as in
@@ -11374,7 +11472,8 @@ function. Every other <code>is_*</code> / <code>*_mask</code> pair in this modul
 <span class="n">open_box</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">3</span><span class="p">:],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>  <span class="c1"># face 0 removed</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">open_box</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#is_watertight"><code>is_watertight</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 12 places</summary>
@@ -11640,7 +11739,7 @@ function. Every other <code>is_*</code> / <code>*_mask</code> pair in this modul
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-face flag: whether all three of a face's undirected edges are shared by exactly two faces.</p>
 <p>This is <a class="autorefs autorefs-internal" title="edge_manifold_mask" href="./#ordito.validation.edge_manifold_mask"><code>edge_manifold_mask</code></a> with
 <code>allow_boundary_edges=False</code>: a face is <code>True</code> only when none of its edges is a boundary
@@ -11761,7 +11860,8 @@ watertightness (trimesh's <code>broken_faces</code>) are <code>flatnonzero(~face
 <span class="nb">print</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (11,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="o">~</span><span class="n">mask</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 3]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#face_watertight_mask"><code>face_watertight_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -11901,7 +12001,7 @@ watertightness (trimesh's <code>broken_faces</code>) are <code>flatnonzero(~face
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether the mesh is a valid closed volume with outward-facing normals.</p>
 <p>Follows <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.is_volume"><code>trimesh.Trimesh.is_volume</code></a>: the mesh must be watertight (every undirected edge
 shared by exactly two faces), winding-consistent, and enclose a positive signed volume (normals
@@ -12077,7 +12177,8 @@ independent of the reference point and its sign encodes the normal orientation.<
 <span class="n">inverted</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)[:,</span> <span class="p">::</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">ravel</span><span class="p">(),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">inverted</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#is_volume"><code>is_volume</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -12293,7 +12394,7 @@ independent of the reference point and its sign encodes the normal orientation.<
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag faces that are thin, misoriented relative to their neighbourhood, or folded over it.</p>
 <p>The three criteria are independent and a face is flagged if <em>any</em> enabled one fires; each is
 disabled by passing <code>None</code>. This is the detector behind
@@ -12579,7 +12680,8 @@ triangle reversed flags that triangle and one neighbour).</p>
 <span class="n">mask</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">face_defective_mask</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">max_normal_angle</span><span class="o">=</span><span class="mf">60.0</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/validation/#face_defective_mask"><code>face_defective_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -13043,7 +13145,7 @@ triangle reversed flags that triangle and one neighbour).</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

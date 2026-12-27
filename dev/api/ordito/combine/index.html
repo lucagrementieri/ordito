@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.combine API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6492,7 +6579,7 @@ they share with the hole fillers lives.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Concatenate meshes, each given as <code>(vertices, faces)</code> on the same device.</p>
 <p>Face indices are renumbered with cumulative vertex offsets, matching
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.util.html#trimesh.util.concatenate"><code>trimesh.util.concatenate</code></a> (with ordito's flat <code>(3 * n_faces,)</code> face
@@ -6600,7 +6687,8 @@ device to share, so the empty result is allocated on Warp's <strong>current</str
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">36</span><span class="p">:</span><span class="mi">39</span><span class="p">])</span>  <span class="c1"># [ 8  9 10]</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">combine</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)))</span>  <span class="c1"># 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/combine/#concatenate"><code>concatenate</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 14 places</summary>
@@ -6852,7 +6940,7 @@ device to share, so the empty result is allocated on Warp's <strong>current</str
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Split a mesh into connected components by face adjacency.</p>
 <p>Each returned pair is a compact <code>(vertices, faces)</code> submesh with vertices
 reindexed from zero, matching <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.graph.html#trimesh.graph.split"><code>trimesh.graph.split</code></a> with
@@ -7047,7 +7135,8 @@ viewed out of shared buffers unless <code>copy</code>.</p>
 <span class="n">face_index</span> <span class="o">=</span> <span class="n">provenance</span><span class="o">.</span><span class="n">face_index</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">face_index</span><span class="o">.</span><span class="n">min</span><span class="p">(),</span> <span class="n">face_index</span><span class="o">.</span><span class="n">max</span><span class="p">())</span>  <span class="c1"># 12 23</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/combine/#split"><code>split</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 14 places</summary>
@@ -7339,7 +7428,7 @@ viewed out of shared buffers unless <code>copy</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Split a mesh into connected components, returned as two CSR buffers.</p>
 <p>Same decomposition as <a class="autorefs autorefs-internal" title="split" href="./#ordito.combine.split"><code>split</code></a> — same components, same vertex and face
 order — but with no per-component Python at all, which is the only truly <code>O(1)</code>-in-<code>k</code>
@@ -7521,7 +7610,8 @@ labels.</p>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">vertex_offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>  <span class="c1"># [0, 8, 12]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">face_offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [ 0 12 16]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/combine/#without-a-reference"><code>split_with_offsets</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -7767,7 +7857,7 @@ labels.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

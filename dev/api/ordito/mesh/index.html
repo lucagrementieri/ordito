@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.mesh API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -9598,7 +9685,7 @@ vertex or face.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -9621,7 +9708,7 @@ vertex or face.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_vertices,)</code> mesh vertex positions.</p>
 
           
@@ -9646,7 +9733,7 @@ vertex or face.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(3 * n_faces,)</code> flat triangle index buffer.</p>
 
           
@@ -9671,7 +9758,7 @@ vertex or face.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Number of vertices in the <code>vertices</code> buffer (its length, not the referenced count).</p>
 
           
@@ -9696,7 +9783,7 @@ vertex or face.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Number of triangles (<code>faces.size // 3</code>).</p>
 
           
@@ -9721,7 +9808,7 @@ vertex or face.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Warp device holding <code>vertices</code> and <code>faces</code>.</p>
 
           
@@ -9746,7 +9833,7 @@ vertex or face.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Named <code>(n_vertices,)</code> per-vertex arrays the mesh carries, read-only.</p>
 <p>Set and removed with <a class="autorefs autorefs-internal" title="with_attributes" href="./#ordito.mesh.Trimesh.with_attributes"><code>with_attributes</code></a>; carried by
 every method returning a new mesh. An empty mapping when the mesh has none.</p>
@@ -9790,7 +9877,7 @@ every method returning a new mesh. An empty mapping when the mesh has none.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Named <code>(n_faces,)</code> per-face arrays the mesh carries, read-only.</p>
 <p>Set and removed with <a class="autorefs autorefs-internal" title="with_attributes" href="./#ordito.mesh.Trimesh.with_attributes"><code>with_attributes</code></a>; carried by
 every method returning a new mesh. An empty mapping when the mesh has none.</p>
@@ -9832,7 +9919,7 @@ every method returning a new mesh. An empty mapping when the mesh has none.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_vertices,)</code> RGBA vertex colours in <code>[0, 1]</code>, or <code>None</code> when the mesh has none.</p>
 <p>The <code>"color"</code> vertex attribute. Unlike trimesh, a mesh with no colours reads <code>None</code>
 rather than a default grey, and face colours are not averaged onto the vertices on read:
@@ -9889,7 +9976,7 @@ rather than a default grey, and face colours are not averaged onto the vertices 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_faces,)</code> RGBA face colours in <code>[0, 1]</code>, or <code>None</code> when the mesh has none.</p>
 <p>The <code>"color"</code> face attribute; <a class="autorefs autorefs-internal" title="average_onto_faces" href="../interpolation/#ordito.interpolation.average_onto_faces"><code>ordito.interpolation.average_onto_faces</code></a> gives the
 mean of the vertex colours instead.</p>
@@ -9944,7 +10031,7 @@ mean of the vertex colours instead.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_vertices,)</code> texture coordinates, or <code>None</code> when the mesh has none.</p>
 <p>The <code>"uv"</code> vertex attribute, read by <a class="autorefs autorefs-internal" title="material
 
@@ -9993,7 +10080,7 @@ mean of the vertex colours instead.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>The texture <a class="autorefs autorefs-internal" title="uv
 
 
@@ -10046,7 +10133,7 @@ returning a new mesh.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Wrap an existing <code>warp.Mesh</code>, seeding <code>warp_mesh</code> so its BVH is never rebuilt.</p>
 
 
@@ -10116,7 +10203,8 @@ returning a new mesh.</p>
 <span class="n">mesh</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">Trimesh</span><span class="o">.</span><span class="n">from_warp_mesh</span><span class="p">(</span><span class="n">warp_mesh</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">warp_mesh</span> <span class="ow">is</span> <span class="n">warp_mesh</span><span class="p">,</span> <span class="n">mesh</span><span class="o">.</span><span class="n">n_faces</span><span class="p">)</span>  <span class="c1"># True 80</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_from_warp_mesh</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10210,7 +10298,7 @@ returning a new mesh.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build the <code>vertices</code> / <code>faces</code> pair into a <code>warp.Mesh</code>, constructing its BVH.</p>
 
 
@@ -10242,7 +10330,8 @@ corrupts CUDA state.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="ordito.ray" href="../ray/#ordito.ray"><code>ordito.ray</code></a>
 <a class="autorefs autorefs-internal" title="ordito.proximity" href="../proximity/#ordito.proximity"><code>ordito.proximity</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_warp_mesh</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 22 places</summary>
@@ -10306,7 +10395,7 @@ corrupts CUDA state.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build <code>warp_mesh</code>'s geometry into a <code>warp.Mesh</code> whose BVH is built for tracing many rays.</p>
 <p>On a CUDA device it is built by Warp's cuBQL builder (<code>bvh_constructor="cubql"</code>), whose
 tree returns the same hits as the default builder's and traces a ray bundle markedly faster,
@@ -10347,7 +10436,8 @@ built with <code>support_winding_number=True</code>) to the winding-signed queri
   <p><a class="autorefs autorefs-internal" title="warp_mesh" href="./#ordito.mesh.Trimesh.warp_mesh"><code>warp_mesh</code></a>
 <a class="autorefs autorefs-internal" title="mesh_for_rays" href="./#ordito.mesh.Trimesh.mesh_for_rays"><code>mesh_for_rays</code></a>
 <a class="autorefs autorefs-internal" title="ambient_occlusion" href="../visibility/#ordito.visibility.ambient_occlusion"><code>ambient_occlusion</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_traced_mesh</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -10437,7 +10527,7 @@ built with <code>support_winding_number=True</code>) to the winding-signed queri
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>warp_mesh</code> or <code>traced_mesh</code>, whichever tracing <code>n_rays</code> more rays should go through.</p>
 <p>The faster tree's extra build is paid once while its saving grows with every ray, and how
 many rays a mesh will trace over its life is not known when it is built: the rent-or-buy
@@ -10542,7 +10632,8 @@ number of points times the rays per point.</p>
 <span class="n">occlusion</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">visibility</span><span class="o">.</span><span class="n">ambient_occlusion</span><span class="p">(</span><span class="n">traced</span><span class="p">,</span> <span class="n">mesh</span><span class="o">.</span><span class="n">vertices</span><span class="p">,</span> <span class="n">n_rays</span><span class="o">=</span><span class="n">rays</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">occlusion</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (162,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_mesh_for_rays</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -10702,7 +10793,7 @@ number of points times the rays per point.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_faces,)</code> unit face normals (zero for degenerate faces).</p>
 <p>Computed together with <a class="autorefs autorefs-internal" title="face_areas" href="./#ordito.mesh.Trimesh.face_areas"><code>face_areas</code></a>; whichever is
 accessed first also caches the other.</p>
@@ -10712,7 +10803,8 @@ accessed first also caches the other.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="face_normals_and_areas" href="../triangles/#ordito.triangles.face_normals_and_areas"><code>face_normals_and_areas</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.face_normals"><code>trimesh.Trimesh.face_normals</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/triangles/#face_normals_and_areas"><code>face_normals_and_areas</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -10774,7 +10866,7 @@ accessed first also caches the other.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_faces,)</code> triangle areas.</p>
 <p>Computed together with <a class="autorefs autorefs-internal" title="face_normals" href="./#ordito.mesh.Trimesh.face_normals"><code>face_normals</code></a>; whichever
 is accessed first also caches the other.</p>
@@ -10784,7 +10876,8 @@ is accessed first also caches the other.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="face_normals_and_areas" href="../triangles/#ordito.triangles.face_normals_and_areas"><code>face_normals_and_areas</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.area_faces"><code>trimesh.Trimesh.area_faces</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/triangles/#face_normals_and_areas"><code>face_normals_and_areas</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -10852,7 +10945,7 @@ is accessed first also caches the other.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Total surface area (sum of <code>face_areas</code>).</p>
 
 
@@ -10864,7 +10957,8 @@ is accessed first also caches the other.</p>
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.area"><code>trimesh.Trimesh.area</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/triangles/#face_normals_and_areas"><code>face_normals_and_areas</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -10914,7 +11008,7 @@ is accessed first also caches the other.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_faces, 3)</code> interior angles in radians, aligned with each face's corners.</p>
 
 
@@ -10922,7 +11016,8 @@ is accessed first also caches the other.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="face_angles" href="../triangles/#ordito.triangles.face_angles"><code>ordito.triangles.face_angles</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.face_angles"><code>trimesh.Trimesh.face_angles</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/triangles/#face_angles"><code>face_angles</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -10966,7 +11061,7 @@ is accessed first also caches the other.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_faces,)</code> barycentre of each triangle (the mean of its three corners).</p>
 
 
@@ -10982,7 +11077,8 @@ matching trimesh's property names is this facade's job, and the module-level fun
   <p><a class="autorefs autorefs-internal" title="face_centroids" href="../triangles/#ordito.triangles.face_centroids"><code>ordito.triangles.face_centroids</code></a>
 <a class="autorefs autorefs-internal" title="centroid" href="./#ordito.mesh.Trimesh.centroid"><code>centroid</code></a>
     The area-weighted centre of the whole surface, which is not the mean of these.</p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_triangles_center"><code>mesh_triangles_center</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -11040,7 +11136,7 @@ matching trimesh's property names is this facade's job, and the module-level fun
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Area-weighted centroid of the mesh surface (all-<code>NaN</code> for an empty mesh).</p>
 
 
@@ -11053,7 +11149,8 @@ matching trimesh's property names is this facade's job, and the module-level fun
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="surface_centroid" href="../measures/#ordito.measures.surface_centroid"><code>ordito.measures.surface_centroid</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.centroid"><code>trimesh.Trimesh.centroid</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_centroid"><code>mesh_centroid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -11111,7 +11208,7 @@ matching trimesh's property names is this facade's job, and the module-level fun
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Signed volume enclosed by the surface (meaningful only for a closed, consistent mesh).</p>
 
 
@@ -11138,7 +11235,8 @@ are not the same number, which is why this property does not fill that call's ca
 <span class="n">mesh</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">Trimesh</span><span class="p">(</span><span class="o">*</span><span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">(</span><span class="n">extents</span><span class="o">=</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">)))</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">mesh</span><span class="o">.</span><span class="n">volume</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">mesh</span><span class="o">.</span><span class="n">invert</span><span class="p">()</span><span class="o">.</span><span class="n">volume</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 6.0000 -6.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/measures/#without-a-reference"><code>volume</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11228,7 +11326,7 @@ are not the same number, which is why this property does not fill that call's ca
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Centre of mass of the enclosed solid at unit density (all-<code>NaN</code> for an empty mesh).</p>
 <p><strong>Not</strong> <a class="autorefs autorefs-internal" title="centroid" href="./#ordito.mesh.Trimesh.centroid"><code>centroid</code></a>, which is the area-weighted centre of
 the <em>surface</em>: the two differ on any solid whose mass is not distributed like its shell.</p>
@@ -11247,7 +11345,8 @@ of <a class="autorefs autorefs-internal" title="moments" href="../measures/#ordi
   <p><a class="autorefs autorefs-internal" title="moments" href="../measures/#ordito.measures.moments"><code>ordito.measures.moments</code></a>
 <a class="autorefs autorefs-internal" title="centroid" href="./#ordito.mesh.Trimesh.centroid"><code>centroid</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.center_mass"><code>trimesh.Trimesh.center_mass</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_center_mass"><code>mesh_center_mass</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -11325,7 +11424,7 @@ of <a class="autorefs autorefs-internal" title="moments" href="../measures/#ordi
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(3, 3)</code> inertia tensor about the centre of mass, at unit density.</p>
 <p><code>float64</code>: the second moments scale as <code>length ** 5</code>, so a <code>float32</code> accumulation
 loses their low digits on any sizeable mesh.</p>
@@ -11355,7 +11454,8 @@ mass rather than to the origin, it is unchanged by a translation --
 <span class="n">inertia</span> <span class="o">=</span> <span class="n">mesh</span><span class="o">.</span><span class="n">moment_inertia</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">float</span><span class="p">(</span><span class="n">inertia</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">])</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="nb">float</span><span class="p">(</span><span class="n">inertia</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">])</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.1667 0.1667</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_moment_inertia"><code>mesh_moment_inertia</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11459,7 +11559,7 @@ mass rather than to the origin, it is unchanged by a translation --
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Axis-aligned bounding box of <code>vertices</code>, as <code>(min_bound, max_bound)</code>.</p>
 <p>Pass it to any wrapper taking a <code>bounds=</code> argument --
 <a class="autorefs autorefs-internal" title="marching_cubes" href="../levelset/#ordito.levelset.marching_cubes"><code>marching_cubes</code></a>,
@@ -11479,7 +11579,8 @@ mesh, the <a class="autorefs autorefs-internal" title="aabb" href="../bounds/#or
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="aabb" href="../bounds/#ordito.bounds.aabb"><code>ordito.bounds.aabb</code></a>
 <a class="autorefs autorefs-internal" title="enclosing_diagonal" href="./#ordito.mesh.Trimesh.enclosing_diagonal"><code>enclosing_diagonal</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/bounds/#aabb"><code>aabb</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -11553,7 +11654,7 @@ mesh, the <a class="autorefs autorefs-internal" title="aabb" href="../bounds/#or
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Side lengths of the axis-aligned <a class="autorefs autorefs-internal" title="bounds" href="./#ordito.mesh.Trimesh.bounds"><code>bounds</code></a> box.</p>
 
 
@@ -11569,7 +11670,8 @@ convention.</p>
   <p><a class="autorefs autorefs-internal" title="bounds" href="./#ordito.mesh.Trimesh.bounds"><code>bounds</code></a>
 <a class="autorefs autorefs-internal" title="enclosing_diagonal" href="./#ordito.mesh.Trimesh.enclosing_diagonal"><code>enclosing_diagonal</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.extents"><code>trimesh.Trimesh.extents</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_extents"><code>mesh_extents</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -11629,7 +11731,7 @@ convention.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Diagonal length of <code>bounds</code>: this package's default mesh-query search radius.</p>
 
 
@@ -11650,7 +11752,8 @@ mesh's own box.</p>
 <a class="autorefs autorefs-internal" title="bounds" href="./#ordito.mesh.Trimesh.bounds"><code>bounds</code></a>
 <code>trimesh.Trimesh.scale</code>
     The same quantity under trimesh's name for it (no Sphinx inventory entry to link).</p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/bounds/#aabb"><code>aabb</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -11736,7 +11839,7 @@ mesh's own box.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_vertices,)</code> angle-weighted unit vertex normals.</p>
 <p>Matches <code>trimesh</code>'s default vertex-normal weighting (interior-angle weighted).</p>
 
@@ -11745,7 +11848,8 @@ mesh's own box.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="vertex_normals" href="../normals/#ordito.normals.vertex_normals"><code>normals.vertex_normals</code></a> at <code>weighting="angle"</code>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.vertex_normals"><code>trimesh.Trimesh.vertex_normals</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_vertex_normals"><code>mesh_vertex_normals</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11815,7 +11919,7 @@ mesh's own box.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_vertices,)</code> discrete angle defect (<code>2π</code> minus incident corner angles).</p>
 
 
@@ -11831,7 +11935,8 @@ mesh's own box.</p>
 <span class="n">mesh</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">Trimesh</span><span class="p">(</span><span class="o">*</span><span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">mesh</span><span class="o">.</span><span class="n">vertex_defects</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 12.5664</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/curvature/#vertex_defects"><code>vertex_defects</code></a>, <a href="../../../benchmarks/triangles/#face_angles"><code>face_angles</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11901,7 +12006,7 @@ mesh's own box.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_faces,)</code> mask; <code>True</code> where the triangle has non-zero area.</p>
 <p>Named for <code>trimesh.Trimesh.nondegenerate_faces</code> rather than for the function it calls:
 matching trimesh's property names is this facade's whole job, so the property keeps the
@@ -11912,7 +12017,8 @@ spelling a reader arrives with while the module-level function is
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="face_nondegenerate_mask" href="../triangles/#ordito.triangles.face_nondegenerate_mask"><code>face_nondegenerate_mask</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/triangles/#face_nondegenerate_mask"><code>face_nondegenerate_mask</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -11964,7 +12070,7 @@ spelling a reader arrives with while the module-level function is
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Mean length over all <code>3 * n_faces</code> per-face edges (<code>0.0</code> for an empty mesh).</p>
 
 
@@ -11976,7 +12082,8 @@ spelling a reader arrives with while the module-level function is
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="mean_edge_length" href="../edges/#ordito.edges.mean_edge_length"><code>ordito.edges.mean_edge_length</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/edges/#mean_edge_length"><code>mean_edge_length</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -12032,7 +12139,7 @@ spelling a reader arrives with while the module-level function is
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(3 * n_faces, 2)</code> directed triangle edges, in face-corner order.</p>
 
 
@@ -12040,7 +12147,8 @@ spelling a reader arrives with while the module-level function is
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="faces_to_edges" href="../edges/#ordito.edges.faces_to_edges"><code>ordito.edges.faces_to_edges</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.edges"><code>trimesh.Trimesh.edges</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/edges/#faces_to_edges"><code>faces_to_edges</code></a>, <a href="../../../benchmarks/edges/#faces_to_edges_sorted"><code>faces_to_edges_sorted</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -12084,7 +12192,7 @@ spelling a reader arrives with while the module-level function is
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(3 * n_faces, 2)</code> edges from <code>edges</code>, each row sorted (smaller index first).</p>
 
 
@@ -12092,7 +12200,8 @@ spelling a reader arrives with while the module-level function is
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="faces_to_edges" href="../edges/#ordito.edges.faces_to_edges"><code>ordito.edges.faces_to_edges</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.edges_sorted"><code>trimesh.Trimesh.edges_sorted</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_edges_sorted"><code>mesh_edges_sorted</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -12136,7 +12245,7 @@ spelling a reader arrives with while the module-level function is
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(3 * n_faces,)</code> face index for each row of <code>edges</code> / <code>edges_sorted</code>.</p>
 
 
@@ -12144,7 +12253,8 @@ spelling a reader arrives with while the module-level function is
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="edges_face" href="../edges/#ordito.edges.edges_face"><code>ordito.edges.edges_face</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.edges_face"><code>trimesh.Trimesh.edges_face</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/edges/#edges_face"><code>edges_face</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -12188,7 +12298,7 @@ spelling a reader arrives with while the module-level function is
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(m, 2)</code> unique undirected edges, <code>m &lt;= 3 * n_faces</code>.</p>
 <p>Also caches <a class="autorefs autorefs-internal" title="edges_unique_inverse" href="./#ordito.mesh.Trimesh.edges_unique_inverse"><code>edges_unique_inverse</code></a> as a
 by-product.</p>
@@ -12207,7 +12317,8 @@ by-product.</p>
 <span class="n">mesh</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">Trimesh</span><span class="p">(</span><span class="o">*</span><span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">mesh</span><span class="o">.</span><span class="n">edges_unique</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (36, 2) (18, 2)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/edges/#edges_unique"><code>edges_unique</code></a>, <a href="../../../benchmarks/edges/#edges_unique_auto_nv"><code>edges_unique_auto_nv</code></a>, <a href="../../../benchmarks/edges/#edges_unique_manifold"><code>edges_unique_manifold</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 12 places</summary>
@@ -12289,7 +12400,7 @@ by-product.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(3 * n_faces,)</code> inverse mapping into <code>edges_unique</code> (reconstructs <code>edges_sorted</code>).</p>
 
 
@@ -12297,7 +12408,8 @@ by-product.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="edges_unique_inverse" href="../edges/#ordito.edges.edges_unique_inverse"><code>ordito.edges.edges_unique_inverse</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.edges_unique_inverse"><code>trimesh.Trimesh.edges_unique_inverse</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/edges/#edges_unique"><code>edges_unique</code></a>, <a href="../../../benchmarks/edges/#edges_unique_auto_nv"><code>edges_unique_auto_nv</code></a>, <a href="../../../benchmarks/edges/#edges_unique_manifold"><code>edges_unique_manifold</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -12355,7 +12467,7 @@ by-product.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_faces, 3)</code> index into <a class="autorefs autorefs-internal" title="edges_unique" href="./#ordito.mesh.Trimesh.edges_unique"><code>edges_unique</code></a>.</p>
 <p>Row <code>f</code> holds the unique-edge slot of each of face <code>f</code>'s three edges, in face-corner
 order, so <code>edges_unique[faces_unique_edges[f, k]]</code> is that corner's edge.</p>
@@ -12372,7 +12484,8 @@ and shares that buffer rather than copying it.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="edges_unique_inverse" href="./#ordito.mesh.Trimesh.edges_unique_inverse"><code>edges_unique_inverse</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.faces_unique_edges"><code>trimesh.Trimesh.faces_unique_edges</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_faces_unique_edges"><code>mesh_faces_unique_edges</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -12434,7 +12547,7 @@ and shares that buffer rather than copying it.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(m,)</code> Euclidean length of each <code>edges_unique</code> row.</p>
 
 
@@ -12442,7 +12555,8 @@ and shares that buffer rather than copying it.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="edges_unique_length" href="../edges/#ordito.edges.edges_unique_length"><code>ordito.edges.edges_unique_length</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.edges_unique_length"><code>trimesh.Trimesh.edges_unique_length</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/edges/#edges_unique_length"><code>edges_unique_length</code></a>, <a href="../../../benchmarks/edges/#edges_unique"><code>edges_unique</code></a>, <a href="../../../benchmarks/edges/#edges_unique_auto_nv"><code>edges_unique_auto_nv</code></a>, <a href="../../../benchmarks/edges/#edges_unique_manifold"><code>edges_unique_manifold</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -12490,7 +12604,7 @@ and shares that buffer rather than copying it.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(m, 2)</code> face index pairs that share an undirected edge.</p>
 <p>Also caches <a class="autorefs autorefs-internal" title="face_adjacency_edges" href="./#ordito.mesh.Trimesh.face_adjacency_edges"><code>face_adjacency_edges</code></a> as a
 by-product.</p>
@@ -12500,7 +12614,8 @@ by-product.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="face_adjacency" href="../adjacency/#ordito.adjacency.face_adjacency"><code>ordito.adjacency.face_adjacency</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.graph.html#trimesh.graph.face_adjacency"><code>trimesh.graph.face_adjacency</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_face_adjacency"><code>mesh_face_adjacency</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12574,14 +12689,15 @@ by-product.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(m, 2)</code> shared vertex pair for each <code>face_adjacency</code> row.</p>
 
 
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="face_adjacency" href="../adjacency/#ordito.adjacency.face_adjacency"><code>ordito.adjacency.face_adjacency</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/mesh/#mesh_face_adjacency"><code>mesh_face_adjacency</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12639,7 +12755,7 @@ by-product.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(m, 2)</code> vertex on each adjacent face not on their shared edge.</p>
 
 
@@ -12647,7 +12763,8 @@ by-product.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="face_adjacency_unshared" href="../adjacency/#ordito.adjacency.face_adjacency_unshared"><code>ordito.adjacency.face_adjacency_unshared</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.graph.html#trimesh.graph.face_adjacency_unshared"><code>trimesh.graph.face_adjacency_unshared</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/adjacency/#face_adjacency_unshared"><code>face_adjacency_unshared</code></a>, <a href="../../../benchmarks/mesh/#mesh_face_adjacency"><code>mesh_face_adjacency</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -12699,7 +12816,7 @@ by-product.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(m,)</code> unsigned angle in radians between each <code>face_adjacency</code> pair.</p>
 
 
@@ -12707,7 +12824,8 @@ by-product.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="face_adjacency_angles" href="../adjacency/#ordito.adjacency.face_adjacency_angles"><code>ordito.adjacency.face_adjacency_angles</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.face_adjacency_angles"><code>trimesh.Trimesh.face_adjacency_angles</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/adjacency/#face_adjacency_angles"><code>face_adjacency_angles</code></a>, <a href="../../../benchmarks/mesh/#mesh_face_adjacency"><code>mesh_face_adjacency</code></a>, <a href="../../../benchmarks/triangles/#face_normals_and_areas"><code>face_normals_and_areas</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -12767,7 +12885,7 @@ by-product.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(m,)</code> projection of each adjacent pair's unshared vertices onto the other's plane.</p>
 <p>Negative where the pair is convex, which is the sign
 <a class="autorefs autorefs-internal" title="face_adjacency_convex" href="./#ordito.mesh.Trimesh.face_adjacency_convex"><code>face_adjacency_convex</code></a> thresholds.</p>
@@ -12778,7 +12896,8 @@ by-product.</p>
   <p><a class="autorefs autorefs-internal" title="face_adjacency_projections" href="../adjacency/#ordito.adjacency.face_adjacency_projections"><code>ordito.adjacency.face_adjacency_projections</code></a>
 <a class="autorefs autorefs-internal" title="face_adjacency_convex" href="./#ordito.mesh.Trimesh.face_adjacency_convex"><code>face_adjacency_convex</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.face_adjacency_projections"><code>trimesh.Trimesh.face_adjacency_projections</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/adjacency/#face_adjacency_projections"><code>face_adjacency_projections</code></a>, <a href="../../../benchmarks/mesh/#mesh_face_adjacency"><code>mesh_face_adjacency</code></a>, <a href="../../../benchmarks/adjacency/#face_adjacency_unshared"><code>face_adjacency_unshared</code></a>, <a href="../../../benchmarks/triangles/#face_normals_and_areas"><code>face_normals_and_areas</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -12850,7 +12969,7 @@ by-product.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(m,)</code> mask; <code>True</code> where an adjacent face pair meets convexly.</p>
 
 
@@ -12869,7 +12988,8 @@ by-product.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">face_adjacency</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (120, 2)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">face_adjacency_convex</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">all</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/adjacency/#face_adjacency_convex"><code>face_adjacency_convex</code></a>, <a href="../../../benchmarks/mesh/#mesh_face_adjacency"><code>mesh_face_adjacency</code></a>, <a href="../../../benchmarks/adjacency/#face_adjacency_unshared"><code>face_adjacency_unshared</code></a>, <a href="../../../benchmarks/triangles/#face_normals_and_areas"><code>face_normals_and_areas</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12961,7 +13081,7 @@ by-product.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_faces,)</code> connected-component label per face (face-adjacency graph).</p>
 
 
@@ -12978,7 +13098,8 @@ some) and builds no adjacency table. Same labelling engine, same answer.</p>
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="face_connected_component_labels" href="../adjacency/#ordito.adjacency.face_connected_component_labels"><code>ordito.adjacency.face_connected_component_labels</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/graph/#connected_component_labels_from_edges"><code>connected_component_labels_from_edges</code></a>, <a href="../../../benchmarks/adjacency/#face_connected_component_labels"><code>face_connected_component_labels</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -13070,7 +13191,7 @@ some) and builds no adjacency table. Same labelling engine, same answer.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Component count of the face-adjacency graph (<code>0</code> for an empty mesh).</p>
 
 
@@ -13095,7 +13216,8 @@ some) and builds no adjacency table. Same labelling engine, same answer.</p>
 <span class="n">mesh</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">Trimesh</span><span class="p">(</span><span class="o">*</span><span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">())</span> <span class="o">+</span> <span class="n">od</span><span class="o">.</span><span class="n">Trimesh</span><span class="p">(</span><span class="o">*</span><span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">tetrahedron</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">body_count</span><span class="p">)</span>  <span class="c1"># 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_body_count"><code>mesh_body_count</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -13209,7 +13331,7 @@ some) and builds no adjacency table. Same labelling engine, same answer.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Incidence CSR of the faces touching each vertex, as <code>(vertex_faces, offsets)</code>.</p>
 <p>Each row is a <em>set</em>: use <code>vertex_one_rings</code> where the rotational order around the vertex
 is what matters, at the price of needing an edge-manifold mesh.</p>
@@ -13219,7 +13341,8 @@ is what matters, at the price of needing an edge-manifold mesh.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="vertex_face_adjacency" href="../adjacency/#ordito.adjacency.vertex_face_adjacency"><code>ordito.adjacency.vertex_face_adjacency</code></a>
 <a class="autorefs autorefs-internal" title="vertex_one_rings" href="./#ordito.mesh.Trimesh.vertex_one_rings"><code>vertex_one_rings</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/adjacency/#vertex_face_adjacency"><code>vertex_face_adjacency</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -13277,7 +13400,7 @@ is what matters, at the price of needing an edge-manifold mesh.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(3 * n_faces,)</code> opposite halfedge of every halfedge, or <code>-1</code> on a boundary.</p>
 <p>Halfedge <code>h = 3 * f + k</code> runs from <code>faces[3f + k]</code> to <code>faces[3f + (k + 1) % 3]</code>, so
 <code>next</code> and <code>prev</code> are index arithmetic and this array is all a walk needs to cross an
@@ -13317,7 +13440,8 @@ edge carries three or more halfedges, i.e. the mesh is not edge-manifold.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="halfedge_twins" href="../halfedge/#ordito.halfedge.halfedge_twins"><code>ordito.halfedge.halfedge_twins</code></a>
 <a class="autorefs autorefs-internal" title="vertex_one_rings" href="./#ordito.mesh.Trimesh.vertex_one_rings"><code>vertex_one_rings</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/halfedge/#without-a-reference"><code>halfedge_twins</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -13395,7 +13519,7 @@ edge carries three or more halfedges, i.e. the mesh is not edge-manifold.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(3 * n_faces,)</code> partner of every halfedge on its undirected edge, with no validation.</p>
 <p>The pairing the boundary and validity properties share: each is computed from this one
 table instead of pairing the halfedges again. Pass it as <code>mates=</code> to the
@@ -13406,7 +13530,8 @@ table instead of pairing the halfedges again. Pass it as <code>mates=</code> to 
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="halfedge_mates" href="../halfedge/#ordito.halfedge.halfedge_mates"><code>ordito.halfedge.halfedge_mates</code></a>
 <a class="autorefs autorefs-internal" title="halfedge_twins" href="./#ordito.mesh.Trimesh.halfedge_twins"><code>halfedge_twins</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_halfedge_mates</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 36 places</summary>
@@ -13468,7 +13593,7 @@ table instead of pairing the halfedges again. Pass it as <code>mates=</code> to 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Counter-clockwise outgoing halfedges per vertex: <code>(ring_halfedges, offsets, is_boundary)</code>.</p>
 <p>Built from the cached <code>halfedge_twins</code>, or together with it (and caching it) when it is not
 cached yet, so accessing either first pays for that array once.</p>
@@ -13509,7 +13634,8 @@ vertex), or from <code>halfedge_twins</code> on an edge-non-manifold mesh.</p>
   <p><a class="autorefs autorefs-internal" title="vertex_one_rings" href="../halfedge/#ordito.halfedge.vertex_one_rings"><code>ordito.halfedge.vertex_one_rings</code></a>
 <a class="autorefs autorefs-internal" title="halfedge_twins" href="./#ordito.mesh.Trimesh.halfedge_twins"><code>halfedge_twins</code></a>
 <a class="autorefs autorefs-internal" title="vertex_face_adjacency" href="./#ordito.mesh.Trimesh.vertex_face_adjacency"><code>vertex_face_adjacency</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/halfedge/#without-a-reference"><code>vertex_one_rings</code></a>, <a href="../../../benchmarks/halfedge/#without-a-reference"><code>vertex_one_rings_scale</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -13611,14 +13737,15 @@ vertex), or from <code>halfedge_twins</code> on an edge-non-manifold mesh.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_boundary, 2)</code> undirected boundary edges (each row sorted, min-first).</p>
 
 
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="boundary_edges" href="../boundary/#ordito.boundary.boundary_edges"><code>ordito.boundary.boundary_edges</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/boundary/#boundary_edges"><code>boundary_edges</code></a>, <a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_halfedge_mates</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -13666,14 +13793,15 @@ vertex), or from <code>halfedge_twins</code> on an edge-non-manifold mesh.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_boundary, 2)</code> directed boundary edges, preserving face winding.</p>
 
 
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="oriented_boundary_edges" href="../boundary/#ordito.boundary.oriented_boundary_edges"><code>ordito.boundary.oriented_boundary_edges</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_oriented_boundary_edges</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -13719,7 +13847,7 @@ vertex), or from <code>halfedge_twins</code> on an edge-non-manifold mesh.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>One ordered vertex-index array per boundary loop (empty list if the mesh is closed).</p>
 
 
@@ -13739,7 +13867,8 @@ vertex), or from <code>halfedge_twins</code> on an edge-non-manifold mesh.</p>
 <span class="nb">print</span><span class="p">([</span><span class="n">loop</span><span class="o">.</span><span class="n">size</span> <span class="k">for</span> <span class="n">loop</span> <span class="ow">in</span> <span class="n">tube</span><span class="o">.</span><span class="n">boundary_loops</span><span class="p">])</span>  <span class="c1"># [8, 8]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">Trimesh</span><span class="p">(</span><span class="o">*</span><span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">())</span><span class="o">.</span><span class="n">boundary_loops</span><span class="p">)</span>  <span class="c1"># []</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_boundary_loops"><code>mesh_boundary_loops</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -13811,14 +13940,15 @@ vertex), or from <code>halfedge_twins</code> on an edge-non-manifold mesh.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_boundary_vertices,)</code> sorted unique vertex indices lying on the mesh boundary.</p>
 
 
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="boundary_vertex_indices" href="../boundary/#ordito.boundary.boundary_vertex_indices"><code>ordito.boundary.boundary_vertex_indices</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_boundary_vertex_indices</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -13864,7 +13994,7 @@ vertex), or from <code>halfedge_twins</code> on an edge-non-manifold mesh.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Euler characteristic <code>V - E + F</code> (<code>0</code> for an empty mesh).</p>
 
 
@@ -13879,7 +14009,8 @@ vertex), or from <code>halfedge_twins</code> on an edge-non-manifold mesh.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="euler_characteristic" href="../measures/#ordito.measures.euler_characteristic"><code>ordito.measures.euler_characteristic</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.euler_number"><code>trimesh.Trimesh.euler_number</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>indices_to_mask</code></a>, <a href="../../../benchmarks/measures/#euler_characteristic"><code>euler_characteristic</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -13951,7 +14082,7 @@ vertex), or from <code>halfedge_twins</code> on an edge-non-manifold mesh.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether every undirected edge is shared by one or two faces.</p>
 
 
@@ -13965,7 +14096,8 @@ edges, which is cheaper than pairing the halfedges for it.</p>
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="is_edge_manifold" href="../validation/#ordito.validation.is_edge_manifold"><code>ordito.validation.is_edge_manifold</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/validation/#is_edge_manifold"><code>is_edge_manifold</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -14027,7 +14159,7 @@ edges, which is cheaper than pairing the halfedges for it.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether every referenced vertex has a single edge-connected fan of faces.</p>
 
 
@@ -14041,7 +14173,8 @@ keys, which is cheaper than building the adjacency table for it.</p>
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="is_vertex_manifold" href="../validation/#ordito.validation.is_vertex_manifold"><code>ordito.validation.is_vertex_manifold</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/validation/#is_vertex_manifold"><code>is_vertex_manifold</code></a>, <a href="../../../benchmarks/mesh/#mesh_face_adjacency"><code>mesh_face_adjacency</code></a>, <a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_halfedge_mates</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -14113,7 +14246,7 @@ keys, which is cheaper than building the adjacency table for it.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether every shared edge is traversed in opposite directions by its two faces.</p>
 
 
@@ -14126,7 +14259,8 @@ keys, which is cheaper than building the adjacency table for it.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="is_winding_consistent" href="../validation/#ordito.validation.is_winding_consistent"><code>ordito.validation.is_winding_consistent</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.is_winding_consistent"><code>trimesh.Trimesh.is_winding_consistent</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_is_winding_consistent"><code>mesh_is_winding_consistent</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -14182,7 +14316,7 @@ keys, which is cheaper than building the adjacency table for it.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether the faces admit a consistent orientation (allowing per-face flips).</p>
 
 
@@ -14196,7 +14330,8 @@ face-adjacency table is built for it.</p>
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="is_orientable" href="../validation/#ordito.validation.is_orientable"><code>ordito.validation.is_orientable</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_is_orientable</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -14254,7 +14389,7 @@ face-adjacency table is built for it.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether the mesh bounds a closed volume with no self-intersections.</p>
 <p>Follows Open3D's <code>IsWatertight</code> semantics (edge-manifold-closed, vertex-manifold, and
 not self-intersecting) — <strong>not</strong> the same predicate as <code>trimesh.Trimesh.is_watertight</code>,
@@ -14274,7 +14409,8 @@ taking a <code>wp.Mesh</code> directly.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="is_watertight" href="../validation/#ordito.validation.is_watertight"><code>ordito.validation.is_watertight</code></a>
 <a class="autorefs autorefs-internal" title="is_volume" href="./#ordito.mesh.Trimesh.is_volume"><code>is_volume</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_is_watertight"><code>mesh_is_watertight</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -14368,7 +14504,7 @@ taking a <code>wp.Mesh</code> directly.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether any two non-adjacent triangles of the mesh intersect.</p>
 
 
@@ -14404,7 +14540,8 @@ taking a <code>wp.Mesh</code> directly.</p>
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="is_self_intersecting" href="../validation/#ordito.validation.is_self_intersecting"><code>ordito.validation.is_self_intersecting</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_is_self_intersecting</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -14472,7 +14609,7 @@ taking a <code>wp.Mesh</code> directly.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether the mesh is a valid closed volume with outward-facing normals.</p>
 <p>Watertight in the trimesh sense (every edge shared by exactly two faces),
 winding-consistent, and enclosing a positive signed volume.</p>
@@ -14487,7 +14624,8 @@ winding-consistent, and enclosing a positive signed volume.</p>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="is_volume" href="../validation/#ordito.validation.is_volume"><code>ordito.validation.is_volume</code></a>
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.is_volume"><code>trimesh.Trimesh.is_volume</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/validation/#is_volume"><code>is_volume</code></a>, <a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_halfedge_mates</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -14553,7 +14691,7 @@ winding-consistent, and enclosing a positive signed volume.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_faces, 3)</code> per-triangle half-cotangent weights, in igl's edge order.</p>
 <p>The <code>float32</code> table, and that costs a <code>float64</code> consumer nothing: the free function
 computes these weights in <code>float32</code> -- the vertex precision -- whatever dtype is asked
@@ -14571,7 +14709,8 @@ precision -- which is what this class's own <code>float32</code> <code>cotmatrix
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="cotmatrix_entries" href="../laplacian/#ordito.laplacian.cotmatrix_entries"><code>ordito.laplacian.cotmatrix_entries</code></a>
 <a class="autorefs autorefs-internal" title="cotmatrix" href="./#ordito.mesh.Trimesh.cotmatrix"><code>cotmatrix</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/laplacian/#cotmatrix_entries"><code>cotmatrix_entries</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -14643,7 +14782,7 @@ precision -- which is what this class's own <code>float32</code> <code>cotmatrix
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sparsity of the cotangent Laplacian on these faces, with each entry's contributing corners.</p>
 <p>Depends on the faces alone, so every operator over it -- <code>cotmatrix</code>, <code>heat_operators</code> and
 <code>vector_heat_operators</code>, and a <a class="autorefs autorefs-internal" title="HeatSolver" href="../heat/#ordito.heat.HeatSolver"><code>HeatSolver</code></a> at any diffusion
@@ -14677,7 +14816,8 @@ when building one of them for this mesh at another dtype or diffusion time.</p>
 <span class="n">pattern</span> <span class="o">=</span> <span class="n">mesh</span><span class="o">.</span><span class="n">mesh_operator_pattern</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">pattern</span><span class="o">.</span><span class="n">n_vertices</span><span class="p">,</span> <span class="n">mesh</span><span class="o">.</span><span class="n">cotmatrix</span><span class="o">.</span><span class="n">offsets</span> <span class="ow">is</span> <span class="n">pattern</span><span class="o">.</span><span class="n">offsets</span><span class="p">)</span>  <span class="c1"># 42 True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_mesh_operator_pattern</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -14783,7 +14923,7 @@ when building one of them for this mesh at another dtype or diffusion time.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_vertices, n_vertices)</code> cotangent stiffness (discrete Laplace-Beltrami) matrix.</p>
 <p>Assembled from the cached <code>cotmatrix_entries</code>. Diagonal entries are negative and each row
 sums to zero, so <code>-L</code> is positive semi-definite on a closed mesh.</p>
@@ -14819,7 +14959,8 @@ operators, and <code>heat_operators</code> caches the one they share.</p>
 <span class="n">wp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">bsr_mv</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">cotmatrix</span><span class="p">,</span> <span class="n">ones</span><span class="p">,</span> <span class="n">row_sums</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">cotmatrix</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">row_sums</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">1e-5</span><span class="p">))</span>  <span class="c1"># (42, 42) True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/laplacian/#cotmatrix"><code>cotmatrix</code></a>, <a href="../../../benchmarks/laplacian/#cotmatrix_entries"><code>cotmatrix_entries</code></a>, <a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_mesh_operator_pattern</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -14941,7 +15082,7 @@ operators, and <code>heat_operators</code> caches the one they share.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_vertices,)</code> barycentric lumped mass: a third of each incident triangle's area.</p>
 <p>Built from the cached <code>face_areas</code>, so this is a scatter and nothing else.</p>
 
@@ -14967,7 +15108,8 @@ array widened.</p>
 <span class="n">mesh</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">Trimesh</span><span class="p">(</span><span class="o">*</span><span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">mesh</span><span class="o">.</span><span class="n">mass_matrix_entries</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">mesh</span><span class="o">.</span><span class="n">area</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 6.0000 6.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/laplacian/#mass_matrix_entries"><code>mass_matrix_entries</code></a>, <a href="../../../benchmarks/triangles/#face_normals_and_areas"><code>face_normals_and_areas</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -15063,7 +15205,7 @@ array widened.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_vertices, n_vertices)</code> row-normalized 1-ring averaging (uniform / umbrella) Laplacian.</p>
 <p>Exactly what every position filter in <a class="autorefs autorefs-internal" title="ordito.smoothing" href="../smoothing/#ordito.smoothing"><code>ordito.smoothing</code></a> builds for
 itself when its <code>laplacian_operator=</code> argument is <code>None</code>, so passing this hoists the
@@ -15084,7 +15226,8 @@ this one; the two differ only on a mesh with an open boundary.</p>
   <p><a class="autorefs autorefs-internal" title="laplacian" href="../laplacian/#ordito.laplacian.laplacian"><code>ordito.laplacian.laplacian</code></a>
 <a class="autorefs autorefs-internal" title="filter_laplacian" href="../smoothing/#ordito.smoothing.filter_laplacian"><code>ordito.smoothing.filter_laplacian</code></a>
 <a class="autorefs autorefs-internal" title="cotmatrix" href="./#ordito.mesh.Trimesh.cotmatrix"><code>cotmatrix</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_laplacian_operator</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -15160,7 +15303,7 @@ this one; the two differ only on a mesh with an open boundary.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(3 * n_faces,)</code> rotation carrying a tangent vector across each halfedge, in (-pi, pi].</p>
 <p><a class="autorefs autorefs-internal" title="halfedge_transport_angles" href="../tangent_space/#ordito.tangent_space.halfedge_transport_angles"><code>halfedge_transport_angles</code></a> formed over
 this mesh's cached <code>halfedge_twins</code> and <code>vertex_one_rings</code>, so the rings are walked once for
@@ -15181,7 +15324,8 @@ from it.</p>
 <span class="n">mesh</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">Trimesh</span><span class="p">(</span><span class="o">*</span><span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">icosphere</span><span class="p">(</span><span class="n">subdivisions</span><span class="o">=</span><span class="mi">1</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">halfedge_transport_angles</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (240,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/halfedge/#without-a-reference"><code>halfedge_twins</code></a>, <a href="../../../benchmarks/tangent_space/#without-a-reference"><code>halfedge_tangent_angles</code></a>, <a href="../../../benchmarks/halfedge/#without-a-reference"><code>vertex_one_rings</code></a>, <a href="../../../benchmarks/halfedge/#without-a-reference"><code>vertex_one_rings_scale</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -15301,7 +15445,7 @@ from it.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_vertices,)</code> orthonormal tangent frame per vertex as <code>(basis_x, basis_y, normal)</code>.</p>
 <p>The gauge every 2-D tangent quantity on this mesh is measured in. Built over the cached
 <code>vertex_one_rings</code>, and its third element <strong>is</strong> <code>vertex_normals</code>: the cached normals when
@@ -15335,7 +15479,8 @@ there are any, otherwise the frames form them and <code>vertex_normals</code> th
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="vertex_tangent_frames" href="../tangent_space/#ordito.tangent_space.vertex_tangent_frames"><code>ordito.tangent_space.vertex_tangent_frames</code></a>
 <a class="autorefs autorefs-internal" title="vector_heat_operators" href="./#ordito.mesh.Trimesh.vector_heat_operators"><code>vector_heat_operators</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/tangent_space/#vertex_tangent_frames"><code>vertex_tangent_frames</code></a>, <a href="../../../benchmarks/halfedge/#without-a-reference"><code>vertex_one_rings</code></a>, <a href="../../../benchmarks/halfedge/#without-a-reference"><code>vertex_one_rings_scale</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -15433,7 +15578,7 @@ there are any, otherwise the frames form them and <code>vertex_normals</code> th
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Source-independent operator bundle for the heat method, at the default diffusion time.</p>
 <p>What <a class="autorefs autorefs-internal" title="heat_geodesic" href="../heat/#ordito.heat.heat_geodesic"><code>heat_geodesic</code></a> and the other heat solvers use when
 given this mesh (through <code>heat_solver</code>): everything in the bundle depends on the mesh
@@ -15452,7 +15597,8 @@ bundle is assembled over the cached <code>mesh_operator_pattern</code>, which th
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="heat_operators" href="../heat/#ordito.heat.heat_operators"><code>ordito.heat.heat_operators</code></a>
 <a class="autorefs autorefs-internal" title="vector_heat_operators" href="./#ordito.mesh.Trimesh.vector_heat_operators"><code>vector_heat_operators</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_mesh_operator_pattern</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -15546,7 +15692,7 @@ bundle is assembled over the cached <code>mesh_operator_pattern</code>, which th
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Operator bundle for the vector heat method, at the default diffusion time.</p>
 <p><code>(vector_system, scalar, frames, preconditioner)</code>: the <code>2 x 2</code>-block connection system,
 the scalar <code>heat_operators</code>, the <code>vertex_tangent_frames</code>, and the connection system's own
@@ -15574,7 +15720,8 @@ share a diffusion time.</p>
   <p><a class="autorefs autorefs-internal" title="vector_heat_operators" href="../heat/#ordito.heat.vector_heat_operators"><code>ordito.heat.vector_heat_operators</code></a>
 <a class="autorefs autorefs-internal" title="heat_operators" href="./#ordito.mesh.Trimesh.heat_operators"><code>heat_operators</code></a>
 <a class="autorefs autorefs-internal" title="vertex_tangent_frames" href="./#ordito.mesh.Trimesh.vertex_tangent_frames"><code>vertex_tangent_frames</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_vector_heat_operators</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -15703,7 +15850,7 @@ share a diffusion time.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return this mesh's <a class="autorefs autorefs-internal" title="HeatSolver" href="../heat/#ordito.heat.HeatSolver"><code>HeatSolver</code></a> at diffusion time <code>t</code>.</p>
 <p>Kept on the mesh, one per <code>(t, use_robust, method)</code>: the operators the heat solvers
 assemble and the factorizations they build live there, so the functions of
@@ -15853,7 +16000,8 @@ dropping the mesh. They are not carried into the meshes <code>transform</code>, 
 <span class="n">distances</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">heat</span><span class="o">.</span><span class="n">heat_geodesic</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">distances</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.1f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 3.1</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_heat_solver</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -16047,7 +16195,7 @@ dropping the mesh. They are not carried into the meshes <code>transform</code>, 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return this mesh's <a class="autorefs autorefs-internal" title="FixedVertexSolver" href="../parametrization/#ordito.parametrization.FixedVertexSolver"><code>FixedVertexSolver</code></a>.</p>
 <p>Kept on the mesh: the factorizations of the fixed-vertex maps' systems
 (<a class="autorefs autorefs-internal" title="harmonic" href="../parametrization/#ordito.parametrization.harmonic"><code>harmonic</code></a>, <a class="autorefs autorefs-internal" title="tutte" href="../parametrization/#ordito.parametrization.tutte"><code>tutte</code></a>,
@@ -16106,7 +16254,8 @@ dropping the mesh. They are not carried into the meshes <code>transform</code>, 
 <span class="nb">print</span><span class="p">(</span><span class="n">uv</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (64,)</span>
 <span class="n">uv_again</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">harmonic</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">loop</span><span class="p">,</span> <span class="n">circle</span><span class="p">,</span> <span class="n">k</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>  <span class="c1"># no iteration either</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_fixed_vertex_solver</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -16234,7 +16383,7 @@ dropping the mesh. They are not carried into the meshes <code>transform</code>, 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test which query points lie inside the mesh, by ray parity against the cached BVH.</p>
 
 
@@ -16340,7 +16489,8 @@ this instead of the free function.</p>
 <span class="n">points</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">contains</span><span class="p">(</span><span class="n">points</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [ True  True False]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#mesh_contains"><code>mesh_contains</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -16462,7 +16612,7 @@ this instead of the free function.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sample points uniformly over the surface, area-weighted.</p>
 
 
@@ -16569,7 +16719,8 @@ the points, where <code>trimesh.Trimesh.sample</code> returns them only on reque
 <span class="nb">print</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">face_indices</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (100,) (100,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">((</span><span class="nb">abs</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span> <span class="o">&lt;=</span> <span class="mf">0.5</span> <span class="o">+</span> <span class="mf">1e-6</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/sample/#sample_surface"><code>sample_surface</code></a>, <a href="../../../benchmarks/triangles/#face_normals_and_areas"><code>face_normals_and_areas</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -16695,7 +16846,7 @@ the points, where <code>trimesh.Trimesh.sample</code> returns them only on reque
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a new <code>Trimesh</code> under an affine transform, carrying forward whatever survives it.</p>
 <p><code>Trimesh</code> is frozen, so this returns a new instance rather than moving this one -- and that
 is the <em>fast</em> path, not merely the safe one. How much of the cache survives is decided by
@@ -16875,7 +17026,8 @@ raw buffers.</p>
 <span class="n">moved</span> <span class="o">=</span> <span class="n">mesh</span><span class="o">.</span><span class="n">transform</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">translation_matrix</span><span class="p">((</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">5.0</span><span class="p">)))</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">moved</span><span class="o">.</span><span class="n">bounds</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">2</span><span class="p">]</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">moved</span><span class="o">.</span><span class="n">bounds</span><span class="p">[</span><span class="mi">1</span><span class="p">][</span><span class="mi">2</span><span class="p">]</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 4.0000 6.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_carry_directions</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 11 places</summary>
@@ -17137,7 +17289,7 @@ raw buffers.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a new <code>Trimesh</code> with every face's winding reversed, flipping the surface's outside.</p>
 <p>Positions are untouched and shared, so this changes only which side of the surface is the
 outside: normals point the other way and the enclosed
@@ -17208,7 +17360,8 @@ unconditionally, so it turns a solid inside out.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">mesh</span><span class="o">.</span><span class="n">volume</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">flipped</span><span class="o">.</span><span class="n">volume</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.0000 -1.0000</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">flipped</span><span class="o">.</span><span class="n">vertices</span> <span class="ow">is</span> <span class="n">mesh</span><span class="o">.</span><span class="n">vertices</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_carry_directions</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -17404,7 +17557,7 @@ unconditionally, so it turns a solid inside out.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a new <code>Trimesh</code> with different vertex positions but the same topology.</p>
 <p>Cached quantities that depend only on <code>faces</code> (edges, adjacency, boundary,
 manifold/orientation predicates) are carried forward; quantities that depend on
@@ -17544,7 +17697,8 @@ after a large deformation. Does nothing when <code>warp_mesh</code> was never bu
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">moved</span><span class="o">.</span><span class="n">warp_mesh</span> <span class="ow">is</span> <span class="n">tree</span><span class="p">,</span> <span class="n">mesh</span><span class="o">.</span><span class="n">warp_mesh</span> <span class="ow">is</span> <span class="n">tree</span><span class="p">)</span>  <span class="c1"># True False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_invalidation</code></a>, <a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_moved_tree</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -17734,7 +17888,7 @@ after a large deformation. Does nothing when <code>warp_mesh</code> was never bu
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a new <code>Trimesh</code> with different faces; no cached quantities are carried forward.</p>
 
 
@@ -17808,7 +17962,8 @@ no face attributes: nothing relates the new faces to the old ones. Use
 <span class="n">front</span> <span class="o">=</span> <span class="n">mesh</span><span class="o">.</span><span class="n">with_faces</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">faces</span><span class="p">[:</span><span class="mi">6</span><span class="p">])</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">front</span><span class="o">.</span><span class="n">n_vertices</span><span class="p">,</span> <span class="n">front</span><span class="o">.</span><span class="n">n_faces</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">front</span><span class="o">.</span><span class="n">boundary_loops</span><span class="p">))</span>  <span class="c1"># 8 2 1</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_invalidation</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -17914,7 +18069,7 @@ no face attributes: nothing relates the new faces to the old ones. Use
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a new <code>Trimesh</code> with attributes set or removed, sharing the whole cache.</p>
 <p>Each entry of <code>vertex_attributes</code> / <code>face_attributes</code> sets the attribute of its name,
 and an entry whose value is <code>None</code> removes it; attributes not named are kept. The
@@ -18072,7 +18227,8 @@ either.</p>
 <span class="n">cleared</span> <span class="o">=</span> <span class="n">labelled</span><span class="o">.</span><span class="n">with_attributes</span><span class="p">(</span><span class="n">face_attributes</span><span class="o">=</span><span class="p">{</span><span class="s2">"id"</span><span class="p">:</span> <span class="kc">None</span><span class="p">})</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">cleared</span><span class="o">.</span><span class="n">face_attributes</span><span class="p">))</span>  <span class="c1"># 0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_attributes</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -18230,7 +18386,7 @@ either.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a new <code>Trimesh</code> with <code>material</code> as its texture, sharing the whole cache.</p>
 
 
@@ -18350,7 +18506,8 @@ either.</p>
 <span class="n">painted</span> <span class="o">=</span> <span class="n">mesh</span><span class="o">.</span><span class="n">with_material</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">texture</span><span class="o">.</span><span class="n">Material</span><span class="p">(</span><span class="n">base_color</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec4</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">material</span><span class="p">,</span> <span class="n">painted</span><span class="o">.</span><span class="n">material</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>  <span class="c1"># None material</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_attributes</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -18472,7 +18629,7 @@ either.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a <code>Trimesh</code> whose vertex colours are its material read at its UVs.</p>
 
 
@@ -18562,7 +18719,8 @@ either.</p>
 <span class="n">colors</span> <span class="o">=</span> <span class="n">mesh</span><span class="o">.</span><span class="n">to_color</span><span class="p">()</span><span class="o">.</span><span class="n">vertex_colors</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">colors</span><span class="p">[::</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="n">colors</span><span class="p">[::</span><span class="mi">3</span><span class="p">,</span> <span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, 0.5, 0.0] [0.0, 0.5, 1.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_attributes</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -18698,7 +18856,7 @@ either.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the output of an edit of this mesh as a <code>Trimesh</code>, its attributes carried through.</p>
 <p>Every free function that rebuilds a mesh's connectivity takes <code>return_provenance=True</code>
 and returns the new <code>(vertices, faces)</code> with a
@@ -18848,7 +19006,8 @@ counts, or does not name one source per output vertex and face.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">finer</span><span class="o">.</span><span class="n">n_vertices</span><span class="p">,</span> <span class="n">finer</span><span class="o">.</span><span class="n">vertex_attributes</span><span class="p">[</span><span class="s2">"label"</span><span class="p">]</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">8</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
 <span class="c1"># 26 [0, 1, 2, 3, 4, 5, 6, 7]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_attributes</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -19056,7 +19215,7 @@ counts, or does not name one source per output vertex and face.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract the selected faces as a new <code>Trimesh</code> with vertices reindexed from zero.</p>
 
 
@@ -19158,7 +19317,8 @@ The attributes of the kept vertices and faces are.</p>
 <span class="n">piece</span> <span class="o">=</span> <span class="n">mesh</span><span class="o">.</span><span class="n">submesh</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">piece</span><span class="o">.</span><span class="n">n_vertices</span><span class="p">,</span> <span class="n">piece</span><span class="o">.</span><span class="n">n_faces</span><span class="p">)</span>  <span class="c1"># 4 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_attributes</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -19328,7 +19488,7 @@ The attributes of the kept vertices and faces are.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Split into connected components by face adjacency, as one <code>Trimesh</code> per body.</p>
 
 
@@ -19405,7 +19565,8 @@ share of the attributes. The count is <a class="autorefs autorefs-internal" titl
 <span class="n">parts</span> <span class="o">=</span> <span class="p">(</span><span class="n">first</span> <span class="o">+</span> <span class="n">second</span><span class="p">)</span><span class="o">.</span><span class="n">split</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">([</span><span class="n">part</span><span class="o">.</span><span class="n">n_faces</span> <span class="k">for</span> <span class="n">part</span> <span class="ow">in</span> <span class="n">parts</span><span class="p">])</span>  <span class="c1"># [12, 12]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks of what it computes with:</strong>
+<a href="../../../benchmarks/graph/#connected_component_labels_from_edges"><code>connected_component_labels_from_edges</code></a>, <a href="../../../benchmarks/adjacency/#face_connected_component_labels"><code>face_connected_component_labels</code></a>, <a href="../../../benchmarks/mesh/#without-a-reference"><code>mesh_attributes</code></a>, <a href="../../../benchmarks/combine/#split"><code>split</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -19537,7 +19698,7 @@ share of the attributes. The count is <a class="autorefs autorefs-internal" titl
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a <code>Trimesh</code> on independent copies of its buffers, with an empty cache.</p>
 
 
@@ -19709,7 +19870,7 @@ class mutates.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Concatenate two meshes into one, offsetting the second's face indices.</p>
 
 
@@ -20005,7 +20166,7 @@ none, since one material cannot texture both, and keeps the UVs.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Describe the mesh: its sizes and device, its attributes, and the values it has cached.</p>
 
 
@@ -20154,7 +20315,7 @@ image size, then the names of the cached values.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Drop every factorization the solvers keep on this mesh, keeping the mesh's cache.</p>
 <p>Each <a class="autorefs autorefs-internal" title="heat_solver" href="./#ordito.mesh.Trimesh.heat_solver"><code>heat_solver</code></a> and the
 <a class="autorefs autorefs-internal" title="fixed_vertex_solver" href="./#ordito.mesh.Trimesh.fixed_vertex_solver"><code>fixed_vertex_solver</code></a> is released (its
@@ -20285,7 +20446,7 @@ when that pays.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Clear every cached value, including the <code>warp_mesh</code> BVH.</p>
 <p>Call this after mutating <code>vertices</code> or <code>faces</code> in place from a kernel — <code>Trimesh</code> has
 no way to detect such an edit on its own, so cached values would otherwise silently
@@ -20397,7 +20558,7 @@ go stale.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Resolve a call that takes a <code>Trimesh</code> or, in its place, <code>vertices</code> and <code>faces</code>.</p>
 <p>For a function declared <code>f(mesh, faces, *arguments, *, vertices)</code> so that both
 <code>f(trimesh, a, b, *, c)</code> and <code>f(vertices, faces, a, b, c)</code> bind: in the <code>Trimesh</code> form the
@@ -20877,7 +21038,7 @@ position.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.creation API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7217,7 +7304,7 @@ and reuse it rather than calling these repeatedly in a loop.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7257,7 +7344,7 @@ and reuse it rather than calling these repeatedly in a loop.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Analytic surface selected by <a class="autorefs autorefs-internal" title="parametric_surface" href="./#ordito.creation.parametric_surface"><code>parametric_surface</code></a>.</p>
 
           
@@ -7291,7 +7378,7 @@ and reuse it rather than calling these repeatedly in a loop.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a cuboid as 8 vertices and 12 triangles.</p>
 
 
@@ -7440,7 +7527,8 @@ shape.</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">(</span><span class="n">bounds</span><span class="o">=</span><span class="p">[[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">]])</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 24.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#box"><code>box</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -7642,7 +7730,7 @@ shape.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a flat, regularly triangulated rectangle in the <code>z = 0</code> plane.</p>
 <p>The cheapest mesh with interior vertices and a boundary loop, which is what makes it the
 default fixture for anything that needs one: parametrization, boundary conditions, texture
@@ -7821,7 +7909,8 @@ endpoint special case for.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">boundary</span><span class="o">.</span><span class="n">boundary_vertex_indices</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>  <span class="c1"># 10</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># [-1.5 -1.   0. ]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#grid"><code>grid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -8043,7 +8132,7 @@ endpoint special case for.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a regular icosahedron on the unit sphere, centered on the origin.</p>
 
 
@@ -8116,7 +8205,8 @@ endpoint special case for.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (12,) 20</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#platonic_solids"><code>platonic_solids</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -8218,7 +8308,7 @@ endpoint special case for.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a regular tetrahedron on the unit sphere, centered on the origin.</p>
 <p>The four vertices are the even-parity cube corners <code>(+-1, +-1, +-1) / sqrt(3)</code>. This is the
 coarsest closed triangle mesh there is, which makes it the natural stress case for anything
@@ -8293,7 +8383,8 @@ other.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (4,) 4</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">euler_characteristic</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#platonic_solids"><code>platonic_solids</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -8401,7 +8492,7 @@ other.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a regular octahedron on the unit sphere, centered on the origin.</p>
 <p>The six vertices are the <code>+-</code> unit axis directions, so every face is an octant of the
 coordinate frame — the shape to reach for when a test wants a closed mesh whose faces are
@@ -8475,7 +8566,8 @@ exactly axis-aligned.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (6,) 8</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.3333</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#platonic_solids"><code>platonic_solids</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -8581,7 +8673,7 @@ exactly axis-aligned.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a regular dodecahedron on the unit sphere, centered on the origin.</p>
 <p>ordito is triangle-only, so the twelve pentagonal faces arrive triangulated: each pentagon is
 fanned from one of the eight cube-corner vertices, giving 36 triangles over 20 vertices with no
@@ -8659,7 +8751,8 @@ congruent and the mesh is not a good uniform-sampling proxy — use
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (20,) 36</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">euler_characteristic</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#platonic_solids"><code>platonic_solids</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8777,7 +8870,7 @@ congruent and the mesh is not a good uniform-sampling proxy — use
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a geodesic sphere by recursively subdividing an icosahedron.</p>
 <p>Each refinement level splits every triangle into four and projects the new vertices back onto
 the sphere, so the result has <code>20 * 4 ** subdivisions</code> faces and <code>10 * 4 ** subdivisions +
@@ -8908,7 +9001,8 @@ interior points of each base face.</p>
 <span class="n">_</span><span class="p">,</span> <span class="n">areas</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">triangles</span><span class="o">.</span><span class="n">face_normals_and_areas</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">areas</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 12.330</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#icosphere"><code>icosphere</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -9143,7 +9237,7 @@ interior points of each base face.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a latitude/longitude sphere centered on the origin.</p>
 <p>Much cheaper than <a class="autorefs autorefs-internal" title="icosphere" href="./#ordito.creation.icosphere"><code>icosphere</code></a>, at the cost of triangles that
 shrink toward the poles.</p>
@@ -9304,7 +9398,8 @@ large radii. The correction is far below <code>float32</code> resolution.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 31.039</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#uv_sphere"><code>uv_sphere</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -9541,7 +9636,7 @@ large radii. The correction is far below <code>float32</code> resolution.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a spherical cap around <code>+Z</code>: an open disc of a sphere, with one boundary loop.</p>
 <p>A triangular lattice of <code>2 ** subdivisions</code> concentric rings is projected onto the sphere, so
 ring <code>r</code> carries <code>6 * r</code> vertices evenly spaced in azimuth at polar angle
@@ -9699,7 +9794,8 @@ subdivisions</code>. Must be <code>&gt;= 0</code>.</p>
 <span class="n">rim</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">boundary</span><span class="o">.</span><span class="n">boundary_vertex_indices</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">rim</span><span class="p">),</span> <span class="n">rim</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">rim</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>  <span class="c1"># 12 7 18</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#sphere_cap"><code>sphere_cap</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9911,7 +10007,7 @@ subdivisions</code>. Must be <code>&gt;= 0</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a capsule: a cylinder along Z closed by a hemisphere at each end.</p>
 <p>The result is centered on the origin and spans <code>z</code> in
 <code>[-height / 2 - radius, height / 2 + radius]</code>; <code>height</code> is the center-to-center distance
@@ -10095,7 +10191,8 @@ construction, which shows up as a vertex-count mismatch against
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">z</span><span class="o">.</span><span class="n">min</span><span class="p">()</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">z</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># -1.500 1.500</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#capsule"><code>capsule</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -10380,7 +10477,7 @@ construction, which shows up as a vertex-count mismatch against
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a closed cylinder along Z, centered on the origin.</p>
 
 
@@ -10561,7 +10658,8 @@ cylinder along the segment.</p>
 <span class="n">x</span> <span class="o">=</span> <span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">0</span><span class="p">]</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">x</span><span class="o">.</span><span class="n">min</span><span class="p">()</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">x</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.000 3.000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#cylinder"><code>cylinder</code></a>, <a href="../../../benchmarks/creation/#without-a-reference"><code>cylinder_transformed</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -10763,7 +10861,7 @@ cylinder along the segment.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a closed cone along Z with its base on the <code>z = 0</code> plane.</p>
 
 
@@ -10899,7 +10997,8 @@ cylinder along the segment.</p>
 <span class="n">z</span> <span class="o">=</span> <span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">2</span><span class="p">]</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">z</span><span class="o">.</span><span class="n">min</span><span class="p">()</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">z</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.000 2.000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#cone"><code>cone</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11085,7 +11184,7 @@ cylinder along the segment.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create an annular cylinder (a tube with flat ends) along Z, centered on the origin.</p>
 
 
@@ -11279,7 +11378,8 @@ cylinder along the segment.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">euler_characteristic</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># 0</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#annulus"><code>annulus</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -11502,7 +11602,7 @@ cylinder along the segment.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a torus around Z, centered on the origin.</p>
 
 
@@ -11663,7 +11763,8 @@ radii.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (128,) 256</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">euler_characteristic</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># 0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#torus"><code>torus</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -11871,7 +11972,7 @@ radii.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Revolve a 2D profile around the 2D Y axis, which becomes the 3D Z axis.</p>
 <p>This is the shared engine behind every radially symmetric primitive in this module. The 2D X
 component of <code>linestring</code> is used as the revolution radius and the 2D Y component as the
@@ -12077,7 +12178,8 @@ solid ring:</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">revolve</span><span class="p">(</span><span class="n">square</span><span class="p">,</span> <span class="n">sections</span><span class="o">=</span><span class="mi">16</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#revolve"><code>revolve</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -12314,7 +12416,7 @@ solid ring:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extrude a 2D triangulation along Z into a watertight mesh.</p>
 <p>The input triangulation becomes the two caps; the walls are raised from its boundary edges,
 which are recovered from the triangulation itself rather than assumed, so a subdivided outline
@@ -12491,7 +12593,8 @@ boundary edge, so the output is watertight with no vertex-merge pass (trimesh re
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (8,) 12</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#extrude_triangulation"><code>extrude_triangulation</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -12682,7 +12785,7 @@ boundary edge, so the output is watertight with no vertex-merge pass (trimesh re
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extrude a simple 2D polygon along Z into a watertight prism.</p>
 <p>Triangulates the ring with <a class="autorefs autorefs-internal" title="triangulate_polygon" href="../polyline/#ordito.polyline.triangulate_polygon"><code>triangulate_polygon</code></a> and
 hands the result to <a class="autorefs autorefs-internal" title="extrude_triangulation" href="./#ordito.creation.extrude_triangulation"><code>extrude_triangulation</code></a>.</p>
@@ -12812,7 +12915,8 @@ hands the result to <a class="autorefs autorefs-internal" title="extrude_triangu
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (12,) 20</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 6.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#extrude_polygon"><code>extrude_polygon</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -12984,7 +13088,7 @@ hands the result to <a class="autorefs autorefs-internal" title="extrude_triangu
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sweep a simple 2D polygon along a 3D path.</p>
 <p>One copy of the polygon is placed at every path vertex, on the plane bisecting the two
 adjacent path segments, and consecutive copies are bridged into walls.</p>
@@ -13168,7 +13272,8 @@ ring is not a simple polygon).</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (12,) 20</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 3.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#sweep_polygon"><code>sweep_polygon</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -13471,7 +13576,7 @@ ring is not a simple polygon).</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extrude every triangle of a mesh down onto a plane, as one watertight prism each.</p>
 
 
@@ -13637,7 +13742,8 @@ are <em>not</em> merged, so each prism stays a separate body — the same choice
 <span class="nb">print</span><span class="p">(</span><span class="n">prism_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">prism_faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (6,) 8</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">prism_vertices</span><span class="p">,</span><span class="w"> </span><span class="n">prism_faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#truncated_prisms"><code>truncated_prisms</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -13861,7 +13967,7 @@ are <em>not</em> merged, so each prism stays a separate body — the same choice
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create an XYZ axis marker: a ball at the origin and one cylinder along each axis.</p>
 
 
@@ -14007,7 +14113,8 @@ per-face colors itself.</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">axis</span><span class="p">(</span><span class="n">origin_size</span><span class="o">=</span><span class="mf">0.05</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">combine</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)))</span>  <span class="c1"># 4</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#axis"><code>axis</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -14234,7 +14341,7 @@ per-face colors itself.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create one of sixteen classical analytic surfaces by sampling its parameterization.</p>
 <p>These are the meshes with topology the rest of the module cannot produce: four are closed and
 <strong>non-orientable</strong>, two are non-orientable with a boundary, one is closed of genus 1, and the
@@ -14425,7 +14532,8 @@ parameterization does not identify, and drops the 2 triangles that thereby becam
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">parametric_surface</span><span class="p">(</span><span class="s2">"boy"</span><span class="p">,</span> <span class="n">u_resolution</span><span class="o">=</span><span class="mi">20</span><span class="p">,</span> <span class="n">v_resolution</span><span class="o">=</span><span class="mi">20</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">euler_characteristic</span><span class="p">(</span><span class="n">faces</span><span class="p">),</span> <span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_orientable</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># 1 False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#parametric_surface"><code>parametric_surface</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -14642,7 +14750,7 @@ parameterization does not identify, and drops the 2 triangles that thereby becam
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a superquadric ellipsoid: a closed genus-0 surface with a squareness axis.</p>
 <p><code>n1 = n2 = 1</code> is the ellipsoid — the unit sphere at the default <code>radii</code> — and lowering
 either exponent flattens the surface towards a box, so a sweep of <code>n1</code> takes one connectivity
@@ -14837,7 +14945,8 @@ surface stays symmetric about every coordinate plane.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">euler_characteristic</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># 2</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 7.87</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#super_ellipsoid"><code>super_ellipsoid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -15033,7 +15142,7 @@ surface stays symmetric about every coordinate plane.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a superquadric torus: a closed genus-1 surface with a squareness axis.</p>
 <p>The genus-1 counterpart of <a class="autorefs autorefs-internal" title="super_ellipsoid" href="./#ordito.creation.super_ellipsoid"><code>super_ellipsoid</code></a>. <code>n1 = n2 =
 1</code> is the ordinary torus of major radius 1 and minor radius 0.5, and the exponents square off
@@ -15206,7 +15315,8 @@ axis, and this one exists for the exponents.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (253,) 506</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">euler_characteristic</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># 0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#super_toroid"><code>super_toroid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -15367,7 +15477,7 @@ axis, and this one exists for the exponents.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a smooth random height field over the square <code>[-10, 10] ** 2</code>.</p>
 <p>A sum of <code>n_hills</code> Gaussian bumps at seeded random centres, sampled on a regular lattice: an
 open patch with one boundary loop, everywhere smooth, and with curvature that varies across it.
@@ -15592,7 +15702,8 @@ through <a class="autorefs autorefs-internal" title="resolve_seed" href="../samp
 <span class="n">again</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">random_hills</span><span class="p">(</span><span class="n">seed</span><span class="o">=</span><span class="mi">7</span><span class="p">,</span> <span class="n">u_resolution</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">v_resolution</span><span class="o">=</span><span class="mi">16</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">again</span><span class="o">.</span><span class="n">numpy</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#random_hills"><code>random_hills</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -15800,7 +15911,7 @@ through <a class="autorefs autorefs-internal" title="resolve_seed" href="../samp
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Create a soup of random, unconnected triangles inside the unit cube around the origin.</p>
 
 
@@ -15912,7 +16023,8 @@ agree in distribution, not value for value.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (150,) (150,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">combine</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)))</span>  <span class="c1"># 50</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/creation/#random_soup"><code>random_soup</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -16114,7 +16226,7 @@ agree in distribution, not value for value.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

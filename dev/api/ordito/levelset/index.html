@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.levelset API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6585,7 +6672,7 @@ occupancy lattice, <a class="autorefs autorefs-internal" title="ordito.voxels" h
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract the <code>iso</code> level set of a dense scalar lattice as a triangle mesh.</p>
 <p>The extraction tail of every implicit-surface pipeline, exposed on its own so a caller with a
 field of their own — an SDF, an occupancy volume, a simulation state — does not have to route it
@@ -6871,7 +6958,8 @@ scratch is a 16-bit flag word and a pair of counters per cell.</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">levelset</span><span class="o">.</span><span class="n">marching_cubes</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="n">bounds</span><span class="o">=</span><span class="n">bounds</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 2.12</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/levelset/#marching_cubes"><code>marching_cubes</code></a>, <a href="../../../benchmarks/levelset/#without-a-reference"><code>marching_cubes_lewiner</code></a>, <a href="../../../benchmarks/levelset/#marching_cubes_openvdb"><code>marching_cubes_openvdb</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 19 places</summary>
@@ -7514,7 +7602,7 @@ scratch is a 16-bit flag word and a pair of counters per cell.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Offset a surface by a signed distance, through the level set of its distance field.</p>
 <p>Positive grows the solid, negative shrinks it. The result is the exact set of points at distance
 <code>distance</code> from the input, sampled at <code>voxel_size</code> -- so it handles the cases a per-vertex
@@ -7777,7 +7865,8 @@ node by node rather than through the octree its Notes describe.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">grown_vertices</span><span class="p">,</span><span class="w"> </span><span class="n">grown_faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.70</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">grown_vertices</span><span class="p">,</span> <span class="n">grown_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/levelset/#offset_mesh"><code>offset_mesh</code></a>, <a href="../../../benchmarks/levelset/#offset_mesh_meshlab"><code>offset_mesh_meshlab</code></a>, <a href="../../../benchmarks/levelset/#offset_mesh_meshlib"><code>offset_mesh_meshlib</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -8188,7 +8277,7 @@ node by node rather than through the octree its Notes describe.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract the <code>iso</code> level set of a mesh's signed distance, sampled on a corner lattice.</p>
 <p>The surface <a class="autorefs autorefs-internal" title="marching_cubes" href="./#ordito.levelset.marching_cubes"><code>marching_cubes</code></a> extracts from the field
 <a class="autorefs autorefs-internal" title="grid_points" href="../voxels/#ordito.voxels.grid_points"><code>ordito.voxels.grid_points</code></a> and
@@ -8444,7 +8533,8 @@ sphere):</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">level_vertices</span><span class="p">,</span><span class="w"> </span><span class="n">level_faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.1f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 7.0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/levelset/#without-a-reference"><code>signed_distance_level_set</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8903,7 +8993,7 @@ sphere):</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Turn a surface into a solid shell of given thickness, keeping the input's triangulation.</p>
 <p>The counterpart of <a class="autorefs autorefs-internal" title="offset_mesh" href="./#ordito.levelset.offset_mesh"><code>offset_mesh</code></a> for the case where the answer
 should still be <em>this</em> mesh: every vertex is displaced along its own angle-weighted normal, a
@@ -9112,7 +9202,8 @@ triangles over each of its 16 boundary edges:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">shell_faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 96</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">shell_vertices</span><span class="p">,</span> <span class="n">shell_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/levelset/#thicken_mesh"><code>thicken_mesh</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -9422,7 +9513,7 @@ triangles over each of its 16 boundary edges:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the closed surface where a signed distance function crosses <code>level</code>, as a solid.</p>
 <p>The function is sampled on a body-centred cubic grid over <code>bounds</code> (two cubic grids, one
 shifted by half a cell) and the surface is cut out of its tetrahedra; grid points near the
@@ -9627,7 +9718,8 @@ origin, at level one: what is inside is the box less the unit ball, a cavity.</p
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">levelset</span><span class="o">.</span><span class="n">function_level_set</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">length</span><span class="p">,</span> <span class="n">bounds</span><span class="p">,</span> <span class="mf">0.25</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">combine</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)))</span>  <span class="c1"># 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/levelset/#function_level_set"><code>function_level_set</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9943,7 +10035,7 @@ origin, at level one: what is inside is the box less the unit ball, a cavity.</p
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.equality API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6636,7 +6723,7 @@ distinct throughout: a mesh with one face flipped is not equal to the original.<
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test whether two meshes are equal up to vertex numbering, face order and face rotation.</p>
 <p>Each vertex of <code>a</code> is matched to its nearest vertex of <code>b</code>. The meshes are equal when every
 match lies within <code>atol + rtol * |b_vertex|</code> (the Euclidean distance, <code>numpy.allclose</code>'s
@@ -6869,7 +6956,8 @@ compare the triangles alone with
 <span class="n">flipped</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">3</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">meshes_allclose</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">renumbered</span><span class="p">,</span> <span class="n">flipped</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/equality/#without-a-reference"><code>meshes_allclose</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -7147,7 +7235,7 @@ compare the triangles alone with
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test whether two meshes hold the same triangles, up to face order and rotation.</p>
 <p>Each face is the triangle of its three corner positions. Each face of <code>a</code> is matched to the
 face of <code>b</code> whose centroid is nearest its own. The meshes are equal when, for every match,
@@ -7370,7 +7458,8 @@ eight faces sharing one centroid, and the meshes are equal when they list it as 
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">triangles_allclose</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">unwelded</span><span class="p">,</span> <span class="n">soup</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">meshes_allclose</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">unwelded</span><span class="p">,</span> <span class="n">soup</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/equality/#without-a-reference"><code>triangles_allclose</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -7706,7 +7795,7 @@ eight faces sharing one centroid, and the meshes are equal when they list it as 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test whether two point sets are equal within a tolerance, up to the order of their points.</p>
 <p>Each point of <code>a</code> is matched to its nearest point of <code>b</code>. The sets are equal when every
 match lies within <code>atol + rtol * |b_point|</code> (the Euclidean distance) and no point of <code>b</code> is
@@ -7877,7 +7966,8 @@ equals another holding it twice.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">points_allclose</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">shuffled</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">points_allclose</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">moved</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/equality/#without-a-reference"><code>points_allclose</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8070,7 +8160,7 @@ equals another holding it twice.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test whether two face buffers hold the same faces, up to face order and rotation.</p>
 <p>The two buffers index one vertex buffer. They are equal when they hold the same multiset of
 triangles, each compared from its smallest corner: a face may be listed anywhere and start at
@@ -8218,7 +8308,8 @@ bound is read off the two buffers.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">faces_equal</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">rotated</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">faces_equal</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">flipped</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/equality/#without-a-reference"><code>faces_equal</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -8384,7 +8475,7 @@ bound is read off the two buffers.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Faces rotated to start at their smallest corner, in lexicographic order.</p>
 <p>Two face buffers over one vertex buffer hold the same faces, up to face order and the corner
 each face starts at, exactly when their canonical forms are equal element for element. The
@@ -8505,7 +8596,8 @@ corner, in ascending lexicographic order of their rows.</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">3</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">canonical_faces</span><span class="p">(</span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, 1, 2, 3]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/equality/#without-a-reference"><code>canonical_faces</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8649,7 +8741,7 @@ corner, in ascending lexicographic order of their rows.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test whether two tables hold the same integer rows, up to the order of the rows.</p>
 <p>The tables are equal when they hold the same multiset of rows; the order of the entries within
 a row counts. For a row whose entries are unordered (an undirected edge), sort each row first
@@ -8776,7 +8868,8 @@ a row counts. For a row whose entries are unordered (an undirected edge), sort e
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">rows_equal</span><span class="p">(</span><span class="n">edges</span><span class="p">,</span> <span class="n">reordered</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">rows_equal</span><span class="p">(</span><span class="n">edges</span><span class="p">,</span> <span class="n">reversed_edge</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/equality/#without-a-reference"><code>rows_equal</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8928,7 +9021,7 @@ a row counts. For a row whose entries are unordered (an undirected edge), sort e
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test whether two labellings induce the same partition, up to the names of the labels.</p>
 <p>Item <code>i</code> carries label <code>labels_a[i]</code> in one labelling and <code>labels_b[i]</code> in the other.
 The partitions are equal when two items share a label in one exactly when they share a label in
@@ -9045,7 +9138,8 @@ the other, both ways: two sorts of the item's label pairs and one host readback.
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">partitions_equal</span><span class="p">(</span><span class="n">labels</span><span class="p">,</span> <span class="n">renamed</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">equality</span><span class="o">.</span><span class="n">partitions_equal</span><span class="p">(</span><span class="n">labels</span><span class="p">,</span> <span class="n">merged</span><span class="p">))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/equality/#without-a-reference"><code>partitions_equal</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -9301,7 +9395,7 @@ the other, both ways: two sorts of the item's label pairs and one host readback.
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

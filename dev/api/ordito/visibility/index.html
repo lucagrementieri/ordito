@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.visibility API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6597,7 +6684,7 @@ five members.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Weighting of a ray; see <a class="autorefs autorefs-internal" title="ambient_occlusion" href="./#ordito.visibility.ambient_occlusion"><code>ambient_occlusion</code></a>.</p>
 
           
@@ -6634,7 +6721,7 @@ five members.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fraction of the outward hemisphere at each point that is blocked by the mesh itself.</p>
 <p>A Fibonacci hemisphere lattice is rotated into each point's tangent frame and every direction is
 traced against the mesh; the result is the weighted share of directions that hit something. This
@@ -6866,7 +6953,8 @@ nothing but the sphere:</p>
 <span class="n">up</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">visibility</span><span class="o">.</span><span class="n">ambient_occlusion</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">center</span><span class="p">,</span> <span class="n">normals</span><span class="o">=</span><span class="n">up</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [1.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/visibility/#ambient_occlusion"><code>ambient_occlusion</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -7105,7 +7193,7 @@ nothing but the sphere:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Distance-attenuated ambient occlusion: an occluder at range <code>t</code> counts <code>exp(-tau * t)</code>.</p>
 <p>Iones et al.'s obscurance, and MeshLab's <code>compute_scalar_by_volumetric_obscurance</code>. It exists
 because binary <a class="autorefs autorefs-internal" title="ambient_occlusion" href="./#ordito.visibility.ambient_occlusion"><code>ambient_occlusion</code></a> treats a wall across
@@ -7332,7 +7420,8 @@ from about <code>exp(-0.1)</code> to <code>exp(-1)</code> as <code>tau</code> gr
 <span class="n">far</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">visibility</span><span class="o">.</span><span class="n">volumetric_obscurance</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">center</span><span class="p">,</span> <span class="n">normals</span><span class="o">=</span><span class="n">up</span><span class="p">,</span> <span class="n">tau</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">near</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">far</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.905 0.369</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/visibility/#volumetric_obscurance"><code>volumetric_obscurance</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -7545,7 +7634,7 @@ from about <code>exp(-0.1)</code> to <code>exp(-1)</code> as <code>tau</code> gr
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Shape diameter function: local thickness of the volume, from an inward cone of rays.</p>
 <p>Shapira et al.'s SDF and MeshLab's <code>compute_scalar_by_shape_diameter_function_per_vertex</code>. A
 cone of <code>n_rays</code> rays is fired <em>into</em> the volume about <code>-normal</code>, each is traced to the far
@@ -7796,7 +7885,8 @@ shorter chords:</p>
 <span class="n">diameter</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">visibility</span><span class="o">.</span><span class="n">shape_diameter</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">vertices</span><span class="p">,</span> <span class="n">normals</span><span class="o">=</span><span class="n">normals</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">diameter</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.51</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/visibility/#shape_diameter"><code>shape_diameter</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -8143,7 +8233,7 @@ shorter chords:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Local thickness of the volume at each point, by one inward ray or one tangent sphere.</p>
 <p>A dispatcher over the module's other two inward measures, and the cheapest of the three: it
 takes a single piece of evidence per point where
@@ -8333,7 +8423,8 @@ by the narrow side, while the ray along the normal crosses the full height:</p>
 <span class="n">ray</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">visibility</span><span class="o">.</span><span class="n">thickness</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">normals</span><span class="o">=</span><span class="n">normals</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"ray"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">sphere</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">ray</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.000 4.000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/visibility/#thickness_interior"><code>thickness_interior</code></a>, <a href="../../../benchmarks/visibility/#thickness_at_vertices"><code>thickness_at_vertices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -8589,7 +8680,7 @@ by the narrow side, while the ray along the normal crosses the full height:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Find the center and radius of the sphere tangent to the mesh at each point.</p>
 <p>Implements the shrinking-sphere algorithm (Inui et al. 2016): iteratively
 finds the largest sphere tangent to the mesh at <code>points</code> with no
@@ -8794,7 +8885,8 @@ its radius; outwards nothing stops it:</p>
 <span class="n">_</span><span class="p">,</span> <span class="n">radii</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">visibility</span><span class="o">.</span><span class="n">max_tangent_sphere</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">normals</span><span class="o">=</span><span class="n">normals</span><span class="p">,</span> <span class="n">inwards</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">radii</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [inf]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/visibility/#max_tangent_sphere_reach"><code>max_tangent_sphere_reach</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9052,7 +9144,7 @@ its radius; outwards nothing stops it:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

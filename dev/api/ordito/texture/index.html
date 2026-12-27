@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.texture API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6959,7 +7046,6 @@ is.</p>
 
 
   <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
       <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
   </span>
 
@@ -6968,7 +7054,7 @@ is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -6983,7 +7069,6 @@ is.</p>
 
 
   <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
       <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
   </span>
 
@@ -6994,7 +7079,7 @@ is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7009,7 +7094,6 @@ is.</p>
 
 
   <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
       <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
   </span>
 
@@ -7018,7 +7102,7 @@ is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7039,7 +7123,7 @@ is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Validate the image's rank, dtype and channels.</p>
 
           
@@ -7099,7 +7183,7 @@ is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Rasterize a per-vertex attribute into a square UV-space texture.</p>
 <p>Each triangle is rasterized in UV space and its per-vertex attribute is barycentrically
 interpolated at every covered pixel center. Pixels not covered by any triangle stay <code>0</code>.
@@ -7300,7 +7384,8 @@ pixel centre sits at <code>u = 7.5 / 8</code>:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">image</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (8, 8, 1)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">image</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">7</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.9375</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/texture/#rasterize_attribute"><code>rasterize_attribute</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -7517,7 +7602,7 @@ pixel centre sits at <code>u = 7.5 / 8</code>:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Rasterize a per-vertex discrete label into a square UV-space class image.</p>
 <p>At each covered pixel the label with the greatest barycentric weight is emitted (weights of
 vertices sharing a label sum; ties resolve to the lowest label value). This is equivalent to
@@ -7701,7 +7786,8 @@ with the greater interpolated weight:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">class_image</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (8, 8)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">class_image</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 0, 0, 0, 1, 1, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/texture/#without-a-reference"><code>rasterize_discrete_attribute</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -7909,7 +7995,7 @@ with the greater interpolated weight:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Index of the face covering every pixel of a window of UV space: a visibility buffer.</p>
 <p>The window spans <code>origin</code> to <code>origin + (columns, rows) * pixel_size</code>, with row <code>0</code> at its
 top (vertical flip), as in <a class="autorefs autorefs-internal" title="rasterize_attribute" href="./#ordito.texture.rasterize_attribute"><code>rasterize_attribute</code></a>: pixel
@@ -8119,7 +8205,8 @@ right-hand columns lie past <code>u = 1</code>, where no face is.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">face_image</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (4, 4)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">((</span><span class="n">face_image</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 8</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/texture/#without-a-reference"><code>rasterize_face_indices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8416,7 +8503,7 @@ right-hand columns lie past <code>u = 1</code>, where no face is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sample a UV-space texture back to per-vertex values.</p>
 <p>Inverse of <a class="autorefs autorefs-internal" title="rasterize_attribute" href="./#ordito.texture.rasterize_attribute"><code>rasterize_attribute</code></a>.
 Sampling uses the same pixel-center convention as
@@ -8586,7 +8673,8 @@ image). Non-finite-UV rows are <code>NaN</code>.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">values</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (25, 1)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">abs</span><span class="p">(</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">-</span> <span class="n">attribute</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">0.01</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/texture/#without-a-reference"><code>remap_attribute_from_uv_linear</code></a>, <a href="../../../benchmarks/texture/#without-a-reference"><code>remap_attribute_from_uv_nearest</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -8806,7 +8894,7 @@ image). Non-finite-UV rows are <code>NaN</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sample a UV-space class image back to per-vertex labels.</p>
 <p>Inverse of <a class="autorefs autorefs-internal" title="rasterize_discrete_attribute" href="./#ordito.texture.rasterize_discrete_attribute"><code>rasterize_discrete_attribute</code></a>.
 Nearest-neighbor sampling is used so labels are never blended, including the <code>-1</code> uncovered
@@ -8943,7 +9031,8 @@ are <code>-1</code>.</p>
 <span class="n">remapped</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">texture</span><span class="o">.</span><span class="n">remap_discrete_attribute_from_uv</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">class_image</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">((</span><span class="n">remapped</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">==</span> <span class="n">labels</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">all</span><span class="p">())</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/texture/#without-a-reference"><code>remap_discrete_attribute_from_uv</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9121,7 +9210,7 @@ are <code>-1</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a material's RGBA colour at each UV.</p>
 <p>The image is sampled bilinearly at pixel centres (<code>col = u * W - 0.5</code>,
 <code>row = (1 - v) * H - 0.5</code>, the convention of
@@ -9260,7 +9349,8 @@ over a few texels around the UV.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">texture</span><span class="o">.</span><span class="n">material_colors</span><span class="p">(</span><span class="n">material</span><span class="p">,</span> <span class="n">uv</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
 <span class="c1"># [[0.5, 0.25, 1.0, 1.0], [0.5, 0.25, 1.0, 1.0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/texture/#material_colors"><code>material_colors</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9488,7 +9578,7 @@ over a few texels around the UV.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.edges API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6740,7 +6827,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Directed triangle edges from a flat <code>(i0, i1, i2)</code> index buffer.</p>
 <p>For each face emits three directed edges <code>(i0, i1)</code>, <code>(i1, i2)</code>, <code>(i2, i0)</code> in
 row-major order, matching <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.geometry.html#trimesh.geometry.faces_to_edges"><code>trimesh.geometry.faces_to_edges</code></a>.</p>
@@ -6838,7 +6925,8 @@ row-major order, matching <a class="autorefs autorefs-external" href="https://tr
 <span class="n">undirected</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">faces_to_edges</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="nb">sorted</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">undirected</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 1], [1, 2], [0, 2], [1, 2], [1, 3], [2, 3]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#faces_to_edges"><code>faces_to_edges</code></a>, <a href="../../../benchmarks/edges/#faces_to_edges_sorted"><code>faces_to_edges_sorted</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -6970,7 +7058,7 @@ row-major order, matching <a class="autorefs autorefs-external" href="https://tr
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Face index for each directed edge produced by <a class="autorefs autorefs-internal" title="faces_to_edges" href="./#ordito.edges.faces_to_edges"><code>faces_to_edges</code></a>.</p>
 <p>Returns an array of length <code>n_faces * 3</code> where entry <code>3*f + k</code> equals <code>f</code>,
 matching <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.edges_face"><code>trimesh.Trimesh.edges_face</code></a>.</p>
@@ -7043,7 +7131,8 @@ matching <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh
 <span class="n">faces</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">edges_face</span><span class="p">(</span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 0, 1, 1, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#edges_face"><code>edges_face</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -7173,7 +7262,7 @@ matching <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return unique undirected edges and their inverse mapping into the sorted edge list.</p>
 <p>Equivalent to <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.edges_unique"><code>trimesh.Trimesh.edges_unique</code></a> and
 <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.html#trimesh.Trimesh.edges_unique_inverse"><code>trimesh.Trimesh.edges_unique_inverse</code></a> computed together.</p>
@@ -7414,7 +7503,8 @@ each unique edge of a closed mesh is reached from exactly two corners:</p>
 <span class="n">unique_edges</span><span class="p">,</span> <span class="n">inverse</span><span class="p">,</span> <span class="n">counts</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">edges_unique</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">return_counts</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span> <span class="o">==</span> <span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="o">*</span> <span class="mi">18</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#edges_unique"><code>edges_unique</code></a>, <a href="../../../benchmarks/edges/#edges_unique_auto_nv"><code>edges_unique_auto_nv</code></a>, <a href="../../../benchmarks/edges/#edges_unique_manifold"><code>edges_unique_manifold</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 29 places</summary>
@@ -7733,7 +7823,7 @@ each unique edge of a closed mesh is reached from exactly two corners:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Count the unique undirected edges, without building the edge table.</p>
 <p>Equals <code>edges_unique(faces, n_vertices=n_vertices)[0].shape[0]</code>, counted in one pass over
 the faces with neither the rows nor the inverse map written.</p>
@@ -7863,7 +7953,8 @@ or reaches <code>n_vertices</code>.</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">unique_edge_count</span><span class="p">(</span><span class="n">faces</span><span class="p">))</span>  <span class="c1"># 18</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#unique_edge_count"><code>unique_edge_count</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8061,7 +8152,7 @@ or reaches <code>n_vertices</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Inverse mapping from sorted edges into <a class="autorefs autorefs-internal" title="edges_unique" href="./#ordito.edges.edges_unique"><code>edges_unique</code></a>.</p>
 <p>Maps <a class="autorefs autorefs-internal" title="faces_to_edges" href="./#ordito.edges.faces_to_edges"><code>faces_to_edges</code></a> (sorted) into <code>edges_unique</code>:
 <code>edges_unique(faces)[edges_unique_inverse(faces)] == faces_to_edges(faces, sorted=True)</code></p>
@@ -8218,7 +8309,8 @@ or reaches <code>n_vertices</code>.</p>
 <span class="n">corner_edges</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">faces_to_edges</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="nb">sorted</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">unique_edges</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">inverse</span><span class="o">.</span><span class="n">numpy</span><span class="p">()],</span> <span class="n">corner_edges</span><span class="o">.</span><span class="n">numpy</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#edges_unique_inverse"><code>edges_unique_inverse</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8365,7 +8457,7 @@ or reaches <code>n_vertices</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Euclidean length of each unique undirected edge.</p>
 
 
@@ -8556,7 +8648,8 @@ indices' range is structurally guaranteed.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">lengths</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">min</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">lengths</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.0000 1.4142</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">((</span><span class="n">lengths</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mf">1.1</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 6</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#edges_unique_length"><code>edges_unique_length</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -8762,7 +8855,7 @@ indices' range is structurally guaranteed.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Euclidean length of every directed edge (one per face half-edge).</p>
 
 
@@ -8910,7 +9003,8 @@ indices' range is structurally guaranteed.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">lengths</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (36,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">lengths</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 40.9706</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#edges_length"><code>edges_length</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -9054,7 +9148,7 @@ indices' range is structurally guaranteed.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-face edge lengths, in the intrinsic column order the cotangent formulas expect.</p>
 <p>Column <code>e</code> holds the length of the edge <em>opposite</em> corner <code>e</code>, matching
 <a class="autorefs autorefs-internal" title="cotmatrix_entries_intrinsic" href="../laplacian/#ordito.laplacian.cotmatrix_entries_intrinsic"><code>cotmatrix_entries_intrinsic</code></a> and
@@ -9179,7 +9273,8 @@ and one diagonal:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">lengths</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (12, 3)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">lengths</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">4</span><span class="p">))</span>  <span class="c1"># [1.     1.     1.4142]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#face_edge_lengths"><code>face_edge_lengths</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9331,7 +9426,7 @@ and one diagonal:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Mean length of the <code>3 * n_faces</code> per-face edges, counting a shared edge once per face.</p>
 <p>Every face contributes all three of its edges, so an edge shared by two faces is counted twice
 and a boundary edge once -- which is what separates this from
@@ -9464,7 +9559,8 @@ and the interior ones twice, so the two averages differ:</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">mean_edge_length</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.1381</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">mean_unique_edge_length</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.0828</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#mean_edge_length"><code>mean_edge_length</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -9628,7 +9724,7 @@ and the interior ones twice, so the two averages differ:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Total length of the <code>3 * n_faces</code> per-face edges, left on the device.</p>
 <p>The sum <a class="autorefs autorefs-internal" title="mean_edge_length" href="./#ordito.edges.mean_edge_length"><code>mean_edge_length</code></a> divides by <code>3 * n_faces</code>, for a
 caller whose kernels consume it on the device and would otherwise wait on a readback to pass
@@ -9743,7 +9839,8 @@ the mean in as a scalar. A shared edge counts once per face, as in the mean. Sum
 <span class="n">total</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">edge_length_sum</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">total</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">total</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="n">faces</span><span class="o">.</span><span class="n">size</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># (1,) 1.1381</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#edge_length_sum"><code>edge_length_sum</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -9880,7 +9977,7 @@ the mean in as a scalar. A shared edge counts once per face, as in the mean. Sum
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Mean length of the <strong>unique</strong> undirected edges.</p>
 <p>Each edge is counted once, however many faces share it. This is the definition
 <code>igl::avg_edge_length</code> and MeshLab's <code>avg_edge_length</code> both use, and the one
@@ -10026,7 +10123,8 @@ face indices' range is structurally guaranteed; it removes a host readback.</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">mean_unique_edge_length</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.1381</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/edges/#mean_unique_edge_length"><code>mean_unique_edge_length</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10270,7 +10368,7 @@ face indices' range is structurally guaranteed; it removes a host readback.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

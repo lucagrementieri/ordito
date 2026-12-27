@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.remesh API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6898,7 +6985,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Isotropic explicit remeshing (Botsch-Kobbelt split / collapse / flip / smooth / reproject).</p>
 <p>GPU port of the classic incremental isotropic remesher (PyMeshLab's
 <code>meshing_isotropic_explicit_remeshing</code>, vcglib <code>IsotropicRemeshing</code>): each iteration drives
@@ -7309,7 +7396,8 @@ near the target:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">abs</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">mean_edge_length</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">)</span> <span class="o">-</span> <span class="mf">0.2</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mf">0.05</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#isotropic_remesh"><code>isotropic_remesh</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 14 places</summary>
@@ -7326,8 +7414,7 @@ near the target:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">220</span>
-<span class="normal">221</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">221</span>
 <span class="normal">222</span>
 <span class="normal">223</span>
 <span class="normal">224</span>
@@ -7750,7 +7837,8 @@ near the target:</p>
 <span class="normal">641</span>
 <span class="normal">642</span>
 <span class="normal">643</span>
-<span class="normal">644</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">isotropic_remesh</span><span class="p">(</span>
+<span class="normal">644</span>
+<span class="normal">645</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">isotropic_remesh</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -8238,7 +8326,7 @@ near the target:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Decimate by snapping vertices to a voxel grid and welding each cell to one vertex.</p>
 <p>The one decimation scheme that is <em>naturally</em> parallel: there is no priority queue and no
 sequential dependence anywhere, so the whole thing is a handful of kernel launches whatever the
@@ -8523,7 +8611,8 @@ move their last bits from one call to the next. <code>"closest"</code> repeats e
 <span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">remesh</span><span class="o">.</span><span class="n">cluster_decimate</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">voxel_size</span><span class="o">=</span><span class="mf">0.25</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 1280 464</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#cluster_decimate"><code>cluster_decimate</code></a>, <a href="../../../benchmarks/remesh/#cluster_decimate_meshlab"><code>cluster_decimate_meshlab</code></a>, <a href="../../../benchmarks/remesh/#cluster_decimate_meshlib"><code>cluster_decimate_meshlib</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 11 places</summary>
@@ -8540,8 +8629,7 @@ move their last bits from one call to the next. <code>"closest"</code> repeats e
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2401</span>
-<span class="normal">2402</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2402</span>
 <span class="normal">2403</span>
 <span class="normal">2404</span>
 <span class="normal">2405</span>
@@ -8929,7 +9017,8 @@ move their last bits from one call to the next. <code>"closest"</code> repeats e
 <span class="normal">2787</span>
 <span class="normal">2788</span>
 <span class="normal">2789</span>
-<span class="normal">2790</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">cluster_decimate</span><span class="p">(</span>
+<span class="normal">2790</span>
+<span class="normal">2791</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">cluster_decimate</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -9382,7 +9471,7 @@ move their last bits from one call to the next. <code>"closest"</code> repeats e
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Simplify to a target face count by quadric-error edge collapses (Garland-Heckbert).</p>
 <p>The decimation to reach for when the requirement is a <strong>face budget</strong> rather than an edge
 length: <a class="autorefs autorefs-internal" title="isotropic_remesh" href="./#ordito.remesh.isotropic_remesh"><code>isotropic_remesh</code></a> targets a length and
@@ -9715,7 +9804,8 @@ evaluated when the pass is <em>issued</em>, so the captured graph does not conta
 <span class="nb">print</span><span class="p">(</span><span class="n">new_faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span> <span class="o">&lt;=</span> <span class="mi">200</span><span class="p">)</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#quadric_decimate"><code>quadric_decimate</code></a>, <a href="../../../benchmarks/remesh/#quadric_decimate_qslim"><code>quadric_decimate_qslim</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 12 places</summary>
@@ -9730,8 +9820,7 @@ evaluated when the pass is <em>issued</em>, so the captured graph does not conta
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2968</span>
-<span class="normal">2969</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2969</span>
 <span class="normal">2970</span>
 <span class="normal">2971</span>
 <span class="normal">2972</span>
@@ -9956,7 +10045,8 @@ evaluated when the pass is <em>issued</em>, so the captured graph does not conta
 <span class="normal">3191</span>
 <span class="normal">3192</span>
 <span class="normal">3193</span>
-<span class="normal">3194</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">quadric_decimate</span><span class="p">(</span>
+<span class="normal">3194</span>
+<span class="normal">3195</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">quadric_decimate</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -10209,7 +10299,7 @@ evaluated when the pass is <em>issued</em>, so the captured graph does not conta
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Improve triangle quality by flipping interior edges toward the Delaunay criterion.</p>
 <p>For every interior edge whose two incident faces are both in <code>region</code>, the shared diagonal
 is flipped when the two angles opposite it sum to more than pi: the local Delaunay test of a
@@ -10433,7 +10523,8 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="n">rows</span> <span class="o">=</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">row</span><span class="p">)</span> <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">))</span>  <span class="c1"># [[0, 1, 3], [1, 2, 3]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#flip_to_delaunay"><code>flip_to_delaunay</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -10446,8 +10537,7 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4098</span>
-<span class="normal">4099</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4099</span>
 <span class="normal">4100</span>
 <span class="normal">4101</span>
 <span class="normal">4102</span>
@@ -10577,7 +10667,8 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="normal">4226</span>
 <span class="normal">4227</span>
 <span class="normal">4228</span>
-<span class="normal">4229</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">flip_to_delaunay</span><span class="p">(</span>
+<span class="normal">4229</span>
+<span class="normal">4230</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">flip_to_delaunay</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">region</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -10741,7 +10832,7 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flip interior edges to optimize triangle shape, instead of the Delone test.</p>
 <p>Runs the same parallel flip engine as <a class="autorefs autorefs-internal" title="flip_to_delaunay" href="./#ordito.remesh.flip_to_delaunay"><code>flip_to_delaunay</code></a> —
 independent-set selection over the face adjacency, iterated until no edge is a candidate — with
@@ -11004,7 +11095,8 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="n">rows</span> <span class="o">=</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">row</span><span class="p">)</span> <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">))</span>  <span class="c1"># [[0, 1, 3], [1, 2, 3]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#flip_by_objective"><code>flip_by_objective</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -11015,8 +11107,7 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4235</span>
-<span class="normal">4236</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4236</span>
 <span class="normal">4237</span>
 <span class="normal">4238</span>
 <span class="normal">4239</span>
@@ -11188,7 +11279,8 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="normal">4405</span>
 <span class="normal">4406</span>
 <span class="normal">4407</span>
-<span class="normal">4408</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">flip_by_objective</span><span class="p">(</span>
+<span class="normal">4408</span>
+<span class="normal">4409</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">flip_by_objective</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -11387,7 +11479,7 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Retriangulate to the intrinsic Delaunay triangulation, without moving a vertex.</p>
 <p>Flips edges whose two opposite angles sum past <code>pi</code> — exactly the edges whose cotangent weight
 is negative — until none is left. The flip is <em>intrinsic</em>: the new edge is not a straight line
@@ -11612,7 +11704,8 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">n_flips</span><span class="p">)</span>  <span class="c1"># 1</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">edge_lengths</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (2, 3)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#intrinsic_delaunay"><code>intrinsic_delaunay</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -11625,8 +11718,7 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4452</span>
-<span class="normal">4453</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4453</span>
 <span class="normal">4454</span>
 <span class="normal">4455</span>
 <span class="normal">4456</span>
@@ -11805,7 +11897,8 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="normal">4629</span>
 <span class="normal">4630</span>
 <span class="normal">4631</span>
-<span class="normal">4632</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">intrinsic_delaunay</span><span class="p">(</span>
+<span class="normal">4632</span>
+<span class="normal">4633</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">intrinsic_delaunay</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">epsilon</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="n">TOLERANCE_MOLLIFY</span><span class="p">,</span>
@@ -12040,7 +12133,7 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Subdivide a mesh by splitting every face into four triangles.</p>
 <p>Each triangle is split by placing a new vertex at the midpoint of each
 edge. The four child triangles share these midpoints and preserve the
@@ -12244,7 +12337,8 @@ endpoints, and a child face comes from its parent.</p>
 <span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">remesh</span><span class="o">.</span><span class="n">subdivide</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">new_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (26,) (144,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#subdivide"><code>subdivide</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 12 places</summary>
@@ -12259,8 +12353,7 @@ endpoints, and a child face comes from its parent.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4653</span>
-<span class="normal">4654</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4654</span>
 <span class="normal">4655</span>
 <span class="normal">4656</span>
 <span class="normal">4657</span>
@@ -12369,7 +12462,8 @@ endpoints, and a child face comes from its parent.</p>
 <span class="normal">4760</span>
 <span class="normal">4761</span>
 <span class="normal">4762</span>
-<span class="normal">4763</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide</span><span class="p">(</span>
+<span class="normal">4763</span>
+<span class="normal">4764</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -12534,7 +12628,7 @@ endpoints, and a child face comes from its parent.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Subdivide a mesh with one pass of Loop subdivision.</p>
 <p>Same 1-to-4 split as <a class="autorefs autorefs-internal" title="subdivide" href="./#ordito.remesh.subdivide"><code>subdivide</code></a> -- identical face table, identical
 index layout -- but the positions are the smooth Loop stencils rather than midpoints, so the
@@ -12791,7 +12885,8 @@ ones:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">vertex_operator</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (42, 12)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#subdivide_loop"><code>subdivide_loop</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -12808,8 +12903,7 @@ ones:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4784</span>
-<span class="normal">4785</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4785</span>
 <span class="normal">4786</span>
 <span class="normal">4787</span>
 <span class="normal">4788</span>
@@ -13069,7 +13163,8 @@ ones:</p>
 <span class="normal">5042</span>
 <span class="normal">5043</span>
 <span class="normal">5044</span>
-<span class="normal">5045</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_loop</span><span class="p">(</span>
+<span class="normal">5045</span>
+<span class="normal">5046</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_loop</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -13385,7 +13480,7 @@ ones:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Subdivide a mesh until every edge is at most <code>max_edge</code> long.</p>
 <p>Every edge longer than <code>max_edge</code> is bisected at a single shared midpoint,
 so the two faces on either side stay in sync and a watertight input stays
@@ -13593,7 +13688,8 @@ face comes from the input face it was refined from.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">edges</span><span class="o">.</span><span class="n">edges_unique_length</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&lt;=</span> <span class="mf">0.5</span><span class="p">)</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#subdivide_to_size"><code>subdivide_to_size</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -13608,8 +13704,7 @@ face comes from the input face it was refined from.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5071</span>
-<span class="normal">5072</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5072</span>
 <span class="normal">5073</span>
 <span class="normal">5074</span>
 <span class="normal">5075</span>
@@ -13699,7 +13794,8 @@ face comes from the input face it was refined from.</p>
 <span class="normal">5159</span>
 <span class="normal">5160</span>
 <span class="normal">5161</span>
-<span class="normal">5162</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_to_size</span><span class="p">(</span>
+<span class="normal">5162</span>
+<span class="normal">5163</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_to_size</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">max_edge</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">],</span>
@@ -13927,7 +14023,7 @@ face comes from the input face it was refined from.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Subdivide only a face region until its edges are at most <code>max_edge</code> long.</p>
 <p>The region-restricted form of <a class="autorefs autorefs-internal" title="subdivide_to_size" href="./#ordito.remesh.subdivide_to_size"><code>subdivide_to_size</code></a>, and the
 refinement stage of the smooth-patch pipeline: every edge with at least one incident region
@@ -14282,7 +14378,8 @@ it borders a refined edge, which keeps the mesh free of cracks:</p>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">region</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span> <span class="nb">int</span><span class="p">(</span><span class="n">new_region</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 16 256</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">((</span><span class="o">~</span><span class="n">new_region</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 28</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#subdivide_region_to_size"><code>subdivide_region_to_size</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -14295,8 +14392,7 @@ it borders a refined edge, which keeps the mesh free of cracks:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5547</span>
-<span class="normal">5548</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5548</span>
 <span class="normal">5549</span>
 <span class="normal">5550</span>
 <span class="normal">5551</span>
@@ -14634,7 +14730,8 @@ it borders a refined edge, which keeps the mesh free of cracks:</p>
 <span class="normal">5883</span>
 <span class="normal">5884</span>
 <span class="normal">5885</span>
-<span class="normal">5886</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_region_to_size</span><span class="p">(</span>
+<span class="normal">5886</span>
+<span class="normal">5887</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_region_to_size</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">region</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">],</span>
@@ -15048,7 +15145,7 @@ it borders a refined edge, which keeps the mesh free of cracks:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Refine a face region until its sampling matches the surrounding mesh's, not a target length.</p>
 <p>The density-driven sibling of
 <a class="autorefs autorefs-internal" title="subdivide_region_to_size" href="./#ordito.remesh.subdivide_region_to_size"><code>subdivide_region_to_size</code></a>, and the difference is the
@@ -15365,7 +15462,8 @@ already split) is refined until it matches its surroundings:</p>
 <span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">,</span> <span class="n">new_patch</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">remesh</span><span class="o">.</span><span class="n">refine_region_to_density</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">patch</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">patch</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span> <span class="nb">int</span><span class="p">(</span><span class="n">new_patch</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 32 60</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#without-a-reference"><code>refine_region_to_density</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -15378,8 +15476,7 @@ already split) is refined until it matches its surroundings:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5973</span>
-<span class="normal">5974</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5974</span>
 <span class="normal">5975</span>
 <span class="normal">5976</span>
 <span class="normal">5977</span>
@@ -15623,7 +15720,8 @@ already split) is refined until it matches its surroundings:</p>
 <span class="normal">6215</span>
 <span class="normal">6216</span>
 <span class="normal">6217</span>
-<span class="normal">6218</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">refine_region_to_density</span><span class="p">(</span>
+<span class="normal">6218</span>
+<span class="normal">6219</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">refine_region_to_density</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">region</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">],</span>
@@ -15929,7 +16027,7 @@ already split) is refined until it matches its surroundings:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Split a chosen set of edges in one crack-free pass, inserting one vertex per edge.</p>
 <p>The primitive the whole <code>subdivide_*</code> family is built from, exposed because the <em>choice</em> of
 edges and the <em>position</em> of the new vertex are the only things that differ between its members:
@@ -16213,7 +16311,8 @@ splits just the two faces sharing that edge:</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">new_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (9,) 14</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#without-a-reference"><code>split_edges</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -16224,8 +16323,7 @@ splits just the two faces sharing that edge:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">6335</span>
-<span class="normal">6336</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">6336</span>
 <span class="normal">6337</span>
 <span class="normal">6338</span>
 <span class="normal">6339</span>
@@ -16428,7 +16526,8 @@ splits just the two faces sharing that edge:</p>
 <span class="normal">6536</span>
 <span class="normal">6537</span>
 <span class="normal">6538</span>
-<span class="normal">6539</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">split_edges</span><span class="p">(</span>
+<span class="normal">6539</span>
+<span class="normal">6540</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">split_edges</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">split_mask</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">],</span>
@@ -16655,7 +16754,7 @@ splits just the two faces sharing that edge:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a closed mesh decimated by edge collapses that move its surface less than <code>tolerance</code>.</p>
 <p>Degenerate triangles go first, and vertices on a straight line or inside a flat region of
 their neighbours. Then edges collapse cheapest first, each to the point nearest the planes of
@@ -16815,7 +16914,8 @@ consistently wound.</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">remesh</span><span class="o">.</span><span class="n">simplify</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 12</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#simplify"><code>simplify</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -16832,8 +16932,7 @@ consistently wound.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">6952</span>
-<span class="normal">6953</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">6953</span>
 <span class="normal">6954</span>
 <span class="normal">6955</span>
 <span class="normal">6956</span>
@@ -16905,7 +17004,8 @@ consistently wound.</p>
 <span class="normal">7022</span>
 <span class="normal">7023</span>
 <span class="normal">7024</span>
-<span class="normal">7025</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">simplify</span><span class="p">(</span>
+<span class="normal">7025</span>
+<span class="normal">7026</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">simplify</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span> <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span> <span class="n">tolerance</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]]:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -17005,7 +17105,7 @@ consistently wound.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a closed mesh refined onto a smooth surface through its vertices, keeping sharp edges.</p>
 <p>Each edge becomes a curve leaving its ends along the surface's tangent planes, circular where
 it can be, and each face a patch between its edges' curves. Edges bent past
@@ -17214,7 +17314,8 @@ more triangles than <code>int32</code> indices can number.</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">remesh</span><span class="o">.</span><span class="n">subdivide_smooth</span><span class="p">(</span><span class="o">*</span><span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">icosphere</span><span class="p">(</span><span class="n">subdivisions</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span> <span class="mi">3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 720</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/remesh/#subdivide_smooth"><code>subdivide_smooth</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -17231,70 +17332,7 @@ more triangles than <code>int32</code> indices can number.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">7074</span>
-<span class="normal">7075</span>
-<span class="normal">7076</span>
-<span class="normal">7077</span>
-<span class="normal">7078</span>
-<span class="normal">7079</span>
-<span class="normal">7080</span>
-<span class="normal">7081</span>
-<span class="normal">7082</span>
-<span class="normal">7083</span>
-<span class="normal">7084</span>
-<span class="normal">7085</span>
-<span class="normal">7086</span>
-<span class="normal">7087</span>
-<span class="normal">7088</span>
-<span class="normal">7089</span>
-<span class="normal">7090</span>
-<span class="normal">7091</span>
-<span class="normal">7092</span>
-<span class="normal">7093</span>
-<span class="normal">7094</span>
-<span class="normal">7095</span>
-<span class="normal">7096</span>
-<span class="normal">7097</span>
-<span class="normal">7098</span>
-<span class="normal">7099</span>
-<span class="normal">7100</span>
-<span class="normal">7101</span>
-<span class="normal">7102</span>
-<span class="normal">7103</span>
-<span class="normal">7104</span>
-<span class="normal">7105</span>
-<span class="normal">7106</span>
-<span class="normal">7107</span>
-<span class="normal">7108</span>
-<span class="normal">7109</span>
-<span class="normal">7110</span>
-<span class="normal">7111</span>
-<span class="normal">7112</span>
-<span class="normal">7113</span>
-<span class="normal">7114</span>
-<span class="normal">7115</span>
-<span class="normal">7116</span>
-<span class="normal">7117</span>
-<span class="normal">7118</span>
-<span class="normal">7119</span>
-<span class="normal">7120</span>
-<span class="normal">7121</span>
-<span class="normal">7122</span>
-<span class="normal">7123</span>
-<span class="normal">7124</span>
-<span class="normal">7125</span>
-<span class="normal">7126</span>
-<span class="normal">7127</span>
-<span class="normal">7128</span>
-<span class="normal">7129</span>
-<span class="normal">7130</span>
-<span class="normal">7131</span>
-<span class="normal">7132</span>
-<span class="normal">7133</span>
-<span class="normal">7134</span>
-<span class="normal">7135</span>
-<span class="normal">7136</span>
-<span class="normal">7137</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">7137</span>
 <span class="normal">7138</span>
 <span class="normal">7139</span>
 <span class="normal">7140</span>
@@ -17347,7 +17385,70 @@ more triangles than <code>int32</code> indices can number.</p>
 <span class="normal">7187</span>
 <span class="normal">7188</span>
 <span class="normal">7189</span>
-<span class="normal">7190</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_smooth</span><span class="p">(</span>
+<span class="normal">7190</span>
+<span class="normal">7191</span>
+<span class="normal">7192</span>
+<span class="normal">7193</span>
+<span class="normal">7194</span>
+<span class="normal">7195</span>
+<span class="normal">7196</span>
+<span class="normal">7197</span>
+<span class="normal">7198</span>
+<span class="normal">7199</span>
+<span class="normal">7200</span>
+<span class="normal">7201</span>
+<span class="normal">7202</span>
+<span class="normal">7203</span>
+<span class="normal">7204</span>
+<span class="normal">7205</span>
+<span class="normal">7206</span>
+<span class="normal">7207</span>
+<span class="normal">7208</span>
+<span class="normal">7209</span>
+<span class="normal">7210</span>
+<span class="normal">7211</span>
+<span class="normal">7212</span>
+<span class="normal">7213</span>
+<span class="normal">7214</span>
+<span class="normal">7215</span>
+<span class="normal">7216</span>
+<span class="normal">7217</span>
+<span class="normal">7218</span>
+<span class="normal">7219</span>
+<span class="normal">7220</span>
+<span class="normal">7221</span>
+<span class="normal">7222</span>
+<span class="normal">7223</span>
+<span class="normal">7224</span>
+<span class="normal">7225</span>
+<span class="normal">7226</span>
+<span class="normal">7227</span>
+<span class="normal">7228</span>
+<span class="normal">7229</span>
+<span class="normal">7230</span>
+<span class="normal">7231</span>
+<span class="normal">7232</span>
+<span class="normal">7233</span>
+<span class="normal">7234</span>
+<span class="normal">7235</span>
+<span class="normal">7236</span>
+<span class="normal">7237</span>
+<span class="normal">7238</span>
+<span class="normal">7239</span>
+<span class="normal">7240</span>
+<span class="normal">7241</span>
+<span class="normal">7242</span>
+<span class="normal">7243</span>
+<span class="normal">7244</span>
+<span class="normal">7245</span>
+<span class="normal">7246</span>
+<span class="normal">7247</span>
+<span class="normal">7248</span>
+<span class="normal">7249</span>
+<span class="normal">7250</span>
+<span class="normal">7251</span>
+<span class="normal">7252</span>
+<span class="normal">7253</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_smooth</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">n</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -17544,7 +17645,7 @@ more triangles than <code>int32</code> indices can number.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

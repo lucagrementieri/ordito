@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.tangent_space API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6545,7 +6632,7 @@ every 2D tangent vector built on them agree with potpourri3d's element for eleme
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Orthonormal tangent frame at every vertex as <code>(basis_x, basis_y, normal)</code>.</p>
 <p><code>normal</code> is the angle-weighted vertex normal
 (<a class="autorefs autorefs-internal" title="vertex_normals" href="../normals/#ordito.normals.vertex_normals"><code>vertex_normals</code></a> at <code>weighting="angle"</code>);
@@ -6713,7 +6800,8 @@ here.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">right_handed</span><span class="p">,</span> <span class="n">basis_y</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-6</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">((</span><span class="n">basis_x</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="n">normal</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">))</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/tangent_space/#vertex_tangent_frames"><code>vertex_tangent_frames</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 13 places</summary>
@@ -7001,7 +7089,7 @@ here.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Orthonormal tangent frame on every face as <code>(basis_x, basis_y, normal)</code>.</p>
 <p><code>basis_x</code> is the face's first edge <code>v1 - v0</code> normalized, <code>normal</code> its unit face normal and
 <code>basis_y = normal x basis_x</code>. A tangent vector <code>(a, b)</code> in these coordinates is
@@ -7141,7 +7229,8 @@ compare all three vectors element-wise instead of through an invariant.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">basis_x</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># [0. 1. 0.]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">basis_y</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># [ 0.  0. -1.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/tangent_space/#face_tangent_frames"><code>face_tangent_frames</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -7349,7 +7438,7 @@ compare all three vectors element-wise instead of through an invariant.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Polar angle of every outgoing halfedge in its origin vertex's tangent plane.</p>
 <p>Walking a vertex's counter-clockwise ring from its reference halfedge, halfedge <code>k</code> sits at
 <code>theta_k = s * sum(alpha_j for j &lt; k)</code> where <code>alpha_j</code> are the incident corner angles and
@@ -7515,7 +7604,8 @@ vertex, and every angle stays below a full turn:</p>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">((</span><span class="n">angles</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">==</span> <span class="mf">0.0</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span> <span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 162 162</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">angles</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 5.3224</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/tangent_space/#without-a-reference"><code>halfedge_tangent_angles</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -7762,7 +7852,7 @@ vertex, and every angle stays below a full turn:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Rotation that carries a tangent vector across each halfedge, in <code>(-pi, pi]</code>.</p>
 <p>For halfedge <code>h</code> from <code>i</code> to <code>j</code>, a vector expressed in <code>i</code>'s tangent basis is expressed
 in <code>j</code>'s by rotating it through <code>rho = theta_ji + pi - theta_ij</code>, where <code>theta</code> are the
@@ -7938,7 +8028,8 @@ modulo a full turn:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">rho</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (960,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">cos</span><span class="p">(</span><span class="n">rho</span><span class="p">[</span><span class="n">twins</span><span class="p">]</span> <span class="o">+</span> <span class="n">rho</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-5</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/tangent_space/#without-a-reference"><code>halfedge_transport_angles</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -8236,7 +8327,7 @@ modulo a full turn:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

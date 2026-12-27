@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.energies API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6740,7 +6827,7 @@ they are read by a human or by an optimizer's stopping rule, not solved with.</p
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Mean squared deviation of the undirected edge lengths from a resting length.</p>
 <p>The edge regularizer of the deformation losses: <code>mean((||e|| - L0)^2)</code> over the <strong>unique
 undirected</strong> edges, so an interior edge counts once rather than twice. At the default
@@ -6907,7 +6994,8 @@ edge length is <code>(12 + 6 * 2) / 18</code>:</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">energies</span><span class="o">.</span><span class="n">edge_length_loss</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.3333</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">energies</span><span class="o">.</span><span class="n">edge_length_loss</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">,</span><span class="w"> </span><span class="n">target_length</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.0572</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#edge_length_loss"><code>edge_length_loss</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -7187,7 +7275,7 @@ edge length is <code>(12 + 6 * 2) / 18</code>:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Mean <code>1 - cos(theta)</code> over the pairs of faces sharing an edge.</p>
 <p>The dihedral regularizer of the deformation losses, and the one that penalizes a fold: it is
 <code>0</code> for a flat pair, <code>1</code> at a right angle and <code>2</code> for a face doubled back on itself. Read
@@ -7339,7 +7427,8 @@ a flat grid has no fold at all:</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">grid</span><span class="p">(</span><span class="n">count</span><span class="o">=</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">energies</span><span class="o">.</span><span class="n">normal_consistency_loss</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#normal_consistency_loss"><code>normal_consistency_loss</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -7563,7 +7652,7 @@ a flat grid has no fold at all:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Mean magnitude of a Laplacian residual per vertex, under one of three normalizations.</p>
 <p>The smoothness regularizer of the deformation losses. The three methods are <strong>three different
 quantities</strong>, not one with a tuning knob, and they differ by roughly an order of magnitude:</p>
@@ -7754,7 +7843,8 @@ residual, a length, doubles:</p>
 <span class="n">unit</span><span class="p">,</span> <span class="n">big</span> <span class="o">=</span> <span class="n">loss</span><span class="p">(</span><span class="n">unit_vertices</span><span class="p">,</span> <span class="n">unit_faces</span><span class="p">),</span> <span class="n">loss</span><span class="p">(</span><span class="n">big_vertices</span><span class="p">,</span> <span class="n">big_faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">unit</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">big</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.0139 0.0279</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#laplacian_smoothing_loss"><code>laplacian_smoothing_loss</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -8112,7 +8202,7 @@ residual, a length, doubles:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Integrated k-harmonic operator <code>Q = (-L) (M^-1 (-L))^(k-1)</code> from a Laplacian and a mass.</p>
 <p>The quadratic form whose minimizers are k-harmonic functions: <code>k == 1</code> gives the Dirichlet
 energy <code>-L</code> (positive semi-definite for a <a class="autorefs autorefs-internal" title="cotmatrix" href="../laplacian/#ordito.laplacian.cotmatrix"><code>cotmatrix</code></a>-sign
@@ -8288,7 +8378,8 @@ scalar type on its device.</p>
 <span class="n">ones</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">biharmonic</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">((</span><span class="n">biharmonic</span> <span class="o">@</span> <span class="n">ones</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">1e-8</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#k_harmonic"><code>k_harmonic</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -8557,7 +8648,7 @@ scalar type on its device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Hessian smoothness energy with natural boundary conditions.</p>
 <p>The mixed-FEM quadratic form <code>Q = H^T M^-1 H</code> of Stein et al. 2018, <em>Natural Boundary
 Conditions for Smoothing in Geometry Processing</em>: <code>x' Q x</code> integrates the squared Hessian of
@@ -8755,7 +8846,8 @@ biharmonic operator penalizes it at the boundary:</p>
 <span class="n">biharmonic</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">energies</span><span class="o">.</span><span class="n">k_harmonic</span><span class="p">(</span><span class="n">L</span><span class="p">,</span> <span class="n">mass</span><span class="p">,</span> <span class="n">k</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">((</span><span class="n">biharmonic</span> <span class="o">@</span> <span class="n">x</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">1e-8</span><span class="p">)</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#hessian_energy"><code>hessian_energy</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -9236,7 +9328,7 @@ biharmonic operator penalizes it at the boundary:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Curved Hessian smoothness energy on the Crouzeix-Raviart discretization.</p>
 <p><code>igl::curved_hessian_energy</code>, from Stein et al. 2020, <em>A Smoothness Energy without Boundary
 Distortion for Curved Surfaces</em>: where <a class="autorefs autorefs-internal" title="hessian_energy" href="./#ordito.energies.hessian_energy"><code>hessian_energy</code></a>
@@ -9452,7 +9544,8 @@ device.</p>
 <span class="n">ones</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">energy</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">((</span><span class="n">energy</span> <span class="o">@</span> <span class="n">ones</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">1e-8</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#curved_hessian_energy"><code>curved_hessian_energy</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9934,7 +10027,7 @@ device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Edge-based Crouzeix-Raviart cotangent stiffness matrix.</p>
 <p>The nonconforming-FEM sibling of <a class="autorefs autorefs-internal" title="cotmatrix" href="../laplacian/#ordito.laplacian.cotmatrix"><code>cotmatrix</code></a>: degrees of
 freedom live on edge midpoints, so the matrix is <code>(n_edges, n_edges)</code> and each face couples
@@ -10164,7 +10257,8 @@ that sum to zero:</p>
 <span class="n">ones</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">L</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">((</span><span class="n">L</span> <span class="o">@</span> <span class="n">ones</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">1e-5</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#crouzeix_raviart_cotmatrix"><code>crouzeix_raviart_cotmatrix</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -10483,7 +10577,7 @@ that sum to zero:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Edge-based Crouzeix-Raviart mass matrix.</p>
 <p>Diagonal <code>(n_edges, n_edges)</code>: each face donates a third of its area to each of its three
 edges, so an interior edge's entry is a third of its two incident faces' summed area. Rows
@@ -10678,7 +10772,8 @@ follow <a class="autorefs autorefs-internal" title="edges_unique" href="../edges
 <span class="n">ones</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">M</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">M</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="p">(</span><span class="n">M</span><span class="w"> </span><span class="o">@</span><span class="w"> </span><span class="n">ones</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># (18, 18) 6.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#crouzeix_raviart_massmatrix"><code>crouzeix_raviart_massmatrix</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -10908,7 +11003,7 @@ follow <a class="autorefs autorefs-internal" title="edges_unique" href="../edges
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>LSCM Hessian <code>Q = -repdiag(L, 2) - 2 A</code>.</p>
 <p>Assembles the <code>(2n, 2n)</code> symmetric operator behind the least-squares conformal map, where
 <code>L</code> is the cotangent Laplacian <a class="autorefs autorefs-internal" title="cotmatrix" href="../laplacian/#ordito.laplacian.cotmatrix"><code>cotmatrix</code></a> (negative-diagonal
@@ -11101,7 +11196,8 @@ ones to pass.</p>
 <span class="n">energy</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="p">(</span><span class="n">Q</span> <span class="o">@</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">))</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">abs</span><span class="p">(</span><span class="n">energy</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mf">1e-6</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#without-a-reference"><code>lscm_hessian</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11436,7 +11532,7 @@ ones to pass.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Boundary vector-area matrix <code>A</code>: the signed area enclosed by the UV boundary curve.</p>
 <p>Assembles the <code>(2n, 2n)</code> matrix that turns the <code>[u; v]</code> quadratic form into the signed area
 enclosed by the boundary UV curve: for each <strong>oriented</strong> boundary edge <code>(i, j)</code> (from the face
@@ -11586,7 +11682,8 @@ no boundary and an empty matrix:</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">energies</span><span class="o">.</span><span class="n">vector_area_matrix</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">nnz_sync</span><span class="p">())</span>  <span class="c1"># 0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/energies/#vector_area_matrix"><code>vector_area_matrix</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11850,7 +11947,7 @@ no boundary and an empty matrix:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

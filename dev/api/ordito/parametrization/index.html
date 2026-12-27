@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.parametrization API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7102,7 +7189,7 @@ refers to its mesh weakly and is unusable once the mesh is gone.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Device memory this solver's kept factorizations hold, in bytes.</p>
 
           
@@ -7131,7 +7218,7 @@ refers to its mesh weakly and is unusable once the mesh is gone.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Drop every kept factorization, and forget which systems could not be factored.</p>
 
           
@@ -7175,7 +7262,7 @@ refers to its mesh weakly and is unusable once the mesh is gone.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Factor <code>method</code>'s system with <code>fixed_indices</code> fixed, for every later call fixing them.</p>
 
 
@@ -7317,7 +7404,8 @@ if <code>fixed_indices</code> repeats a vertex or holds one outside <code>[0, n_
 <span class="n">boundary</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">boundary</span><span class="o">.</span><span class="n">longest_boundary_loop</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">fixed_vertex_solver</span><span class="p">()</span><span class="o">.</span><span class="n">factor</span><span class="p">(</span><span class="s2">"tutte"</span><span class="p">,</span> <span class="n">boundary</span><span class="p">,</span> <span class="n">k</span><span class="o">=</span><span class="mi">2</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#without-a-reference"><code>fixed_vertex_solver_factor</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -7472,7 +7560,7 @@ if <code>fixed_indices</code> repeats a vertex or holds one outside <code>[0, n_
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Solve <code>method</code>'s reduced system: by the kept factorization if it fixes <code>fixed_mask</code>.</p>
 <p>Otherwise the system is assembled and solved verified, as
 <a class="autorefs autorefs-internal" title="min_quad_with_fixed" href="../linalg/#ordito.linalg.min_quad_with_fixed"><code>min_quad_with_fixed</code></a> solves it, and a factorization
@@ -7895,7 +7983,7 @@ free values are the interior <code>x</code> coordinates:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-face flag: whether a triangle is inverted (negative 2D signed area) in the parametrization.</p>
 <p>For each triangle the 2D signed area of its three UV vertices is computed; a face is flagged
 <code>True</code> when that area is strictly negative, i.e. the triangle has folded over (flipped
@@ -8028,7 +8116,8 @@ and vice versa.</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">face_flipped_mask</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [False  True]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#face_flipped_mask"><code>face_flipped_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -8210,7 +8299,7 @@ and vice versa.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the indices of triangles inverted (negative 2D signed area) in the parametrization.</p>
 <p>Convenience wrapper returning <code>flatnonzero</code> of
 <a class="autorefs autorefs-internal" title="face_flipped_mask" href="./#ordito.parametrization.face_flipped_mask"><code>face_flipped_mask</code></a>: the indices into <code>faces</code>
@@ -8328,7 +8417,8 @@ triangle is flipped.</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">face_flipped_indices</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#face_flipped_indices"><code>face_flipped_indices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -8482,7 +8572,7 @@ triangle is flipped.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Map an ordered boundary loop onto the unit circle by arc length.</p>
 <p>Places boundary vertex <code>i</code> at angle <code>2*pi * len[i] / total</code>, where <code>len[i]</code> is the
 cumulative edge length from <code>boundary[0]</code> to <code>boundary[i]</code> along the loop and <code>total</code> is
@@ -8611,7 +8701,8 @@ disk parametrization.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">circle</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">circle</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">4</span><span class="p">))</span>  <span class="c1"># [0.7071 0.7071]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#map_vertices_to_circle"><code>map_vertices_to_circle</code></a>, <a href="../../../benchmarks/parametrization/#without-a-reference"><code>fixed_vertex_solver_factor</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -8854,7 +8945,7 @@ disk parametrization.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Harmonic parametrization with fixed boundary.</p>
 <p>Minimizes the <code>k</code>-harmonic energy built from the cotangent Laplacian
 <a class="autorefs autorefs-internal" title="cotmatrix" href="../laplacian/#ordito.laplacian.cotmatrix"><code>cotmatrix</code></a> subject to the boundary vertices being pinned to
@@ -9189,7 +9280,8 @@ linearly, so it reproduces the grid:</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">uv</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="p">:</span><span class="mi">2</span><span class="p">],</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-5</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#harmonic"><code>harmonic</code></a>, <a href="../../../benchmarks/parametrization/#harmonic_conditioning"><code>harmonic_conditioning</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 18 places</summary>
@@ -9591,7 +9683,7 @@ linearly, so it reproduces the grid:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Tutte embedding with fixed boundary (uniform-Laplacian parametrization).</p>
 <p>Identical to <a class="autorefs autorefs-internal" title="harmonic" href="./#ordito.parametrization.harmonic"><code>harmonic</code></a> except the operator is the
 combinatorial <a class="autorefs autorefs-internal" title="graph_laplacian" href="../laplacian/#ordito.laplacian.graph_laplacian"><code>graph_laplacian</code></a> instead of the
@@ -9814,7 +9906,8 @@ device.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">uv</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (217,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">face_flipped_indices</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (0,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#tutte"><code>tutte</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 14 places</summary>
@@ -10043,7 +10136,7 @@ device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>As-rigid-as-possible (ARAP) parametrization with fixed vertices.</p>
 <p>Minimizes the ARAP energy of the 2D parametrization by local/global alternation, starting from
 <code>uv_init</code> and keeping <code>fixed_indices</code> pinned to <code>fixed_uv</code> at every iteration. The local
@@ -10348,7 +10441,8 @@ exactly:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">face_flipped_indices</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (0,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">uv</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">boundary</span><span class="o">.</span><span class="n">numpy</span><span class="p">()],</span> <span class="n">circle</span><span class="o">.</span><span class="n">numpy</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#arap"><code>arap</code></a>, <a href="../../../benchmarks/parametrization/#without-a-reference"><code>arap_direct</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -10763,7 +10857,7 @@ exactly:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Free-boundary chart of least symmetric Dirichlet distortion, refined from a start (SLIM).</p>
 <p>Minimizes <code>sum_f A_f (s1^2 + s2^2 + s1^-2 + s2^-2)</code> over the chart, <code>s1</code> and <code>s2</code> each
 face's singular values, by scalable locally injective maps: each iteration solves the
@@ -10999,7 +11093,8 @@ fold-free:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">face_flipped_indices</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (0,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">chart_area</span><span class="p">(</span><span class="n">uv</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="n">surface</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.01</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#slim"><code>slim</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11309,7 +11404,7 @@ fold-free:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Free-boundary chart of low ARAP distortion in the mesh's own units, for any topology.</p>
 <p>Flattens an open surface -- with handles, several boundary loops, several components -- into a
 near-isometric chart with a free boundary: no vertex is pinned, no boundary shape is imposed
@@ -11591,7 +11686,8 @@ its last bits can move between calls on the CUDA device.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">lengths_uv</span><span class="p">,</span> <span class="n">lengths_np</span><span class="p">,</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-5</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">face_flipped_indices</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (0,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#without-a-reference"><code>low_distortion_parametrization</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -11935,7 +12031,7 @@ its last bits can move between calls on the CUDA device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Chart of low ARAP distortion, from a harmonic, Tutte or LSCM start.</p>
 <p>The counterpart of
 <a class="autorefs autorefs-internal" title="low_distortion_parametrization" href="./#ordito.parametrization.low_distortion_parametrization"><code>low_distortion_parametrization</code></a>
@@ -12252,7 +12348,8 @@ its last bits can move between calls on the CUDA device.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">math</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">area</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="n">math</span><span class="o">.</span><span class="n">pi</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.9565</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">face_flipped_indices</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (0,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#without-a-reference"><code>arap_parametrization</code></a>, <a href="../../../benchmarks/parametrization/#without-a-reference"><code>arap_parametrization_pinned</code></a>, <a href="../../../benchmarks/parametrization/#without-a-reference"><code>arap_parametrization_direct</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -12718,7 +12815,7 @@ its last bits can move between calls on the CUDA device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Chart of low ARAP distortion of every connected component, and each vertex's component.</p>
 <p><a class="autorefs autorefs-internal" title="arap_parametrization" href="./#ordito.parametrization.arap_parametrization"><code>arap_parametrization</code></a>'s free chart of each
 face-connected component, all in one solve: each component's longest boundary loop on a
@@ -12920,7 +13017,8 @@ otherwise their last bits can move between calls on the CUDA device.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">radius</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="n">radius</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.1f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 2.0</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">face_flipped_indices</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (0,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#without-a-reference"><code>arap_parametrization_components</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -13232,7 +13330,7 @@ otherwise their last bits can move between calls on the CUDA device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Free-boundary chart of least symmetric Dirichlet distortion, from a start it builds (SLIM).</p>
 <p>The whole unwrap in one call: a start, then <a class="autorefs autorefs-internal" title="slim" href="./#ordito.parametrization.slim"><code>slim</code></a> from it to
 the least <code>sum_f A_f (s1^2 + s2^2 + s1^-2 + s2^-2)</code>, with a free boundary and no pins. The
@@ -13466,7 +13564,8 @@ otherwise its last bits can move between calls on the CUDA device.</p>
 <span class="n">flipped</span> <span class="o">=</span> <span class="p">[</span><span class="n">od</span><span class="o">.</span><span class="n">parametrization</span><span class="o">.</span><span class="n">face_flipped_indices</span><span class="p">(</span><span class="n">uv</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">size</span> <span class="k">for</span> <span class="n">uv</span> <span class="ow">in</span> <span class="n">charts</span><span class="p">]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">flipped</span><span class="p">)</span>  <span class="c1"># [0, 0, 0, 0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#without-a-reference"><code>slim_parametrization</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -13809,7 +13908,7 @@ otherwise its last bits can move between calls on the CUDA device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Constrained least-squares conformal map.</p>
 <p>Computes the conformal (angle-preserving) parametrization that minimizes the LSCM (Levy)
 conformal energy subject to a set of pinned vertices, by solving a single quadratic program
@@ -14067,7 +14166,8 @@ LSCM recovers it:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">uv</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (36,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">uv</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="p">:</span><span class="mi">2</span><span class="p">],</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-5</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/parametrization/#lscm"><code>lscm</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 16 places</summary>
@@ -14473,7 +14573,7 @@ LSCM recovers it:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

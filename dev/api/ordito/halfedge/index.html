@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.halfedge API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6532,7 +6619,7 @@ angles into a polar coordinate system on the tangent plane.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Opposite halfedge of every halfedge, or <code>-1</code> on a boundary.</p>
 <p>Halfedges <code>h = 3 * f + k</code> and <code>twins[h]</code> traverse the same undirected edge in opposite
 directions, so <code>twins[twins[h]] == h</code> wherever <code>twins[h] != -1</code>. The halfedges left at
@@ -6738,7 +6825,8 @@ synchronizes once; with <code>defect_counts</code> it raises neither and does no
 <span class="n">twins</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">halfedge</span><span class="o">.</span><span class="n">halfedge_twins</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">n_vertices</span><span class="o">=</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">((</span><span class="n">twins</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">==</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/halfedge/#without-a-reference"><code>halfedge_twins</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 20 places</summary>
@@ -6996,7 +7084,7 @@ synchronizes once; with <code>defect_counts</code> it raises neither and does no
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Raise unless a precomputed twin table really is one for <code>faces</code>.</p>
 <p>The contract behind every <code>twins=</code> keyword in the package, checked in both of its halves. The
 table is indexed <em>by halfedge</em> (<code>h = 3 * f + k</code>), so it is meaningful only for the face buffer
@@ -7122,7 +7210,8 @@ halfedge 0 (<code>0 -&gt; 1</code>) with halfedge 1 (<code>1 -&gt; 2</code>) is 
     <span class="n">rejected</span> <span class="o">=</span> <span class="kc">True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">rejected</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/halfedge/#without-a-reference"><code>require_matching_twins</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -7366,7 +7455,7 @@ halfedge 0 (<code>0 -&gt; 1</code>) with halfedge 1 (<code>1 -&gt; 2</code>) is 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Outgoing halfedges of every vertex in counter-clockwise order, as a CSR buffer.</p>
 <p>Returned values first and offsets second, the package's packed-buffer convention -- see
 <a class="autorefs autorefs-internal" title="pack_1d_arrays" href="../array/#ordito.array.pack_1d_arrays"><code>array.pack_1d_arrays</code></a>, which states it.</p>
@@ -7600,7 +7689,8 @@ vertex 0 lists its four outgoing halfedges, whose far ends circle it counter-clo
 <span class="n">far_ends</span> <span class="o">=</span> <span class="n">faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">3</span> <span class="o">*</span> <span class="p">(</span><span class="n">ring</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span> <span class="o">+</span> <span class="p">(</span><span class="n">ring</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">%</span> <span class="mi">3</span><span class="p">]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">far_ends</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 2, 4, 5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/halfedge/#without-a-reference"><code>vertex_one_rings</code></a>, <a href="../../../benchmarks/halfedge/#without-a-reference"><code>vertex_one_rings_scale</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 13 places</summary>
@@ -8018,7 +8108,7 @@ vertex 0 lists its four outgoing halfedges, whose far ends circle it counter-clo
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Every halfedge's partner on its undirected edge, whatever its direction, or how many share it.</p>
 <p>The unvalidated pairing beneath <a class="autorefs autorefs-internal" title="halfedge_twins" href="./#ordito.halfedge.halfedge_twins"><code>halfedge_twins</code></a>, for
 consumers that classify edges rather than walk them. Halfedge <code>h = 3 * f + k</code> gets:</p>
@@ -8203,7 +8293,8 @@ Adding a third face on that edge makes it non-manifold, and all three halfedges 
 <span class="n">mates</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">halfedge</span><span class="o">.</span><span class="n">halfedge_mates</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">vertex_faces</span><span class="o">=</span><span class="n">rows</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mates</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">6</span><span class="p">]]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [-2, -2, -2]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/halfedge/#without-a-reference"><code>halfedge_mates</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 38 places</summary>
@@ -8549,7 +8640,7 @@ Adding a third face on that edge makes it non-manifold, and all three halfedges 
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

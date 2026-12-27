@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.repair API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7207,7 +7294,7 @@ verb.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Turn a broken digitised surface into a single watertight solid.</p>
 <p>The composite this module's pieces exist to make possible: debris removed, holes closed,
 degeneracies collapsed and self-intersections cut out and refilled, alternating until nothing is
@@ -7502,7 +7589,8 @@ closed sphere:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">solid_vertices</span><span class="p">,</span> <span class="n">solid_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">euler_characteristic</span><span class="p">(</span><span class="n">solid_faces</span><span class="p">))</span>  <span class="c1"># 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#make_solid"><code>make_solid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 15 places</summary>
@@ -8182,7 +8270,7 @@ closed sphere:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Remove vertices not referenced by any face and remap face indices.</p>
 
 
@@ -8344,7 +8432,8 @@ vertex its <code>vertex_index</code> names (the new-to-old map), and every face 
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">vertex_index</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, 3, 4, 5, 6, 7]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#remove_unreferenced_vertices"><code>remove_unreferenced_vertices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -8611,7 +8700,7 @@ vertex its <code>vertex_index</code> names (the new-to-old map), and every face 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Merge duplicate vertex positions up to a coordinate tolerance and remap face indices.</p>
 
 
@@ -8840,7 +8929,8 @@ coincident corners are welded:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">soup_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">welded</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (36,) (8,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">welded</span><span class="p">,</span> <span class="n">welded_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#remove_duplicated_vertices"><code>remove_duplicated_vertices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 13 places</summary>
@@ -9098,7 +9188,7 @@ coincident corners are welded:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Map each vertex to the slot of its coincident-vertex equivalence class.</p>
 <p>The inverse map produced by welding vertices at <code>epsilon</code> tolerance, without also
 computing the deduplicated vertex/face buffers — useful for remapping per-vertex
@@ -9204,7 +9294,8 @@ snap coordinates to <code>round(v / epsilon)</code>, while <code>0</code> groups
 <span class="n">inverse</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">repair</span><span class="o">.</span><span class="n">duplicate_vertex_inverse</span><span class="p">(</span><span class="n">soup_vertices</span><span class="p">,</span> <span class="mf">1e-6</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">inverse</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">inverse</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">())</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>  <span class="c1"># (36,) 8</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#without-a-reference"><code>duplicate_vertex_inverse</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -9381,7 +9472,7 @@ snap coordinates to <code>round(v / epsilon)</code>, while <code>0</code> groups
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Split each vertex into one copy per distinct value its corners carry.</p>
 <p>A face-varying attribute -- a UV atlas, hard normals, per-face colours -- stores a value per
 <em>corner</em>, and two faces meeting at a vertex may disagree about it: across a UV seam the same
@@ -9601,7 +9692,8 @@ sides meeting there:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">new_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">colors</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (24,) (24,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">colors</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">new_faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()],</span> <span class="n">corner_colors</span><span class="o">.</span><span class="n">numpy</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#split_vertices_by_corner_values"><code>split_vertices_by_corner_values</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9870,7 +9962,7 @@ sides meeting there:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Resolve duplicated triangles, by default cancelling oppositely wound copies.</p>
 <p>A duplicate group is the faces sharing one vertex set. Under <code>method="cancel"</code> (the default)
 and <code>"igl"</code> a face counts <code>+1</code> when it is wound as the group's first face and <code>-1</code> when
@@ -10046,7 +10138,8 @@ orientation:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">repair</span><span class="o">.</span><span class="n">resolve_duplicated_faces</span><span class="p">(</span><span class="n">doubled</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"open3d"</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 13</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">repair</span><span class="o">.</span><span class="n">resolve_duplicated_faces</span><span class="p">(</span><span class="n">doubled</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"meshlab"</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 12</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#resolve_duplicated_faces"><code>resolve_duplicated_faces</code></a>, <a href="../../../benchmarks/repair/#resolve_duplicated_faces_open3d"><code>resolve_duplicated_faces_open3d</code></a>, <a href="../../../benchmarks/repair/#resolve_duplicated_faces_meshlab"><code>resolve_duplicated_faces_meshlab</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -10496,7 +10589,7 @@ orientation:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Drop degenerate (zero-area) triangles and reindex, keeping vertex positions unchanged.</p>
 <p>Mirrors <code>trimesh.Trimesh.nondegenerate_faces</code> + <code>update_faces</code>: a face is degenerate when
 two of its vertices coincide or its three vertices are collinear, detected by
@@ -10659,7 +10752,8 @@ vertex, and each output face of the input face it is.</p>
 <span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">repair</span><span class="o">.</span><span class="n">remove_degenerate_faces</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">with_sliver</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">with_sliver</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 13 12</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#remove_degenerate_faces"><code>remove_degenerate_faces</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 14 places</summary>
@@ -10915,7 +11009,7 @@ vertex, and each output face of the input face it is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Remove faces touching a non-manifold (&gt;2-incident) edge, leaving the mesh edge-manifold.</p>
 <p>Keeps only faces whose three edges are each used by at most two faces
 (<a class="autorefs autorefs-internal" title="edge_manifold_mask" href="../validation/#ordito.validation.edge_manifold_mask"><code>edge_manifold_mask</code></a>). Dropping a face only lowers the
@@ -11151,7 +11245,8 @@ vertex, and each output face of the input face it is.</p>
 <span class="n">_</span><span class="p">,</span> <span class="n">new_faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">repair</span><span class="o">.</span><span class="n">remove_non_manifold_faces</span><span class="p">(</span><span class="n">fin_vertices</span><span class="p">,</span> <span class="n">fin_faces</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"meshlab"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_edge_manifold</span><span class="p">(</span><span class="n">new_faces</span><span class="p">))</span>  <span class="c1"># 12 True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#remove_non_manifold_faces_meshlab"><code>remove_non_manifold_faces_meshlab</code></a>, <a href="../../../benchmarks/repair/#without-a-reference"><code>remove_non_manifold_faces</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -11488,7 +11583,7 @@ vertex, and each output face of the input face it is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Drop degenerate faces, then faces on a non-manifold edge, compacting the vertices once.</p>
 <p>The same answer as <a class="autorefs autorefs-internal" title="remove_degenerate_faces" href="./#ordito.repair.remove_degenerate_faces"><code>remove_degenerate_faces</code></a>
 followed by <a class="autorefs autorefs-internal" title="remove_non_manifold_faces" href="./#ordito.repair.remove_non_manifold_faces"><code>remove_non_manifold_faces</code></a>, byte for
@@ -11672,7 +11767,8 @@ vertex, and each output face of the input face it is.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">broken_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 14 10</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_edge_manifold</span><span class="p">(</span><span class="n">new_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#without-a-reference"><code>remove_degenerate_and_non_manifold_faces</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11967,7 +12063,7 @@ vertex, and each output face of the input face it is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Drop face-connected components that are too small, by one of four measures of "small".</p>
 <p>Debris -- a stray shell from a scan, a sliver left by a boolean, a component a decimation
 stranded -- is what every repair pipeline removes first, and until now
@@ -12265,7 +12361,8 @@ component or by a face-count threshold:</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">kept_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">kept_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (162,) 320</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#remove_small_components"><code>remove_small_components</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -12640,7 +12737,7 @@ component or by a face-count threshold:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Make a mesh manifold and orientable by duplicating vertices, keeping every face.</p>
 <p>The non-lossy counterpart of
 <a class="autorefs autorefs-internal" title="remove_non_manifold_faces" href="./#ordito.repair.remove_non_manifold_faces"><code>remove_non_manifold_faces</code></a>, which deletes geometry
@@ -12876,7 +12973,8 @@ all 24 faces:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">new_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (16,) 24</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_vertex_manifold</span><span class="p">(</span><span class="n">new_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#split_non_manifold_vertices"><code>split_non_manifold_vertices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -13240,7 +13338,7 @@ all 24 faces:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Collapse triangles smaller than a bounding-box-relative area threshold.</p>
 <p>Mirrors <code>igl::collapse_small_triangles</code>. A triangle is <em>small</em> when its doubled area is below
 <code>2 * epsilon * bbd ** 2</code>, where <code>bbd</code> is the diagonal of the axis-aligned bounding box of
@@ -13457,7 +13555,8 @@ merges the pair:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (16,) 18</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">new_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (15,) 16</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#collapse_small_triangles"><code>collapse_small_triangles</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -14003,7 +14102,7 @@ merges the pair:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Remove needle and cap triangles and tiny edges by local flips and collapses around them.</p>
 <p>A triangle is <em>degenerate</em> when its aspect ratio (circumradius over twice the inradius, the
 <code>aspect_ratio</code> of <a class="autorefs autorefs-internal" title="face_quality" href="../triangles/#ordito.triangles.face_quality"><code>face_quality</code></a>) reaches
@@ -14299,7 +14398,8 @@ edge:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">new_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (15,) 16</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">triangles</span><span class="o">.</span><span class="n">face_quality</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span><span class="w"> </span><span class="n">new_faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.1f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#fix_degeneracies"><code>fix_degeneracies</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -14789,7 +14889,7 @@ edge:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Close concave notches in the mesh's rim, one triangle at a time.</p>
 <p>A rim that came out of a clip, a decimation or a scan is <em>ragged</em>: it zig-zags by one triangle
 even where the surface is smooth. Each pass adds the single triangle that spans a rim vertex's
@@ -15018,7 +15118,8 @@ report what happened.</p>
 <span class="n">straightened</span><span class="p">,</span> <span class="n">added</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">repair</span><span class="o">.</span><span class="n">straighten_boundary</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">notched</span><span class="p">,</span> <span class="n">return_count</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">notched</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">straightened</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">added</span><span class="p">)</span>  <span class="c1"># 31 32 1</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#straighten_boundary"><code>straighten_boundary</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -15464,7 +15565,7 @@ report what happened.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Remove interior vertices with exactly three incident faces, collapsing each fan to one triangle.</p>
 <p>A valence-3 interior vertex carries no information the surface needs: its three faces tile the
 triangle formed by its three neighbours, so deleting it and keeping that triangle changes the
@@ -15711,7 +15812,8 @@ triangle back:</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">new_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">removed</span><span class="p">)</span>  <span class="c1"># (8,) 12 1</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#remove_degree3_vertices"><code>remove_degree3_vertices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -16275,7 +16377,7 @@ triangle back:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flatten each interior valence-3 vertex into the plane of its three neighbours.</p>
 <p>A valence-3 interior vertex sits on a little tetrahedral bump: three triangles meeting at a
 point over the triangle its neighbours form. Moving it to their centroid puts it <strong>in</strong> that
@@ -16488,7 +16590,8 @@ face, and the cube's volume returns to 1:</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">bumped_vertices</span><span class="p">,</span><span class="w"> </span><span class="n">bumped_faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.0333</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">flattened</span><span class="p">,</span><span class="w"> </span><span class="n">bumped_faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#flatten_degree3_vertices"><code>flatten_degree3_vertices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -16880,7 +16983,7 @@ face, and the cube's volume returns to 1:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Reverse every face's winding, flipping the surface's orientation.</p>
 <p>Rewrites each triangle <code>(a, b, c)</code> as <code>(c, b, a)</code>, which negates every face normal and the
 enclosed signed volume. Unconditional: unlike
@@ -16976,7 +17079,8 @@ rotation of each row. The per-face flippers write the same reversal.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.0000</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">flipped</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># -1.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#reverse_winding"><code>reverse_winding</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -17140,7 +17244,7 @@ rotation of each row. The per-face flippers write the same reversal.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flip faces so every shared edge is traversed in opposite directions by its two faces.</p>
 <p>Reuses the orientation flood-fill of
 <a class="autorefs autorefs-internal" title="face_flip_mask" href="../validation/#ordito.validation.face_flip_mask"><code>face_flip_mask</code></a> (each connected component seeded at
@@ -17264,7 +17368,8 @@ so it comes out consistent but inside out:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_winding_consistent</span><span class="p">(</span><span class="n">consistent</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">consistent</span><span class="p">)</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># -4.047</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#make_winding_consistent"><code>make_winding_consistent</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 19 places</summary>
@@ -17478,7 +17583,7 @@ so it comes out consistent but inside out:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Orient faces so the mesh encloses a positive signed volume (normals point outward).</p>
 <p>Mirrors <code>trimesh.repair.fix_inversion</code>. With <code>multibody=False</code> (default) the mesh is only
 corrected when it is watertight (every undirected edge shared by exactly two faces) and its
@@ -17648,7 +17753,8 @@ for meshes whose bodies are individually closed.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">fixed</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">fixed</span><span class="p">)</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 4.047</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#make_volume"><code>make_volume</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -17835,7 +17941,7 @@ for meshes whose bodies are individually closed.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Make winding consistent and orient normals outward (winding fix followed by inversion fix).</p>
 <p>Equivalent to <code>trimesh.repair.fix_normals</code>: first
 <a class="autorefs autorefs-internal" title="make_winding_consistent" href="./#ordito.repair.make_winding_consistent"><code>make_winding_consistent</code></a> gives every connected
@@ -17977,7 +18083,8 @@ independently.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_winding_consistent</span><span class="p">(</span><span class="n">outward</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">outward</span><span class="p">)</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 4.047</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#make_normals_outward"><code>make_normals_outward</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 11 places</summary>
@@ -18147,7 +18254,7 @@ independently.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Drop faces that fold back over their own ring, and reindex.</p>
 <p>A fold is a pair of neighbouring faces whose dihedral angle is near <code>pi</code>: the two triangles
 lie almost on top of each other with opposite normals, which is what a badly reconstructed or
@@ -18340,7 +18447,8 @@ that <a class="autorefs autorefs-internal" title="ordito.holes" href="../holes/#
 <span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">repair</span><span class="o">.</span><span class="n">remove_folded_faces</span><span class="p">(</span><span class="n">folded</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">new_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 32 30</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#without-a-reference"><code>remove_folded_faces</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -18620,7 +18728,7 @@ that <a class="autorefs autorefs-internal" title="ordito.holes" href="../holes/#
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Remove a mesh's self-intersections, either locally or by rebuilding it.</p>
 <p><a class="autorefs autorefs-internal" title="face_self_intersecting_mask" href="../validation/#ordito.validation.face_self_intersecting_mask"><code>ordito.validation.face_self_intersecting_mask</code></a>
 detects a self-intersection; this is the repair, in the two forms that exist:</p>
@@ -18920,7 +19028,8 @@ triangulation everywhere it did not cut, so a per-vertex attribute survives outs
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">merged_vertices</span><span class="p">,</span> <span class="n">merged_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#fix_self_intersections"><code>fix_self_intersections</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -19345,7 +19454,7 @@ triangulation everywhere it did not cut, so a per-vertex attribute survives outs
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Remove thin handles by cutting along their short tunnel loops and sealing the two rims.</p>
 <p>A handle is a genus the surface did not need: a scanning artifact where two sheets fused, or a
 reconstruction that bridged across a gap. Its signature is a <strong>short non-contractible loop</strong> --
@@ -19597,7 +19706,8 @@ hole; cutting the short one leaves a sphere:</p>
 <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">removed</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">repair</span><span class="o">.</span><span class="n">remove_tunnels</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">max_length</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">removed</span><span class="p">)</span>  <span class="c1"># 0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#without-a-reference"><code>remove_tunnels</code></a>, <a href="../../../benchmarks/repair/#without-a-reference"><code>remove_tunnels_root_search</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -19989,7 +20099,7 @@ hole; cutting the short one leaves a sphere:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Repair T-vertices by flipping the long edge of each sliver they create.</p>
 <p>A <strong>T-vertex</strong> is a vertex that sits in the interior of a neighbouring triangle's edge rather
 than at one of its corners — the classic symptom of two patches stitched at different
@@ -20163,7 +20273,8 @@ which removes the sliver by merging its short edge instead.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">flipped</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[1, 2, 3], [0, 3, 2], [0, 2, 4], [2, 1, 4]]</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">triangles</span><span class="o">.</span><span class="n">face_quality</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span><span class="w"> </span><span class="n">flipped</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.22</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/repair/#flip_t_vertices"><code>flip_t_vertices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -20423,7 +20534,7 @@ which removes the sliver by merging its short edge instead.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.reduce API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6991,7 +7078,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Element type of a per-group reduction: a scalar, or a <code>wp.float32</code> / <code>wp.float64</code> vector.</p>
 
           
@@ -7031,7 +7118,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Minimum of <code>array</code>.</p>
 <p>With <code>axis=None</code> (default), reduces every element to one Python scalar using
 tiled kernels (<code>wp.tile_load</code> + <code>wp.tile_min</code> + <code>wp.atomic_min</code>).</p>
@@ -7152,7 +7239,8 @@ rank-1 input, or <code>axis</code> is not <code>0</code>, <code>1</code>, or <co
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [3, 1]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 1, 5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#min_scalar"><code>min_scalar</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -7283,7 +7371,7 @@ rank-1 input, or <code>axis</code> is not <code>0</code>, <code>1</code>, or <co
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Maximum of <code>array</code>.</p>
 <p>With <code>axis=None</code> (default), reduces every element to one Python scalar using
 tiled kernels (<code>wp.tile_load</code> + <code>wp.tile_max</code> + <code>wp.atomic_max</code>).</p>
@@ -7404,7 +7492,8 @@ rank-1 input, or <code>axis</code> is not <code>0</code>, <code>1</code>, or <co
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [5.0, 9.0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [3.0, 4.0, 9.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#max_axis1"><code>max_axis1</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -7547,7 +7636,7 @@ rank-1 input, or <code>axis</code> is not <code>0</code>, <code>1</code>, or <co
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Minimum and maximum of <code>array</code>.</p>
 <p>With <code>axis=None</code> (default), reduces every element to two Python scalars using
 tiled kernels (<code>wp.tile_load</code> + <code>wp.tile_min</code>/<code>tile_max</code> +
@@ -7685,7 +7774,8 @@ rank-2 input.</p>
 <span class="n">low</span><span class="p">,</span> <span class="n">high</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">minmax</span><span class="p">(</span><span class="n">points</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">low</span><span class="p">,</span> <span class="n">high</span><span class="p">)</span>  <span class="c1"># [0.0, -1.0, 2.0] [3.0, 1.0, 5.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#minmax_scalar"><code>minmax_scalar</code></a>, <a href="../../../benchmarks/reduce/#minmax_global_2d"><code>minmax_global_2d</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -7877,7 +7967,7 @@ rank-2 input.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Reduce a boolean array with logical OR.</p>
 <p>For rank-1 input, or rank-2 input with <code>axis=None</code>, reduce all elements
 to one Python <code>bool</code>. For rank-2 input with an explicit axis, reduce along
@@ -7991,7 +8081,8 @@ for rank-2 input with an explicit axis.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">mask</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [False, True]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#any_bool"><code>any_bool</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -8128,7 +8219,7 @@ for rank-2 input with an explicit axis.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sum of <code>array</code>.</p>
 <p>With <code>axis=None</code> (default), reduces every element to one Python scalar using
 tiled kernels (<code>wp.tile_load</code> + <code>wp.tile_sum</code> + <code>wp.atomic_add</code>).</p>
@@ -8255,7 +8346,8 @@ rank-1 input, or <code>axis</code> is not <code>0</code>, <code>1</code>, or <co
 <span class="n">points</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">points</span><span class="p">))</span>  <span class="c1"># [1.0, 2.0, 0.5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#sum_bool"><code>sum_bool</code></a>, <a href="../../../benchmarks/reduce/#sum_scalar"><code>sum_scalar</code></a>, <a href="../../../benchmarks/reduce/#sum_vec3"><code>sum_vec3</code></a>, <a href="../../../benchmarks/reduce/#sum_axis0"><code>sum_axis0</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -8492,7 +8584,7 @@ rank-1 input, or <code>axis</code> is not <code>0</code>, <code>1</code>, or <co
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Arithmetic mean of <code>array</code>.</p>
 <p>Delegates the reduction to the tiled <a class="autorefs autorefs-internal" title="sum" href="./#ordito.reduce.sum"><code>sum</code></a>, then divides by the
 element count. With <code>axis=None</code> (default), returns one Python <code>float</code>. With
@@ -8617,7 +8709,8 @@ rank-2 input.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.5, 4.0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="kc">True</span><span class="p">,</span> <span class="kc">False</span><span class="p">,</span> <span class="kc">True</span><span class="p">,</span> <span class="kc">True</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">)))</span>  <span class="c1"># 0.75</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#mean_vec3"><code>mean_vec3</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -8790,7 +8883,7 @@ rank-2 input.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Weighted sum <code>sum_i weights[i] * values[i]</code>.</p>
 
 
@@ -8920,7 +9013,8 @@ rank-2 input.</p>
 <span class="n">points</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">4.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">weighted_sum</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">weights</span><span class="p">))</span>  <span class="c1"># [1.0, 1.0, 0.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#weighted_sum"><code>weighted_sum</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -9063,7 +9157,7 @@ rank-2 input.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Total of <code>n</code> terms a block-sum kernel pair forms, left on the device.</p>
 <p>The device-side form of <a class="autorefs autorefs-internal" title="sum" href="./#ordito.reduce.sum"><code>sum</code></a>: the same blocks and determinism rule, but
 the kernel is any <code>ordito.kernels.reduce.TermSum</code> -- <code>sum</code>'s own over an array
@@ -9213,7 +9307,8 @@ be an array (a <code>@wp.struct</code> input carries no device).</p>
 <span class="n">total</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">sum_of_terms</span><span class="p">(</span><span class="n">kernel_reduce</span><span class="o">.</span><span class="n">WEIGHTED_SUM</span><span class="p">,</span> <span class="p">[</span><span class="n">values</span><span class="p">,</span> <span class="n">values</span><span class="p">],</span> <span class="n">values</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">total</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [14.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#without-a-reference"><code>sum_of_terms</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -9365,7 +9460,7 @@ be an array (a <code>@wp.struct</code> input carries no device).</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-group sums: <code>out[g]</code> is the sum of the <code>values[i]</code> whose <code>indices[i] == g</code>.</p>
 <p><code>numpy.bincount(indices, weights=values, minlength=n_groups)</code> for scalars, and
 <code>numpy.add.at(out, indices, values)</code> into zeros for vectors, componentwise. Under
@@ -9529,7 +9624,8 @@ negative, or an index lies outside <code>[0, n_groups)</code>.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">scatter_sum</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">groups</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [4.0, 0.0, 6.0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">scatter_sum</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">groups</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [4.0, 0.0, 6.0, 0.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#scatter_sum"><code>scatter_sum</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -9685,7 +9781,7 @@ negative, or an index lies outside <code>[0, n_groups)</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-segment sums of <code>values</code> over the contiguous segments <code>offsets</code> delimits.</p>
 <p>Segment <code>s</code> is <code>values[offsets[s]:offsets[s + 1]]</code>, so <code>offsets</code> is the
 <code>n_segments + 1</code> total-terminated form (<code>offsets[0] == 0</code>, non-decreasing, ending at
@@ -9830,7 +9926,8 @@ Obeys <a class="autorefs autorefs-internal" title="is_deterministic" href="../co
 <span class="n">offsets</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">segment_sum</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">offsets</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [6.0, 0.0, 4.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#segment_sum"><code>segment_sum</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -9972,7 +10069,7 @@ Obeys <a class="autorefs autorefs-internal" title="is_deterministic" href="../co
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-group means: <code>out[g]</code> is the mean of the <code>values[i]</code> whose <code>indices[i] == g</code>.</p>
 <p><a class="autorefs autorefs-internal" title="scatter_sum" href="./#ordito.reduce.scatter_sum"><code>scatter_sum</code></a> divided by each group's count, componentwise for
 vectors, so it obeys <a class="autorefs autorefs-internal" title="is_deterministic" href="../config/#ordito.config.is_deterministic"><code>is_deterministic</code></a> as the sum does. A
@@ -10130,7 +10227,8 @@ negative, or an index lies outside <code>[0, n_groups)</code>.</p>
 <span class="n">groups</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">scatter_mean</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">groups</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2.0, nan, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#scatter_mean"><code>scatter_mean</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10302,7 +10400,7 @@ negative, or an index lies outside <code>[0, n_groups)</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-segment means of <code>values</code> over the contiguous segments <code>offsets</code> delimits.</p>
 <p><a class="autorefs autorefs-internal" title="segment_sum" href="./#ordito.reduce.segment_sum"><code>segment_sum</code></a> divided by each segment's length, componentwise
 for vectors, so it obeys <a class="autorefs autorefs-internal" title="is_deterministic" href="../config/#ordito.config.is_deterministic"><code>is_deterministic</code></a> as the sum does.
@@ -10444,7 +10542,8 @@ An empty segment is <code>0 / 0</code>, a NaN, as <a class="autorefs autorefs-ex
 <span class="n">offsets</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">segment_mean</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">offsets</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2.0, nan, 4.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#segment_mean"><code>segment_mean</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10600,7 +10699,7 @@ An empty segment is <code>0 / 0</code>, a NaN, as <a class="autorefs autorefs-ex
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-group minima: <code>out[g]</code> is the least of the <code>values[i]</code> whose <code>indices[i] == g</code>.</p>
 <p><code>numpy.minimum.at(out, indices, values)</code> into <code>out</code> filled with the dtype's largest value,
 componentwise for vectors: a group no index names holds <code>inf</code> (the largest integer for an
@@ -10762,7 +10861,8 @@ negative, or an index lies outside <code>[0, n_groups)</code>.</p>
 <span class="n">groups</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">scatter_min</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">groups</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [3, 1, 2147483647, 5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#scatter_min"><code>scatter_min</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -10914,7 +11014,7 @@ negative, or an index lies outside <code>[0, n_groups)</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-group maxima: <code>out[g]</code> is the greatest of the <code>values[i]</code> whose <code>indices[i] == g</code>.</p>
 <p><code>numpy.maximum.at(out, indices, values)</code> into <code>out</code> filled with the dtype's least value,
 componentwise for vectors: a group no index names holds <code>-inf</code> (the least integer for an
@@ -11075,7 +11175,8 @@ negative, or an index lies outside <code>[0, n_groups)</code>.</p>
 <span class="n">groups</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">scatter_max</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">groups</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [4.0, 1.0, -inf, 5.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#scatter_max"><code>scatter_max</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11223,7 +11324,7 @@ negative, or an index lies outside <code>[0, n_groups)</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-segment minima of <code>values</code> over the contiguous segments <code>offsets</code> delimits.</p>
 <p><code>numpy.minimum.reduceat</code> over the segments, componentwise for vectors, except that an empty
 segment holds <code>inf</code> (the largest integer for an integer dtype) where <code>reduceat</code> would
@@ -11368,7 +11469,8 @@ repeat a value. Repeats bit for bit as <a class="autorefs autorefs-internal" tit
 <span class="n">offsets</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">segment_min</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">offsets</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, inf, 2.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#segment_min"><code>segment_min</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11504,7 +11606,7 @@ repeat a value. Repeats bit for bit as <a class="autorefs autorefs-internal" tit
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-segment maxima of <code>values</code> over the contiguous segments <code>offsets</code> delimits.</p>
 <p><code>numpy.maximum.reduceat</code> over the segments, componentwise for vectors, except that an empty
 segment holds <code>-inf</code> (the least integer for an integer dtype) where <code>reduceat</code> would
@@ -11649,7 +11751,8 @@ repeat a value. Repeats bit for bit as <a class="autorefs autorefs-internal" tit
 <span class="n">offsets</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">segment_max</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">offsets</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [4, 2]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#segment_max"><code>segment_max</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11791,7 +11894,7 @@ repeat a value. Repeats bit for bit as <a class="autorefs autorefs-internal" tit
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Reduce a boolean array with logical AND.</p>
 <p>For rank-1 input, or rank-2 input with <code>axis=None</code>, reduce all elements
 to one Python <code>bool</code>. For rank-2 input with an explicit axis, reduce along
@@ -11905,7 +12008,8 @@ for rank-2 input with an explicit axis.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">mask</span><span class="p">))</span>  <span class="c1"># False</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [False, True]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#all_bool"><code>all_bool</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -12015,7 +12119,7 @@ for rank-2 input with an explicit axis.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Median of a 1D scalar array (<code>numpy.median</code>).</p>
 <p>Finds the middle order statistic on the device, by a radix select or a radix sort of a copy,
 and reads the middle element (odd length) or averages the two middle elements (even length).
@@ -12120,7 +12224,8 @@ The result is always a Python <code>float</code>, regardless of input dtype.</p>
 <details class="see-also" open>
   <summary>See Also</summary>
   <p><a class="autorefs autorefs-internal" title="quantile" href="./#ordito.reduce.quantile"><code>quantile</code></a></p>
-</details>
+</details>    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#median"><code>median</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12234,7 +12339,7 @@ The result is always a Python <code>float</code>, regardless of input dtype.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Quantile <code>q</code> of a 1D scalar array (<code>numpy.quantile</code> with <code>method="linear"</code>).</p>
 <p>Finds the two order statistics around the fractional rank <code>q * (n - 1)</code> on the device (a
 radix select, or a radix sort of a copy) and interpolates linearly between them, as NumPy's
@@ -12359,7 +12464,8 @@ are numbers is theirs (<code>numpy.quantile</code> returns <code>NaN</code> for 
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">quantile</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="mf">0.25</span><span class="p">))</span>  <span class="c1"># 10.0</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">quantile</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="mf">0.9</span><span class="p">))</span>  <span class="c1"># 36.0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/reduce/#quantile"><code>quantile</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -12547,7 +12653,7 @@ are numbers is theirs (<code>numpy.quantile</code> returns <code>NaN</code> for 
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.graph API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6665,7 +6752,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Undirected adjacency as a 1x1-block <code>warp.sparse.BsrMatrix</code> (CSR form).</p>
 <p>Each undirected edge <code>(a, b)</code> contributes directed entries <code>(a, b)</code> and <code>(b, a)</code>.</p>
 
@@ -6818,7 +6905,8 @@ deduplicate with <a class="autorefs autorefs-internal" title="edges_unique" href
 <span class="nb">print</span><span class="p">(</span><span class="n">adjacency</span><span class="o">.</span><span class="n">nrow</span><span class="p">,</span> <span class="n">adjacency</span><span class="o">.</span><span class="n">nnz_sync</span><span class="p">())</span>  <span class="c1"># 6 6</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">adjacency</span><span class="o">.</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 3, 4, 5, 6, 6]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/graph/#without-a-reference"><code>edges_to_csr</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -7010,7 +7098,7 @@ deduplicate with <a class="autorefs autorefs-internal" title="edges_unique" href
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-node neighbour lists of an undirected edge list, packed as <code>(neighbors, offsets)</code>.</p>
 <p>The same adjacency <a class="autorefs autorefs-internal" title="edges_to_csr" href="./#ordito.graph.edges_to_csr"><code>edges_to_csr</code></a> carries, as two plain
 <code>wp.int32</code> buffers instead of a <code>warp.sparse.BsrMatrix</code>: node <code>v</code>'s neighbours are
@@ -7251,7 +7339,8 @@ same structure for a fraction of the work on a bounded-degree graph.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">neighbors</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 0, 2, 1, 4, 3]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 3, 4, 5, 6, 6]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/graph/#edges_to_neighbor_lists"><code>edges_to_neighbor_lists</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -7606,7 +7695,7 @@ same structure for a fraction of the work on a bounded-degree graph.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><a class="autorefs autorefs-internal" title="edges_to_neighbor_lists" href="./#ordito.graph.edges_to_neighbor_lists"><code>edges_to_neighbor_lists</code></a> from degrees already counted.</p>
 <p>The second half of that function, for a caller whose own kernel counted every node's degree in
 a pass it makes anyway: the degree histogram is the one launch this skips. <code>counts</code> is
@@ -7762,7 +7851,8 @@ whatever this says, as there.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">neighbors</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 0, 2, 1, 4, 3]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 3, 4, 5, 6, 6]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/graph/#without-a-reference"><code>edges_to_neighbor_lists_from_counts</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -7944,7 +8034,7 @@ whatever this says, as there.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-node connected-component labels from a sparse adjacency matrix.</p>
 <p>Uses ECL-CC (init, single-pass CAS hooking with in-kernel retry, intermediate
 pointer jumping) on the CSR structure of <code>adjacency</code> (1x1 BSR blocks): one
@@ -8052,7 +8142,8 @@ receive distinct labels, so a matrix with no entries gives <code>labels[i] == i<
 <span class="n">labels</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">graph</span><span class="o">.</span><span class="n">connected_component_labels</span><span class="p">(</span><span class="n">adjacency</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">labels</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 0, 3, 3, 5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/graph/#connected_component_labels"><code>connected_component_labels</code></a>, <a href="../../../benchmarks/graph/#connected_component_labels_depth"><code>connected_component_labels_depth</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -8245,7 +8336,7 @@ receive distinct labels, so a matrix with no entries gives <code>labels[i] == i<
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-node connected-component labels from an undirected edge list.</p>
 <p>The same ECL-CC labelling as
 <a class="autorefs autorefs-internal" title="connected_component_labels" href="./#ordito.graph.connected_component_labels"><code>connected_component_labels</code></a>, hooked straight off
@@ -8414,7 +8505,8 @@ glibc's allocator metadata and aborts the process later, somewhere unrelated.</p
 <span class="n">labels</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">graph</span><span class="o">.</span><span class="n">connected_component_labels_from_edges</span><span class="p">(</span><span class="n">edges</span><span class="p">,</span> <span class="n">node_count</span><span class="o">=</span><span class="mi">6</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">labels</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 0, 3, 3, 5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/graph/#connected_component_labels_from_edges"><code>connected_component_labels_from_edges</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -8702,7 +8794,7 @@ glibc's allocator metadata and aborts the process later, somewhere unrelated.</p
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Component labels plus a Z2 potential satisfying the per-edge parity constraints.</p>
 <p>Each edge <code>(a, b)</code> carries a sign in <code>{0, 1}</code> demanding <code>parity[a] ^ parity[b] == sign</code>.
 On a component where those constraints are consistent this determines <code>parity</code> uniquely once
@@ -8925,7 +9017,8 @@ returned <code>parity</code>. This is the same best-effort contract a flood fill
 <span class="nb">print</span><span class="p">(</span><span class="n">labels</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 0, 3, 3]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">parity</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 0, 0, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/graph/#without-a-reference"><code>connected_component_parity_from_edges</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9266,7 +9359,7 @@ returned <code>parity</code>. This is the same best-effort contract a flood fill
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Every cycle of a successor graph in traversal order, packed flat plus per-cycle offsets.</p>
 <p>The edges of a <strong>successor graph</strong> — one in which each node has at most one outgoing edge —
 decompose into node-disjoint cycles and chains. This orders every node along its cycle,
@@ -9446,7 +9539,8 @@ out-edges keeps one of them.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">flat_cycles</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 2, 3, 4, 5]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 3, 5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/graph/#without-a-reference"><code>successor_cycles</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -9712,7 +9806,7 @@ out-edges keeps one of them.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Every cycle of a successor graph given as a successor table, packed flat plus offsets.</p>
 <p><a class="autorefs autorefs-internal" title="successor_cycles" href="./#ordito.graph.successor_cycles"><code>successor_cycles</code></a>' answer — each cycle from its smallest
 node in edge direction, the cycles in ascending order of it — for a caller that already holds
@@ -9882,7 +9976,8 @@ write node <code>2 * v + s</code> out as <code>v</code>.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">flat_cycles</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2, 1, 3, 4]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 3, 5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/graph/#without-a-reference"><code>successor_cycles_from_table</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10066,7 +10161,7 @@ write node <code>2 * v + s</code> out as <code>v</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Lower every node's value onto the shortest-path envelope <code>min_u (values[u] + d(u, v))</code>.</p>
 <p>Two readings of one relaxation, and both are worth knowing because they are the same call:</p>
 <ul>
@@ -10293,7 +10388,8 @@ grid's diagonals run corner to corner, so the far corner is at distance <code>sq
 <span class="n">capped</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">graph</span><span class="o">.</span><span class="n">shortest_path_envelope</span><span class="p">(</span><span class="n">adjacency</span><span class="p">,</span> <span class="n">values</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">capped</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0.0, 1.0, 2.0, 3.0, 4.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/graph/#shortest_path_envelope"><code>shortest_path_envelope</code></a>, <a href="../../../benchmarks/graph/#without-a-reference"><code>shortest_path_envelope_ordered</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -10903,7 +10999,7 @@ grid's diagonals run corner to corner, so the far corner is at distance <code>sq
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

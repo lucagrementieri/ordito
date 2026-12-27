@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.transform API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7101,7 +7188,7 @@ point.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -7346,7 +7433,7 @@ bijection would preserve are gone and only connectivity survives.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7370,7 +7457,7 @@ bijection would preserve are gone and only connectivity survives.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7394,7 +7481,7 @@ bijection would preserve are gone and only connectivity survives.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7418,7 +7505,7 @@ bijection would preserve are gone and only connectivity survives.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7442,7 +7529,7 @@ bijection would preserve are gone and only connectivity survives.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7466,7 +7553,7 @@ bijection would preserve are gone and only connectivity survives.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7490,7 +7577,7 @@ bijection would preserve are gone and only connectivity survives.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7525,7 +7612,7 @@ bijection would preserve are gone and only connectivity survives.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Apply an affine transform to a buffer of positions.</p>
 
 
@@ -7673,7 +7760,8 @@ array without exactly one entry.</p>
 <span class="n">moved</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">transform_points</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">matrix</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">moved</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">1</span><span class="p">])</span>  <span class="c1"># [1. 0. 2.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#transform_points"><code>transform_points</code></a>, <a href="../../../benchmarks/transform/#without-a-reference"><code>transform_points_inplace</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -7868,7 +7956,7 @@ array without exactly one entry.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Apply the linear block of an affine transform to a buffer of directions, ignoring translation.</p>
 <p>For a displacement, a velocity or a tangent vector. <strong>Not</strong> for a normal unless the transform
 is an isometry -- see <a class="autorefs autorefs-internal" title="transform_normals" href="./#ordito.transform.transform_normals"><code>transform_normals</code></a> and this
@@ -8018,7 +8106,8 @@ there is no on-device kernel for this map, so the array form still costs one hos
 <span class="n">rotated</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">transform_vectors</span><span class="p">(</span><span class="n">directions</span><span class="p">,</span> <span class="n">quarter_turn</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">rotated</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">],</span> <span class="mi">4</span><span class="p">)</span> <span class="o">+</span> <span class="mf">0.0</span><span class="p">)</span>  <span class="c1"># [0. 1. 0.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#without-a-reference"><code>transform_vectors</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -8185,7 +8274,7 @@ there is no on-device kernel for this map, so the array form still costs one hos
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Map unit normals through an affine transform by its inverse transpose, and renormalize.</p>
 <p>A normal is a covector: it maps by the inverse transpose of the linear block, which is the
 only map keeping it perpendicular to the transformed surface under a shear or a non-uniform
@@ -8341,7 +8430,8 @@ entry point that handles both.</p>
 <span class="n">mapped</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">transform_normals</span><span class="p">(</span><span class="n">normals</span><span class="p">,</span> <span class="n">stretch</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">mapped</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">],</span> <span class="mi">4</span><span class="p">))</span>  <span class="c1"># [0.1843 0.     0.9829]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#transform_normals"><code>transform_normals</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -8528,7 +8618,7 @@ entry point that handles both.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Transform a mesh's vertices, reversing face winding when the transform mirrors.</p>
 <p>The winding flip is what keeps normals outward: a transform with negative determinant maps the
 face's corner cross product to <code>-M n</code>, so reversing the corner order restores <code>+M n</code>.
@@ -8719,7 +8809,8 @@ one device.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">3</span><span class="p">],</span> <span class="n">mirrored_faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">3</span><span class="p">])</span>  <span class="c1"># [1 3 0] [0 3 1]</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">measures</span><span class="o">.</span><span class="n">volume</span><span class="p">(</span><span class="n">mirrored_vertices</span><span class="p">,</span><span class="w"> </span><span class="n">mirrored_faces</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#transform_mesh"><code>transform_mesh</code></a>, <a href="../../../benchmarks/transform/#without-a-reference"><code>transform_mesh_device_matrix</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -8977,7 +9068,7 @@ one device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Homogeneous matrix translating by <code>offset</code>.</p>
 
 
@@ -9052,7 +9143,8 @@ one device.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">transform_points</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">up</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># [1. 2. 4.]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">classify_transform</span><span class="p">(</span><span class="n">up</span><span class="p">)</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>  <span class="c1"># translation</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#translation_matrix"><code>translation_matrix</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9152,7 +9244,7 @@ one device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Homogeneous matrix rotating by <code>angle</code> radians about <code>axis</code>, through <code>center</code>.</p>
 
 
@@ -9452,7 +9544,7 @@ one device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Homogeneous matrix scaling about <code>center</code>, uniformly or per axis.</p>
 
 
@@ -9571,7 +9663,8 @@ rebuilt.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">transform_points</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">stretch</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># [3. 1. 1.]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">classify_transform</span><span class="p">(</span><span class="n">stretch</span><span class="p">)</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>  <span class="c1"># affine</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#scale_matrix"><code>scale_matrix</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9708,7 +9801,7 @@ rebuilt.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Homogeneous matrix reflecting through the plane with the given <code>normal</code> and point.</p>
 
 
@@ -9961,7 +10054,7 @@ rebuilt.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Inverse transpose of a transform's linear block: the map that carries normals.</p>
 
 
@@ -10065,7 +10158,8 @@ here instead of silently inverting into an overflowing <code>wp.mat33</code>.</p
 <span class="n">normal_map</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">normal_matrix</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">scale_matrix</span><span class="p">((</span><span class="mf">2.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">normal_map</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">normal_map</span><span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">normal_map</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">])</span>  <span class="c1"># 0.5 0.25 1.0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#without-a-reference"><code>normal_matrix</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10185,7 +10279,7 @@ here instead of silently inverting into an overflowing <code>wp.mat33</code>.</p
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Decide what an affine transform preserves: lengths, angles, orientation, or only connectivity.</p>
 <p>Reads the <code>3x3</code> linear block's Gram matrix <code>R Rt</code>. When it is a positive multiple of the
 identity the transform is a similarity, and the multiple is the squared scale; the sign of
@@ -10309,7 +10403,8 @@ result.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">classify_transform</span><span class="p">(</span><span class="n">mirror_scale</span><span class="p">)</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>  <span class="c1"># similarity</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">classify_transform</span><span class="p">(</span><span class="n">flatten</span><span class="p">)</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>  <span class="c1"># singular</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#without-a-reference"><code>classify_transform</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -10519,7 +10614,7 @@ result.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Uniform scale factor of a similarity transform.</p>
 
 
@@ -10597,7 +10692,8 @@ values and no single factor exists.</p>
 <span class="n">similarity</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">mul</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">scale_matrix</span><span class="p">(</span><span class="mf">3.0</span><span class="p">),</span> <span class="n">rotation</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">transform_scale</span><span class="p">(</span><span class="n">similarity</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 3.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#without-a-reference"><code>transform_scale</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -10701,7 +10797,7 @@ values and no single factor exists.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Read a transform parameter as a scalar <code>wp.mat44</code>, whichever form it arrives in.</p>
 <p>Every entry point here accepts a <code>(1,)</code> device array. For
 <a class="autorefs autorefs-internal" title="transform_points" href="./#ordito.transform.transform_points"><code>transform_points</code></a> and
@@ -10812,7 +10908,8 @@ down instead, the way <a class="autorefs autorefs-internal" title="transform" hr
 <span class="n">on_device</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">matrix</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">mat44</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">as_mat44</span><span class="p">(</span><span class="n">on_device</span><span class="p">)</span> <span class="o">==</span> <span class="n">matrix</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#without-a-reference"><code>as_mat44</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10950,7 +11047,7 @@ down instead, the way <a class="autorefs autorefs-internal" title="transform" hr
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Read a transform parameter back as a host <code>(4, 4)</code> <code>float64</code> array.</p>
 <p>For host matrix arithmetic that has no <code>wp.mat44</code> equivalent -- composing with a NumPy
 matrix built elsewhere, or reading a row/column out directly. Every decision this module makes
@@ -11048,7 +11145,8 @@ on a transform (<a class="autorefs autorefs-internal" title="classify_transform"
 <span class="nb">print</span><span class="p">(</span><span class="n">host</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">host</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>  <span class="c1"># (4, 4) float64</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">host</span><span class="p">[:</span><span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">])</span>  <span class="c1"># [1. 2. 3.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#without-a-reference"><code>matrix_to_numpy</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -11154,7 +11252,7 @@ on a transform (<a class="autorefs autorefs-internal" title="classify_transform"
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether a transform mirrors, so that face winding must be reversed to keep normals outward.</p>
 
 
@@ -11235,7 +11333,8 @@ switches on the kind alone gets it wrong.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">reverses_orientation</span><span class="p">(</span><span class="n">mirror_scale</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">reverses_orientation</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">transform</span><span class="o">.</span><span class="n">scale_matrix</span><span class="p">(</span><span class="mf">2.0</span><span class="p">)))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/transform/#without-a-reference"><code>reverses_orientation</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11405,7 +11504,7 @@ switches on the kind alone gets it wrong.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

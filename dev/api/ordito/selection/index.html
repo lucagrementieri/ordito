@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.selection API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6854,7 +6941,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Interior edges on the boundary of a face region.</p>
 <p>Returns the edges that have exactly two incident faces, exactly one of which is in
 <code>face_mask</code> — i.e. the interior seam separating the region from the rest of the mesh (mesh
@@ -7047,7 +7134,8 @@ interior to the region and is not part of the seam:</p>
 <span class="n">seam</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">region_boundary_edges</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">side</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">seam</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (4, 2)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#region_boundary_edges"><code>region_boundary_edges</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -7305,7 +7393,7 @@ interior to the region and is not part of the seam:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flood-fill the faces on the left of a directed contour of mesh edges.</p>
 <p>The dual of <a class="autorefs autorefs-internal" title="region_boundary_edges" href="./#ordito.selection.region_boundary_edges"><code>region_boundary_edges</code></a>: that one turns a
 face region into the seam around it, this one turns a seam back into a region. Which of the two
@@ -7515,7 +7603,8 @@ complement:</p>
 <span class="n">right</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">faces_left_of_contour</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">reversed_seam</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">right</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 10</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#faces_left_of_contour"><code>faces_left_of_contour</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -7874,7 +7963,7 @@ complement:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Drop selected vertices whose entire connected component is selected.</p>
 <p>A vertex-connected component that is wholly inside <code>mask</code> would make a region-smoothing
 Dirichlet system singular (no fixed anchor), so those components are removed from the
@@ -8035,7 +8124,8 @@ selected vertex:</p>
 <span class="n">kept</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">exclude_fully_selected_components</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">mask</span><span class="p">,</span> <span class="mi">6</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">kept</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [3]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#without-a-reference"><code>exclude_fully_selected_components</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -8267,7 +8357,7 @@ selected vertex:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Add to a face selection every unselected region it encloses.</p>
 <p>The unselected faces split into <em>regions</em>: sets of faces connected across shared edges (an
 edge shared by three or more faces connects them all). A region is part of the <em>outside</em> of
@@ -8449,7 +8539,8 @@ larger cap is the outside and the smaller one is filled:</p>
 <span class="n">above_np</span> <span class="o">=</span> <span class="n">centroids</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mf">0.3</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">filled</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">==</span> <span class="p">(</span><span class="n">band_np</span> <span class="o">|</span> <span class="n">above_np</span><span class="p">))))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#without-a-reference"><code>fill_face_mask_holes</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -8862,7 +8953,7 @@ larger cap is the outside and the smaller one is filled:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract a face subset by index and reindex vertices from zero.</p>
 <p>Gathers the selected face triplets, compacts referenced vertices, and remaps
 face indices into the compact vertex buffer. Matches the core geometry step of
@@ -9044,7 +9135,8 @@ vertex in <code>vertex_index</code> (ascending), and output face <code>i</code> 
 <span class="nb">print</span><span class="p">(</span><span class="n">sub_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">sub_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (4,) (6,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">vertex_index</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 3, 4]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#submesh_from_face_indices"><code>submesh_from_face_indices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -9327,7 +9419,7 @@ vertex in <code>vertex_index</code> (ascending), and output face <code>i</code> 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract many face subsets at once: CSR groups in, CSR submeshes out.</p>
 <p>The batched form of
 <a class="autorefs autorefs-internal" title="submesh_from_face_indices" href="./#ordito.selection.submesh_from_face_indices"><code>submesh_from_face_indices</code></a>. Every launch count
@@ -9528,7 +9620,8 @@ device.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertex_offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 4, 10]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces_all</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (15,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#without-a-reference"><code>submeshes_from_face_groups</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9809,7 +9902,7 @@ device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract a face subset selected by a per-face boolean mask.</p>
 
 
@@ -9989,7 +10082,8 @@ vertex, and each output face of the selected face it is.</p>
 <span class="n">sub_vertices</span><span class="p">,</span> <span class="n">sub_faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">submesh_from_face_mask</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">side</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">sub_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">sub_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (4,) (6,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#submesh_from_face_mask"><code>submesh_from_face_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -10218,7 +10312,7 @@ vertex, and each output face of the selected face it is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Remove a face region and report the boundary loops the removal opened.</p>
 <p>The complement of
 <a class="autorefs autorefs-internal" title="submesh_from_face_mask" href="./#ordito.selection.submesh_from_face_mask"><code>submesh_from_face_mask</code></a>: it keeps everything the
@@ -10446,7 +10540,8 @@ spent optimizing this function further belongs in
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">face_index</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (10,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#delete_region_keep_boundary"><code>delete_region_keep_boundary</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -10757,7 +10852,7 @@ spent optimizing this function further belongs in
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Remove a face region and report the boundary loops it opened, packed with their offsets.</p>
 <p>The packed form of
 <a class="autorefs autorefs-internal" title="delete_region_keep_boundary" href="./#ordito.selection.delete_region_keep_boundary"><code>delete_region_keep_boundary</code></a>: the same
@@ -10977,7 +11072,8 @@ buffer.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">kept_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (30,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">loop_offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 4]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#without-a-reference"><code>delete_region_keep_boundary_with_offsets</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11247,7 +11343,7 @@ buffer.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract faces incident on the given vertices and reindex from zero.</p>
 
 
@@ -11441,7 +11537,8 @@ vertex, and each output face of the selected face it is.</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">sub_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 8</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#submesh_from_vertex_indices"><code>submesh_from_vertex_indices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -11661,7 +11758,7 @@ vertex, and each output face of the selected face it is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract faces incident on vertices selected by a boolean mask.</p>
 
 
@@ -11869,7 +11966,8 @@ indices and has nothing else to go on.</p>
 <span class="n">sub_vertices</span><span class="p">,</span> <span class="n">sub_faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">submesh_from_vertex_mask</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">vertex_mask</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">sub_vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">sub_faces</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (4,) (6,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#submesh_from_vertex_mask"><code>submesh_from_vertex_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -12071,7 +12169,7 @@ indices and has nothing else to go on.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Grow a vertex selection by <code>hops</code> one-ring layers.</p>
 <p>Each round adds every vertex sharing a mesh edge with a currently-selected vertex, so after
 <code>hops</code> rounds the mask covers all vertices within graph distance <code>hops</code> of the input
@@ -12215,7 +12313,8 @@ the whole grid:</p>
 <span class="n">two_hops</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">expand_vertex_mask</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">corner</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">two_hops</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 9</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#expand_vertex_mask"><code>expand_vertex_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -12375,7 +12474,7 @@ the whole grid:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Erode a vertex selection by <code>hops</code> one-ring layers.</p>
 <p>Implemented as the complement of an <a class="autorefs autorefs-internal" title="expand_vertex_mask" href="./#ordito.selection.expand_vertex_mask"><code>expand_vertex_mask</code></a>
 of the complement: a vertex is removed if any vertex within <code>hops</code> hops is unselected.</p>
@@ -12514,7 +12613,8 @@ neighbours:</p>
 <span class="n">eroded</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">shrink_vertex_mask</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">mask</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">eroded</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2, 5, 6, 7, 8]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#shrink_vertex_mask"><code>shrink_vertex_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12668,7 +12768,7 @@ neighbours:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Count the mesh edges from each vertex to the nearest selected vertex, up to a bound.</p>
 <p>The breadth-first distance over the mesh's edges from every selected vertex at once: <code>0</code> on
 the selection, <code>1</code> on its one-ring, and so on out to <code>max_hops</code>.</p>
@@ -12822,7 +12922,8 @@ vertex 8:</p>
 <span class="n">hops</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">vertex_hop_distance</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">corner</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">hops</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, 1, 1, 2, 2, 2, 2]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#without-a-reference"><code>vertex_hop_distance</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -12990,7 +13091,7 @@ vertex 8:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Face indices whose vertex indices match a set under an all/any rule.</p>
 
 
@@ -13144,7 +13245,8 @@ match or <code>vertex_indices</code> is empty.</p>
 <span class="n">face_indices</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">selection</span><span class="o">.</span><span class="n">face_indices_from_vertex_indices</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">centre</span><span class="p">,</span> <span class="n">face_mode</span><span class="o">=</span><span class="s2">"any"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">face_indices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, 5, 6, 7]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/selection/#without-a-reference"><code>face_indices_from_vertex_indices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -13384,7 +13486,7 @@ match or <code>vertex_indices</code> is empty.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

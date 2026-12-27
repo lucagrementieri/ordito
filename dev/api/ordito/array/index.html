@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.array API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7605,7 +7692,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Used by 6 places</summary>
@@ -7634,7 +7721,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7659,7 +7746,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7686,7 +7773,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Evenly spaced integers over the half-open interval <code>[start, stop)</code> (<code>numpy.arange</code>).</p>
 <p>Called with a varying number of positional arguments, exactly as <a class="autorefs autorefs-external" href="https://numpy.org/doc/stable/reference/generated/numpy.arange.html#numpy.arange"><code>numpy.arange</code></a>:
 <code>arange(stop, device=...)</code> runs from <code>0</code>, <code>arange(start, stop, device=...)</code> from
@@ -7849,7 +7936,8 @@ that does not fit raises rather than silently wrapping.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">11</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2, 5, 8]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [3, 2, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#arange"><code>arange</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8053,7 +8141,7 @@ that does not fit raises rather than silently wrapping.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fill <code>out[i] = i // repeats</code> (<code>numpy.repeat</code> of an index range).</p>
 
 
@@ -8183,7 +8271,8 @@ in <code>int32</code>.</p>
 <span class="n">indices</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">arange_repeat</span><span class="p">(</span><span class="mi">7</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_device</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">indices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 0, 1, 1, 1, 2]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>arange_repeat</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8329,7 +8418,7 @@ in <code>int32</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fill <code>[0, 1, ..., n-1, fill_value, ..., fill_value]</code> (length <code>2 * n</code>).</p>
 <p>The payload buffer <code>warp.utils.radix_sort_pairs</code> wants: the first half seeded with the
 identity permutation, the second half (its scratch) filled with a padding value.</p>
@@ -8459,7 +8548,8 @@ identity permutation, the second half (its scratch) filled with a padding value.
 <span class="n">payload</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">sort_pair_indices</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_device</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">payload</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, -1, -1, -1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>sort_pair_indices</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -8597,7 +8687,7 @@ identity permutation, the second half (its scratch) filled with a padding value.
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Concatenate several 1-D <code>warp.array</code> instances into one buffer plus per-segment offsets.</p>
 <p>Segment <code>i</code> occupies <code>flat[offsets[i] : offsets[i + 1]]</code>. This is the usual packed
 representation for variable-length per-item lists on the device (no nested arrays).</p>
@@ -8771,7 +8861,8 @@ safe; with <code>copy=False</code> such a write reaches the segments.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">flat</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 2, 3, 4, 5, 6]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2, 3, 6]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#pack_1d_arrays"><code>pack_1d_arrays</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -8969,7 +9060,7 @@ safe; with <code>copy=False</code> such a write reaches the segments.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Concatenate 1-D <code>warp.array</code> instances in order (<code>numpy.concatenate</code>).</p>
 
 
@@ -9105,7 +9196,8 @@ is nothing to concatenate it with.</p>
 <span class="n">second</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">3.0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([</span><span class="n">first</span><span class="p">,</span> <span class="n">second</span><span class="p">])</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, 2.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#concatenate_arrays"><code>concatenate_arrays</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9255,7 +9347,7 @@ is nothing to concatenate it with.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Break a packed 1-D array into its per-segment arrays (<code>numpy.split</code>).</p>
 <p>The inverse of <a class="autorefs autorefs-internal" title="pack_1d_arrays" href="./#ordito.array.pack_1d_arrays"><code>pack_1d_arrays</code></a>: segment <code>i</code> is
 <code>array[offsets[i] : offsets[i + 1]]</code>. One host readback of <code>offsets</code> (none when they are
@@ -9437,7 +9529,8 @@ offsets array fails.</p>
 <span class="n">segments</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">offsets</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">([</span><span class="n">segment</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span> <span class="k">for</span> <span class="n">segment</span> <span class="ow">in</span> <span class="n">segments</span><span class="p">])</span>  <span class="c1"># [[1, 2], [3], [4, 5, 6]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#split_array"><code>split_array</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -9693,7 +9786,7 @@ offsets array fails.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test whether two arrays are element-wise equal within a tolerance (<code>numpy.allclose</code>).</p>
 <p>Reduces <code>|a - b| &lt;= atol + rtol * |b|</code> (element-wise, and component-wise for <code>wp.vec3</code>)
 to a single Python <code>bool</code> on-device, without copying either array to the host. Matches the
@@ -9858,7 +9951,8 @@ asymmetric <code>numpy.allclose</code> / <code>torch.allclose</code> tolerance c
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.000001</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.1</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)))</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#allclose"><code>allclose</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -10042,7 +10136,7 @@ asymmetric <code>numpy.allclose</code> / <code>torch.allclose</code> tolerance c
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Ascending sort of <code>keys</code> together with the permutation that produced it.</p>
 <p>Both halves of <code>numpy.sort</code> and <code>numpy.argsort</code> at once: a radix sort produces the ordered
 keys as a side effect of computing the order, so returning only one of the two would throw work
@@ -10167,7 +10261,8 @@ their input order:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">sorted_keys</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 1, 2, 3]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">order</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 3, 2, 0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#sort_and_argsort"><code>sort_and_argsort</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -10360,7 +10455,7 @@ their input order:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Ascending sort of keys a producer wrote into a radix sort's buffers, with its permutation.</p>
 <p><a class="autorefs autorefs-internal" title="sort_and_argsort" href="./#ordito.array.sort_and_argsort"><code>sort_and_argsort</code></a> for a caller whose own kernel computes the
 keys: it writes them, and the identity permutation, straight into the leading halves of the
@@ -10525,7 +10620,8 @@ order.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">sorted_keys</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 1, 2, 3]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">order</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 3, 2, 0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>sort_and_argsort_in_place</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -10713,7 +10809,7 @@ order.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sort each row of a 2D array independently, in place, ascending.</p>
 <p>Each row is treated as its own radix-sort segment, so rows are reordered internally
 but their relative row order is unaffected.</p>
@@ -10804,7 +10900,8 @@ to whichever path a row width happens to select, so the accepted dtypes do not d
 <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">sort_rows</span><span class="p">(</span><span class="n">rows</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">rows</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[1, 2, 3], [7, 8, 9]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#sort_rows"><code>sort_rows</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -11000,7 +11097,7 @@ to whichever path a row width happens to select, so the accepted dtypes do not d
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Uninitialized <code>(rows, cols, values)</code> COO buffers for one <code>csr_from_triplets</code> build.</p>
 
 
@@ -11129,7 +11226,8 @@ build in this package keeps numerical zeros -- see the note on
 <span class="nb">print</span><span class="p">(</span><span class="n">matrix</span><span class="o">.</span><span class="n">nnz_sync</span><span class="p">())</span>  <span class="c1"># 2</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">matrix</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>triplet_buffers</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11279,7 +11377,7 @@ build in this package keeps numerical zeros -- see the note on
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Zero-nnz <code>(n_rows, n_rows)</code> operator, the <code>n_faces == 0</code> return several assemblers share.</p>
 <p>A square BSR matrix with no faces to assemble from is still a valid, correctly-shaped
 operator -- just an empty one -- so <a class="autorefs autorefs-internal" title="cotmatrix" href="../laplacian/#ordito.laplacian.cotmatrix"><code>laplacian.cotmatrix</code></a>,
@@ -11395,7 +11493,8 @@ type (e.g. <code>wp.mat22d</code>) for a block matrix.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">matrix</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (4, 4)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">matrix</span><span class="o">.</span><span class="n">nnz</span><span class="p">)</span>  <span class="c1"># 0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>empty_square_bsr</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -11529,7 +11628,7 @@ type (e.g. <code>wp.mat22d</code>) for a block matrix.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Wrap compressed-row arrays that already hold a matrix's storage as a <code>BsrMatrix</code>, no copy.</p>
 <p><code>values</code>' dtype is the block type: a scalar for a 1x1-block (CSR) matrix, or a matrix type
 such as <code>wp.mat22d</code>. Row <code>i</code>'s entries are <code>columns[offsets[i] : offsets[i + 1]]</code>, and
@@ -11720,7 +11819,8 @@ leaves, with no host synchronization here.</p>
 <span class="n">ones</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">wps</span><span class="o">.</span><span class="n">bsr_mv</span><span class="p">(</span><span class="n">matrix</span><span class="p">,</span> <span class="n">ones</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, 5.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>bsr_from_csr</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11920,7 +12020,7 @@ leaves, with no host synchronization here.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build a sparse matrix with <code>matrix</code>'s sparsity pattern and the given block values.</p>
 <p>The pattern is <strong>shared</strong>, not copied: the result holds <code>matrix</code>'s <code>offsets</code>, <code>columns</code>
 and <code>row_counts</code> arrays, and <code>matrix</code> itself is not referenced. It is how a system whose
@@ -12069,7 +12169,8 @@ like <code>L.values</code>, which here holds more slots than <code>L</code>'s 11
 <span class="n">row_sums</span> <span class="o">=</span> <span class="p">(</span><span class="n">counts</span> <span class="o">@</span> <span class="n">wp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">row_sums</span><span class="o">.</span><span class="n">min</span><span class="p">(),</span> <span class="n">row_sums</span><span class="o">.</span><span class="n">max</span><span class="p">())</span>  <span class="c1"># 6.0 7.0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>bsr_with_values</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -12245,7 +12346,7 @@ like <code>L.values</code>, which here holds more slots than <code>L</code>'s 11
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Stack square sparse operators into one block-diagonal <code>float64</code> operator.</p>
 <p>The operator <code>scipy.sparse.block_diag</code> builds. Its use here is to solve several independent
 systems as one: a single conjugate-gradient iteration over the stack advances every block at
@@ -12368,7 +12469,8 @@ the order given.</p>
 <span class="n">stacked</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">block_diag</span><span class="p">([</span><span class="n">sphere_system</span><span class="p">,</span> <span class="n">box_system</span><span class="p">])</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">sphere_system</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">box_system</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">stacked</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (42, 42) (8, 8) (50, 50)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#block_diag"><code>block_diag</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -12614,7 +12716,7 @@ the order given.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return a <code>wp.mat22d</code> operator as the <code>float64</code> CSR over its interleaved unknowns.</p>
 <p>Unknown <code>i</code> of the block operator becomes unknowns <code>2 * i</code> and <code>2 * i + 1</code>, so a
 <code>wp.vec2d</code> right-hand side or solution is the same bytes as the <code>float64</code> vector this
@@ -12727,7 +12829,8 @@ operator overwrites.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">scalar</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (2, 2)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">scalar</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2.0, 1.0, 1.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>scalar_expansion</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12935,7 +13038,7 @@ operator overwrites.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Uninitialized <code>(keys, order)</code> buffers for one <a class="autorefs autorefs-internal" title="csr_from_keys" href="./#ordito.array.csr_from_keys"><code>csr_from_keys</code></a>.</p>
 <p>Both are <code>2 * count</code> long because <code>warp.utils.radix_sort_pairs</code> sorts in place with its
 upper halves as scratch; a producer writes entry <code>i</code>'s key into <code>keys[i]</code> and its payload
@@ -13026,7 +13129,8 @@ upper halves as scratch; a producer writes entry <code>i</code>'s key into <code
 <span class="n">keys</span><span class="p">,</span> <span class="n">order</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">csr_key_buffers</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_device</span><span class="p">())</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">keys</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">order</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (6,) (6,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>csr_key_buffers</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -13144,7 +13248,7 @@ upper halves as scratch; a producer writes entry <code>i</code>'s key into <code
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sort row-major entry keys and return the CSR pattern they spell, with each entry's positions.</p>
 <p>A producer writes <code>count</code> keys <code>row * n_cols + col</code> -- <code>kernels/array.csr_key</code>, which
 maps an index outside the matrix to the sentinel <code>n_rows * n_cols</code> -- with a payload each,
@@ -13319,7 +13423,8 @@ is dropped. Entry 0 collects payloads 0 and 2:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">starts</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">3</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2, 3]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">order</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">3</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#csr_from_keys"><code>csr_from_keys</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -13597,7 +13702,7 @@ is dropped. Entry 0 collects payloads 0 and 2:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Assemble a sparse matrix from coordinate triplets, summing duplicates.</p>
 <p>The replacement for <code>warp.sparse.bsr_from_triplets</code> over 1x1 or matrix blocks: a triplet
 whose row or column is outside the matrix is dropped, duplicates are summed in the triplets'
@@ -13824,7 +13929,8 @@ bound until <code>nnz_sync()</code>, exactly as after <code>bsr_from_triplets</c
 <span class="nb">print</span><span class="p">(</span><span class="n">matrix</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">3</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 1]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">matrix</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">3</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2.0, 2.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>csr_from_triplets</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -14092,7 +14198,7 @@ bound until <code>nnz_sync()</code>, exactly as after <code>bsr_from_triplets</c
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Assemble a sparse matrix from written entry keys, summing each key's <code>values</code>.</p>
 <p><a class="autorefs autorefs-internal" title="csr_from_triplets" href="./#ordito.array.csr_from_triplets"><code>csr_from_triplets</code></a> for a producer that writes the keys
 itself: slot <code>i &lt; n_triplets</code> of <a class="autorefs autorefs-internal" title="csr_key_buffers" href="./#ordito.array.csr_key_buffers"><code>csr_key_buffers</code></a> holds
@@ -14291,7 +14397,8 @@ until <code>nnz_sync()</code>, as after <a class="autorefs autorefs-internal" ti
 <span class="nb">print</span><span class="p">(</span><span class="n">matrix</span><span class="o">.</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">matrix</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>csr_from_coo_keys</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -14493,7 +14600,7 @@ until <code>nnz_sync()</code>, as after <a class="autorefs autorefs-internal" ti
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Transpose a sparse matrix of scalar blocks, with no host readback.</p>
 <p>The entries keep their values bit for bit and every row of the result is sorted by column, as
 <code>warp.sparse.bsr_transposed</code> returns them; this sorts one key per entry over only the bits
@@ -14602,7 +14709,8 @@ entries. Its <code>nnz</code> may be a capacity (the stored entries are <code>of
 <span class="nb">print</span><span class="p">(</span><span class="n">transpose</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">3</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 1]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">transpose</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">3</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, 2.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>csr_transpose</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -14797,7 +14905,7 @@ entries. Its <code>nnz</code> may be a capacity (the stored entries are <code>of
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build a sparse row/column incidence matrix from flat index columns.</p>
 <p>This mirrors <code>trimesh.geometry.index_sparse</code>, but returns a <code>warp.sparse.BsrMatrix</code>
 in 1x1 BSR (CSR) form instead of <code>scipy.sparse.coo_matrix</code>.</p>
@@ -14974,7 +15082,8 @@ matrix are cast to <code>dtype</code>.</p>
 <span class="n">ones</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">wps</span><span class="o">.</span><span class="n">bsr_mv</span><span class="p">(</span><span class="n">incidence</span><span class="p">,</span> <span class="n">ones</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, 2.0, 2.0, 1.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#index_sparse"><code>index_sparse</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -15237,7 +15346,7 @@ matrix are cast to <code>dtype</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test whether each element appears in <code>test_elements</code> (<code>numpy.isin</code> for integers).</p>
 <p>Works for every Warp integer dtype -- <code>int8</code> through <code>int64</code>, <code>uint8</code> through <code>uint64</code>
 -- and for negative values. Both arrays must share one dtype.</p>
@@ -15421,7 +15530,8 @@ selects the strategy and anchors the table.</p>
 <span class="n">mask</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">isin</span><span class="p">(</span><span class="n">elements</span><span class="p">,</span> <span class="n">test_elements</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [True, False, False, True, True]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#isin"><code>isin</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -15779,7 +15889,7 @@ selects the strategy and anchors the table.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the indices of the non-zero entries of a 1D array (<code>numpy.flatnonzero</code>).</p>
 <p>Takes a boolean mask, which is the common case, or any scalar array — every non-zero value
 selects its index, exactly as <code>numpy.flatnonzero</code> does, so <code>-2</code> and <code>3</code> both count and
@@ -15883,7 +15993,8 @@ number of non-zero entries. Empty when nothing is non-zero.</p>
 <span class="n">values</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">5</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">values</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 3, 4]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#flatnonzero"><code>flatnonzero</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 12 places</summary>
@@ -16099,7 +16210,7 @@ number of non-zero entries. Empty when nothing is non-zero.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the indices of the ones in a <code>0</code> / <code>1</code> flag buffer, scanning it in place.</p>
 <p><a class="autorefs autorefs-internal" title="flatnonzero" href="./#ordito.array.flatnonzero"><code>flatnonzero</code></a> for a caller whose own kernel writes the flags: the
 flags go straight into the buffer the scan runs in, so no mask sits between the kernel and the
@@ -16176,7 +16287,8 @@ scan. The buffer is consumed -- it holds the flags' inclusive scan on return.</p
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero_in_place</span><span class="p">(</span><span class="n">flags</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 2, 4]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">flags</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, 2, 3]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#flatnonzero_in_place"><code>flatnonzero_in_place</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -16300,7 +16412,7 @@ scan. The buffer is consumed -- it holds the flags' inclusive scan on return.</p
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the values at the ones of a <code>0</code> / <code>1</code> flag buffer, scanning it in place.</p>
 <p><code>numpy.compress(flags, values)</code> for a caller whose own kernel writes the flags: the
 <a class="autorefs autorefs-internal" title="flatnonzero_in_place" href="./#ordito.array.flatnonzero_in_place"><code>flatnonzero_in_place</code></a> counterpart that writes each
@@ -16394,7 +16506,8 @@ is consumed -- it holds the flags' inclusive scan on return.</p>
                   <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">compress_in_place</span><span class="p">(</span><span class="n">flags</span><span class="p">,</span> <span class="n">values</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#compress_in_place"><code>compress_in_place</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -16521,7 +16634,7 @@ is consumed -- it holds the flags' inclusive scan on return.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Dense copy of <code>src</code> gathered along its first axis by <code>indices</code> (<code>numpy.take</code>).</p>
 <p>Warp's <code>src[indices]</code> fancy indexing yields a <code>warp.indexedarray</code> view; this
 materializes a contiguous <code>warp.array</code> (performing the copy) so callers get a real
@@ -16695,7 +16808,8 @@ same <code>dtype</code> as <code>src</code>: <code>out</code> when given. Empty 
 <span class="n">rows</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span> <span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="p">[</span><span class="mi">4</span><span class="p">,</span> <span class="mi">5</span><span class="p">],</span> <span class="p">[</span><span class="mi">6</span><span class="p">,</span> <span class="mi">7</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">indices</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[6, 7], [0, 1], [6, 7]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#gather"><code>gather</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -16919,7 +17033,7 @@ same <code>dtype</code> as <code>src</code>: <code>out</code> when given. Empty 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Element-wise dtype conversion, shape and rank preserved (<code>numpy.ndarray.astype</code>).</p>
 <p>The Python-scope counterpart of <code>wp.cast</code>, which exists only inside a kernel. Allocates a
 buffer of <code>values</code>' shape on <code>values</code>' device and fills it with
@@ -17054,7 +17168,8 @@ contiguous table, as <a class="autorefs autorefs-internal" title="hash_rows" hre
 <span class="n">values</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.5</span><span class="p">,</span> <span class="o">-</span><span class="mf">2.5</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, -2, 3]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#astype"><code>astype</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -17192,7 +17307,7 @@ contiguous table, as <a class="autorefs autorefs-internal" title="hash_rows" hre
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Copy <code>src</code> into <code>dst</code>, converting each element to <code>dst</code>'s dtype (<code>numpy.copyto</code>).</p>
 <p>A matching dtype is a plain copy. Otherwise every element is converted as <code>wp.cast</code> would at
 kernel scope, through a concrete kernel built once per dtype pair -- never through
@@ -17308,7 +17423,8 @@ contiguous, since the rank-2 conversion flattens.</p>
 <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">copyto</span><span class="p">(</span><span class="n">destination</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.9</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">0.5</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">destination</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 2, 0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#copyto"><code>copyto</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -17458,7 +17574,7 @@ contiguous, since the rank-2 conversion flattens.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Exclusive upper bound on an index buffer's values, as <code>max(indices) + 1</code>.</p>
 <p>For a face or edge buffer this is the vertex count, and it follows libigl's
 <code>F.maxCoeff() + 1</code> convention: one past the largest referenced index, so a mesh with trailing
@@ -17584,7 +17700,8 @@ half of that check can ever fire. Pass this instead and the packing's <code>vali
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">index_bound</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">require_non_negative</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>  <span class="c1"># 8</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#index_bound"><code>index_bound</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -17739,7 +17856,7 @@ half of that check can ever fire. Pass this instead and the packing's <code>vali
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Boolean membership mask of length <code>n</code> marking each value in <code>indices</code> as <code>True</code>.</p>
 <p>Wraps the <code>mark_membership_mask</code> scatter kernel: every <code>indices[i]</code> sets
 <code>out_mask[indices[i]] = True</code>. The inverse of <a class="autorefs autorefs-internal" title="flatnonzero" href="./#ordito.array.flatnonzero"><code>flatnonzero</code></a>.</p>
@@ -17847,7 +17964,8 @@ half of that check can ever fire. Pass this instead and the packing's <code>vali
 <span class="nb">print</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [False, True, False, True, False]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">mask</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 3]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>indices_to_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -17975,7 +18093,7 @@ half of that check can ever fire. Pass this instead and the packing's <code>vali
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Compact index map over the <code>True</code> entries of a boolean mask, plus their count.</p>
 <p>Not <a class="autorefs autorefs-internal" title="flatnonzero" href="./#ordito.array.flatnonzero"><code>flatnonzero</code></a>, though the two come from the same scan:
 <code>flatnonzero</code> returns <em>which</em> elements are selected (length <code>count</code>, values are positions
@@ -18083,7 +18201,8 @@ unselected entries 1 and 4 are renumbered 0 and 1:</p>
 <span class="n">ranks</span><span class="p">,</span> <span class="n">count</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">mask_to_compact_ranks</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">invert</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">ranks</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="n">count</span><span class="p">)</span>  <span class="c1"># [0, 0, 1, 1, 1] 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#mask_to_compact_ranks"><code>mask_to_compact_ranks</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -18245,7 +18364,7 @@ unselected entries 1 and 4 are renumbered 0 and 1:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return each word's inclusive count of set bits over a <code>uint32</code> bitmask.</p>
 <p>The rank table of a bitmask stored 32 flags to a word: <code>ranks[w]</code> is the number of set bits
 in <code>words[0 : w + 1]</code>, so the last entry is the population, the set bits before position
@@ -18375,7 +18494,8 @@ one.</p>
 <span class="n">words</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mb">0b1011</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mb">0b100</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">uint32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">bit_ranks</span><span class="p">(</span><span class="n">words</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [3, 3, 4]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#bit_ranks"><code>bit_ranks</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -18527,7 +18647,7 @@ one.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Total-terminated exclusive prefix sum of <code>counts</code>, plus their total.</p>
 <p>The CSR-building step that turns per-element counts into row starts. Done in <strong>one</strong> scan pass
 and one 4-byte host read: the scan runs <em>inclusive</em> into the tail of an <code>n + 1</code> buffer whose
@@ -18629,7 +18749,8 @@ payload from <code>3 * n_faces</code> and would gain a synchronization they curr
 <span class="n">offsets</span><span class="p">,</span> <span class="n">total</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">counts_to_offsets</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="n">total</span><span class="p">)</span>  <span class="c1"># [0, 2, 2, 5] 5</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#counts_to_offsets"><code>counts_to_offsets</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -18795,7 +18916,7 @@ payload from <code>3 * n_faces</code> and would gain a synchronization they curr
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Remap an index buffer through a lookup table, passing negative (sentinel) entries through.</p>
 <p>Not a plain <a class="autorefs autorefs-internal" title="gather" href="./#ordito.array.gather"><code>gather</code></a>: the <code>-1</code> slots that mark padded or removed
 entries in an index buffer must survive the remap unchanged, where a gather would read out of
@@ -18913,7 +19034,8 @@ for non-negative <code>indices[i]</code>, and <code>out[i] = indices[i]</code> o
 <span class="n">remap</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">10</span><span class="p">,</span> <span class="mi">11</span><span class="p">,</span> <span class="mi">12</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">remap_indices</span><span class="p">(</span><span class="n">indices</span><span class="p">,</span> <span class="n">remap</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [12, -1, 10]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>remap_indices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -19053,7 +19175,7 @@ for non-negative <code>indices[i]</code>, and <code>out[i] = indices[i]</code> o
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Trim atomic-append output buffers to the number of elements actually written.</p>
 <p>A kernel that emits an unpredictable number of results cannot size its output ahead of
 time. The usual pattern is to over-allocate the output buffers to a safe upper bound and
@@ -19165,7 +19287,8 @@ its buffer's device.</p>
 <span class="n">n_out</span><span class="p">,</span> <span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">points</span><span class="p">)</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">trim_to_count</span><span class="p">(</span><span class="n">counter</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">points</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">n_out</span><span class="p">,</span> <span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="n">points</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># 2 [7, 9] (2,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>trim_to_count</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -19313,7 +19436,7 @@ its buffer's device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Reinterpret an array's underlying bits as a same-width signed integer dtype.</p>
 <p>32-bit-or-narrower dtypes (<code>wp.int32</code>, <code>wp.uint32</code>, <code>wp.float32</code>, and narrower) are
 reinterpreted as <code>wp.int32</code>; wider dtypes (<code>wp.int64</code>, <code>wp.uint64</code>, <code>wp.float64</code>) as
@@ -19410,7 +19533,8 @@ copy on <code>data.device</code>.</p>
 <span class="n">bits</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">bitcast_to_int</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">0.0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">bits</span><span class="o">.</span><span class="n">dtype</span> <span class="ow">is</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">bits</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># True [1065353216, -2147483648]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>bitcast_to_int</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -19606,7 +19730,7 @@ copy on <code>data.device</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Inverse of <a class="autorefs autorefs-internal" title="bitcast_to_int" href="./#ordito.array.bitcast_to_int"><code>bitcast_to_int</code></a>: recover the original dtype.</p>
 <p>Reinterprets (same-width) or upcasts-then-reinterprets (narrower target) the bits produced
 by <code>bitcast_to_int</code> back into <code>dtype</code>.</p>
@@ -19714,7 +19838,8 @@ tail is left uninitialized.</p>
 <span class="n">bits</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">bitcast_to_int</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">0.0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">bitcast_from_int</span><span class="p">(</span><span class="n">bits</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, -0.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/array/#without-a-reference"><code>bitcast_from_int</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -19938,7 +20063,7 @@ tail is left uninitialized.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

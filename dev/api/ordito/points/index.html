@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.points API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7643,7 +7730,7 @@ angle between two <code>wp.vec3</code> arrays, geometry rather than array struct
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7666,7 +7753,7 @@ angle between two <code>wp.vec3</code> arrays, geometry rather than array struct
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7689,7 +7776,7 @@ angle between two <code>wp.vec3</code> arrays, geometry rather than array struct
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7714,7 +7801,7 @@ angle between two <code>wp.vec3</code> arrays, geometry rather than array struct
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Signed perpendicular distance of each point to a plane.</p>
 <p>The sign follows <code>plane_normal</code>: positive on the side it points to, negative on the other,
 zero on the plane. An unsigned distance is <code>wp.map(wp.abs, ...)</code> over the result.</p>
@@ -7819,7 +7906,8 @@ distance is normalized by its magnitude.</p>
 <span class="n">distances</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">point_plane_distance</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">normal</span><span class="p">,</span> <span class="n">origin</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">distances</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2.0, -1.5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#point_plane_distance"><code>point_plane_distance</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -7947,7 +8035,7 @@ distance is normalized by its magnitude.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag the points strictly on the normal's side of a plane.</p>
 <p>The unbounded selection primitive: one plane cuts space in two and this is the half the normal
 points into. Composes into a convex region by intersecting several masks, which is what makes it
@@ -8071,7 +8159,8 @@ the plane.</p>
 <span class="n">kept</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">upper</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">kept</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (162,) (73,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#half_space_mask"><code>half_space_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -8233,7 +8322,7 @@ the plane.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Mean position <code>sum(points) / n</code> as a <code>(1,)</code> device <code>wp.vec3</code> array.</p>
 
 
@@ -8300,7 +8389,8 @@ All-zeros when <code>points</code> is empty.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">center</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (1,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">center</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># [1. 2. 3.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#centroid"><code>centroid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8382,7 +8472,7 @@ All-zeros when <code>points</code> is empty.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Uncentered Gram (scatter) matrix <code>G = sum_k outer(x_k, x_k)</code>.</p>
 
 
@@ -8451,7 +8541,8 @@ All-zeros when <code>points</code> is empty.</p>
 <span class="n">gram</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">gram_matrix</span><span class="p">(</span><span class="n">points</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">gram</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">diagonal</span><span class="p">())</span>  <span class="c1"># [1. 4. 0.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#without-a-reference"><code>gram_matrix</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8543,7 +8634,7 @@ All-zeros when <code>points</code> is empty.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Major axis of a point set, weighted across all three singular directions.</p>
 <p>The result is <code>normalize(S @ V)</code> over the SVD of the <strong>uncentered</strong> point matrix -- a sum of
 all three right singular vectors weighted by their singular values. It is <strong>not</strong> the first
@@ -8638,7 +8729,8 @@ moderate cloud.</p>
 <span class="n">axis</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">fit_line</span><span class="p">(</span><span class="n">points</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">axis</span><span class="p">)),</span> <span class="mi">3</span><span class="p">))</span>  <span class="c1"># [0.333 0.667 0.667]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#fit_line"><code>fit_line</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8878,7 +8970,7 @@ moderate cloud.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Centered scatter matrix <code>C = sum_k outer(x_k - mu, x_k - mu)</code> (no <code>1/n</code>).</p>
 <p>Centering happens inside the outer-product loop (rather than via the
 <code>sum(x x^T) - n mu mu^T</code> identity) to avoid float32 catastrophic
@@ -8990,7 +9082,8 @@ cancellation.</p>
 <span class="n">scatter</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">centered_covariance</span><span class="p">(</span><span class="n">points</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">scatter</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">])</span>  <span class="c1"># 8.0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#without-a-reference"><code>centered_covariance</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9112,7 +9205,7 @@ cancellation.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fit a plane to a point set using SVD.</p>
 <p>The plane origin is the centroid of the points and the normal is the
 singular vector with the smallest singular value of the centered
@@ -9195,7 +9288,8 @@ point takes. <a class="autorefs autorefs-external" href="https://trimesh.org/tri
 <span class="n">normal</span><span class="p">,</span> <span class="n">origin</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">fit_plane</span><span class="p">(</span><span class="n">vertices</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">abs</span><span class="p">(</span><span class="n">normal</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#fit_plane"><code>fit_plane</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -9337,7 +9431,7 @@ point takes. <a class="autorefs autorefs-external" href="https://trimesh.org/tri
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Right-handed orthonormal basis <code>(u, v)</code> spanning the plane with the given <code>normal</code>.</p>
 
 
@@ -9406,7 +9500,8 @@ point takes. <a class="autorefs autorefs-external" href="https://trimesh.org/tri
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">wp</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">u</span><span class="p">,</span><span class="w"> </span><span class="n">v</span><span class="p">)</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.000</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">cross</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">v</span><span class="p">))</span>  <span class="c1"># [0.0, 0.0, 1.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#without-a-reference"><code>plane_basis</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9526,7 +9621,7 @@ point takes. <a class="autorefs autorefs-external" href="https://trimesh.org/tri
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sample covariance matrix <code>(1 / (n - ddof)) sum_k outer(x_k - mu, x_k - mu)</code>.</p>
 <p>Matches <code>numpy.cov(points.T, ddof=ddof)</code> for the default <code>ddof=1</code>.</p>
 
@@ -9633,7 +9728,8 @@ point takes. <a class="autorefs autorefs-external" href="https://trimesh.org/tri
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">covariance</span><span class="p">(</span><span class="n">points</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">])</span>  <span class="c1"># 4.0</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">covariance</span><span class="p">(</span><span class="n">points</span><span class="p">,</span><span class="w"> </span><span class="n">ddof</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 2.6667</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#covariance"><code>covariance</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9741,7 +9837,7 @@ point takes. <a class="autorefs autorefs-external" href="https://trimesh.org/tri
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Principal frame of a point cloud: its three axes, spreads and centroid.</p>
 <p>The eigenvectors of the centred covariance, ordered widest first, as the <strong>rows</strong> of a proper
 rotation -- so <code>rotation * (p - centroid)</code> are the coordinates of <code>p</code> in the principal
@@ -9854,7 +9950,8 @@ eigendecomposition fixes.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">rotation</span><span class="p">[</span><span class="mi">0</span><span class="p">]))</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>  <span class="c1"># [1. 0. 0.]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">eigenvalues</span><span class="p">)</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>  <span class="c1"># [32.  8.  2.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#principal_axes"><code>principal_axes</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -10023,7 +10120,7 @@ eigendecomposition fixes.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Estimate per-point normals by PCA over each point's neighbourhood.</p>
 <p>Each normal is the eigenvector of the smallest eigenvalue of the local
 covariance matrix accumulated over the point's neighbours — the standard
@@ -10232,7 +10329,8 @@ neighbours bulge to; <code>orientation="centroid"</code> points them outward alo
 <span class="n">outward</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">estimate_normals</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">neighbor_idx</span><span class="p">,</span> <span class="n">orientation</span><span class="o">=</span><span class="s2">"centroid"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">((</span><span class="n">outward</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">*</span> <span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">min</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mf">0.99</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#estimate_normals_knn"><code>estimate_normals_knn</code></a>, <a href="../../../benchmarks/points/#without-a-reference"><code>estimate_normals</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 20 places</summary>
@@ -10544,7 +10642,7 @@ neighbours bulge to; <code>orientation="centroid"</code> points them outward alo
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Orient normals consistently by propagating along a minimum spanning tree of the neighbourhood.</p>
 <p>Hoppe et al.'s propagation, as Open3D's <code>orient_normals_consistent_tangent_plane</code> runs it:
 the neighbour table is a graph whose edge <code>(i, j)</code> weighs <code>1 - |n_i . n_j|</code>, so nearly
@@ -10709,7 +10807,8 @@ all face one side (the outside, since the lowest point faces <code>-z</code>):</
 <span class="n">ring</span> <span class="o">=</span> <span class="n">v</span> <span class="o">-</span> <span class="mf">1.0</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">c_</span><span class="p">[</span><span class="n">v</span><span class="p">[:,</span> <span class="p">:</span><span class="mi">2</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">v</span><span class="p">))]</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">v</span><span class="p">[:,</span> <span class="p">:</span><span class="mi">2</span><span class="p">],</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)[:,</span> <span class="kc">None</span><span class="p">]</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(((</span><span class="n">oriented</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">*</span> <span class="n">ring</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#orient_normals"><code>orient_normals</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -11051,7 +11150,7 @@ all face one side (the outside, since the lowest point faces <code>-z</code>):</
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Smooth point normals by averaging each over its neighbourhood, sign-aligned to its own.</p>
 <p>Each pass replaces a normal by the normalized sum of its row's normals, each first turned to
 the side of the point's own (a neighbour whose dot with it is not positive is subtracted), so
@@ -11207,7 +11306,8 @@ self-query holds each point itself, which counts (MeshLab's <code>k</code> is th
 <span class="n">smoothed</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">smooth_normals</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">noisy</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">),</span> <span class="n">neighbor_idx</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">smoothed</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">min</span><span class="p">()</span> <span class="o">&gt;</span> <span class="n">noisy</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">min</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#smooth_normals"><code>smooth_normals</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -11380,7 +11480,7 @@ self-query holds each point itself, which counts (MeshLab's <code>k</code> is th
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Smooth a point cloud by Laplacian (or Taubin) steps over a fixed neighbour table.</p>
 <p>Each step moves every point <code>factor</code> of the way to the mean of its row's other entries,
 <code>p + factor * (mean - p)</code>, all points at once. Given <code>mu</code> (negative, <code>|mu|</code> a little
@@ -11569,7 +11669,8 @@ Open3D's <code>knn=k</code>. A point with no other entry stays where it is.</p>
 <span class="n">smoothed</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">smooth_points</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">neighbor_idx</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="n">mu</span><span class="o">=-</span><span class="mf">0.53</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">smoothed</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">])</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">cloud</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">])</span><span class="o">.</span><span class="n">mean</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#smooth_points"><code>smooth_points</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -11767,7 +11868,7 @@ Open3D's <code>knn=k</code>. A point with no other entry stays where it is.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Project each point onto the plane fitted to its neighbourhood, a moving-least-squares smoothing.</p>
 <p>Each row of the neighbour table is weighted by <code>exp(-d**2 / radius**2)</code> for its distance
 <code>d</code> from the point (every entry equally when <code>radius</code> is <code>None</code>); the point moves onto
@@ -11937,7 +12038,8 @@ point did not move. Open3D orients its normals afterwards by
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">smoothed</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">2</span><span class="p">])</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">cloud</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">])</span><span class="o">.</span><span class="n">mean</span><span class="p">()))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">normals</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">2</span><span class="p">])</span><span class="o">.</span><span class="n">min</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mf">0.9</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#smooth_points_mls"><code>smooth_points_mls</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -12149,7 +12251,7 @@ point did not move. Open3D orients its normals afterwards by
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Smooth a point cloud by a bilateral filter: a neighbourhood average that spares sharp features.</p>
 <p>Each point moves to the weighted centroid of its row, an entry at distance <code>d</code> and height
 <code>h</code> above the point's tangent plane weighted by
@@ -12338,7 +12440,8 @@ have one entry or row per point.</p>
 <span class="n">smoothed</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">smooth_points_bilateral</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">normals</span><span class="p">,</span> <span class="n">neighbor_idx</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">,</span> <span class="mf">0.05</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">smoothed</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">2</span><span class="p">])</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">0.7</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">cloud</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">])</span><span class="o">.</span><span class="n">mean</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#smooth_points_bilateral"><code>smooth_points_bilateral</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -12554,7 +12657,7 @@ have one entry or row per point.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Covariance matrix of each point's neighbourhood.</p>
 <p>The population covariance (divided by the count, not the count less one) of the positions in
 each row of the neighbour table, the point itself counted where the table holds it -- Open3D's
@@ -12692,7 +12795,8 @@ with fewer than three valid entries spans no plane and gets the identity, as Ope
 <span class="n">covariances</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">point_covariances</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">neighbor_idx</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">covariances</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">covariances</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">,</span> <span class="p">:])</span><span class="o">.</span><span class="n">max</span><span class="p">()))</span>  <span class="c1"># (200, 3, 3) 0.0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#point_covariances"><code>point_covariances</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -12866,7 +12970,7 @@ with fewer than three valid entries spans no plane and gets the identity, as Ope
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Local principal frame of each point's neighbourhood, with its spreads.</p>
 <p>The eigenvectors of <a class="autorefs autorefs-internal" title="point_covariances" href="./#ordito.points.point_covariances"><code>point_covariances</code></a>, as the rows of a
 proper rotation widest first -- <a class="autorefs autorefs-internal" title="principal_axes" href="./#ordito.points.principal_axes"><code>principal_axes</code></a>' layout, so
@@ -13018,7 +13122,8 @@ The smallest over the sum is the surface variation, a curvature proxy.</p>
 <span class="n">radial</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">((</span><span class="n">frames</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">2</span><span class="p">]</span> <span class="o">*</span> <span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">radial</span><span class="o">.</span><span class="n">min</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mf">0.99</span><span class="p">),</span> <span class="nb">bool</span><span class="p">((</span><span class="n">np</span><span class="o">.</span><span class="n">diff</span><span class="p">(</span><span class="n">eigenvalues</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()))</span>  <span class="c1"># True True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#point_frames"><code>point_frames</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -13210,7 +13315,7 @@ The smallest over the sum is the surface variation, a curvature proxy.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Each point's star in the Delaunay triangulation of its neighbourhood, as one triangle buffer.</p>
 <p>The neighbours of each point are projected onto its tangent plane, sorted by angle about it,
 and thinned to its one-ring in their planar Delaunay triangulation; the star is the triangles
@@ -13417,7 +13522,8 @@ icosphere:</p>
 <span class="n">counts</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">bincount</span><span class="p">(</span><span class="n">faces</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">minlength</span><span class="o">=</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">min</span><span class="p">()),</span> <span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">max</span><span class="p">()))</span>  <span class="c1"># 5 6</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#local_triangulation"><code>local_triangulation</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -13774,7 +13880,7 @@ icosphere:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag points on the boundary of a sampled surface, by the angular gap among their neighbours.</p>
 <p>Each point's neighbours are projected into the plane of its normal, and the point is on the
 boundary when some angular gap between consecutive neighbours (the wrap-around included)
@@ -13945,7 +14051,8 @@ in degrees there.</p>
 <span class="n">mask</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">point_boundary_mask</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">normals</span><span class="p">,</span> <span class="n">neighbor_idx</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 36</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#point_boundary_mask"><code>point_boundary_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -14138,7 +14245,7 @@ in degrees there.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Local Outlier Probability (LoOP) of each point, in <code>[0, 1]</code>.</p>
 <p>A point is an outlier to the extent that its own neighbourhood is <em>stretched</em> relative to the
 neighbourhoods of the points in it. Following Kriegel et al., each point gets a "standard
@@ -14307,7 +14414,8 @@ scores <code>0</code>. All-zeros when the cloud has no spread at all.</p>
 <span class="n">probability</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">outlier_probability</span><span class="p">(</span><span class="n">neighbor_idx</span><span class="p">,</span> <span class="n">neighbor_distance</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">probability</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mf">0.8</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [162]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#outlier_probability"><code>outlier_probability</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -14561,7 +14669,7 @@ scores <code>0</code>. All-zeros when the cloud has no spread at all.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag points whose mean neighbour distance exceeds <code>mean + std_ratio * std</code> over the cloud.</p>
 <p>Open3D's <code>remove_statistical_outlier</code> criterion, and the cheaper cousin of
 <a class="autorefs autorefs-internal" title="outlier_probability" href="./#ordito.points.outlier_probability"><code>outlier_probability</code></a>: one global threshold on a single
@@ -14694,7 +14802,8 @@ neighbourhood is marked as an outlier, matching Open3D's <code>avg &gt; 0</code>
 <span class="n">outliers</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">statistical_outlier_mask</span><span class="p">(</span><span class="n">neighbor_distance</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">outliers</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [162]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#statistical_outlier_mask"><code>statistical_outlier_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -14926,7 +15035,7 @@ neighbourhood is marked as an outlier, matching Open3D's <code>avg &gt; 0</code>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag points with at most <code>min_neighbors</code> other points within <code>radius</code>.</p>
 <p>Open3D's <code>remove_radius_outlier</code> criterion, and the local counterpart of
 <a class="autorefs autorefs-internal" title="statistical_outlier_mask" href="./#ordito.points.statistical_outlier_mask"><code>statistical_outlier_mask</code></a>: an <em>absolute</em> density
@@ -15105,7 +15214,8 @@ handful of borderline points, and do not read that as a difference in the criter
 <span class="n">outliers</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">radius_outlier_mask</span><span class="p">(</span><span class="n">cloud</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">outliers</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [162]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#radius_outlier_mask"><code>radius_outlier_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -15383,7 +15493,7 @@ handful of borderline points, and do not read that as a difference in the criter
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag points whose cluster under <code>radius</code> holds at most <code>max_cluster_size</code> points.</p>
 <p>Two points are linked when they lie within <code>radius</code> of each other, and a cluster is a
 connected component of those links: a stray group of a few points, however dense inside,
@@ -15548,7 +15658,8 @@ Must be <code>&gt;= 1</code>.</p>
 <span class="n">outliers</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">cluster_outlier_mask</span><span class="p">(</span><span class="n">cloud</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="n">max_cluster_size</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">outliers</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [162, 163]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#cluster_outlier_mask"><code>cluster_outlier_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -15819,7 +15930,7 @@ Must be <code>&gt;= 1</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag points farther than <code>height</code> from the plane fitted to their neighbours.</p>
 <p>Each point's neighbours within <code>radius</code> (the point itself left out) are fitted with their
 least-squares plane, and the point is an outlier when it lies more than <code>height</code> from it: a
@@ -16006,7 +16117,8 @@ spikes on the other.</p>
 <span class="n">outliers</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">plane_outlier_mask</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">flat</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">),</span> <span class="mf">1.5</span><span class="p">,</span> <span class="mf">0.3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">outliers</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [55]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#plane_outlier_mask"><code>plane_outlier_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -16241,7 +16353,7 @@ spikes on the other.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag points whose normal turns more than <code>max_angle</code> from their neighbours' mean normal.</p>
 <p>The neighbours within <code>radius</code> (the point itself left out) sum their normals, and the point
 is an outlier when its own normal makes an angle above <code>max_angle</code> with that sum's
@@ -16423,7 +16535,8 @@ is always flagged.</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">outliers</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [55]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#normal_outlier_mask"><code>normal_outlier_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -16675,7 +16788,7 @@ is always flagged.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag points whose three coordinates are all finite.</p>
 <p>Open3D's <code>remove_non_finite_points</code> predicate. A single <code>NaN</code> or infinity poisons every
 reduction the point enters — a bounding box, a covariance, a BVH build — so this is the first
@@ -16760,7 +16873,8 @@ this one is named for what it selects.</p>
 <span class="n">cleaned</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">finite</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">cleaned</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (2,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#without-a-reference"><code>point_finite_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -16894,7 +17008,7 @@ this one is named for what it selects.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag every point that repeats an <strong>exactly</strong> equal position seen earlier in the cloud.</p>
 <p>Open3D's <code>remove_duplicated_points</code> rule: bit-for-bit coordinate equality, keeping the
 <em>first</em> occurrence of each distinct position. This is deliberately not
@@ -16995,7 +17109,8 @@ below <code>float32</code> resolution are one position here and two for a <code>
 <span class="nb">print</span><span class="p">(</span><span class="n">duplicates</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [False, False, True, True, True]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">-</span> <span class="n">od</span><span class="o">.</span><span class="n">reduce</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">duplicates</span><span class="p">))</span>  <span class="c1"># 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#point_duplicate_mask"><code>point_duplicate_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -17199,7 +17314,7 @@ below <code>float32</code> resolution are one position here and two for a <code>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Greedily pick <code>count</code> points, each as far as possible from those already picked.</p>
 <p>Open3D's <code>farthest_point_down_sample</code>: the classic maximin subsample, which spreads its
 output over the cloud's <em>support</em> rather than its density — so unlike
@@ -17354,7 +17469,8 @@ the rest of the sequence.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">indices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 7]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">indices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#farthest_point_sample"><code>farthest_point_sample</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -17670,7 +17786,7 @@ the rest of the sequence.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Exact convex hull of a point cloud, as outward-wound triangles over the input points.</p>
 <p>Every decision is an exact orientation sign, so the result is the true convex hull of the
 <code>float32</code> points as given -- however thin, flat or degenerate the cloud -- not one within a
@@ -17794,7 +17910,8 @@ lying exactly on a hull facet or edge are not vertices.</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">convex_hull</span><span class="p">(</span><span class="n">cloud</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 12 8</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#convex_hull"><code>convex_hull</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -17978,7 +18095,7 @@ lying exactly on a hull facet or edge are not vertices.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Approximate the convex-hull vertices of a point cloud as a boolean mask.</p>
 <p>For any direction <code>n</code>, the point maximizing <code>⟨n, p⟩</code> is a vertex of the convex hull, and the
 point minimizing it is the hull vertex farthest along <code>-n</code>. A single dot-product sweep
@@ -18143,7 +18260,8 @@ conservative.</p>
 <span class="n">mask</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">convex_subset_mask</span><span class="p">(</span><span class="n">cloud</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">mask</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, 3, 4, 5, 6, 7]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#convex_subset_mask"><code>convex_subset_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -18383,7 +18501,7 @@ conservative.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Approximate the convex-hull vertices of a point cloud as a point subset.</p>
 <p>Convenience wrapper around
 <a class="autorefs autorefs-internal" title="convex_subset_mask" href="./#ordito.points.convex_subset_mask"><code>convex_subset_mask</code></a> that returns the
@@ -18501,7 +18619,8 @@ hull vertices, and is not a conservative superset of them.</p>
 <span class="n">hull_points</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">convex_subset</span><span class="p">(</span><span class="n">cloud</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">hull_points</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (8,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#convex_subset"><code>convex_subset</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -18655,7 +18774,7 @@ hull vertices, and is not a conservative superset of them.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Conservatively discard interior points, keeping a superset of the convex-hull vertices.</p>
 <p>Unlike <a class="autorefs autorefs-internal" title="convex_subset_mask" href="./#ordito.points.convex_subset_mask"><code>convex_subset_mask</code></a>, which keeps only points it can
 <em>prove</em> are on the hull, this keeps every point it cannot prove is <em>interior</em>. The certificate
@@ -18807,7 +18926,8 @@ ill-conditioned, so nothing is certified interior and every point is kept, which
 <span class="n">mask</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">convex_superset_mask</span><span class="p">(</span><span class="n">cloud</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">mask</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span> <span class="nb">bool</span><span class="p">(</span><span class="n">mask</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]))</span>  <span class="c1"># 162 False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#convex_superset_mask"><code>convex_superset_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -19171,7 +19291,7 @@ ill-conditioned, so nothing is certified interior and every point is kept, which
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Flag the points visible from a camera location, by hidden point removal.</p>
 <p>Katz, Tal and Basri's operator (<em>Direct Visibility of Point Sets</em>, 2007), as Open3D's
 <code>hidden_point_removal</code> runs it: each point is flipped about a sphere of <code>radius</code> centred
@@ -19312,7 +19432,8 @@ side:</p>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="mf">0.4</span> <span class="o">&lt;</span> <span class="n">visible</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">0.6</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">visible</span><span class="p">,</span> <span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">min</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mf">0.0</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#point_visible_mask"><code>point_visible_mask</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -19492,7 +19613,7 @@ side:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Unsigned angle in radians between pairs of vectors.</p>
 <p>For each index <code>i</code>, computes <code>atan2(norm(cross(a[i], b[i])), dot(a[i], b[i]))</code>, which lies
 in <code>[0, pi]</code>. Matches <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.geometry.html#trimesh.geometry.vector_angle"><code>trimesh.geometry.vector_angle</code></a> on stacked pairs, and agrees with
@@ -19620,7 +19741,8 @@ accepts unnormalized vectors, and pairs where either vector is zero read <code>0
 <span class="n">angles</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">vector_angle</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">degrees</span><span class="p">(</span><span class="n">angles</span><span class="o">.</span><span class="n">numpy</span><span class="p">()),</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0.0, 90.0, 180.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#vector_angle"><code>vector_angle</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -19771,7 +19893,7 @@ accepts unnormalized vectors, and pairs where either vector is zero read <code>0
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sort points radially (by angle) around an axis and return them reordered.</p>
 <p>Points are projected onto two axes perpendicular to <code>normal</code> and ordered by
 the angle <code>atan2</code> of the projection, in <strong>descending</strong> order (matching
@@ -19919,7 +20041,8 @@ When <code>None</code>, an arbitrary perpendicular axis is used.</p>
 <span class="n">ordered</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">radial_sort</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">origin</span><span class="p">,</span> <span class="n">normal</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">ordered</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="p">:</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#radial_sort"><code>radial_sort</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -20159,7 +20282,7 @@ When <code>None</code>, an arbitrary perpendicular axis is used.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Point indices in order along a space-filling curve through the cloud's bounding box.</p>
 <p>The box is cut into a <code>1024 x 1024 x 1024</code> lattice and the points are sorted by their cell's
 index along <code>curve</code>, so points next to each other in space sit next to each other in the
@@ -20283,7 +20406,8 @@ curve, which steps along an edge each time:</p>
 <span class="c1"># [7, 6, 5, 4, 3, 2, 1, 0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">points</span><span class="o">.</span><span class="n">space_filling_order</span><span class="p">(</span><span class="n">points</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [7, 3, 1, 5, 4, 0, 2, 6]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/points/#without-a-reference"><code>space_filling_order</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -20493,7 +20617,7 @@ curve, which steps along an edge each time:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.curvature API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6655,7 +6742,7 @@ pull in vertices across a fold of the surface and corrupt the fit.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Principal curvature directions and magnitudes per vertex via quadric fitting.</p>
 <p>For each vertex a quadric surface is fitted to a sphere-neighborhood of vertices in the
 local tangent frame. The principal curvatures and directions are extracted from the
@@ -6931,7 +7018,8 @@ orthogonal:</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">pv1</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">pv2</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.51 0.51</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">((</span><span class="n">pd1</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="n">pd2</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">))</span><span class="o">.</span><span class="n">max</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/curvature/#principal_curvature"><code>principal_curvature</code></a>, <a href="../../../benchmarks/curvature/#principal_curvature_meyer"><code>principal_curvature_meyer</code></a>, <a href="../../../benchmarks/curvature/#principal_curvature_taubin"><code>principal_curvature_taubin</code></a>, <a href="../../../benchmarks/curvature/#principal_curvature_normal_cycles"><code>principal_curvature_normal_cycles</code></a>, <a href="../../../benchmarks/curvature/#principal_curvature_pyvista"><code>principal_curvature_pyvista</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 12 places</summary>
@@ -7364,7 +7452,7 @@ orthogonal:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Principal curvature directions and magnitudes per point of a cloud, by a Monge-patch fit.</p>
 <p>The point-cloud form of <a class="autorefs autorefs-internal" title="principal_curvature" href="./#ordito.curvature.principal_curvature"><code>principal_curvature</code></a>: the
 same quadric <code>w = a u^2 + b u v + c v^2 + d u + e v</code> is fitted through each point in the
@@ -7529,7 +7617,8 @@ with it, or a degenerate system) has zero directions and zero curvature values.<
 <span class="nb">print</span><span class="p">(</span><span class="n">pv1</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (2000,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">pv1</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">pv2</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.50 0.50</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/curvature/#point_principal_curvature"><code>point_principal_curvature</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -7747,7 +7836,7 @@ with it, or a degenerate system) has zero directions and zero curvature values.<
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Pointwise mean and Gaussian curvature per vertex (Meyer et al.).</p>
 <p>The discrete operators of Meyer, Desbrun, Schroder and Barr, "Discrete Differential-Geometry
 Operators for Triangulated 2-Manifolds" (2002), per unit area: the Gaussian curvature is the
@@ -7885,7 +7974,8 @@ meshes, and a vertex whose ring area is tiny (a needle's tip) amplifies rounding
 <span class="n">mean</span><span class="p">,</span> <span class="n">gaussian</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">curvature</span><span class="o">.</span><span class="n">vertex_curvatures</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">mean</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">gaussian</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.500 0.250</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/curvature/#vertex_curvatures"><code>vertex_curvatures</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -8077,7 +8167,7 @@ meshes, and a vertex whose ring area is tiny (a needle's tip) amplifies rounding
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Discrete angle defect per vertex: <code>2π</code> minus the sum of incident corner angles.</p>
 <p>For each vertex, interior angles from every triangle corner that references that vertex
 are accumulated on <code>faces.device</code>, then subtracted from a full turn. Under
@@ -8236,7 +8326,8 @@ referenced by any face have defect <code>2π</code> (empty angle sum).</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">defects</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 1.5708</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">defects</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 12.5664</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/curvature/#vertex_defects"><code>vertex_defects</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -8452,7 +8543,7 @@ referenced by any face have defect <code>2π</code> (empty angle sum).</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the discrete Gaussian curvature measure of a sphere centered at each query point.</p>
 <p>As detailed in Cohen-Steiner and Morvan, "Restricted Delaunay triangulations and
 normal cycle". This is the sum of vertex defects at all vertices within the radius
@@ -8639,7 +8730,8 @@ for each point.</p>
 <span class="n">gauss</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">curvature</span><span class="o">.</span><span class="n">discrete_gaussian_curvature</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">angles</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">gauss</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 12.5663</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/curvature/#discrete_gaussian_curvature"><code>discrete_gaussian_curvature</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -8879,7 +8971,7 @@ for each point.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the discrete mean curvature measure of a sphere centered at each query point.</p>
 <p>As detailed in Cohen-Steiner and Morvan, "Restricted Delaunay triangulations and
 normal cycle". This is the sum of edge angles contained in the sphere for each point.</p>
@@ -9086,7 +9178,8 @@ edge measures zero:</p>
 <span class="n">mean</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">curvature</span><span class="o">.</span><span class="n">discrete_mean_curvature</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">mean</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/curvature/#discrete_mean_curvature"><code>discrete_mean_curvature</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -9458,7 +9551,7 @@ edge measures zero:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Principal curvature directions and magnitudes of a moving-least-squares surface per point.</p>
 <p>The point cloud with normals defines a smooth implicit surface, and each point is projected
 onto it and given that surface's curvature there: the shape operator of the implicit's level
@@ -9643,7 +9736,8 @@ it orders its <code>K1</code> and <code>K2</code> by magnitude.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">pv1</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (2000,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">pv1</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">pv2</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.50 0.50</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/curvature/#mls_principal_curvature_apss"><code>mls_principal_curvature_apss</code></a>, <a href="../../../benchmarks/curvature/#without-a-reference"><code>mls_principal_curvature_rimls</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9997,7 +10091,7 @@ it orders its <code>K1</code> and <code>K2</code> by magnitude.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

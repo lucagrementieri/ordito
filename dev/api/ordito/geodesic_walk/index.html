@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.geodesic_walk API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6626,7 +6713,7 @@ high-curvature vertices therefore drift from geometry-central's by about the ang
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>The ways <a class="autorefs autorefs-internal" title="geodesic_path" href="./#ordito.geodesic_walk.geodesic_path"><code>geodesic_path</code></a> finds a path.</p>
 
           
@@ -6666,7 +6753,7 @@ high-curvature vertices therefore drift from geometry-central's by about the ang
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Trace a straightest geodesic from each of a batch of vertices.</p>
 <p>Each ray starts at <code>vertices[start_vertices[r]]</code> and walks in <code>directions[r]</code>, for an arc
 length equal to that direction's length <em>after projection into the vertex's tangent plane</em> — a
@@ -6928,7 +7015,8 @@ a given <code>twins</code> is not a twin table for <code>faces</code>.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 6]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>  <span class="c1"># [0.3 0.2 0. ]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/geodesic_walk/#trace_rays"><code>trace_rays</code></a>, <a href="../../../benchmarks/geodesic_walk/#trace_locality"><code>trace_locality</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -7280,7 +7368,7 @@ a given <code>twins</code> is not a twin table for <code>faces</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Trace a straightest geodesic from each of a batch of barycentric points inside faces.</p>
 <p>As <a class="autorefs autorefs-internal" title="trace_from_vertex" href="./#ordito.geodesic_walk.trace_from_vertex"><code>trace_from_vertex</code></a>, but each ray
 starts at an interior point of a known face, so no wedge search is needed. This is the form for
@@ -7505,7 +7593,8 @@ wound against each other (<a class="autorefs autorefs-internal" title="halfedge_
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_length</span><span class="p">(</span><span class="n">points</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.5000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/geodesic_walk/#trace_from_face"><code>trace_from_face</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -7757,7 +7846,7 @@ wound against each other (<a class="autorefs autorefs-internal" title="halfedge_
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Follow a per-vertex scalar field downhill from each of a batch of start vertices.</p>
 <p>The <strong>field-descent</strong> counterpart of this module's two straightest-geodesic tracers: where those
 are fixed by an initial direction, this one is fixed by a <em>field</em>, and it goes wherever that
@@ -8043,7 +8132,8 @@ corner along the diagonal and from vertex 10 along the edge:</p>
 <span class="n">paths</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">offsets</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">([</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_length</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">path</span> <span class="ow">in</span> <span class="n">paths</span><span class="p">])</span>  <span class="c1"># ['1.4142', '1.0000']</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/geodesic_walk/#descend_field"><code>descend_field</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8394,7 +8484,7 @@ corner along the diagonal and from vertex 10 along the edge:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Trace a path across the surface from each target vertex back to a source set.</p>
 <p>The <strong>point-to-point</strong> geodesic, as against this module's straightest walks and
 <a class="autorefs autorefs-internal" title="heat_geodesic" href="../heat/#ordito.heat.heat_geodesic"><code>heat_geodesic</code></a>'s distance <em>field</em>. <code>method</code> picks how:</p>
@@ -8718,7 +8808,8 @@ method's descent:</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_length</span><span class="p">(</span><span class="n">points</span><span class="p">)</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 3.133</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/geodesic_walk/#geodesic_path"><code>geodesic_path</code></a>, <a href="../../../benchmarks/geodesic_walk/#geodesic_path_potpourri3d"><code>geodesic_path_potpourri3d</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -9150,7 +9241,7 @@ method's descent:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Shorten closed edge loops within their homotopy class, keeping them on mesh edges.</p>
 <p>Takes exactly what <a class="autorefs autorefs-internal" title="homology_generators" href="../homology/#ordito.homology.homology_generators"><code>homology_generators</code></a> returns -- a
 list of vertex-index cycles -- and returns cycles of the same kind, shorter. The loops a
@@ -9424,7 +9515,8 @@ vertex whose faces do not form one fan; or if a given <code>twins</code> is not 
 <span class="n">length</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">ring</span> <span class="o">-</span> <span class="n">np</span><span class="o">.</span><span class="n">roll</span><span class="p">(</span><span class="n">ring</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">loop</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">length</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 16 12.486</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/geodesic_walk/#shorten_loop"><code>shorten_loop</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -9741,7 +9833,7 @@ vertex whose faces do not form one fan; or if a given <code>twins</code> is not 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Shorten packed closed edge loops within their homotopy class, keeping them on mesh edges.</p>
 <p>The packed form of <a class="autorefs autorefs-internal" title="shorten_loop" href="./#ordito.geodesic_walk.shorten_loop"><code>shorten_loop</code></a>, which is this plus a
 pack of its input and a split of its output: the loops arrive and leave as one buffer and its
@@ -10011,7 +10103,8 @@ all on one device.</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">loop_offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 16]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/geodesic_walk/#without-a-reference"><code>shorten_loop_with_offsets</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10417,7 +10510,7 @@ all on one device.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

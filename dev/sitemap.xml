@@ -196,6 +196,9 @@
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/bounds/</loc>
       </url>
       <url>
+        <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/cholesky/</loc>
+      </url>
+      <url>
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/clustering/</loc>
       </url>
       <url>
@@ -214,6 +217,9 @@
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/energies/</loc>
       </url>
       <url>
+        <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/equality/</loc>
+      </url>
+      <url>
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/geodesic_walk/</loc>
       </url>
       <url>
@@ -221,6 +227,9 @@
       </url>
       <url>
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/grouping/</loc>
+      </url>
+      <url>
+        <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/halfedge/</loc>
       </url>
       <url>
         <loc>https://lucagrementieri.github.io/ordito/dev/benchmarks/heat/</loc>

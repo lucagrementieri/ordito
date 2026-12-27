@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.grouping API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6751,7 +6838,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Used by 1 place</summary>
@@ -6778,7 +6865,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return index groups of exactly <code>length</code> entries that share the same value.</p>
 <p><code>values</code> are radix-sorted with their original indices; each output row lists
 <code>length</code> indices whose corresponding entries are equal and form a run of
@@ -6878,7 +6965,8 @@ groups found. Empty when no run has exactly <code>length</code> equal neighbors.
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">grouping</span><span class="o">.</span><span class="n">group</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[1, 4]]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">grouping</span><span class="o">.</span><span class="n">group</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 2, 5]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#group"><code>group</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -7038,7 +7126,7 @@ groups found. Empty when no run has exactly <code>length</code> equal neighbors.
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return index groups of exactly <code>length</code> rows that are identical.</p>
 <p>Each row is hashed with <a class="autorefs autorefs-internal" title="hash_indices_rows" href="./#ordito.grouping.hash_indices_rows"><code>hash_indices_rows</code></a>, then
 <a class="autorefs autorefs-internal" title="group" href="./#ordito.grouping.group"><code>group</code></a> finds runs of <code>length</code> equal keys in sorted order. For
@@ -7182,7 +7270,8 @@ than two columns. See the warning there before using it.</p>
 <span class="n">rows</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="p">[</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">grouping</span><span class="o">.</span><span class="n">group_int_rows</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 2]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#group_int_rows"><code>group_int_rows</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -7392,7 +7481,7 @@ than two columns. See the warning there before using it.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Find sorted unique elements of a 1D Warp array (<code>numpy.unique</code> subset).</p>
 <p>Uses an open-addressing hash table: O(n) inserts plus an O(n_unique log n_unique) sort of only
 the unique values.</p>
@@ -7570,7 +7659,8 @@ given for a floating-point <code>data</code>.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">inverse</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2, 0, 1, 2, 0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2, 1, 2]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#without-a-reference"><code>unique_1d</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -7824,7 +7914,7 @@ given for a floating-point <code>data</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Occurrence count of every distinct 64-bit key, in no particular order.</p>
 <p>The counting half of <a class="autorefs autorefs-internal" title="unique_1d" href="./#ordito.grouping.unique_1d"><code>unique_1d</code></a>'s hash table, handed back as
 the table itself: one slot per table entry, holding how many keys landed in it, and zero for
@@ -7904,7 +7994,8 @@ unspecified.</p>
 <span class="n">counts</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">grouping</span><span class="o">.</span><span class="n">hashed_occurrence_counts</span><span class="p">(</span><span class="n">keys</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">count</span> <span class="k">for</span> <span class="n">count</span> <span class="ow">in</span> <span class="n">counts</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span> <span class="k">if</span> <span class="n">count</span><span class="p">))</span>  <span class="c1"># [1, 3]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#without-a-reference"><code>hashed_occurrence_counts</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -8107,7 +8198,7 @@ unspecified.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Find unique rows of a 2D Warp array (<code>numpy.unique</code> along axis 0).</p>
 <p>Each row is hashed with <a class="autorefs autorefs-internal" title="hash_rows" href="./#ordito.grouping.hash_rows"><code>hash_rows</code></a>, then deduplicated via the
 same open-addressing hash table as <a class="autorefs autorefs-internal" title="unique_1d" href="./#ordito.grouping.unique_1d"><code>unique_1d</code></a>. Unique rows are
@@ -8264,7 +8355,8 @@ output. <code>return_index</code> is not supported.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">inverse</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#unique_rows"><code>unique_rows</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -8560,7 +8652,7 @@ output. <code>return_index</code> is not supported.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Find unique triangular faces up to vertex permutation (orientation-agnostic).</p>
 <p>Two faces are equal when they share the same three vertices regardless of order. Each
 face's indices are sorted before deduplication; the representative returned for a class is
@@ -8704,7 +8796,8 @@ index.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">unique</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, 1, 2, 3]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">inverse</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#unique_faces"><code>unique_faces</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8916,7 +9009,7 @@ index.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Index of the first element of each equivalence class in an <code>inverse</code> map.</p>
 <p>The representative-picking half of every deduplication in this package: given the
 <code>inverse</code> that <code>unique_1d</code> / <code>unique_rows</code> return, produce for each class the smallest
@@ -9018,7 +9111,8 @@ no member (only reachable when <code>n_unique</code> is passed too large) holds 
 <span class="n">first</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">grouping</span><span class="o">.</span><span class="n">first_occurrence_indices</span><span class="p">(</span><span class="n">inverse</span><span class="p">,</span> <span class="n">n_unique</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">first</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, 2, 0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#without-a-reference"><code>first_occurrence_indices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9171,7 +9265,7 @@ no member (only reachable when <code>n_unique</code> is passed too large) holds 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Pack each row of a 2D or <code>wp.vec3</code> array into a single <code>uint64</code> key.</p>
 <p>Dispatches to <a class="autorefs autorefs-internal" title="hash_vector_rows" href="./#ordito.grouping.hash_vector_rows"><code>hash_vector_rows</code></a> for <code>wp.vec3</code>
 (including <code>float32</code> arrays with width 3) or
@@ -9275,7 +9369,8 @@ no member (only reachable when <code>n_unique</code> is passed too large) holds 
 <span class="n">keys</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">grouping</span><span class="o">.</span><span class="n">hash_rows</span><span class="p">(</span><span class="n">rows</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">keys</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">keys</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">keys</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">keys</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>  <span class="c1"># True False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#without-a-reference"><code>hash_rows</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9409,7 +9504,7 @@ no member (only reachable when <code>n_unique</code> is passed too large) holds 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Pack each <code>wp.vec3</code> row into a single <code>uint64</code> key.</p>
 <p>Two schemes, selected by <code>epsilon</code>:</p>
 <ul>
@@ -9558,7 +9653,8 @@ exact cell identity. The relative scheme additionally:</p>
 <span class="n">keys</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">grouping</span><span class="o">.</span><span class="n">hash_vector_rows</span><span class="p">(</span><span class="n">points</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">keys</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">keys</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>  <span class="c1"># False</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#without-a-reference"><code>hash_vector_rows</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9823,7 +9919,7 @@ exact cell identity. The relative scheme additionally:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Pack each row of non-negative <code>int32</code> values into a single <code>uint64</code> key.</p>
 <p>Each row is treated as digits in base <code>max_index</code> (or <code>max(data)+1</code> when
 <code>max_index</code> is omitted) and combined into one integer key per row. A global
@@ -10008,7 +10104,8 @@ not validated: raising would reject meshes that group correctly in practice.</p>
 <span class="n">rows</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">grouping</span><span class="o">.</span><span class="n">hash_indices_rows</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [7, 5, 7]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#without-a-reference"><code>hash_indices_rows</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -10240,7 +10337,7 @@ not validated: raising would reject meshes that group correctly in practice.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sorted packed keys of an undirected edge set, for binary-search membership testing.</p>
 <p>Each row packs to the same key regardless of which endpoint comes first, so a halfedge's own
 <code>(origin, destination)</code> key -- built the same way from either order -- can be tested for
@@ -10335,7 +10432,8 @@ was given in.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">keys</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [3, 6, 7]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">reversed_keys</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [6]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/grouping/#without-a-reference"><code>sorted_undirected_edge_keys</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -10543,7 +10641,7 @@ was given in.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

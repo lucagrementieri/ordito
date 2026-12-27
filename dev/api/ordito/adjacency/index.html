@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.adjacency API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6732,7 +6819,7 @@ whole-graph answer: face-level connected components over the same adjacency.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Face index pairs that share an undirected mesh edge.</p>
 <p>Each output row lists two face indices whose triangles share an edge (vertex
 pair). On a closed manifold mesh every interior edge appears exactly twice in
@@ -6912,7 +6999,8 @@ edges joins two faces, so there are 18 rows:</p>
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">adjacency</span><span class="o">.</span><span class="n">face_adjacency</span><span class="p">(</span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (18, 2)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/adjacency/#face_adjacency"><code>face_adjacency</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 25 places</summary>
@@ -7199,7 +7287,7 @@ edges joins two faces, so there are 18 rows:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Raise unless a precomputed face-adjacency pair is either wholly given or wholly omitted.</p>
 <p>The contract behind every <code>face_adjacency=</code> / <code>face_adjacency_edges=</code> keyword in the
 package: the two tables are row-aligned halves of one answer and are useless apart, so a
@@ -7492,7 +7580,7 @@ goes the other way round -- below the guard -- because on an empty mesh
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Incidence CSR of the faces touching each vertex, as <code>(vertex_faces, offsets)</code>.</p>
 <p>Row <code>v</code> is <code>vertex_faces[offsets[v] : offsets[v + 1]]</code> and lists every face that references
 vertex <code>v</code>, once per reference. <code>offsets</code> has length <code>n_vertices + 1</code>, so its last entry
@@ -7612,7 +7700,8 @@ the same on every run; otherwise the order within a row is arbitrary.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 3, 5, 6]</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">vertex_faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">1</span><span class="p">]</span> <span class="p">:</span> <span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">2</span><span class="p">]]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>  <span class="c1"># [0, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/adjacency/#vertex_face_adjacency"><code>vertex_face_adjacency</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 14 places</summary>
@@ -7858,7 +7947,7 @@ the same on every run; otherwise the order within a row is arbitrary.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><a class="autorefs autorefs-internal" title="vertex_face_adjacency" href="./#ordito.adjacency.vertex_face_adjacency"><code>vertex_face_adjacency</code></a> from counts already taken.</p>
 <p>The second half of that function, for a caller whose own kernel visits every corner in a pass
 it makes anyway and counts each vertex's corners there: the corner histogram is the one launch
@@ -7989,7 +8078,8 @@ corners in <code>faces</code>.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 3, 5, 6]</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">vertex_faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">1</span><span class="p">]</span> <span class="p">:</span> <span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">2</span><span class="p">]]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>  <span class="c1"># [0, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/adjacency/#without-a-reference"><code>vertex_face_adjacency_from_counts</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8205,7 +8295,7 @@ corners in <code>faces</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Vertex on each adjacent face that is not on their shared edge.</p>
 <p>For each row of <code>face_adjacency</code>, column 0 is the unshared vertex index on
 the first face and column 1 on the second face. When a face does not have
@@ -8398,7 +8488,8 @@ second:</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">adjacency</span><span class="o">.</span><span class="n">face_adjacency_unshared</span><span class="p">(</span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 3]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/adjacency/#face_adjacency_unshared"><code>face_adjacency_unshared</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -8657,7 +8748,7 @@ second:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Unsigned angle in radians between each pair of adjacent faces.</p>
 <p>For each row of <code>face_adjacency</code>, the angle is computed from the two
 corresponding face normals (unit vectors). Pair it with
@@ -8825,7 +8916,8 @@ a side meet at a right angle:</p>
 <span class="n">degrees</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">degrees</span><span class="p">(</span><span class="n">angles</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">((</span><span class="n">degrees</span> <span class="o">==</span> <span class="mf">90.0</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span> <span class="nb">int</span><span class="p">((</span><span class="n">degrees</span> <span class="o">==</span> <span class="mf">0.0</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 12 6</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/adjacency/#face_adjacency_angles"><code>face_adjacency_angles</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -9074,7 +9166,7 @@ a side meet at a right angle:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Project each adjacent face pair's non-shared vertex onto the first face plane.</p>
 <p>For each row of <code>face_adjacency</code>, the dot product is taken between the
 normal of face <code>face_adjacency[k, 0]</code> and the vector from one endpoint of
@@ -9298,7 +9390,8 @@ convex pair), folding it above a positive one:</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">adjacency</span><span class="o">.</span><span class="n">face_adjacency_projections</span><span class="p">(</span><span class="n">down</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># -0.5000</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">adjacency</span><span class="o">.</span><span class="n">face_adjacency_projections</span><span class="p">(</span><span class="n">up</span><span class="p">,</span><span class="w"> </span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.5000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/adjacency/#face_adjacency_projections"><code>face_adjacency_projections</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9555,7 +9648,7 @@ convex pair), folding it above a positive one:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether each adjacent face pair is locally convex, one flag per adjacency row.</p>
 <p>A pair is locally convex when the unshared vertex of the second face,
 projected onto the plane of the first face, has a projection less than
@@ -9777,7 +9870,8 @@ supplied <code>face_adjacency_unshared</code> has a different row count from <co
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">creation</span><span class="o">.</span><span class="n">box</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">adjacency</span><span class="o">.</span><span class="n">face_adjacency_convex</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">all</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/adjacency/#face_adjacency_convex"><code>face_adjacency_convex</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -10026,7 +10120,7 @@ supplied <code>face_adjacency_unshared</code> has a different row count from <co
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Connected-component label per face (face-adjacency graph).</p>
 <p>The labels are those
 <a class="autorefs autorefs-internal" title="connected_component_labels_from_edges" href="../graph/#ordito.graph.connected_component_labels_from_edges"><code>connected_component_labels_from_edges</code></a>
@@ -10180,7 +10274,8 @@ smallest face index:</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">6</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">adjacency</span><span class="o">.</span><span class="n">face_connected_component_labels</span><span class="p">(</span><span class="n">faces</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0, 2]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/adjacency/#face_connected_component_labels"><code>face_connected_component_labels</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 12 places</summary>
@@ -10378,7 +10473,7 @@ smallest face index:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Every halfedge's undirected edge key, sorted, and the permutation that sorted them.</p>
 <p>Halfedge <code>3f + k</code> is corner <code>k</code> of face <code>f</code>, the
 <a class="autorefs autorefs-internal" title="faces_to_edges" href="../edges/#ordito.edges.faces_to_edges"><code>faces_to_edges</code></a> row order, and its key packs the sorted
@@ -10512,7 +10607,8 @@ shared edge <code>(1, 2)</code> (halfedges 1 and 3) sort next to each other:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">sorted_keys</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [4, 8, 9, 9, 13, 14]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">order</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2, 1, 3, 4, 5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/adjacency/#without-a-reference"><code>sorted_face_edge_keys</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10710,7 +10806,7 @@ shared edge <code>(1, 2)</code> (halfedges 1 and 3) sort next to each other:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

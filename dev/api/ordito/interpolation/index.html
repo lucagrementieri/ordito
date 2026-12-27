@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.interpolation API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7087,7 +7174,7 @@ kernel width rather than an incidence structure.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Element type of a transferred or averaged field: <code>wp.float32</code>, <code>wp.vec2</code>, <code>wp.vec3</code> or
 <code>wp.vec4</code>.</p>
 <p>The set is bounded by the weights, which are <code>float32</code>: Warp requires both operands of a product
@@ -7325,7 +7412,7 @@ gets the mean of its edge's two:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_out_vertices,)</code> representative input vertex of each output vertex, <code>-1</code> for one
 with no source: <code>operator_representatives(vertex_operator)</code> when there is an operator.</p>
 
@@ -7351,7 +7438,7 @@ with no source: <code>operator_representatives(vertex_operator)</code> when ther
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_out_faces,)</code> input face each output face came from, <code>-1</code> for one with no source
 (a patch that fills a hole).</p>
 
@@ -7377,7 +7464,7 @@ with no source: <code>operator_representatives(vertex_operator)</code> when ther
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p><code>(n_out_vertices, n_vertices)</code> interpolation weights, each row summing to one, or <code>None</code>
 when every output vertex is a copy of its representative.</p>
 
@@ -7403,7 +7490,7 @@ when every output vertex is a copy of its representative.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Input vertex count, the operator's column count.</p>
 
           
@@ -7428,7 +7515,7 @@ when every output vertex is a copy of its representative.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Input face count.</p>
 
           
@@ -7457,7 +7544,7 @@ when every output vertex is a copy of its representative.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Provenance of an edit that changed no vertex or face, every element its own source.</p>
 
 
@@ -7553,7 +7640,8 @@ when every output vertex is a copy of its representative.</p>
 <span class="n">provenance</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">Provenance</span><span class="o">.</span><span class="n">identity</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">vertex_index</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, 3]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>provenance_constructors</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -7655,7 +7743,7 @@ when every output vertex is a copy of its representative.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Provenance whose output vertices are each a short weighted sum of input vertices.</p>
 <p>The constructor for an edit of one's own. Row <code>r</code> of <code>sources</code> and <code>weights</code> lists
 the input vertices output vertex <code>r</code> was formed from and their weights: one column copies
@@ -7844,7 +7932,8 @@ lower-numbered endpoint.</p>
 <span class="n">values</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">,</span> <span class="mf">6.0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">vertex_values</span><span class="p">(</span><span class="n">values</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0.0, 3.0, 6.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>provenance_constructors</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -8089,7 +8178,7 @@ lower-numbered endpoint.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Provenance of an edit that keeps every input vertex and appends points on edges.</p>
 <p>The layout of a refinement: the output's first <code>n_vertices</code> vertices are the input's, in
 order, and output vertex <code>n_vertices + e</code> lies on the edge <code>edges[e]</code> at
@@ -8270,7 +8359,8 @@ order, and output vertex <code>n_vertices + e</code> lies on the edge <code>edge
 <span class="n">values</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">vertex_values</span><span class="p">(</span><span class="n">values</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0.0, 4.0, 1.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>provenance_constructors</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -8471,7 +8561,7 @@ order, and output vertex <code>n_vertices + e</code> lies on the edge <code>edge
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Provenance whose output vertices each merge a cluster of input vertices.</p>
 <p>The constructor for a collapse or a weld: <code>cluster</code> maps every input vertex to the
 output vertex it became, many to one. A float field is averaged over each cluster, with
@@ -8618,7 +8708,8 @@ none.</p>
 <span class="n">values</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">vertex_values</span><span class="p">(</span><span class="n">values</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>provenance_constructors</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -8828,7 +8919,7 @@ none.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Carry a per-vertex field of the edit's input onto its output vertices.</p>
 <p>A float field (<code>wp.float32</code>, <code>wp.vec2</code>, <code>wp.vec3</code>, <code>wp.vec4</code>) is interpolated
 through <code>vertex_operator</code> when the edit has one, so a midpoint gets the mean of its
@@ -8958,7 +9049,8 @@ source reads zero.</p>
 <span class="n">heights</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">vertex_values</span><span class="p">(</span><span class="n">heights</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (26,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>provenance_vertex_values</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9098,7 +9190,7 @@ source reads zero.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Copy a per-face field of the edit's input onto each output face from its source.</p>
 
 
@@ -9224,7 +9316,8 @@ source reads zero.</p>
 <span class="n">labels</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">10</span> <span class="o">*</span> <span class="n">f</span> <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">12</span><span class="p">)],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">face_values</span><span class="p">(</span><span class="n">labels</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [20, 50, 70]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>provenance_face_values</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -9344,7 +9437,7 @@ source reads zero.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Compose this edit with <code>after</code>, into one provenance from this input to that output.</p>
 <p>Fields carried through the result equal fields carried through both edits in turn, so a
 pipeline (a repair, then a decimation, then a cut) keeps one provenance from first input
@@ -9452,7 +9545,8 @@ compose, and otherwise the representatives are the product's.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">both</span><span class="o">.</span><span class="n">vertex_operator</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (98, 8)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">both</span><span class="o">.</span><span class="n">vertex_values</span><span class="p">(</span><span class="n">vertices</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">twice</span><span class="o">.</span><span class="n">numpy</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>provenance_then</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -9615,7 +9709,7 @@ compose, and otherwise the representatives are the product's.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Move a field defined on vertices to faces by averaging.</p>
 <p>Each face value is the mean of <code>vertex_values</code> at its three corners, componentwise for a
 vector field: vertex colours to face colours, say.</p>
@@ -9758,7 +9852,8 @@ vector field: vertex colours to face colours, say.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">average_onto_faces</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">colors</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
 <span class="c1"># [[0.3333, 0.3333, 0.3333, 1.0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#average_onto_faces"><code>average_onto_faces</code></a>, <a href="../../../benchmarks/interpolation/#average_onto_faces_vec4"><code>average_onto_faces_vec4</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9944,7 +10039,7 @@ vector field: vertex colours to face colours, say.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Move a field defined on faces to vertices by averaging.</p>
 <p>Each vertex value is the mean of <code>face_values</code> over incident triangle corners,
 componentwise for a vector field: face colours to vertex colours, say. Vertices referenced by
@@ -10112,7 +10207,8 @@ face and is <code>nan</code>:</p>
 <span class="n">values</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">average_onto_vertices</span><span class="p">(</span><span class="mi">5</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">face_values</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [ 2.  3.  3.  4. nan]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#average_onto_vertices"><code>average_onto_vertices</code></a>, <a href="../../../benchmarks/interpolation/#average_onto_vertices_vec4"><code>average_onto_vertices_vec4</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -10392,7 +10488,7 @@ face and is <code>nan</code>:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Move a scalar field defined on edges to vertices by averaging.</p>
 <p>(<code>igl::average_from_edges_onto_vertices</code>).</p>
 <p>For each face half-edge with non-negative orientation, <code>edge_values</code> at the
@@ -10592,7 +10688,8 @@ touches, and the unreferenced vertex 3 stays <code>0</code>:</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [2.5 2.  1.5 0. ]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#average_from_edges_onto_vertices"><code>average_from_edges_onto_vertices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10824,7 +10921,7 @@ touches, and the unreferenced vertex 3 stays <code>0</code>:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Resample a source mesh's per-vertex field onto another mesh's vertices.</p>
 <p>For each target vertex, the closest point on the <em>source surface</em> is found and the source field
 is interpolated there barycentrically. This is the transfer to use when two meshes describe the
@@ -11064,7 +11161,8 @@ own confidence measure, and <code>inf</code> for a miss.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">values</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">target_vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">0</span><span class="p">]))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">distance</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">max</span><span class="p">())</span>  <span class="c1"># 0.0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#transfer_onto_vertices"><code>transfer_onto_vertices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -11369,7 +11467,7 @@ own confidence measure, and <code>inf</code> for a miss.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-vertex field values at points given by a face and barycentric coordinates.</p>
 <p>The attribute half of every query that lands on a surface:
 <a class="autorefs autorefs-internal" title="sample_surface" href="../sample/#ordito.sample.sample_surface"><code>sample_surface</code></a> with <code>return_barycentric=True</code>,
@@ -11558,7 +11656,8 @@ device.</p>
 <span class="n">positions</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">interpolate_barycentric</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">face_index</span><span class="p">,</span> <span class="n">barycentric</span><span class="p">,</span> <span class="n">vertices</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">positions</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">points</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-6</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#interpolate_barycentric"><code>interpolate_barycentric</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11770,7 +11869,7 @@ device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Carry a per-vertex field through a topology edit, using the edit's own interpolation operator.</p>
 <p>The float half of <a class="autorefs autorefs-internal" title="vertex_values" href="./#ordito.interpolation.Provenance.vertex_values"><code>Provenance.vertex_values</code></a>:
 an edit that moves <em>and</em> creates vertices, such as
@@ -11942,7 +12041,8 @@ vertices:</p>
 <span class="n">moved</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">transfer_through_operator</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">prolongation</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">moved</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">fine_vertices</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-6</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>transfer_through_operator</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -12182,7 +12282,7 @@ vertices:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Carry a field through a topology edit's index map: <code>values[index]</code>, zero where it is <code>-1</code>.</p>
 <p>The copy half of <a class="autorefs autorefs-internal" title="Provenance" href="./#ordito.interpolation.Provenance"><code>Provenance</code></a>: a face field follows an edit
 through its <code>face_index</code>, and a field that cannot be averaged -- a label, a mask, a
@@ -12324,7 +12424,8 @@ of <code>-1</code>, such as a face a hole fill created) reads the dtype's zero, 
 <span class="n">index</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">3</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">transfer_through_index</span><span class="p">(</span><span class="n">labels</span><span class="p">,</span> <span class="n">index</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [13, 0, 10]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>transfer_through_index</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12482,7 +12583,7 @@ of <code>-1</code>, such as a face a hole fill created) reads the dtype's zero, 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sparse operator of an index map: row <code>i</code> holds a single <code>1</code> at column <code>index[i]</code>.</p>
 <p>The operator form of a copy -- a selection's, a repair's, a cut's <code>vertex_index</code> -- so it
 chains with an interpolating edit through
@@ -12579,7 +12680,8 @@ through it with
 <span class="n">moved</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">transfer_through_operator</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">operator</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">moved</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [3.0, 0.0, 1.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>index_operators</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12731,7 +12833,7 @@ through it with
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Each row's column of largest weight: where a field that cannot be averaged is copied from.</p>
 <p>An interpolating edit forms an output vertex from several inputs; an integer label cannot be
 averaged over them, so it is copied from the one that weighs most -- the lower-numbered on a
@@ -12811,7 +12913,8 @@ operator's device.</p>
 <span class="n">sources</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">operator_representatives</span><span class="p">(</span><span class="n">provenance</span><span class="o">.</span><span class="n">vertex_operator</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">sources</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">12</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span> <span class="o">==</span> <span class="nb">list</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="mi">12</span><span class="p">)))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>index_operators</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -12945,7 +13048,7 @@ operator's device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Operator of two topology edits applied in turn: <code>second @ first</code>.</p>
 <p><code>first</code> carries a field from a mesh to a second one and <code>second</code> from that to a third, so
 their product carries it from the first mesh to the third in one transfer, and equals the two
@@ -13080,7 +13183,8 @@ corners of the face it lies in.</p>
 <span class="n">moved</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">transfer_through_operator</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">both</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">moved</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">twice</span><span class="o">.</span><span class="n">numpy</span><span class="p">()))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#without-a-reference"><code>compose_operators</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -13347,7 +13451,7 @@ corners of the face it lies in.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Interpolate a field known on a scattered point cloud at arbitrary query points.</p>
 <p>A Gaussian-weighted mean of each query's neighbours, weight
 <code>exp(-(sharpness * d / radius) ** 2)</code> — the one transfer in this module that needs no mesh on
@@ -13606,7 +13710,8 @@ closest-point fallback is this function at <code>k=1</code>, so neither needs a 
 <span class="n">nearest</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">interpolate_from_points</span><span class="p">(</span><span class="n">sources</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">queries</span><span class="p">,</span> <span class="n">radius</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">k</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">nearest</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">2</span><span class="p">))</span>  <span class="c1"># [ 0.  0. 10.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/interpolation/#interpolate_from_points"><code>interpolate_from_points</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -14094,7 +14199,7 @@ closest-point fallback is this function at <code>k=1</code>, so neither needs a 
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

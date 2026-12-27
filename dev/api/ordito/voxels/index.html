@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.voxels API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7466,7 +7553,7 @@ cross-reference from the other side.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Returned by 2 places</summary>
@@ -7506,7 +7593,7 @@ cross-reference from the other side.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Occupancy grid of a triangle mesh, by an exact triangle-box overlap test per candidate cell.</p>
 <p>A cell is occupied when the closed triangle actually meets the closed cell, decided by the
 13-axis separating-axis test (three box normals, the triangle plane, nine edge cross-products).
@@ -7729,7 +7816,8 @@ contained in this one.</p>
 <span class="n">solid</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">voxelize_mesh</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="mf">0.25</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"solid"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">surface</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">solid</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 98 125</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#voxelize_mesh"><code>voxelize_mesh</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -8152,7 +8240,7 @@ contained in this one.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Occupancy grid of a point cloud: one active voxel per cell that contains at least one point.</p>
 <p>Open3D's <code>VoxelGrid.create_from_point_cloud</code>. A large cloud's cells are deduplicated through a
 hash set before the grid is built, so the cost follows the points once and the occupied cells
@@ -8286,7 +8374,8 @@ after that.</p>
 <span class="n">grid</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">voxelize_points</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">origin</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">order</span><span class="o">=</span><span class="s2">"sorted"</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 0, 0], [2, 0, 0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#voxelize_points"><code>voxelize_points</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -8506,7 +8595,7 @@ after that.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Reduce a cloud to one point per occupied voxel.</p>
 <p>Open3D's <code>PointCloud.voxel_down_sample</code>: the standard uniform decimation for a scan, and the
 cheapest way to put two clouds on a common sampling density before registration. The default
@@ -8702,7 +8791,8 @@ since those are order-independent for floats.</p>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">pooled</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>  <span class="c1"># [[0.5, 0.25, 0.5], [2.5, 0.5, 0.5]]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">inverse</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">inverse</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">1</span><span class="p">])</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#voxel_down_sample"><code>voxel_down_sample</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -9044,7 +9134,7 @@ since those are order-independent for floats.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Reduce a per-point <code>wp.vec3</code> payload onto the voxels of <code>grid</code>.</p>
 <p>The general form of <a class="autorefs autorefs-internal" title="voxel_down_sample" href="./#ordito.voxels.voxel_down_sample"><code>voxel_down_sample</code></a>: positions,
 normals, colours or velocities, pooled onto whichever grid the caller already has. It takes the
@@ -9224,7 +9314,8 @@ landed in are zero, for every <code>pooling</code>.</p>
 <span class="n">pooled</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">pool_by_voxel</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">pooling</span><span class="o">=</span><span class="s2">"sum"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">pooled</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>  <span class="c1"># [[0.0, 0.0, 1.0], [1.0, 1.0, 0.0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>pool_by_voxel</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9514,7 +9605,7 @@ landed in are zero, for every <code>pooling</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Integer cell coordinates of every active voxel, one row per voxel.</p>
 <p>The array-facing half of the grid, and the only place its row order is observable: everything
 else here returns an opaque <code>warp.Volume</code>.</p>
@@ -9655,7 +9746,8 @@ that reports the reserved <strong>capacity</strong>, and the trailing rows of <c
 <span class="n">grid</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">from_cells</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">origin</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">order</span><span class="o">=</span><span class="s2">"sorted"</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 0, 0], [1, 0, 0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>cells</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -9853,7 +9945,7 @@ that reports the reserved <strong>capacity</strong>, and the trailing rows of <c
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build an index grid from integer cell coordinates.</p>
 <p>The inverse of <a class="autorefs autorefs-internal" title="cells" href="./#ordito.voxels.cells"><code>cells</code></a>, and the constructor every other producer here
 ends in. Repeated rows are collapsed by the builder, so the input need not be unique.</p>
@@ -9999,7 +10091,8 @@ ends in. Repeated rows are collapsed by the builder, so the input need not be un
 <span class="n">grid</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">from_cells</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (2, 3)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>from_cells</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -10151,7 +10244,7 @@ ends in. Repeated rows are collapsed by the builder, so the input need not be un
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Cell width and world origin of an index grid.</p>
 <p>Undoes the half-voxel shift NanoVDB's integer-centred voxels need, so <code>origin</code> here is the
 world position of the lower corner of cell <code>(0, 0, 0)</code> — the same anchor
@@ -10261,7 +10354,8 @@ world position of the lower corner of cell <code>(0, 0, 0)</code> — the same a
 <span class="n">voxel_size</span><span class="p">,</span> <span class="n">origin</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">grid_transform</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">voxel_size</span><span class="p">,</span> <span class="n">origin</span><span class="p">)</span>  <span class="c1"># 0.5 [1.0, 2.0, 3.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>grid_transform</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -10413,7 +10507,7 @@ world position of the lower corner of cell <code>(0, 0, 0)</code> — the same a
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Voxel size and grid origin for a point set, filling in either default from its bounding box.</p>
 <p>The package's one definition of what an unspecified voxel grid means: a cell of <code>1 %</code> of the
 bounding-box diagonal, anchored half a cell below the box. That anchor is Open3D's, and keeping
@@ -10631,7 +10725,8 @@ rule on its own.</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">voxel_size</span><span class="si">:</span><span class="s2">.5f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.01732</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">origin</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">.5f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># -0.50866</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>resolve_voxel_grid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -10933,7 +11028,7 @@ rule on its own.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Cell each point falls in, one row per point and no deduplication.</p>
 <p>trimesh's <code>points_to_indices</code> and Open3D's <code>VoxelGrid.get_voxel</code>. It takes the transform
 explicitly rather than a grid because its job is to be used <em>before</em> a grid exists — it is what
@@ -11064,7 +11159,8 @@ explicitly rather than a grid because its job is to be used <em>before</em> a gr
 <span class="n">indices</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cell_indices</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">origin</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">indices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 0, 0], [1, 0, -1]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>cell_indices</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -11210,7 +11306,7 @@ explicitly rather than a grid because its job is to be used <em>before</em> a gr
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>World position of the centre of every active voxel.</p>
 
 
@@ -11306,7 +11402,8 @@ explicitly rather than a grid because its job is to be used <em>before</em> a gr
 <span class="n">grid</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">from_cells</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cell_centers</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[1.25, 2.25, 3.25]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>cell_centers</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -11439,7 +11536,7 @@ explicitly rather than a grid because its job is to be used <em>before</em> a gr
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Index of each integer cell along a space-filling curve through a <code>2**bits</code> cube lattice.</p>
 <p>Sorting cells by their code puts cells next to each other in space next to each other in the
 order. <code>"hilbert"</code> is the Hilbert curve of Skilling's transform ("Programming the Hilbert
@@ -11593,7 +11690,8 @@ neither <code>"hilbert"</code> nor <code>"morton"</code>, or a coordinate lies o
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">space_filling_codes</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">curve</span><span class="o">=</span><span class="s2">"morton"</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 1, 2, 3]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">space_filling_codes</span><span class="p">(</span><span class="n">cells</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 7, 3, 4]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>space_filling_codes</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -11780,7 +11878,7 @@ neither <code>"hilbert"</code> nor <code>"morton"</code>, or a coordinate lies o
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Integer cell at each index along a space-filling curve through a <code>2**bits</code> cube lattice.</p>
 <p>The inverse of <a class="autorefs autorefs-internal" title="space_filling_codes" href="./#ordito.voxels.space_filling_codes"><code>space_filling_codes</code></a> at the same <code>bits</code>
 and <code>curve</code>.</p>
@@ -11922,7 +12020,8 @@ a code lies outside <code>[0, 2**(3 * bits))</code>.</p>
 <span class="n">cells</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells_from_space_filling_codes</span><span class="p">(</span><span class="n">codes</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">cells</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>cells_from_space_filling_codes</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -12092,7 +12191,7 @@ a code lies outside <code>[0, 2**(3 * bits))</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Occupancy mask of the voxel each query point falls in.</p>
 <p>Open3D's <code>VoxelGrid.check_if_included</code> and trimesh's <code>VoxelGrid.is_filled</code>, which are one
 hash lookup per query on one core; here it is one <code>O(1)</code> probe per query in a single kernel,
@@ -12219,7 +12318,8 @@ with no host work.</p>
 <span class="n">queries</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">1.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">],</span> <span class="p">[</span><span class="mf">2.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">occupancy_at_points</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">queries</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [True, False]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#occupancy_at_points"><code>occupancy_at_points</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -12367,7 +12467,7 @@ with no host work.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Occupancy mask of a list of integer cells.</p>
 <p>The index-space form of <a class="autorefs autorefs-internal" title="occupancy_at_points" href="./#ordito.voxels.occupancy_at_points"><code>occupancy_at_points</code></a>, and the
 primitive the set algebra is built on: <a class="autorefs autorefs-internal" title="intersection" href="./#ordito.voxels.intersection"><code>intersection</code></a> keeps the
@@ -12510,7 +12610,8 @@ with isotropic voxels.</p>
 <span class="n">queries</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">occupancy_at_cells</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">queries</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [True, False]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>occupancy_at_cells</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12675,7 +12776,7 @@ with isotropic voxels.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Accumulate a scattered field onto a dense lattice with trilinear weights, and average it.</p>
 <p>pytorch3d's <code>add_points_features_to_volume_densities_features</code>, and the scatter half of the
 lattice pair: each point contributes to the <strong>eight</strong> lattice corners around it, weighted by
@@ -12916,7 +13017,8 @@ properties hold exactly and are worth knowing before reading a round trip as a c
 <span class="nb">print</span><span class="p">(</span><span class="n">field</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [2.0, 2.0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">density</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0.5, 0.5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#splat_onto_grid"><code>splat_onto_grid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -13227,7 +13329,7 @@ properties hold exactly and are worth knowing before reading a round trip as a c
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Read a dense lattice at arbitrary positions by trilinear interpolation.</p>
 <p>The gather half of the lattice pair, and the exact transpose of
 <a class="autorefs autorefs-internal" title="splat_onto_grid" href="./#ordito.voxels.splat_onto_grid"><code>splat_onto_grid</code></a>: the value at a position is the sum of the
@@ -13403,7 +13505,8 @@ yourself if an outside position should be an error.</p>
 <span class="n">samples</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">sample_grid_trilinear</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="n">points</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">samples</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="mi">4</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.5, 0.25]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#sample_grid_trilinear"><code>sample_grid_trilinear</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -13618,7 +13721,7 @@ yourself if an outside position should be an error.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Regular lattice of sample positions spanning a box, flattened in C order.</p>
 <p><code>igl.grid</code>, and the producer side of the implicit-surface round trip: it takes the same
 <code>(lower, upper)</code> corner-mapping tuple
@@ -13764,7 +13867,8 @@ box centre.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (12,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">3</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#grid_points"><code>grid_points</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -13936,7 +14040,7 @@ box centre.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Cells occupied in either grid: <code>a | b</code>.</p>
 <p>trimesh's <code>ops.boolean_sparse</code> under <code>numpy.logical_or</code>, and the cheapest of the three set
 operations here -- the two cell arrays are concatenated and the builder collapses the overlap.
@@ -14083,7 +14187,8 @@ another lattice.</p>
 <span class="n">merged</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">),</span> <span class="n">order</span><span class="o">=</span><span class="s2">"sorted"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">merged</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 0, 0], [1, 0, 0], [2, 0, 0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>union</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -14301,7 +14406,7 @@ another lattice.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Cells occupied in both grids: <code>a &amp; b</code>.</p>
 <p>trimesh's <code>ops.boolean_sparse</code> under <code>numpy.logical_and</code>. One <code>O(1)</code> probe of <code>b</code> per
 voxel of <code>a</code> -- no dense lattice is materialized, so the cost is set by the <em>smaller</em>
@@ -14438,7 +14543,8 @@ argument when it is passed first.</p>
 <span class="n">b</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">from_cells</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">origin</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">intersection</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">))</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[1, 0, 0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>intersection</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -14570,7 +14676,7 @@ argument when it is passed first.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Cells occupied in <code>a</code> and not in <code>b</code>: <code>a - b</code>.</p>
 <p>trimesh's <code>ops.boolean_sparse</code> under <code>numpy.logical_and</code> of <code>a</code> with the complement of
 <code>b</code>, and <a class="autorefs autorefs-internal" title="intersection" href="./#ordito.voxels.intersection"><code>intersection</code></a>'s pass with the membership mask
@@ -14709,7 +14815,8 @@ negated. Asymmetric: <code>difference(a, b)</code> and <code>difference(b, a)</c
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">difference</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">))</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0, 0, 0]]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">difference</span><span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="n">a</span><span class="p">))</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[2, 0, 0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>difference</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -14851,7 +14958,7 @@ negated. Asymmetric: <code>difference(a, b)</code> and <code>difference(b, a)</c
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Resample the occupied set onto a lattice of a different cell width.</p>
 <p>trimesh's <code>VoxelGrid.revoxelized</code>, which asks the same question the same way: a cell of the
 new lattice is occupied when <strong>its centre</strong> falls in an occupied cell of the old one. That rule
@@ -15035,7 +15142,8 @@ cell and are exact.</p>
 <span class="n">finer</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">revoxelize</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">finer</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 16</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>revoxelize</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -15341,7 +15449,7 @@ cell and are exact.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fill every enclosed cavity: an empty cell is kept empty only if it reaches the outside.</p>
 <p>trimesh's <code>morphology.fill_holes</code> (<code>scipy.ndimage.binary_fill_holes</code>) and the default of
 <code>VoxelGrid.fill</code>. The one operation here the sparse grid cannot answer by itself, because it
@@ -15484,7 +15592,8 @@ rather than against
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 26</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">fill_cavities</span><span class="p">(</span><span class="n">grid</span><span class="p">))</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 27</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#fill_cavities"><code>fill_cavities</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -15728,7 +15837,7 @@ rather than against
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Fill the intersection of the three axis-aligned solid shadows of the voxel set.</p>
 <p>trimesh's <code>ops.fill_orthographic</code>: along every line parallel to an axis, fill from the first
 occupied cell to the last, then keep only the cells all three axes agree on. Cheaper and blunter
@@ -15862,7 +15971,8 @@ Exceeding it raises rather than allocating.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 26</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">fill_orthographic</span><span class="p">(</span><span class="n">grid</span><span class="p">))</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 27</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#fill_orthographic"><code>fill_orthographic</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -16061,7 +16171,7 @@ Exceeding it raises rather than allocating.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Grow the voxel set by one shell of neighbours per iteration.</p>
 <p>trimesh's <code>morphology.binary_dilation</code> (<code>scipy.ndimage.binary_dilation</code>). Every voxel writes
 its whole neighbourhood as candidate cells and the builder dedups them, so there is no unique
@@ -16216,7 +16326,8 @@ is the whole operation and each name is the other one's mistake.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">dilate</span><span class="p">(</span><span class="n">grid</span><span class="p">))</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 7</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">dilate</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">connectivity</span><span class="o">=</span><span class="mi">26</span><span class="p">))</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 27</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#dilate"><code>dilate</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -16419,7 +16530,7 @@ is the whole operation and each name is the other one's mistake.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Shrink the voxel set to the voxels whose whole neighbourhood is occupied.</p>
 <p>trimesh's <code>morphology.binary_erosion</code>. One thread per voxel and <code>connectivity</code> <code>O(1)</code>
 probes, with no allocation and no sort: neighbours usually live in the same 8-cubed NanoVDB
@@ -16570,7 +16681,8 @@ region always erodes away — the same convention <code>scipy.ndimage.binary_ero
 <span class="n">block</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">from_dense</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">)),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">origin</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">erode</span><span class="p">(</span><span class="n">block</span><span class="p">))</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[1, 1, 1]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#erode"><code>erode</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -16729,7 +16841,7 @@ region always erodes away — the same convention <code>scipy.ndimage.binary_ero
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Dilation followed by erosion: bridge gaps and cracks thinner than the structuring element.</p>
 <p>trimesh's <code>morphology.binary_closing</code> (<code>scipy.ndimage.binary_closing</code>), and exactly
 <code>erode(dilate(grid))</code> at the same settings. It is a name rather than a recipe because the
@@ -16887,7 +16999,8 @@ the array it was handed and erodes a shell off every face of it unless the calle
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 26</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">closing</span><span class="p">(</span><span class="n">grid</span><span class="p">))</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 27</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#closing"><code>closing</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -17074,7 +17187,7 @@ the array it was handed and erodes a shell off every face of it unless the calle
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Erosion followed by dilation: drop specks and necks thinner than the structuring element.</p>
 <p><code>scipy.ndimage.binary_opening</code>, and exactly <code>dilate(erode(grid))</code> at the same settings --
 the dual of <a class="autorefs autorefs-internal" title="closing" href="./#ordito.voxels.closing"><code>closing</code></a>, and the one that removes rather than adds.</p>
@@ -17227,7 +17340,8 @@ extent but lose their corners.</p>
 <span class="n">opened</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">opening</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="n">block</span><span class="p">,</span> <span class="n">speck</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">opened</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 7</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#opening"><code>opening</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -17409,7 +17523,7 @@ extent but lose their corners.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Keep the occupied voxels that touch an empty one: the boundary shell of the set.</p>
 <p>trimesh's <code>VoxelGrid.surface</code>, i.e. <code>grid</code> minus <a class="autorefs autorefs-internal" title="erode" href="./#ordito.voxels.erode"><code>erode</code></a><code>(grid)</code>,
 computed with the same probes and one launch.</p>
@@ -17541,7 +17655,8 @@ the set is empty by definition.</p>
 <span class="n">block</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">from_dense</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">)),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">origin</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">surface_voxels</span><span class="p">(</span><span class="n">block</span><span class="p">))</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 26</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>surface_voxels</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -17682,7 +17797,7 @@ the set is empty by definition.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Occupancy of a cell box as a dense boolean lattice.</p>
 <p>trimesh's <code>sparse_to_matrix</code>, plus the cell offset that makes it invertible: unlike trimesh's
 grids, cell coordinates here can be negative, so the lattice's own origin has to be returned
@@ -17839,7 +17954,8 @@ occupied cells, measured from <code>origin_cell</code>.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">occupancy</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">origin_cell</span><span class="p">)</span>  <span class="c1"># (3, 1, 1) (-1, 0, 0)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">occupancy</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [True, False, True]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>to_dense</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -18037,7 +18153,7 @@ occupied cells, measured from <code>origin_cell</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build an index grid from a dense boolean occupancy lattice.</p>
 <p>trimesh's <code>DenseEncoding</code>, and the inverse of <a class="autorefs autorefs-internal" title="to_dense" href="./#ordito.voxels.to_dense"><code>to_dense</code></a>: pass back
 the <code>origin_cell</code> that function returned and the round trip is exact, negative cells included.</p>
@@ -18202,7 +18318,8 @@ the <code>origin_cell</code> that function returned and the round trip is exact,
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">cells</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">order</span><span class="o">=</span><span class="s2">"sorted"</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[-1, 0, 0], [0, 1, 1]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>from_dense</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -18382,7 +18499,7 @@ the <code>origin_cell</code> that function returned and the round trip is exact,
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Occupancy as a padded <code>float32</code> lattice on the cell centres, with the box it spans.</p>
 <p>The bridge to <a class="autorefs autorefs-internal" title="marching_cubes" href="../levelset/#ordito.levelset.marching_cubes"><code>ordito.levelset.marching_cubes</code></a>:
 <code>marching_cubes(field, 0.5, bounds=bounds)</code> over <code>field, bounds = to_field(grid)</code>
@@ -18534,7 +18651,8 @@ occupied cells' outer faces — the same half-voxel offset trimesh's marching-cu
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">levelset</span><span class="o">.</span><span class="n">marching_cubes</span><span class="p">(</span><span class="n">field</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="n">bounds</span><span class="o">=</span><span class="n">bounds</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#without-a-reference"><code>to_field</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -18734,7 +18852,7 @@ occupied cells' outer faces — the same half-voxel offset trimesh's marching-cu
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Triangulate the voxel set as a mesh of axis-aligned cubes.</p>
 <p>trimesh's <code>ops.multibox</code> / <code>VoxelGrid.as_boxes</code>, and the cube rendering Open3D draws a
 <code>VoxelGrid</code> as. Corners are shared rather than duplicated — the deduplicated corner lattice
@@ -18879,7 +18997,8 @@ relying on an index into the full lattice: it was not, since the lattice itself 
 <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">to_boxes</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">cull_internal</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">vertices</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># (12,) 24</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#to_boxes"><code>to_boxes</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -19135,7 +19254,7 @@ relying on an index into the full lattice: it was not, since the lattice itself 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build the deduplicated corner lattice of the voxel set, plus each voxel's eight corners.</p>
 <p><code>igl.unique_sparse_voxel_corners</code>. The corner lattice is an index grid of its own, the vertex
 grid <code>warp.fem</code>'s sparse nanogrid geometry derives from the cell grid: each corner is taken
@@ -19258,7 +19377,8 @@ used here.</p>
 <span class="n">corners</span><span class="p">,</span> <span class="n">cell_corners</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">voxels</span><span class="o">.</span><span class="n">voxel_corners</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">corners</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">cell_corners</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (12, 3) (2, 8)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/voxels/#voxel_corners"><code>voxel_corners</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -19466,7 +19586,7 @@ used here.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

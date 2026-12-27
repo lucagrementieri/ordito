@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.intersection API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6790,7 +6877,7 @@ its result splats straight into any of them.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -6818,7 +6905,7 @@ its result splats straight into any of them.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Calculate plane-line intersections for batched segment endpoints.</p>
 <p>Each row pair <code>(start_points[i], end_points[i])</code> defines one line to test.
 Matches <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.intersections.html#trimesh.intersections.plane_lines"><code>trimesh.intersections.plane_lines</code></a> with Trimesh's <code>(2, n, 3)</code>
@@ -7005,7 +7092,8 @@ meets the plane once <code>line_segments=False</code>:</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">valid</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [True, True]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#segments_with_plane"><code>segments_with_plane</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -7225,7 +7313,7 @@ meets the plane once <code>line_segments=False</code>:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Intersect a mesh with a plane, returning line segments on the plane.</p>
 <p>Matches <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.intersections.html#trimesh.intersections.mesh_plane"><code>trimesh.intersections.mesh_plane</code></a> for indexed triangle meshes.
 To section a face subset, extract a submesh first (e.g.
@@ -7399,7 +7487,8 @@ section is the unit square of perimeter 4:</p>
 <span class="n">segments</span> <span class="o">=</span> <span class="n">lines</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">segments</span><span class="p">[:,</span><span class="w"> </span><span class="mi">1</span><span class="p">]</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">segments</span><span class="p">[:,</span><span class="w"> </span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 4.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#mesh_with_plane"><code>mesh_with_plane</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -7627,7 +7716,7 @@ section is the unit square of perimeter 4:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract the <code>values == isovalue</code> level set as a list of polylines.</p>
 <p>Each returned curve is a connected component of the level set, oriented so that the region where
 <code>values &gt; isovalue</code> lies to its left (with the vertex normals as up). Curves close up unless
@@ -7839,7 +7928,8 @@ length close to <code>2 * pi</code>:</p>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">curves</span><span class="p">),</span> <span class="n">closed</span><span class="p">)</span>  <span class="c1"># 1 [True]</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_length</span><span class="p">(</span><span class="n">curves</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 6.27</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#marching_triangles"><code>marching_triangles</code></a>, <a href="../../../benchmarks/intersection/#marching_triangles_curves"><code>marching_triangles_curves</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 10 places</summary>
@@ -8071,7 +8161,7 @@ length close to <code>2 * pi</code>:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Extract the <code>values == isovalue</code> level set as packed polylines: points, offsets, closed.</p>
 <p>Each returned curve is a connected component of the level set, oriented so that the region where
 <code>values &gt; isovalue</code> lies to its left (with the vertex normals as up). Curves close up unless
@@ -8292,7 +8382,8 @@ oriented (the level set cannot then be linked into oriented curves). Repair the 
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="n">closed</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 94] [True]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (94,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#marching_triangles_with_offsets"><code>marching_triangles_with_offsets</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8531,7 +8622,7 @@ oriented (the level set cannot then be linked into oriented curves). Repair the 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Intersect two meshes, returning line segments along the intersection curve(s).</p>
 <p>Broad phase builds a <code>wp.Mesh</code> over the mesh with fewer faces and queries
 triangle AABBs via <code>wp.mesh_query_aabb</code>; each triangle of the other mesh
@@ -8747,7 +8838,8 @@ not all on one device.</p>
 <span class="n">segments</span> <span class="o">=</span> <span class="n">lines</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">segments</span><span class="p">[:,</span><span class="w"> </span><span class="mi">1</span><span class="p">]</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">segments</span><span class="p">[:,</span><span class="w"> </span><span class="mi">0</span><span class="p">],</span><span class="w"> </span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 4.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#mesh_with_mesh"><code>mesh_with_mesh</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -8966,7 +9058,7 @@ not all on one device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Which faces of two meshes cross each other, as index pairs.</p>
 <p>The <strong>collision</strong> question, as against
 <a class="autorefs autorefs-internal" title="mesh_with_mesh" href="./#ordito.intersection.mesh_with_mesh"><code>mesh_with_mesh</code></a>'s intersection <em>curve</em>: this answers
@@ -9220,7 +9312,8 @@ not all on one device.</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">pairs</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (15, 2)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#mesh_collision_pairs"><code>mesh_collision_pairs</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -9497,7 +9590,7 @@ not all on one device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Which faces of each mesh are involved in a collision with the other, as one mask per mesh.</p>
 <p><a class="autorefs autorefs-internal" title="mesh_collision_pairs" href="./#ordito.intersection.mesh_collision_pairs"><code>mesh_collision_pairs</code></a> reduced to the two questions
 a repair or a selection actually asks -- <em>which of my faces are in trouble</em> -- and the form a
@@ -9716,7 +9809,8 @@ not all on one device.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">mask_a</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (12,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">mask_a</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()),</span> <span class="nb">int</span><span class="p">(</span><span class="n">mask_b</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># 6 6</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#collision_masks"><code>collision_masks</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -9989,7 +10083,7 @@ not all on one device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Every target face whose bounding box overlaps each query face's, as a fixed-stride table.</p>
 <p>The broad phase of every triangle-pair test in the package (two-mesh intersection and
 collision, self-intersection): one walk of <code>target_mesh</code>'s BVH per query face over that
@@ -10205,7 +10299,8 @@ each keep two in the table and two in the overflow tail, 24 + 12 slots:</p>
 <span class="n">narrow</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">stride</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">intersection</span><span class="o">.</span><span class="n">face_box_candidates</span><span class="p">(</span><span class="n">vertices_a</span><span class="p">,</span> <span class="n">faces_a</span><span class="p">,</span> <span class="n">target</span><span class="p">,</span> <span class="n">capacity</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">narrow</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">stride</span><span class="p">)</span>  <span class="c1"># (36,) 2</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#without-a-reference"><code>face_box_candidates</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -10469,7 +10564,7 @@ each keep two in the table and two in the overflow tail, 24 + 12 slots:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Slice a mesh with a plane, returning the portion on the positive normal side.</p>
 <p>Matches <a class="autorefs autorefs-external" href="https://trimesh.org/trimesh.intersections.html#trimesh.intersections.slice_faces_plane"><code>trimesh.intersections.slice_faces_plane</code></a> for indexed triangle meshes
 (without UV handling). To slice a face subset, extract a submesh first (e.g.
@@ -10675,7 +10770,8 @@ open along the cut:</p>
 <span class="n">_</span><span class="p">,</span> <span class="n">areas</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">triangles</span><span class="o">.</span><span class="n">face_normals_and_areas</span><span class="p">(</span><span class="n">kept_vertices</span><span class="p">,</span> <span class="n">kept_faces</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">areas</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 3.0000</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#slice_mesh_with_plane"><code>slice_mesh_with_plane</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -10960,7 +11056,7 @@ open along the cut:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Insert a plane's cross-section into the mesh as real edges, keeping both sides.</p>
 <p>The third thing a plane can do to a mesh, next to
 <a class="autorefs autorefs-internal" title="mesh_with_plane" href="./#ordito.intersection.mesh_with_plane"><code>mesh_with_plane</code></a>, which returns the section curve and
@@ -11239,7 +11335,8 @@ sides, adding eight vertices; the refined cube stays watertight, with both halve
 <span class="nb">print</span><span class="p">(</span><span class="n">above</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">above</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># (28,) 14</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">split_vertices</span><span class="p">,</span> <span class="n">split_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#split_mesh_with_plane"><code>split_mesh_with_plane</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -11846,7 +11943,7 @@ sides, adding eight vertices; the refined cube stays watertight, with both halve
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Keep the <code>values &gt;= isovalue</code> region of the mesh, cutting faces the level set crosses.</p>
 <p>The region counterpart of
 <a class="autorefs autorefs-internal" title="marching_triangles" href="./#ordito.intersection.marching_triangles"><code>marching_triangles</code></a>, which returns the level set
@@ -12106,7 +12203,8 @@ the <em>near</em> side, so the field enters negated:</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_edge_manifold</span><span class="p">(</span><span class="n">disk_faces</span><span class="p">,</span> <span class="n">allow_boundary_edges</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#clip_mesh_with_field"><code>clip_mesh_with_field</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -12470,7 +12568,7 @@ the <em>near</em> side, so the field enters negated:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Cut every face the level set crosses, keeping <strong>both</strong> sides as one connected mesh.</p>
 <p>The both-sides form of <a class="autorefs autorefs-internal" title="clip_mesh_with_field" href="./#ordito.intersection.clip_mesh_with_field"><code>clip_mesh_with_field</code></a>: that
 one keeps the <code>values &gt;= isovalue</code> region and discards the rest, this one keeps everything and
@@ -12695,7 +12793,8 @@ result is as watertight as the input:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">positive</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">positive</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>  <span class="c1"># (412,) 190</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">validation</span><span class="o">.</span><span class="n">is_watertight</span><span class="p">(</span><span class="n">new_vertices</span><span class="p">,</span> <span class="n">new_faces</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/intersection/#split_faces_along_field"><code>split_faces_along_field</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -13043,7 +13142,7 @@ result is as watertight as the input:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

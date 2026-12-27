@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.ray API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -6617,7 +6704,7 @@
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return world-space locations where rays hit the mesh surface (first hit per ray).</p>
 <p>Uses <code>wp.mesh_query_ray</code> on the mesh BVH. Ray directions are unitized before
 querying. Returns only rays that hit within <code>max_t</code> as sparse <code>(m,)</code> arrays,
@@ -6803,7 +6890,8 @@ second passes above the cube and is left out of the result:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">index_ray</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">locations</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>  <span class="c1"># [-0.5  0.1  0.2]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/ray/#intersects_location"><code>intersects_location</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 11 places</summary>
@@ -7127,7 +7215,7 @@ second passes above the cube and is left out of the result:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Find the index of the first triangle each ray hits.</p>
 <p>Uses <code>wp.mesh_query_ray</code> on the mesh BVH. Ray directions are unitized before
 querying. The search along each ray is unbounded unless <code>max_t</code> is given.</p>
@@ -7283,7 +7371,8 @@ per ray and <code>-1</code> for the miss:</p>
 <span class="n">directions</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">ray</span><span class="o">.</span><span class="n">intersects_first</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">origins</span><span class="p">,</span> <span class="n">directions</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, -1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/ray/#intersects_first"><code>intersects_first</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -7483,7 +7572,7 @@ per ray and <code>-1</code> for the miss:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Every ray's first hit: its location, distance, triangle and barycentric coordinates.</p>
 <p>One row per ray, in ray order: the dense form of
 <a class="autorefs autorefs-internal" title="intersects_location" href="./#ordito.ray.intersects_location"><code>intersects_location</code></a>, carrying what
@@ -7708,7 +7797,8 @@ passes the cube misses:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">locations</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>  <span class="c1"># [-0.5  0.1  0.2]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">triangle_ids</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">2</span><span class="p">],</span> <span class="n">weights</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># -1 [0.0, 0.0, 0.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/ray/#first_hits"><code>first_hits</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -7976,7 +8066,7 @@ passes the cube misses:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Check whether each ray hits the mesh surface.</p>
 <p>Uses <code>wp.mesh_query_ray_anyhit</code> on the mesh BVH. Ray directions are unitized
 before querying. The search along each ray is unbounded unless <code>max_t</code> is given.</p>
@@ -8134,7 +8224,8 @@ away along the first ray, so <code>max_t=1.0</code> stops short of it:</p>
 <span class="n">hits</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">ray</span><span class="o">.</span><span class="n">intersects_any</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">origins</span><span class="p">,</span> <span class="n">directions</span><span class="p">,</span> <span class="n">max_t</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">hits</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [False, False, False]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/ray/#intersects_any"><code>intersects_any</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8319,7 +8410,7 @@ away along the first ray, so <code>max_t=1.0</code> stops short of it:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Find the length of the longest unobstructed ray segment along each direction.</p>
 <p>Uses iterative <code>wp.mesh_query_ray</code> on the mesh BVH. Ray directions are
 unitized before querying. For each ray, returns the distance to the first mesh
@@ -8499,7 +8590,8 @@ outside, pointing away, it never ends:</p>
 <span class="n">directions</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">ray</span><span class="o">.</span><span class="n">longest_ray</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">origins</span><span class="p">,</span> <span class="n">directions</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0.5, inf]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/ray/#longest_ray"><code>longest_ray</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8695,7 +8787,7 @@ outside, pointing away, it never ends:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Test whether query points lie inside a closed mesh (ray parity sign).</p>
 <p>Casts the perturbed rays of <code>wp.mesh_query_point_sign_parity</code>'s parity vote on the mesh
 BVH, the same vote that signs
@@ -8871,7 +8963,8 @@ still separates the inside from the outside:</p>
 <span class="n">signed</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">proximity</span><span class="o">.</span><span class="n">signed_distance_on_mesh</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">sign_mode</span><span class="o">=</span><span class="s2">"winding"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">((</span><span class="n">signed</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mf">0.0</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [True, False]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/ray/#contains_points"><code>contains_points</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -9107,7 +9200,7 @@ still separates the inside from the outside:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return every crossing of each segment with a closed mesh's surface, in order along it.</p>
 <p>A crossing is decided by the same exact predicates as the Booleans, ties included, so a
 segment through an edge or a vertex crosses the surface exactly once there, and a segment
@@ -9332,7 +9425,8 @@ consistently wound, or if <code>origins</code> and <code>endpoints</code> differ
 <span class="nb">print</span><span class="p">([</span><span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">z</span><span class="p">),</span> <span class="mi">4</span><span class="p">)</span> <span class="k">for</span> <span class="n">z</span> <span class="ow">in</span> <span class="n">points</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">2</span><span class="p">]])</span>  <span class="c1"># [0.0, 1.0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">crossings</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1, -1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/ray/#segment_hits"><code>segment_hits</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -9876,7 +9970,7 @@ consistently wound, or if <code>origins</code> and <code>endpoints</code> differ
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

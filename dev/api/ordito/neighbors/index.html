@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.neighbors API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7227,7 +7314,7 @@ cloud's scale is normally estimated from.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -7610,7 +7697,7 @@ scratch lives in pools sized for one chunk, not in per-thread local arrays.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7633,7 +7720,7 @@ scratch lives in pools sized for one chunk, not in per-thread local arrays.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7656,7 +7743,7 @@ scratch lives in pools sized for one chunk, not in per-thread local arrays.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -7679,7 +7766,7 @@ scratch lives in pools sized for one chunk, not in per-thread local arrays.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -7706,7 +7793,7 @@ scratch lives in pools sized for one chunk, not in per-thread local arrays.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Walk the sources a chunk at a time, yielding <code>(start, m)</code> with each chunk's rows.</p>
 
 
@@ -7755,7 +7842,8 @@ the iterator resumes.</p>
           </tr>
       </tbody>
     </table>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#without-a-reference"><code>geodesic_ball_walk</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8196,7 +8284,7 @@ budget of <code>1.1</code> reaches each vertex's five edge neighbours:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -8219,7 +8307,7 @@ budget of <code>1.1</code> reaches each vertex's five edge neighbours:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -8244,7 +8332,7 @@ budget of <code>1.1</code> reaches each vertex's five edge neighbours:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
           
     </div>
 
@@ -8265,7 +8353,7 @@ budget of <code>1.1</code> reaches each vertex's five edge neighbours:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Walk the balls over <code>positions</code> a chunk at a time, yielding <code>(start, m)</code>.</p>
 
 
@@ -8368,7 +8456,8 @@ the iterator resumes.</p>
           </tr>
       </tbody>
     </table>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#without-a-reference"><code>edge_path_ball_walk</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8507,7 +8596,7 @@ the iterator resumes.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build a bounding-volume hierarchy over <code>points</code> for radius queries.</p>
 <p>Each point is its own degenerate box (<code>points</code> serves as both bounds, aliased rather than
 copied, so do not mutate it while the tree is in use), matching the broad-phase pattern used
@@ -8612,7 +8701,8 @@ centre has four neighbours at distance 1, a corner two:</p>
 <span class="n">indices</span><span class="p">,</span> <span class="n">distances</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">query_nearest</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">queries</span><span class="p">,</span> <span class="n">k</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">accelerator</span><span class="o">=</span><span class="n">bvh</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">distances</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [[0.0, 1.0], [0.0, 1.0]]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#bvh_from_points"><code>bvh_from_points</code></a>, <a href="../../../benchmarks/neighbors/#query_ball_bvh"><code>query_ball_bvh</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 8 places</summary>
@@ -8748,7 +8838,7 @@ centre has four neighbours at distance 1, a corner two:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build a 3D hash grid over <code>points</code> for radius queries.</p>
 
 
@@ -8867,7 +8957,8 @@ keeps neither).</p>
 <span class="n">counts</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">query_ball_count</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">queries</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">accelerator</span><span class="o">=</span><span class="n">grid</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [5, 3]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#hashgrid_from_points"><code>hashgrid_from_points</code></a>, <a href="../../../benchmarks/neighbors/#query_ball_hashgrid"><code>query_ball_hashgrid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 9 places</summary>
@@ -9019,7 +9110,7 @@ keeps neither).</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Build a bounding-volume hierarchy over axis-aligned bounds.</p>
 <p>Each primitive <code>i</code> is represented by <code>lower[i]</code> and <code>upper[i]</code> corner
 positions, suitable for
@@ -9150,7 +9241,8 @@ broad-phase intersection tests.</p>
 <span class="n">hits</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">query_bvh_ball</span><span class="p">(</span><span class="n">bvh</span><span class="p">,</span> <span class="n">queries</span><span class="p">,</span> <span class="mf">0.6</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">hits</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>  <span class="c1"># [0, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#without-a-reference"><code>bvh_from_bounds</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9280,7 +9372,7 @@ broad-phase intersection tests.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Low-level BVH ball query: primitive indices in one flat buffer plus offsets.</p>
 <p>For each query center <code>q</code>, tests whether every primitive bound in <code>bvh</code> comes within
 <code>radius</code> of <code>q</code> -- the exact bound-to-point distance, so the returned set is the ball's and
@@ -9437,7 +9529,8 @@ hurts most.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2, 2]</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">hits</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>  <span class="c1"># [0, 1]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#without-a-reference"><code>query_bvh_ball</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -9683,7 +9776,7 @@ hurts most.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Primitives overlapping one axis-aligned box <strong>per query</strong>, in the same CSR packing.</p>
 <p>The box counterpart of the ball queries, and the per-query generalization of
 <a class="autorefs autorefs-internal" title="query_bvh_ball" href="./#ordito.neighbors.query_bvh_ball"><code>query_bvh_ball</code></a>: each query
@@ -9854,7 +9947,8 @@ the four grid points <code>(-2..-1, -2..-1)</code> on its corners:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2, 6]</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">hits</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>  <span class="c1"># [12, 17]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#query_bvh_box"><code>query_bvh_box</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -10148,7 +10242,7 @@ the four grid points <code>(-2..-1, -2..-1)</code> on its corners:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Find all data points within distance <code>r</code> of each query center (per-query arrays).</p>
 <p>Same exact search as <a class="autorefs autorefs-external" href="https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.KDTree.query_ball_point.html#scipy.spatial.KDTree.query_ball_point"><code>scipy.spatial.KDTree.query_ball_point</code></a> with <code>p=2</code> and <code>eps=0</code>;
 only the spatial index differs, and which index is a keyword rather than a function name (see
@@ -10448,7 +10542,8 @@ holds it and its four axis neighbours; about a corner, three points:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">indices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">0</span><span class="p">])</span>  <span class="c1"># 12</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">distances</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0.0, 1.0, 1.0, 1.0, 1.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#query_ball"><code>query_ball</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 11 places</summary>
@@ -10797,7 +10892,7 @@ holds it and its four axis neighbours; about a corner, three points:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Count neighbors of each query within Euclidean distance <code>r</code>.</p>
 <p>For each query center <code>q</code>, returns how many entries <code>p</code> in <code>points</code> satisfy
 <code>‖p - q‖₂ ≤ r</code>. This matches <a class="autorefs autorefs-external" href="https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.KDTree.query_ball_point.html#scipy.spatial.KDTree.query_ball_point"><code>scipy.spatial.KDTree.query_ball_point</code></a> with <code>p=2</code>,
@@ -11010,7 +11105,8 @@ broad phase ran, so the count does not depend on <code>backend</code>.</p>
 <span class="n">counts</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">query_ball_count</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">queries</span><span class="p">,</span> <span class="mf">1.5</span><span class="p">,</span> <span class="n">backend</span><span class="o">=</span><span class="s2">"bvh"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [9, 4, 0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#query_ball_count"><code>query_ball_count</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -11257,7 +11353,7 @@ broad phase ran, so the count does not depend on <code>backend</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Sum a per-neighbor term over each query's ball of radius <code>r</code>, with the neighbor count.</p>
 <p>For each query center <code>q</code>, the neighbors are the <code>points[j]</code> with <code>‖points[j] - q‖₂ ≤ r</code>,
 exactly those <a class="autorefs autorefs-internal" title="query_ball_count" href="./#ordito.neighbors.query_ball_count"><code>query_ball_count</code></a> counts, and the sum is
@@ -11541,7 +11637,8 @@ lifting the centre point shows up at its neighbors:</p>
 <span class="n">totals</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">query_ball_sum</span><span class="p">(</span><span class="n">lifted</span><span class="p">,</span> <span class="n">lifted</span><span class="p">,</span> <span class="mf">1.2</span><span class="p">,</span> <span class="n">heights</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">totals</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">7</span><span class="p">]]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0.0, 0.5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#query_ball_sum"><code>query_ball_sum</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11909,7 +12006,7 @@ lifting the centre point shows up at its neighbors:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Low-level ball query: neighbors in one concatenated pair plus per-query offsets.</p>
 <p>Same geometry as <a class="autorefs autorefs-internal" title="query_ball" href="./#ordito.neighbors.query_ball"><code>query_ball</code></a> (broad phase out to <code>r</code>,
 <code>float32</code> test <code>‖points[i] - q‖₂ ≤ r</code>). Semantics match
@@ -12158,7 +12255,8 @@ disagree slightly with pure <code>float64</code> SciPy runs.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 5, 8]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">distances</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">5</span><span class="p">:</span><span class="mi">8</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0.0, 1.0, 1.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#query_ball_bvh"><code>query_ball_bvh</code></a>, <a href="../../../benchmarks/neighbors/#query_ball_hashgrid"><code>query_ball_hashgrid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 7 places</summary>
@@ -12385,7 +12483,7 @@ disagree slightly with pure <code>float64</code> SciPy runs.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Radius at which a <code>k</code>-nearest search is expected to succeed on the first try.</p>
 <p>Inverts a uniform-density model of <code>points</code>: the smallest ball expected to hold <code>k</code> of
 <code>n</code> points is the one whose volume is <code>k / n</code> of the bounding box's. This is the default
@@ -12507,7 +12605,8 @@ point gives <code>inf</code>, one complete scan:</p>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">knn_initial_radius</span><span class="p">(</span><span class="n">points</span><span class="p">,</span><span class="w"> </span><span class="mi">4</span><span class="p">)</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.903</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">knn_initial_radius</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="mi">25</span><span class="p">))</span>  <span class="c1"># inf</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#without-a-reference"><code>knn_initial_radius</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -12743,7 +12842,7 @@ point gives <code>inf</code>, one complete scan:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>For each query center, find the <code>k</code> nearest data points.</p>
 <p>Iterative deepening: each query grows a search radius from <code>initial_radius</code> until its <code>k</code>-th
 neighbour is closer than the radius, which certifies the row -- so the answer is exact and does
@@ -13092,7 +13191,8 @@ device.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">indices</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (2, 3)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">distances</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, inf, inf]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#query_nearest_bvh_k1"><code>query_nearest_bvh_k1</code></a>, <a href="../../../benchmarks/neighbors/#query_nearest_hashgrid_k1"><code>query_nearest_hashgrid_k1</code></a>, <a href="../../../benchmarks/neighbors/#query_nearest_bvh_k7"><code>query_nearest_bvh_k7</code></a>, <a href="../../../benchmarks/neighbors/#query_nearest_bvh_k64"><code>query_nearest_bvh_k64</code></a>, <a href="../../../benchmarks/neighbors/#query_nearest_hashgrid_k7"><code>query_nearest_hashgrid_k7</code></a>, <a href="../../../benchmarks/neighbors/#without-a-reference"><code>query_nearest_hashgrid_k7_off_cloud</code></a>, <a href="../../../benchmarks/neighbors/#without-a-reference"><code>query_nearest_bvh_k7_off_cloud</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 33 places</summary>
@@ -13870,7 +13970,7 @@ device.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Nearest site under the weighted distance <code>|p - q| - w(p)</code>.</p>
 <p>Each site carries a radius, and the winner is the one whose <em>surface</em> is closest rather than
 whose centre is -- the additively weighted (Apollonius) nearest-neighbour query, which is what
@@ -14091,7 +14191,8 @@ beats the unweighted site at distance 1; from <code>x = -1</code> it does not:</
 <span class="nb">print</span><span class="p">(</span><span class="n">weighted_distance</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [-0.5, 1.0]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">query_nearest</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">queries</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#without-a-reference"><code>query_weighted_nearest</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -14399,7 +14500,7 @@ beats the unweighted site at distance 1; from <code>x = -1</code> it does not:</
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Distance from each point to the closest <em>other</em> point of the same cloud.</p>
 <p>The standard scale estimate for an unstructured cloud, and what a sampling-driven parameter is
 normally derived from: the mean of this array is the cloud's mean spacing, which is how
@@ -14490,7 +14591,8 @@ neighbour. The distances are <code>float32</code> (<code>wp.length</code>), so t
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">nearest_neighbor_distance</span><span class="p">(</span><span class="n">points</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [1.0, 1.0, 0.5, 0.5]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#nearest_neighbor_distance"><code>nearest_neighbor_distance</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -14650,7 +14752,7 @@ neighbour. The distances are <code>float32</code> (<code>wp.length</code>), so t
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Find the two closest points of a cloud, and the distance between them.</p>
 <p>The global minimum of
 <a class="autorefs autorefs-internal" title="nearest_neighbor_distance" href="./#ordito.neighbors.nearest_neighbor_distance"><code>nearest_neighbor_distance</code></a>, with the partner
@@ -14768,7 +14870,8 @@ the two coincide.</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">closest_pair</span><span class="p">(</span><span class="n">points</span><span class="p">))</span>  <span class="c1"># (2, 3, 0.5)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#closest_pair"><code>closest_pair</code></a>    </p>
           
 
             <details class="mkdocstrings-source">
@@ -14960,7 +15063,7 @@ the two coincide.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Pairs of points of two clouds that are each other's nearest neighbour, and their distances.</p>
 <p>Point <code>a[i]</code> and point <code>b[j]</code> pair when <code>b[j]</code> is the nearest point of <code>b</code> to
 <code>a[i]</code> and <code>a[i]</code> the nearest point of <code>a</code> to <code>b[j]</code>. Each point is in at most one
@@ -15091,7 +15194,8 @@ decides whether it pairs.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">a_indices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="n">b_indices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2] [0, 1]</span>
 <span class="nb">print</span><span class="p">([</span><span class="nb">round</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">d</span><span class="p">),</span> <span class="mi">3</span><span class="p">)</span> <span class="k">for</span> <span class="n">d</span> <span class="ow">in</span> <span class="n">distances</span><span class="o">.</span><span class="n">numpy</span><span class="p">()])</span>  <span class="c1"># [0.1, 1.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#without-a-reference"><code>mutual_nearest</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -15350,7 +15454,7 @@ decides whether it pairs.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Per-vertex geodesic-ball neighborhoods, and the reference neighbor that frames each one.</p>
 <p>For each vertex this is a breadth-first traversal of the mesh edge graph, enqueueing a neighbor
 only when it lies within Euclidean <code>radius</code> of the center — i.e. the connected component of
@@ -15535,7 +15639,8 @@ included. At <code>1.8</code> it holds every vertex but the antipode:</p>
 <span class="n">_</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">neighbors</span><span class="o">.</span><span class="n">geodesic_ball</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">radius</span><span class="o">=</span><span class="mf">1.8</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:</span><span class="mi">4</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 11, 22, 33]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/neighbors/#without-a-reference"><code>query_geodesic_ball</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -15971,7 +16076,7 @@ included. At <code>1.8</code> it holds every vertex but the antipode:</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     

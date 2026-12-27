@@ -27,14 +27,14 @@
       
       
       <link rel="icon" href="../../../assets/logo.svg">
-      <meta name="generator" content="zensical-0.1.7">
+      <meta name="generator" content="zensical-0.1.8">
     
     <title>ordito.polyline API reference - ordito</title>
     
       
         
       
-      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.eb881c21.min.css">
+      <link rel="stylesheet" href="../../../assets/stylesheets/modern/main.537d608f.min.css">
       
         
           
@@ -1747,6 +1747,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1906,6 +1910,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../benchmarks/halfedge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  halfedge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../benchmarks/adjacency/" class="md-nav__link">
         
   
@@ -1995,6 +2026,33 @@
     
   
   validation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/equality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  equality
 
     
   </span>
@@ -3062,6 +3120,8 @@
       
         
       
+        
+      
     
     
     
@@ -3175,6 +3235,33 @@
     
   
   linalg
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../benchmarks/cholesky/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  cholesky
 
     
   </span>
@@ -7056,7 +7143,7 @@ without that duplicate, which is the form
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Whether a polyline is closed (its first and last points coincide).</p>
 <p>The endpoint comparison runs on-device — one thread, one flag, one four-byte readback — so no
 array is copied to the host. It applies the same tolerance predicate
@@ -7136,7 +7223,8 @@ equal within the default <code>allclose</code> tolerance; <code>False</code> oth
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">is_closed</span><span class="p">(</span><span class="n">square</span><span class="p">))</span>  <span class="c1"># False</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">is_closed</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_close</span><span class="p">(</span><span class="n">square</span><span class="p">)))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>is_closed</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -7276,7 +7364,7 @@ equal within the default <code>allclose</code> tolerance; <code>False</code> oth
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Open a polyline by dropping the last point when it duplicates the first.</p>
 
 
@@ -7351,7 +7439,8 @@ is already open; otherwise a view without the duplicated closing point.</p>
 <span class="n">closed</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_close</span><span class="p">(</span><span class="n">square</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">closed</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_open</span><span class="p">(</span><span class="n">closed</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (5,) (4,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_open</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -7453,7 +7542,7 @@ is already open; otherwise a view without the duplicated closing point.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Close a polyline by appending the first point when it is not already the last.</p>
 
 
@@ -7529,7 +7618,8 @@ is already closed; otherwise an array with the first point appended.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">closed</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (5,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">closed</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>  <span class="c1"># [0. 0. 0.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_close</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 14 places</summary>
@@ -7645,7 +7735,7 @@ is already closed; otherwise an array with the first point appended.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Total arc length of a polyline (sum of segment lengths).</p>
 
 
@@ -7739,7 +7829,8 @@ edge counts toward the total.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_length</span><span class="p">(</span><span class="n">square</span><span class="p">))</span>  <span class="c1"># 3.0</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_length</span><span class="p">(</span><span class="n">square</span><span class="p">,</span> <span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>  <span class="c1"># 4.0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#polyline_length"><code>polyline_length</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -7891,7 +7982,7 @@ edge counts toward the total.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Segment-length-weighted centroid of a polyline.</p>
 <p>Each segment contributes its midpoint weighted by its length, so the result is invariant to
 how densely the polyline is sampled (unlike the plain mean of the vertices).</p>
@@ -8009,7 +8100,8 @@ segment contributes its midpoint and length like any other.</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_centroid</span><span class="p">(</span><span class="n">square</span><span class="p">,</span> <span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>  <span class="c1"># [0.5, 0.5, 0.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_centroid</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -8153,7 +8245,7 @@ segment contributes its midpoint and length like any other.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Average unit normal of a 3D polyline via Newell's method.</p>
 <p>The polyline is treated as a closed loop (its closing edge is added if absent), then the
 cross products of consecutive vertices, <code>cross(V_i, V_{i + 1})</code>, are summed and normalized.
@@ -8250,7 +8342,8 @@ variant (omitting the closing edge) is origin-dependent and not computed.</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_normal</span><span class="p">(</span><span class="n">square</span><span class="p">))</span>  <span class="c1"># [0.0, 0.0, 1.0]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_normal</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -8405,7 +8498,7 @@ variant (omitting the closing edge) is origin-dependent and not computed.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Minimum distance from each query point to the nearest segment of a polyline.</p>
 
 
@@ -8535,7 +8628,8 @@ edge is a candidate segment like any other.</p>
 <span class="n">distances</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_point_distance</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">square</span><span class="p">,</span> <span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">distances</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [0.5 1. ]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#polyline_point_distance"><code>polyline_point_distance</code></a>, <a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_point_distance_closed</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -8753,7 +8847,7 @@ edge is a candidate segment like any other.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Upsample a polyline to an approximately uniform step size.</p>
 <p>Each segment is split into equal pieces on its chord, as many as <code>method</code> says. With
 <code>"floor"</code> that is <code>max(floor(length / step_size), 1)</code>, so on a segment longer than
@@ -8919,7 +9013,8 @@ finite, or the output would have more points than <code>int32</code> indices add
 <span class="n">capped</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_upsample</span><span class="p">(</span><span class="n">square</span><span class="p">,</span> <span class="mf">0.3</span><span class="p">,</span> <span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"bisect"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">capped</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (16,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#polyline_upsample"><code>polyline_upsample</code></a>, <a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_upsample_closed</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -9107,7 +9202,7 @@ finite, or the output would have more points than <code>int32</code> indices add
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Count the points <a class="autorefs autorefs-internal" title="polyline_upsample" href="./#ordito.polyline.polyline_upsample"><code>polyline_upsample</code></a> would return.</p>
 <p>The same per-segment piece counts, summed in 64-bit integers without allocating the points, so
 a caller can check an output size against a budget before upsampling. A step much smaller than
@@ -9262,7 +9357,8 @@ than an upsample can return:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_upsample_count</span><span class="p">(</span><span class="n">square</span><span class="p">,</span> <span class="mf">0.25</span><span class="p">,</span> <span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>  <span class="c1"># 16</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_upsample_count</span><span class="p">(</span><span class="n">square</span><span class="p">,</span> <span class="mf">1e-9</span><span class="p">,</span> <span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">2</span><span class="o">**</span><span class="mi">31</span><span class="p">)</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_upsample_count</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9465,7 +9561,7 @@ than an upsample can return:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Upsample a polyline to an approximately uniform step size, following local curvature.</p>
 <p>Like <a class="autorefs autorefs-internal" title="polyline_upsample" href="./#ordito.polyline.polyline_upsample"><code>polyline_upsample</code></a>, each segment is split into
 <code>max(floor(length / step_size), 1)</code> pieces and the final endpoint is not emitted. Unlike it,
@@ -9613,7 +9709,8 @@ for fewer than two points.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">rounded</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (16,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">straight</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">rounded</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>  <span class="c1"># 0.000 -0.207</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_smooth_upsample</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -9787,7 +9884,7 @@ for fewer than two points.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Cumulative arc length from the first vertex to each vertex of an open polyline.</p>
 <p>The underlying arc-length parametrization behind
 <a class="autorefs autorefs-internal" title="polyline_downsample" href="./#ordito.polyline.polyline_downsample"><code>polyline_downsample</code></a> and
@@ -9867,7 +9964,8 @@ is the summed length of segments <code>0..i-1</code>.</p>
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">cumulative_arc_length</span><span class="p">(</span><span class="n">square</span><span class="p">)</span><span class="o">.</span><span class="n">numpy</span><span class="p">())</span>  <span class="c1"># [0. 1. 2. 3.]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#cumulative_arc_length"><code>cumulative_arc_length</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -9988,7 +10086,7 @@ is the summed length of segments <code>0..i-1</code>.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Downsample a polyline to a minimum arc-length spacing between kept points.</p>
 <p>Greedily keeps the first point, then each subsequent point at least <code>step_size</code> of arc
 length beyond the previously kept point.</p>
@@ -10100,7 +10198,8 @@ than two points.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">kept</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (4,)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">kept</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">2</span><span class="p">))</span>  <span class="c1"># [0.  0.3 0.6 0.9]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#polyline_downsample"><code>polyline_downsample</code></a>, <a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_downsample_closed</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 3 places</summary>
@@ -10289,7 +10388,7 @@ than two points.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Simplify a polyline with the Ramer-Douglas-Peucker algorithm.</p>
 <p>Drops interior vertices whose perpendicular distance to the chord spanning a kept sub-range is
 at most <code>tol</code>; the first and last vertices are always retained. The recursion is evaluated
@@ -10430,7 +10529,8 @@ sawtooth are all shallower than a boundary loop.</p>
 <span class="n">simplified</span><span class="p">,</span> <span class="n">indices</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_simplify</span><span class="p">(</span><span class="n">polyline</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">indices</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2, 3, 4]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#polyline_simplify"><code>polyline_simplify</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 2 places</summary>
@@ -10792,7 +10892,7 @@ sawtooth are all shallower than a boundary loop.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Resample a polyline to a fixed number of points evenly spaced by arc length.</p>
 <p>Points are sampled at <code>num_points</code> arc lengths evenly spanning <code>[0, total_length]</code>. With
 <code>interpolation="linear"</code> the length is the polyline's own and each point is linearly
@@ -10968,7 +11068,8 @@ is a corner, and the curve bulges out of the square between them:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">allclose</span><span class="p">(</span><span class="n">curve</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[::</span><span class="mi">16</span><span class="p">],</span> <span class="n">square</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-5</span><span class="p">))</span>  <span class="c1"># True</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">curve</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[:,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">max</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mf">1.0</span><span class="p">))</span>  <span class="c1"># True</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#polyline_resample"><code>polyline_resample</code></a>, <a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_resample_closed</code></a>, <a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_resample_closed_catmull_rom</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -11247,7 +11348,7 @@ is a corner, and the curve bulges out of the square between them:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Radius of a polyline projected onto the plane through <code>center</code> with the given <code>normal</code>.</p>
 <p>Each segment is projected onto the plane and its closest point to <code>center</code> is found; the
 per-segment distances to <code>center</code> are then reduced. With <code>reduction="min"</code> this is the
@@ -11428,7 +11529,8 @@ radius reaches the long sides and the largest the short ones:</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_radius</span><span class="p">(</span><span class="n">rectangle</span><span class="p">,</span> <span class="s2">"min"</span><span class="p">,</span> <span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>  <span class="c1"># 1.0</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_radius</span><span class="p">(</span><span class="n">rectangle</span><span class="p">,</span> <span class="s2">"max"</span><span class="p">,</span> <span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>  <span class="c1"># 2.0</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_radius</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -11806,7 +11908,7 @@ radius reaches the long sides and the largest the short ones:</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Angles between consecutive segments at each vertex of a polyline.</p>
 <p>Returns one angle per point. For an open polyline the two endpoints get an angle of <code>0</code>;
 for a closed polyline (first point equal to last) the turning angles wrap around.</p>
@@ -11903,7 +12005,8 @@ still has one angle per <em>original</em> point, and the turning angles wrap aro
 <span class="n">angles</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_angles</span><span class="p">(</span><span class="n">square</span><span class="p">,</span> <span class="n">closed</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">angles</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">4</span><span class="p">))</span>  <span class="c1"># [1.5708 1.5708 1.5708 1.5708]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_angles</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -12055,7 +12158,7 @@ still has one angle per <em>original</em> point, and the turning angles wrap aro
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Triangulate the simple planar polygon bounded by a closed 3D polyline (ear clipping).</p>
 <p>The polyline is treated as the boundary of a simple polygon, which is filled with triangles
 whose vertices are the polyline vertices themselves -- no new (Steiner) points are introduced. A
@@ -12178,7 +12281,8 @@ middle index (the tip of the ear each one clipped).</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">polyline_triangulate</span><span class="p">(</span><span class="n">l_shape</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (4, 3)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#polyline_triangulate"><code>polyline_triangulate</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -12458,7 +12562,7 @@ middle index (the tip of the ear each one clipped).</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Triangulate several packed closed 3D polylines at once (ear clipping), adding no new points.</p>
 <p>Loop <code>r</code> is <code>polylines[offsets[r] : offsets[r + 1]]</code>. Each loop gets the triangles
 <a class="autorefs autorefs-internal" title="polyline_triangulate" href="./#ordito.polyline.polyline_triangulate"><code>polyline_triangulate</code></a> gives it alone (up to row
@@ -12602,7 +12706,8 @@ in the order <a class="autorefs autorefs-internal" title="polyline_triangulate" 
 <span class="nb">print</span><span class="p">(</span><span class="n">face_offsets</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>  <span class="c1"># [0, 2, 3]</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">numpy</span><span class="p">()[</span><span class="mi">2</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()))</span>  <span class="c1"># [4, 5, 6]</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#without-a-reference"><code>polyline_triangulate_from_offsets</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 1 place</summary>
@@ -12926,7 +13031,7 @@ in the order <a class="autorefs autorefs-internal" title="polyline_triangulate" 
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Triangulate a simple 2D polygon by ear clipping, adding no new vertices.</p>
 
 
@@ -13031,7 +13136,8 @@ repeats from call to call only with <a class="autorefs autorefs-internal" title=
 <span class="n">ring</span><span class="p">,</span> <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">triangulate_polygon</span><span class="p">(</span><span class="n">polygon</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">ring</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">faces</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>  <span class="c1"># (4,) (6,)</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#triangulate_polygon"><code>triangulate_polygon</code></a>, <a href="../../../benchmarks/polyline/#without-a-reference"><code>triangulate_polygon_long_rings</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 6 places</summary>
@@ -13184,7 +13290,7 @@ repeats from call to call only with <a class="autorefs autorefs-internal" title=
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the triangles of a planar region given as polygons: outer loops and the holes in them.</p>
 <p>Each polygon is a closed loop with no repeated closing point, outer boundaries counter-clockwise
 and holes clockwise, all on one device. The loops are triangulated together, holes cut into
@@ -13329,7 +13435,8 @@ same order.</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">triangulate_polygons</span><span class="p">([</span><span class="n">outer</span><span class="p">,</span> <span class="n">hole</span><span class="p">])</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 8</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#triangulate_polygons"><code>triangulate_polygons</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 5 places</summary>
@@ -13513,7 +13620,7 @@ same order.</p>
 </code></pre></div>
 
     <div class="doc doc-contents ">
-
+  
         <p>Return the triangles of a planar region given as packed loops: outer loops and their holes.</p>
 <p>Loop <code>r</code> is <code>points[offsets[r] : offsets[r + 1]]</code>; otherwise as
 <a class="autorefs autorefs-internal" title="triangulate_polygons" href="./#ordito.polyline.triangulate_polygons"><code>triangulate_polygons</code></a>.</p>
@@ -13668,7 +13775,8 @@ slow.</p>
 <span class="n">faces</span> <span class="o">=</span> <span class="n">od</span><span class="o">.</span><span class="n">polyline</span><span class="o">.</span><span class="n">triangulate_polygons_from_offsets</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">offsets</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">)</span>  <span class="c1"># 3</span>
 </code></pre></div>
-
+    <p><strong>Benchmarks:</strong>
+<a href="../../../benchmarks/polyline/#triangulate_polygons_from_offsets"><code>triangulate_polygons_from_offsets</code></a>    </p>
           
     <details class="doc doc-backlinks ordito-backlinks">
       <summary>Referenced by 4 places</summary>
@@ -13940,7 +14048,7 @@ slow.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../../..","features":["navigation.tabs","navigation.sections","navigation.indexes","navigation.top","toc.follow","content.code.copy","search.suggest"],"redirect":null,"search":"../../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"default":"stable","provider":"mike"}}</script>
     
     
-      <script src="../../../assets/javascripts/bundle.40ef154a.min.js"></script>
+      <script src="../../../assets/javascripts/bundle.3509a7a6.min.js"></script>
       
       
     
