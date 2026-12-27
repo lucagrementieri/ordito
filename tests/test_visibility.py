@@ -17,7 +17,7 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
-from tests.comparisons import assert_nonconstant
+from tests.comparisons import assert_nonconstant, lexsort_rows
 from tests.conversions import (
     mesh_igl,
     meshlib_scalars_to_numpy,
@@ -309,10 +309,12 @@ def test_ambient_occlusion_uniform_weight_differs_from_cosine(
     assert uniform_np.mean() > cosine_np.mean()
 
 
+@pytest.mark.parametrize("measure", ["ambient_occlusion", "volumetric_obscurance"])
 @pytest.mark.parametrize("weight", ["cosine", "uniform"])
 @pytest.mark.parametrize("n_rays", [7, 64, 300])
-def test_ambient_occlusion_point_major_matches_block_per_point(
+def test_point_major_bundle_matches_block_per_point(
     torus_irregular: tuple[tm.Trimesh, wp.Mesh],
+    measure: str,
     weight: Literal["cosine", "uniform"],
     n_rays: int,
     monkeypatch: pytest.MonkeyPatch,
@@ -329,15 +331,37 @@ def test_ambient_occlusion_point_major_matches_block_per_point(
     """
     _mesh_tm, mesh_wp = torus_irregular
     normals_wp = _vertex_normals_wp(mesh_wp)
-    default_np = od.visibility.ambient_occlusion(
+    trace = getattr(od.visibility, measure)
+    default_np = trace(
         mesh_wp, mesh_wp.points, normals=normals_wp, n_rays=n_rays, weight=weight
     ).numpy()
     monkeypatch.setattr(od.visibility, "_OCCLUSION_POINT_MAJOR_FROM", 0)
-    point_major_np = od.visibility.ambient_occlusion(
+    point_major_np = trace(
         mesh_wp, mesh_wp.points, normals=normals_wp, n_rays=n_rays, weight=weight
     ).numpy()
     assert np.ptp(default_np) > 0.1  # non-vacuity: the torus's hole occludes some points
     assert np.allclose(point_major_np, default_np, rtol=0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("n_rays", [1, 7, 64, 300])
+def test_bundle_directions_are_the_lattice_by_azimuth(
+    torus_irregular: tuple[tm.Trimesh, wp.Mesh], n_rays: int
+) -> None:
+    """
+    Ordito against ordito: the bundle traces ``sample_fibonacci_hemisphere``'s own directions.
+
+    Bit for bit the same rows, each once, reordered so that azimuth never decreases (a warp then
+    traces a sector). A rank that repeated a slot would leave another unwritten and drop a ray.
+    """
+    _mesh_tm, mesh_wp = torus_irregular
+    directions_wp, *_ = od.visibility._bundle_inputs(  # pyright: ignore[reportPrivateUsage]
+        mesh_wp, mesh_wp.points, None, n_rays, 1.0
+    )
+    directions_np = directions_wp.numpy()
+    lattice_np = od.sample.sample_fibonacci_hemisphere(n_rays, device=mesh_wp.device).numpy()
+    azimuth = np.arctan2(directions_np[:, 1], directions_np[:, 0]) % (2.0 * np.pi)
+    assert np.all(np.diff(azimuth) > -1e-5)
+    assert np.array_equal(lexsort_rows(directions_np), lexsort_rows(lattice_np))
 
 
 def test_volumetric_obscurance_approaches_ambient_occlusion_as_tau_falls(

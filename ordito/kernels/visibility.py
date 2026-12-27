@@ -1,3 +1,4 @@
+import math
 from typing import Any
 
 import warp as wp
@@ -20,7 +21,7 @@ from ordito.kernels.proximity import (
 )
 from ordito.kernels.ray import longest_ray_distance
 from ordito.kernels.reduce import block_sum, minmax_vec3_chunk
-from ordito.kernels.sample import fibonacci_direction
+from ordito.kernels.sample import GOLDEN_ANGLE, fibonacci_direction
 
 wp.set_module_options({"enable_backward": False})
 
@@ -28,6 +29,9 @@ wp.set_module_options({"enable_backward": False})
 # share one compiled module.
 WEIGHT_COSINE = wp.int32(0)  # Lambert's cosine law: the physical ambient integral
 WEIGHT_UNIFORM = wp.int32(1)  # every direction counts once (libigl's convention)
+
+# The Fibonacci lattice's step in azimuth, in turns (``sample.GOLDEN_ANGLE``).
+GOLDEN_TURN = wp.float64(math.modf(float(GOLDEN_ANGLE) / math.tau)[0])
 
 # Lanes per point for the bundle kernels below, which are launched with ``wp.launch_tiled`` -- one
 # *block* per point, its lanes striding the ray bundle. One *thread* per point was the natural
@@ -70,6 +74,22 @@ def bundle_direction(
     return basis_x * local[0] + basis_y * local[1] + normal * local[2]
 
 
+@wp.func
+def azimuth_rank(i: wp.int32, count: wp.int32) -> wp.int32:
+    # The rank of direction ``i`` of a ``count``-point Fibonacci lattice by azimuth. Consecutive
+    # lattice points lie a golden angle apart, so a warp taking 32 of them traces rays in every
+    # direction; 32 consecutive by azimuth share a sector and most of their BVH walks: 0.89-0.92x
+    # the bundle kernels at 256 rays on the scan meshes, 0.93-1.0x at 64. A quadratic count, over a
+    # few hundred directions. A k-d split of the disc into patches of 32 was no faster.
+    turn = wp.frac(wp.float64(i) * GOLDEN_TURN)
+    rank = wp.int32(0)
+    for j in range(count):
+        other = wp.frac(wp.float64(j) * GOLDEN_TURN)
+        if other < turn or (other == turn and j < i):
+            rank += wp.int32(1)
+    return rank
+
+
 @wp.kernel
 def bundle_setup(
     mesh_points: wp.array[wp.vec3],
@@ -82,7 +102,8 @@ def bundle_setup(
     # query points (``reduce.minmax_vec3_pair_chunked``'s union form: its leading
     # ``chunks_1d(n_mesh) + chunks_1d(n_points)`` threads, folding into ``out_corners`` seeded
     # ``inf``), and the bundle's Fibonacci lattice over a band of height ``z_span``
-    # (``sample.fibonacci_lattice``'s directions, bit for bit), one direction a trailing thread.
+    # (``sample.fibonacci_lattice``'s directions, bit for bit, in order of azimuth), one direction
+    # a trailing thread.
     t = wp.int32(wp.tid())
     chunks_a = (mesh_points.shape[0] + TILE_1D - 1) // TILE_1D
     chunks = chunks_a + (points.shape[0] + TILE_1D - 1) // TILE_1D
@@ -92,7 +113,8 @@ def bundle_setup(
         minmax_vec3_chunk(points, t - chunks_a, out_corners, wp.int32(0))
     else:
         r = t - chunks
-        out_directions[r] = fibonacci_direction(r, out_directions.shape[0], z_span)
+        count = out_directions.shape[0]
+        out_directions[azimuth_rank(r, count)] = fibonacci_direction(r, count, z_span)
 
 
 @wp.kernel
@@ -165,18 +187,62 @@ def bundle_ray(
 
 
 @wp.func
-def commit_blocked_fraction(
-    lane: wp.int32,
+def any_hit_share(
+    mesh_id: wp.uint64, origin: wp.vec3, direction: wp.vec3, max_t: wp.float32, tau: wp.float32
+) -> wp.float32:
+    # The share of a ray's weight that is blocked under binary occlusion, where a hit at any
+    # distance blocks fully (``tau`` is unread). Only whether the ray is blocked matters, so this
+    # is an any-hit query, which stops at the first hit rather than searching for the nearest:
+    # 1.10-1.17x on the scan meshes, values identical.
+    return wp.where(wp.mesh_query_ray_anyhit(mesh_id, origin, direction, max_t), 1.0, 0.0)
+
+
+@wp.func
+def attenuated_hit_share(
+    mesh_id: wp.uint64, origin: wp.vec3, direction: wp.vec3, max_t: wp.float32, tau: wp.float32
+) -> wp.float32:
+    # The blocked share under Iones et al.'s volumetric obscurance (``tau > 0``): an occluder at
+    # distance ``t`` contributes ``exp(-tau t)``, so a distant wall barely darkens the point.
+    # Binary occlusion is the ``tau -> 0`` limit; this needs the nearest hit's distance.
+    query = wp.mesh_query_ray(mesh_id, origin, direction, max_t)
+    share = wp.float32(0.0)
+    if query.result:
+        share = wp.exp(-tau * query.t)
+    return share
+
+
+@wp.func
+def blocked_fraction(
+    share: wp.Function,
     i: wp.int32,
-    total_weight: wp.float32,
-    total_blocked: wp.float32,
+    t: wp.int32,
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    normals: wp.array[wp.vec3],
+    directions: wp.array[wp.vec3],
+    tau: wp.float32,
+    weight_mode: wp.int32,
+    corners: wp.array[wp.float32],
+    caller_max_t: wp.float32,
+    offset_scale: wp.float64,
     out_occlusion: wp.array[wp.float32],
 ) -> None:
-    # The block's weighted blocked fraction for point ``i``: every lane's two sums folded by one
-    # ``block_sum`` (a barrier, so every lane runs it), stored by lane 0. Shared by ``occlusion``
-    # and ``obscurance``.
+    # Weighted fraction of point ``i``'s outward hemisphere bundle that is blocked, ``share`` (one
+    # of the two above) saying how much of a ray's weight its hit blocks. Two kernels bind it, since
+    # both queries behind a branch in one body lost 0.90x.
+    #
+    # One block per point, lanes striding the bundle (see ``BUNDLE_BLOCK``); each lane accumulates
+    # its rays and one ``block_sum`` (a barrier, so every lane runs it) combines them.
+    max_t, offset = bundle_limits(corners, caller_max_t, offset_scale)
+    axis, basis_x, basis_y, origin = hemisphere_frame(points, normals, i, offset, wp.float32(1.0))
+    total_weight = wp.float32(0.0)
+    total_blocked = wp.float32(0.0)
+    for r in range(t, directions.shape[0], wp.block_dim()):
+        direction, weight = bundle_ray(directions, r, weight_mode, axis, basis_x, basis_y)
+        total_weight += weight
+        total_blocked += weight * share(mesh_id, origin, direction, max_t, tau)
     block = block_sum(wp.vec2(total_weight, total_blocked))
-    if lane == 0:
+    if t == 0:
         out_occlusion[i] = wp.where(block[0] <= 0.0, wp.float32(0.0), block[1] / block[0])
 
 
@@ -186,31 +252,19 @@ def occlusion(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     directions: wp.array[wp.vec3],
+    tau: wp.float32,
     weight_mode: wp.int32,
     corners: wp.array[wp.float32],
     caller_max_t: wp.float32,
     offset_scale: wp.float64,
     out_occlusion: wp.array[wp.float32],
 ) -> None:
-    # Weighted fraction of an outward hemisphere bundle that is blocked: binary ambient occlusion,
-    # where a hit at any distance blocks fully. A ray needs only whether it is blocked, so this is
-    # ``obscurance``'s loop with ``mesh_query_ray_anyhit``, which stops at the first hit rather
-    # than searching for the nearest: 1.10-1.17x on the scan meshes, values identical. Kept as its
-    # own kernel because compiling both queries behind a ``tau`` branch in one body lost 0.90x.
-    #
-    # One block per point, lanes striding the bundle (see ``BUNDLE_BLOCK``); each lane accumulates
-    # its rays and ``commit_blocked_fraction`` combines them.
+    # Binary ambient occlusion (``blocked_fraction``).
     i, t = wp.tid()
-    max_t, offset = bundle_limits(corners, caller_max_t, offset_scale)
-    axis, basis_x, basis_y, origin = hemisphere_frame(points, normals, i, offset, wp.float32(1.0))
-    total_weight = wp.float32(0.0)
-    total_blocked = wp.float32(0.0)
-    for r in range(t, directions.shape[0], wp.block_dim()):
-        direction, weight = bundle_ray(directions, r, weight_mode, axis, basis_x, basis_y)
-        total_weight += weight
-        if wp.mesh_query_ray_anyhit(mesh_id, origin, direction, max_t):
-            total_blocked += weight
-    commit_blocked_fraction(t, i, total_weight, total_blocked, out_occlusion)
+    blocked_fraction(
+        any_hit_share, i, t, mesh_id, points, normals, directions, tau, weight_mode, corners,
+        caller_max_t, offset_scale, out_occlusion,
+    )  # fmt: skip
 
 
 @wp.kernel
@@ -226,22 +280,12 @@ def obscurance(
     offset_scale: wp.float64,
     out_occlusion: wp.array[wp.float32],
 ) -> None:
-    # Iones et al.'s volumetric obscurance (``tau > 0``): an occluder at distance ``t`` contributes
-    # ``exp(-tau t)`` of its ray's weight, so a distant wall barely darkens the point. Binary
-    # occlusion is the ``tau -> 0`` limit, which ``occlusion`` traces with an any-hit query; this
-    # kernel needs the nearest hit's distance. Same bundle and block layout as ``occlusion``.
+    # Volumetric obscurance (``blocked_fraction``).
     i, t = wp.tid()
-    max_t, offset = bundle_limits(corners, caller_max_t, offset_scale)
-    axis, basis_x, basis_y, origin = hemisphere_frame(points, normals, i, offset, wp.float32(1.0))
-    total_weight = wp.float32(0.0)
-    total_blocked = wp.float32(0.0)
-    for r in range(t, directions.shape[0], wp.block_dim()):
-        direction, weight = bundle_ray(directions, r, weight_mode, axis, basis_x, basis_y)
-        total_weight += weight
-        query = wp.mesh_query_ray(mesh_id, origin, direction, max_t)
-        if query.result:
-            total_blocked += weight * wp.exp(-tau * query.t)
-    commit_blocked_fraction(t, i, total_weight, total_blocked, out_occlusion)
+    blocked_fraction(
+        attenuated_hit_share, i, t, mesh_id, points, normals, directions, tau, weight_mode, corners,
+        caller_max_t, offset_scale, out_occlusion,
+    )  # fmt: skip
 
 
 # The point-major layout of the bundle kernels for large clouds: a block of ``POINT_MAJOR_BLOCK``
@@ -253,34 +297,37 @@ def obscurance(
 # ``(groups, points)`` tile instead measured 0.89x / 0.87x at 64 / 256 rays on a 14 M-point scan).
 # It pays only once the cloud is dense enough for 32 Morton neighbours to be close
 # (``_OCCLUSION_POINT_MAJOR_FROM`` in ``ordito/visibility.py``); below that one block per point
-# wins. Binary occlusion only: the same layout for ``shape_diameter``'s inward closest-hit bundle
-# measured 0.65x (a row of scratch per point, scattered stores) and 0.98x with the scratch
-# ray-major, at 64 rays on a 14 M-point scan, though an outward closest-hit bundle gains 1.25x
-# there; inward rays all cross the volume. CUDA only: the CPU device runs one lane per block, which
-# this partition cannot cover.
+# wins. Outward bundles only (occlusion, and obscurance at 0.86x / 0.96x a block per point at 64 /
+# 256 rays on that scan): the same layout for ``shape_diameter``'s inward closest-hit bundle
+# measured 0.65x the speed (a row of scratch per point, scattered stores) and 0.98x with the
+# scratch ray-major; inward rays all cross the volume. CUDA only: the CPU device runs one lane per
+# block, which this partition cannot cover.
 POINT_MAJOR_POINTS = 32
 POINT_MAJOR_BLOCK = 128
 PointMajorSums = wp.types.vector(length=POINT_MAJOR_POINTS, dtype=wp.float32)
 
 
-@wp.kernel
-def occlusion_point_major(
+@wp.func
+def blocked_fraction_point_major(
+    share: wp.Function,
+    block: wp.int32,
+    t: wp.int32,
     mesh_id: wp.uint64,
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     order: wp.array[wp.int32],
     directions: wp.array[wp.vec3],
+    tau: wp.float32,
     weight_mode: wp.int32,
     corners: wp.array[wp.float32],
     caller_max_t: wp.float32,
     offset_scale: wp.float64,
     out_occlusion: wp.array[wp.float32],
 ) -> None:
-    # ``occlusion`` in the point-major layout (see ``POINT_MAJOR_POINTS``): the same rays and the
-    # same any-hit test, summed over a different lane partition, so a value can differ from
-    # ``occlusion``'s in its last bits. Launched ``dim=(ceil(n / POINT_MAJOR_POINTS),)`` at
+    # ``blocked_fraction`` in the point-major layout (see ``POINT_MAJOR_POINTS``): the same rays and
+    # the same ``share``, summed over a different lane partition, so a value can differ from
+    # ``blocked_fraction``'s in its last bits. Launched ``dim=(ceil(n / POINT_MAJOR_POINTS),)`` at
     # ``POINT_MAJOR_BLOCK`` lanes; ``order`` is the Morton permutation.
-    block, t = wp.tid()
     max_t, offset = bundle_limits(corners, caller_max_t, offset_scale)
     p = t % POINT_MAJOR_POINTS
     group = t // POINT_MAJOR_POINTS
@@ -297,8 +344,7 @@ def occlusion_point_major(
         for r in range(group, directions.shape[0], groups):
             direction, weight = bundle_ray(directions, r, weight_mode, axis, basis_x, basis_y)
             total_weight += weight
-            if wp.mesh_query_ray_anyhit(mesh_id, origin, direction, max_t):
-                total_blocked += weight
+            total_blocked += weight * share(mesh_id, origin, direction, max_t, tau)
     weights = PointMajorSums()
     blocked = PointMajorSums()
     for k in range(POINT_MAJOR_POINTS):
@@ -309,6 +355,50 @@ def occlusion_point_major(
     blocked = block_sum(blocked)
     if group == 0 and slot < points.shape[0]:
         out_occlusion[i] = wp.where(weights[p] <= 0.0, wp.float32(0.0), blocked[p] / weights[p])
+
+
+@wp.kernel
+def occlusion_point_major(
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    normals: wp.array[wp.vec3],
+    order: wp.array[wp.int32],
+    directions: wp.array[wp.vec3],
+    tau: wp.float32,
+    weight_mode: wp.int32,
+    corners: wp.array[wp.float32],
+    caller_max_t: wp.float32,
+    offset_scale: wp.float64,
+    out_occlusion: wp.array[wp.float32],
+) -> None:
+    # Binary ambient occlusion (``blocked_fraction_point_major``).
+    i, t = wp.tid()
+    blocked_fraction_point_major(
+        any_hit_share, i, t, mesh_id, points, normals, order, directions, tau, weight_mode, corners,
+        caller_max_t, offset_scale, out_occlusion,
+    )  # fmt: skip
+
+
+@wp.kernel
+def obscurance_point_major(
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    normals: wp.array[wp.vec3],
+    order: wp.array[wp.int32],
+    directions: wp.array[wp.vec3],
+    tau: wp.float32,
+    weight_mode: wp.int32,
+    corners: wp.array[wp.float32],
+    caller_max_t: wp.float32,
+    offset_scale: wp.float64,
+    out_occlusion: wp.array[wp.float32],
+) -> None:
+    # Volumetric obscurance (``blocked_fraction_point_major``).
+    i, t = wp.tid()
+    blocked_fraction_point_major(
+        attenuated_hit_share, i, t, mesh_id, points, normals, order, directions, tau, weight_mode,
+        corners, caller_max_t, offset_scale, out_occlusion,
+    )  # fmt: skip
 
 
 @wp.kernel

@@ -59,10 +59,11 @@ from ordito.proximity import (
 # *below* the surface by the same fraction, for the same reason.
 _SURFACE_OFFSET = 1e-4
 
-# Point count from which ``ambient_occlusion`` traces a CUDA cloud in the point-major layout (a
-# block of Morton-consecutive points, a warp per ray direction; see ``kernels/visibility.py``)
-# rather than one block per point. Set by sweeping random vertex subsets of a 14 M-point scan at 64
-# rays: break-even at ~2-4 M points (0.96x at 1 M, 1.02x at 4 M, 1.16x at 14 M, sort included).
+# Point count from which the outward bundles (``_occlusion_bundle``) trace a CUDA cloud in the
+# point-major layout (a block of Morton-consecutive points, a warp per ray direction; see
+# ``kernels/visibility.py``) rather than one block per point. Set on binary occlusion by sweeping
+# random vertex subsets of a 14 M-point scan at 64 rays: break-even at ~2-4 M points (0.96x the
+# speed at 1 M, 1.02x at 4 M, 1.16x at 14 M, sort included).
 _OCCLUSION_POINT_MAJOR_FROM = 4_000_000
 
 _WEIGHT_MODES: dict[str, wp.int32] = {
@@ -307,26 +308,25 @@ def _occlusion_bundle(
     # this wins over a thread per point, and why the width is 64.
     # Binary occlusion asks only whether each ray is blocked (an any-hit trace); obscurance needs
     # the nearest hit's distance.
-    trace = [mesh.id, points, normals, directions, _WEIGHT_MODES[weight], *limits, out_occlusion]
-    if tau > 0.0:
-        kernel, inputs = kernel_visibility.obscurance, [*trace[:4], wp.float32(tau), *trace[4:]]
-    elif m >= _OCCLUSION_POINT_MAJOR_FROM and wp.get_device(device).is_cuda:
+    head = [mesh.id, points, normals]
+    trace = [directions, wp.float32(tau), _WEIGHT_MODES[weight], *limits, out_occlusion]
+    if m >= _OCCLUSION_POINT_MAJOR_FROM and wp.get_device(device).is_cuda:
         _launch.launch_tiled(
-            kernel_visibility.occlusion_point_major,
+            kernel_visibility.obscurance_point_major
+            if tau > 0.0
+            else kernel_visibility.occlusion_point_major,
             dim=(-(-m // kernel_visibility.POINT_MAJOR_POINTS),),
-            inputs=[
-                *trace[:3],
-                space_filling_order(points, int(kernel_array.CURVE_MORTON)),
-                *trace[3:],
-            ],
+            inputs=[*head, space_filling_order(points, int(kernel_array.CURVE_MORTON)), *trace],
             block_dim=kernel_visibility.POINT_MAJOR_BLOCK,
             device=device,
         )
         return out_occlusion
-    else:
-        kernel, inputs = kernel_visibility.occlusion, trace
     _launch.launch_tiled(
-        kernel, dim=(m,), inputs=inputs, block_dim=kernel_visibility.BUNDLE_BLOCK, device=device
+        kernel_visibility.obscurance if tau > 0.0 else kernel_visibility.occlusion,
+        dim=(m,),
+        inputs=[*head, *trace],
+        block_dim=kernel_visibility.BUNDLE_BLOCK,
+        device=device,
     )
     return out_occlusion
 
