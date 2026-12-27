@@ -892,6 +892,10 @@ the helper or site named before building anything similar.
 - **Register-blocking outer items** wins for `(item, slice)` reductions; choose W per launch so the grid keeps about `1 << 17` threads (`RegisterBlockedTable.slice_count`); a target past a kernel's optimum loses.
 - A `float64` rank-k update register-blocks only on wide launches, in narrow (32-lane) blocks (`kernels/cholesky.update_panel_tiles`).
 - **Pointer-chasing tree walks** run faster with fewer warps resident, gated on query count (`kernels/neighbors.DESCENT_WIDE_BLOCK_DIM`); check a new walk at two widths, and time it on the device (5x by loop spelling).
+- A grid-strided front kernel's width follows the count the last readback gave
+  (`reconstruction._bpa_grid`), never the list's bound; a retry whose answer depends on a
+  neighbourhood waits for a stamp on it (`ball_pivoting.seed_region_changed`). Count repeated work
+  on the largest mesh: `bunny` hid both.
 - **Cooperative BVH walks** pay only with few concurrent queries (`ball_pivoting`'s pivot search); do not re-run the tree-wide sweep.
 - A lone serial hash-grid walk splits across a warp (`kernels/neighbors.warp_grid_chunk`) only where few walks run; many short walks side by side lose.
 - A walk with costly candidates leaves its traversal loop with one candidate a lane (`kernels/proximity.nearest_offset_within`).

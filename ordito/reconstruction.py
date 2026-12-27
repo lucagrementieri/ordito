@@ -4920,7 +4920,14 @@ class _BpaCloud(NamedTuple):
     overfull: wp.array[wp.int32]
     point_used: wp.array[wp.bool]
     seed_blocker: wp.array[wp.int32]
+    seed_stamps: odt.ArrayNdInt32
     owner: wp.array[wp.uint64]
+    # What a seeding wave looks at: the first ``n_seed_points`` of ``seed_points``, or of all
+    # points while it is empty; none while the queued waves only pivot (``_bpa_run``).
+    # ``hold_seeding`` stops the loop before a wave that would seed.
+    seed_points: wp.array[wp.int32]
+    n_seed_points: int
+    hold_seeding: int
 
 
 class _BpaBudget(NamedTuple):
@@ -5001,6 +5008,10 @@ def _bpa_state(
     # pair* rather than over a proposal index — see ``kernel_bpa.proposal_key``, which is what
     # makes a run reproducible. Doubling one n-sized buffer is the whole memory cost.
     owner = _launch.empty(n, dtype=wp.uint64, device=device)
+    # The last wave a point became used in, a region of the hash grid at a time
+    # (``kernel_bpa.stamp_seed_region``).
+    regions = grid.resolution // int(kernel_bpa.SEED_REGION_CELLS)  # pyright: ignore[reportAttributeAccessIssue]
+    seed_stamps = _launch.zeros((regions,) * 3, dtype=wp.int32, device=device)
     cloud = _BpaCloud(
         points,
         normals,
@@ -5018,20 +5029,24 @@ def _bpa_state(
         overfull,
         point_used,
         seed_blocker,
+        seed_stamps,
         owner,
+        _launch.empty(0, dtype=wp.int32, device=device),
+        n,
+        1,
     )
     return cloud, _bpa_budget(cloud, max_faces)
 
 
-# Floor on the launch width of the grid-strided wave kernels, for clouds too small to fill the
-# device on their own.
+# Floor on the launch width of the grid-strided wave kernels (``_bpa_grid``), for fronts too small
+# to fill the device on their own.
 _BPA_MIN_GRID = 1 << 12
 
 
 # Waves queued between host synchronisations. The wave loop is device-driven — ``end_wave`` keeps
 # the seeding flag, the progress test and the continue flag in ``counters`` — so the host only ever
 # needs to look in order to *stop*, and it can queue a batch and let the device run ahead. A wave
-# that runs after the flag clears costs five no-op launches, which is far less than a sync.
+# that runs after the flag clears costs four or five no-op launches, which is far less than a sync.
 #
 # ``wp.capture_while`` is not used here: its conditional-graph per-iteration overhead is larger
 # than the sync it would replace, because a batch already amortises the sync over eight waves.
@@ -5062,6 +5077,11 @@ def _bpa_run(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int) -> tuple[int,
     (in the first batch, one that ``wp.empty`` never wrote at all). ``CNT_WAVE`` counts only the
     waves that ran, and the batch's counter readback is already paid for, so the correction is a
     parity test on a number the host is holding.
+
+    Only the run's first wave looks at every point for a seed. The waves after it pivot, with no
+    seeding launch, until the front is exhausted (``hold_seeding`` stops the loop there); the host
+    then lists the points that may still seed, a few percent of a scan, and every later wave
+    launches both.
     """
     counters_d = cloud.counters
     _launch.fill_(counters_d[kernel_bpa.CNT_CONTINUE : kernel_bpa.CNT_CONTINUE + 1], 1)
@@ -5079,24 +5099,49 @@ def _bpa_run(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int) -> tuple[int,
             if not serial:
                 _bpa_wave(cloud, budget, max_waves, begin=resumed and wave == 0)
             budget = _bpa_swap_fronts(budget)
+            if cloud.hold_seeding:
+                cloud = cloud._replace(n_seed_points=0)
         resumed = False
         counters = read_array(counters_d)
         no_op_waves = _BPA_WAVES_PER_BATCH - (int(counters[kernel_bpa.CNT_WAVE]) - waves_run)
         waves_run = int(counters[kernel_bpa.CNT_WAVE])
         if no_op_waves % 2:
             budget = _bpa_swap_fronts(budget)
+        grid = _bpa_grid(int(counters[kernel_bpa.CNT_FRONT]), cloud.n)
+        budget = budget._replace(front_grid=grid, claim_grid=grid)
         if counters[kernel_bpa.CNT_CONTINUE]:
             continue
         if counters[kernel_bpa.CNT_DONE] or counters[kernel_bpa.CNT_WAVE] >= max_waves:
             return int(counters[kernel_bpa.CNT_FACE]), budget
+        if counters[kernel_bpa.CNT_SEEDING] and cloud.hold_seeding:
+            cloud = _bpa_list_seed_points(cloud)
+            if not cloud.n_seed_points:
+                # A seeding wave with no point to seed from commits nothing and ends the run.
+                return int(counters[kernel_bpa.CNT_FACE]), budget
         if counters[kernel_bpa.CNT_GROW]:
             budget = _bpa_grow(cloud, budget)
-        else:
+        elif counters[kernel_bpa.CNT_NEXT_FRONT] > 4 * counters[kernel_bpa.CNT_LIVE] + 1024:
+            # The compaction test of ``end_wave``; a loop held for seeding alone fails it.
             budget = _bpa_compact(cloud, budget)
         _launch.fill_(counters_d[kernel_bpa.CNT_CONTINUE : kernel_bpa.CNT_CONTINUE + 1], 1)
         resumed = True
     # Out of batches: the counters have moved since the last read.
     return int(read_scalar(counters_d, kernel_bpa.CNT_FACE)), budget
+
+
+def _bpa_list_seed_points(cloud: _BpaCloud) -> _BpaCloud:
+    """Return the cloud with its open seed points listed, for waves that seed as well as pivot."""
+    seed_points = _launch.empty(cloud.n, dtype=wp.int32, device=cloud.device)
+    _launch.launch(
+        kernel_bpa.list_seed_points,
+        dim=cloud.n,
+        inputs=[cloud.point_used, cloud.seed_blocker, cloud.counters],
+        outputs=[seed_points],
+        device=cloud.device,
+    )
+    # Read back: the count is the seeding launch's width.
+    n_seed_points = int(read_scalar(cloud.counters, kernel_bpa.CNT_SEED_POINTS))
+    return cloud._replace(seed_points=seed_points, n_seed_points=n_seed_points, hold_seeding=0)
 
 
 def _bpa_waves_serial(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, begin: bool) -> None:
@@ -5113,7 +5158,9 @@ def _bpa_waves_serial(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, b
         inputs=[
             _BPA_WAVES_PER_BATCH,
             1 if begin else 0,
-            cloud.n,
+            cloud.seed_points,
+            cloud.n_seed_points,
+            cloud.hold_seeding,
             budget.front_grid,
             budget.claim_grid,
             max_waves,
@@ -5122,6 +5169,7 @@ def _bpa_waves_serial(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, b
             cloud.normals,
             cloud.seed_failed_wave,
             cloud.seed_blocker,
+            cloud.seed_stamps,
             cloud.grid.id,
             cloud.bvh.id,
             cloud.overfull,
@@ -5156,29 +5204,34 @@ def _bpa_wave(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, begin: bo
     device = cloud.device
     if begin:
         _launch.launch(kernel_bpa.begin_wave, dim=1, inputs=[cloud.counters], device=device)
-    _launch.launch_tiled(
-        kernel_bpa.seed_triangles,
-        dim=[(cloud.n + kernel_bpa.BPA_SEED_BLOCK - 1) // kernel_bpa.BPA_SEED_BLOCK],
-        block_dim=kernel_bpa.BPA_SEED_BLOCK,
-        inputs=[
-            cloud.n,
-            cloud.points,
-            cloud.normals,
-            cloud.point_used,
-            cloud.seed_failed_wave,
-            cloud.seed_blocker,
-            cloud.grid.id,
-            cloud.radius,
-            cloud.clustering,
-            wp.int32(budget.front_capacity),
-            cloud.counters,
-            cloud.owner,
-            budget.tri_a,
-            budget.tri_b,
-            budget.tri_c,
-        ],
-        device=device,
-    )
+    if cloud.n_seed_points:
+        seed_blocks = _bpa_seed_blocks(cloud.n_seed_points)
+        _launch.launch_tiled(
+            kernel_bpa.seed_triangles,
+            dim=[seed_blocks],
+            block_dim=kernel_bpa.BPA_SEED_BLOCK,
+            inputs=[
+                seed_blocks,
+                cloud.seed_points,
+                cloud.n_seed_points,
+                cloud.points,
+                cloud.normals,
+                cloud.point_used,
+                cloud.seed_failed_wave,
+                cloud.seed_blocker,
+                cloud.seed_stamps,
+                cloud.grid.id,
+                cloud.radius,
+                cloud.clustering,
+                wp.int32(budget.front_capacity),
+                cloud.counters,
+                cloud.owner,
+                budget.tri_a,
+                budget.tri_b,
+                budget.tri_c,
+            ],
+            device=device,
+        )
     _launch.launch_tiled(
         kernel_bpa.pivot_front_edges,
         dim=[budget.front_grid],
@@ -5236,14 +5289,26 @@ def _bpa_wave(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, begin: bo
             wp.int32(budget.front_capacity),
             cloud.counters,
             budget.edge_table,
+            cloud.points,
+            cloud.grid.id,
+            cloud.seed_stamps,
             budget.front_out,
             budget.all_faces,
         ],
         device=device,
     )
     _launch.launch(
-        kernel_bpa.end_wave, dim=1, inputs=[wp.int32(max_waves), cloud.counters], device=device
+        kernel_bpa.end_wave,
+        dim=1,
+        inputs=[wp.int32(max_waves), wp.int32(cloud.hold_seeding), cloud.counters],
+        device=device,
     )
+
+
+def _bpa_seed_blocks(n_points: int) -> int:
+    """Return the blocks of a seeding launch over ``n_points``: a block a point up to the floor."""
+    packed = (n_points + kernel_bpa.BPA_SEED_BLOCK - 1) // kernel_bpa.BPA_SEED_BLOCK
+    return max(packed, min(n_points, _BPA_MIN_GRID))
 
 
 def _bpa_swap_fronts(budget: _BpaBudget) -> _BpaBudget:
@@ -5370,10 +5435,9 @@ def _bpa_budget(cloud: _BpaCloud, max_faces: int) -> _BpaBudget:
     table.mask = edge_mask
     table.key_base = cloud.key_base
 
-    # Grid-stride bounds: fixed launch dimensions, which a captured graph requires. Sized from
-    # the cloud, not from the budget — the live front peaks well below the point count, and a
-    # fixed 64k-wide launch spent most of a small mesh's wave scheduling no-op threads.
-    front_grid = min(front_capacity, max(_BPA_MIN_GRID, n))
+    # Grid-stride bounds until the first batch's counters are read (``_bpa_grid``): a guess at the
+    # first waves' front, an eighth of the points.
+    front_grid = _bpa_grid(n // 16, n)
     return _BpaBudget(
         max_faces,
         edge_mask,
@@ -5393,6 +5457,19 @@ def _bpa_budget(cloud: _BpaCloud, max_faces: int) -> _BpaBudget:
         front_grid,
         table,
     )
+
+
+def _bpa_grid(front_size: int, n: int) -> int:
+    """
+    Return the launch width of the grid-strided wave kernels, for a front of ``front_size`` edges.
+
+    A thread past the front's end still costs its scheduling, and the pivot search runs 32 lanes an
+    edge: launched over every point, the idle blocks were two thirds of its time on ``dragon``,
+    whose front peaks at 3 % of the points. The kernels stride over their lists, so a front that
+    outgrows the width within a batch costs time and never an edge. Twice the last count read,
+    rounded up to a power of two so few distinct widths are launched.
+    """
+    return min(max(_BPA_MIN_GRID, 1 << (2 * front_size).bit_length()), max(_BPA_MIN_GRID, n))
 
 
 def _clean_reconstruction(

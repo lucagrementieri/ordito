@@ -6525,9 +6525,9 @@
  },
  "benchmarks/test_reconstruction.py::test_ball_pivoting[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 18,
-   "alloc": 22,
-   "readback": 10,
+   "launch": 19,
+   "alloc": 24,
+   "readback": 11,
    "scan": 3,
    "sort": 2
   }

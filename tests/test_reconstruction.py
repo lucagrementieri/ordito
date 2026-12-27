@@ -2694,6 +2694,57 @@ def test_ball_pivoting_seeds_no_triangle_twice(device: str):
     assert faces_wp.size > 0
 
 
+def test_ball_pivoting_remembers_failed_seed_walks(device: str, monkeypatch: pytest.MonkeyPatch):
+    """
+    Ordito against ordito: skipping a remembered seed walk must not change the triangles.
+
+    A seed walk cut short at ``MAX_SEED_NEIGHBORS`` that fails is repeated only once a point near it
+    became used (``seed_region_changed``). Marking every region changed before each wave repeats
+    every remembered walk, and must give the same triangles (as a set of index rows: the slots are
+    arrival order on CUDA). Marking none repeats no walk, which must *not*: that arm is the bug the
+    stamps prevent, and it shows that the cloud, a noisy shell with a ball several spacings wide,
+    releases remembered walks at all.
+    """
+    rng = np.random.default_rng(0)
+    directions_np = rng.normal(size=(4000, 3))
+    directions_np /= np.linalg.norm(directions_np, axis=1)[:, None]
+    points_np = directions_np * (1.0 + 0.08 * rng.normal(size=(4000, 1)))
+    points_wp, normals_wp = _to_warp(points_np, directions_np, device)
+    radius = 0.113
+    grid = od.neighbors.hashgrid_from_points(points_wp, radius)
+    bvh = od.neighbors.bvh_from_points(points_wp)
+    # One wave a batch, so that every wave follows a fresh mark on the CPU device too.
+    monkeypatch.setattr(od.reconstruction, "_BPA_WAVES_PER_BATCH", 1)
+    run_batch_name = "_bpa_waves_serial" if wp.get_device(device).is_cpu else "_bpa_wave"
+    run_batch = getattr(od.reconstruction, run_batch_name)
+
+    def faces_with_stamps(stamp: int | None) -> np.ndarray:
+        def marked_batch(
+            cloud: od.reconstruction._BpaCloud,  # pyright: ignore[reportPrivateUsage]
+            front: od.reconstruction._BpaBudget,  # pyright: ignore[reportPrivateUsage]
+            waves: int,
+            *,
+            begin: bool,
+        ) -> None:
+            if stamp is not None:
+                cloud.seed_stamps.fill_(stamp)
+            run_batch(cloud, front, waves, begin=begin)
+
+        monkeypatch.setattr(od.reconstruction, run_batch_name, marked_batch)
+        cloud, budget = od.reconstruction._bpa_state(  # pyright: ignore[reportPrivateUsage]
+            points_wp, normals_wp, grid, bvh, radius, 0.2, -1.0, 4 * points_wp.size + 16
+        )
+        n_faces, budget = od.reconstruction._bpa_run(  # pyright: ignore[reportPrivateUsage]
+            cloud, budget, 16 * points_wp.size
+        )
+        return lexsort_rows(budget.all_faces.numpy()[: n_faces * 3].reshape(-1, 3))
+
+    remembered_np = faces_with_stamps(None)
+    assert remembered_np.shape[0] > 1000
+    assert np.array_equal(remembered_np, faces_with_stamps(np.iinfo(np.int32).max))
+    assert not np.array_equal(remembered_np, faces_with_stamps(0))
+
+
 def test_ball_pivoting_grows_the_triangle_budget(device: str):
     """
     A budget far below what the mesh needs must grow, not raise or truncate.
@@ -2711,9 +2762,10 @@ def test_ball_pivoting_grows_the_triangle_budget(device: str):
         cloud, budget = od.reconstruction._bpa_state(  # pyright: ignore[reportPrivateUsage]
             points_wp, normals_wp, grid, bvh, 0.2, 0.2, math.cos(math.pi / 2.0), start_budget
         )
-        od.reconstruction._bpa_run(cloud, budget, 16 * points_np.shape[0])  # pyright: ignore[reportPrivateUsage]
+        max_waves = 16 * points_np.shape[0]
+        od.reconstruction._bpa_run(cloud, budget, max_waves)  # pyright: ignore[reportPrivateUsage]
         counters_np = cloud.counters.numpy()
-        assert counters_np[kernel_bpa.CNT_DONE] == 1
+        assert counters_np[kernel_bpa.CNT_WAVE] < max_waves  # it ran out of work, not of waves
         faces_per_budget.append(int(counters_np[kernel_bpa.CNT_FACE]))
     grown, direct = faces_per_budget
     assert grown > 64  # it really did outgrow the initial allocation

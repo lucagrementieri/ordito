@@ -89,14 +89,17 @@ import warp as wp
 from ordito.constants import INT32_MAX_CONSTANT, TWO_PI, UINT64_MAX_CONSTANT
 from ordito.kernels.array import (
     KNUTH_MULTIPLIER,
+    append_slot_if,
     declare_block_dims,
     device_is_cpu,
     pack_edge_key,
     popcount32,
+    wrap_index,
 )
 from ordito.kernels.grouping import decode_key, hash_find, hash_find_or_insert
 from ordito.kernels.neighbors import (
     hash_grid_box,
+    hash_grid_box_axis,
     hash_grid_box_span,
     warp_grid_chunk,
     warp_grid_point,
@@ -118,9 +121,15 @@ wp.set_module_options({"enable_backward": False})
 # Per-thread neighbour scratch for the seed search (Open3D re-scans the KNN result twice).
 MAX_SEED_NEIGHBORS = 64
 # ``seed_triangles``' per-point cache: a neighbour index is the orphan the point last deferred to,
-# ``SEED_UNKNOWN`` nothing yet, and ``SEED_EXHAUSTED`` a point that can never seed (see there).
+# ``SEED_UNKNOWN`` nothing yet, ``SEED_EXHAUSTED`` a point that can never seed, and
+# ``SEED_FAILED_AT - wave`` a point whose cut-short walk failed in ``wave`` (see there).
 SEED_UNKNOWN = wp.int32(-1)
 SEED_EXHAUSTED = wp.int32(-2)
+SEED_FAILED_AT = wp.int32(-3)
+# Hash-grid cells a side of a region of ``seed_stamps``: the seed walk's box of five or six cells
+# meets two or three regions an axis. The grid's resolution is a multiple of it
+# (``neighbors._GRID_BINS_STEP``), so the regions wrap where the cells do.
+SEED_REGION_CELLS = wp.int32(4)
 # Half-width of the band around the ball's sphere, in float32 rounding units of the ball centre's
 # largest coordinate (``sphere_band_width``), inside which float32 cannot be trusted to say which
 # side of the sphere a point is on, so ``band_point_inside`` decides it in float64. A co-circular
@@ -155,7 +164,8 @@ CNT_WAVE = 9  # waves executed
 CNT_GROW = 10  # the triangle budget is exhausted; hand back to the host
 CNT_SEED_FAILED = 11  # orphans marked "cannot seed" so far (see seed_triangles)
 CNT_PREV_SEED_FAILED = 12  # ... as of the start of this wave (the other progress test)
-BPA_COUNTERS = 13
+CNT_SEED_POINTS = 13  # points ``list_seed_points`` listed
+BPA_COUNTERS = 14
 
 # Lanes per front edge in the cooperative pivot search. One warp: the block-cooperative BVH walk
 # hands one candidate per lane per step, and 32 covers the ~88 candidates an edge enumerates in
@@ -576,6 +586,78 @@ def seed_failed_before(
 
 
 @wp.func
+def stamp_seed_region(
+    grid_id: wp.uint64, position: wp.vec3, stamp: wp.int32, seed_stamps: wp.array3d[wp.int32]
+) -> None:
+    # Record that the point at ``position`` became used in wave ``stamp - 1``, on the region of
+    # ``SEED_REGION_CELLS`` cubed hash-grid cells its cell lies in. A plain store: every thread of a
+    # wave stores the same value.
+    side = seed_stamps.shape[0]
+    region = wp.vec3i()
+    for axis in range(3):
+        cell = hash_grid_box_axis(grid_id, position, wp.float32(0.0), axis)[0]
+        region[axis] = wrap_index(cell // SEED_REGION_CELLS, side)
+    seed_stamps[region[0], region[1], region[2]] = stamp
+
+
+@wp.func
+def seed_region_changed(
+    grid_id: wp.uint64,
+    position: wp.vec3,
+    radius: wp.float32,
+    wave: wp.int32,
+    seed_stamps: wp.array3d[wp.int32],
+) -> wp.bool:
+    # Whether a point in the box of cells the seed walk from ``position`` takes may have become used
+    # in ``wave`` or later (``stamp_seed_region``). Regions are coarser than the box, so a ``True``
+    # may be a point outside it; a ``False`` is exact.
+    side = seed_stamps.shape[0]
+    first, counts = hash_grid_box(grid_id, position, wp.float32(2.0) * radius)
+    low = wp.vec3i()
+    spans = wp.vec3i()
+    for axis in range(3):
+        low[axis] = first[axis] // SEED_REGION_CELLS
+        last = (first[axis] + counts[axis] - 1) // SEED_REGION_CELLS
+        spans[axis] = wp.min(last - low[axis] + 1, side)
+    for i in range(spans[0]):
+        for j in range(spans[1]):
+            for k in range(spans[2]):
+                stamp = seed_stamps[
+                    wrap_index(low[0] + i, side),
+                    wrap_index(low[1] + j, side),
+                    wrap_index(low[2] + k, side),
+                ]
+                if stamp > wave:
+                    return True
+    return False
+
+
+@wp.func
+def seed_point_at(seed_points: wp.array[wp.int32], i: wp.int32) -> wp.int32:
+    # The ``i``-th point a seeding wave looks at: every point until ``list_seed_points`` has run.
+    if seed_points.shape[0] == 0:
+        return i
+    return seed_points[i]
+
+
+@wp.kernel(enable_backward=False)
+def list_seed_points(
+    point_used: wp.array[wp.bool],
+    seed_blocker: wp.array[wp.int32],
+    counters: wp.array[wp.int32],
+    out_seed_points: wp.array[wp.int32],
+) -> None:
+    # The points that may still seed, ``CNT_SEED_POINTS`` of them: orphans whose failure is not
+    # final. A point only ever leaves the set, so a list taken once serves the rest of the run. Its
+    # order decides which block takes a point and nothing a seeding wave answers.
+    p = wp.int32(wp.tid())
+    open_point = not point_used[p] and seed_blocker[p] != SEED_EXHAUSTED
+    slot = append_slot_if(counters, CNT_SEED_POINTS, wp.where(open_point, 1, 0))
+    if slot >= 0:
+        out_seed_points[slot] = p
+
+
+@wp.func
 def seed_neighbours(
     p: wp.int32,
     points: wp.array[wp.vec3],
@@ -881,12 +963,15 @@ def seed_pair_search_warp(
 def seed_triangles_block(
     block: wp.int32,
     lane: wp.int32,
+    blocks: wp.int32,
+    seed_points: wp.array[wp.int32],
     n: wp.int32,
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     point_used: wp.array[wp.bool],
     seed_failed_wave: wp.array[wp.int32],
     seed_blocker: wp.array[wp.int32],
+    seed_stamps: wp.array3d[wp.int32],
     grid_id: wp.uint64,
     radius: wp.float32,
     clustering: wp.float32,
@@ -897,8 +982,10 @@ def seed_triangles_block(
     out_b: wp.array[wp.int32],
     out_c: wp.array[wp.int32],
 ) -> None:
-    # Block ``block`` of ``seed_triangles``: its ``wp.block_dim()`` points, one a lane, decide
-    # whether they walk their pairs, and then the block walks each such point's pairs together.
+    # Block ``block`` of the ``blocks`` of ``seed_triangles``: up to ``wp.block_dim()`` of the ``n``
+    # points to look at
+    # (``seed_point_at``), one a lane, decide whether they walk their pairs, and then the block
+    # walks each such point's pairs together.
     #
     # **A lane a pair, not a thread a point.** A point that walks tests its stored pairs in order
     # until one holds an empty ball, typically 1 300-2 000 of the 2 016 (most are too far apart to
@@ -934,32 +1021,41 @@ def seed_triangles_block(
     # ``ball_is_empty`` and ``is_compatible`` are geometry, and never read ``point_used`` -- and a
     # later walk stores the same neighbours minus the ones used since, so every later attempt
     # tries a subset of the pairs that already failed and fails again. Such a point skips its walk
-    # for the rest of the run. A walk cut short by the ``MAX_SEED_NEIGHBORS`` break is not
-    # remembered: once stored neighbours are used, the next walk reaches past the break and can
-    # store a neighbour the failed one never tried. Declined: remembering it by the neighbour it
-    # was cut at, which is exact (the walk's order is fixed and the orphans only shrink, so a full
-    # list ending at that neighbour is the same list) and skips the repeated pair search, but
-    # measured at par on the bunnies (1.00-1.05x, CUDA): the late seeding waves are points a
-    # failure releases, each failing afresh, not the same points failing again.
+    # for the rest of the run. A walk cut short by the ``MAX_SEED_NEIGHBORS`` break is remembered
+    # only until a stored neighbour is used, when the next walk reaches past the break and can
+    # store a neighbour the failed one never tried: ``seed_blocker[p] = SEED_FAILED_AT - wave``,
+    # and the point walks again once a point near it became used in that wave or later
+    # (``seed_region_changed``). Until then the walk would store the same list, whose lower-index
+    # orphans had all given up, and try the same pairs. On ``dragon`` 95 % of all walks after the
+    # first wave were such repeats (4.35 M of 4.57 M), and they were 60 % of the call; the bunnies
+    # hold few such points, which is why remembering the neighbour a walk was cut at (it still
+    # walks to it) had measured at par there.
     #
     # A block takes every ``blocks``-th point rather than a run of them: the points that walk in a
     # wave are local minima of the index, which cluster at low indices (the first wave of an
     # icosphere walks its twelve original corners, all in one run of 32), and a block walks its
     # points one after another.
-    blocks = (n + width - 1) // width
-    p = block + lane * blocks
+    #
+    # A short list takes more blocks than it fills (``reconstruction._bpa_seed_blocks``), its spare
+    # lanes idle: packed 32 to a block, its walks would run one after another.
+    item = block + lane * blocks
+    p = wp.int32(-1)
     pending = wp.bool(False)
     own_count = wp.int32(0)
     own_truncated = wp.bool(False)
     walks = wp.bool(False)
-    if p < n and not point_used[p]:
-        blocker = seed_blocker[p]
-        if blocker != SEED_EXHAUSTED:
-            walks = (
-                blocker < 0
-                or point_used[blocker]
-                or seed_failed_before(seed_failed_wave, blocker, wave)
-            )
+    if item < n:
+        p = seed_point_at(seed_points, item)
+        if not point_used[p]:
+            blocker = seed_blocker[p]
+            if blocker >= 0:
+                walks = point_used[blocker] or seed_failed_before(seed_failed_wave, blocker, wave)
+            elif blocker <= SEED_FAILED_AT:
+                walks = seed_region_changed(
+                    grid_id, points[p], radius, SEED_FAILED_AT - blocker, seed_stamps
+                )
+            else:
+                walks = blocker == SEED_UNKNOWN
     # On the cuda device the warp walks each walking point's neighbours together, one point after
     # another (``seed_neighbours_warp``). Walked a lane each, in parallel, the first wave (every
     # point walking) was no faster, and every later wave (a few points) took one serial walk. The
@@ -972,8 +1068,8 @@ def seed_triangles_block(
             walker = warp_lowest_lane(walking)
             walking = walking & (walking - 1)
             _count, yields_to, _truncated = seed_neighbours_warp(
-                lane, block + walker * blocks, points, point_used, seed_failed_wave, grid_id,
-                radius, wave, nbr,
+                lane, seed_point_at(seed_points, block + walker * blocks), points, point_used,
+                seed_failed_wave, grid_id, radius, wave, nbr,
             )  # fmt: skip
             if lane == walker:
                 if yields_to >= 0:
@@ -997,7 +1093,7 @@ def seed_triangles_block(
     while walker != INT32_MAX_CONSTANT:
         if lane == walker:
             pending = wp.bool(False)
-        q = block + walker * blocks
+        q = seed_point_at(seed_points, block + walker * blocks)
         # A one-lane block (the cpu device) already holds its walker's list.
         count = own_count
         truncated = own_truncated
@@ -1041,6 +1137,9 @@ def seed_triangles_block(
                 else:
                     proposed = wp.bool(True)
                     if lane == 0:
+                        # A proposal that loses its claim is made again next time, whatever an
+                        # earlier failure of ``q`` recorded.
+                        seed_blocker[q] = SEED_UNKNOWN
                         # Wound so its normal agrees with the point normals (Open3D's
                         # ``CreateTriangle`` rule). Every later triangle inherits this winding
                         # across the edge it pivots over (``pivot_front_edges``), whose rotation
@@ -1077,19 +1176,21 @@ def seed_triangles_block(
             if seed_failed_wave[q] == 0:
                 seed_failed_wave[q] = wave + 1
                 wp.atomic_add(counters, CNT_SEED_FAILED, 1)
-            if not truncated:
-                seed_blocker[q] = SEED_EXHAUSTED
+            seed_blocker[q] = wp.where(truncated, SEED_FAILED_AT - wave, SEED_EXHAUSTED)
         walker = block_min(wp.where(pending, lane, INT32_MAX_CONSTANT))
 
 
 @wp.kernel(enable_backward=False)
 def seed_triangles(
+    blocks: wp.int32,
+    seed_points: wp.array[wp.int32],
     n: wp.int32,
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     point_used: wp.array[wp.bool],
     seed_failed_wave: wp.array[wp.int32],
     seed_blocker: wp.array[wp.int32],
+    seed_stamps: wp.array3d[wp.int32],
     grid_id: wp.uint64,
     radius: wp.float32,
     clustering: wp.float32,
@@ -1105,12 +1206,15 @@ def seed_triangles(
     seed_triangles_block(
         block,
         lane,
+        blocks,
+        seed_points,
         n,
         points,
         normals,
         point_used,
         seed_failed_wave,
         seed_blocker,
+        seed_stamps,
         grid_id,
         radius,
         clustering,
@@ -1644,13 +1748,17 @@ def commit_triangles_from(
     front_capacity: wp.int32,
     counters: wp.array[wp.int32],
     edges: BpaEdgeTable,
+    points: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    seed_stamps: wp.array3d[wp.int32],
     front_out: wp.array[wp.int32],
     out_faces: wp.array[wp.int32],
 ) -> None:
     # Thread ``thread`` of ``commit_triangles``.
     # The single mutator of the persistent state: a proposal that owns all three of its vertices
     # this wave becomes a triangle, and the same thread folds it into the face buffer, the used
-    # mask, the edge table, the boundary degrees and the outgoing front.
+    # mask, the seed regions its new points lie in, the edge table, the boundary degrees and the
+    # outgoing front.
     if counters[CNT_CONTINUE] == 0:
         return
     # See ``claim_triangle_vertices``: the proposal counter overshoots its list on overflow.
@@ -1672,7 +1780,8 @@ def commit_triangles_from(
     if counters[CNT_PREV_FACE] + proposals > max_faces:
         counters[CNT_GROW] = 1
         return
-    salt = wave_salt(counters[CNT_WAVE])
+    wave = counters[CNT_WAVE]
+    salt = wave_salt(wave)
     for t in range(thread, proposals, grid_stride):
         a = tri_a[t]
         b = tri_b[t]
@@ -1685,9 +1794,13 @@ def commit_triangles_from(
         out_faces[slot * 3 + 0] = a
         out_faces[slot * 3 + 1] = b
         out_faces[slot * 3 + 2] = c
-        point_used[a] = True
-        point_used[b] = True
-        point_used[c] = True
+        # The claim makes the wave's committed corners distinct, so each is this thread's alone.
+        corners = wp.vec3i(a, b, c)
+        for corner in range(3):
+            j = corners[corner]
+            if not point_used[j]:
+                point_used[j] = True
+                stamp_seed_region(grid_id, points[j], wave + 1, seed_stamps)
         register_face_edge(a, b, c, boundary_degree, front_capacity, counters, edges, front_out)
         register_face_edge(b, c, a, boundary_degree, front_capacity, counters, edges, front_out)
         register_face_edge(c, a, b, boundary_degree, front_capacity, counters, edges, front_out)
@@ -1706,6 +1819,9 @@ def commit_triangles(
     front_capacity: wp.int32,
     counters: wp.array[wp.int32],
     edges: BpaEdgeTable,
+    points: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    seed_stamps: wp.array3d[wp.int32],
     front_out: wp.array[wp.int32],
     out_faces: wp.array[wp.int32],
 ) -> None:
@@ -1723,13 +1839,18 @@ def commit_triangles(
         front_capacity,
         counters,
         edges,
+        points,
+        grid_id,
+        seed_stamps,
         front_out,
         out_faces,
     )
 
 
 @wp.func
-def end_wave_step(max_waves: wp.int32, counters: wp.array[wp.int32]) -> None:
+def end_wave_step(
+    max_waves: wp.int32, hold_seeding: wp.int32, counters: wp.array[wp.int32]
+) -> None:
     # Advance the device-resident wave state and decide whether the loop keeps going.
     #
     # A wave either pivots the current front or seeds orphans; seeding runs whenever the previous
@@ -1766,8 +1887,12 @@ def end_wave_step(max_waves: wp.int32, counters: wp.array[wp.int32]) -> None:
     else:
         counters[CNT_SEEDING] = 1
     # Hand control back to the host to compact a front that has accumulated too many retired
-    # entries, or because the wave cap was hit. (Growing the budget is the early return above.)
+    # entries, because the wave cap was hit, or, under ``hold_seeding``, because the next wave
+    # seeds: the host launches no seeding kernel until it has listed the points for it
+    # (``list_seed_points``). (Growing the budget is the early return above.)
     if counters[CNT_WAVE] >= max_waves:
+        counters[CNT_CONTINUE] = 0
+    elif hold_seeding != 0 and counters[CNT_SEEDING] != 0:
         counters[CNT_CONTINUE] = 0
     elif counters[CNT_NEXT_FRONT] > 4 * counters[CNT_LIVE] + 1024:
         counters[CNT_CONTINUE] = 0
@@ -1779,14 +1904,16 @@ def end_wave_step(max_waves: wp.int32, counters: wp.array[wp.int32]) -> None:
 
 
 @wp.kernel(enable_backward=False)
-def end_wave(max_waves: wp.int32, counters: wp.array[wp.int32]) -> None:
+def end_wave(max_waves: wp.int32, hold_seeding: wp.int32, counters: wp.array[wp.int32]) -> None:
     # ``dim=1``: ``end_wave_step``.
-    end_wave_step(max_waves, counters)
+    end_wave_step(max_waves, hold_seeding, counters)
 
 
 @wp.func
 def wave_serial(
+    seed_points: wp.array[wp.int32],
     n: wp.int32,
+    hold_seeding: wp.int32,
     front_grid: wp.int32,
     claim_grid: wp.int32,
     max_waves: wp.int32,
@@ -1796,6 +1923,7 @@ def wave_serial(
     point_used: wp.array[wp.bool],
     seed_failed_wave: wp.array[wp.int32],
     seed_blocker: wp.array[wp.int32],
+    seed_stamps: wp.array3d[wp.int32],
     grid_id: wp.uint64,
     bvh_id: wp.uint64,
     overfull: wp.array[wp.int32],
@@ -1817,11 +1945,13 @@ def wave_serial(
     # One wave as ``reconstruction._bpa_wave`` launches it -- ``seed_triangles``,
     # ``pivot_front_edges``, ``claim_triangle_vertices``, ``commit_triangles``, ``end_wave`` --
     # every thread and block of each in launch order, on one lane.
-    for block in range(n):
-        seed_triangles_block(
-            block, 0, n, points, normals, point_used, seed_failed_wave, seed_blocker, grid_id,
-            radius, clustering, front_capacity, counters, owner, tri_a, tri_b, tri_c,
-        )  # fmt: skip
+    if counters[CNT_SEEDING] != 0:
+        for block in range(n):
+            seed_triangles_block(
+                block, 0, n, seed_points, n, points, normals, point_used, seed_failed_wave,
+                seed_blocker, seed_stamps, grid_id, radius, clustering, front_capacity, counters,
+                owner, tri_a, tri_b, tri_c,
+            )  # fmt: skip
     for block in range(front_grid):
         pivot_front_edges_block(
             block, 0, points, normals, grid_id, bvh_id, overfull, radius, clustering, crease_cos,
@@ -1835,16 +1965,19 @@ def wave_serial(
     for thread in range(claim_grid):
         commit_triangles_from(
             thread, tri_a, tri_b, tri_c, owner, max_faces, claim_grid, point_used,
-            boundary_degree, front_capacity, counters, edges, front_out, faces,
+            boundary_degree, front_capacity, counters, edges, points, grid_id, seed_stamps,
+            front_out, faces,
         )  # fmt: skip
-    end_wave_step(max_waves, counters)
+    end_wave_step(max_waves, hold_seeding, counters)
 
 
 @wp.kernel(enable_backward=False)
 def waves_serial(
     waves: wp.int32,
     begin: wp.int32,
+    seed_points: wp.array[wp.int32],
     n: wp.int32,
+    hold_seeding: wp.int32,
     front_grid: wp.int32,
     claim_grid: wp.int32,
     max_waves: wp.int32,
@@ -1853,6 +1986,7 @@ def waves_serial(
     normals: wp.array[wp.vec3],
     seed_failed_wave: wp.array[wp.int32],
     seed_blocker: wp.array[wp.int32],
+    seed_stamps: wp.array3d[wp.int32],
     grid_id: wp.uint64,
     bvh_id: wp.uint64,
     overfull: wp.array[wp.int32],
@@ -1885,17 +2019,17 @@ def waves_serial(
             break
         if wave % 2 == 0:
             wave_serial(
-                n, front_grid, claim_grid, max_waves, max_faces, points, normals, point_used,
-                seed_failed_wave, seed_blocker, grid_id, bvh_id, overfull, radius, clustering,
-                crease_cos, boundary_degree, front_a, front_capacity, counters, edges, owner,
-                front_b, tri_a, tri_b, tri_c, out_faces,
+                seed_points, n, hold_seeding, front_grid, claim_grid, max_waves, max_faces, points,
+                normals, point_used, seed_failed_wave, seed_blocker, seed_stamps, grid_id, bvh_id,
+                overfull, radius, clustering, crease_cos, boundary_degree, front_a,
+                front_capacity, counters, edges, owner, front_b, tri_a, tri_b, tri_c, out_faces,
             )  # fmt: skip
         else:
             wave_serial(
-                n, front_grid, claim_grid, max_waves, max_faces, points, normals, point_used,
-                seed_failed_wave, seed_blocker, grid_id, bvh_id, overfull, radius, clustering,
-                crease_cos, boundary_degree, front_b, front_capacity, counters, edges, owner,
-                front_a, tri_a, tri_b, tri_c, out_faces,
+                seed_points, n, hold_seeding, front_grid, claim_grid, max_waves, max_faces, points,
+                normals, point_used, seed_failed_wave, seed_blocker, seed_stamps, grid_id, bvh_id,
+                overfull, radius, clustering, crease_cos, boundary_degree, front_b,
+                front_capacity, counters, edges, owner, front_a, tri_a, tri_b, tri_c, out_faces,
             )  # fmt: skip
 
 

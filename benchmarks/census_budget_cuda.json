@@ -7205,10 +7205,10 @@
  },
  "benchmarks/test_reconstruction.py::test_ball_pivoting[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 255,
-   "alloc": 28,
-   "memset": 9,
-   "d2h": 10,
+   "launch": 209,
+   "alloc": 30,
+   "memset": 10,
+   "d2h": 11,
    "scan": 4,
    "sort": 1
   }
