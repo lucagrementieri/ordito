@@ -420,15 +420,12 @@ def query_bvh_ball(
     # The counts land behind the leading zero of the ``m + 1`` offsets buffer and are scanned there
     # in place, so no separate count buffer is allocated.
     offsets, hit_counts = offsets_buffer(m, device)
-    # ``wp.uint64(bvh.id)`` explicitly: unlike ``wp.launch``, ``wp.map`` infers a bare Python int
-    # scalar's dtype as ``wp.int32`` rather than matching the mapped @wp.func's declared parameter
-    # type, and a mismatched dtype is a codegen-time TypeError, not a silent truncation.
-    _launch.map(
-        kernel_neighbors.ball_count_in_bounds,
-        wp.uint64(bvh.id),
-        queries,
-        wp.float32(radius),
-        out=hit_counts,
+    lanes = _launch.walk_lanes(m, device)
+    _launch.launch(
+        kernel_neighbors.query_bvh_ball_count,
+        dim=m * lanes,
+        inputs=[queries, bvh.id, wp.float32(radius), wp.int32(lanes), hit_counts],
+        device=device,
     )
 
     # The total sizes the candidate buffer.
@@ -439,8 +436,15 @@ def query_bvh_ball(
     candidate_indices_flat = _launch.empty(total_hits, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_neighbors.query_bvh_ball_neighbors,
-        dim=m,
-        inputs=[queries, bvh.id, wp.float32(radius), offsets, candidate_indices_flat],
+        dim=m * lanes,
+        inputs=[
+            queries,
+            bvh.id,
+            wp.float32(radius),
+            offsets,
+            wp.int32(lanes),
+            candidate_indices_flat,
+        ],
         device=device,
     )
 
@@ -534,14 +538,12 @@ def query_bvh_box(
         return _launch.empty_packed(wp.int32, device)
 
     offsets, hit_counts = offsets_buffer(m, device)
-    # ``wp.uint64(bvh.id)`` explicitly -- see the same cast in ``query_bvh_ball``
-    # above.
-    _launch.map(
-        kernel_neighbors.aabb_count_in_bounds,
-        wp.uint64(bvh.id),
-        query_lower,
-        query_upper,
-        out=hit_counts,
+    lanes = _launch.walk_lanes(m, device)
+    _launch.launch(
+        kernel_neighbors.query_bvh_box_count,
+        dim=m * lanes,
+        inputs=[query_lower, query_upper, bvh.id, wp.int32(lanes), hit_counts],
+        device=device,
     )
 
     # The total sizes the candidate buffer.
@@ -552,8 +554,8 @@ def query_bvh_box(
     candidate_indices_flat = _launch.empty(total_hits, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_neighbors.query_bvh_box_neighbors,
-        dim=m,
-        inputs=[query_lower, query_upper, bvh.id, offsets, candidate_indices_flat],
+        dim=m * lanes,
+        inputs=[query_lower, query_upper, bvh.id, offsets, wp.int32(lanes), candidate_indices_flat],
         device=device,
     )
 
@@ -845,10 +847,19 @@ def query_ball_count(
             accelerator = bvh_from_points(points, leaf_size)
         accel_selector = kernel_neighbors.ACCEL_BVH
 
+    lanes = _launch.walk_lanes(m, device)
     _launch.launch(
         kernel_neighbors.query_ball_count,
-        dim=m,
-        inputs=[points, queries, accel_selector, accelerator.id, wp.float32(r), neighbor_counts],
+        dim=m * lanes,
+        inputs=[
+            points,
+            queries,
+            accel_selector,
+            accelerator.id,
+            wp.float32(r),
+            wp.int32(lanes),
+            neighbor_counts,
+        ],
         device=device,
     )
     return neighbor_counts
@@ -1199,10 +1210,19 @@ def _ball_with_offsets(
     # The total-terminated offsets are also the segment-bounds array ``segmented_sort_pairs``
     # wants below.
     offsets, neighbor_counts = offsets_buffer(m, device)
+    lanes = _launch.walk_lanes(m, device)
     _launch.launch(
         kernel_neighbors.query_ball_count,
-        dim=m,
-        inputs=[points, queries, accel, accelerator.id, wp.float32(r), neighbor_counts],
+        dim=m * lanes,
+        inputs=[
+            points,
+            queries,
+            accel,
+            accelerator.id,
+            wp.float32(r),
+            wp.int32(lanes),
+            neighbor_counts,
+        ],
         device=device,
     )
     _launch.array_scan(neighbor_counts, out_array=neighbor_counts, inclusive=True)
@@ -1227,7 +1247,7 @@ def _ball_with_offsets(
     neighbor_distances_flat = _launch.empty(flat_len, dtype=wp.float32, device=device)
     _launch.launch(
         kernel_neighbors.query_ball_neighbors,
-        dim=m,
+        dim=m * lanes,
         inputs=[
             points,
             queries,
@@ -1235,6 +1255,7 @@ def _ball_with_offsets(
             accelerator.id,
             wp.float32(r),
             offsets,
+            wp.int32(lanes),
             neighbor_indices_flat,
             neighbor_distances_flat,
         ],
@@ -1598,10 +1619,11 @@ def query_nearest(
         # The order is chosen before the tree is built, so the read it may take waits on no build.
         order = search_order(queries)
         tree = resolved if resolved is not None else bvh_from_points(points, leaf_size=1)
+        lanes = _launch.walk_lanes(m, device)
         _launch.launch(
             kernel_neighbors.query_nearest_via_bvh,
-            dim=m,
-            inputs=[tree.id, points, queries, wp.float32(bound), row_radii, order],
+            dim=m * lanes,
+            inputs=[tree.id, points, queries, wp.float32(bound), row_radii, order, wp.int32(lanes)],
             outputs=[neighbor_indices, neighbor_distances],
             device=device,
             block_dim=kernel_neighbors.descent_block_dim(m, device),
@@ -1624,13 +1646,24 @@ def query_nearest(
     search = [points, queries]
     shared = [wp.int32(k), wp.float32(bound), row_radii, wp.float32(initial_radius)]
     outputs = [neighbor_indices, neighbor_distances]
+    lanes = _nearest_row_lanes(k, m, device)
     if kind == "bvh":
         bvh = resolved if resolved is not None else _nearest_bvh(points, leaf_size)
         # The BVH follows an unbounded radius, so it needs no linear-scan cutover argument.
         _launch.launch(
             kernel_neighbors.bvh_nearest_kernel(k, per_row=row_radii is not None),
-            dim=m,
-            inputs=[*search, bvh.id, *shared, min_bound, max_bound, wp.int32(0), order, *outputs],
+            dim=m * lanes,
+            inputs=[
+                *search,
+                bvh.id,
+                *shared,
+                min_bound,
+                max_bound,
+                wp.int32(0),
+                order,
+                wp.int32(lanes),
+                *outputs,
+            ],
             device=device,
             block_dim=kernel_neighbors.nearest_row_block_dim(k, device),
         )
@@ -1702,17 +1735,9 @@ def query_nearest(
         )
     elif defer:
         deferred = _launch.zeros(counters, dtype=wp.int32, device=device)
-    kernel = kernel_neighbors.hashgrid_nearest_kernel(k)
-    # The global-row kernel (``k`` past the register buckets) spreads few queries a warp apiece:
-    # 182 queries at ``k = 101`` (a crown cloud's grown fans) 4.5 -> 0.9 ms on CUDA.
-    lanes = (
-        []
-        if kernel is not kernel_neighbors.query_hashgrid_nearest_neighbors
-        else [wp.int32(_launch.walk_lanes(m, device))]
-    )
     _launch.launch(
-        kernel,
-        dim=m * (int(lanes[0]) if lanes else 1),
+        kernel_neighbors.hashgrid_nearest_kernel(k),
+        dim=m * lanes,
         inputs=[
             *search,
             grid.id,
@@ -1725,8 +1750,8 @@ def query_nearest(
             if start_histogram is None
             else kernel_neighbors.START_SCALED,
             start_histogram,
-            *lanes,
             order,
+            wp.int32(lanes),
             deferred,
             *outputs,
         ],
@@ -1749,6 +1774,22 @@ def query_nearest(
             neighbor_distances,
         )
     return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+
+
+def _nearest_row_lanes(k: int, m: int, device: wp.DeviceLike) -> int:
+    """
+    Threads a query for a k-NN launch over ``m`` queries (``_launch.walk_lanes``).
+
+    The more slots a register row has, the fewer threads fill the device, so the budget follows the
+    row bucket ``k`` falls in; past the largest bucket the row lives in the output arrays and the
+    kernel takes the general budget.
+    """
+    threads = _launch.WALK_THREADS
+    if k <= 24:
+        threads = _launch.WALK_THREADS_NARROW
+    elif k <= kernel_neighbors.KNN_ROW_BUCKETS[-1]:
+        threads = _launch.WALK_THREADS_WIDE_ROW
+    return _launch.walk_lanes(m, device, threads)
 
 
 def _finish_deferred_nearest(
@@ -1788,10 +1829,19 @@ def _finish_deferred_nearest(
     if k == 1:
         # Every ``k = 1`` deferral is far: a nearest point inside the walk certifies the row.
         tree = bvh_from_points(points, leaf_size=1)
+        lanes = _launch.walk_lanes(m, device)
         _launch.launch(
             kernel_neighbors.nearest_point_via_bvh,
-            dim=m,
-            inputs=[tree.id, points, queries, wp.float32(max_radius), row_radii, order],
+            dim=m * lanes,
+            inputs=[
+                tree.id,
+                points,
+                queries,
+                wp.float32(max_radius),
+                row_radii,
+                order,
+                wp.int32(lanes),
+            ],
             outputs=[neighbor_indices, neighbor_distances],
             device=device,
         )
@@ -1804,10 +1854,11 @@ def _finish_deferred_nearest(
         finishes.append((_nearest_bvh(points, leaf_size), kernel_neighbors.DEFERRED_ROW))
     if far:
         finishes.append((bvh_from_points(points, leaf_size=1), kernel_neighbors.DEFERRED_FAR_ROW))
+    lanes = _nearest_row_lanes(k, m, device)
     for tree, finish in finishes:
         _launch.launch(
             kernel,
-            dim=m,
+            dim=m * lanes,
             inputs=[
                 points,
                 queries,
@@ -1820,6 +1871,7 @@ def _finish_deferred_nearest(
                 bounds[1],
                 finish,
                 order,
+                wp.int32(lanes),
                 neighbor_indices,
                 neighbor_distances,
             ],
@@ -2423,10 +2475,11 @@ def mutual_nearest(
         n_rows = n_a + b.size
         nearest_in_b = _launch.empty(n_rows, dtype=wp.int32, device=device)
         distances = _launch.empty(n_rows, dtype=wp.float32, device=device)
+        lanes = _launch.walk_lanes(n_rows, device)
         _launch.launch(
             kernel_neighbors.nearest_points_both_ways,
-            dim=n_rows,
-            inputs=[tree_a.id, a, tree_b.id, b, order_a, order_b],
+            dim=n_rows * lanes,
+            inputs=[tree_a.id, a, tree_b.id, b, order_a, order_b, wp.int32(lanes)],
             outputs=[nearest_in_b, distances],
             device=device,
             block_dim=kernel_neighbors.descent_block_dim(n_rows, device),

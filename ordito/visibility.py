@@ -580,9 +580,10 @@ def thickness(
     normals = _resolve_normals(mesh, points, normals, "thickness")
     out_thickness = _launch.empty(points.size, dtype=wp.float32, device=points.device)
     if points.size > 0:
+        lanes = _launch.walk_lanes(points.size, points.device)
         _launch.launch(
             kernel_visibility.longest_ray_along_normals,
-            dim=points.size,
+            dim=points.size * lanes,
             inputs=[
                 wp.uint64(mesh.id),
                 points,
@@ -591,6 +592,7 @@ def thickness(
                 wp.float32(math.inf),
                 wp.float32(TOLERANCE_PLANAR),
                 search_order(points),
+                wp.int32(lanes),
                 out_thickness,
             ],
             device=points.device,
@@ -762,9 +764,10 @@ def _tangent_spheres(
     # The seed's ray walks and the shrink's closest-point searches take the queries in one search
     # order, which changes no answer.
     order = search_order(points)
+    lanes = _launch.walk_lanes(m, device, _launch.WALK_THREADS_NARROW)
     _launch.launch(
         kernel_visibility.seed_tangent_spheres,
-        dim=m,
+        dim=m * lanes,
         inputs=[
             wp.uint64(mesh.id),
             points,
@@ -773,6 +776,7 @@ def _tangent_spheres(
             *limits,
             wp.float32(TOLERANCE_PLANAR),
             order,
+            wp.int32(lanes),
         ],
         outputs=[ray_dirs, radii, centers, not_converged, support_indices, n_support],
         device=device,
@@ -819,7 +823,7 @@ def _tangent_spheres(
     # thread: no launch or convergence readback per round.
     _launch.launch(
         kernel_visibility.shrink_tangent_spheres,
-        dim=m,
+        dim=m * lanes,
         inputs=[
             wp.uint64(mesh.id),
             points,
@@ -828,6 +832,7 @@ def _tangent_spheres(
             wp.int32(max_iter),
             wp.float32(radius_scale),
             order,
+            wp.int32(lanes),
             not_converged,
             radii,
             centers,

@@ -2698,7 +2698,10 @@ def walk_item(thread: wp.int32, lanes: wp.int32) -> wp.int32:
     # The item a thread of a launch of ``lanes`` threads an item works on, ``-1`` for the idle
     # lanes: the first lane of each group of ``lanes`` walks it alone. Few serial walks of
     # different lengths then each own a warp rather than wait on each other's branches in a
-    # shared one (``_launch.walk_lanes`` picks ``lanes``, one on the CPU).
+    # shared one (``_launch.walk_lanes`` picks ``lanes``, one on the CPU, where the two divisions
+    # would cost a short walk 1-3 %).
+    if lanes == 1:
+        return thread
     item = wp.int32(-1)
     if thread % lanes == 0:
         item = thread // lanes

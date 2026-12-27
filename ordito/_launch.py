@@ -1728,21 +1728,33 @@ def clone(src: ArrayT, device: wp.DeviceLike = None, **kwargs: Any) -> ArrayT:
     return cast("ArrayT", dst)  # ``src``'s own dtype and shape
 
 
-def walk_lanes(m: int, device: wp.DeviceLike) -> int:
+# Thread budgets of ``walk_lanes``: past the threads the device holds of a kernel, a further lane
+# only queues. A kernel's registers set that number, so there is a budget for the walks of a tree,
+# a mesh or a grid in general, one for the walks carrying more state (the tangent-sphere shrink,
+# the full first-hit record, the register-row k-NN up to 24 slots) and one for the k-NN rows of 32
+# slots and up. CUDA, swept over 1 000-80 000 queries and 1-32 lanes on ``bunny`` and ``dragon``:
+# the general walks run 0.35-0.65x one lane at 1 000-4 000 queries, 0.45-0.75x at 10 000 and
+# 0.75-0.9x at 50 000. Each budget sits below the first loss: 1.07-1.24x at 131 072 threads,
+# 1.13-1.32x at 100 000 and 1.07-1.56x at 60 000 for the three in turn.
+WALK_THREADS = 7 << 14
+WALK_THREADS_NARROW = 5 << 14
+WALK_THREADS_WIDE_ROW = 5 << 13
+
+
+def walk_lanes(m: int, device: wp.DeviceLike, threads: int = WALK_THREADS) -> int:
     """
     Threads an item for a serial per-item walk launched over ``m`` items: a power of two up to 32.
 
     The kernel maps its thread to the item with ``kernels/array.walk_item``: the first thread of
     each group works and the rest return. Few long walks of different lengths then each own a
     warp instead of running one after the other in a shared one; the groups shrink as ``m`` fills
-    the device, keeping the launch within about ``1 << 17`` threads (``reconstruction``'s grown
-    fans, the global-row k-NN, ``geodesic_walk``'s walks and ``repair``'s tunnel roots measure the
-    trade). One on the CPU device, which runs a launch's threads one after another.
+    the device, keeping the launch within ``threads`` threads. One on the CPU device, which runs a
+    launch's threads one after another.
     """
     if not wp.get_device(device).is_cuda:
         return 1
     lanes = 1
-    while lanes < 32 and 2 * lanes * m <= 1 << 17:
+    while lanes < 32 and 2 * lanes * m <= threads:
         lanes *= 2
     return lanes
 

@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 import warp as wp
 
+import ordito as od
 import ordito.config as od_config
 from ordito import _launch
 from tests.conversions import warp_empty
@@ -534,3 +535,41 @@ def test_a_block_freed_under_a_side_stream_kernel_stays_mapped(tmp_path: Path) -
         [sys.executable, str(script)], capture_output=True, text=True, timeout=600, check=False
     )
     assert "clean" in completed.stdout, completed.stdout + completed.stderr[-2000:]
+
+
+@pytest.mark.parametrize("threads", [_launch.WALK_THREADS, _launch.WALK_THREADS_WIDE_ROW])
+def test_walk_lanes_stay_within_the_budget(device: str, threads: int) -> None:
+    """
+    Not a library comparison: the budget is ordito's own.
+
+    Excludes a launch grown past ``threads``, a lane count that is no power of two (the kernels
+    divide by it) and more than one lane on the CPU, where idle threads are pure cost.
+    """
+    lanes = [_launch.walk_lanes(m, device, threads) for m in (1, 100, threads // 8, threads)]
+    if wp.get_device(device).is_cpu:
+        assert lanes == [1, 1, 1, 1]
+        return
+    assert lanes == [32, 32, 8, 1]
+    assert _launch.walk_lanes(threads // 8 + 1, device, threads) == 4
+
+
+@pytest.mark.parametrize("k", [1, 8, 24, 64, 80])
+def test_a_spread_query_launch_answers_as_a_packed_one(device: str, k: int) -> None:
+    """
+    Ordito against ordito: queries launched few (a warp each) and many (a thread each) agree.
+
+    Excludes a lane mapping that skips, repeats or misplaces an item: the 40 queries are answered
+    alone and as the head of a batch past every budget, and the answers are compared bit for bit.
+    """
+    rng = np.random.default_rng(5)
+    points = wp.array(rng.random((500, 3)), dtype=wp.vec3, device=device)
+    queries_np = rng.random((40, 3)).astype(np.float32)
+    few = wp.array(queries_np, dtype=wp.vec3, device=device)
+    n_copies = 2 if wp.get_device(device).is_cpu else _launch.WALK_THREADS // 40 + 1
+    many = wp.array(np.tile(queries_np, (n_copies, 1)), dtype=wp.vec3, device=device)
+    for backend in ("hashgrid", "bvh"):
+        spread = od.neighbors.query_nearest(points, few, k=k, backend=backend)
+        packed = od.neighbors.query_nearest(points, many, k=k, backend=backend)
+        for few_wp, many_wp in zip(spread, packed, strict=True):
+            assert np.array_equal(few_wp.numpy(), many_wp.numpy()[:40])
+        assert np.unique(spread[0].numpy()).shape[0] > 1

@@ -134,14 +134,16 @@ def intersects_location(
     counter = _launch.view(indices, 2 * n, 2 * n + 1)
     _launch.zero_(counter)
     locations = _launch.empty(n, dtype=wp.vec3, device=device)
+    lanes = _launch.walk_lanes(n, device)
     _launch.launch(
         kernel_ray.first_hit_append,
-        dim=n,
+        dim=n * lanes,
         inputs=[
             wp.uint64(mesh.id),
             ray_origins,
             ray_directions,
             wp.float32(max_t),
+            wp.int32(lanes),
             index_ray,
             index_tri,
             locations,
@@ -343,15 +345,17 @@ def first_hits(
         return out_locations, out_distances, out_faces, out_weights
     if max_t is None:
         max_t = math.inf
+    lanes = _launch.walk_lanes(n, device, _launch.WALK_THREADS_NARROW)
     _launch.launch(
         kernel_ray.first_hits,
-        dim=n,
+        dim=n * lanes,
         inputs=[
             wp.uint64(mesh.id),
             ray_origins,
             ray_directions,
             wp.float32(max_t),
             both_ways,
+            wp.int32(lanes),
             out_locations,
             out_distances,
             out_faces,
@@ -619,10 +623,18 @@ def contains_points(
     # The kernel reads the mesh's box off its BVH root for the box rejection and for the query
     # cap, its diagonal, so the call reads nothing back.
     out_contains = _launch.empty(n, dtype=wp.bool, device=points.device)
+    lanes = _launch.walk_lanes(n, points.device)
     _launch.launch(
         kernel_proximity.contains_points_sign_parity,
-        dim=n,
-        inputs=[mesh.id, points, wp.int32(n_sample), wp.float32(perturbation_scale), out_contains],
+        dim=n * lanes,
+        inputs=[
+            mesh.id,
+            points,
+            wp.int32(n_sample),
+            wp.float32(perturbation_scale),
+            wp.int32(lanes),
+            out_contains,
+        ],
         device=points.device,
     )
     return out_contains

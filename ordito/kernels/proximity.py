@@ -15,6 +15,7 @@ from ordito.kernels.array import (
     point_curve_code,
     to_vec3,
     to_vec3d,
+    walk_item,
 )
 from ordito.kernels.halfedge import halfedge_destination, halfedge_endpoints
 from ordito.kernels.neighbors import (
@@ -428,6 +429,7 @@ def closest_point_on_mesh(
     points: wp.array[wp.vec3],
     max_dist: wp.float32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     seeds: wp.array[wp.int32],
     out_closest: wp.array[wp.vec3],
     out_distance: wp.array[wp.float32],
@@ -437,7 +439,9 @@ def closest_point_on_mesh(
     # Thread ``t`` answers point ``order[t]`` (``_common.search_order``; point ``t`` without one),
     # within the bound of its run's seed (``closest_face_seeds``) when ``seeds`` has any.
     # ``out_barycentric`` is written only when it holds a row per point (``None`` otherwise).
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     i = ordered_item(order, tid)
     p = points[i]
     bound = seed_bound(mesh_id, seeds, tid // CLOSEST_FACE_SEED_STRIDE, p)
@@ -518,6 +522,7 @@ def closest_faces_both_ways(
     first_order: wp.array[wp.int32],
     second_order: wp.array[wp.int32],
     seeds: wp.array[wp.int32],
+    lanes: wp.int32,
     out_distance: wp.array[wp.float32],
     out_face: wp.array[wp.int32],
 ) -> None:
@@ -535,7 +540,9 @@ def closest_faces_both_ways(
     # paying for the order); 32- or 64-lane blocks for the few thousand queries of a small pair,
     # 0.85-0.88x on sphere_small but 0.99-1.18x from bunny_decimated up, a size gate and a second
     # module build for the smallest meshes alone.
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     mesh_id, p, row = pair_query(
         first_mesh, first_points, second_mesh, second_points, first_order, second_order, tid
     )
@@ -553,6 +560,7 @@ def closest_faces_and_nearest_points(
     vertices: wp.array[wp.vec3],
     points_order: wp.array[wp.int32],
     vertices_order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_distance: wp.array[wp.float32],
     out_index: wp.array[wp.int32],
 ) -> None:
@@ -563,7 +571,9 @@ def closest_faces_and_nearest_points(
     # ``points_tree`` (built over ``points``) for a vertex and write the nearest point. The two
     # searches are those kernels' own; this one differs only in pairing one of each. Each side's
     # rows are taken in its ``_common.search_order`` (index order for ``None``).
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     n_points = points.shape[0]
     index = wp.int32(-1)
     distance = wp.float32(0.0)
@@ -721,6 +731,7 @@ def closest_point_on_edges(
     caller_initial_radius: wp.float32,
     initial_radius_scale: wp.float32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_closest: wp.array[wp.vec3],
     out_distance: wp.array[wp.float32],
     out_edge: wp.array[wp.int32],
@@ -759,7 +770,10 @@ def closest_point_on_edges(
     # edge exceeds, so it only seeds the first radius (``initial_radius_scale`` of it); otherwise
     # the caller's limit and seed are used as given.
     # Thread ``t`` answers query ``order[t]`` (``_common.search_order``).
-    tid = ordered_item(order, wp.int32(wp.tid()))
+    item = walk_item(wp.int32(wp.tid()), lanes)
+    if item < 0:
+        return
+    tid = ordered_item(order, item)
     q = queries[tid]
 
     min_bound = wp.vec3(corners[0], corners[1], corners[2])
@@ -1685,13 +1699,17 @@ def normals_at_closest_faces(
     max_dist: wp.float32,
     face_normals: wp.array[wp.vec3],
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_normals: wp.array[wp.vec3],
 ) -> None:
     # The normal of the face closest to each point, gathered from a caller's table in the same
     # thread that found the face. ``normals_at_closest_faces_computed`` is the no-table variant.
     # Thread ``t`` answers point ``order[t]`` (``_common.search_order``), as in every point query
     # here.
-    i = ordered_item(order, wp.int32(wp.tid()))
+    item = walk_item(wp.int32(wp.tid()), lanes)
+    if item < 0:
+        return
+    i = ordered_item(order, item)
     out_normals[i] = face_normals[closest_face_or_first(mesh_id, points[i], max_dist)]
 
 
@@ -1720,12 +1738,16 @@ def normals_at_closest_faces_computed(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_normals: wp.array[wp.vec3],
 ) -> None:
     # ``normals_at_closest_faces`` with the hit face's normal formed in the thread
     # (``closest_face_normal``). The two kernels differ only in where the normal comes from: a
     # whole-mesh table costs a launch and two face-sized buffers the queries read a few entries of.
-    i = ordered_item(order, wp.int32(wp.tid()))
+    item = walk_item(wp.int32(wp.tid()), lanes)
+    if item < 0:
+        return
+    i = ordered_item(order, item)
     out_normals[i] = closest_face_normal(mesh_id, points[i], max_dist, vertices, faces)
 
 
@@ -1825,9 +1847,13 @@ def signed_distance_on_mesh(
     n_sample: wp.int32,
     perturbation_scale: wp.float32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_distance: wp.array[wp.float32],
 ) -> None:
-    i = ordered_item(order, wp.int32(wp.tid()))
+    item = walk_item(wp.int32(wp.tid()), lanes)
+    if item < 0:
+        return
+    i = ordered_item(order, item)
     out_distance[i] = signed_distance_parity(
         mesh_id, points[i], max_dist, n_sample, perturbation_scale
     )
@@ -1880,9 +1906,13 @@ def signed_distance_on_mesh_winding(
     accuracy: wp.float32,
     winding_threshold: wp.float32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_distance: wp.array[wp.float32],
 ) -> None:
-    i = ordered_item(order, wp.int32(wp.tid()))
+    item = walk_item(wp.int32(wp.tid()), lanes)
+    if item < 0:
+        return
+    i = ordered_item(order, item)
     out_distance[i] = signed_distance_winding(
         mesh_id, points[i], max_dist, accuracy, winding_threshold
     )
@@ -1988,13 +2018,17 @@ def signed_distance_on_mesh_pseudonormal(
     points: wp.array[wp.vec3],
     max_dist: wp.float32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_distance: wp.array[wp.float32],
 ) -> None:
     # ``signed_distance_on_mesh`` with the pseudonormal head: the shared tail over an unsigned
     # query, then negative where the offset from the closest point runs against the closest
     # feature's pseudonormal (``closest_feature_pseudonormal``). libigl's rule: a zero dot product
     # is outside.
-    i = ordered_item(order, wp.int32(wp.tid()))
+    item = walk_item(wp.int32(wp.tid()), lanes)
+    if item < 0:
+        return
+    i = ordered_item(order, item)
     p = points[i]
     query = wp.mesh_query_point_no_sign(mesh_id, p, max_dist)
     distance = signed_distance_from_query(
@@ -2624,9 +2658,12 @@ def query_mesh_aabb_count(
     query_upper: wp.array[wp.vec3],
     mesh_id: wp.uint64,
     max_hits: wp.int32,
+    lanes: wp.int32,
     out_counts: wp.array[wp.int32],
 ) -> None:
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     out_counts[tid] = mesh_aabb_collect(
         mesh_id,
         query_lower[tid],
@@ -2645,9 +2682,12 @@ def query_mesh_aabb_neighbors(
     mesh_id: wp.uint64,
     max_hits: wp.int32,
     offsets: wp.array[wp.int32],
+    lanes: wp.int32,
     out_indices: wp.array[wp.int32],
 ) -> None:
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     mesh_aabb_collect(
         mesh_id,
         query_lower[tid],
@@ -2750,6 +2790,7 @@ def contains_points_sign_parity(
     points: wp.array[wp.vec3],
     n_sample: wp.int32,
     perturbation_scale: wp.float32,
+    lanes: wp.int32,
     out_contains: wp.array[wp.bool],
 ) -> None:
     # The mesh's box is its BVH root's bound, the exact box of its faces' corners on every
@@ -2758,7 +2799,9 @@ def contains_points_sign_parity(
     # closest face within the box diagonal, which for a point strictly inside the box is any
     # non-sliver face, so its ``result`` held for every mesh with one and its search (most of the
     # tree for a point deep inside a round body) bought nothing.
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     p = points[tid]
     bvh = wp.mesh_get_bvh(mesh_id)
     root = bvh_root(bvh)

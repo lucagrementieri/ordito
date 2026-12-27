@@ -111,7 +111,7 @@ A kernel whose lanes cooperate (`wp.tile_sum` / `tile_min` / `tile_max`, a `wp.t
 
 Use one block per item only when the outer per-item dimension alone would starve the device. A kernel that already has a slice dimension does not qualify; collapsing it into lanes loses 2-8x. Compute the launch's thread count and measure at the large end first, since the small end flatters. Verdicts: §14.
 
-- A thread-per-item serial walk launched over few items gives each item a warp through the shared pair, never a hand-written mapping: `dim = m * _launch.walk_lanes(m, device)` (one on the CPU) and `item = kernels/array.walk_item(wp.int32(wp.tid()), lanes)`, returning on `-1`.
+- A thread-per-item serial walk launched over few items gives each item a warp through the shared pair, never a hand-written mapping: `dim = m * _launch.walk_lanes(m, device)` (one on the CPU) and `item = kernels/array.walk_item(wp.int32(wp.tid()), lanes)`, returning on `-1`. Every new tree, mesh, ray or grid query kernel takes it; one with many registers takes a smaller budget (`_launch.WALK_THREADS_NARROW`), checked at the largest `m` that still gets two lanes.
 - A serial walk counted in one launch and written in another walks once: the counting pass stages its points (`kernels/array.stage_point`, from `first_staged_chunk`), the writing pass copies them (`copy_staged`) and walks again only on `False`; `_common.staging_pool` allocates the pool. Price it first: it pays where the walk is the device time, not on a host-bound call.
 
 ### 2.4 Fusing a kernel: extract the shared part as a `@wp.func` in the same commit
@@ -909,6 +909,9 @@ the helper or site named before building anything similar.
 - **A latency-bound kernel at 129-170 registers launches in 128-thread blocks** (three fit an SM
   against one of 256; the 32-48-slot k-NN rows, 0.79x); read `wp.get_cuda_kernel_properties`. A
   k-NN query pays for its row bucket, not its `k` (`kernels/neighbors.KNN_ROW_BUCKETS`).
+- **Few serial queries take a warp each** (`_launch.walk_lanes`; every closest-point, ray, ball,
+  box, k-NN and tangent-sphere launch): 0.2-0.6x at 2 000 queries, 0.35-0.8x at 10 000, par past
+  the thread budget, answers unchanged. A `wp.map` over a walk cannot spread: make it a kernel.
 - **Cooperative BVH walks** pay only with few concurrent queries; do not re-run the tree-wide sweep.
 - A search that tests many balls inside one neighbourhood gathers its points once into the block's
   shared memory and tests there, where a grid walk a ball was most of it

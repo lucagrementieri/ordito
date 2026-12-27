@@ -1363,10 +1363,11 @@ def _nearest_both_ways(
     n_rows = x.size + y.size
     indices = odt.empty_1d(n_rows, wp.int32, device=device)
     distances = odt.empty_1d(n_rows, wp.float32, device=device)
+    lanes = _launch.walk_lanes(n_rows, device)
     _launch.launch(
         kernel_neighbors.nearest_points_both_ways,
-        dim=n_rows,
-        inputs=[tree_x.id, x, tree_y.id, y, order_x, order_y],
+        dim=n_rows * lanes,
+        inputs=[tree_x.id, x, tree_y.id, y, order_x, order_y, wp.int32(lanes)],
         outputs=[indices, distances],
         device=device,
         block_dim=kernel_neighbors.descent_block_dim(n_rows, wp.get_device(device)),
@@ -1519,10 +1520,20 @@ def _closest_both_ways(
     )
     distances = odt.empty_1d(n_rows, wp.float32, device=device)
     faces = odt.empty_1d(n_rows, wp.int32, device=device)
+    lanes = _launch.walk_lanes(n_rows, device)
     _launch.launch(
         kernel_proximity.closest_faces_both_ways,
-        dim=n_rows,
-        inputs=[mesh_b.id, vertices_a, second_mesh.id, second_points, order_a, order_b, seeds],
+        dim=n_rows * lanes,
+        inputs=[
+            mesh_b.id,
+            vertices_a,
+            second_mesh.id,
+            second_points,
+            order_a,
+            order_b,
+            seeds,
+            wp.int32(lanes),
+        ],
         outputs=[distances, faces],
         device=device,
     )
@@ -1566,10 +1577,11 @@ def _closest_and_nearest(
     n_rows = points.size + vertices.size
     distances = odt.empty_1d(n_rows, wp.float32, device=device)
     indices = odt.empty_1d(n_rows, wp.int32, device=device)
+    lanes = _launch.walk_lanes(n_rows, device)
     _launch.launch(
         kernel_proximity.closest_faces_and_nearest_points,
-        dim=n_rows,
-        inputs=[mesh.id, points, tree.id, vertices, order_points, order_vertices],
+        dim=n_rows * lanes,
+        inputs=[mesh.id, points, tree.id, vertices, order_points, order_vertices, wp.int32(lanes)],
         outputs=[distances, indices],
         device=device,
     )

@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- Queries of up to about 50 000 points, rays or boxes on a CUDA device take a fifth to nine tenths of
+  the time they took: closest points and signed distances, `thickness` and `max_tangent_sphere`,
+  `ray.first_hits`, `intersects_location` and `contains_points`, `query_nearest` and the ball and box
+  queries of `neighbors`. The answers are unchanged.
 - `reconstruction.triangulate_point_cloud` on a CUDA device takes half to four fifths of the time it
   took. The triangles are unchanged.
 - `neighbors.query_nearest`, and everything built on it, takes about half the time on large clouds

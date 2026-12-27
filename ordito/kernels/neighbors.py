@@ -10,9 +10,6 @@ from ordito.kernels.algorithms import bfs as kernel_bfs
 from ordito.kernels.array import (
     append_slot,
     declare_block_dims,
-    declare_map_signatures,
-    map_probe,
-    map_probe_single,
     ordered_item,
     row_chunk_entries,
     walk_item,
@@ -332,10 +329,19 @@ def bvh_walk_emit(query: wp.BvhQuery, base: wp.int32, out_indices: wp.array[wp.i
 # 1.10-1.14x at four, k-NN rows 1.00-1.45x, the weighted query 1.09-1.33x. So a caller whose
 # predicate is a ball still wants this pair rather than the box pair plus a narrow phase. Both
 # counts are exact against a brute-force oracle.
-@wp.func
-def ball_count_in_bounds(bvh_id: wp.uint64, q: wp.vec3, radius: wp.float32) -> wp.int32:
-    # Broad-phase hits of the ball: every bound whose AABB comes within ``radius`` of ``q``.
-    return bvh_walk_count(wp.bvh_query_sphere(bvh_id, q, radius))
+@wp.kernel
+def query_bvh_ball_count(
+    queries: wp.array[wp.vec3],
+    bvh_id: wp.uint64,
+    radius: wp.float32,
+    lanes: wp.int32,
+    out_counts: wp.array[wp.int32],
+) -> None:
+    # Broad-phase hits of each ball: every bound whose AABB comes within ``radius`` of the query.
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
+    out_counts[tid] = bvh_walk_count(wp.bvh_query_sphere(bvh_id, queries[tid], radius))
 
 
 @wp.kernel
@@ -344,23 +350,35 @@ def query_bvh_ball_neighbors(
     bvh_id: wp.uint64,
     radius: wp.float32,
     offsets: wp.array[wp.int32],
+    lanes: wp.int32,
     out_indices: wp.array[wp.int32],
 ) -> None:
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     bvh_walk_emit(wp.bvh_query_sphere(bvh_id, queries[tid], radius), offsets[tid], out_indices)
 
 
 # The per-query-box pair, in the order its wrapper appears. Same walk skeleton as the
-# ball above and a different node test; the count half is a ``wp.map`` over
-# ``aabb_count_in_bounds`` rather than a kernel shim.
+# ball above and a different node test.
 #
 # There was a third pair here, for one warp-uniform half extent, and it is gone: it was exactly
 # this one at ``q -+ h``, returned an identical set, and the corner buffers it saved measured flat
 # against a query several milliseconds long. Do not reintroduce it without a number.
-@wp.func
-def aabb_count_in_bounds(bvh_id: wp.uint64, lower: wp.vec3, upper: wp.vec3) -> wp.int32:
-    # Broad-phase hits of the box.
-    return bvh_walk_count(wp.bvh_query_aabb(bvh_id, lower, upper, root=-1))
+@wp.kernel
+def query_bvh_box_count(
+    query_lower: wp.array[wp.vec3],
+    query_upper: wp.array[wp.vec3],
+    bvh_id: wp.uint64,
+    lanes: wp.int32,
+    out_counts: wp.array[wp.int32],
+) -> None:
+    # Broad-phase hits of each box.
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
+    query = wp.bvh_query_aabb(bvh_id, query_lower[tid], query_upper[tid], root=-1)
+    out_counts[tid] = bvh_walk_count(query)
 
 
 @wp.kernel
@@ -369,10 +387,13 @@ def query_bvh_box_neighbors(
     query_upper: wp.array[wp.vec3],
     bvh_id: wp.uint64,
     offsets: wp.array[wp.int32],
+    lanes: wp.int32,
     out_indices: wp.array[wp.int32],
 ) -> None:
-    # Emit the same hits ``aabb_count_in_bounds`` counted; the emit protocol is ``bvh_walk_emit``'s.
-    tid = wp.int32(wp.tid())
+    # Emit the same hits ``query_bvh_box_count`` counted; the emit protocol is ``bvh_walk_emit``'s.
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     query = wp.bvh_query_aabb(bvh_id, query_lower[tid], query_upper[tid], root=-1)
     bvh_walk_emit(query, offsets[tid], out_indices)
 
@@ -638,9 +659,12 @@ def query_ball_count(
     accel: wp.int32,
     accel_id: wp.uint64,
     radius: wp.float32,
+    lanes: wp.int32,
     out_neighbor_counts: wp.array[wp.int32],
 ) -> None:
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     out_neighbor_counts[tid] = ball_count_in_radius(points, accel, accel_id, queries[tid], radius)
 
 
@@ -801,10 +825,13 @@ def query_ball_neighbors(
     accel_id: wp.uint64,
     radius: wp.float32,
     offsets: wp.array[wp.int32],
+    lanes: wp.int32,
     out_indices: wp.array[wp.int32],
     out_distances: wp.array[wp.float32],
 ) -> None:
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     ball_collect(
         points, accel, accel_id, queries[tid], radius, offsets[tid], out_indices, out_distances
     )
@@ -991,6 +1018,7 @@ def query_bvh_nearest_neighbors(
     max_bound: wp.vec3,
     finish: wp.int32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_indices: wp.array2d[wp.int32],
     out_distances: wp.array2d[wp.float32],
 ) -> None:
@@ -998,7 +1026,10 @@ def query_bvh_nearest_neighbors(
     # this global-row form serves only ``k`` above the largest bucket, where the grid never
     # defers, so it takes the argument and ignores it. Thread ``t`` answers row ``order[t]``
     # (``_common.search_order``; row ``t`` without one), as in every k-NN kernel here.
-    tid = ordered_item(order, wp.int32(wp.tid()))
+    item = walk_item(wp.int32(wp.tid()), lanes)
+    if item < 0:
+        return
+    tid = ordered_item(order, item)
     max_radius = row_max_radius(query_max_radius, row_radii, tid)
     q = queries[tid]
     out_indices_row = out_indices[tid]
@@ -1286,6 +1317,7 @@ def _bvh_nearest_row_kernel(row_size: int, name: str, deferred: bool, per_row: b
         max_bound: wp.vec3,
         finish: wp.int32,
         order: wp.array[wp.int32],
+        lanes: wp.int32,
         out_indices: wp.array2d[wp.int32],
         out_distances: wp.array2d[wp.float32],
     ) -> None:
@@ -1294,7 +1326,10 @@ def _bvh_nearest_row_kernel(row_size: int, name: str, deferred: bool, per_row: b
         # ``finish``, seeded as ``DEFERRED_ROW`` describes; for ``DEFERRED_FAR_ROW`` rows the
         # seed is the nearest-point descent over the same tree. Thread ``t`` answers row
         # ``order[t]`` (``_common.search_order``; row ``t`` without one).
-        tid = ordered_item(order, wp.int32(wp.tid()))
+        item = walk_item(wp.int32(wp.tid()), lanes)
+        if item < 0:
+            return
+        tid = ordered_item(order, item)
         if wp.static(per_row):
             max_radius = row_max_radius(query_max_radius, row_radii, tid)
         else:
@@ -1472,8 +1507,8 @@ def query_hashgrid_nearest_neighbors(
     defer: wp.int32,
     start_mode: wp.int32,
     start_histogram: wp.array[wp.int32],
-    lanes: wp.int32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_deferred: wp.array[wp.int32],
     out_indices: wp.array2d[wp.int32],
     out_distances: wp.array2d[wp.float32],
@@ -1526,13 +1561,17 @@ def _hashgrid_nearest_row_kernel(row_size: int, name: str):
         start_mode: wp.int32,
         start_histogram: wp.array[wp.int32],
         order: wp.array[wp.int32],
+        lanes: wp.int32,
         out_deferred: wp.array[wp.int32],
         out_indices: wp.array2d[wp.int32],
         out_distances: wp.array2d[wp.float32],
     ) -> None:
         # Thread ``t`` answers row ``order[t]`` (``_common.search_order``; row ``t`` without
         # one): scattered queries in a warp walk cells far apart.
-        tid = ordered_item(order, wp.int32(wp.tid()))
+        item = walk_item(wp.int32(wp.tid()), lanes)
+        if item < 0:
+            return
+        tid = ordered_item(order, item)
         max_radius = row_max_radius(query_max_radius, row_radii, tid)
         q = queries[tid]
         row_indices = vec_indices()
@@ -1662,13 +1701,17 @@ def nearest_point_via_bvh(
     query_max_radius: wp.float32,
     row_radii: wp.array[wp.float32],
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_indices: wp.array2d[wp.int32],
     out_distances: wp.array2d[wp.float32],
 ) -> None:
     # The ``k = 1`` rows the grid deferred, all ``DEFERRED_FAR_ROW`` (a nearest point inside the
     # walk certifies a ``k = 1`` row); ``query_nearest_via_bvh`` answers every row instead.
     # Thread ``t`` takes row ``order[t]``, the grid's order.
-    tid = ordered_item(order, wp.int32(wp.tid()))
+    item = walk_item(wp.int32(wp.tid()), lanes)
+    if item < 0:
+        return
+    tid = ordered_item(order, item)
     max_radius = row_max_radius(query_max_radius, row_radii, tid)
     if out_indices[tid, 0] != DEFERRED_FAR_ROW:
         return
@@ -1716,6 +1759,7 @@ def query_nearest_via_bvh(
     query_max_radius: wp.float32,
     row_radii: wp.array[wp.float32],
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_indices: wp.array2d[wp.int32],
     out_distances: wp.array2d[wp.float32],
 ) -> None:
@@ -1723,7 +1767,10 @@ def query_nearest_via_bvh(
     # thread ``t`` answering row ``order[t]`` (``_common.search_order``; row ``t`` without one).
     # Differs from ``nearest_point_via_bvh`` only in answering every row rather than the grid's
     # deferred ones, which saves a ``DEFERRED_FAR_ROW`` pre-fill of the output.
-    row = ordered_item(order, wp.int32(wp.tid()))
+    item = walk_item(wp.int32(wp.tid()), lanes)
+    if item < 0:
+        return
+    row = ordered_item(order, item)
     max_radius = row_max_radius(query_max_radius, row_radii, row)
     index, distance = bvh_nearest_point(bvh_id, points, queries[row], max_radius)
     out_indices[row, 0] = index
@@ -1739,6 +1786,7 @@ def nearest_points_both_ways(
     second_points: wp.array[wp.vec3],
     first_order: wp.array[wp.int32],
     second_order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_indices: wp.array[wp.int32],
     out_distances: wp.array[wp.float32],
 ) -> None:
@@ -1750,7 +1798,9 @@ def nearest_points_both_ways(
     # taken in its ``_common.search_order``. Differs from
     # ``query_nearest_via_bvh`` only in that choice of side and in having no radius;
     # ``proximity.closest_faces_both_ways`` is the mesh pair's counterpart.
-    tid = wp.int32(wp.tid())
+    tid = walk_item(wp.int32(wp.tid()), lanes)
+    if tid < 0:
+        return
     n_first = first_points.shape[0]
     index = wp.int32(-1)
     distance = wp.float32(0.0)
@@ -2458,28 +2508,6 @@ def query_edge_path_ball_collect(
     if clipped:
         wp.atomic_add(out_overflow, 0, 1)
     out_counts[i] = count
-
-
-def _declare_map_kernels() -> None:
-    """
-    Pre-declare this module's forking ``wp.map`` signatures so each builds one module, not three.
-
-    See ``kernels/array.py::declare_map_signatures`` for why this exists, how the table was
-    derived and what forks a ``wp.map`` module; only this module's *own* forking ops belong
-    here (the shared builtins are declared there).
-    """
-    dense, single = map_probe, map_probe_single
-    declare_map_signatures(
-        [
-            (aabb_count_in_bounds, (wp.uint64(1), dense(wp.vec3), dense(wp.vec3)), wp.int32),
-            (aabb_count_in_bounds, (wp.uint64(1), single(wp.vec3), single(wp.vec3)), wp.int32),
-            (ball_count_in_bounds, (wp.uint64(1), dense(wp.vec3), wp.float32(1)), wp.int32),
-            (ball_count_in_bounds, (wp.uint64(1), single(wp.vec3), wp.float32(1)), wp.int32),
-        ]
-    )
-
-
-_declare_map_kernels()
 
 
 def _declare_block_dims() -> None:

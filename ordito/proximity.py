@@ -307,14 +307,16 @@ def closest_point_on_mesh(
     out_distance = _launch.empty(m, dtype=wp.float32, device=device)
     out_face = _launch.empty(m, dtype=wp.int32, device=device)
     out_weights = _launch.empty(m, dtype=wp.vec3, device=device) if return_barycentric else None
+    lanes = _launch.walk_lanes(m, device)
     _launch.launch(
         kernel_proximity.closest_point_on_mesh,
-        dim=m,
+        dim=m * lanes,
         inputs=[
             mesh.id,
             points,
             wp.float32(max_dist),
             order,
+            wp.int32(lanes),
             seeds,
             out_closest,
             out_distance,
@@ -481,9 +483,10 @@ def closest_point_on_edges(
     out_closest = _launch.empty(m, dtype=wp.vec3, device=device)
     out_distance = _launch.empty(m, dtype=wp.float32, device=device)
     out_edge = _launch.empty(m, dtype=wp.int32, device=device)
+    lanes = _launch.walk_lanes(m, device)
     _launch.launch(
         kernel_proximity.closest_point_on_edges,
-        dim=m,
+        dim=m * lanes,
         inputs=[
             vertices,
             edges,
@@ -495,6 +498,7 @@ def closest_point_on_edges(
             wp.float32(_EDGE_INITIAL_RADIUS_SCALE * caller_max_dist),
             wp.float32(_EDGE_INITIAL_RADIUS_SCALE),
             order,
+            wp.int32(lanes),
             out_closest,
             out_distance,
             out_edge,
@@ -886,12 +890,13 @@ def normals_at_closest_faces(
         max_dist = math.inf
     order = search_order(points, sampled_on_cuda=kernel_proximity.SAMPLED_ORDER_ON_CUDA)
     out_normals = _launch.empty(m, dtype=wp.vec3, device=device)
+    lanes = _launch.walk_lanes(m, device)
     if face_normals is None:
         # No table: the hit face's normal is formed in the query's thread, the same value the
         # per-face table would hold.
         _launch.launch(
             kernel_proximity.normals_at_closest_faces_computed,
-            dim=m,
+            dim=m * lanes,
             inputs=[
                 mesh.id,
                 points,
@@ -899,6 +904,7 @@ def normals_at_closest_faces(
                 mesh.points,
                 mesh.indices,
                 order,
+                wp.int32(lanes),
                 out_normals,
             ],
             device=device,
@@ -906,8 +912,16 @@ def normals_at_closest_faces(
         return out_normals
     _launch.launch(
         kernel_proximity.normals_at_closest_faces,
-        dim=m,
-        inputs=[mesh.id, points, wp.float32(max_dist), face_normals, order, out_normals],
+        dim=m * lanes,
+        inputs=[
+            mesh.id,
+            points,
+            wp.float32(max_dist),
+            face_normals,
+            order,
+            wp.int32(lanes),
+            out_normals,
+        ],
         device=device,
     )
     return out_normals
@@ -1085,10 +1099,11 @@ def signed_distance_on_mesh(
     if max_dist is None:
         max_dist = math.inf
     out_distance = _launch.empty(m, dtype=wp.float32, device=device)
+    lanes = _launch.walk_lanes(m, device)
     if sign_mode == "winding":
         _launch.launch(
             kernel_proximity.signed_distance_on_mesh_winding,
-            dim=m,
+            dim=m * lanes,
             inputs=[
                 mesh.id,
                 points,
@@ -1096,6 +1111,7 @@ def signed_distance_on_mesh(
                 wp.float32(accuracy),
                 wp.float32(winding_threshold),
                 order,
+                wp.int32(lanes),
                 out_distance,
             ],
             device=device,
@@ -1104,14 +1120,14 @@ def signed_distance_on_mesh(
     if sign_mode == "pseudonormal":
         _launch.launch(
             kernel_proximity.signed_distance_on_mesh_pseudonormal,
-            dim=m,
-            inputs=[mesh.id, points, wp.float32(max_dist), order, out_distance],
+            dim=m * lanes,
+            inputs=[mesh.id, points, wp.float32(max_dist), order, wp.int32(lanes), out_distance],
             device=device,
         )
         return out_distance
     _launch.launch(
         kernel_proximity.signed_distance_on_mesh,
-        dim=m,
+        dim=m * lanes,
         inputs=[
             mesh.id,
             points,
@@ -1119,6 +1135,7 @@ def signed_distance_on_mesh(
             wp.int32(n_sample),
             wp.float32(perturbation_scale),
             order,
+            wp.int32(lanes),
             out_distance,
         ],
         device=device,
@@ -1712,10 +1729,11 @@ def query_mesh_aabb_with_offsets(
     # there in place, so no separate count buffer is allocated; an all-zero count scans to all-zero
     # offsets, which is exactly what the empty case wants to return.
     offsets, hit_counts = offsets_buffer(m, device)
+    lanes = _launch.walk_lanes(m, device)
     _launch.launch(
         kernel_proximity.query_mesh_aabb_count,
-        dim=m,
-        inputs=[query_lower, query_upper, mesh.id, wp.int32(max_hits), hit_counts],
+        dim=m * lanes,
+        inputs=[query_lower, query_upper, mesh.id, wp.int32(max_hits), wp.int32(lanes), hit_counts],
         device=device,
     )
     # One 4-byte read of the total sizes the candidate buffer.
@@ -1726,13 +1744,14 @@ def query_mesh_aabb_with_offsets(
     candidate_indices_flat = _launch.empty(total_hits, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_proximity.query_mesh_aabb_neighbors,
-        dim=m,
+        dim=m * lanes,
         inputs=[
             query_lower,
             query_upper,
             mesh.id,
             wp.int32(max_hits),
             offsets,
+            wp.int32(lanes),
             candidate_indices_flat,
         ],
         device=device,

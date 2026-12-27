@@ -6,6 +6,7 @@ from ordito.kernels.array import (
     declare_map_signatures,
     map_probe,
     map_probe_single,
+    walk_item,
 )
 from ordito.kernels.predicates import TieOperand, tie_edge_face
 
@@ -72,13 +73,16 @@ def first_hits(
     ray_directions: wp.array[wp.vec3],
     max_t: wp.float32,
     both_ways: wp.bool,
+    lanes: wp.int32,
     out_locations: wp.array[wp.vec3],
     out_distances: wp.array[wp.float32],
     out_faces: wp.array[wp.int32],
     out_barycentric: wp.array[wp.vec3],
 ) -> None:
     # ``ray.first_hits``: every ray's ``first_hit_record`` at its own index.
-    i = wp.int32(wp.tid())
+    i = walk_item(wp.int32(wp.tid()), lanes)
+    if i < 0:
+        return
     location, distance, face, weights = first_hit_record(
         mesh_id, ray_origins[i], ray_directions[i], max_t, both_ways
     )
@@ -94,6 +98,7 @@ def first_hit_append(
     ray_origins: wp.array[wp.vec3],
     ray_directions: wp.array[wp.vec3],
     max_t: wp.float32,
+    lanes: wp.int32,
     out_index_ray: wp.array[wp.int32],
     out_index_tri: wp.array[wp.int32],
     out_locations: wp.array[wp.vec3],
@@ -101,7 +106,9 @@ def first_hit_append(
 ) -> None:
     # Single-pass compaction: each ray that hits claims one output slot, in arrival order (one
     # atomic a warp, ``append_slot``); the deterministic setting takes ``first_hit_flags`` instead.
-    i = wp.int32(wp.tid())
+    i = walk_item(wp.int32(wp.tid()), lanes)
+    if i < 0:
+        return
     face, location = first_hit(mesh_id, ray_origins[i], ray_directions[i], max_t)
     if face >= 0:
         slot = append_slot(out_count, 0)
