@@ -959,7 +959,9 @@ def forward_gather_row(
 
 
 # The forward sweep's gather a level at a time: one level's rows (``[start, start + count)`` of
-# the level-major maps), the per-entry body above.
+# the level-major maps), the per-entry body above. Declined (2026-12-27): folding it into
+# ``forward_rows``, whose every row would gather its whole front again; at the leaves, where a fold
+# is two loads an entry, not issuing this launch at all saves 2 us of a 72-125 us solve.
 @wp.kernel
 def forward_gather(
     level_rows: wp.array[wp.int32],
