@@ -105,7 +105,12 @@ from ordito.kernels.neighbors import (
     warp_grid_chunk,
     warp_grid_point,
 )
-from ordito.kernels.predicates import dihedral_angle, float_inf, triangle_normal
+from ordito.kernels.predicates import (
+    dihedral_angle,
+    float_inf,
+    triangle_normal,
+    widest_corner_edges,
+)
 from ordito.kernels.reduce import (
     block_argmin,
     block_min,
@@ -225,37 +230,32 @@ def boundary_edge(edges: BpaEdgeTable, slot: wp.int32) -> tuple[wp.int32, wp.int
 def compute_ball_center(v1: Any, v2: Any, v3: Any, normal_sum: Any, radius: wp.Float):
     # Center of the radius-``radius`` ball touching all three points, on the ``normal_sum`` side.
     # Returns a sentinel of (inf, inf, inf) when the ball does not exist (points too far apart or
-    # nearly collinear), which the caller treats as failure. Generic over the precision: the
-    # pivot works in float32, and ``refined_ball_center`` re-forms a centre in float64 to decide
-    # a point lying within float32 round-off of the sphere.
+    # collinear), which the caller treats as failure. Generic over the precision: the pivot works
+    # in float32, and ``ball_band_blocks`` re-forms a centre in float64 to decide a point lying
+    # within float32 round-off of the sphere.
+    #
+    # The circumcentre is formed relative to the corner opposite the longest edge. As a barycentric
+    # sum of the three positions it lost everything over two near-coincident points: the weights
+    # grow as the squared ratio of the sides and cancel, which put the centre up to seven radii
+    # away on ``lucy`` (points 2e-4 radii apart, 1 000 radii from the origin); here the error is a
+    # few rounding units of the coordinates whatever the shape. No tolerance is needed either: a
+    # near-collinear triple's circumradius exceeds the ball's, at any scale of the cloud.
+    zero = type(radius)(0.0)
     inf = float_inf(radius)
     fail = type(v1)(inf, inf, inf)
-    c = wp.length_sq(v2 - v1)
-    b = wp.length_sq(v1 - v3)
-    a = wp.length_sq(v3 - v2)
-    alpha = a * (b + c - a)
-    beta = b * (a + c - b)
-    gamma = c * (a + b - c)
-    abg = alpha + beta + gamma
-    if abg < type(radius)(1e-16):
+    corner, u, w = widest_corner_edges(v1, v2, v3)
+    normal = wp.cross(u, w)
+    double_area = wp.length(normal)
+    if double_area <= zero:
         return fail
-    circ_center = (alpha * v1 + beta * v2 + gamma * v3) / abg
-    circ_radius2 = a * b * c
-    sa = wp.sqrt(a)
-    sb = wp.sqrt(b)
-    sc = wp.sqrt(c)
-    denom = (sa + sb + sc) * (sb + sc - sa) * (sc + sa - sb) * (sa + sb - sc)
-    if denom <= type(radius)(0.0):
+    normal = normal / double_area
+    offset = wp.cross(wp.length_sq(u) * w - wp.length_sq(w) * u, normal)
+    offset = offset / (type(radius)(2.0) * double_area)
+    height = radius * radius - wp.length_sq(offset)
+    if not (height >= zero):
         return fail
-    circ_radius2 = circ_radius2 / denom
-    height = radius * radius - circ_radius2
-    if height < type(radius)(0.0):
-        return fail
-    tr_norm = triangle_normal(v1, v2, v3)
-    pt_norm = wp.normalize(normal_sum)
-    if wp.dot(tr_norm, pt_norm) < type(radius)(0.0):
-        tr_norm = -tr_norm
-    return circ_center + wp.sqrt(height) * tr_norm
+    side = wp.where(wp.dot(normal, normal_sum) < zero, -wp.sqrt(height), wp.sqrt(height))
+    return corner + (offset + side * normal)
 
 
 @wp.func
@@ -1484,10 +1484,8 @@ def pivot_ball_is_empty(
 ) -> wp.bool:
     # ``ball_is_empty`` against the ``count`` points the block holds, all those within ``reach`` of
     # the edge's midpoint ``mp``. That is every point the ball could hold while its centre is within
-    # ``radius`` of ``mp``, as the centre of a ball through the edge's ends is. The ``float32``
-    # centre over an edge between two near-coincident points is not: its barycentric weights grow
-    # to thousands and cancel (``compute_ball_center``), which put it up to seven radii away on
-    # ``lucy``, among points the block does not hold. Such a ball walks the grid.
+    # ``radius`` of ``mp``, as the centre of a ball through the edge's ends is; one that rounding
+    # put farther walks the grid.
     band = sphere_band_width(center, radius)
     inner = radius - band
     outer = radius + band

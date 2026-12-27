@@ -103,20 +103,12 @@ def newell_term(a: Any, b: Any, origin: Any):
 
 
 @wp.func
-def triangle_area_vector(a: Any, b: Any, c: Any):
-    # ``cross(b - a, c - a)`` -- twice the vector area of triangle ABC -- formed at the corner
-    # opposite the longest edge, which is the same vector in exact arithmetic and the
-    # well-conditioned one in floating point. At any corner the two edge vectors are near-parallel
-    # exactly when that corner's angle is small, and their cross product then cancels: the error
-    # is ``eps / sin(angle)`` relative, i.e. ``eps`` times the aspect ratio on a needle. The
-    # largest angle is at least 60 degrees, so there the error is a few ``eps`` whatever the
-    # shape. Measured on ``saddle_graded``'s aspect-4 900 needles: unit normals off ``float64`` by
-    # 6.7e-5 at the first corner on CUDA (FMA contraction of the cancelling products makes it 10x
-    # the CPU's 7.0e-6), 1.2e-7 here on both devices.
-    #
-    # The tie-break also keeps a face with a repeated vertex exactly zero on CUDA: one of the two
-    # edges at the chosen corner is then the zero vector, where the first-corner form left FMA's
-    # ~1e-8 residue.
+def widest_corner_edges(a: Any, b: Any, c: Any) -> tuple[Any, Any, Any]:
+    # The corner of triangle ABC opposite its longest edge and the edge vectors from it to the next
+    # corner and the one after, in ABC's winding: where the triangle's quantities are best
+    # conditioned. At any corner the two edge vectors are near-parallel exactly when that corner's
+    # angle is small, and what is formed from them then cancels; the largest angle is at least 60
+    # degrees, whatever the shape.
     ab = b - a
     bc = c - b
     ca = a - c
@@ -124,10 +116,27 @@ def triangle_area_vector(a: Any, b: Any, c: Any):
     l_bc = wp.length_sq(bc)
     l_ca = wp.length_sq(ca)
     if l_bc >= l_ca and l_bc >= l_ab:
-        return wp.cross(ab, -ca)  # corner a
+        return a, ab, -ca
     if l_ca >= l_ab:
-        return wp.cross(bc, -ab)  # corner b
-    return wp.cross(ca, -bc)  # corner c
+        return b, bc, -ab
+    return c, ca, -bc
+
+
+@wp.func
+def triangle_area_vector(a: Any, b: Any, c: Any):
+    # ``cross(b - a, c - a)`` -- twice the vector area of triangle ABC -- formed at the corner
+    # opposite the longest edge (``widest_corner_edges``), which is the same vector in exact
+    # arithmetic and the well-conditioned one in floating point: at another corner the error is
+    # ``eps / sin(angle)`` relative, i.e. ``eps`` times the aspect ratio on a needle, and there a
+    # few ``eps``. Measured on ``saddle_graded``'s aspect-4 900 needles: unit normals off
+    # ``float64`` by 6.7e-5 at the first corner on CUDA (FMA contraction of the cancelling products
+    # makes it 10x the CPU's 7.0e-6), 1.2e-7 here on both devices.
+    #
+    # The tie-break also keeps a face with a repeated vertex exactly zero on CUDA: one of the two
+    # edges at the chosen corner is then the zero vector, where the first-corner form left FMA's
+    # ~1e-8 residue.
+    _corner, u, w = widest_corner_edges(a, b, c)
+    return wp.cross(u, w)
 
 
 @wp.func

@@ -2952,6 +2952,74 @@ def _box_and_grid_ball_tests(
         out_empty[query, 1] = walked  # pyright: ignore[reportIndexIssue]
 
 
+@_warp_scope.kernel(module="unique", enable_backward=False)
+def _ball_centers(
+    corners: wp.array[wp.vec3], up: wp.vec3, radius: wp.float32, out: wp.array[wp.vec3]
+) -> None:
+    i = _warp_scope.tid()
+    out[i] = _bpa_scope.compute_ball_center(  # pyright: ignore[reportIndexIssue]
+        corners[3 * i], corners[3 * i + 1], corners[3 * i + 2], up, radius
+    )
+
+
+@pytest.mark.parametrize("offset", [0.0, 800.0])
+def test_ball_center_over_near_coincident_points(device: str, offset: float) -> None:
+    """
+    Not a library comparison: a ball centre is ``radius`` from its three points, on ``up``'s side.
+
+    Two of the three points are 2e-4 apart, as neighbouring samples of a dense scan are, in every
+    corner order. The centre is held to a few rounding units of its coordinates; a barycentric sum
+    of the three positions is off by up to several radii here, and by 1e-3 even at the origin.
+    """
+    rng = np.random.default_rng(0)
+    n = 600
+    angle, turn = rng.uniform(0.0, 2.0 * np.pi, (2, n))
+    ray = np.stack([np.cos(angle), np.sin(angle), np.zeros(n)], axis=1)
+    pair = np.stack([np.cos(turn), np.sin(turn), np.zeros(n)], axis=1)
+    corners_np = np.stack([np.zeros((n, 3)), 2e-4 * pair, rng.uniform(0.5, 1.2, (n, 1)) * ray], 1)
+    corners_np = np.stack([np.roll(row, i % 3, axis=0) for i, row in enumerate(corners_np)])
+    corners_np = (corners_np + offset).astype(np.float32)
+    # Rounding at the offset may merge the pair or stretch the triangle past the ball.
+    u, w = (corners_np[:, k].astype(float) - corners_np[:, 0] for k in (1, 2))
+    area = np.linalg.norm(np.cross(u, w), axis=1)
+    sides = [np.linalg.norm(x, axis=1) for x in (u, w, u - w)]
+    circumradius = np.prod(sides, axis=0) / np.maximum(2.0 * area, 1e-300)
+    rests = circumradius < 0.95
+    assert np.count_nonzero(rests) > n // 4
+
+    corners_wp = wp.array(corners_np.reshape(-1, 3), dtype=wp.vec3, device=device)
+    centers_wp = warp_empty(n, wp.vec3, device)
+    wp.launch(
+        _ball_centers,
+        dim=n,
+        inputs=[corners_wp, wp.vec3(0.0, 0.0, 1.0), wp.float32(1.0)],
+        outputs=[centers_wp],
+        device=device,
+    )
+    reach = np.linalg.norm(corners_np[rests] - centers_wp.numpy()[rests][:, None], axis=2)
+    atol = 1e-5 + 8.0 * float(np.finfo(np.float32).eps) * offset
+    assert np.allclose(reach, 1.0, rtol=0.0, atol=atol)
+    assert np.all(centers_wp.numpy()[rests, 2] > corners_np[rests, 0, 2])
+
+
+@pytest.mark.parametrize("scale", [1e-6, 1e-4, 1e3])
+def test_ball_pivoting_does_not_depend_on_the_unit(device: str, scale: float) -> None:
+    """
+    Ordito against ordito: a cloud in another unit gives the same triangles.
+
+    An absolute cutoff on a triangle's area dropped a few faces at a spacing of ``1e-4`` and every
+    face from ``1e-5``.
+    """
+    patch_np, normals_np = _jittered_patch(16, 1.0)
+    faces_np = []
+    for unit in (1.0, scale):
+        points_wp, normals_wp = _to_warp(patch_np * unit, normals_np, device)
+        _, faces_wp = od.reconstruction.ball_pivoting(points_wp, normals_wp, radius=1.5 * unit)
+        faces_np.append(canonical_winding(faces_wp.numpy().reshape(-1, 3)))
+    assert faces_np[0].shape[0] > patch_np.shape[0]
+    assert_unordered_rows_equal(faces_np[0], faces_np[1])
+
+
 def test_pivot_box_answers_as_the_grid_walk():
     """
     Ordito against ordito: the shared box and the grid walk agree on every ball, near or far.

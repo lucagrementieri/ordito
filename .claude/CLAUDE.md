@@ -796,7 +796,7 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 - Generic type-vars do not instantiate inside `wp.ref[...]`; `@wp.func` cannot be overloaded by name; `arr[i], arr[j] = ...` swaps raise. `wp.Scalar` does not instantiate for `wp.bool` (write the concrete bool kernel). Scalar arguments must match the input precision (`a.dtype(tol)`); literals in a generic `@wp.func` need `type(x)(...)`.
 - FMA makes CPU and CUDA differ: never assume bit agreement, never substitute an algebraic identity inside a sign test that feeds a branch, and snap a distance within its own rounding to zero before branching on its sign (`predicates.plane_distances_d`). Do not disable FMA globally; a containment test that must not depend on the kernel around it is built unfused (`module_options={"fuse_fp": False}` on a `module="unique"` kernel), and a byte-identical or reference-matching rounding is pinned in a `wp.func_native` (`__fmaf_rn`, `__fmul_rn`).
 - Exact orientation exists (`predicates.orient3d_sign` / `_f32` / `_from`, `orient2d_sign`): use it, not a tolerance, wherever a sign decides topology.
-- Sum cross products about a point of the loop, never the origin (`predicates.newell_term`). Form area vectors and cotangents where they do not cancel (`predicates.triangle_area_vector`); Heron needs sorted sides; float32 lengths cannot represent a needle.
+- Sum cross products about a point of the loop, never the origin (`predicates.newell_term`). Form area vectors, circumcentres and cotangents where they do not cancel, relative to the widest corner (`predicates.widest_corner_edges`, `triangle_area_vector`), never as a barycentric sum of positions; Heron needs sorted sides; float32 lengths cannot represent a needle.
 - A degeneracy tolerance carries the units of the quantity it bounds (relative, not an absolute `1e-12` on a length^4). Heat fields scale as 1/scale², so absolute tolerances on them are wrong.
 - Gate an angle near pi on the angle (`predicates.vector_angle`), not on its `float32` cosine.
 - `mesh_query_point_no_sign` is inexact (~2e-5; its face need not be the nearest). NaN breaks `searchsorted(side="right")`.
@@ -1000,10 +1000,8 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
 - **The factored triangular solve's gather pass** (2026-12-03): folding `forward_gather` into
   `forward_rows` was estimated at 3-4 % of an `arap_parametrization` call (the solve runs every
   step) and not tried. The orthlyml brief's sweep is in `reference/component-status.md`.
-- **Two speed or accuracy changes that move outputs** (2026-12-27), each waiting for a decision:
-  seeding a mesh-to-mesh query's bound from a neighbour's answer (`lucy` 1.34 s; may name another
-  of several equally near faces), and forming `ball_pivoting.compute_ball_center` relative to one
-  vertex (its `float32` centre over two near-coincident points lands radii away).
+- **Mesh-to-mesh metrics from a neighbour's bound** (2026-12-27; approved): seeding a closest-face
+  query from its neighbour's answer (`lucy` 1.34 s; may name another of several equally near faces).
 - **Large-scan rows the 2026-12 sweep did not reach** (`lucy`, CUDA): `triangulate_point_cloud`
   0.40-0.58 s, `max_tangent_sphere_reach` 0.53 s, `thickness` interior 0.42 s, `simplify` 0.33 s
   (`sphere_large`), `local_triangulation` 0.30 s, `offset_mesh` 0.22-0.26 s.
