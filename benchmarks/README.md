@@ -1138,7 +1138,7 @@ and all of `pyvista.plotting`. The one exception is `ImageData`'s binary morphol
 | `test_edges` | `edges` — in the `edges_unique_manifold` group only, see the hazard table |
 
 `test_laplacian` uses **libigl** (`cotmatrix_intrinsic`) rather than potpourri3d, which exposes
-mollification only inside its heat solver. `test_halfedge` and `test_validation`'s subject matter has no
+mollification only inside its heat solver. `test_validation`'s subject matter has no
 reference anywhere.
 
 Two things shape every potpourri3d row:
@@ -1224,7 +1224,7 @@ microsecond integral — it would re-time the watertightness row under another n
 `test_sample`'s `sample_points_uniformly` returns a bare cloud with no face index, so asserting it
 against the area law would transform the reference.
 
-Modules with no baseline from **any** reference are `test_texture` and `test_halfedge` (plus
+Modules with no baseline from **any** reference are `test_texture` (plus
 `stitch*` in `test_holes` and the two transport groups in `test_tangent_space`); each docstring says
 which reference was considered and why it is not apples-to-apples. Those are before/after
 self-comparisons.

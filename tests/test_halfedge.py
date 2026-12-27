@@ -6,16 +6,18 @@ import itertools
 from collections.abc import Callable
 from typing import Any, cast
 
+import igl
 import numpy as np
 import pytest
 import trimesh as tm
 import warp as wp
+from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
 from ordito.kernels import halfedge as kernel_halfedge
 from tests.conftest import MESHES, OPEN_MESHES
-from tests.conversions import warp_empty
+from tests.conversions import trimesh_to_meshlib, warp_empty
 
 # ---------------------------------------------------------------------------
 # halfedge_twins
@@ -71,6 +73,56 @@ def test_halfedge_twins_matches_warp_tri_tri_adjacency(
         neighbors_od[:, (k + 2) % 3] = np.where(twin >= 0, twin // 3, -1)
 
     assert np.array_equal(neighbors_od, neighbors_warp.numpy())
+
+
+@pytest.mark.parity("halfedge_twins", "igl")
+@pytest.mark.parametrize("mesh_name", MESHES)
+def test_halfedge_twins_matches_igl(request: pytest.FixtureRequest, mesh_name: str) -> None:
+    """
+    Class B: ``igl.triangle_triangle_adjacency``'s ``(TT, TTi)`` pair encoded as ``3 * f + k``.
+
+    libigl's edge ``k`` of a face runs from corner ``k`` to ``k + 1``, as ordito's halfedge does, so
+    the twin of ``(f, k)`` is halfedge ``3 * TT[f, k] + TTi[f, k]``, and ``TT = -1`` is a boundary.
+    """
+    mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    faces_igl = np.asarray(mesh_tm.faces, dtype=np.int64)
+    neighbors_igl, edges_igl = igl.triangle_triangle_adjacency(faces_igl)
+    twins_igl = np.where(neighbors_igl >= 0, 3 * neighbors_igl + edges_igl, -1).reshape(-1)
+
+    twins = od.halfedge.halfedge_twins(mesh_wp.indices, n_vertices=len(mesh_tm.vertices))
+
+    assert (twins_igl >= 0).any()
+    assert (twins_igl < 0).any() == (mesh_name in OPEN_MESHES)
+    assert np.array_equal(twins.numpy(), twins_igl)
+
+
+@pytest.mark.parity("halfedge_twins", "meshlib")
+@pytest.mark.parametrize("mesh_name", MESHES)
+def test_halfedge_twins_matches_meshlib(request: pytest.FixtureRequest, mesh_name: str) -> None:
+    """
+    Class B: the face on the other side of each halfedge in MeshLib's ``MeshTopology``.
+
+    MeshLib numbers its halfedges per edge rather than per face, so both sides are read as a
+    neighbour face: the face right of the edge from corner ``k`` to ``k + 1`` against ordito's
+    ``twin // 3``, after checking that the face left of it is the halfedge's own.
+    """
+    mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    faces_np = np.asarray(mesh_tm.faces)
+    topology_ml = trimesh_to_meshlib(mesh_tm).topology
+    neighbors_ml = np.empty(3 * len(faces_np), dtype=np.int64)
+    for halfedge in range(neighbors_ml.size):
+        face, k = divmod(halfedge, 3)
+        edge_ml = topology_ml.findEdge(
+            mm.VertId(int(faces_np[face, k])), mm.VertId(int(faces_np[face, (k + 1) % 3]))
+        )
+        assert topology_ml.left(edge_ml).get() == face
+        neighbors_ml[halfedge] = topology_ml.right(edge_ml).get()  # -1 across a boundary
+
+    twins = od.halfedge.halfedge_twins(mesh_wp.indices, n_vertices=len(mesh_tm.vertices)).numpy()
+
+    assert (neighbors_ml >= 0).any()
+    assert (neighbors_ml < 0).any() == (mesh_name in OPEN_MESHES)
+    assert np.array_equal(np.where(twins >= 0, twins // 3, -1), neighbors_ml)
 
 
 def _faces(values: list[int], device: str) -> wp.array[wp.int32]:
@@ -460,6 +512,45 @@ def test_halfedge_builders_empty(device: str) -> None:
 # ---------------------------------------------------------------------------
 # vertex_one_rings
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parity("vertex_one_rings", "meshlib")
+@pytest.mark.parametrize("mesh_name", MESHES)
+def test_vertex_one_rings_match_meshlib(request: pytest.FixtureRequest, mesh_name: str) -> None:
+    """
+    Class B: MeshLib's counter-clockwise ``next`` walk around each vertex, up to where it starts.
+
+    MeshLib's ring is cyclic and holds one edge per neighbour; dropping the edge with no face on
+    its left leaves ordito's outgoing halfedges. An interior ring may start anywhere, so it is
+    rotated to ordito's first head; a boundary ring starts at ordito's boundary halfedge, after the
+    gap.
+    """
+    mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    faces_np = np.asarray(mesh_tm.faces)
+    n_vertices = len(mesh_tm.vertices)
+    topology_ml = trimesh_to_meshlib(mesh_tm).topology
+
+    ring_wp, offsets_wp, is_boundary_wp = od.halfedge.vertex_one_rings(
+        mesh_wp.indices, n_vertices=n_vertices
+    )
+
+    ring_np, offsets_np = ring_wp.numpy(), offsets_wp.numpy()
+    heads_np = faces_np[ring_np // 3, (ring_np % 3 + 1) % 3]
+    is_boundary_np = is_boundary_wp.numpy()
+    for vertex in range(n_vertices):
+        first_ml = edge_ml = topology_ml.edgeWithOrg(mm.VertId(vertex))
+        cycle_ml: list[tuple[int, bool]] = []
+        while True:
+            cycle_ml.append((topology_ml.dest(edge_ml).get(), topology_ml.left(edge_ml).valid()))
+            edge_ml = topology_ml.next(edge_ml)
+            if edge_ml == first_ml:
+                break
+        heads = heads_np[offsets_np[vertex] : offsets_np[vertex + 1]]
+        gaps = [i for i, (_, has_face) in enumerate(cycle_ml) if not has_face]
+        assert len(gaps) == int(is_boundary_np[vertex])
+        start = gaps[0] + 1 if gaps else [head for head, _ in cycle_ml].index(heads[0])
+        heads_ml = [head for head, has_face in cycle_ml[start:] + cycle_ml[:start] if has_face]
+        assert np.array_equal(heads, heads_ml), vertex
 
 
 @pytest.mark.parity(

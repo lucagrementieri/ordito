@@ -25,41 +25,26 @@ ring's walk.
 meshes, and is flat and launch-bound across a 64x face-count range. With the valence group that is
 the whole cost model here -- ring width matters, mesh size does not.
 
-Both are pure connectivity, so the vertex positions never enter and there is nothing to compare
-against another library's *geometry*.
+Both are pure connectivity, so the vertex positions never enter ordito's rows.
 
 References
 ----------
-None of the four reference libraries exposes an equivalent, so these are before/after
-self-comparisons.
+**libigl**'s ``igl.triangle_triangle_adjacency`` is ``halfedge_twins`` in another layout: its
+``(n_faces, 3)`` ``TT``/``TTi`` pair names, per halfedge, the twin's face and corner.
 
-**trimesh** has ``Trimesh.face_adjacency`` and ``vertex_neighbors``, but neither is a halfedge
-pairing: the first drops which corner of which face an adjacency came from (which is exactly the
-information ``twins`` keeps), and ``vertex_neighbors`` is an unordered set per vertex, with no
-rotational order -- the property that makes the one-ring useful for tangent spaces. Timing
-``vertex_neighbors`` against ``vertex_one_rings`` would compare "group the neighbours" against
-"order the neighbours", which is the harder half.
+**meshlib** holds a halfedge structure, ``MeshTopology``, so building a mesh pairs the twins and
+orders every vertex's ring at once. ``mn.meshFromFacesVerts`` is what both its rows time: an upper
+bound for ``halfedge_twins``, and the like-for-like of ``vertex_one_rings`` from faces alone. It has
+no row in ``vertex_one_rings_scale``, whose ordito call is handed the twins.
 
-**libigl** has ``igl.triangle_triangle_adjacency``, whose ``(F, 3)`` ``TT``/``TTi`` pair carries the
-same information as ``twins`` in a different layout. It is the one reference that could be lined up
-here; it is left out because the closest ordito function is ``adjacency.face_adjacency``, where it
-is now a row ([`test_adjacency.py`](test_adjacency.py)), and adding a second row for a reshaped copy
-of the same computation would double-count it.
-
-``igl.vertex_triangle_adjacency`` is **not** a ``vertex_one_rings`` reference either, for the reason
-given for ``vertex_neighbors`` above: it returns the incident faces per vertex in a ``(VF, NI)`` CSR
-with no rotational order, so timing it here would again compare "group the neighbours" against
-"order them". It is the reference for the *unordered* CSR instead, in
-[`test_adjacency.py`](test_adjacency.py).
-
-**potpourri3d** builds geometry-central's halfedge mesh internally for every solver, and
-``pp3d.edges`` is the only place it surfaces the result -- an undirected edge list, not the twin
-map. That call is timed in [`test_edges.py`](test_edges.py). **open3d** and **scipy** have nothing
-comparable.
+**trimesh**'s ``vertex_neighbors`` and ``igl.vertex_triangle_adjacency`` group the neighbours of a
+vertex without ordering them, which is the easier half of a ring, so neither is timed.
+**potpourri3d** builds geometry-central's halfedge mesh inside its solvers and does not expose it.
 """
 
 from __future__ import annotations
 
+import igl
 import pytest
 
 import ordito as od
@@ -68,9 +53,22 @@ from conftest import BenchCase
 
 @pytest.mark.benchmark(group="halfedge_twins")
 @pytest.mark.benchaxis("scale")
-@pytest.mark.benchlibs("ordito")
+@pytest.mark.benchlibs("ordito", "igl", "meshlib")
 def test_halfedge_twins(bench_case: BenchCase) -> None:
-    """Hash, radix sort and pair up: the ``N``-driven half of this module."""
+    """
+    Pair the halfedges of every edge: the ``N``-driven half of this module.
+
+    igl builds its per-face ``TT``/``TTi`` tables; meshlib builds a whole halfedge mesh, rings and
+    a vertex buffer included, so its row is an upper bound.
+    """
+    if bench_case.kind == "igl":
+        faces_np = bench_case.faces_np
+        neighbors_igl, _ = bench_case.run(lambda: igl.triangle_triangle_adjacency(faces_np))
+        assert neighbors_igl.shape == (bench_case.n_faces, 3)
+        return
+    if bench_case.kind == "meshlib":
+        assert bench_case.run(bench_case.new_mesh_ml).topology.numValidFaces() == bench_case.n_faces
+        return
     faces, n_vertices = bench_case.faces_wp, bench_case.n_vertices
     twins = bench_case.run(lambda: od.halfedge.halfedge_twins(faces, n_vertices=n_vertices))
     assert twins.shape == (faces.size,)
@@ -95,9 +93,17 @@ def test_require_matching_twins(bench_case: BenchCase) -> None:
 
 @pytest.mark.benchmark(group="vertex_one_rings")
 @pytest.mark.benchaxis("valence")
-@pytest.mark.benchlibs("ordito")
+@pytest.mark.benchlibs("ordito", "meshlib")
 def test_vertex_one_rings(bench_case: BenchCase) -> None:
-    """One serial rotation per vertex: on the valence axis, where the widest ring dominates."""
+    """
+    Every vertex's ordered ring from faces alone: on the valence axis the widest ring dominates.
+
+    meshlib's counterpart is the construction of its halfedge mesh, whose ``next`` pointers are the
+    rings.
+    """
+    if bench_case.kind == "meshlib":
+        assert bench_case.run(bench_case.new_mesh_ml).topology.numValidFaces() == bench_case.n_faces
+        return
     faces, n_vertices = bench_case.faces_wp, bench_case.n_vertices
     ring, offsets, _ = bench_case.run(
         lambda: od.halfedge.vertex_one_rings(faces, n_vertices=n_vertices)
