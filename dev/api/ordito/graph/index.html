@@ -10259,10 +10259,11 @@ graph diameter of the region that violates the bound. <code>0</code> (the defaul
               <div class="doc-md-description">
                 <p><code>(node_count,)</code> every node once, in an order whose consecutive nodes lie close together
 in the graph, such as the vertices sorted along a space-filling curve. Trusted, not
-checked: a node it misses is never relaxed. On a CUDA device without <code>max_iterations</code>,
-the passes after the first then relax patches of consecutive nodes several times over, so
-a label crosses a patch in a pass. That pays on a field many passes deep, a distance from
-a few sources; on one a few passes settle, the extra rounds can cost more than they save.
+checked: a node it misses may never be relaxed. On a CUDA device without
+<code>max_iterations</code>, on a graph of up to about a million nodes, the passes after the first
+then relax patches of consecutive nodes several times over, so a label crosses a patch in a
+pass. That pays on a field many passes deep, a distance from a few sources; on one a few
+passes settle, the extra rounds can cost more than they save.
 Elsewhere it is unused. The answer is identical either way.</p>
               </div>
             </td>
@@ -10660,7 +10661,13 @@ grid's diagonals run corner to corner, so the far corner is at distance <code>sq
 <span class="normal">1392</span>
 <span class="normal">1393</span>
 <span class="normal">1394</span>
-<span class="normal">1395</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">shortest_path_envelope</span><span class="p">(</span>
+<span class="normal">1395</span>
+<span class="normal">1396</span>
+<span class="normal">1397</span>
+<span class="normal">1398</span>
+<span class="normal">1399</span>
+<span class="normal">1400</span>
+<span class="normal">1401</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">shortest_path_envelope</span><span class="p">(</span>
     <span class="n">adjacency</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">],</span>
     <span class="n">values</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">],</span>
     <span class="n">max_iterations</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
@@ -10708,10 +10715,11 @@ grid's diagonals run corner to corner, so the far corner is at distance <code>sq
 <span class="sd">    order</span>
 <span class="sd">        ``(node_count,)`` every node once, in an order whose consecutive nodes lie close together</span>
 <span class="sd">        in the graph, such as the vertices sorted along a space-filling curve. Trusted, not</span>
-<span class="sd">        checked: a node it misses is never relaxed. On a CUDA device without ``max_iterations``,</span>
-<span class="sd">        the passes after the first then relax patches of consecutive nodes several times over, so</span>
-<span class="sd">        a label crosses a patch in a pass. That pays on a field many passes deep, a distance from</span>
-<span class="sd">        a few sources; on one a few passes settle, the extra rounds can cost more than they save.</span>
+<span class="sd">        checked: a node it misses may never be relaxed. On a CUDA device without</span>
+<span class="sd">        ``max_iterations``, on a graph of up to about a million nodes, the passes after the first</span>
+<span class="sd">        then relax patches of consecutive nodes several times over, so a label crosses a patch in a</span>
+<span class="sd">        pass. That pays on a field many passes deep, a distance from a few sources; on one a few</span>
+<span class="sd">        passes settle, the extra rounds can cost more than they save.</span>
 <span class="sd">        Elsewhere it is unused. The answer is identical either way.</span>
 
 <span class="sd">    Returns</span>
@@ -10904,16 +10912,21 @@ grid's diagonals run corner to corner, so the far corner is at distance <code>sq
     <span class="n">_</span><span class="p">,</span> <span class="n">condition</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">negative</span> <span class="o">=</span> <span class="n">read_values</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">kernel_graph</span><span class="o">.</span><span class="n">ENVELOPE_STATE_SIZE</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">negative</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
         <span class="n">_raise_negative_weights</span><span class="p">()</span>
+    <span class="n">listed</span> <span class="o">=</span> <span class="n">condition</span> <span class="o">!=</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">relaxed</span> <span class="ow">is</span> <span class="n">labels</span> <span class="ow">and</span> <span class="n">node_count</span> <span class="o">&gt;=</span> <span class="n">_ENVELOPE_LISTED_FROM</span>
+    <span class="k">if</span> <span class="n">listed</span><span class="p">:</span>
+        <span class="c1"># The plain loop below then only confirms the fixpoint, in one pass on an undirected graph.</span>
+        <span class="n">_relax_listed_blocks</span><span class="p">(</span><span class="n">offsets</span><span class="p">,</span> <span class="n">columns</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">labels</span><span class="p">)</span>
     <span class="c1"># The rest of the passes run on-device via ``wp.capture_while``, so their convergence checks</span>
     <span class="c1"># and the cap cost no host readback.</span>
-    <span class="n">patches</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">order</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">relaxed</span> <span class="ow">is</span> <span class="n">labels</span>
+    <span class="n">patches</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">order</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">relaxed</span> <span class="ow">is</span> <span class="n">labels</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">listed</span>
     <span class="k">if</span> <span class="n">relaxed</span> <span class="ow">is</span> <span class="n">labels</span><span class="p">:</span>
         <span class="c1"># In place, a pass past the fixpoint moves nothing, so a replayed body runs several and</span>
         <span class="c1"># the loop's conditional node and closing launch come once a body. A capped call keeps one</span>
         <span class="c1"># pass a body: its answer is exactly that many passes.</span>
-        <span class="n">passes_per_body</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">_ENVELOPE_PATCH_PASSES_PER_BODY</span> <span class="k">if</span> <span class="n">patches</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">else</span> <span class="n">_ENVELOPE_PASSES_PER_BODY</span>
-        <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">listed</span><span class="p">:</span>
+            <span class="n">passes_per_body</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">_ENVELOPE_PATCH_PASSES_PER_BODY</span> <span class="k">if</span> <span class="n">patches</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">else</span> <span class="n">_ENVELOPE_PASSES_PER_BODY</span>
+            <span class="p">)</span>
     <span class="k">if</span> <span class="n">condition</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
         <span class="n">run_device_loop</span><span class="p">(</span>
             <span class="n">device</span><span class="p">,</span> <span class="n">odt</span><span class="o">.</span><span class="n">as_dense</span><span class="p">(</span><span class="n">state</span><span class="p">[</span><span class="n">kernel_array</span><span class="o">.</span><span class="n">LOOP_CONDITION_VIEW</span><span class="p">]),</span> <span class="n">envelope_pass_body</span>
