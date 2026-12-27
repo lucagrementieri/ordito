@@ -903,6 +903,9 @@ the helper or site named before building anything similar.
   sources it leaves go to the plain walk a warp each.
 - A relaxation that moves as a front over millions of nodes runs off a list of touched blocks,
   confirmed by the plain pass (`kernels/graph.envelope_listed_blocks_pass`); size-gated.
+- **Costly work on a lane's few marked slots runs before its scan, by slot index**, not in the scan
+  under `if marked` (`kernels/reconstruction.local_fan`, 0.38-0.53x): in the scan, a warp runs it at
+  every slot any lane marked.
 - **A latency-bound kernel at 129-170 registers launches in 128-thread blocks** (three fit an SM
   against one of 256; the 32-48-slot k-NN rows, 0.79x); read `wp.get_cuda_kernel_properties`. A
   k-NN query pays for its row bucket, not its `k` (`kernels/neighbors.KNN_ROW_BUCKETS`).

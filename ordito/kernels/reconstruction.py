@@ -85,9 +85,9 @@ CRITICAL_ASPECT_RATIO = wp.float32(1e3)
 # Neighbour filter: drop a neighbour whose oriented normal opposes the center normal.
 NORMAL_FILTER_DOT = wp.float32(-0.3)
 
-# ``local_fan``'s cached-weight markers: a slot to recompute, and a stable one. A removal weight is
-# a finite sum of bounded terms or ``+inf``, so it is never ``-inf`` nor the lowest finite float.
-FAN_WEIGHT_DIRTY = wp.float32(-FLOAT32_INF_CONSTANT)
+# ``local_fan``'s cached-weight marker for a slot that is not removed: stable, or gone already. A
+# removal weight is a finite sum of bounded terms or ``+inf``, so it is never the lowest finite
+# float.
 FAN_WEIGHT_STABLE = wp.float32(-3.4028234663852886e38)
 
 # ``build_local_triangulations``' selector: the normals are trusted (oriented) or carry an
@@ -809,53 +809,47 @@ def local_fan(
     # --- greedy fan optimisation (linear-scan replacement of the priority queue) ---
     # A slot's weight reads only the slot, its live neighbours on either side and ``border``, so a
     # removal changes exactly the weights of the two slots beside it (``border`` moves only onto
-    # the one before it): the weights are cached and those two marked for recomputation, which
-    # takes the loop from ``m`` weights a step to two. One call site computes every weight, so
-    # the cached values are the ones the full rescan computed, and the argmax ties fall the same.
-    for i in range(m):
-        weights[i] = FAN_WEIGHT_DIRTY
+    # the one before it): the weights are cached and those two formed again, which takes the loop
+    # from ``m`` weights a step to two. They are formed ahead of the scan for the best slot, not in
+    # it as the scan reaches them: a warp's fans hold their two slots at different places, so in
+    # the scan the weight, which is most of the kernel, ran at nearly every slot for some lane.
+    # One call site computes every weight, so a slot's value does not depend on when it was formed.
     current = m  # inherits m's dynamic-variable type (m is already mutable)
     live = ring_of(m)
-    for _step in range(m):
+    changed = wp.vec2i(0, 0)
+    n_changed = m  # every slot on the first step, ``changed`` after it
+    for step in range(m):
+        for c in range(n_changed):
+            i = c
+            if step > 0:
+                i = changed[c]
+            res = edge_removal_weight(
+                v, i, live, border, crit_angle, normalizer_sq, nbr, ang, points, normals, oriented
+            )
+            weights[i] = wp.where(res[1] > 0.5, FAN_WEIGHT_STABLE, res[0])
         best_w = wp.float32(-FLOAT32_INF_CONSTANT)  # the constructor keeps this mutable
         best_pos = wp.int32(-1)
         for i in range(m):
-            if nbr[i] < 0:
-                continue
-            if weights[i] == FAN_WEIGHT_DIRTY:
-                res = edge_removal_weight(
-                    v,
-                    i,
-                    live,
-                    border,
-                    crit_angle,
-                    normalizer_sq,
-                    nbr,
-                    ang,
-                    points,
-                    normals,
-                    oriented,
-                )
-                weights[i] = wp.where(res[1] > 0.5, FAN_WEIGHT_STABLE, res[0])
             if weights[i] == FAN_WEIGHT_STABLE:
-                continue  # stable, cannot remove
+                continue  # stable, or removed already
             update_argmax(best_w, best_pos, weights[i], i)
         if best_pos < 0:
             break
         old = nbr[best_pos]
         prv = cycle_prev(live, best_pos)
         nbr[best_pos] = -1
+        weights[best_pos] = FAN_WEIGHT_STABLE
         live = ring_cleared(live, best_pos)
         current -= 1
         if old == border:
             border = nbr[prv]
-        weights[prv] = FAN_WEIGHT_DIRTY
-        weights[cycle_next(live, prv)] = FAN_WEIGHT_DIRTY
         if current < 2:
             for i in range(m):
                 nbr[i] = -1
             live = wp.vec2ul(wp.uint64(0), wp.uint64(0))
             break
+        changed = wp.vec2i(prv, cycle_next(live, prv))
+        n_changed = 2
 
     # --- emit fan triangles between consecutive surviving neighbours ---
     slot = wp.int32(0)

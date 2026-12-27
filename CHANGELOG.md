@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `reconstruction.triangulate_point_cloud` on a CUDA device takes half to four fifths of the time it
+  took. The triangles are unchanged.
 - `neighbors.query_nearest`, and everything built on it, takes about half the time on large clouds
   when `k` is a little past a power of two (9-12, 17-24, 33-48). The answers are unchanged.
 - `metrics`' mesh distances (`chamfer_*`, `hausdorff_*`) and `proximity.closest_point_on_mesh` on a
