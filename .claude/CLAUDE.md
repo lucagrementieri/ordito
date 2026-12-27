@@ -1008,9 +1008,4 @@ Per-component facts, design choices and measured declines live in `reference/com
 read the component's section there before optimizing or diagnosing it. This section lists only
 what is still open. Re-measure before acting on any of it, and delete an item when it closes.
 
-- **Mesh visuals, atlas packing** (2026-11-24): `Trimesh.__add__` of two meshes with different
-  materials drops the material with a warning where trimesh packs the images into one atlas.
-- **A Class C pair an option could make Class A**, by porting the reference's algorithm:
-  `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported
-  (`marching_cubes(method="openvdb")`, Class A) and whose OpenVDB `meshToLevelSet` band field is
-  not. Scoped, with source availability and licensing, in `reference/component-status.md` (16.0b).
+Nothing is open.
