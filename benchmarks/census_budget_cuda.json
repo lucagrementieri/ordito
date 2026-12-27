@@ -1680,22 +1680,24 @@
  },
  "benchmarks/test_curvature.py::test_principal_curvature[sphere_large-ordito-cuda-3]": {
   "counts": {
-   "launch": 12,
-   "alloc": 16,
-   "memset": 4,
-   "d2h": 2,
+   "launch": 16,
+   "alloc": 26,
+   "memset": 5,
+   "d2d": 2,
+   "d2h": 4,
    "scan": 1,
-   "sort": 1
+   "sort": 3
   }
  },
  "benchmarks/test_curvature.py::test_principal_curvature[sphere_large-ordito-cuda-8]": {
   "counts": {
-   "launch": 12,
-   "alloc": 16,
-   "memset": 4,
-   "d2h": 2,
+   "launch": 16,
+   "alloc": 26,
+   "memset": 5,
+   "d2d": 2,
+   "d2h": 4,
    "scan": 1,
-   "sort": 1
+   "sort": 3
   }
  },
  "benchmarks/test_curvature.py::test_principal_curvature[sphere_small-ordito-cuda-3]": {
@@ -3379,7 +3381,7 @@
    "memset": 30,
    "d2d": 1,
    "h2d": 1,
-   "d2h": 46,
+   "d2h": 48,
    "scan": 17,
    "sort": 9
   }
@@ -4721,10 +4723,10 @@
  },
  "benchmarks/test_linalg.py::test_solve_spd_columns[saddle_graded-ordito-cuda-every]": {
   "counts": {
-   "launch": 5924,
+   "launch": 6018,
    "memset": 1,
    "d2d": 1,
-   "d2h": 2961
+   "d2h": 3008
   }
  },
  "benchmarks/test_linalg.py::test_solve_spd_columns[saddle_graded-ordito-cuda-ondevice]": {
@@ -7989,12 +7991,12 @@
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cuda-local]": {
   "counts": {
-   "launch": 256,
+   "launch": 263,
    "alloc": 174,
    "memset": 70,
    "d2d": 2,
    "h2d": 4,
-   "d2h": 58,
+   "d2h": 59,
    "scan": 38,
    "sort": 17
   }
