@@ -112,7 +112,11 @@ _GEODESIC_BALL_CHUNK = 1 << 16
 # 0.85x on a 164 k-vertex sphere and 0.64x on dragon; ``1 << 16`` lost 1.14x on the sphere. With
 # rows read four entries a step ``1 << 14`` still loses (1.25x on dragon) and so does ``1 << 16``
 # (1.23x), though it wins on a cloud of small balls (0.75x on bunny).
-_EDGE_PATH_BALL_CHUNK = 1 << 15
+_EDGE_PATH_BALL_LAUNCH = 1 << 15
+# Sources whose rows an edge-path chunk holds: the count the certified pass runs fastest at
+# (``_CertifiedBalls``), which needs none of that scratch. On ``lucy`` 1 020 / 870 / 2 080 ms a walk
+# at ``1 << 15`` / ``16`` / ``17``: half the device idles, then its pools outgrow the L2 cache.
+_EDGE_PATH_BALL_CHUNK = 1 << 16
 # Entries the packed ``geodesic_ball`` list can hold: its offsets are ``int32``.
 _PACKED_ENTRIES_MAX = 2**31 - 1
 
@@ -2779,6 +2783,9 @@ class GeodesicBallWalk:
         self._tag_shift = bits
         self._epoch = 0
         self._patches = self._patch_scratch()
+        self._certified = _CertifiedBalls(
+            self._offsets, self._columns, self._radius, self.rows, self.counts, self._overflow
+        )
 
     def _patch_scratch(self) -> tuple[wp.array[Any, Any], ...] | None:
         """
@@ -2789,36 +2796,16 @@ class GeodesicBallWalk:
         does a mesh of one chunk, whose walk is too short to repay the order (a 36 k-vertex scan
         1.03x, spheres of 2.5 k and 10 k vertices 1.05x and 1.25x).
         """
-        vertices, n, chunk = self._vertices, self._n, self.chunk
-        device = wp.get_device(vertices.device)
-        if not device.is_cuda or n <= chunk or is_scattered(vertices):
+        order = _chunk_source_order(self._vertices, self.chunk)
+        if order is None:
             return None
-        # A stable sort of the Hilbert order by chunk.
-        keys, sources = _launch.carve(wp.int32, (2 * n, 2 * n), device)
-        _launch.copy(sources, space_filling_order(vertices), count=n)
-        _launch.launch(
-            kernel_neighbors.order_chunk_keys,
-            dim=n,
-            inputs=[chunk, sources],
-            outputs=[keys],
-            device=device,
-        )
-        _launch.radix_sort_pairs(keys, sources, count=n, end_bit=((n - 1) // chunk).bit_length())
-        # Copied out of the sort's double-width buffers, which die here.
-        order = _launch.clone(_launch.view(sources, 0, n))
-        blocks = -(-chunk // kernel_bfs.PATCH_SOURCES)
-        return (
-            order,
-            *(
-                odt.empty_2d((blocks, width), wp.int32, device=device)
-                for width in (
-                    2 * kernel_bfs.PATCH_SLOTS,
-                    kernel_bfs.PATCH_VERTICES,
-                    kernel_bfs.PATCH_VERTICES,
-                    kernel_bfs.PATCH_ENTRIES,
-                    2,
-                )
-            ),
+        return order, *_patch_pools(
+            self.chunk,
+            kernel_bfs.PATCH_SOURCES,
+            kernel_bfs.PATCH_SLOTS,
+            kernel_bfs.PATCH_VERTICES,
+            kernel_bfs.PATCH_ENTRIES,
+            order.device,
         )
 
     def chunks(self) -> Iterator[tuple[int, int]]:
@@ -2848,6 +2835,7 @@ class GeodesicBallWalk:
                 tag, tag_mask = self._epoch << self._tag_shift, -(1 << self._tag_shift)
             else:
                 tag = tag_mask = 0
+            left = self._certified.walk(self._vertices, start, m)
             graph = (self._vertices, self._offsets, self._columns, self._radius, self._min_count)
             scratch = (
                 self.rows,
@@ -2859,13 +2847,16 @@ class GeodesicBallWalk:
                 self.counts,
                 self._overflow,
             )
-            if self._patches is None:
-                _launch.launch(
-                    kernel_neighbors.query_geodesic_ball_collect,
-                    dim=m,
-                    inputs=[*graph, wp.int32(start), *scratch],
-                    device=self._vertices.device,
-                )
+            if left is not None or self._patches is None:
+                n_walks = m if left is None else left.size
+                lanes = 1 if left is None else _launch.walk_lanes(n_walks, self._vertices.device)
+                if n_walks > 0:
+                    _launch.launch(
+                        kernel_neighbors.query_geodesic_ball_collect,
+                        dim=n_walks * lanes,
+                        inputs=[*graph, wp.int32(start), left, lanes, *scratch],
+                        device=self._vertices.device,
+                    )
             else:
                 _launch.launch_tiled(
                     kernel_neighbors.query_geodesic_ball_collect_patches,
@@ -2874,6 +2865,7 @@ class GeodesicBallWalk:
                     block_dim=kernel_bfs.PATCH_SOURCES,
                     device=self._vertices.device,
                 )
+            self._certified.judge(self._vertices, m)
             yield start, m
         self._warn_clipped(stacklevel=4)
 
@@ -3026,16 +3018,17 @@ class EdgePathBallWalk:
         self._n = n_vertices
         self._columns, self._offsets, _reference = _sorted_vertex_adjacency(faces, n_vertices)
         self.chunk = max(1, min(n_vertices, _EDGE_PATH_BALL_CHUNK))
+        walks = min(self.chunk, _EDGE_PATH_BALL_LAUNCH)
         stride = kernel_bfs.PER_SOURCE_MAX_NEIGHBORS
         rows_flat, self.counts, pending_flat = _launch.carve(
-            wp.int32, [self.chunk * stride, n_vertices, self.chunk * stride], device
+            wp.int32, [self.chunk * stride, n_vertices, walks * stride], device
         )
         self.rows = odt.as_array2d(rows_flat.reshape((self.chunk, stride)), wp.int32)
-        self._pending = odt.as_array2d(pending_flat.reshape((self.chunk, stride)), wp.int32)
+        self._pending = odt.as_array2d(pending_flat.reshape((walks, stride)), wp.int32)
         # A walk leaves its keys behind; filling the table before the next chunk costs less than
         # clearing them, which would probe every ball vertex once more.
         self._table = _launch.full(
-            (self.chunk, kernel_neighbors.EDGE_PATH_HASH_CAPACITY),
+            (walks, kernel_neighbors.EDGE_PATH_HASH_CAPACITY),
             wp.vec2i(-1, -1),
             dtype=wp.vec2i,
             device=device,
@@ -3043,6 +3036,9 @@ class EdgePathBallWalk:
         self._table_dirty = False
         self._overflow = _launch.zeros(1, dtype=wp.int32, device=device)
         self._warned = False
+        self._certified = _CertifiedBalls(
+            self._offsets, self._columns, self._radius, self.rows, self.counts, self._overflow
+        )
 
     def chunks(self, positions: wp.array[wp.vec3]) -> Iterator[tuple[int, int]]:
         """
@@ -3072,26 +3068,40 @@ class EdgePathBallWalk:
         require_same_device(positions=positions, faces=self._faces)
         for start in range(0, self._n, self.chunk):
             m = min(self.chunk, self._n - start)
-            if self._table_dirty:
-                _launch.fill_(self._table, wp.vec2i(-1, -1))
-            self._table_dirty = True
-            _launch.launch(
-                kernel_neighbors.query_edge_path_ball_collect,
-                dim=m,
-                inputs=[
-                    positions,
-                    self._offsets,
-                    self._columns,
-                    self._radius,
-                    wp.int32(start),
-                    self.rows,
-                    self._pending,
-                    self._table,
-                    self.counts,
-                    self._overflow,
-                ],
-                device=positions.device,
-            )
+            left = self._certified.walk(positions, start, m)
+            n_walks = m if left is None else left.size
+            for first in range(0, n_walks, _EDGE_PATH_BALL_LAUNCH):
+                k = min(_EDGE_PATH_BALL_LAUNCH, n_walks - first)
+                if left is None:
+                    chunk_start, listed, lanes = start + first, None, 1
+                    rows = self.rows[first : first + k]
+                else:
+                    chunk_start, rows = start, self.rows
+                    listed = _launch.view(left, first, first + k)
+                    lanes = _launch.walk_lanes(k, positions.device)
+                if self._table_dirty:
+                    _launch.fill_(self._table[:k], wp.vec2i(-1, -1))
+                self._table_dirty = True
+                _launch.launch(
+                    kernel_neighbors.query_edge_path_ball_collect,
+                    dim=k * lanes,
+                    inputs=[
+                        positions,
+                        self._offsets,
+                        self._columns,
+                        self._radius,
+                        wp.int32(chunk_start),
+                        listed,
+                        lanes,
+                        rows,
+                        self._pending,
+                        self._table,
+                        self.counts,
+                        self._overflow,
+                    ],
+                    device=positions.device,
+                )
+            self._certified.judge(positions, m)
             yield start, m
         self._warn_clipped()
 
@@ -3108,3 +3118,134 @@ class EdgePathBallWalk:
                 f"{kernel_bfs.PER_SOURCE_MAX_NEIGHBORS}; their surplus neighbors were dropped.",
                 stacklevel=4,
             )
+
+
+def _patch_pools(
+    chunk: int, sources: int, slots: int, vertices: int, entries: int, device: wp.DeviceLike
+) -> tuple[odt.Array2dInt32, ...]:
+    """Allocate the per-block pools of ``kernels/algorithms/bfs.shared_patch_build``."""
+    blocks = -(-chunk // sources)
+    return tuple(
+        odt.empty_2d((blocks, width), wp.int32, device=device)
+        for width in (2 * slots, vertices, vertices, entries, 2)
+    )
+
+
+def _chunk_source_order(vertices: wp.array[wp.vec3], chunk: int) -> wp.array[wp.int32] | None:
+    """
+    Order each chunk's sources along a Hilbert curve, for walks that share a patch a block.
+
+    ``None`` where no such walk pays: on the CPU, on a mesh of one chunk, and under a scrambled
+    numbering, which spreads one chunk's sources over the whole mesh.
+    """
+    device, n = wp.get_device(vertices.device), vertices.size
+    if not device.is_cuda or n <= chunk or is_scattered(vertices):
+        return None
+    # A stable sort of the Hilbert order by chunk.
+    keys, sources = _launch.carve(wp.int32, (2 * n, 2 * n), device)
+    _launch.copy(sources, space_filling_order(vertices), count=n)
+    _launch.launch(
+        kernel_neighbors.order_chunk_keys,
+        dim=n,
+        inputs=[chunk, sources],
+        outputs=[keys],
+        device=device,
+    )
+    _launch.radix_sort_pairs(keys, sources, count=n, end_bit=((n - 1) // chunk).bit_length())
+    # Copied out of the sort's double-width buffers, which die here.
+    return _launch.clone(_launch.view(sources, 0, n))
+
+
+class _CertifiedBalls:
+    """
+    The pass ahead of a ball walk whose balls mostly fill their rows, and the choice to take it.
+
+    ``kernels/neighbors.query_certified_balls`` answers such balls several times faster than the
+    walks and hardly any other. So a walk's first chunk goes the plain way, and the pass is tried on
+    the second one only where at least half of the first were clipped, and kept only while it
+    answers at least half: two reads a walk object, then one a chunk. The rows are the plain walk's.
+    """
+
+    def __init__(
+        self,
+        offsets: wp.array[wp.int32],
+        columns: wp.array[wp.int32],
+        radius: wp.float32,
+        rows: odt.Array2dInt32,
+        counts: wp.array[wp.int32],
+        overflow: wp.array[wp.int32],
+    ) -> None:
+        """Hold the walk's graph and outputs; nothing is allocated until the pass is taken."""
+        self._graph = (offsets, columns, radius)
+        self._outputs = (rows, counts, overflow)
+        self._chunk = rows.shape[0]
+        self._order: wp.array[wp.int32] | None = None
+        self._pools: tuple[wp.array[Any, Any], ...] = ()
+        self._listed: tuple[wp.array[wp.int32], wp.array[wp.int32]] | None = None
+        self._n_left = 0
+        self._judged = not wp.get_device(rows.device).is_cuda or counts.size <= self._chunk
+
+    def walk(self, positions: wp.array[wp.vec3], start: int, m: int) -> wp.array[wp.int32] | None:
+        """Answer what the pass can of a chunk; return the rest, ``None`` for every source."""
+        if self._listed is None:
+            return None
+        listed, n_listed = self._listed
+        n_listed.zero_()
+        rows, counts, overflow = self._outputs
+        offsets, columns, radius = self._graph
+        _launch.launch_tiled(
+            kernel_neighbors.query_certified_balls,
+            dim=[-(-m // kernel_bfs.CERTIFIED_SOURCES)],
+            inputs=[
+                positions,
+                offsets,
+                columns,
+                radius,
+                start,
+                start + m,
+                self._order,
+                *self._pools,
+            ],
+            outputs=[rows, counts, overflow, listed, n_listed],
+            block_dim=kernel_bfs.CERTIFIED_SOURCES,
+            device=positions.device,
+        )
+        # Sizes the walk's launch over the rest, and spares it where there is none: one walk alone
+        # in a launch takes as long as a chunk of them.
+        self._n_left = int(read_scalar(n_listed, 0))
+        return _launch.view(listed, 0, self._n_left)
+
+    def judge(self, positions: wp.array[wp.vec3], m: int) -> None:
+        """Decide, after a walk's first chunk and after the pass's first, whether to take it."""
+        if self._judged:
+            return
+        if self._listed is None:
+            # A host decision between two forms of the walk.
+            clipped = int(read_scalar(self._outputs[2], 0))
+            self._order = None
+            if 2 * clipped >= m:
+                self._order = _chunk_source_order(positions, self._chunk)
+            if self._order is None:
+                self._judged = True
+                return
+            device = positions.device
+            blocks = -(-self._chunk // kernel_bfs.CERTIFIED_SOURCES)
+            self._pools = (
+                *_patch_pools(
+                    self._chunk,
+                    kernel_bfs.CERTIFIED_SOURCES,
+                    kernel_bfs.CERTIFIED_SLOTS,
+                    kernel_bfs.CERTIFIED_VERTICES,
+                    kernel_bfs.CERTIFIED_ENTRIES,
+                    device,
+                ),
+                odt.empty_2d((blocks, kernel_bfs.CERTIFIED_VERTICES), wp.vec3, device=device),
+            )
+            self._listed = (
+                _launch.empty(self._chunk, dtype=wp.int32, device=device),
+                _launch.empty(1, dtype=wp.int32, device=device),
+            )
+            return
+        self._judged = True
+        if 3 * self._n_left > 2 * m:
+            self._listed, self._order, self._pools = None, None, ()

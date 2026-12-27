@@ -775,6 +775,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # closes the state word that persists across its passes.
     ("graph", "envelope_listed_blocks_pass"): frozenset({"labels"}),
     ("graph", "advance_envelope_list"): frozenset({"state"}),
+    # ``query_certified_balls`` gathers each block's patch of the graph, its positions included, in
+    # scratch pools that mean nothing after the launch.
+    ("neighbors", "query_certified_balls"): frozenset({"patch_positions"}),
     # ``signed_distance_level_set``'s winding lattice: ``column_suffix_sums`` turns each column's
     # per-node crossing deltas into suffix sums where they lie; ``take_exact_winding`` and
     # ``warp_winding_sign`` overwrite the lattice winding number of the nodes in doubt, and the

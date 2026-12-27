@@ -49,8 +49,19 @@ PATCH_VERTICES = 768
 PATCH_ENTRIES = 7 * PATCH_VERTICES
 PATCH_SLOTS = 2048
 _PATCH_SPAN = wp.float32(3.0)
-_PATCH_WORDS = PATCH_VERTICES // 32
-_PatchBits = wp.types.vector(length=_PATCH_WORDS, dtype=wp.uint32)
+_PatchBits = wp.types.vector(length=PATCH_VERTICES // 32, dtype=wp.uint32)
+
+# The same for ``certified_ball_collect``'s truncated patches, whose balls fill their rows. The
+# local index and a path length in ``2 ** CERTIFIED_LEVEL_BITS``-ths of the radius share a queue
+# word, so there are at most ``2 ** CERTIFIED_LOCAL_BITS`` vertices.
+CERTIFIED_SOURCES = 64
+CERTIFIED_VERTICES = 1536
+CERTIFIED_ENTRIES = 7 * CERTIFIED_VERTICES
+CERTIFIED_SLOTS = 4096
+CERTIFIED_LOCAL_BITS = 11
+CERTIFIED_LEVEL_BITS = 20
+_CERTIFIED_LEVELS = wp.int32(1 << CERTIFIED_LEVEL_BITS)
+_CertifiedBits = wp.types.vector(length=CERTIFIED_VERTICES // 32, dtype=wp.uint32)
 
 
 @wp.func
@@ -440,7 +451,7 @@ def per_source_bfs_collect(
 def patch_slot(vertex: wp.int32, table: wp.array[wp.int32]) -> wp.int32:
     # The slot of ``table`` that holds ``vertex``, or the empty one its probe ends at. A slot is a
     # (vertex, local index) pair of entries, the vertex ``-1`` where it is empty.
-    mask = wp.int32(PATCH_SLOTS) - 1
+    mask = table.shape[0] // 2 - 1
     slot = kernel_grouping.hash_slot(vertex, mask)
     while table[2 * slot] != vertex and table[2 * slot] != wp.int32(-1):
         slot = kernel_grouping.next_slot(slot, mask)
@@ -458,10 +469,12 @@ def patch_insert(
     table: wp.array[wp.int32],
     members: wp.array[wp.int32],
     row_starts: wp.array[wp.int32],
+    n_entries: wp.int32,
     cursors: wp.array[wp.int32],
 ) -> wp.bool:
     # Add ``vertex`` to the block's patch when it lies within ``radius`` of the sources' box and is
-    # not there yet. ``False`` when the patch has no room for it.
+    # not there yet. ``False`` when the patch has no room for it, or for its row: it then reads as
+    # outside the patch, or as a member whose row start is ``-1``.
     p = vertices[vertex]
     outside = wp.max(wp.max(lower - p, p - upper), wp.vec3(0.0, 0.0, 0.0))
     if wp.length(outside) >= radius:
@@ -472,12 +485,14 @@ def patch_insert(
             degree = adj_offsets[vertex + 1] - adj_offsets[vertex]
             local = wp.atomic_add(cursors, 0, 1)
             entry = wp.atomic_add(cursors, 1, degree)
-            if local >= members.shape[0] or entry + degree > wp.int32(PATCH_ENTRIES):
+            if local >= members.shape[0]:
+                table[2 * slot + 1] = wp.int32(-1)
                 return wp.bool(False)
+            row_fits = entry + degree <= n_entries
             table[2 * slot + 1] = local
             members[local] = vertex
-            row_starts[local] = entry
-            break
+            row_starts[local] = wp.where(row_fits, entry, wp.int32(-1))
+            return row_fits
         # Another lane took the slot: this vertex, or one its probe walks past.
         slot = patch_slot(vertex, table)
     return wp.bool(True)
@@ -487,6 +502,7 @@ def patch_insert(
 def shared_patch_build(
     source: wp.int32,
     lane: wp.int32,
+    truncate: wp.bool,
     vertices: wp.array[wp.vec3],
     adj_offsets: wp.array[wp.int32],
     adj_columns: wp.array[wp.int32],
@@ -508,7 +524,10 @@ def shared_patch_build(
     numbering is arrival order, so only what does not depend on it may be read off the patch.
 
     Returns ``-1`` where the sources spread too far apart to share a patch or it outgrows its
-    capacities. Every lane of the block must call it, and it returns past a barrier.
+    capacities; with ``truncate`` a patch that outgrows them ends there instead, some rings of
+    neighbours out from the sources: ``-1`` in a row is then any vertex it does not hold, and a
+    row start of ``-1`` a row it does not. Every lane of the block must call it, and it returns past
+    a barrier.
     """
     width = wp.block_dim()
     here = wp.vec3(0.0, 0.0, 0.0)
@@ -522,7 +541,7 @@ def shared_patch_build(
     # Negated, so a NaN position declines too.
     if not (wp.length(upper - lower) < _PATCH_SPAN * radius):
         return wp.int32(-1)
-    for slot in range(lane, wp.int32(PATCH_SLOTS), width):
+    for slot in range(lane, table.shape[0] // 2, width):
         table[2 * slot] = wp.int32(-1)
     if lane < 2:
         cursors[lane] = wp.int32(0)
@@ -533,17 +552,28 @@ def shared_patch_build(
     fits = wp.bool(True)
     if source >= 0:
         fits = patch_insert(
-            source, vertices, adj_offsets, lower, upper, radius, table, members, row_starts, cursors
+            source,
+            vertices,
+            adj_offsets,
+            lower,
+            upper,
+            radius,
+            table,
+            members,
+            row_starts,
+            entries.shape[0],
+            cursors,
         )
     head = wp.int32(0)
     size = wp.int32(0)
     while True:
         # Its two reductions are the barrier between a round's inserts and the next one's reads.
-        if block_sum(wp.where(fits, wp.int32(0), wp.int32(1))) != 0:
+        full = block_sum(wp.where(fits, wp.int32(0), wp.int32(1))) != 0
+        if full and not truncate:
             return wp.int32(-1)
-        size = cursors[0]
+        size = wp.min(cursors[0], members.shape[0])
         block_barrier()
-        if size == head:
+        if size == head or full:
             break
         for local in range(head + lane, size, width):
             vertex = members[local]
@@ -558,6 +588,7 @@ def shared_patch_build(
                     table,
                     members,
                     row_starts,
+                    entries.shape[0],
                     cursors,
                 )
                 if not fits:
@@ -571,6 +602,8 @@ def shared_patch_build(
         begin = adj_offsets[vertex]
         degree = adj_offsets[vertex + 1] - begin
         start = row_starts[local]
+        if start < 0:
+            continue
         row_starts[local] = start | (degree << 16)
         for k in range(degree):
             slot = patch_slot(adj_columns[begin + k], table)
@@ -639,6 +672,92 @@ def shared_patch_collect(
             q_tail += wp.int32(1)
     for k in range(q_tail):
         queue[k] = members[queue[k]]
+    return q_tail, clipped
+
+
+@wp.func
+def certified_ball_collect(
+    source: wp.int32,
+    radius: wp.float32,
+    table: wp.array[wp.int32],
+    members: wp.array[wp.int32],
+    positions: wp.array[wp.vec3],
+    row_starts: wp.array[wp.int32],
+    entries: wp.array[wp.int32],
+    queue: wp.array[wp.int32],
+) -> tuple[wp.int32, wp.bool]:
+    """
+    Read a source's ball off a truncated ``shared_patch_build`` patch; ``-1`` where it cannot tell.
+
+    A plain breadth-first walk, no distance test: every vertex is queued when first seen, with the
+    length of the tree path that found it, and the walk gives up when one of these is not under
+    ``radius`` or a row it needs is cut. Where it does not, both balls of ``neighbors`` list exactly
+    its queue. *Within a Euclidean radius* (``per_source_bfs_collect``): a path is no shorter than
+    the straight line, so every vertex passes that test. *Within an edge-path radius*
+    (``neighbors.query_edge_path_ball_collect``): labels start at the tree's lengths and only fall,
+    so no relaxation of a new vertex is refused, and a vertex queued again finds all its neighbours
+    known: new vertices come in breadth-first order. That is most balls that fill their row, whose
+    radius is well past the vertices it holds.
+
+    A length is held in ``2 ** CERTIFIED_LEVEL_BITS``-ths of the radius, each edge rounded up by at
+    least one, which covers the rounding of a ``float32`` path sum and of a straight line's length.
+    ``positions`` are the patch's own. Returns ``(count, clipped)``, as ``shared_patch_collect``.
+    """
+    local_mask = wp.int32((1 << CERTIFIED_LOCAL_BITS) - 1)
+    scale = wp.float32(_CERTIFIED_LEVELS) / radius
+    seen = _CertifiedBits()
+    own = table[2 * patch_slot(source, table) + 1]
+    if own < 0:
+        return wp.int32(-1), wp.bool(False)
+    seen[own >> 5] = wp.uint32(1) << wp.uint32(own & 31)
+    queue[0] = own
+    q_head = wp.int32(0)
+    q_tail = wp.int32(1)
+    clipped = wp.bool(False)
+    cut = wp.bool(False)
+    while q_head < q_tail and not clipped and not cut:
+        item = queue[q_head]
+        q_head += wp.int32(1)
+        current = item & local_mask
+        row = row_starts[current]
+        if row < 0:
+            return wp.int32(-1), wp.bool(False)
+        origin = positions[current]
+        start = row & wp.int32(0xFFFF)
+        end = start + (row >> 16)
+        # Four entries a step, as in ``per_source_bfs_collect``: 0.8x an entry a step on ``lucy``.
+        for k in range(start, end, 4):
+            ring = row_chunk_entries(entries, k, end)
+            for c in range(4):
+                if k + c >= end or clipped or cut:
+                    continue
+                local = ring[c]
+                if local < 0:
+                    cut = wp.bool(True)
+                    continue
+                word = seen[local >> 5]
+                bit = wp.uint32(1) << wp.uint32(local & 31)
+                if (word & bit) != wp.uint32(0):
+                    continue
+                step = wp.length(positions[local] - origin) * scale
+                level = wp.int32(_CERTIFIED_LEVELS)
+                # A step past the radius, or a NaN position's, keeps the level that gives up.
+                if step < wp.float32(_CERTIFIED_LEVELS):
+                    level = (item >> wp.int32(CERTIFIED_LOCAL_BITS)) + wp.int32(step) + wp.int32(2)
+                if level >= _CERTIFIED_LEVELS:
+                    cut = wp.bool(True)
+                elif q_tail == queue.shape[0]:
+                    clipped = wp.bool(True)
+                else:
+                    seen[local >> 5] = word | bit
+                    queue[q_tail] = local | (level << wp.int32(CERTIFIED_LOCAL_BITS))
+                    q_tail += wp.int32(1)
+            if clipped or cut:
+                break
+    if cut:
+        return wp.int32(-1), wp.bool(False)
+    for k in range(q_tail):
+        queue[k] = members[queue[k] & local_mask]
     return q_tail, clipped
 
 

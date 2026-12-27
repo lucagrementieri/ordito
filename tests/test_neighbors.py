@@ -12,7 +12,7 @@ import warnings
 from collections import deque
 from collections.abc import Callable
 from functools import partial
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import igl
 import numpy as np
@@ -31,6 +31,7 @@ import ordito.typing as odt
 from ordito import _common, _launch
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels.algorithms import bfs as kernel_bfs
+from ordito.kernels.algorithms.bfs import CERTIFIED_ENTRIES, CERTIFIED_VERTICES
 from tests.conversions import (
     meshlib_indices_to_numpy,
     meshlib_scalars_to_numpy,
@@ -2457,6 +2458,90 @@ def test_geodesic_ball_walk_patches_match_the_plain_walk(
     (plain_rows, plain_counts, plain_clipped), (rows, counts, clipped) = walked
     assert len(rows) >= 3
     assert plain_counts.max() > 1
+    assert np.array_equal(counts, plain_counts)
+    assert all(np.array_equal(a, b) for a, b in zip(rows, plain_rows, strict=True))
+    assert clipped == plain_clipped
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="the certified pass is a CUDA form")
+@pytest.mark.parametrize("mesh_name", ["sphere_irregular", "saddle_graded", "icosphere_5", "fan"])
+@pytest.mark.parametrize("walk_name", ["geodesic", "edge_path"])
+@pytest.mark.parametrize("radius_fraction", [0.1, 0.25, 0.4, 3.0])
+def test_ball_walk_certified_pass_matches_the_plain_walk(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_name: str,
+    walk_name: str,
+    radius_fraction: float,
+) -> None:
+    """
+    Ordito against ordito: balls read breadth first off a truncated patch are the plain walk's.
+
+    ``kernels/neighbors.query_certified_balls`` is taken where most balls fill their row, so the
+    choice is forced: every chunk runs it, and what it leaves goes to the walk. The radii run from
+    balls that end at the radius, which the pass must leave to the walk, to balls the whole mesh
+    fits in, which it must answer itself. The icosphere outgrows a patch, whose cut the walk off it
+    must notice, and so does the fan's hub, by its row alone; the two fixtures fit in one. Rows must
+    agree entry for entry, clipped sources in
+    number.
+    """
+    if mesh_name == "icosphere_5":
+        mesh_tm = tm.creation.icosphere(subdivisions=5)
+        assert len(mesh_tm.vertices) > 2 * CERTIFIED_VERTICES
+    elif mesh_name == "fan":
+        n_rim = CERTIFIED_ENTRIES + 1000
+        angles_np = np.linspace(0.0, 2.0 * np.pi, n_rim, endpoint=False)
+        rim_np = np.stack([np.cos(angles_np), np.sin(angles_np), np.zeros(n_rim)], axis=1)
+        around_np = np.arange(n_rim)
+        faces_np = np.stack([np.full(n_rim, n_rim), around_np, (around_np + 1) % n_rim], axis=1)
+        mesh_tm = tm.Trimesh(np.concatenate([rim_np, np.zeros((1, 3))]), faces_np, process=False)
+    else:
+        mesh_tm, _ = request.getfixturevalue(mesh_name)
+        assert len(mesh_tm.vertices) < CERTIFIED_VERTICES
+    vertices_wp, faces_wp = numpy_to_warp(
+        np.asarray(mesh_tm.vertices),
+        np.asarray(mesh_tm.faces, dtype=np.int32).reshape(-1),
+        "cuda:0",
+    )
+    n = vertices_wp.size
+    radius = radius_fraction * float(np.linalg.norm(np.ptp(mesh_tm.vertices, axis=0)))
+    chunk = max(65, n // 3)
+    monkeypatch.setattr(od.neighbors, "_GEODESIC_BALL_CHUNK", chunk)
+    monkeypatch.setattr(od.neighbors, "_EDGE_PATH_BALL_CHUNK", chunk)
+    monkeypatch.setattr(od.neighbors, "_EDGE_PATH_BALL_LAUNCH", chunk // 2)
+    monkeypatch.setattr(od.neighbors, "is_scattered", lambda _points: False)
+
+    def walked(certified: bool) -> tuple[list[np.ndarray], np.ndarray, int, int]:
+        walk: Any = (
+            od.neighbors.GeodesicBallWalk(vertices_wp, faces_wp, radius, 1)
+            if walk_name == "geodesic"
+            else od.neighbors.EdgePathBallWalk(faces_wp, n, radius)
+        )
+        if certified:
+            # As after a first chunk whose balls were all clipped, and never judged again.
+            walk._overflow.fill_(n)
+            walk._certified.judge(vertices_wp, n)
+            walk._overflow.zero_()
+            assert walk._certified._listed is not None
+        walk._certified._judged = True
+        rows: list[np.ndarray] = []
+        left = 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for start, m in walk.chunks() if walk_name == "geodesic" else walk.chunks(vertices_wp):
+                counts_np = walk.counts.numpy()[start : start + m]
+                rows_np = walk.rows.numpy()[:m]
+                rows.append(rows_np[np.arange(rows_np.shape[1])[None, :] < counts_np[:, None]])
+                left += walk._certified._n_left
+        return rows, walk.counts.numpy(), int(walk._overflow.numpy()[0]), left
+
+    plain_rows, plain_counts, plain_clipped, _ = walked(False)
+    rows, counts, clipped, left = walked(True)
+    assert len(rows) >= 3
+    if radius_fraction == 3.0 and mesh_name != "fan":
+        assert left == 0 if mesh_name != "icosphere_5" else left < counts.shape[0] // 2
+    if radius_fraction == 0.1:
+        assert left > 0
     assert np.array_equal(counts, plain_counts)
     assert all(np.array_equal(a, b) for a, b in zip(rows, plain_rows, strict=True))
     assert clipped == plain_clipped

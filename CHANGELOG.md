@@ -28,8 +28,11 @@ from the one matching its tag — so prose sections do not belong between them.
 - `neighbors.geodesic_ball`, `neighbors.GeodesicBallWalk` and `curvature.principal_curvature` on a
   CUDA device walk nearby sources together on meshes past 65 536 vertices: about half the time on
   a 14 M-vertex scan at the default radius. The answers are unchanged.
-- `smoothing.relax_approx(method="meshlib")` and the other edge-path neighbourhoods stop reading
-  once a row is full, and `visibility`'s ray bundles trace in a coherent direction order; both are
+- `smoothing.relax_approx`, `neighbors.GeodesicBallWalk` and `neighbors.EdgePathBallWalk` answer
+  neighbourhoods clipped at their capacity several times faster on a CUDA device: over a 14 M-vertex
+  scan, `relax_approx` takes half the time and `method="meshlib"` a quarter. The answers are
+  unchanged.
+- The edge-path neighbourhoods stop reading once a row is full, and `visibility`'s ray bundles trace in a coherent direction order; both are
   faster on large meshes. `visibility.obscurance` moves by rounding only, and
   `visibility.shape_diameter` where rays tie at its trimming threshold.
 - `boolean`'s unions, intersections, differences, their batch forms, `split_by_mesh`,

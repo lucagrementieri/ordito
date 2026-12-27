@@ -898,7 +898,9 @@ the helper or site named before building anything similar.
   on the largest mesh: `bunny` hid both.
 - Per-source graph walks whose sources overlap share one local copy of the graph a block, sources
   in Hilbert order within their chunk (`bfs.shared_patch_build`; geodesic balls 0.38-0.76x); a
-  block whose patch fails takes the plain walk, never halves.
+  block whose patch fails takes the plain walk, never halves. Balls clipped at their row read off
+  a truncated patch under a certificate (`bfs.certified_ball_collect`, 0.27-0.73x), and the
+  sources it leaves go to the plain walk a warp each.
 - A relaxation that moves as a front over millions of nodes runs off a list of touched blocks,
   confirmed by the plain pass (`kernels/graph.envelope_listed_blocks_pass`); size-gated.
 - **Cooperative BVH walks** pay only with few concurrent queries (`ball_pivoting`'s pivot search); do not re-run the tree-wide sweep.

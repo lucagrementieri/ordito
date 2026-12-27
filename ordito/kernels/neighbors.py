@@ -18,6 +18,7 @@ from ordito.kernels.array import (
 )
 from ordito.kernels.halfedge import halfedge_endpoints
 from ordito.kernels.reduce import (
+    block_barrier,
     block_chunk_1d,
     block_min,
     thread_fence,
@@ -2005,6 +2006,96 @@ def geodesic_ball_reference_neighbors(
     out_reference[i] = minimum
 
 
+@wp.func
+def chunk_source(
+    thread: wp.int32, chunk_start: wp.int32, listed: wp.array[wp.int32], listed_lanes: wp.int32
+) -> tuple[wp.int32, wp.int32]:
+    # ``(source, scratch row)`` of a thread of a chunk's walk: the chunk's own sources in turn, or,
+    # where a certified pass left a list (``query_certified_balls``), the listed ones, one to each
+    # group of ``listed_lanes`` threads; ``-1`` for the idle lanes.
+    if listed.shape[0] == 0:
+        return chunk_start + thread, thread
+    slot = walk_item(thread, listed_lanes)
+    source = wp.int32(-1)
+    if slot >= 0:
+        source = listed[slot]
+    return source, slot
+
+
+# Its own module: a launch's block width is a compile-time parameter of the module launched.
+@wp.kernel(module="unique", enable_backward=False)
+def query_certified_balls(
+    vertices: wp.array[wp.vec3],
+    adj_offsets: wp.array[wp.int32],
+    adj_columns: wp.array[wp.int32],
+    radius: wp.float32,
+    chunk_start: wp.int32,
+    chunk_end: wp.int32,
+    order: wp.array[wp.int32],
+    patch_tables: wp.array2d[wp.int32],
+    patch_members: wp.array2d[wp.int32],
+    patch_rows: wp.array2d[wp.int32],
+    patch_entries: wp.array2d[wp.int32],
+    patch_cursors: wp.array2d[wp.int32],
+    patch_positions: wp.array2d[wp.vec3],
+    out_rows: wp.array2d[wp.int32],
+    out_counts: wp.array[wp.int32],
+    out_overflow: wp.array[wp.int32],
+    out_listed: wp.array[wp.int32],
+    out_n_listed: wp.array[wp.int32],
+) -> None:
+    # The first pass over a chunk whose balls mostly fill their rows, tiled, for the geodesic and
+    # the edge-path walk alike: a block of sources near each other gathers the rings of the graph
+    # around them, as many as its patch holds, and each lane reads its ball off it breadth first
+    # wherever that is provably the walk's answer (``bfs.certified_ball_collect``). The other
+    # sources are listed for the walk itself. Correcting the labels of an edge-path ball on the
+    # patch instead, in the same kernel, cost 2.4x this pass where 2 % of the sources needed it: a
+    # correcting lane holds its warp (``lucy`` at 3 % of its diagonal, 2026-12-27).
+    block, lane = wp.tid()
+    position = chunk_start + block * wp.block_dim() + lane
+    i = wp.int32(-1)
+    if position < chunk_end:
+        i = order[position]
+    size = kernel_bfs.shared_patch_build(
+        i,
+        lane,
+        wp.bool(True),
+        vertices,
+        adj_offsets,
+        adj_columns,
+        radius,
+        patch_tables[block],
+        patch_members[block],
+        patch_rows[block],
+        patch_entries[block],
+        patch_cursors[block],
+    )
+    for local in range(lane, size, wp.block_dim()):
+        patch_positions[block, local] = vertices[patch_members[block, local]]
+    block_barrier()
+    if i < 0:
+        return
+    count = wp.int32(-1)
+    clipped = wp.bool(False)
+    if size >= 0:
+        count, clipped = kernel_bfs.certified_ball_collect(
+            i,
+            radius,
+            patch_tables[block],
+            patch_members[block],
+            patch_positions[block],
+            patch_rows[block],
+            patch_entries[block],
+            out_rows[i - chunk_start],
+        )
+    if count < 0:
+        out_listed[append_slot(out_n_listed, 0)] = i
+        return
+    out_counts[i] = count
+    if clipped:
+        wp.atomic_add(out_overflow, 0, 1)
+
+
 @wp.kernel(enable_backward=False)
 def query_geodesic_ball_collect(
     vertices: wp.array[wp.vec3],
@@ -2013,6 +2104,8 @@ def query_geodesic_ball_collect(
     radius: wp.float32,
     min_count: wp.int32,
     chunk_start: wp.int32,
+    listed: wp.array[wp.int32],
+    listed_lanes: wp.int32,
     queue_pool: wp.array2d[wp.int32],
     visited_pool: wp.array2d[wp.int32],
     ext_dist_pool: wp.array2d[wp.float32],
@@ -2027,8 +2120,9 @@ def query_geodesic_ball_collect(
     # anew, so the pool reads empty without a refill (``bfs.bfs_visited_insert``). Single pass:
     # after this kernel the thread's queue row holds the collected set
     # (``queue_pool[t][:out_counts[chunk_start + t]]``) ready to gather.
-    t = wp.int32(wp.tid())
-    i = chunk_start + t
+    i, t = chunk_source(wp.int32(wp.tid()), chunk_start, listed, listed_lanes)
+    if i < 0:
+        return
     out_counts[i] = kernel_bfs.per_source_bfs_collect(
         i,
         vertices,
@@ -2036,7 +2130,7 @@ def query_geodesic_ball_collect(
         adj_columns,
         radius,
         min_count,
-        queue_pool[t],
+        queue_pool[i - chunk_start],
         visited_pool[t],
         ext_dist_pool[t],
         ext_idx_pool[t],
@@ -2086,6 +2180,7 @@ def query_geodesic_ball_collect_patches(
     size = kernel_bfs.shared_patch_build(
         i,
         lane,
+        wp.bool(False),
         vertices,
         adj_offsets,
         adj_columns,
@@ -2231,6 +2326,8 @@ def query_edge_path_ball_collect(
     adj_columns: wp.array[wp.int32],
     radius: wp.float32,
     chunk_start: wp.int32,
+    listed: wp.array[wp.int32],
+    listed_lanes: wp.int32,
     rows: wp.array2d[wp.int32],
     pending_pool: wp.array2d[wp.int32],
     table_pool: wp.array2d[wp.vec2i],
@@ -2262,9 +2359,10 @@ def query_edge_path_ball_collect(
     # first-discovered vertices and adds one to ``out_overflow``. The walk stops at the first vertex
     # it has no room for, since the row is final from there on: on ``dragon`` at 3 % of its diagonal
     # nearly every ball is clipped, and correcting the distances of a full row was 30 % of the call.
-    t = wp.int32(wp.tid())
-    i = chunk_start + t
-    row = rows[t]
+    i, t = chunk_source(wp.int32(wp.tid()), chunk_start, listed, listed_lanes)
+    if i < 0:
+        return
+    row = rows[i - chunk_start]
     pending = pending_pool[t]
     table = table_pool[t]
     capacity = row.shape[0]
@@ -2356,6 +2454,7 @@ def _declare_block_dims() -> None:
     declare_block_dims(__name__, (TILE_1D,))
     declare_block_dims(query_ball_count_tiled, (TILED_BALL_WALK_BLOCK_DIM,))
     declare_block_dims(query_geodesic_ball_collect_patches, (kernel_bfs.PATCH_SOURCES,))
+    declare_block_dims(query_certified_balls, (kernel_bfs.CERTIFIED_SOURCES,))
     declare_block_dims(query_nearest_via_bvh, (DESCENT_WIDE_BLOCK_DIM,))
     declare_block_dims(nearest_points_both_ways, (DESCENT_WIDE_BLOCK_DIM,))
     declare_block_dims(nearest_other_distances, (DESCENT_WIDE_BLOCK_DIM,))
