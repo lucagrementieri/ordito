@@ -2360,11 +2360,14 @@ def classify_candidate_stars(
     conflict: wp.array[wp.int32],
     out_distance: wp.array[wp.int32],
     out_hole_next: wp.array[wp.int32],
+    out_vertex_flags: wp.array[wp.int32],
 ) -> None:
     # One thread per vertex. Its candidate rows are *clean* when none shares a directed edge and
     # their opposite edges chain into one path or one cycle: one fan, which the builder adds
     # whole whatever the order. Any other vertex seeds a contested region (distance 0). A clean
-    # path's last vertex is where the hole leaves the vertex (its next hole vertex).
+    # path's last vertex is where the hole leaves the vertex (its next hole vertex), and flags the
+    # vertex for the builder, whose hole walks may pass through it. ``out_vertex_flags`` arrives
+    # zeroed.
     v = wp.int32(wp.tid())
     start = offsets[v]
     degree = offsets[v + 1] - start
@@ -2417,6 +2420,7 @@ def classify_candidate_stars(
         out_distance[v] = 0
     elif starts == 1:
         out_hole_next[v] = tail
+        out_vertex_flags[v] = 1
 
 
 @wp.kernel
@@ -2440,8 +2444,8 @@ def mark_contested_rows(
     out_row_flags: wp.array[wp.int32],
     out_vertex_flags: wp.array[wp.int32],
 ) -> None:
-    # The rows within ``rings`` of a seed, and every vertex they touch. ``out_vertex_flags``
-    # arrives zeroed.
+    # The rows within ``rings`` of a seed, and every vertex they touch, flagged beside the clean
+    # hole vertices of ``classify_candidate_stars``.
     f = wp.int32(wp.tid())
     nearest = wp.min(wp.min(distance[rows[f, 0]], distance[rows[f, 1]]), distance[rows[f, 2]])
     contested = nearest <= rings
@@ -2459,12 +2463,29 @@ def localize_contested_vertices(
     out_global_to_local: wp.array[wp.int32],
     out_complete: wp.array[wp.int32],
 ) -> None:
-    # Renumber the contested rows' vertices from 0 in ascending order, and flag those whose whole
-    # star is among the rows (within ``rings`` of a seed). ``out_global_to_local`` arrives ``-1``.
+    # Renumber the builder's vertices (the contested rows' and the clean hole ones) from 0 in
+    # ascending order, and flag those whose whole star is among the rows (within ``rings`` of a
+    # seed). ``out_global_to_local`` is written at ``used`` alone.
     i = wp.int32(wp.tid())
     v = used[i]
     out_global_to_local[v] = i
     out_complete[i] = wp.where(distance[v] <= rings, 1, 0)
+
+
+@wp.kernel
+def localize_hole_edges(
+    used: wp.array[wp.int32],
+    hole_next: wp.array[wp.int32],
+    global_to_local: wp.array[wp.int32],
+    out_hole_next: wp.array[wp.int32],
+) -> None:
+    # ``hole_next`` over the builder's vertices, in their numbers. The next vertex of a hole has a
+    # hole edge itself or is contested, so it is one of them.
+    i = wp.int32(wp.tid())
+    following = hole_next[used[i]]
+    if following >= 0:
+        following = global_to_local[following]
+    out_hole_next[i] = following
 
 
 @wp.kernel

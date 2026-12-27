@@ -899,7 +899,7 @@ def _contested_rows_kept(
         kernel_reconstruction.classify_candidate_stars,
         dim=n,
         inputs=[rows, vertex_rows, offsets, conflict],
-        outputs=[distance, hole_next],
+        outputs=[distance, hole_next, vertex_flags],
         device=device,
     )
     # One ring past the region, so its outermost vertices know their stars are not complete.
@@ -921,13 +921,20 @@ def _contested_rows_kept(
     if contested.size == 0:
         return flat_rows
     used = od.array.flatnonzero_in_place(vertex_flags)
-    global_to_local = _launch.full(n, -1, dtype=wp.int32, device=device)
-    complete = _launch.empty(used.size, dtype=wp.int32, device=device)
+    global_to_local = _launch.empty(n, dtype=wp.int32, device=device)
+    complete, local_hole_next = _launch.carve(wp.int32, [used.size, used.size], device)
     _launch.launch(
         kernel_reconstruction.localize_contested_vertices,
         dim=used.size,
         inputs=[used, distance, wp.int32(_CONTESTED_RINGS)],
         outputs=[global_to_local, complete],
+        device=device,
+    )
+    _launch.launch(
+        kernel_reconstruction.localize_hole_edges,
+        dim=used.size,
+        inputs=[used, hole_next, global_to_local],
+        outputs=[local_hole_next],
         device=device,
     )
     local_rows = odt.empty_2d((contested.size, 3), wp.int32, device=device)
@@ -946,13 +953,7 @@ def _contested_rows_kept(
     n_rep3 = int(read_scalar(rep3, index=0))
     n_rep3_local = int(np.searchsorted(contested_np, n_rep3))
     state = _run_mesh_builder(
-        od.array.gather(points, used),
-        local_rows,
-        n_rep3_local,
-        complete,
-        used,
-        global_to_local,
-        hole_next,
+        od.array.gather(points, used), local_rows, n_rep3_local, complete, local_hole_next
     )
     keep = _launch.ones(m, dtype=wp.int32, device=device)
     _launch.launch(
@@ -971,8 +972,6 @@ def _run_mesh_builder(
     rows: odt.Array2dInt32,
     n_rep3: int,
     complete: wp.array[wp.int32],
-    local_to_global: wp.array[wp.int32],
-    global_to_local: wp.array[wp.int32],
     hole_next: wp.array[wp.int32],
 ) -> wp.array[wp.int32]:
     """
@@ -986,9 +985,7 @@ def _run_mesh_builder(
     host = "cpu"
     n_rows = rows.shape[0]
     if _builder_group_count(n_rows) == 1:
-        return _run_mesh_builder_serial(
-            points, rows, n_rep3, complete, local_to_global, global_to_local, hole_next
-        )
+        return _run_mesh_builder_serial(points, rows, n_rep3, complete, hole_next)
     rows_np, face_order, face_offsets, rep3_ends, vertices, vertex_offsets = _builder_groups(
         rows, points.size, n_rep3
     )
@@ -1007,8 +1004,6 @@ def _run_mesh_builder(
     shared = [
         _launch.clone(points, device=host),
         _launch.clone(complete, device=host),
-        _launch.clone(local_to_global, device=host),
-        _launch.clone(global_to_local, device=host),
         _launch.clone(hole_next, device=host),
     ]
     starts, marks, renews = [], [], []
@@ -1115,8 +1110,6 @@ def _run_mesh_builder_serial(
     rows: odt.Array2dInt32,
     n_rep3: int,
     complete: wp.array[wp.int32],
-    local_to_global: wp.array[wp.int32],
-    global_to_local: wp.array[wp.int32],
     hole_next: wp.array[wp.int32],
 ) -> wp.array[wp.int32]:
     """Run ``mesh_builder.build_candidate_mesh``, the whole region in one launch."""
@@ -1141,8 +1134,6 @@ def _run_mesh_builder_serial(
             _launch.clone(rows, device=host),
             wp.int32(n_rep3),
             _launch.clone(complete, device=host),
-            _launch.clone(local_to_global, device=host),
-            _launch.clone(global_to_local, device=host),
             _launch.clone(hole_next, device=host),
             wp.array(np.arange(points.size, dtype=np.int32), dtype=wp.int32, device=host),
             topology,

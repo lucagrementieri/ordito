@@ -16,7 +16,8 @@ with no repeated directed edge the builder adds them all, whatever the order, so
 ``reconstruction`` keeps those directly and hands this module the faces within a few rings of a
 conflict, renumbered locally, in their global order. Its rings are exact where a vertex's whole
 star is present (``complete``); the hole walk of the complicating-face test continues past them
-through ``hole_next``, the single hole edge leaving each clean vertex.
+through ``hole_next``, the single hole edge leaving each clean vertex, for which those vertices
+are renumbered with the region's.
 
 The records are ``kernels/halfedge.HalfEdges``, edited through that module's splice functions.
 """
@@ -156,32 +157,22 @@ def add_pending_faces(
 
 @wp.func
 def same_hole_returns(
-    t: HalfEdges,
-    g: wp.int32,
-    complete: wp.array[wp.int32],
-    local_to_global: wp.array[wp.int32],
-    global_to_local: wp.array[wp.int32],
-    hole_next: wp.array[wp.int32],
+    t: HalfEdges, g: wp.int32, complete: wp.array[wp.int32], hole_next: wp.array[wp.int32]
 ) -> wp.bool:
     # Whether the hole behind hole edge ``g`` (no left face, from ``v``) leaves ``v`` again by
     # another edge before it closes: ``v`` is then repeated on that hole. The walk is the hole's
     # left ring, ``prev(edge_twin(h))``, read from the records where the vertex's star is complete
-    # and from the clean vertex's single hole edge elsewhere, in global vertex ids.
-    v = local_to_global[t.org[g]]
+    # and from the clean vertex's single hole edge (``hole_next``) elsewhere. It takes each hole
+    # edge once at most: the bound only ends a walk caught in a cycle that misses ``v``.
+    v = t.org[g]
     o = v
-    d = local_to_global[t.org[edge_twin(g)]]
+    d = t.org[edge_twin(g)]
     d0 = d
-    limit = 2 * global_to_local.shape[0] + 8
+    limit = t.org.shape[0] + hole_next.shape[0] + 8
     for _ in range(limit):
-        dl = global_to_local[d]
-        nd = wp.int32(-1)
-        if dl >= 0:
-            if complete[dl] != 0:
-                nd = local_to_global[t.org[edge_twin(t.prev[find_edge(t, dl, global_to_local[o])])]]
-            else:
-                nd = hole_next[d]
-        else:
-            nd = hole_next[d]
+        nd = hole_next[d]
+        if complete[d] != 0:
+            nd = t.org[edge_twin(t.prev[find_edge(t, d, o)])]
         o = d
         d = nd
         if o == v:
@@ -221,8 +212,6 @@ def mark_complicating_faces(
     t: HalfEdges,
     points: wp.array[wp.vec3],
     complete: wp.array[wp.int32],
-    local_to_global: wp.array[wp.int32],
-    global_to_local: wp.array[wp.int32],
     hole_next: wp.array[wp.int32],
     vertices: wp.array[wp.int32],
     first_vertex: wp.int32,
@@ -242,9 +231,7 @@ def mark_complicating_faces(
         a = e0
         while True:
             if t.left[a] < 0 and not repeated:
-                repeated = same_hole_returns(
-                    t, a, complete, local_to_global, global_to_local, hole_next
-                )
+                repeated = same_hole_returns(t, a, complete, hole_next)
             a = t.next[a]
             if a == e0:
                 break
@@ -400,8 +387,6 @@ def build_candidate_mesh(
     tris: wp.array2d[wp.int32],
     n_rep3: wp.int32,
     complete: wp.array[wp.int32],
-    local_to_global: wp.array[wp.int32],
-    global_to_local: wp.array[wp.int32],
     hole_next: wp.array[wp.int32],
     vertices: wp.array[wp.int32],
     t: HalfEdges,
@@ -417,18 +402,7 @@ def build_candidate_mesh(
     start_group(tris, 0, n_rep3, n_faces, vertices, 0, n_vertices, 0, t, active, marked, out_state)
     for _ in range(COMPLICATING_ROUNDS):
         if (
-            mark_complicating_faces(
-                t,
-                points,
-                complete,
-                local_to_global,
-                global_to_local,
-                hole_next,
-                vertices,
-                0,
-                n_vertices,
-                marked,
-            )
+            mark_complicating_faces(t, points, complete, hole_next, vertices, 0, n_vertices, marked)
             == 0
         ):
             break
@@ -473,8 +447,6 @@ def start_candidate_group(
 def mark_candidate_group(
     points: wp.array[wp.vec3],
     complete: wp.array[wp.int32],
-    local_to_global: wp.array[wp.int32],
-    global_to_local: wp.array[wp.int32],
     hole_next: wp.array[wp.int32],
     vertices: wp.array[wp.int32],
     first_vertex: wp.int32,
@@ -487,16 +459,7 @@ def mark_candidate_group(
     # dim=1. A round's complicating faces at the group's vertices, their count in
     # ``out_counts[group]``.
     out_counts[group] = mark_complicating_faces(
-        t,
-        points,
-        complete,
-        local_to_global,
-        global_to_local,
-        hole_next,
-        vertices,
-        first_vertex,
-        end_vertex,
-        marked,
+        t, points, complete, hole_next, vertices, first_vertex, end_vertex, marked
     )
 
 
