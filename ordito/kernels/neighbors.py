@@ -13,6 +13,7 @@ from ordito.kernels.array import (
     map_probe,
     map_probe_single,
     ordered_item,
+    row_chunk_entries,
     walk_item,
 )
 from ordito.kernels.halfedge import halfedge_endpoints
@@ -2076,17 +2077,54 @@ def edge_path_queued_key(vertex: wp.int32) -> wp.int32:
 
 
 @wp.func
-def edge_path_hash_find(table: wp.array[wp.vec2i], vertex: wp.int32) -> tuple[wp.int32, wp.vec2i]:
-    # The slot holding ``vertex``, queued or not, or the empty slot (key ``-1``) where it would go,
-    # and that slot's entry.
+def edge_path_relax(
+    neighbor: wp.int32,
+    reach: wp.float32,
+    radius: wp.float32,
+    home: wp.int32,
+    entry: wp.vec2i,
+    head: wp.int32,
+    row: wp.array[wp.int32],
+    pending: wp.array[wp.int32],
+    table: wp.array[wp.vec2i],
+    queued: wp.int32,
+    count: wp.int32,
+) -> tuple[wp.int32, wp.int32, wp.bool]:
+    # One edge of the walk of ``query_edge_path_ball_collect``: a path of length ``reach`` to
+    # ``neighbor``, whose probe starts at slot ``home``, read as ``entry`` with the row's other
+    # entries. Returns the updated ``(queued, count)`` and whether the row had no room for it.
+    if reach > radius:
+        return queued, count, wp.bool(False)
     mask = table.shape[0] - 1
-    queued = edge_path_queued_key(vertex)
-    slot = kernel_grouping.hash_slot(vertex, mask)
-    entry = table[slot]
-    while entry[0] != vertex and entry[0] != queued and entry[0] != wp.int32(-1):
-        slot = kernel_grouping.next_slot(slot, mask)
-        entry = table[slot]
-    return slot, entry
+    capacity = row.shape[0]
+    waiting = edge_path_queued_key(neighbor)
+    slot = home
+    found = entry
+    while found[0] != neighbor and found[0] != waiting:
+        if found[0] == wp.int32(-1):
+            # An edge relaxed since ``entry`` was read may have taken the empty slot.
+            found = table[slot]
+            if found[0] == wp.int32(-1):
+                break
+        else:
+            slot = kernel_grouping.next_slot(slot, mask)
+            found = table[slot]
+    push = wp.bool(True)
+    if found[0] != wp.int32(-1):
+        if reach >= wp.cast(found[1], wp.float32):
+            return queued, count, wp.bool(False)
+        push = found[0] == neighbor
+    elif count < capacity:
+        row[count] = neighbor
+        count += wp.int32(1)
+    else:
+        return queued, count, wp.bool(True)
+    table[slot] = wp.vec2i(waiting, wp.cast(reach, wp.int32))
+    if push:
+        tail = head + queued
+        pending[wp.where(tail >= capacity, tail - capacity, tail)] = slot
+        queued += wp.int32(1)
+    return queued, count, wp.bool(False)
 
 
 @wp.kernel
@@ -2117,17 +2155,24 @@ def query_edge_path_ball_collect(
     # ``table`` is an open-addressing table of ``(key, distance bits)`` pairs, so one read answers a
     # probe: the key is the vertex, or ``edge_path_queued_key`` of it while the vertex waits in
     # ``pending``, a ring of table slots (a vertex is queued at most once at a time, so the ring
-    # never holds more than the row). Every relaxation probes, and on the meshes measured each ball
-    # vertex is expanded once, so the probe's dependent reads are the walk's cost. ``table`` arrives
-    # with every key ``-1`` and is left so. A ball past the row's capacity keeps its
-    # first-discovered vertices and adds one to ``out_overflow``.
+    # never holds more than the row). Every relaxation probes, so the probe's dependent reads are
+    # the walk's cost, and a row is taken four entries a step (``array.row_chunk_entries``) with
+    # each entry's position and first probe read together: 0.77-0.95x an entry a step on CUDA, par
+    # on the CPU. Homing 4, 8 or 16 consecutive vertices in one cache line lost up to 2.6x: the
+    # runs of taken slots grow faster than the lines read fall.
+    #
+    # ``table`` arrives with every key ``-1``. A ball past the row's capacity keeps its
+    # first-discovered vertices and adds one to ``out_overflow``. The walk stops at the first vertex
+    # it has no room for, since the row is final from there on: on ``dragon`` at 3 % of its diagonal
+    # nearly every ball is clipped, and correcting the distances of a full row was 30 % of the call.
     t = wp.int32(wp.tid())
     i = chunk_start + t
     row = rows[t]
     pending = pending_pool[t]
     table = table_pool[t]
     capacity = row.shape[0]
-    home, _vacant = edge_path_hash_find(table, i)
+    mask = table.shape[0] - 1
+    home = kernel_grouping.hash_slot(i, mask)
     table[home] = wp.vec2i(edge_path_queued_key(i), wp.cast(wp.float32(0.0), wp.int32))
     row[0] = i
     pending[0] = home
@@ -2135,7 +2180,7 @@ def query_edge_path_ball_collect(
     queued = wp.int32(1)
     count = wp.int32(1)
     clipped = wp.bool(False)
-    while queued > 0:
+    while queued > 0 and not clipped:
         popped = pending[head]
         head = wp.where(head + 1 == capacity, wp.int32(0), head + 1)
         queued -= wp.int32(1)
@@ -2144,28 +2189,44 @@ def query_edge_path_ball_collect(
         table[popped] = wp.vec2i(source, entry[1])
         distance = wp.cast(entry[1], wp.float32)
         origin = positions[source]
-        for k in range(adj_offsets[source], adj_offsets[source + 1]):
-            neighbor = adj_columns[k]
-            reach = distance + wp.length(positions[neighbor] - origin)
-            if reach > radius:
-                continue
-            slot, found = edge_path_hash_find(table, neighbor)
-            push = wp.bool(False)
-            if found[0] != wp.int32(-1):
-                if reach < wp.cast(found[1], wp.float32):
-                    push = found[0] == neighbor
-                    table[slot] = wp.vec2i(edge_path_queued_key(neighbor), wp.cast(reach, wp.int32))
-            elif count < capacity:
-                row[count] = neighbor
-                count += wp.int32(1)
-                push = wp.bool(True)
-                table[slot] = wp.vec2i(edge_path_queued_key(neighbor), wp.cast(reach, wp.int32))
-            else:
-                clipped = wp.bool(True)
-            if push:
-                tail = head + queued
-                pending[wp.where(tail >= capacity, tail - capacity, tail)] = slot
-                queued += wp.int32(1)
+        end = adj_offsets[source + 1]
+        for k in range(adj_offsets[source], end, 4):
+            ring = row_chunk_entries(adj_columns, k, end)
+            p0 = positions[ring[0]]
+            p1 = positions[ring[1]]
+            p2 = positions[ring[2]]
+            p3 = positions[ring[3]]
+            homes = wp.vec4i(
+                kernel_grouping.hash_slot(ring[0], mask),
+                kernel_grouping.hash_slot(ring[1], mask),
+                kernel_grouping.hash_slot(ring[2], mask),
+                kernel_grouping.hash_slot(ring[3], mask),
+            )
+            e0 = table[homes[0]]
+            e1 = table[homes[1]]
+            e2 = table[homes[2]]
+            e3 = table[homes[3]]
+            queued, count, clipped = edge_path_relax(
+                ring[0], distance + wp.length(p0 - origin), radius, homes[0], e0,
+                head, row, pending, table, queued, count,
+            )  # fmt: skip
+            if k + 1 < end and not clipped:
+                queued, count, clipped = edge_path_relax(
+                    ring[1], distance + wp.length(p1 - origin), radius, homes[1], e1,
+                    head, row, pending, table, queued, count,
+                )  # fmt: skip
+            if k + 2 < end and not clipped:
+                queued, count, clipped = edge_path_relax(
+                    ring[2], distance + wp.length(p2 - origin), radius, homes[2], e2,
+                    head, row, pending, table, queued, count,
+                )  # fmt: skip
+            if k + 3 < end and not clipped:
+                queued, count, clipped = edge_path_relax(
+                    ring[3], distance + wp.length(p3 - origin), radius, homes[3], e3,
+                    head, row, pending, table, queued, count,
+                )  # fmt: skip
+            if clipped:
+                break
     if clipped:
         wp.atomic_add(out_overflow, 0, 1)
     out_counts[i] = count

@@ -107,7 +107,9 @@ _GEODESIC_BALL_CHUNK = 1 << 16
 # Sources per edge-path ball launch. Each source's scratch (its row, a queue of table slots, and a
 # table of vertex and distance pairs twice the row's capacity) is about twice the breadth-first
 # walk's, and the walk ran fastest at half ``_GEODESIC_BALL_CHUNK``'s count: against ``1 << 14``,
-# 0.85x on a 164 k-vertex sphere and 0.64x on dragon; ``1 << 16`` lost 1.14x on the sphere.
+# 0.85x on a 164 k-vertex sphere and 0.64x on dragon; ``1 << 16`` lost 1.14x on the sphere. With
+# rows read four entries a step ``1 << 14`` still loses (1.25x on dragon) and so does ``1 << 16``
+# (1.23x), though it wins on a cloud of small balls (0.75x on bunny).
 _EDGE_PATH_BALL_CHUNK = 1 << 15
 # Entries the packed ``geodesic_ball`` list can hold: its offsets are ``int32``.
 _PACKED_ENTRIES_MAX = 2**31 - 1

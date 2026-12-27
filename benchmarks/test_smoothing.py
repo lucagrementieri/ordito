@@ -1329,8 +1329,10 @@ def test_relax_approx_meshlib(bench_case: BenchCase) -> None:
     is now the gap. The walk expands each ball vertex once (counted: one pop a vertex, six probes),
     so its cost is the probe: one read of a ``(vertex, distance)`` table entry, where a key table, a
     rank table and a distance row took three dependent reads (0.68x walk), and a memset of the
-    table per chunk instead of probing every key again to clear it (0.88x call). Chunk re-swept
-    after both: ``2**15`` sources a launch (``neighbors._EDGE_PATH_BALL_CHUNK``).
+    table per chunk instead of probing every key again to clear it (0.88x call). Rows taken four
+    entries a step, and a walk that stops once its row is full (most balls on ``dragon`` are
+    clipped), took the call to 0.64x there and 0.85x on ``bunny``. Chunk re-swept after each:
+    ``2**15`` sources a launch (``neighbors._EDGE_PATH_BALL_CHUNK``).
     """
     skip_larger_than(
         bench_case,

@@ -23,13 +23,14 @@ import trimesh as tm
 import warp as wp
 from meshlib import mrmeshpy as mm
 from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import dijkstra
+from scipy.sparse.csgraph import breadth_first_order, dijkstra
 from scipy.spatial import KDTree
 
 import ordito as od
 import ordito.typing as odt
 from ordito import _common, _launch
 from ordito.kernels import neighbors as kernel_neighbors
+from ordito.kernels.algorithms import bfs as kernel_bfs
 from tests.conversions import (
     meshlib_indices_to_numpy,
     meshlib_scalars_to_numpy,
@@ -2522,6 +2523,43 @@ def test_edge_path_ball_walk_matches_scipy(device: str, monkeypatch: pytest.Monk
                 sizes.append(len(ball_np))
         assert len(sizes) == n
         assert min(sizes) < max(sizes)
+
+
+def test_edge_path_ball_walk_clips_to_the_first_discovered(device: str) -> None:
+    """
+    Class A on each clipped row, entry for entry, against SciPy's breadth-first order.
+
+    With a radius no path of the mesh exceeds, distances decide nothing and the walk discovers
+    vertices breadth first, each row's neighbours in ascending order, which is
+    ``scipy.sparse.csgraph.breadth_first_order`` over a CSR with sorted columns. Every ball is
+    clipped at the row's capacity, so a row is that order's first ``PER_SOURCE_MAX_NEIGHBORS``
+    entries, and the walk warns with the number of clipped balls.
+    """
+    mesh_tm = tm.creation.icosphere(subdivisions=4)
+    vertices_wp, faces_wp = numpy_to_warp(
+        np.asarray(mesh_tm.vertices), np.asarray(mesh_tm.faces, dtype=np.int32).reshape(-1), device
+    )
+    n = len(mesh_tm.vertices)
+    capacity = kernel_bfs.PER_SOURCE_MAX_NEIGHBORS
+    assert n > capacity
+    edges = mesh_tm.edges_unique
+    graph = coo_matrix(
+        (
+            np.ones(2 * len(edges)),
+            (np.r_[edges[:, 0], edges[:, 1]], np.r_[edges[:, 1], edges[:, 0]]),
+        ),
+        shape=(n, n),
+    ).tocsr()
+    graph.sort_indices()
+    walk = od.neighbors.EdgePathBallWalk(faces_wp, n, 100.0)
+    with pytest.warns(UserWarning, match=f"{n} of {n} edge-path balls exceeded"):
+        ((start, m),) = list(walk.chunks(vertices_wp))
+    assert (start, m) == (0, n)
+    assert np.array_equal(walk.counts.numpy(), np.full(n, capacity))
+    rows_np = walk.rows.numpy()
+    for source in range(0, n, 97):
+        order = breadth_first_order(graph, source, return_predecessors=False)
+        assert np.array_equal(rows_np[source], order[:capacity]), f"source {source}"
 
 
 @pytest.mark.parametrize("backend", ["bvh", "hashgrid"])
