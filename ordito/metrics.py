@@ -42,6 +42,7 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    closest_face_seeds,
     prefers_tiled_reduction,
     read_array,
     read_values,
@@ -1512,12 +1513,16 @@ def _closest_both_ways(
             mesh_a = wp.Mesh(points=vertices_a, indices=faces_a)
         second_mesh, second_points = mesh_a, vertices_b
         n_rows += vertices_b.size
+    first = (mesh_b, vertices_a, order_a)
+    seeds = closest_face_seeds(
+        first, None if single_directional else (second_mesh, second_points, order_b)
+    )
     distances = odt.empty_1d(n_rows, wp.float32, device=device)
     faces = odt.empty_1d(n_rows, wp.int32, device=device)
     _launch.launch(
         kernel_proximity.closest_faces_both_ways,
         dim=n_rows,
-        inputs=[mesh_b.id, vertices_a, second_mesh.id, second_points, order_a, order_b],
+        inputs=[mesh_b.id, vertices_a, second_mesh.id, second_points, order_a, order_b, seeds],
         outputs=[distances, faces],
         device=device,
     )

@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `metrics`' mesh distances (`chamfer_*`, `hausdorff_*`) and `proximity.closest_point_on_mesh` on a
+  CUDA device take about a fifth less time from four million query points, when the points are not
+  already on the surface. The answers are unchanged.
 - `graph.shortest_path_envelope` on a CUDA device relaxes only the parts of a large graph (a
   million nodes and more) that still move: a distance over a 14 M-vertex scan takes an eighth of
   the time. The answer is unchanged.

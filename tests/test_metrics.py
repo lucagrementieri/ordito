@@ -186,7 +186,8 @@ def test_chamfer_distances_do_not_depend_on_the_search_order(
 
     The searches answer each query on its own, so the order ``_common.search_order`` hands them
     (here forced by dropping its gates, on queries scattered by construction: a sampled cloud and
-    a scrambled mesh) must change no bit, in either direction or in the one-launch pair forms. The
+    a scrambled mesh) must change no bit, in either direction or in the one-launch pair forms; nor
+    must the seeds a large mesh-to-mesh or cloud-to-mesh search bounds its queries by. The
     index-order results carry the library comparisons above; the spy asserts the ordered arm ran.
     """
     sphere_tm, sphere_wp = sphere_irregular
@@ -234,6 +235,10 @@ def test_chamfer_distances_do_not_depend_on_the_search_order(
     for index_np, hilbert_np in zip(index_order, hilbert, strict=True):
         assert np.ptp(index_np) > 1e-3
         assert np.array_equal(index_np, hilbert_np)
+    # And bounded by seeds, as a CUDA call past the gate is (``_common.closest_face_seeds``).
+    monkeypatch.setattr(_common, "CLOSEST_FACE_SEED_MIN_QUERIES_CUDA", 0)
+    for index_np, seeded_np in zip(index_order, distances(), strict=True):
+        assert np.array_equal(index_np, seeded_np)
 
 
 @pytest.mark.parametrize("reduction", ["mean", "sum"])

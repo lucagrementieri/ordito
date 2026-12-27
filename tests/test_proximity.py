@@ -353,6 +353,86 @@ def test_closest_point_on_mesh_matches_references(
     assert np.allclose(closest_np, closest_pv, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("max_dist", [None, 0.05], ids=["unbounded", "bounded"])
+@pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular"])
+def test_closest_point_on_mesh_seeded_is_the_unseeded_answer(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_name: str,
+    max_dist: float | None,
+) -> None:
+    """
+    Ordito against ordito: the seeded launch of a large call answers as the plain one, bit for bit.
+
+    A CUDA call past ``_common.CLOSEST_FACE_SEED_MIN_QUERIES_CUDA`` bounds each query by the
+    closest face of one before it (``kernels/proximity.seed_bound``). The queries mix points on
+    the surface, whose bound is mostly rounding, with points all over the box; the count is not a
+    multiple of the seed stride, so the last run is short. A bound below the true distance makes
+    the query search again, so what this excludes is a seed read from the wrong run or side taken
+    for an answer, and a miss of the seed (``max_dist``) taken for a bound.
+    """
+    _, mesh_wp = request.getfixturevalue(mesh_name)
+    device = mesh_wp.device
+    vertices_np = mesh_wp.points.numpy()
+    rng = np.random.default_rng(7)
+    box_np = rng.uniform(vertices_np.min(axis=0), vertices_np.max(axis=0), (1001, 3))
+    points_wp = points_to_warp(np.concatenate([vertices_np, box_np]), device)
+    assert points_wp.size % kernel_proximity.CLOSEST_FACE_SEED_STRIDE != 0
+
+    def answer() -> list[np.ndarray]:
+        arrays = od.proximity.closest_point_on_mesh(
+            mesh_wp.points,
+            mesh_wp.indices,
+            points_wp,
+            max_dist=max_dist,
+            mesh=mesh_wp,
+            return_barycentric=True,
+        )
+        return [array.numpy() for array in arrays]
+
+    plain = answer()
+    assert (plain[2] < 0).any() == (max_dist is not None)
+    monkeypatch.setattr(_common, "CLOSEST_FACE_SEED_MIN_QUERIES_CUDA", 0)
+    seeds_wp = _common.closest_face_seeds((mesh_wp, points_wp, None))
+    assert (seeds_wp is not None) == wp.get_device(device).is_cuda
+    for seeded, expected in zip(answer(), plain, strict=True):
+        assert np.array_equal(seeded, expected)
+
+
+@pytest.mark.parametrize("ordered", [False, True], ids=["index", "ordered"])
+def test_closest_face_seeds_are_each_runs_first_answer(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh],
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
+    monkeypatch: pytest.MonkeyPatch,
+    ordered: bool,
+) -> None:
+    """
+    Ordito against ordito: seed ``s`` is the closest face of its run's first query, on both sides.
+
+    ``closest_faces_both_ways`` finds a run's seed by ``seed_slot``, and a wrong slot only costs
+    time, never an answer: this is the test that sees one.
+    """
+    mesh_a, mesh_b = saddle_graded[1], sphere_irregular[1]
+    if not wp.get_device(mesh_a.device).is_cuda:
+        pytest.skip("the CPU takes no seeds")
+    monkeypatch.setattr(_common, "CLOSEST_FACE_SEED_MIN_QUERIES_CUDA", 0)
+    stride = kernel_proximity.CLOSEST_FACE_SEED_STRIDE
+    assert mesh_a.points.size % stride != 0
+    expected: list[NDArray[np.int32]] = []
+    sides: list[tuple[wp.Mesh, wp.array[wp.vec3], wp.array[wp.int32] | None]] = []
+    for mesh, queries in ((mesh_b, mesh_a.points), (mesh_a, mesh_b.points)):
+        faces_wp = od.proximity.closest_point_on_mesh(
+            mesh.points, mesh.indices, queries, mesh=mesh
+        )[2]
+        order = _common.space_filling_order(queries) if ordered else None
+        first = np.arange(0, queries.size, stride)
+        expected.append(faces_wp.numpy()[first if order is None else order.numpy()[first]])
+        sides.append((mesh, queries, order))
+    seeds_wp = _common.closest_face_seeds(sides[0], sides[1])
+    assert seeds_wp is not None
+    assert np.array_equal(seeds_wp.numpy(), np.concatenate(expected))
+
+
 def test_closest_point_on_mesh_ambiguous_edge(device: str) -> None:
     """
     Class B: at an exact tie, the *distance* is the answer and the winning face is not.

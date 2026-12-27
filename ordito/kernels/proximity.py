@@ -133,23 +133,82 @@ def closest_point_query(
 
 
 @wp.func
-def closest_point_query_within(
+def closest_point_query_within_barycentric(
     mesh_id: wp.uint64, p: wp.vec3, bound: wp.float32, max_dist: wp.float32
-) -> tuple[wp.vec3, wp.float32, wp.int32]:
-    # ``closest_point_query`` at ``max_dist``, asked first within ``bound``: the caller's estimate
-    # of the distance (a surface point known to be that near, with slack for a box distance
-    # rounding above a face distance). Warp seeds its pruning with the bound, so a far sibling the
-    # nearest-first descent would push and re-test later is never pushed. A hit is the unbounded
-    # query's answer bit for bit (pruning skips only nodes farther than the running best, and the
-    # visit order does not depend on it); a miss asks again at ``max_dist``.
+) -> tuple[wp.vec3, wp.float32, wp.int32, wp.vec3]:
+    # ``closest_point_query_barycentric`` at ``max_dist``, asked first within ``bound``: the
+    # caller's estimate of the distance (a surface point known to be that near, with slack for a
+    # box distance rounding above a face distance). Warp seeds its pruning with the bound, so a far
+    # sibling the nearest-first descent would push and re-test later is never pushed. A hit is the
+    # unbounded query's answer bit for bit (pruning skips only nodes farther than the running best,
+    # and the visit order does not depend on it); a miss asks again at ``max_dist``.
     closest = p
     distance = max_dist
     face = wp.int32(-1)
+    weights = wp.vec3(0.0, 0.0, 0.0)
     if bound < max_dist:
-        closest, distance, face = closest_point_query(mesh_id, p, bound)
+        closest, distance, face, weights = closest_point_query_barycentric(mesh_id, p, bound)
     if face < 0:
-        closest, distance, face = closest_point_query(mesh_id, p, max_dist)
+        closest, distance, face, weights = closest_point_query_barycentric(mesh_id, p, max_dist)
+    return closest, distance, face, weights
+
+
+@wp.func
+def closest_point_query_within(
+    mesh_id: wp.uint64, p: wp.vec3, bound: wp.float32, max_dist: wp.float32
+) -> tuple[wp.vec3, wp.float32, wp.int32]:
+    # ``closest_point_query_within_barycentric`` without the weights.
+    closest, distance, face, _weights = closest_point_query_within_barycentric(
+        mesh_id, p, bound, max_dist
+    )
     return closest, distance, face
+
+
+# One query in this many, in search order, is answered first and seeds the bound of the others in
+# its run (``closest_face_seeds``, ``_common.closest_face_seeds``).
+#
+# 2026-12-27, CUDA, the query launches alone, seeded / plain, a mesh against its copy: 5 % of the
+# diagonal off, lucy 0.79x (547 -> 432 ms a direction), dragon subdivided to 7.0 M vertices 0.84x,
+# to 1.7 M 1.09x, dragon 1.31x; 1 % off, lucy 0.98x; a copy 1e-3 of the diagonal off, lucy 1.07x
+# (59 -> 63 ms); 4 M queries uniform in the box 0.78-0.86x at every mesh size, 1 M 0.92-1.13x. The
+# ceiling, each query bounded by its own answer, is 0.67-0.89x: a seed is worth a launch only where
+# the search is long, hence the gate. Strides of 32 and 128 are at par with 64. Declined as the
+# seed: the neighbour's distance plus the step to it, 0.92x on lucy at best; a bound carried from
+# query to query in one thread, 1.11-1.44x on lucy. The CPU is at 0.97-1.06x either way.
+CLOSEST_FACE_SEED_STRIDE = 64
+
+# Slack of a seed's bound: relative, and in units of the largest coordinate's rounding. Without the
+# second up to 7 queries in 10 000 missed their bound and searched twice; with it none did.
+_SEED_SLACK = wp.float32(1.0001)
+_SEED_SLACK_COORDINATE = wp.float32(4.8e-7)
+
+
+@wp.func
+def seed_bound(
+    mesh_id: wp.uint64, seeds: wp.array[wp.int32], slot: wp.int32, p: wp.vec3
+) -> wp.float32:
+    # An upper bound on ``p``'s distance to the mesh: its distance to a point of the seed face,
+    # with slack; infinite when there is no seed. Any point of the face bounds the answer, so the
+    # nearest one is only approximated: the plane's barycentric projection, clamped into the face.
+    if seeds.shape[0] == 0:
+        return wp.float32(wp.inf)
+    face = seeds[slot]
+    if face < 0:
+        return wp.float32(wp.inf)
+    a = wp.mesh_get_point(mesh_id, 3 * face)
+    ab = wp.mesh_get_point(mesh_id, 3 * face + 1) - a
+    ac = wp.mesh_get_point(mesh_id, 3 * face + 2) - a
+    ap = p - a
+    d_bb = wp.dot(ab, ab)
+    d_bc = wp.dot(ab, ac)
+    d_cc = wp.dot(ac, ac)
+    d_b = wp.dot(ab, ap)
+    d_c = wp.dot(ac, ap)
+    determinant = wp.max(d_bb * d_cc - d_bc * d_bc, wp.float32(1e-30))
+    v = wp.clamp((d_cc * d_b - d_bc * d_c) / determinant, 0.0, 1.0)
+    w = wp.clamp((d_bb * d_c - d_bc * d_b) / determinant, 0.0, 1.0)
+    offset = ap - (ab * v + ac * w) / wp.max(v + w, 1.0)
+    return wp.length(offset) * _SEED_SLACK + wp.max(wp.abs(p)) * _SEED_SLACK_COORDINATE
 
 
 @wp.func
@@ -369,20 +428,85 @@ def closest_point_on_mesh(
     points: wp.array[wp.vec3],
     max_dist: wp.float32,
     order: wp.array[wp.int32],
+    seeds: wp.array[wp.int32],
     out_closest: wp.array[wp.vec3],
     out_distance: wp.array[wp.float32],
     out_face: wp.array[wp.int32],
     out_barycentric: wp.array[wp.vec3],
 ) -> None:
-    # Thread ``t`` answers point ``order[t]`` (``_common.search_order``; point ``t`` without one).
+    # Thread ``t`` answers point ``order[t]`` (``_common.search_order``; point ``t`` without one),
+    # within the bound of its run's seed (``closest_face_seeds``) when ``seeds`` has any.
     # ``out_barycentric`` is written only when it holds a row per point (``None`` otherwise).
-    i = ordered_item(order, wp.int32(wp.tid()))
-    closest, distance, face, weights = closest_point_query_barycentric(mesh_id, points[i], max_dist)
+    tid = wp.int32(wp.tid())
+    i = ordered_item(order, tid)
+    p = points[i]
+    bound = seed_bound(mesh_id, seeds, tid // CLOSEST_FACE_SEED_STRIDE, p)
+    closest, distance, face, weights = closest_point_query_within_barycentric(
+        mesh_id, p, bound, max_dist
+    )
     out_closest[i] = closest
     out_distance[i] = distance
     out_face[i] = face
     if out_barycentric.shape[0] > 0:
         out_barycentric[i] = weights
+
+
+@wp.func
+def pair_query(
+    first_mesh: wp.uint64,
+    first_points: wp.array[wp.vec3],
+    second_mesh: wp.uint64,
+    second_points: wp.array[wp.vec3],
+    first_order: wp.array[wp.int32],
+    second_order: wp.array[wp.int32],
+    item: wp.int32,
+) -> tuple[wp.uint64, wp.vec3, wp.int32]:
+    # Item ``item`` of a pair's concatenated queries, as ``(mesh, point, row)``: an item below
+    # ``first_points``' length queries ``first_mesh`` and the rest query ``second_mesh``, each side
+    # in its ``_common.search_order`` (index order for ``None``).
+    n_first = first_points.shape[0]
+    if item < n_first:
+        row = ordered_item(first_order, item)
+        return first_mesh, first_points[row], row
+    i = ordered_item(second_order, item - n_first)
+    return second_mesh, second_points[i], n_first + i
+
+
+@wp.func
+def seed_slot(n_first: wp.int32, item: wp.int32) -> wp.int32:
+    # The slot of ``closest_face_seeds`` seeding item ``item`` of ``pair_query``: the second side's
+    # runs start at its own first item, after the first side's.
+    if item < n_first:
+        return item // CLOSEST_FACE_SEED_STRIDE
+    first_seeds = (n_first + CLOSEST_FACE_SEED_STRIDE - 1) // CLOSEST_FACE_SEED_STRIDE
+    return first_seeds + (item - n_first) // CLOSEST_FACE_SEED_STRIDE
+
+
+@wp.kernel
+def closest_face_seeds(
+    first_mesh: wp.uint64,
+    first_points: wp.array[wp.vec3],
+    second_mesh: wp.uint64,
+    second_points: wp.array[wp.vec3],
+    first_order: wp.array[wp.int32],
+    second_order: wp.array[wp.int32],
+    max_dist: wp.float32,
+    out_face: wp.array[wp.int32],
+) -> None:
+    # The closest face of each ``CLOSEST_FACE_SEED_STRIDE``-th query of each side of ``pair_query``,
+    # the first side's seeds before the second's: what ``seed_bound`` bounds the other queries of
+    # the run by. A launch over the first side's seeds alone never reads the second.
+    tid = wp.int32(wp.tid())
+    n_first = first_points.shape[0]
+    first_seeds = seed_slot(n_first, n_first)
+    item = tid * CLOSEST_FACE_SEED_STRIDE
+    if tid >= first_seeds:
+        item = n_first + (tid - first_seeds) * CLOSEST_FACE_SEED_STRIDE
+    mesh_id, p, _row = pair_query(
+        first_mesh, first_points, second_mesh, second_points, first_order, second_order, item
+    )
+    _closest, _distance, face = closest_point_query(mesh_id, p, max_dist)
+    out_face[tid] = face
 
 
 @wp.kernel
@@ -393,15 +517,15 @@ def closest_faces_both_ways(
     second_points: wp.array[wp.vec3],
     first_order: wp.array[wp.int32],
     second_order: wp.array[wp.int32],
+    seeds: wp.array[wp.int32],
     out_distance: wp.array[wp.float32],
     out_face: wp.array[wp.int32],
 ) -> None:
     # Two unbounded ``closest_point_on_mesh`` queries in one launch, for a pair of meshes measured
-    # against each other (``metrics``' mesh-to-mesh distances): thread ``t`` below
-    # ``first_points``' length queries ``first_mesh`` and the rest query ``second_mesh``, writing
-    # one concatenated row of distances and closest faces, each side's queries taken in its
-    # ``_common.search_order`` (index order for ``None``). The closest point itself is not stored;
-    # the query is ``closest_point_query``'s, so the values are ``closest_point_on_mesh``'s.
+    # against each other (``metrics``' mesh-to-mesh distances): thread ``t`` answers item ``t`` of
+    # ``pair_query``, writing one concatenated row of distances and closest faces. The closest
+    # point itself is not stored; the values are ``closest_point_on_mesh``'s, bounded by a seed
+    # (``closest_face_seeds``) as there when ``seeds`` has any.
     #
     # Declined (2026-11-09, CUDA, the benchmark pair of a mesh and its copy 5 % of the diagonal
     # off, build plus query against the default LBVH at its default leaf): leaf size 1, 0.90-0.93x
@@ -412,19 +536,11 @@ def closest_faces_both_ways(
     # 0.85-0.88x on sphere_small but 0.99-1.18x from bunny_decimated up, a size gate and a second
     # module build for the smallest meshes alone.
     tid = wp.int32(wp.tid())
-    n_first = first_points.shape[0]
-    mesh_id = first_mesh
-    p = wp.vec3()
-    row = wp.int32(0)
-    if tid < n_first:
-        row = ordered_item(first_order, tid)
-        p = first_points[row]
-    else:
-        mesh_id = second_mesh
-        i = ordered_item(second_order, tid - n_first)
-        p = second_points[i]
-        row = n_first + i
-    _closest, distance, face = closest_point_query(mesh_id, p, wp.float32(wp.inf))
+    mesh_id, p, row = pair_query(
+        first_mesh, first_points, second_mesh, second_points, first_order, second_order, tid
+    )
+    bound = seed_bound(mesh_id, seeds, seed_slot(first_points.shape[0], tid), p)
+    _closest, distance, face = closest_point_query_within(mesh_id, p, bound, wp.float32(wp.inf))
     out_distance[row] = distance
     out_face[row] = face
 

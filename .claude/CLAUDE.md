@@ -946,7 +946,7 @@ the helper or site named before building anything similar.
   lost (the chunks run serially).
 - A relaxation to a fixpoint takes block rounds only over spatial patches (`_common.hilbert_point_order`).
 - An exact maximum over a box query prunes the candidates that cannot raise it (`kernels/polyline.ec_tree_ear_cost`).
-- **Tree searches take scattered queries in Hilbert order** (`_common.search_order`, `kernels/array.ordered_item`) from 2^18 queries (2^16 when the sampled test finds them scrambled); answers unchanged. Rays take it only when their origins sit on the surface; declined in `ray`.
+- **Tree searches take scattered queries in Hilbert order** (`_common.search_order`, `kernels/array.ordered_item`) from 2^18 queries (2^16 when the sampled test finds them scrambled); answers unchanged. A closest-face launch of 2^22 queries is also seeded with every 64th query's face (`_common.closest_face_seeds`, 0.80x on `lucy`; a loss on smaller ones). Rays take it only when their origins sit on the surface; declined in `ray`.
 - A CPU skip in front of a few atomics commits a selected zero instead (select, never multiply by a 0/1 weight).
 
 **Solvers and sweeps**
@@ -1000,8 +1000,6 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
 - **The factored triangular solve's gather pass** (2026-12-03): folding `forward_gather` into
   `forward_rows` was estimated at 3-4 % of an `arap_parametrization` call (the solve runs every
   step) and not tried. The orthlyml brief's sweep is in `reference/component-status.md`.
-- **Mesh-to-mesh metrics from a neighbour's bound** (2026-12-27; approved): seeding a closest-face
-  query from its neighbour's answer (`lucy` 1.34 s; may name another of several equally near faces).
 - **Large-scan rows the 2026-12 sweep did not reach** (`lucy`, CUDA): `triangulate_point_cloud`
   0.40-0.58 s, `max_tangent_sphere_reach` 0.53 s, `thickness` interior 0.42 s, `simplify` 0.33 s
   (`sphere_large`), `local_triangulation` 0.30 s, `offset_mesh` 0.22-0.26 s.

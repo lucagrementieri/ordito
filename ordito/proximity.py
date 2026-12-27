@@ -39,6 +39,7 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    closest_face_seeds,
     offsets_buffer,
     prefers_tiled_reduction,
     read_values,
@@ -301,6 +302,7 @@ def closest_point_on_mesh(
     if max_dist is None:
         max_dist = math.inf
 
+    seeds = closest_face_seeds((mesh, points, order), max_dist=max_dist)
     out_closest = _launch.empty(m, dtype=wp.vec3, device=device)
     out_distance = _launch.empty(m, dtype=wp.float32, device=device)
     out_face = _launch.empty(m, dtype=wp.int32, device=device)
@@ -313,6 +315,7 @@ def closest_point_on_mesh(
             points,
             wp.float32(max_dist),
             order,
+            seeds,
             out_closest,
             out_distance,
             out_face,

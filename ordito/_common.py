@@ -1118,6 +1118,60 @@ def search_order(
     return space_filling_order(queries)
 
 
+# Queries from which a closest-face launch on CUDA is worth seeding (``closest_face_seeds``); the
+# ratios are at ``kernels/proximity.CLOSEST_FACE_SEED_STRIDE``. Never on the CPU, where it is at
+# par.
+CLOSEST_FACE_SEED_MIN_QUERIES_CUDA = 1 << 22
+
+
+def closest_face_seeds(
+    first: tuple[wp.Mesh, wp.array[wp.vec3], wp.array[wp.int32] | None],
+    second: tuple[wp.Mesh, wp.array[wp.vec3], wp.array[wp.int32] | None] | None = None,
+    max_dist: float = math.inf,
+) -> wp.array[wp.int32] | None:
+    """
+    Return the closest faces a large closest-face launch bounds its queries by, or ``None``.
+
+    Each side is ``(mesh, queries, order)``, ``order`` from
+    [`search_order`][ordito._common.search_order]. Consecutive queries in that order are close, so
+    the closest face of one is a tight bound on the distance of the others, which the search then
+    prunes with from its first node. The kernels taking the result
+    (``kernels/proximity.closest_point_on_mesh``, ``closest_faces_both_ways``) answer the same
+    without it. ``None`` below the gate, where the searches are too short to repay a launch.
+    """
+    mesh, points, order = first
+    device = points.device
+    second_mesh, second_points, second_order = first if second is None else second
+    n_second = 0 if second is None else second_points.size
+    if (
+        not wp.get_device(device).is_cuda
+        or points.size + n_second < CLOSEST_FACE_SEED_MIN_QUERIES_CUDA
+    ):
+        return None
+    # Imported on first use, so importing ``_common`` builds no proximity kernels.
+    from ordito.kernels import proximity as kernel_proximity
+
+    stride = kernel_proximity.CLOSEST_FACE_SEED_STRIDE
+    n_seeds = -(-points.size // stride) - (-n_second // stride)
+    seeds = _launch.empty(n_seeds, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_proximity.closest_face_seeds,
+        dim=n_seeds,
+        inputs=[
+            mesh.id,
+            points,
+            second_mesh.id,
+            second_points,
+            order,
+            second_order,
+            wp.float32(max_dist),
+        ],
+        outputs=[seeds],
+        device=device,
+    )
+    return seeds
+
+
 def is_scattered(points: wp.array[wp.vec3]) -> bool:
     """
     Whether consecutive ``points`` lie far apart, as in a scrambled numbering.
