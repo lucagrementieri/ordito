@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from typing import Protocol
+from functools import partial
+from typing import Literal, Protocol
 
+import igl
 import manifold3d as m3
 import numpy as np
 import pytest
@@ -25,6 +27,7 @@ from tests.conversions import (
     trimesh_to_meshlib,
     trimesh_to_pymeshlab,
     warp_empty,
+    warp_to_trimesh,
 )
 
 MeshPair = tuple[tm.Trimesh, wp.Mesh]
@@ -42,16 +45,19 @@ class Operation(Protocol):
         faces_b: wp.array[wp.int32],
         *,
         collapse_collinear: bool = True,
+        cleanup: Literal["seam", "full"] = "seam",
     ) -> WarpMesh:
         """Return the Boolean of the two meshes."""
         ...
 
 
+# Bound to ``cleanup="full"``, Manifold's own cleanup; the default's tests pass ``cleanup="seam"``.
 OPERATIONS: list[tuple[str, Operation]] = [
-    ("union", od.boolean.union),
-    ("intersection", od.boolean.intersection),
-    ("difference", od.boolean.difference),
+    ("union", partial(od.boolean.union, cleanup="full")),
+    ("intersection", partial(od.boolean.intersection, cleanup="full")),
+    ("difference", partial(od.boolean.difference, cleanup="full")),
 ]
+_CLEANUPS: list[Literal["seam", "full"]] = ["seam", "full"]
 _OPERATION_IDS = [name for name, _ in OPERATIONS]
 
 # The closed fixtures the generic comparisons sweep: genus 0 and genus 1, both with needles.
@@ -87,6 +93,17 @@ _DEGENERATE_CASES = {
     "nested": (_box([0, 0, 0], [1, 1, 1]), _box([0.2, 0.2, 0.2], [0.8, 0.8, 0.8])),
     "disjoint": (_box([0, 0, 0], [1, 1, 1]), _box([2, 2, 2], [3, 3, 3])),
 }
+
+
+def _surface_distance(source_tm: tm.Trimesh, target_tm: tm.Trimesh) -> float:
+    """Return the farthest ``source_tm``'s vertices and face centres lie from ``target_tm``."""
+    points = np.concatenate([source_tm.vertices, source_tm.triangles_center])
+    squared = igl.point_mesh_squared_distance(
+        np.asarray(points, dtype=np.float64),
+        np.asarray(target_tm.vertices, dtype=np.float64),
+        np.asarray(target_tm.faces, dtype=np.int64),
+    )[0]
+    return float(np.sqrt(np.max(squared)))
 
 
 def _m3_operation(name: str, a_m3: m3.Manifold, b_m3: m3.Manifold) -> m3.Manifold:
@@ -189,10 +206,16 @@ _EXACT_SHAPES = [*_GENERIC_MESHES, *_FLAT_SHAPES]
 @pytest.mark.parity("boolean_union", "pymeshlab")
 @pytest.mark.parity("boolean_intersection", "pymeshlab")
 @pytest.mark.parity("boolean_difference", "pymeshlab")
+@pytest.mark.parametrize("cleanup", _CLEANUPS)
 @pytest.mark.parametrize("shape", _EXACT_SHAPES)
 @pytest.mark.parametrize(("name", "operation"), OPERATIONS, ids=_OPERATION_IDS)
 def test_boolean_matches_pymeshlab(
-    request: pytest.FixtureRequest, device: str, shape: str, name: str, operation: Operation
+    request: pytest.FixtureRequest,
+    device: str,
+    shape: str,
+    name: str,
+    operation: Operation,
+    cleanup: Literal["seam", "full"],
 ) -> None:
     """
     Without the collinear collapse, the Boolean is pymeshlab's (libigl's CGAL Boolean).
@@ -219,17 +242,23 @@ def test_boolean_matches_pymeshlab(
     getattr(meshset_pml, f"generate_boolean_{name}")(first_mesh=0, second_mesh=1)
     result_pml = meshset_pml.current_mesh()
     _assert_same_exact_boolean(
-        device, operation, a_tm, b_tm, result_pml.vertex_matrix(), result_pml.face_matrix()
+        device, operation, a_tm, b_tm, result_pml.vertex_matrix(), result_pml.face_matrix(), cleanup
     )
 
 
 @pytest.mark.parity("boolean_union", "meshlib")
 @pytest.mark.parity("boolean_intersection", "meshlib")
 @pytest.mark.parity("boolean_difference", "meshlib")
+@pytest.mark.parametrize("cleanup", _CLEANUPS)
 @pytest.mark.parametrize("shape", _EXACT_SHAPES)
 @pytest.mark.parametrize(("name", "operation"), OPERATIONS, ids=_OPERATION_IDS)
 def test_boolean_matches_meshlib(
-    request: pytest.FixtureRequest, device: str, shape: str, name: str, operation: Operation
+    request: pytest.FixtureRequest,
+    device: str,
+    shape: str,
+    name: str,
+    operation: Operation,
+    cleanup: Literal["seam", "full"],
 ) -> None:
     """
     Without the collinear collapse, the Boolean is MeshLib's ``boolean``.
@@ -247,7 +276,9 @@ def test_boolean_matches_meshlib(
     result_ml = mm.boolean(trimesh_to_meshlib(a_tm), trimesh_to_meshlib(b_tm), operation_ml)
     assert result_ml.valid()
     mesh_ml = meshlib_to_trimesh(result_ml.mesh)
-    _assert_same_exact_boolean(device, operation, a_tm, b_tm, mesh_ml.vertices, mesh_ml.faces)
+    _assert_same_exact_boolean(
+        device, operation, a_tm, b_tm, mesh_ml.vertices, mesh_ml.faces, cleanup
+    )
 
 
 def _exact_operands(request: pytest.FixtureRequest, shape: str) -> tuple[tm.Trimesh, tm.Trimesh]:
@@ -267,6 +298,7 @@ def _assert_same_exact_boolean(
     b_tm: tm.Trimesh,
     vertices_ref: np.ndarray,
     faces_ref: np.ndarray,
+    cleanup: Literal["seam", "full"],
 ) -> None:
     """Assert ``operation(..., collapse_collinear=False)`` is the reference up to triangulation."""
     reference_tm = tm.Trimesh(vertices_ref, faces_ref, process=False)
@@ -276,6 +308,7 @@ def _assert_same_exact_boolean(
         *numpy_to_warp(a_tm.vertices, a_tm.faces, device),
         *numpy_to_warp(b_tm.vertices, b_tm.faces, device),
         collapse_collinear=False,
+        cleanup=cleanup,
     )
     assert_same_cut_faces(result_wp, reference_tm.vertices, reference_tm.faces, [a_tm, b_tm])
 
@@ -313,6 +346,79 @@ def test_collapse_collinear_only_changes_flat_crossings(
     assert np.isclose(od.measures.volume(*collapsed), od.measures.volume(*kept), rtol=1e-5)
 
 
+@pytest.mark.parity("boolean_union", "manifold3d")
+@pytest.mark.parity("boolean_intersection", "manifold3d")
+@pytest.mark.parity("boolean_difference", "manifold3d")
+@pytest.mark.parametrize("mesh_name", _GENERIC_MESHES)
+@pytest.mark.parametrize("name", _OPERATION_IDS)
+def test_seam_cleanup_matches_manifold3d(
+    request: pytest.FixtureRequest, mesh_name: str, name: str
+) -> None:
+    """
+    The default cleanup gives Manifold's surface on curved operands in general position.
+
+    Class B, the transform of ``test_boolean_matches_meshlib``: with no flat region and no near
+    contact, neither Manifold's cleanup nor the seam one has a vertex to remove but its own, and
+    only the triangulation of a cut face could differ.
+    """
+    mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    a_tm = float32_trimesh(mesh_tm)
+    b_tm = _moved_copy(a_tm, seed=7)
+    result_m3 = _m3_operation(name, trimesh_to_manifold3d(a_tm), trimesh_to_manifold3d(b_tm))
+    mesh_m3 = result_m3.to_mesh()
+    assert result_m3.num_tri() > 0
+    device = mesh_wp.device
+    result_wp = getattr(od.boolean, name)(
+        *numpy_to_warp(a_tm.vertices, a_tm.faces, device),
+        *numpy_to_warp(b_tm.vertices, b_tm.faces, device),
+    )
+    assert_same_cut_faces(
+        result_wp,
+        np.asarray(mesh_m3.vert_properties)[:, :3],
+        np.asarray(mesh_m3.tri_verts),
+        [a_tm, b_tm],
+    )
+
+
+@pytest.mark.parity("boolean_union", "manifold3d")
+@pytest.mark.parity("boolean_intersection", "manifold3d")
+@pytest.mark.parity("boolean_difference", "manifold3d")
+@pytest.mark.parametrize("case", [*_DEGENERATE_CASES, "cylinder", "box"])
+@pytest.mark.parametrize("name", _OPERATION_IDS)
+def test_seam_cleanup_keeps_manifold3d_surface(
+    request: pytest.FixtureRequest, device: str, case: str, name: str
+) -> None:
+    """
+    On flat and touching operands the default cleanup differs from Manifold's in vertices only.
+
+    Class C: the two-sided distance between the surfaces, the volume and watertightness. It
+    excludes a face classified on the wrong side of the other mesh, a missing or extra polygon and
+    an opened seam, not a vertex or sliver the cleanup left in: those are the point of the
+    difference. A mutation probe: ``union`` answered for ``difference`` on ``coplanar_overlap``
+    is 0.5 from the reference, against a bound of 1e-6.
+    """
+    a_tm, b_tm = (
+        _DEGENERATE_CASES[case] if case in _DEGENERATE_CASES else _exact_operands(request, case)
+    )
+    result_m3 = _m3_operation(name, trimesh_to_manifold3d(a_tm), trimesh_to_manifold3d(b_tm))
+    result_wp = getattr(od.boolean, name)(
+        *numpy_to_warp(a_tm.vertices, a_tm.faces, device),
+        *numpy_to_warp(b_tm.vertices, b_tm.faces, device),
+    )
+    if result_m3.num_tri() == 0:
+        assert result_wp[1].size == 0
+        return
+    mesh_m3 = result_m3.to_mesh()
+    result_m3_tm = tm.Trimesh(
+        np.asarray(mesh_m3.vert_properties)[:, :3], np.asarray(mesh_m3.tri_verts), process=False
+    )
+    result_tm = warp_to_trimesh(*result_wp)
+    assert result_tm.is_watertight
+    assert np.isclose(result_tm.volume, result_m3_tm.volume, rtol=1e-6, atol=1e-6)
+    assert _surface_distance(result_tm, result_m3_tm) <= 1e-6
+    assert _surface_distance(result_m3_tm, result_tm) <= 1e-6
+
+
 @pytest.mark.parity("split_by_mesh", "manifold3d")
 @pytest.mark.parametrize("case", ["spheres", "coplanar_overlap", "nested", "disjoint"])
 def test_split_by_mesh_matches_manifold3d(device: str, case: str) -> None:
@@ -331,6 +437,7 @@ def test_split_by_mesh_matches_manifold3d(device: str, case: str) -> None:
     inside_wp, outside_wp = od.boolean.split_by_mesh(
         *numpy_to_warp(a_tm.vertices, a_tm.faces, device),
         *numpy_to_warp(b_tm.vertices, b_tm.faces, device),
+        cleanup="full",
     )
     assert_same_as_manifold3d(inside_wp, inside_m3)
     assert_same_as_manifold3d(outside_wp, outside_m3)
@@ -383,10 +490,11 @@ def test_plane_cuts_match_manifold3d(
     above_m3, below_m3 = mesh_m3.split_by_plane(normal, offset)
     trimmed_m3 = mesh_m3.trim_by_plane(normal, offset)
     mesh_wp = numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, device)
-    above_wp, below_wp = od.boolean.split_by_plane(*mesh_wp, normal, offset)
+    above_wp, below_wp = od.boolean.split_by_plane(*mesh_wp, normal, offset, cleanup="full")
     assert_same_as_manifold3d(above_wp, above_m3)
     assert_same_as_manifold3d(below_wp, below_m3)
-    assert_same_as_manifold3d(od.boolean.trim_by_plane(*mesh_wp, normal, offset), trimmed_m3)
+    kept_wp = od.boolean.trim_by_plane(*mesh_wp, normal, offset, cleanup="full")
+    assert_same_as_manifold3d(kept_wp, trimmed_m3)
 
 
 def test_cuts_of_an_empty_mesh_are_empty(device: str) -> None:
@@ -537,9 +645,9 @@ def _batch_meshes(case: str) -> list[tm.Trimesh]:
 @pytest.mark.parametrize(
     ("function", "op_m3"),
     [
-        (od.boolean.union_all, m3.OpType.Add),
-        (od.boolean.intersection_all, m3.OpType.Intersect),
-        (od.boolean.difference_all, m3.OpType.Subtract),
+        (partial(od.boolean.union_all, cleanup="full"), m3.OpType.Add),
+        (partial(od.boolean.intersection_all, cleanup="full"), m3.OpType.Intersect),
+        (partial(od.boolean.difference_all, cleanup="full"), m3.OpType.Subtract),
     ],
     ids=["union", "intersection", "difference"],
 )
@@ -563,8 +671,11 @@ def test_batch_booleans_match_manifold3d(
 
 
 @pytest.mark.parity("union_all", "meshlib")
+@pytest.mark.parametrize("cleanup", _CLEANUPS)
 @pytest.mark.parametrize("case", ["scattered", "apart"])
-def test_union_all_matches_meshlib(device: str, case: str) -> None:
+def test_union_all_matches_meshlib(
+    device: str, case: str, cleanup: Literal["seam", "full"]
+) -> None:
     """
     ``union_all`` is MeshLib's ``uniteManyMeshes`` up to the triangulation of each cut face.
 
@@ -588,7 +699,7 @@ def test_union_all_matches_meshlib(device: str, case: str) -> None:
     else:  # the disjoint shortcut: a concatenation
         assert np.isclose(float(result_tm.volume), volume_sum, rtol=1e-5)
     result_wp = od.boolean.union_all(
-        [numpy_to_warp(mesh.vertices, mesh.faces, device) for mesh in meshes_tm]
+        [numpy_to_warp(mesh.vertices, mesh.faces, device) for mesh in meshes_tm], cleanup=cleanup
     )
     assert_same_cut_faces(result_wp, result_tm.vertices, result_tm.faces, meshes_tm)
 
@@ -612,6 +723,7 @@ def _plane_tm(normal: tuple[float, float, float], offset: float, half_width: flo
 _TRIMESH_PLANES = [((0.3, -0.5, 0.8), 0.1), ((0.0, 0.0, 1.0), 0.0), ((1.0, 1.0, 0.0), 0.0)]
 
 
+@pytest.mark.parametrize("cleanup", _CLEANUPS)
 @pytest.mark.parity("split_by_plane", "trimesh")
 @pytest.mark.parity("trim_by_plane", "trimesh")
 @pytest.mark.parametrize("mesh_name", ["icosphere", *CLOSED_MESHES])
@@ -622,6 +734,7 @@ def test_plane_cuts_match_trimesh(
     mesh_name: str,
     normal: tuple[float, float, float],
     offset: float,
+    cleanup: Literal["seam", "full"],
 ) -> None:
     """
     The plane cuts are trimesh's capped ``slice_mesh_plane`` up to the triangulation of each face.
@@ -635,6 +748,10 @@ def test_plane_cuts_match_trimesh(
     cut vertices that fall collinear on a flat polygon and trimesh keeps them (the box cut by
     ``z = 0.25``: 8 against 12 vertices, the same volume), and on the torus cut by the oblique
     plane trimesh's cap misses one triangle (365 faces against 366, not watertight).
+
+    ``cleanup="seam"`` is Class C: it may keep a vertex on the cap's rim that Manifold's cleanup
+    removes, so it is held to the two-sided surface distance, the volume and watertightness,
+    which a wrong side, a missing cap or an opened rim would fail.
     """
     mesh_tm, _ = request.getfixturevalue(mesh_name)
     mesh_tm = float32_trimesh(mesh_tm)
@@ -651,11 +768,17 @@ def test_plane_cuts_match_trimesh(
 
     mesh_wp = numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, device)
     operands = [mesh_tm, _plane_tm(normal, offset, 10.0 * float(mesh_tm.scale) + abs(offset))]
-    trimmed_wp = od.boolean.trim_by_plane(*mesh_wp, normal, offset)
-    assert_same_cut_faces(trimmed_wp, above_tm.vertices, above_tm.faces, operands)
-    above_wp, below_wp = od.boolean.split_by_plane(*mesh_wp, normal, offset)
-    assert_same_cut_faces(above_wp, above_tm.vertices, above_tm.faces, operands)
-    assert_same_cut_faces(below_wp, below_tm.vertices, below_tm.faces, operands)
+    trimmed_wp = od.boolean.trim_by_plane(*mesh_wp, normal, offset, cleanup=cleanup)
+    above_wp, below_wp = od.boolean.split_by_plane(*mesh_wp, normal, offset, cleanup=cleanup)
+    for result_wp, half_tm in ((trimmed_wp, above_tm), (above_wp, above_tm), (below_wp, below_tm)):
+        if cleanup == "full":
+            assert_same_cut_faces(result_wp, half_tm.vertices, half_tm.faces, operands)
+            continue
+        result_tm = warp_to_trimesh(*result_wp)
+        assert result_tm.is_watertight
+        assert np.isclose(result_tm.volume, half_tm.volume, rtol=1e-6)
+        assert _surface_distance(result_tm, half_tm) <= 1e-6
+        assert _surface_distance(half_tm, result_tm) <= 1e-6
 
 
 def test_batch_booleans_reject_an_empty_list() -> None:
@@ -747,8 +870,9 @@ def test_solids_are_cleaned_as_manifold3d_cleans_them(device: str, case: str) ->
     assert (built_m3.num_vert(), built_m3.num_tri()) == expected
     mesh_wp = numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, device)
     ball_wp = numpy_to_warp(ball_tm.vertices, ball_tm.faces, device)
-    assert_same_as_manifold3d(od.boolean.union_all([mesh_wp]), built_m3)
-    assert_same_as_manifold3d(od.boolean.difference(*mesh_wp, *ball_wp), difference_m3)
+    assert_same_as_manifold3d(od.boolean.union_all([mesh_wp], cleanup="full"), built_m3)
+    difference_wp = od.boolean.difference(*mesh_wp, *ball_wp, cleanup="full")
+    assert_same_as_manifold3d(difference_wp, difference_m3)
 
 
 @pytest.mark.parametrize(("name", "operation"), OPERATIONS, ids=_OPERATION_IDS)
@@ -792,7 +916,7 @@ def test_union_all_with_an_empty_mesh_matches_manifold3d(device: str, corner: fl
     assert result_m3.num_tri() == 12  # non-vacuity: the box survives
     empty_wp = (warp_empty(0, wp.vec3, device), warp_empty(0, wp.int32, device))
     result_wp = od.boolean.union_all(
-        [numpy_to_warp(box_tm.vertices, box_tm.faces, device), empty_wp]
+        [numpy_to_warp(box_tm.vertices, box_tm.faces, device), empty_wp], cleanup="full"
     )
     assert_same_as_manifold3d(result_wp, result_m3)
 
@@ -816,8 +940,10 @@ def test_boolean_with_only_degenerate_triangles_is_an_empty_operand(device: str)
         m3.Manifold(m3.Mesh(vertices_np, faces_np.astype(np.uint32)))
     degenerate_wp = numpy_to_warp(vertices_np, faces_np, device)
     box_m3 = trimesh_to_manifold3d(box_tm)
-    assert_same_as_manifold3d(od.boolean.union(*box_wp, *degenerate_wp), box_m3)
-    assert_same_as_manifold3d(od.boolean.difference(*box_wp, *degenerate_wp), box_m3)
+    union_wp = od.boolean.union(*box_wp, *degenerate_wp, cleanup="full")
+    assert_same_as_manifold3d(union_wp, box_m3)
+    difference_wp = od.boolean.difference(*box_wp, *degenerate_wp, cleanup="full")
+    assert_same_as_manifold3d(difference_wp, box_m3)
     assert od.boolean.intersection(*box_wp, *degenerate_wp)[1].size == 0
 
 
@@ -838,6 +964,34 @@ def test_boolean_rejects_open_or_non_orientable_meshes(
         od.boolean.union(mesh_wp.points, mesh_wp.indices, *box_wp)
     with pytest.raises(ValueError, match="closed, edge-manifold and consistently wound"):
         od.boolean.difference(*box_wp, mesh_wp.points, mesh_wp.indices)
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        "union",
+        "intersection",
+        "difference",
+        "split_by_mesh",
+        "split_by_plane",
+        "trim_by_plane",
+        "union_all",
+        "intersection_all",
+        "difference_all",
+    ],
+)
+def test_boolean_rejects_an_unknown_cleanup(device: str, function: str) -> None:
+    """A ``cleanup`` that is neither value raises. Not a library comparison: the guard."""
+    box_tm = _box([0, 0, 0], [1, 1, 1])
+    box_wp = numpy_to_warp(box_tm.vertices, box_tm.faces, device)
+    if function.endswith("_all"):
+        arguments: tuple[object, ...] = ([box_wp],)
+    elif function.endswith("_plane"):
+        arguments = (*box_wp, (0.0, 0.0, 1.0))
+    else:
+        arguments = (*box_wp, *box_wp)
+    with pytest.raises(ValueError, match="cleanup must be"):
+        getattr(od.boolean, function)(*arguments, cleanup="manifold")
 
 
 def test_boolean_requires_one_device() -> None:

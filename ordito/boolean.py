@@ -8,15 +8,27 @@ and return a closed, consistently wound mesh; [`union_all`][ordito.boolean.union
 [`difference_all`][ordito.boolean.difference_all] combine many.
 [`split_by_mesh`][ordito.boolean.split_by_mesh], [`split_by_plane`][ordito.boolean.split_by_plane]
 and [`trim_by_plane`][ordito.boolean.trim_by_plane] cut a solid into capped parts. Mirrors
-``trimesh.boolean``, and gives the answers of its default engine, the Manifold library, whose
-Boolean this module ports: the same meshes, vertex and triangle order included.
+``trimesh.boolean``. The Boolean is a port of the Manifold library's, the engine
+``trimesh.boolean`` calls by default.
+
+Every function takes ``cleanup``, which chooses what happens to the short edges and degenerate
+triangles of a result:
+
+- ``"seam"`` (default) cleans around the crossing vertices alone, the ones the intersection
+  creates, and leaves the rest of the two surfaces as they arrived. It is usually several times
+  faster on large meshes.
+- ``"full"`` cleans the whole result as Manifold does, so the result is Manifold's mesh, vertex
+  and triangle order included, and holds fewer vertices and slivers, above all where the inputs
+  have flat regions or nearly coincide.
+
+The two describe the same surface to within the result's precision. ``"seam"`` is not faster
+where surfaces nearly coincide, since the seam then holds very many short edges.
 
 Each input is cleaned first, as Manifold cleans a mesh it builds a solid from: a triangle naming
 one vertex twice is dropped, a vertex where two fans of faces meet is split, an edge shared by
 more than two faces is separated and unused vertices are dropped. Degenerate triangles are kept
 until a result is cleaned: edges shorter than its precision (its size times ``2**-23``) are
-collapsed and degenerate triangles' long edges swapped, the way Manifold cleans its results, so
-the answers agree on a raw scan too.
+collapsed and degenerate triangles' long edges swapped.
 
 Every crossing of an edge of one mesh with a face of the other, and every vertex's winding number
 with respect to the other mesh, is decided from the ``float32`` coordinates. Ties -- coordinates
@@ -59,6 +71,7 @@ from ordito._solid import (
     mesh_from_solid,
     positions_box,
     remove_degenerates,
+    simplify_topology,
     solid_from_mesh,
     solid_from_positions,
     sorted_solid,
@@ -70,6 +83,7 @@ from ordito.kernels import predicates as kernel_predicates
 from ordito.kernels.algorithms import solid as kernel_solid
 
 _Operation = Literal["union", "intersection", "difference"]
+_Cleanup = Literal["seam", "full"]
 
 
 # ``BatchUnion``'s chunk: it groups at most this many of its last children at a time.
@@ -102,6 +116,7 @@ def union(
     faces_b: wp.array[wp.int32],
     *,
     collapse_collinear: bool = True,
+    cleanup: Literal["seam", "full"] = "seam",
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
     Return the solid both closed meshes enclose together, as a closed mesh.
@@ -115,10 +130,13 @@ def union(
     collapse_collinear
         Whether a vertex that collapses into a neighbour without moving the surface by more than
         the result's precision -- one inside a flat face or on a straight crease -- is collapsed,
-        as Manifold does. ``False`` keeps every vertex of the two surfaces' arrangement but those
-        closer than the result's precision: the vertices an exact-arithmetic Boolean such as
-        libigl's CGAL one returns. Only flat regions crossed along straight lines have such
-        vertices; on curved inputs both settings give the same mesh.
+        among the vertices ``cleanup`` covers. ``False`` keeps every vertex of the two surfaces'
+        arrangement but those closer than the result's precision: the vertices an exact-arithmetic
+        Boolean such as libigl's CGAL one returns. Only flat regions crossed along straight lines
+        have such vertices; on curved inputs both settings give the same mesh.
+    cleanup
+        ``"seam"`` cleans the result around its crossing vertices; ``"full"`` cleans all of it,
+        as Manifold does (see [`ordito.boolean`][ordito.boolean]).
 
     Returns
     -------
@@ -133,7 +151,7 @@ def union(
         If the four arrays are not all on one device.
     ValueError
         If either mesh is not closed, has an edge shared by more than two faces, or is not
-        consistently wound.
+        consistently wound, or if ``cleanup`` is not ``"seam"`` or ``"full"``.
 
     See Also
     --------
@@ -144,11 +162,10 @@ def union(
     Notes
     -----
     A port of the Boolean of Manifold (https://github.com/elalish/manifold, Apache-2.0), the
-    engine [`trimesh.boolean.union`][] calls by default: the same predicates and tie-breaking
-    displacement, the same polygon triangulation and the same topology cleanup, so on the same
-    ``float32`` inputs the two return the same mesh up to vertex numbering and face order. The
-    inputs are cleaned as Manifold cleans the meshes it builds its solids from (see
-    [`ordito.boolean`][ordito.boolean]), so this holds for inputs with degenerate triangles too.
+    engine [`trimesh.boolean.union`][] calls by default: the same predicates, tie-breaking
+    displacement and polygon triangulation. With ``cleanup="full"`` the result's cleanup is
+    Manifold's too, so on the same ``float32`` inputs the two return the same mesh up to vertex
+    numbering and face order, inputs with degenerate triangles included.
 
     Examples
     --------
@@ -164,7 +181,13 @@ def union(
     ```
     """
     return _boolean(
-        vertices_a, faces_a, vertices_b, faces_b, "union", collapse_collinear=collapse_collinear
+        vertices_a,
+        faces_a,
+        vertices_b,
+        faces_b,
+        "union",
+        collapse_collinear=collapse_collinear,
+        cleanup=cleanup,
     )
 
 
@@ -175,6 +198,7 @@ def intersection(
     faces_b: wp.array[wp.int32],
     *,
     collapse_collinear: bool = True,
+    cleanup: Literal["seam", "full"] = "seam",
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
     Return the solid both closed meshes enclose in common, as a closed mesh.
@@ -188,10 +212,13 @@ def intersection(
     collapse_collinear
         Whether a vertex that collapses into a neighbour without moving the surface by more than
         the result's precision -- one inside a flat face or on a straight crease -- is collapsed,
-        as Manifold does. ``False`` keeps every vertex of the two surfaces' arrangement but those
-        closer than the result's precision: the vertices an exact-arithmetic Boolean such as
-        libigl's CGAL one returns. Only flat regions crossed along straight lines have such
-        vertices; on curved inputs both settings give the same mesh.
+        among the vertices ``cleanup`` covers. ``False`` keeps every vertex of the two surfaces'
+        arrangement but those closer than the result's precision: the vertices an exact-arithmetic
+        Boolean such as libigl's CGAL one returns. Only flat regions crossed along straight lines
+        have such vertices; on curved inputs both settings give the same mesh.
+    cleanup
+        ``"seam"`` cleans the result around its crossing vertices; ``"full"`` cleans all of it,
+        as Manifold does (see [`ordito.boolean`][ordito.boolean]).
 
     Returns
     -------
@@ -207,7 +234,7 @@ def intersection(
         If the four arrays are not all on one device.
     ValueError
         If either mesh is not closed, has an edge shared by more than two faces, or is not
-        consistently wound.
+        consistently wound, or if ``cleanup`` is not ``"seam"`` or ``"full"``.
 
     See Also
     --------
@@ -235,6 +262,7 @@ def intersection(
         faces_b,
         "intersection",
         collapse_collinear=collapse_collinear,
+        cleanup=cleanup,
     )
 
 
@@ -245,6 +273,7 @@ def difference(
     faces_b: wp.array[wp.int32],
     *,
     collapse_collinear: bool = True,
+    cleanup: Literal["seam", "full"] = "seam",
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
     Return the solid the first closed mesh encloses outside the second, as a closed mesh.
@@ -258,10 +287,13 @@ def difference(
     collapse_collinear
         Whether a vertex that collapses into a neighbour without moving the surface by more than
         the result's precision -- one inside a flat face or on a straight crease -- is collapsed,
-        as Manifold does. ``False`` keeps every vertex of the two surfaces' arrangement but those
-        closer than the result's precision: the vertices an exact-arithmetic Boolean such as
-        libigl's CGAL one returns. Only flat regions crossed along straight lines have such
-        vertices; on curved inputs both settings give the same mesh.
+        among the vertices ``cleanup`` covers. ``False`` keeps every vertex of the two surfaces'
+        arrangement but those closer than the result's precision: the vertices an exact-arithmetic
+        Boolean such as libigl's CGAL one returns. Only flat regions crossed along straight lines
+        have such vertices; on curved inputs both settings give the same mesh.
+    cleanup
+        ``"seam"`` cleans the result around its crossing vertices; ``"full"`` cleans all of it,
+        as Manifold does (see [`ordito.boolean`][ordito.boolean]).
 
     Returns
     -------
@@ -277,7 +309,7 @@ def difference(
         If the four arrays are not all on one device.
     ValueError
         If either mesh is not closed, has an edge shared by more than two faces, or is not
-        consistently wound.
+        consistently wound, or if ``cleanup`` is not ``"seam"`` or ``"full"``.
 
     See Also
     --------
@@ -305,6 +337,7 @@ def difference(
         faces_b,
         "difference",
         collapse_collinear=collapse_collinear,
+        cleanup=cleanup,
     )
 
 
@@ -313,6 +346,8 @@ def split_by_mesh(
     faces_a: wp.array[wp.int32],
     vertices_b: wp.array[wp.vec3],
     faces_b: wp.array[wp.int32],
+    *,
+    cleanup: Literal["seam", "full"] = "seam",
 ) -> tuple[
     tuple[wp.array[wp.vec3], wp.array[wp.int32]], tuple[wp.array[wp.vec3], wp.array[wp.int32]]
 ]:
@@ -328,6 +363,9 @@ def split_by_mesh(
         ``(n_vertices_a,)`` and ``(3 * n_faces_a,)`` closed, consistently wound mesh to cut.
     vertices_b, faces_b
         ``(n_vertices_b,)`` and ``(3 * n_faces_b,)`` closed, consistently wound cutter.
+    cleanup
+        ``"seam"`` cleans the result around its crossing vertices; ``"full"`` cleans all of it,
+        as Manifold does (see [`ordito.boolean`][ordito.boolean]).
 
     Returns
     -------
@@ -342,7 +380,7 @@ def split_by_mesh(
         If the four arrays are not all on one device.
     ValueError
         If either mesh is not closed, has an edge shared by more than two faces, or is not
-        consistently wound.
+        consistently wound, or if ``cleanup`` is not ``"seam"`` or ``"full"``.
 
     See Also
     --------
@@ -368,11 +406,12 @@ def split_by_mesh(
     require_same_device(
         vertices_a=vertices_a, faces_a=faces_a, vertices_b=vertices_b, faces_b=faces_b
     )
+    _require_cleanup(cleanup)
     device = vertices_a.device
     # A mesh is untracked (``originalID`` 0): both operands carry mesh id 0.
     p = solid_from_mesh(vertices_a, faces_a, 0, "a")
     q = solid_from_mesh(vertices_b, faces_b, 0, "b")
-    inside, outside = _solid_split(p, q)
+    inside, outside = _solid_split(p, q, cleanup=cleanup)
     return mesh_from_solid(inside, device), mesh_from_solid(outside, device)
 
 
@@ -381,6 +420,8 @@ def split_by_plane(
     faces: wp.array[wp.int32],
     normal: Sequence[float],
     origin_offset: float = 0.0,
+    *,
+    cleanup: Literal["seam", "full"] = "seam",
 ) -> tuple[
     tuple[wp.array[wp.vec3], wp.array[wp.int32]], tuple[wp.array[wp.vec3], wp.array[wp.int32]]
 ]:
@@ -399,6 +440,9 @@ def split_by_plane(
         ``(3,)`` plane normal, of any nonzero length; the first part lies on its side.
     origin_offset
         The plane's signed distance from the origin along the unit normal.
+    cleanup
+        ``"seam"`` cleans the result around its crossing vertices; ``"full"`` cleans all of it,
+        as Manifold does (see [`ordito.boolean`][ordito.boolean]).
 
     Returns
     -------
@@ -413,7 +457,8 @@ def split_by_plane(
         If ``vertices`` and ``faces`` are not on one device.
     ValueError
         If the mesh is not closed, has an edge shared by more than two faces, or is not
-        consistently wound, or if ``normal`` is zero or not finite.
+        consistently wound, or if ``normal`` is zero or not finite, or if ``cleanup`` is not
+        ``"seam"`` or ``"full"``.
 
     See Also
     --------
@@ -422,8 +467,8 @@ def split_by_plane(
 
     Notes
     -----
-    Manifold's ``Manifold.split_by_plane``, whose half-space this builds the same way: the
-    answers are the same meshes.
+    Manifold's ``Manifold.split_by_plane``, whose half-space this builds the same way: with
+    ``cleanup="full"`` the answers are the same meshes.
 
     Examples
     --------
@@ -438,6 +483,7 @@ def split_by_plane(
     ```
     """
     require_same_device(vertices=vertices, faces=faces)
+    _require_cleanup(cleanup)
     device = vertices.device
     unit = _unit_normal(normal)
     solid = solid_from_mesh(vertices, faces, 0, "")
@@ -451,7 +497,7 @@ def split_by_plane(
         nothing = mesh_from_solid(empty_solid(device), device)
         return (whole, nothing) if side > 0 else (nothing, whole)
     halfspace = _halfspace_solid(solid, normal, origin_offset, 0)
-    above, below = _solid_split(solid, halfspace)
+    above, below = _solid_split(solid, halfspace, cleanup=cleanup)
     return mesh_from_solid(above, device), mesh_from_solid(below, device)
 
 
@@ -460,6 +506,8 @@ def trim_by_plane(
     faces: wp.array[wp.int32],
     normal: Sequence[float],
     origin_offset: float = 0.0,
+    *,
+    cleanup: Literal["seam", "full"] = "seam",
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
     Return the part of a closed mesh on one side of a plane, capped, as a closed mesh.
@@ -474,6 +522,9 @@ def trim_by_plane(
         ``(3,)`` plane normal, of any nonzero length, pointing to the part kept.
     origin_offset
         The plane's signed distance from the origin along the unit normal.
+    cleanup
+        ``"seam"`` cleans the result around its crossing vertices; ``"full"`` cleans all of it,
+        as Manifold does (see [`ordito.boolean`][ordito.boolean]).
 
     Returns
     -------
@@ -488,7 +539,8 @@ def trim_by_plane(
         If ``vertices`` and ``faces`` are not on one device.
     ValueError
         If the mesh is not closed, has an edge shared by more than two faces, or is not
-        consistently wound, or if ``normal`` is zero or not finite.
+        consistently wound, or if ``normal`` is zero or not finite, or if ``cleanup`` is not
+        ``"seam"`` or ``"full"``.
 
     See Also
     --------
@@ -509,6 +561,7 @@ def trim_by_plane(
     ```
     """
     require_same_device(vertices=vertices, faces=faces)
+    _require_cleanup(cleanup)
     device = vertices.device
     unit = _unit_normal(normal)
     solid = solid_from_mesh(vertices, faces, 0, "")
@@ -520,11 +573,14 @@ def trim_by_plane(
     if side > 0:
         return mesh_from_solid(solid, device)
     halfspace = _halfspace_solid(solid, normal, origin_offset, 0)
-    return mesh_from_solid(_solid_boolean(solid, halfspace, "intersection"), device)
+    kept = _solid_boolean(solid, halfspace, "intersection", cleanup=cleanup)
+    return mesh_from_solid(kept, device)
 
 
 def union_all(
     meshes: Sequence[tuple[wp.array[wp.vec3], wp.array[wp.int32]]],
+    *,
+    cleanup: Literal["seam", "full"] = "seam",
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
     Return the solid any of several closed meshes encloses, as a closed mesh.
@@ -537,6 +593,9 @@ def union_all(
     ----------
     meshes
         ``(vertices, faces)`` pairs of closed, consistently wound meshes, on one device.
+    cleanup
+        ``"seam"`` cleans the result around its crossing vertices; ``"full"`` cleans all of it,
+        as Manifold does (see [`ordito.boolean`][ordito.boolean]).
 
     Returns
     -------
@@ -551,7 +610,7 @@ def union_all(
         If the meshes are not all on one device.
     ValueError
         If ``meshes`` is empty, or a mesh is not closed, has an edge shared by more than two
-        faces, or is not consistently wound.
+        faces, or is not consistently wound, or if ``cleanup`` is not ``"seam"`` or ``"full"``.
 
     See Also
     --------
@@ -562,7 +621,7 @@ def union_all(
     Notes
     -----
     Manifold's ``Manifold.batch_boolean`` with ``OpType.Add``: the same grouping of disjoint
-    meshes and the same order of unions, so the same mesh.
+    meshes and the same order of unions, so with ``cleanup="full"`` the same mesh.
 
     Examples
     --------
@@ -579,12 +638,15 @@ def union_all(
     print(f"{od.measures.volume(vertices, faces):.4f}")  # 2.5000
     ```
     """
+    _require_cleanup(cleanup)
     solids, device = _batch_solids(meshes)
-    return mesh_from_solid(_batch_union(solids), device)
+    return mesh_from_solid(_batch_union(solids, cleanup=cleanup), device)
 
 
 def intersection_all(
     meshes: Sequence[tuple[wp.array[wp.vec3], wp.array[wp.int32]]],
+    *,
+    cleanup: Literal["seam", "full"] = "seam",
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
     Return the solid every one of several closed meshes encloses, as a closed mesh.
@@ -593,6 +655,9 @@ def intersection_all(
     ----------
     meshes
         ``(vertices, faces)`` pairs of closed, consistently wound meshes, on one device.
+    cleanup
+        ``"seam"`` cleans the result around its crossing vertices; ``"full"`` cleans all of it,
+        as Manifold does (see [`ordito.boolean`][ordito.boolean]).
 
     Returns
     -------
@@ -607,7 +672,7 @@ def intersection_all(
         If the meshes are not all on one device.
     ValueError
         If ``meshes`` is empty, or a mesh is not closed, has an edge shared by more than two
-        faces, or is not consistently wound.
+        faces, or is not consistently wound, or if ``cleanup`` is not ``"seam"`` or ``"full"``.
 
     See Also
     --------
@@ -631,12 +696,15 @@ def intersection_all(
     print(f"{od.measures.volume(vertices, faces):.4f}")  # 0.5000
     ```
     """
+    _require_cleanup(cleanup)
     solids, device = _batch_solids(meshes)
-    return mesh_from_solid(_batch_boolean(solids, "intersection"), device)
+    return mesh_from_solid(_batch_boolean(solids, "intersection", cleanup=cleanup), device)
 
 
 def difference_all(
     meshes: Sequence[tuple[wp.array[wp.vec3], wp.array[wp.int32]]],
+    *,
+    cleanup: Literal["seam", "full"] = "seam",
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
     Return the solid the first closed mesh encloses outside all the others, as a closed mesh.
@@ -648,6 +716,9 @@ def difference_all(
     meshes
         ``(vertices, faces)`` pairs of closed, consistently wound meshes, on one device: the
         mesh to cut, then the meshes to remove.
+    cleanup
+        ``"seam"`` cleans the result around its crossing vertices; ``"full"`` cleans all of it,
+        as Manifold does (see [`ordito.boolean`][ordito.boolean]).
 
     Returns
     -------
@@ -662,7 +733,7 @@ def difference_all(
         If the meshes are not all on one device.
     ValueError
         If ``meshes`` is empty, or a mesh is not closed, has an edge shared by more than two
-        faces, or is not consistently wound.
+        faces, or is not consistently wound, or if ``cleanup`` is not ``"seam"`` or ``"full"``.
 
     See Also
     --------
@@ -689,11 +760,13 @@ def difference_all(
     print(f"{od.measures.volume(vertices, faces):.4f}")  # 0.7500
     ```
     """
+    _require_cleanup(cleanup)
     solids, device = _batch_solids(meshes)
     first = solids[0]
     if len(solids) == 1:
         return mesh_from_solid(first, device)
-    return mesh_from_solid(_solid_boolean(first, _batch_union(solids[1:]), "difference"), device)
+    others = _batch_union(solids[1:], cleanup=cleanup)
+    return mesh_from_solid(_solid_boolean(first, others, "difference", cleanup=cleanup), device)
 
 
 class _Operand(NamedTuple):
@@ -738,6 +811,7 @@ def _boolean(
     operation: _Operation,
     *,
     collapse_collinear: bool = True,
+    cleanup: _Cleanup = "seam",
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
     """
     Run the Boolean ``operation`` on two closed meshes.
@@ -745,33 +819,51 @@ def _boolean(
     Raises
     ------
     ValueError
-        If either mesh is not closed, edge-manifold and consistently wound.
+        If either mesh is not closed, edge-manifold and consistently wound, or ``cleanup`` is
+        not one of its two values.
     """
     require_same_device(
         vertices_a=vertices_a, faces_a=faces_a, vertices_b=vertices_b, faces_b=faces_b
     )
+    _require_cleanup(cleanup)
     # A mesh is untracked (``originalID`` 0): both operands carry mesh id 0.
     p = solid_from_mesh(vertices_a, faces_a, 0, "a")
     q = solid_from_mesh(vertices_b, faces_b, 0, "b")
     if operation == "union":
         # ``a + b`` is a two-child ``BatchUnion``: meshes whose boxes are apart are composed.
-        return mesh_from_solid(
-            _batch_union([p, q], collapse_collinear=collapse_collinear), vertices_a.device
-        )
-    return mesh_from_solid(
-        _solid_boolean(p, q, operation, collapse_collinear=collapse_collinear), vertices_a.device
-    )
+        united = _batch_union([p, q], collapse_collinear=collapse_collinear, cleanup=cleanup)
+        return mesh_from_solid(united, vertices_a.device)
+    result = _solid_boolean(p, q, operation, collapse_collinear=collapse_collinear, cleanup=cleanup)
+    return mesh_from_solid(result, vertices_a.device)
+
+
+def _require_cleanup(cleanup: str) -> None:
+    """
+    Check a public ``cleanup`` argument.
+
+    Raises
+    ------
+    ValueError
+        If ``cleanup`` is not ``"seam"`` or ``"full"``.
+    """
+    if cleanup not in ("seam", "full"):
+        raise ValueError(f"cleanup must be 'seam' or 'full', got {cleanup!r}")
 
 
 def _solid_boolean(
-    p: Solid, q: Solid, operation: _Operation, *, collapse_collinear: bool = True
+    p: Solid,
+    q: Solid,
+    operation: _Operation,
+    *,
+    collapse_collinear: bool = True,
+    cleanup: _Cleanup = "seam",
 ) -> Solid:
     """``SimpleBoolean``: one Boolean of two solids, as a solid."""
     early = _empty_operand_result(p, q, operation)
     if early is not None:
         return early
     crossings = _boolean3(_operand(p), _operand(q), 1 if operation == "union" else 0)
-    return _result(crossings, operation, collapse_collinear=collapse_collinear)
+    return _result(crossings, operation, collapse_collinear=collapse_collinear, cleanup=cleanup)
 
 
 def _batch_solids(
@@ -796,7 +888,9 @@ def _batch_solids(
     return solids, device
 
 
-def _batch_union(children: list[Solid], *, collapse_collinear: bool = True) -> Solid:
+def _batch_union(
+    children: list[Solid], *, collapse_collinear: bool = True, cleanup: _Cleanup = "seam"
+) -> Solid:
     """
     ``BatchUnion``: compose the meshes whose boxes are pairwise apart, then unite the groups.
 
@@ -828,7 +922,9 @@ def _batch_union(children: list[Solid], *, collapse_collinear: bool = True) -> S
         ]
         children = [
             *children[:start],
-            _batch_boolean(composed, "union", collapse_collinear=collapse_collinear),
+            _batch_boolean(
+                composed, "union", collapse_collinear=collapse_collinear, cleanup=cleanup
+            ),
         ]
         children[0], children[-1] = children[-1], children[0]
     return children[0]
@@ -844,7 +940,11 @@ def _boxes_overlap(
 
 
 def _batch_boolean(
-    results: list[Solid], operation: _Operation, *, collapse_collinear: bool = True
+    results: list[Solid],
+    operation: _Operation,
+    *,
+    collapse_collinear: bool = True,
+    cleanup: _Cleanup = "seam",
 ) -> Solid:
     """
     ``BatchBoolean``: combine pairwise, the two with the fewest vertices first, four pairs a round.
@@ -856,7 +956,11 @@ def _batch_boolean(
         return results[0]
     if len(results) == 2:
         return _solid_boolean(
-            results[0], results[1], operation, collapse_collinear=collapse_collinear
+            results[0],
+            results[1],
+            operation,
+            collapse_collinear=collapse_collinear,
+            cleanup=cleanup,
         )
     heap = [(solid.n_vertices, -serial, serial, solid) for serial, solid in enumerate(results)]
     heapq.heapify(heap)
@@ -868,7 +972,9 @@ def _batch_boolean(
                 break
             a = heapq.heappop(heap)[3]
             b = heapq.heappop(heap)[3]
-            result = _solid_boolean(a, b, operation, collapse_collinear=collapse_collinear)
+            result = _solid_boolean(
+                a, b, operation, collapse_collinear=collapse_collinear, cleanup=cleanup
+            )
             done.append((result.n_vertices, -next_serial, next_serial, result))
             next_serial += 1
         for item in done:
@@ -946,7 +1052,7 @@ def _offset_faces(faces: wp.array[wp.int32], offset: int) -> wp.array[wp.int32]:
     return out
 
 
-def _solid_split(p: Solid, q: Solid) -> tuple[Solid, Solid]:
+def _solid_split(p: Solid, q: Solid, *, cleanup: _Cleanup = "seam") -> tuple[Solid, Solid]:
     """``Manifold::Split``: one ``Boolean3`` of a difference, read as both results."""
     if p.is_empty or q.is_empty:
         inside = _empty_operand_result(p, q, "intersection")
@@ -955,7 +1061,8 @@ def _solid_split(p: Solid, q: Solid) -> tuple[Solid, Solid]:
         assert outside is not None
         return inside, outside
     crossings = _boolean3(_operand(p), _operand(q), 0)
-    return _result(crossings, "intersection"), _result(crossings, "difference")
+    inside = _result(crossings, "intersection", cleanup=cleanup)
+    return inside, _result(crossings, "difference", cleanup=cleanup)
 
 
 def _empty_operand_result(p: Solid, q: Solid, operation: _Operation) -> Solid | None:
@@ -1043,12 +1150,18 @@ def _boolean3(p: _Operand, q: _Operand, expand: int) -> _Crossings:
 
 
 def _result(
-    crossings: _Crossings, operation: _Operation, *, collapse_collinear: bool = True
+    crossings: _Crossings,
+    operation: _Operation,
+    *,
+    collapse_collinear: bool = True,
+    cleanup: _Cleanup = "seam",
 ) -> Solid:
     """
     ``Boolean3::Result``: one operation's solid from the crossings and windings.
 
-    Without ``collapse_collinear``, the cleanup skips ``CollapseColinearEdges``.
+    ``cleanup="full"`` is Manifold v4.0.0's ``RemoveDegenerates`` over the whole result;
+    ``"seam"`` is v3.5.5's ``SimplifyTopology``, whose passes touch only edges and triangles at a
+    crossing vertex. Without ``collapse_collinear``, either skips the collinear collapses.
     """
     p, q = crossings.p, crossings.q
     device = p.solid.positions.device
@@ -1339,6 +1452,17 @@ def _result(
         return empty_solid(device)
     mesh = halfedge_mesh(n_triangles, n_result_vertices, positions, device)
     slot_halfedge = _launch.full(max(n_sides, 1), -1, dtype=wp.int32, device=device)
+    # Q's mesh ids move past P's. Manifold v4.0.0 keeps the untracked 0 both operands share, which
+    # the seam passes cannot take: they would read P's face ``i`` and Q's face ``i`` as one face and
+    # collapse the corners between them, moving the surface.
+    if cleanup == "full":
+        q_face_mesh = _offset_mesh_ids(q.solid.face_mesh, q.solid.max_mesh, p.solid.max_mesh + 1)
+        max_mesh = max(p.solid.max_mesh, q.solid.max_mesh + p.solid.max_mesh + 1)
+        if q.solid.max_mesh == 0:
+            max_mesh = p.solid.max_mesh
+    else:
+        q_face_mesh = _offset_faces(q.solid.face_mesh, p.solid.max_mesh + 1)
+        max_mesh = p.solid.max_mesh + 1 + q.solid.max_mesh
     write_inputs: list[object] = [
         tri_offsets,
         count_offsets,
@@ -1351,7 +1475,7 @@ def _result(
         p.solid.face_coplanar,
         q.solid.face_coplanar,
         p.solid.face_mesh,
-        _offset_mesh_ids(q.solid.face_mesh, q.solid.max_mesh, p.solid.max_mesh + 1),
+        q_face_mesh,
         n_fp,
         1 if invert_q else 0,
         _HEAVY_FACE_SIDES,
@@ -1420,12 +1544,16 @@ def _result(
         outputs=[mesh.pair],
         device=device,
     )
-    sizes = remove_degenerates(
-        mesh, (3 * n_triangles, n_result_vertices), epsilon, device, colinear=collapse_collinear
-    )
-    max_mesh = max(p.solid.max_mesh, q.solid.max_mesh + p.solid.max_mesh + 1)
-    if q.solid.max_mesh == 0:
-        max_mesh = p.solid.max_mesh
+    sizes = (3 * n_triangles, n_result_vertices)
+    if cleanup == "full":
+        sizes = remove_degenerates(mesh, sizes, epsilon, device, colinear=collapse_collinear)
+    else:
+        # Host readback: the vertices from ``first_new_vert`` on are the crossings', which the
+        # passes are limited to.
+        first_new_vert = int(read_values(vertex_offsets, n_vp + n_vq, 1)[0])
+        sizes = simplify_topology(
+            mesh, sizes, first_new_vert, epsilon, epsilon, device, colinear=collapse_collinear
+        )
     return finish_solid(
         mesh, sizes, epsilon, epsilon, device, box, max_mesh=max_mesh, tight_box=True
     )

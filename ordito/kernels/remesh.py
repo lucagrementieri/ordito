@@ -7289,97 +7289,73 @@ def decimate_collapse_edge(
 
 
 @wp.func
-def decimate_price_edges(
+def decimate_price_edge(
     m: HalfedgeMesh,
-    end: wp.int32,
+    edge: wp.int32,
     epsilon: wp.float64,
-    edges: wp.array[wp.int32],
     merger_cost: wp.array[wp.vec3d],
     merger_pos: wp.array[wp.vec3d],
     visited: wp.array[wp.int32],
     total_cost: wp.array[wp.float64],
 ) -> None:
-    # ``Decimate``'s pricing pass over the live edges, forward halfedges only, each result copied to
-    # its pair: a merger is kept while no vertex of its two triangles (a collapse's: its ends)
-    # moved last round.
+    # ``Decimate``'s pricing of one live edge, from its forward halfedge, the result copied to its
+    # pair: a merger is kept while no vertex of its two triangles (a collapse's: its ends) moved
+    # last round.
     nan = wp.float64(0.0) / wp.float64(0.0)
-    for k in range(end):
-        edge = edges[k]
-        pair = m.pair[edge]
-        if pair < 0:
-            continue
-        s = m.start[edge]
-        e = m.start[halfedge_next(edge)]
-        if s >= e:
-            continue
-        valid = wp.isfinite(merger_cost[edge][0])
-        if (
-            valid
-            and visited[s] == 0
-            and visited[e] == 0
-            and visited[m.start[halfedge_prev(edge)]] == 0
-            and visited[m.start[halfedge_prev(pair)]] == 0
-        ):
-            continue
-        swap_edge = decimate_swappable(m, edge, epsilon)
-        if swap_edge or decimate_swappable(m, pair, epsilon):
-            v0 = m.pos[s]
-            d01 = m.pos[e] - v0
-            l01 = wp.sqrt(linalg_dot(d01, d01))
-            third = wp.where(swap_edge, halfedge_prev(edge), halfedge_prev(pair))
-            d02 = m.pos[m.start[third]] - v0
-            l02 = wp.sqrt(linalg_dot(d02, d02))
-            ratio = std_max(wp.float64(0.0), std_min(wp.float64(1.0), l02 / l01))
-            target = wp.where(swap_edge, edge, pair)
-            merger_cost[target] = wp.vec3d(
-                wp.float64(0.0), DECIMATE_SWAP, wp.where(swap_edge, ratio, wp.float64(1.0) - ratio)
-            )
-            merger_pos[target] = wp.vec3d(nan, nan, nan)
-            continue
-        if valid and visited[s] == 0 and visited[e] == 0:
-            continue
-        cost, new_pos = decimate_check_edge(m, edge, epsilon)
-        cost[1] = cost[1] + std_max(total_cost[s], total_cost[e])
-        merger_cost[edge] = cost
-        merger_pos[edge] = new_pos
-        merger_cost[pair] = wp.vec3d(cost[0], cost[1], wp.float64(1.0) - cost[2])
-        merger_pos[pair] = new_pos
+    pair = m.pair[edge]
+    if pair < 0:
+        return
+    s = m.start[edge]
+    e = m.start[halfedge_next(edge)]
+    if s >= e:
+        return
+    valid = wp.isfinite(merger_cost[edge][0])
+    if (
+        valid
+        and visited[s] == 0
+        and visited[e] == 0
+        and visited[m.start[halfedge_prev(edge)]] == 0
+        and visited[m.start[halfedge_prev(pair)]] == 0
+    ):
+        return
+    swap_edge = decimate_swappable(m, edge, epsilon)
+    if swap_edge or decimate_swappable(m, pair, epsilon):
+        v0 = m.pos[s]
+        d01 = m.pos[e] - v0
+        l01 = wp.sqrt(linalg_dot(d01, d01))
+        third = wp.where(swap_edge, halfedge_prev(edge), halfedge_prev(pair))
+        d02 = m.pos[m.start[third]] - v0
+        l02 = wp.sqrt(linalg_dot(d02, d02))
+        ratio = std_max(wp.float64(0.0), std_min(wp.float64(1.0), l02 / l01))
+        target = wp.where(swap_edge, edge, pair)
+        merger_cost[target] = wp.vec3d(
+            wp.float64(0.0), DECIMATE_SWAP, wp.where(swap_edge, ratio, wp.float64(1.0) - ratio)
+        )
+        merger_pos[target] = wp.vec3d(nan, nan, nan)
+        return
+    if valid and visited[s] == 0 and visited[e] == 0:
+        return
+    cost, new_pos = decimate_check_edge(m, edge, epsilon)
+    cost[1] = cost[1] + std_max(total_cost[s], total_cost[e])
+    merger_cost[edge] = cost
+    merger_pos[edge] = new_pos
+    merger_cost[pair] = wp.vec3d(cost[0], cost[1], wp.float64(1.0) - cost[2])
+    merger_pos[pair] = new_pos
 
 
-@wp.func
-def decimate_sort_candidates(
-    count: wp.int32,
-    merger_cost: wp.array[wp.vec3d],
-    candidates: wp.array[wp.int32],
-    scratch: wp.array[wp.int32],
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def decimate_price_halfedges(
+    m: HalfedgeMesh,
+    epsilon: wp.float64,
+    visited: wp.array[wp.int32],
+    total_cost: wp.array[wp.float64],
+    out_merger_cost: wp.array[wp.vec3d],
+    out_merger_pos: wp.array[wp.vec3d],
 ) -> None:
-    # ``stable_sort`` of the candidates by total cost: a bottom-up merge sort, ties kept in order.
-    width = wp.int32(1)
-    while width < count:
-        lo = wp.int32(0)
-        while lo < count:
-            mid = wp.min(lo + width, count)
-            hi = wp.min(lo + 2 * width, count)
-            i = lo
-            j = mid
-            k = lo
-            while k < hi:
-                take_right = False
-                if i >= mid:
-                    take_right = True
-                elif j < hi:
-                    take_right = merger_cost[candidates[j]][1] < merger_cost[candidates[i]][1]
-                if take_right:
-                    scratch[k] = candidates[j]
-                    j += 1
-                else:
-                    scratch[k] = candidates[i]
-                    i += 1
-                k += 1
-            lo = hi
-        for k in range(count):
-            candidates[k] = scratch[k]
-        width = width * 2
+    # The first round's pricing, a thread a halfedge: nothing has been priced yet (the mergers
+    # arrive infinite, ``visited`` and ``total_cost`` zero), so no price reads another's.
+    edge = wp.int32(wp.tid())
+    decimate_price_edge(m, edge, epsilon, out_merger_cost, out_merger_pos, visited, total_cost)
 
 
 @wp.func
@@ -7417,95 +7393,119 @@ def decimate_partition(m: HalfedgeMesh, end: wp.int32, edges: wp.array[wp.int32]
     return first
 
 
+# A negative ``float64``'s bits descend as it grows: flipping all but the sign orders them as
+# ``int64``.
+DECIMATE_KEY_MAGNITUDE = wp.int64(0x7FFFFFFFFFFFFFFF)
+
+
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def decimate(
+def decimate_select(
     m: HalfedgeMesh,
     epsilon: wp.float64,
     max_cost: wp.float64,
+    first: wp.int32,
     edges: wp.array[wp.int32],
-    candidates: wp.array[wp.int32],
-    sort_scratch: wp.array[wp.int32],
-    orbit: wp.array[wp.int32],
     merger_cost: wp.array[wp.vec3d],
     merger_pos: wp.array[wp.vec3d],
     visited: wp.array[wp.int32],
     total_cost: wp.array[wp.float64],
+    state: wp.array[wp.int32],
+    out_candidates: wp.array[wp.int32],
+    out_keys: wp.array[wp.int64],
 ) -> None:
-    # ``Decimate``'s rounds, in one thread: price, sort the affordable mergers, edit greedily
-    # (short collapses alone first, until none is left), then refresh the moved faces' normals.
-    n_h = m.sizes[0]
-    inf = wp.float64(1.0) / wp.float64(0.0)
-    nan = wp.float64(0.0) / wp.float64(0.0)
-    for e in range(n_h):
-        edges[e] = e
-        merger_cost[e] = wp.vec3d(inf, inf, nan)
-        merger_pos[e] = wp.vec3d(nan, nan, nan)
-    known = m.sizes[1]
+    # A ``Decimate`` round's first half, in one thread: price the live edges (the ``first``
+    # round's are priced already, and it lists the edges), then list the affordable mergers with
+    # their total costs as sort keys. ``state`` is (live edge count, vertex count, changes,
+    # candidate count).
+    if first != 0:
+        for e in range(m.sizes[0]):
+            edges[e] = e
+    end = state[0]
+    if first == 0:
+        for k in range(end):
+            decimate_price_edge(m, edges[k], epsilon, merger_cost, merger_pos, visited, total_cost)
+    count = wp.int32(0)
+    for k in range(end):
+        edge = edges[k]
+        if m.pair[edge] >= 0 and merger_cost[edge][1] <= max_cost:
+            out_candidates[count] = edge
+            # Adding zero gives both zeros one key.
+            bits = wp.cast(merger_cost[edge][1] + wp.float64(0.0), wp.int64)
+            if bits < 0:
+                bits = bits ^ DECIMATE_KEY_MAGNITUDE
+            out_keys[count] = bits
+            count += 1
+    state[3] = count
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def decimate(
+    m: HalfedgeMesh,
+    epsilon: wp.float64,
+    candidates: wp.array[wp.int32],
+    merger_cost: wp.array[wp.vec3d],
+    merger_pos: wp.array[wp.vec3d],
+    edges: wp.array[wp.int32],
+    orbit: wp.array[wp.int32],
+    visited: wp.array[wp.int32],
+    total_cost: wp.array[wp.float64],
+    state: wp.array[wp.int32],
+) -> None:
+    # A round's second half, in one thread: edit greedily down the sorted candidates (short
+    # collapses alone first, until none is left), drop the dead edges, then refresh the moved
+    # faces' normals. ``state`` as ``decimate_select``'s.
+    known = state[1]
     for v in range(known):
         visited[v] = 0
-        total_cost[v] = wp.float64(0.0)
-    end = n_h
-    while end > 0:
-        decimate_price_edges(m, end, epsilon, edges, merger_cost, merger_pos, visited, total_cost)
-        count = wp.int32(0)
-        for k in range(end):
-            edge = edges[k]
-            if m.pair[edge] >= 0 and merger_cost[edge][1] <= max_cost:
-                candidates[count] = edge
-                count += 1
-        if count == 0:
+    short = merger_cost[candidates[0]][1] == DECIMATE_SHORT
+    changed = wp.int32(0)
+    for k in range(state[3]):
+        edge = candidates[k]
+        pair = m.pair[edge]
+        if pair < 0:
+            continue
+        cost = merger_cost[edge]
+        if short and not (cost[1] < wp.float64(0.0)):
             break
-        decimate_sort_candidates(count, merger_cost, candidates, sort_scratch)
-        for v in range(known):
-            visited[v] = 0
-        short = merger_cost[candidates[0]][1] == DECIMATE_SHORT
-        changed = wp.int32(0)
-        for k in range(count):
-            edge = candidates[k]
-            pair = m.pair[edge]
-            if pair < 0:
-                continue
-            cost = merger_cost[edge]
-            if short and not (cost[1] < wp.float64(0.0)):
-                break
-            s = m.start[edge]
-            e = m.start[halfedge_next(edge)]
-            if not short and (visited[s] != 0 or visited[e] != 0):
-                continue
-            if cost[1] == DECIMATE_SWAP:
-                visited[s] = 1
-                visited[e] = 1
-                visited[m.start[halfedge_prev(edge)]] = 1
-                visited[m.start[halfedge_prev(pair)]] = 1
-                hm_swap_edge(
-                    m,
-                    wp.vec3i(edge, halfedge_next(edge), halfedge_prev(edge)),
-                    wp.vec3i(pair, halfedge_next(pair), halfedge_prev(pair)),
-                )
-                known = decimate_grow(m, known, visited, total_cost)
-                changed += 1
-                continue
-            collapsed = decimate_collapse_edge(m, edge, cost, merger_pos[edge], epsilon, orbit)
+        s = m.start[edge]
+        e = m.start[halfedge_next(edge)]
+        if not short and (visited[s] != 0 or visited[e] != 0):
+            continue
+        if cost[1] == DECIMATE_SWAP:
+            visited[s] = 1
+            visited[e] = 1
+            visited[m.start[halfedge_prev(edge)]] = 1
+            visited[m.start[halfedge_prev(pair)]] = 1
+            hm_swap_edge(
+                m,
+                wp.vec3i(edge, halfedge_next(edge), halfedge_prev(edge)),
+                wp.vec3i(pair, halfedge_next(pair), halfedge_prev(pair)),
+            )
             known = decimate_grow(m, known, visited, total_cost)
-            if collapsed:
-                total_cost[s] = total_cost[s] + cost[0]
-                total_cost[e] = total_cost[e] + cost[0]
-                visited[s] = 1
-                visited[e] = 1
-                changed += 1
-        end = decimate_partition(m, end, edges)
-        if changed == 0:
-            break
-        for tri in range(n_h // 3):
-            if m.pair[3 * tri] >= 0:
-                v0 = m.start[3 * tri]
-                v1 = m.start[3 * tri + 1]
-                v2 = m.start[3 * tri + 2]
-                if visited[v0] != 0 or visited[v1] != 0 or visited[v2] != 0:
-                    center = m.pos[v0]
-                    m.tri_normal[tri] = safe_normalize(
-                        wp.cross(m.pos[v1] - center, m.pos[v2] - center)
-                    )
+            changed += 1
+            continue
+        collapsed = decimate_collapse_edge(m, edge, cost, merger_pos[edge], epsilon, orbit)
+        known = decimate_grow(m, known, visited, total_cost)
+        if collapsed:
+            total_cost[s] = total_cost[s] + cost[0]
+            total_cost[e] = total_cost[e] + cost[0]
+            visited[s] = 1
+            visited[e] = 1
+            changed += 1
+
+    state[0] = decimate_partition(m, state[0], edges)
+    state[1] = known
+    state[2] = changed
+    if changed == 0:
+        return
+    for tri in range(m.sizes[0] // 3):
+        if m.pair[3 * tri] >= 0:
+            v0 = m.start[3 * tri]
+            v1 = m.start[3 * tri + 1]
+            v2 = m.start[3 * tri + 2]
+            if visited[v0] != 0 or visited[v1] != 0 or visited[v2] != 0:
+                center = m.pos[v0]
+                m.tri_normal[tri] = safe_normalize(wp.cross(m.pos[v1] - center, m.pos[v2] - center))
 
 
 # -- refinement (``Subdivide``) --------------------------------------------------------------------

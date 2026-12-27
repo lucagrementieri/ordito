@@ -429,7 +429,7 @@
  "benchmarks/test_boolean.py::test_difference[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 101,
-   "alloc": 134,
+   "alloc": 135,
    "memset": 37,
    "d2d": 2,
    "h2d": 5,
@@ -441,11 +441,11 @@
  "benchmarks/test_boolean.py::test_difference_all[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 267,
-   "alloc": 370,
+   "alloc": 379,
    "memset": 99,
    "d2d": 6,
    "h2d": 27,
-   "d2h": 74,
+   "d2h": 76,
    "scan": 46,
    "sort": 18
   }
@@ -453,7 +453,7 @@
  "benchmarks/test_boolean.py::test_intersection[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 101,
-   "alloc": 134,
+   "alloc": 135,
    "memset": 37,
    "d2d": 2,
    "h2d": 5,
@@ -465,11 +465,11 @@
  "benchmarks/test_boolean.py::test_intersection_all[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 266,
-   "alloc": 359,
+   "alloc": 365,
    "memset": 99,
    "d2d": 6,
    "h2d": 20,
-   "d2h": 67,
+   "d2h": 68,
    "scan": 46,
    "sort": 18
   }
@@ -477,7 +477,7 @@
  "benchmarks/test_boolean.py::test_split_by_mesh[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 138,
-   "alloc": 190,
+   "alloc": 192,
    "memset": 50,
    "d2d": 4,
    "h2d": 8,
@@ -489,11 +489,11 @@
  "benchmarks/test_boolean.py::test_split_by_plane[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 139,
-   "alloc": 262,
+   "alloc": 270,
    "memset": 49,
    "d2d": 4,
    "h2d": 58,
-   "d2h": 86,
+   "d2h": 88,
    "h2h": 2,
    "scan": 23,
    "sort": 12
@@ -502,11 +502,11 @@
  "benchmarks/test_boolean.py::test_trim_by_plane[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 99,
-   "alloc": 170,
+   "alloc": 174,
    "memset": 36,
    "d2d": 2,
    "h2d": 32,
-   "d2h": 48,
+   "d2h": 49,
    "h2h": 1,
    "scan": 15,
    "sort": 8
@@ -515,7 +515,7 @@
  "benchmarks/test_boolean.py::test_union[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 101,
-   "alloc": 134,
+   "alloc": 135,
    "memset": 37,
    "d2d": 2,
    "h2d": 5,
@@ -527,11 +527,11 @@
  "benchmarks/test_boolean.py::test_union_all[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 266,
-   "alloc": 359,
+   "alloc": 365,
    "memset": 99,
    "d2d": 6,
    "h2d": 20,
-   "d2h": 67,
+   "d2h": 68,
    "scan": 46,
    "sort": 18
   }
@@ -7832,13 +7832,13 @@
  },
  "benchmarks/test_remesh.py::test_simplify[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 40,
+   "launch": 41,
    "alloc": 90,
-   "memset": 17,
+   "memset": 21,
    "d2d": 6,
    "h2d": 9,
-   "d2h": 18,
-   "h2h": 16,
+   "d2h": 19,
+   "h2h": 1,
    "scan": 8,
    "sort": 5
   }

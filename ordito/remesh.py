@@ -47,11 +47,13 @@ from ordito._common import (
     scoped_capture,
 )
 from ordito._solid import (
+    HalfedgeMesh,
     Solid,
     finish_solid,
     halfedge_mesh_from_solid,
-    launch_on_host,
+    mesh_from_host,
     mesh_from_solid,
+    mesh_to_host,
     positions_box,
     remove_degenerates,
     simplify_topology,
@@ -70,7 +72,6 @@ from ordito.kernels import remesh as kernel_remesh
 from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels import selection as kernel_selection
 from ordito.kernels.algorithms import solid as kernel_solid
-from ordito.kernels.algorithms import solid_topology as kernel_solid_topology
 from ordito.laplacian import mollify_intrinsic
 
 # ``cluster_decimate(method="meshlib")``'s most cells along one axis: a finer ``voxel_size``
@@ -7026,48 +7027,110 @@ def simplify(
 
 
 def _decimate(
-    mesh: object, sizes: tuple[int, int], epsilon: float, max_cost: float
+    mesh: HalfedgeMesh, sizes: tuple[int, int], epsilon: float, max_cost: float
 ) -> tuple[int, int]:
     """
     ``Decimate``'s collapse rounds on a halfedge mesh, in place; returns its new counts.
 
-    One thread runs them, on the CPU: a CUDA mesh goes to the host and back.
+    A round prices the edges, sorts the affordable mergers by total cost and edits down them. The
+    edits depend on one another, so one CPU thread runs them, on a host copy of a CUDA mesh; the
+    first round's pricing, the largest, and every round's sort stay on the mesh's device.
     """
-    fields = (
-        "start",
-        "pair",
-        "tri_mesh",
-        "tri_coplanar",
-        "tri_normal",
-        "tri_source",
-        "pos",
-        "sizes",
-    )
-    arrays = {name: cast(odt.ArrayNd, getattr(mesh, name)) for name in fields}
+    device = mesh.start.device
+    cuda = wp.get_device(device).is_cuda
     host = wp.get_device("cpu")
-    n_h = sizes[0]
-    capacity = int(arrays["pos"].shape[0])
-    scratch = [
-        _launch.empty(n_h, dtype=wp.int32, device=host),
-        _launch.empty(n_h, dtype=wp.int32, device=host),
-        _launch.empty(n_h, dtype=wp.int32, device=host),
-        _launch.empty(n_h, dtype=wp.int32, device=host),
-        _launch.empty(n_h, dtype=wp.vec3d, device=host),
-        _launch.empty(n_h, dtype=wp.vec3d, device=host),
-        _launch.empty(capacity, dtype=wp.int32, device=host),
-        _launch.empty(capacity, dtype=wp.float64, device=host),
-    ]
-    struct = kernel_solid_topology.HalfedgeMesh()
-    if wp.get_device(arrays["start"].device).is_cpu:
-        for name, array in arrays.items():
-            setattr(struct, name, array)
-        _launch.launch(
-            kernel_remesh.decimate, dim=1, inputs=[struct, epsilon, max_cost, *scratch], device=host
-        )
+    n_h, n_v = sizes
+    capacity = mesh.pos.shape[0]
+    inf, nan = float("inf"), float("nan")
+    merger_cost = _launch.full(n_h, wp.vec3d(inf, inf, nan), dtype=wp.vec3d, device=device)
+    merger_pos = _launch.full(n_h, wp.vec3d(nan, nan, nan), dtype=wp.vec3d, device=device)
+    _launch.launch(
+        kernel_remesh.decimate_price_halfedges,
+        dim=n_h,
+        inputs=[
+            mesh,
+            epsilon,
+            _launch.zeros(capacity, dtype=wp.int32, device=device),
+            _launch.zeros(capacity, dtype=wp.float64, device=device),
+        ],
+        outputs=[merger_cost, merger_pos],
+        device=device,
+    )
+    struct = mesh
+    if cuda:
+        struct = mesh_to_host(mesh, sizes)
+        merger_cost = _launch.clone(merger_cost, device=host)
+        merger_pos = _launch.clone(merger_pos, device=host)
+    edges = _launch.empty(n_h, dtype=wp.int32, device=host)
+    orbit = _launch.empty(n_h, dtype=wp.int32, device=host)
+    visited = _launch.zeros(capacity, dtype=wp.int32, device=host)
+    total_cost = _launch.zeros(capacity, dtype=wp.float64, device=host)
+    state = _launch.array([n_h, n_v, 0, 0], dtype=wp.int32, device=host)
+    # The radix sort's double-width buffers, on the mesh's device.
+    candidates = _launch.empty(2 * n_h, dtype=wp.int32, device=host)
+    keys = _launch.empty(2 * n_h, dtype=wp.int64, device=host)
+    if cuda:
+        sort_values = _launch.empty(2 * n_h, dtype=wp.int32, device=device)
+        sort_keys = _launch.empty(2 * n_h, dtype=wp.int64, device=device)
     else:
-        launch_on_host(kernel_remesh.decimate, [struct, epsilon, max_cost, *scratch], [], arrays)
+        sort_values, sort_keys = candidates, keys
+    first = 1
+    end = n_h
+    while end > 0:
+        _launch.launch(
+            kernel_remesh.decimate_select,
+            dim=1,
+            inputs=[
+                struct,
+                epsilon,
+                max_cost,
+                first,
+                edges,
+                merger_cost,
+                merger_pos,
+                visited,
+                total_cost,
+                state,
+            ],
+            outputs=[candidates, keys],
+            device=host,
+        )
+        first = 0
+        # Host readback (a host array): the candidate count sizes the sort.
+        count = int(read_values(state, 3, 1)[0])
+        if count == 0:
+            break
+        if cuda:
+            _launch.copy(sort_keys, keys, count=count)
+            _launch.copy(sort_values, candidates, count=count)
+        _launch.radix_sort_pairs(sort_keys, sort_values, count)
+        if cuda:
+            _launch.copy(candidates, sort_values, count=count)
+        _launch.launch(
+            kernel_remesh.decimate,
+            dim=1,
+            inputs=[
+                struct,
+                epsilon,
+                candidates,
+                merger_cost,
+                merger_pos,
+                edges,
+                orbit,
+                visited,
+                total_cost,
+                state,
+            ],
+            device=host,
+        )
+        # Host readback (a host array): the live edges left, and whether the round changed any.
+        end, _, changed = (int(x) for x in read_values(state, 0, 3))
+        if changed == 0:
+            break
+    if cuda:
+        return mesh_from_host(mesh, struct)
     # Host readback: the rounds split vertices, and the counts size the compaction.
-    n_h_out, n_v_out = read_values(arrays["sizes"], 0, 2)
+    n_h_out, n_v_out = read_values(mesh.sizes, 0, 2)
     return int(n_h_out), int(n_v_out)
 
 

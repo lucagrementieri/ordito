@@ -1382,11 +1382,11 @@ class BenchCase(BenchLibrary):
                 vert_properties=np.array(self.vertices_np, dtype=np.float32),
                 tri_verts=np.array(self.faces_np, dtype=np.uint32).reshape(-1, 3),
             )
-            _m3_cache[self.mesh_name] = m3.Manifold(mesh_m3)
-        manifold = _m3_cache[self.mesh_name]
-        if manifold.status() != m3.Error.NoError:
-            pytest.skip(f"manifold3d refuses {self.mesh_name}: {manifold.status()}")
-        return manifold
+            try:
+                _m3_cache[self.mesh_name] = m3.Manifold(mesh_m3)
+            except m3.ManifoldError as error:
+                pytest.skip(f"manifold3d refuses {self.mesh_name}: {error}")
+        return _m3_cache[self.mesh_name]
 
     def new_mesh_ml(self) -> mm.Mesh:
         """

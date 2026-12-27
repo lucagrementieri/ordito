@@ -6,6 +6,10 @@ the sphere and a rotated, shifted copy of it, so the crossing curve runs through
 square root of the face count's faces: the cost is the edge-face crossings' broad phase over every
 edge, then the cut faces' triangulation, which is what the size sweep reads.
 
+Every ordito row passes ``cleanup="full"``, the setting whose answer is Manifold's and so the one
+comparable with these references. The default, ``cleanup="seam"``, is usually faster on large
+meshes and keeps more vertices and slivers.
+
 References
 ----------
 **manifold3d** is Manifold itself, TBB-parallel, timed on its own ``Manifold`` objects (built
@@ -41,6 +45,7 @@ is 5-17x slower than Manifold; the CPU device runs one thread against Manifold's
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 import manifold3d as m3
 import numpy as np
@@ -167,7 +172,7 @@ def _run(bench_case: BenchCase, name: str, operation: Operation) -> None:
 @pytest.mark.benchaxis("scale")
 def test_union(bench_case: BenchCase) -> None:
     """``od.boolean.union`` of a sphere and its rotated, shifted copy."""
-    _run(bench_case, "union", od.boolean.union)
+    _run(bench_case, "union", partial(od.boolean.union, cleanup="full"))
 
 
 @pytest.mark.benchmark(group="boolean_intersection")
@@ -175,7 +180,7 @@ def test_union(bench_case: BenchCase) -> None:
 @pytest.mark.benchaxis("scale")
 def test_intersection(bench_case: BenchCase) -> None:
     """``od.boolean.intersection`` of a sphere and its rotated, shifted copy."""
-    _run(bench_case, "intersection", od.boolean.intersection)
+    _run(bench_case, "intersection", partial(od.boolean.intersection, cleanup="full"))
 
 
 @pytest.mark.benchmark(group="boolean_difference")
@@ -183,7 +188,7 @@ def test_intersection(bench_case: BenchCase) -> None:
 @pytest.mark.benchaxis("scale")
 def test_difference(bench_case: BenchCase) -> None:
     """``od.boolean.difference`` of a sphere and its rotated, shifted copy."""
-    _run(bench_case, "difference", od.boolean.difference)
+    _run(bench_case, "difference", partial(od.boolean.difference, cleanup="full"))
 
 
 @pytest.mark.benchmark(group="split_by_mesh")
@@ -204,7 +209,7 @@ def test_split_by_mesh(bench_case: BenchCase) -> None:
     moved_wp, _ = _moved_vertices(bench_case)
     vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
     (_, inside_faces), _outside = bench_case.run(
-        lambda: od.boolean.split_by_mesh(vertices, faces, moved_wp, faces)
+        lambda: od.boolean.split_by_mesh(vertices, faces, moved_wp, faces, cleanup="full")
     )
     assert inside_faces.size > 0
 
@@ -259,7 +264,7 @@ def test_split_by_plane(bench_case: BenchCase) -> None:
         return
     vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
     (_, above_faces), _below = bench_case.run(
-        lambda: od.boolean.split_by_plane(vertices, faces, _PLANE_NORMAL, offset)
+        lambda: od.boolean.split_by_plane(vertices, faces, _PLANE_NORMAL, offset, cleanup="full")
     )
     assert above_faces.size > 0
 
@@ -287,7 +292,7 @@ def test_trim_by_plane(bench_case: BenchCase) -> None:
         return
     vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
     _, kept_faces = bench_case.run(
-        lambda: od.boolean.trim_by_plane(vertices, faces, _PLANE_NORMAL, offset)
+        lambda: od.boolean.trim_by_plane(vertices, faces, _PLANE_NORMAL, offset, cleanup="full")
     )
     assert kept_faces.size > 0
 
@@ -368,7 +373,7 @@ def test_union_all(bench_case: BenchCase) -> None:
         united_ml = bench_case.run(unite_ml)
         assert united_ml.topology.numValidFaces() > 0
         return
-    _run_batch(bench_case, od.boolean.union_all, m3.OpType.Add)
+    _run_batch(bench_case, partial(od.boolean.union_all, cleanup="full"), m3.OpType.Add)
 
 
 @pytest.mark.benchmark(group="intersection_all")
@@ -376,7 +381,9 @@ def test_union_all(bench_case: BenchCase) -> None:
 @pytest.mark.benchaxis("scale")
 def test_intersection_all(bench_case: BenchCase) -> None:
     """``od.boolean.intersection_all`` of the sphere and three copies around it."""
-    _run_batch(bench_case, od.boolean.intersection_all, m3.OpType.Intersect)
+    _run_batch(
+        bench_case, partial(od.boolean.intersection_all, cleanup="full"), m3.OpType.Intersect
+    )
 
 
 @pytest.mark.benchmark(group="difference_all")
@@ -384,4 +391,4 @@ def test_intersection_all(bench_case: BenchCase) -> None:
 @pytest.mark.benchaxis("scale")
 def test_difference_all(bench_case: BenchCase) -> None:
     """``od.boolean.difference_all``: the sphere less three copies around it."""
-    _run_batch(bench_case, od.boolean.difference_all, m3.OpType.Subtract)
+    _run_batch(bench_case, partial(od.boolean.difference_all, cleanup="full"), m3.OpType.Subtract)

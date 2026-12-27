@@ -101,7 +101,7 @@ class Solid(NamedTuple):
         return max(abs(x) for x in (*self.lower, *self.upper))
 
 
-class _HalfedgeMesh(Protocol):
+class HalfedgeMesh(Protocol):
     """
     The fields of a ``kernel_solid_topology.HalfedgeMesh`` struct, for the type checker.
 
@@ -119,7 +119,7 @@ class _HalfedgeMesh(Protocol):
     sizes: wp.array[wp.int32]
 
 
-def halfedge_mesh_from_solid(solid: Solid) -> _HalfedgeMesh:
+def halfedge_mesh_from_solid(solid: Solid) -> HalfedgeMesh:
     """Return a solid's halfedges as the topology passes edit them."""
     device = solid.positions.device
     n_faces = solid.n_faces
@@ -784,7 +784,7 @@ def halfedge_mesh(
     device: wp.DeviceLike,
     *,
     with_source: bool = False,
-) -> _HalfedgeMesh:
+) -> HalfedgeMesh:
     """
     Allocate the result's halfedges with room for the simplification to grow them.
 
@@ -817,11 +817,11 @@ def halfedge_mesh(
     struct.tri_source = tri_source
     struct.pos = pos
     struct.sizes = sizes
-    return cast(_HalfedgeMesh, struct)
+    return cast(HalfedgeMesh, struct)
 
 
 def simplify_topology(
-    result: _HalfedgeMesh,
+    result: HalfedgeMesh,
     sizes: tuple[int, int],
     first_new_vert: int,
     epsilon: float,
@@ -976,7 +976,7 @@ def simplify_topology(
 
 
 def remove_degenerates(
-    result: _HalfedgeMesh,
+    result: HalfedgeMesh,
     sizes: tuple[int, int],
     epsilon: float,
     device: wp.DeviceLike,
@@ -996,39 +996,49 @@ def remove_degenerates(
     n_h = known[0]
     if n_h == 0:
         return known
+    capacity = result.start.size
+    candidates = _launch.empty(capacity, dtype=wp.int32, device=device)
     found = _launch.zeros(1, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_solid_topology.flag_degenerate_work,
         dim=n_h,
         inputs=[result, epsilon, int(colinear)],
-        outputs=[found],
+        outputs=[candidates, found],
         device=device,
     )
     # Host readback: the serial pass, which runs on the host from CUDA, is skipped where the mesh
     # holds nothing it would change.
     if int(read_values(found, 0, 1)[0]) == 0:
         return known
-    capacity = result.start.size
     n_pos = result.pos.shape[0]
-    scratch = [_HostScratch(capacity), _HostScratch(8 * capacity), _HostScratch(n_pos)]
-    scratch.append(_HostScratch(capacity))
+    # The candidates past ``n_h`` are left unwritten: a stray one costs a predicate, no more.
+    scratch = [
+        _HostScratch(n_pos, 0),  # dirty
+        _HostScratch(capacity),  # swap counts
+        _HostScratch(8 * capacity),  # swap stack
+        _HostScratch(n_pos),  # near-flat vertices
+        _HostScratch(capacity // 3),  # the near-flat pass's triangles
+        _HostScratch(capacity),  # an orbit's edges
+    ]
+    inputs: list[object] = [_HostIn(candidates, n_h), *scratch]
     if wp.get_device(device).is_cpu:
-        plain: list[object] = [
-            _launch.empty(item.size, dtype=wp.int32, device=device) for item in scratch
-        ]
-    else:
-        plain = list(scratch)
+        inputs = [candidates]
+        for item in scratch:
+            if item.fill is None:
+                inputs.append(_launch.empty(item.size, dtype=wp.int32, device=device))
+            else:
+                inputs.append(_launch.full(item.size, item.fill, dtype=wp.int32, device=device))
     return _launch_serial(
         result,
         known,
         kernel_solid_topology.remove_degenerates,
-        [epsilon, int(colinear), *plain],
+        [epsilon, int(colinear), *inputs],
         [],
     )
 
 
 def _launch_serial(
-    result: _HalfedgeMesh,
+    result: HalfedgeMesh,
     sizes: tuple[int, int],
     kernel: odt.Kernel,
     inputs: list[object],
@@ -1051,27 +1061,7 @@ def _launch_serial(
         n_h, n_v = read_values(result.sizes, 0, 2)
         return int(n_h), int(n_v)
     host = wp.get_device("cpu")
-    n_h, n_v = sizes
-    struct = kernel_solid_topology.HalfedgeMesh()
-    prefixes = {
-        "start": n_h,
-        "pair": n_h,
-        "tri_mesh": n_h // 3,
-        "tri_coplanar": n_h // 3,
-        "tri_normal": n_h // 3,
-        "tri_source": n_h // 3,
-        "pos": n_v,
-    }
-    host_fields: dict[str, odt.ArrayNd] = {}
-    for name, count in prefixes.items():
-        array = getattr(result, name)
-        copy = _launch.empty(array.shape[0], dtype=array.dtype, device=host)
-        if count > 0 and array.shape[0] > 0:
-            _launch.copy(copy, array, count=count)
-        setattr(struct, name, copy)
-        host_fields[name] = copy
-    host_sizes = _launch.clone(result.sizes, device=host)
-    struct.sizes = host_sizes
+    struct = mesh_to_host(result, sizes)
     host_inputs: list[object] = []
     for value in inputs:
         if isinstance(value, _HostIn):
@@ -1090,18 +1080,54 @@ def _launch_serial(
             host_inputs.append(value)
     host_outputs = [_launch.clone(cast(odt.ArrayNd, value), device=host) for value in outputs]
     _launch.launch(kernel, dim=1, inputs=[struct, *host_inputs], outputs=host_outputs, device=host)
-    sizes_np = read_array(host_sizes)
-    n_h, n_v = int(sizes_np[0]), int(sizes_np[1])
-    prefixes = {
-        k: (n_h if k in ("start", "pair") else n_v if k == "pos" else n_h // 3) for k in prefixes
-    }
-    for name, count in prefixes.items():
-        if count > 0 and host_fields[name].shape[0] > 0:
-            _launch.copy(getattr(result, name), host_fields[name], count=count)
-    _launch.copy(result.sizes, host_sizes)
+    n_h, n_v = mesh_from_host(result, struct)
     for array, copy in zip(outputs, host_outputs, strict=True):
         _launch.copy(cast(odt.ArrayNd, array), copy)
     return n_h, n_v
+
+
+def mesh_to_host(result: HalfedgeMesh, sizes: tuple[int, int]) -> HalfedgeMesh:
+    """
+    Return a host copy of the halfedge mesh, with room to grow and its used prefixes filled.
+
+    Only what ``sizes`` (halfedges, vertices) count travels.
+    """
+    host = wp.get_device("cpu")
+    struct = kernel_solid_topology.HalfedgeMesh()
+    for name, count in _used_prefixes(sizes).items():
+        array = getattr(result, name)
+        copy = _launch.empty(array.shape[0], dtype=array.dtype, device=host)
+        if count > 0 and array.shape[0] > 0:
+            _launch.copy(copy, array, count=count)
+        setattr(struct, name, copy)
+    struct.sizes = _launch.clone(result.sizes, device=host)
+    return cast(HalfedgeMesh, struct)
+
+
+def mesh_from_host(result: HalfedgeMesh, struct: HalfedgeMesh) -> tuple[int, int]:
+    """Copy a host halfedge mesh's used prefixes back into ``result``; return its counts."""
+    sizes_np = read_array(struct.sizes)
+    n_h, n_v = int(sizes_np[0]), int(sizes_np[1])
+    for name, count in _used_prefixes((n_h, n_v)).items():
+        copy = getattr(struct, name)
+        if count > 0 and copy.shape[0] > 0:
+            _launch.copy(getattr(result, name), copy, count=count)
+    _launch.copy(result.sizes, struct.sizes)
+    return n_h, n_v
+
+
+def _used_prefixes(sizes: tuple[int, int]) -> dict[str, int]:
+    """Return each mesh array's used length under ``sizes`` (halfedges, vertices)."""
+    n_h, n_v = sizes
+    return {
+        "start": n_h,
+        "pair": n_h,
+        "tri_mesh": n_h // 3,
+        "tri_coplanar": n_h // 3,
+        "tri_normal": n_h // 3,
+        "tri_source": n_h // 3,
+        "pos": n_v,
+    }
 
 
 class _HostIn(NamedTuple):
@@ -1158,7 +1184,7 @@ def launch_on_host(
 
 
 def finish_solid(
-    result: _HalfedgeMesh,
+    result: HalfedgeMesh,
     sizes: tuple[int, int],
     epsilon: float,
     tolerance: float,
@@ -1232,7 +1258,7 @@ def finish_solid(
 
 
 def compacted(
-    result: _HalfedgeMesh, vertex_normals: wp.array[wp.vec3d], n_t: int, n_v: int
+    result: HalfedgeMesh, vertex_normals: wp.array[wp.vec3d], n_t: int, n_v: int
 ) -> (
     tuple[
         wp.array[wp.vec3d],

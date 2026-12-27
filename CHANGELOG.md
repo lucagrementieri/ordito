@@ -22,6 +22,15 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `boolean`'s unions, intersections, differences, their batch forms, `split_by_mesh`,
+  `split_by_plane` and `trim_by_plane` take `cleanup="seam"` (default) or `"full"`. `"seam"` cleans
+  up around the cut only, which is faster and can leave more triangles; `"full"` runs Manifold
+  4.0's cleanup over the whole result and reproduces its output array for array. Both are
+  watertight and describe the same solid.
+- `boolean`'s `"full"` cleanup and `remesh.simplify` run more of their passes in parallel, with
+  unchanged output.
+- Each function's API page links to its benchmarks.
+
 - The Manifold ports follow Manifold 4.0 (was 3.5.5), and the test suite now compares them with
   `manifold3d` 4.0 array for array. Outputs change wherever Manifold's did:
     - `boolean`'s Booleans, batch Booleans, `split_by_mesh` and plane cuts break ties with 4.0's

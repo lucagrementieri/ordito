@@ -14,7 +14,7 @@ Benchmarks of [`ordito.metrics`](../api/ordito/metrics.md) against every library
 ## Summary
 
 <figure class="bench-figure">
-<svg class="bench-chart" width="640" height="142" viewBox="0 0 640 142" role="img" aria-label="metrics: time relative to ordito"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="124"/><text class="bench-tick" x="196.0" y="137" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="124"/><text class="bench-tick" x="274.0" y="137" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="124"/><text class="bench-tick" x="352.0" y="137" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="124"/><text class="bench-tick" x="430.0" y="137" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="124"/><text class="bench-tick" x="508.0" y="137" text-anchor="middle">1000x</text><g><title>ordito (CUDA): the reference, 1x</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x</text></g><g><title>MeshLib: 9.3x ordito&#x27;s time, geometric mean over 3 functions; slower than ordito in 3</title><rect class="bench-reference" x="196" y="29.0" width="153.5" height="10"/><image class="bench-logo bench-logo-meshlib" href="../assets/logos/meshlib.png" x="172.0" y="27.5" width="18.0" height="13.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">MeshLib</text><text class="bench-value" x="354.5" y="38.0">9.3x  (3)</text></g><g><title>Open3D: 42x ordito&#x27;s time, geometric mean over 4 functions; slower than ordito in 4</title><rect class="bench-reference" x="196" y="49.0" width="204.5" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="46.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="58.0" text-anchor="end">Open3D</text><text class="bench-value" x="405.5" y="58.0">42x  (4)</text></g><g><title>PyTorch3D (CUDA): 52x ordito&#x27;s time, geometric mean over 4 functions; slower than ordito in 4</title><rect class="bench-reference" x="196" y="69.0" width="211.6" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="65.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="78.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="412.6" y="78.0">52x  (4)</text></g><g><title>libigl: 85x ordito&#x27;s time, geometric mean over 4 functions; slower than ordito in 4</title><rect class="bench-reference" x="196" y="89.0" width="228.5" height="10"/><text class="bench-label" x="166" y="98.0" text-anchor="end">libigl</text><text class="bench-value" x="429.5" y="98.0">85x  (4)</text></g><g><title>MeshLab: 407x ordito&#x27;s time, geometric mean over 1 functions; slower than ordito in 1</title><rect class="bench-reference" x="196" y="109.0" width="281.5" height="10"/><image class="bench-logo bench-logo-meshlab" href="../assets/logos/meshlab.png" x="172.0" y="105.0" width="18.0" height="18.0"/><text class="bench-label" x="166" y="118.0" text-anchor="end">MeshLab</text><text class="bench-value" x="482.5" y="118.0">407x  (1)</text></g></svg>
+<svg class="bench-chart" width="640" height="142" viewBox="0 0 640 142" role="img" aria-label="metrics: time relative to ordito"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="124"/><text class="bench-tick" x="196.0" y="137" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="124"/><text class="bench-tick" x="274.0" y="137" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="124"/><text class="bench-tick" x="352.0" y="137" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="124"/><text class="bench-tick" x="430.0" y="137" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="124"/><text class="bench-tick" x="508.0" y="137" text-anchor="middle">1000x</text><g><title>ordito (CUDA): the reference, 1x</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x</text></g><g><title>MeshLib: 6x ordito&#x27;s time, geometric mean over 3 functions; slower than ordito in 3</title><rect class="bench-reference" x="196" y="29.0" width="138.6" height="10"/><image class="bench-logo bench-logo-meshlib" href="../assets/logos/meshlib.png" x="172.0" y="27.5" width="18.0" height="13.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">MeshLib</text><text class="bench-value" x="339.6" y="38.0">6x  (3)</text></g><g><title>Open3D: 41x ordito&#x27;s time, geometric mean over 4 functions; slower than ordito in 4</title><rect class="bench-reference" x="196" y="49.0" width="203.8" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="46.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="58.0" text-anchor="end">Open3D</text><text class="bench-value" x="404.8" y="58.0">41x  (4)</text></g><g><title>PyTorch3D (CUDA): 51x ordito&#x27;s time, geometric mean over 4 functions; slower than ordito in 4</title><rect class="bench-reference" x="196" y="69.0" width="210.9" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="65.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="78.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="411.9" y="78.0">51x  (4)</text></g><g><title>libigl: 83x ordito&#x27;s time, geometric mean over 4 functions; slower than ordito in 4</title><rect class="bench-reference" x="196" y="89.0" width="227.8" height="10"/><text class="bench-label" x="166" y="98.0" text-anchor="end">libigl</text><text class="bench-value" x="428.8" y="98.0">83x  (4)</text></g><g><title>MeshLab: 404x ordito&#x27;s time, geometric mean over 1 functions; slower than ordito in 1</title><rect class="bench-reference" x="196" y="109.0" width="281.3" height="10"/><image class="bench-logo bench-logo-meshlab" href="../assets/logos/meshlab.png" x="172.0" y="105.0" width="18.0" height="18.0"/><text class="bench-label" x="166" y="118.0" text-anchor="end">MeshLab</text><text class="bench-value" x="482.3" y="118.0">404x  (1)</text></g></svg>
 <figcaption>Time relative to ordito (CUDA), geometric mean over the metrics functions both implement; in parentheses, the number of functions. Log scale. Runs stopped at the time limit are left out.</figcaption>
 </figure>
 
@@ -22,138 +22,16 @@ Benchmarks of [`ordito.metrics`](../api/ordito/metrics.md) against every library
 
     | Library | Time relative to ordito | Functions compared | ordito faster in |
     |---|---|---|---|
-    | MeshLib | 9.3x | 3 | 3 |
-    | Open3D | 42x | 4 | 4 |
-    | PyTorch3D (CUDA) | 52x | 4 | 4 |
-    | libigl | 85x | 4 | 4 |
-    | MeshLab | 407x | 1 | 1 |
-
-## `chamfer_points_to_points_loss`
-
-<figure class="bench-figure">
-<svg class="bench-chart" width="640" height="62" viewBox="0 0 640 62" role="img" aria-label="chamfer_points_to_points_loss on dragon (871 414 faces) · single_directional=True"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="44"/><text class="bench-tick" x="196.0" y="57" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="300.0" y1="0" x2="300.0" y2="44"/><text class="bench-tick" x="300.0" y="57" text-anchor="middle">1x</text><line class="bench-grid" x1="404.0" y1="0" x2="404.0" y2="44"/><text class="bench-tick" x="404.0" y="57" text-anchor="middle">10x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="44"/><text class="bench-tick" x="508.0" y="57" text-anchor="middle">100x</text><g><title>ordito (CUDA): 2.41 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="104.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="305.0" y="18.0">1x · 2.41 ms</text></g><g><title>PyTorch3D (CUDA): 215.49 ms, 89x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="306.9" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="25.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="507.9" y="38.0">89x · 215.49 ms</text></g></svg>
-<figcaption>dragon (871 414 faces) · single_directional=True · time relative to ordito, log scale</figcaption>
-</figure>
-
-??? note "Values"
-
-    | Library | Median | Relative to ordito |
-    |---|---|---|
-    | ordito (CUDA) | 2.41 ms | 1x |
-    | PyTorch3D (CUDA) | 215.49 ms | 89x |
-
-??? note "All inputs"
-
-    | Input | ordito (CUDA) | PyTorch3D (CUDA) |
-    |---|---|---|
-    | sphere_small single_directional=True | 270.2 µs |  |
-    | sphere_small single_directional=False | 383.3 µs |  |
-    | bunny_decimated single_directional=True | 325.2 µs | 860.8 µs |
-    | bunny_decimated single_directional=False | 460.7 µs | 1.57 ms |
-    | bunny single_directional=True | 485.3 µs | 3.26 ms |
-    | bunny single_directional=False | 684.4 µs | 6.26 ms |
-    | dragon single_directional=True | 2.41 ms | 215.49 ms |
-    | dragon single_directional=False | 4.65 ms | 430.26 ms |
-    | happy_buddha single_directional=True | 2.63 ms | 343.70 ms |
-    | happy_buddha single_directional=False | 4.80 ms | 686.76 ms |
-    | lucy single_directional=True | 90.94 ms | > 10 min (predicted) |
-    | lucy single_directional=False | 204.47 ms | > 10 min (predicted) |
-
-## `chamfer_points_to_mesh_loss`
-
-<figure class="bench-figure">
-<svg class="bench-chart" width="640" height="62" viewBox="0 0 640 62" role="img" aria-label="chamfer_points_to_mesh_loss on dragon (871 414 faces) · single_directional=True"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="44"/><text class="bench-tick" x="196.0" y="57" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="44"/><text class="bench-tick" x="274.0" y="57" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="44"/><text class="bench-tick" x="352.0" y="57" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="44"/><text class="bench-tick" x="430.0" y="57" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="44"/><text class="bench-tick" x="508.0" y="57" text-anchor="middle">1000x</text><g><title>ordito (CUDA): 10.00 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x · 10.00 ms</text></g><g><title>PyTorch3D (CUDA): 5.462 s, 546x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="291.5" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="25.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="492.5" y="38.0">546x · 5.462 s</text></g></svg>
-<figcaption>dragon (871 414 faces) · single_directional=True · time relative to ordito, log scale</figcaption>
-</figure>
-
-??? note "Values"
-
-    | Library | Median | Relative to ordito |
-    |---|---|---|
-    | ordito (CUDA) | 10.00 ms | 1x |
-    | PyTorch3D (CUDA) | 5.462 s | 546x |
-
-??? note "All inputs"
-
-    | Input | ordito (CUDA) | PyTorch3D (CUDA) |
-    |---|---|---|
-    | sphere_small single_directional=True | 407.4 µs |  |
-    | sphere_small single_directional=False | 536.1 µs |  |
-    | bunny_decimated single_directional=True | 670.2 µs | 2.42 ms |
-    | bunny_decimated single_directional=False | 940.6 µs |  |
-    | bunny single_directional=True | 1.39 ms | 42.10 ms |
-    | bunny single_directional=False | 1.63 ms |  |
-    | dragon single_directional=True | 10.00 ms | 5.462 s |
-    | dragon single_directional=False | 12.43 ms |  |
-    | happy_buddha single_directional=True | 7.56 ms | 8.470 s |
-    | happy_buddha single_directional=False | 10.13 ms |  |
-    | lucy single_directional=True | 708.39 ms | crashed (not run: not run: not run: froze the machine in the 2026-11-13 sweep) (predicted) |
-    | lucy single_directional=False | 796.58 ms |  |
-
-## `chamfer_points_to_points`
-
-<figure class="bench-figure">
-<svg class="bench-chart" width="640" height="82" viewBox="0 0 640 82" role="img" aria-label="chamfer_points_to_points on dragon (871 414 faces) · single_directional=True"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="64"/><text class="bench-tick" x="196.0" y="77" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="300.0" y1="0" x2="300.0" y2="64"/><text class="bench-tick" x="300.0" y="77" text-anchor="middle">1x</text><line class="bench-grid" x1="404.0" y1="0" x2="404.0" y2="64"/><text class="bench-tick" x="404.0" y="77" text-anchor="middle">10x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="64"/><text class="bench-tick" x="508.0" y="77" text-anchor="middle">100x</text><g><title>ordito (CUDA): 2.35 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="104.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="305.0" y="18.0">1x · 2.35 ms</text></g><g><title>Open3D: 140.59 ms, 60x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="288.7" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="26.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="38.0" text-anchor="end">Open3D</text><text class="bench-value" x="489.7" y="38.0">60x · 140.59 ms</text></g><g><title>PyTorch3D (CUDA): 214.21 ms, 91x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="307.7" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="45.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="58.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="508.7" y="58.0">91x · 214.21 ms</text></g></svg>
-<figcaption>dragon (871 414 faces) · single_directional=True · time relative to ordito, log scale</figcaption>
-</figure>
-
-??? note "Values"
-
-    | Library | Median | Relative to ordito |
-    |---|---|---|
-    | ordito (CUDA) | 2.35 ms | 1x |
-    | Open3D | 140.59 ms | 60x |
-    | PyTorch3D (CUDA) | 214.21 ms | 91x |
-
-??? note "All inputs"
-
-    | Input | ordito (CUDA) | Open3D | PyTorch3D (CUDA) |
-    |---|---|---|---|
-    | sphere_small single_directional=True | 235.0 µs |  |  |
-    | sphere_small single_directional=False | 381.8 µs |  |  |
-    | bunny_decimated single_directional=True | 294.8 µs | 2.31 ms | 696.4 µs |
-    | bunny_decimated single_directional=False | 432.4 µs | 4.48 ms | 1.33 ms |
-    | bunny single_directional=True | 424.3 µs | 12.22 ms | 2.63 ms |
-    | bunny single_directional=False | 658.6 µs | 23.67 ms | 5.73 ms |
-    | dragon single_directional=True | 2.35 ms | 140.59 ms | 214.21 ms |
-    | dragon single_directional=False | 4.51 ms | 286.95 ms | 428.46 ms |
-    | happy_buddha single_directional=True | 2.51 ms | 161.50 ms | 342.39 ms |
-    | happy_buddha single_directional=False | 4.53 ms | 335.20 ms | 684.86 ms |
-    | lucy single_directional=True | 88.48 ms | 8.472 s | > 10 min (predicted) |
-    | lucy single_directional=False | 199.29 ms | 17.878 s | > 10 min (predicted) |
-
-## `chamfer_points_to_mesh`
-
-<figure class="bench-figure">
-<svg class="bench-chart" width="640" height="122" viewBox="0 0 640 122" role="img" aria-label="chamfer_points_to_mesh on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="104"/><text class="bench-tick" x="196.0" y="117" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="104"/><text class="bench-tick" x="274.0" y="117" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="104"/><text class="bench-tick" x="352.0" y="117" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="104"/><text class="bench-tick" x="430.0" y="117" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="104"/><text class="bench-tick" x="508.0" y="117" text-anchor="middle">1000x</text><g><title>ordito (CUDA): 11.80 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x · 11.80 ms</text></g><g><title>MeshLib: 110.67 ms, 9.4x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="153.8" height="10"/><image class="bench-logo bench-logo-meshlib" href="../assets/logos/meshlib.png" x="172.0" y="27.5" width="18.0" height="13.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">MeshLib</text><text class="bench-value" x="354.8" y="38.0">9.4x · 110.67 ms</text></g><g><title>Open3D: 576.49 ms, 49x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="209.7" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="46.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="58.0" text-anchor="end">Open3D</text><text class="bench-value" x="410.7" y="58.0">49x · 576.49 ms</text></g><g><title>libigl: 913.85 ms, 77x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="69.0" width="225.3" height="10"/><text class="bench-label" x="166" y="78.0" text-anchor="end">libigl</text><text class="bench-value" x="426.3" y="78.0">77x · 913.85 ms</text></g><g><title>PyTorch3D (CUDA): 10.832 s, 918x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="89.0" width="309.1" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="85.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="98.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="510.1" y="98.0">918x · 10.832 s</text></g></svg>
-<figcaption>dragon (871 414 faces) · time relative to ordito, log scale</figcaption>
-</figure>
-
-??? note "Values"
-
-    | Library | Median | Relative to ordito |
-    |---|---|---|
-    | ordito (CUDA) | 11.80 ms | 1x |
-    | MeshLib | 110.67 ms | 9.4x |
-    | Open3D | 576.49 ms | 49x |
-    | libigl | 913.85 ms | 77x |
-    | PyTorch3D (CUDA) | 10.832 s | 918x |
-
-??? note "All inputs"
-
-    | Input | ordito (CUDA) | libigl | MeshLib | Open3D | PyTorch3D (CUDA) |
-    |---|---|---|---|---|---|
-    | sphere_small | 537.0 µs |  |  |  |  |
-    | bunny_decimated | 808.9 µs | 35.31 ms | 941.4 µs | 15.15 ms | 4.62 ms |
-    | bunny | 1.40 ms | 70.06 ms | 5.55 ms | 41.59 ms | 76.95 ms |
-    | dragon | 11.80 ms | 913.85 ms | 110.67 ms | 576.49 ms | 10.832 s |
-    | happy_buddha | 9.85 ms | 1.049 s | 106.54 ms | 642.79 ms | 16.847 s |
-    | lucy | 792.68 ms | 79.458 s | 11.566 s | 55.811 s | crashed (not run: the call that froze the machine in the 2026-11-13 sweep (same point-to-face distance)) (predicted) |
+    | MeshLib | 6x | 3 | 3 |
+    | Open3D | 41x | 4 | 4 |
+    | PyTorch3D (CUDA) | 51x | 4 | 4 |
+    | libigl | 83x | 4 | 4 |
+    | MeshLab | 404x | 1 | 1 |
 
 ## `hausdorff_points_to_mesh`
 
 <figure class="bench-figure">
-<svg class="bench-chart" width="640" height="82" viewBox="0 0 640 82" role="img" aria-label="hausdorff_points_to_mesh on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="64"/><text class="bench-tick" x="196.0" y="77" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="300.0" y1="0" x2="300.0" y2="64"/><text class="bench-tick" x="300.0" y="77" text-anchor="middle">1x</text><line class="bench-grid" x1="404.0" y1="0" x2="404.0" y2="64"/><text class="bench-tick" x="404.0" y="77" text-anchor="middle">10x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="64"/><text class="bench-tick" x="508.0" y="77" text-anchor="middle">100x</text><g><title>ordito (CUDA): 12.06 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="104.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="305.0" y="18.0">1x · 12.06 ms</text></g><g><title>Open3D: 579.61 ms, 48x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="278.9" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="26.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="38.0" text-anchor="end">Open3D</text><text class="bench-value" x="479.9" y="38.0">48x · 579.61 ms</text></g><g><title>libigl: 919.98 ms, 76x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="299.8" height="10"/><text class="bench-label" x="166" y="58.0" text-anchor="end">libigl</text><text class="bench-value" x="500.8" y="58.0">76x · 919.98 ms</text></g></svg>
+<svg class="bench-chart" width="640" height="82" viewBox="0 0 640 82" role="img" aria-label="hausdorff_points_to_mesh on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="64"/><text class="bench-tick" x="196.0" y="77" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="300.0" y1="0" x2="300.0" y2="64"/><text class="bench-tick" x="300.0" y="77" text-anchor="middle">1x</text><line class="bench-grid" x1="404.0" y1="0" x2="404.0" y2="64"/><text class="bench-tick" x="404.0" y="77" text-anchor="middle">10x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="64"/><text class="bench-tick" x="508.0" y="77" text-anchor="middle">100x</text><g><title>ordito (CUDA): 12.35 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="104.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="305.0" y="18.0">1x · 12.35 ms</text></g><g><title>Open3D: 579.61 ms, 47x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="277.8" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="26.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="38.0" text-anchor="end">Open3D</text><text class="bench-value" x="478.8" y="38.0">47x · 579.61 ms</text></g><g><title>libigl: 919.98 ms, 74x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="298.7" height="10"/><text class="bench-label" x="166" y="58.0" text-anchor="end">libigl</text><text class="bench-value" x="499.7" y="58.0">74x · 919.98 ms</text></g></svg>
 <figcaption>dragon (871 414 faces) · time relative to ordito, log scale</figcaption>
 </figure>
 
@@ -161,25 +39,57 @@ Benchmarks of [`ordito.metrics`](../api/ordito/metrics.md) against every library
 
     | Library | Median | Relative to ordito |
     |---|---|---|
-    | ordito (CUDA) | 12.06 ms | 1x |
-    | Open3D | 579.61 ms | 48x |
-    | libigl | 919.98 ms | 76x |
+    | ordito (CUDA) | 12.35 ms | 1x |
+    | Open3D | 579.61 ms | 47x |
+    | libigl | 919.98 ms | 74x |
 
 ??? note "All inputs"
 
     | Input | ordito (CUDA) | libigl | Open3D |
     |---|---|---|---|
-    | sphere_small | 553.3 µs |  |  |
-    | bunny_decimated | 810.0 µs | 35.53 ms | 15.38 ms |
-    | bunny | 1.40 ms | 69.25 ms | 43.53 ms |
-    | dragon | 12.06 ms | 919.98 ms | 579.61 ms |
-    | happy_buddha | 9.89 ms | 1.042 s | 650.94 ms |
-    | lucy | 793.73 ms | 79.525 s | 55.533 s |
+    | sphere_small | 537.4 µs |  |  |
+    | bunny_decimated | 817.7 µs | 35.53 ms | 15.38 ms |
+    | bunny | 1.41 ms | 69.25 ms | 43.53 ms |
+    | dragon | 12.35 ms | 919.98 ms | 579.61 ms |
+    | happy_buddha | 10.03 ms | 1.042 s | 650.94 ms |
+    | lucy | 824.22 ms | 79.525 s | 55.533 s |
+
+## `chamfer_points_to_points`
+
+<figure class="bench-figure">
+<svg class="bench-chart" width="640" height="82" viewBox="0 0 640 82" role="img" aria-label="chamfer_points_to_points on dragon (871 414 faces) · single_directional=True"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="64"/><text class="bench-tick" x="196.0" y="77" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="300.0" y1="0" x2="300.0" y2="64"/><text class="bench-tick" x="300.0" y="77" text-anchor="middle">1x</text><line class="bench-grid" x1="404.0" y1="0" x2="404.0" y2="64"/><text class="bench-tick" x="404.0" y="77" text-anchor="middle">10x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="64"/><text class="bench-tick" x="508.0" y="77" text-anchor="middle">100x</text><g><title>ordito (CUDA): 2.38 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="104.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="305.0" y="18.0">1x · 2.38 ms</text></g><g><title>Open3D: 140.59 ms, 59x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="288.2" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="26.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="38.0" text-anchor="end">Open3D</text><text class="bench-value" x="489.2" y="38.0">59x · 140.59 ms</text></g><g><title>PyTorch3D (CUDA): 216.35 ms, 91x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="307.7" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="45.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="58.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="508.7" y="58.0">91x · 216.35 ms</text></g></svg>
+<figcaption>dragon (871 414 faces) · single_directional=True · time relative to ordito, log scale</figcaption>
+</figure>
+
+??? note "Values"
+
+    | Library | Median | Relative to ordito |
+    |---|---|---|
+    | ordito (CUDA) | 2.38 ms | 1x |
+    | Open3D | 140.59 ms | 59x |
+    | PyTorch3D (CUDA) | 216.35 ms | 91x |
+
+??? note "All inputs"
+
+    | Input | ordito (CUDA) | Open3D | PyTorch3D (CUDA) |
+    |---|---|---|---|
+    | sphere_small single_directional=True | 293.6 µs |  |  |
+    | sphere_small single_directional=False | 339.3 µs |  |  |
+    | bunny_decimated single_directional=True | 316.5 µs | 2.31 ms | 662.8 µs |
+    | bunny_decimated single_directional=False | 440.0 µs | 4.48 ms | 1.30 ms |
+    | bunny single_directional=True | 467.8 µs | 12.22 ms | 2.57 ms |
+    | bunny single_directional=False | 648.8 µs | 23.67 ms | 5.74 ms |
+    | dragon single_directional=True | 2.38 ms | 140.59 ms | 216.35 ms |
+    | dragon single_directional=False | 4.61 ms | 286.95 ms | 431.36 ms |
+    | happy_buddha single_directional=True | 2.58 ms | 161.50 ms | 344.23 ms |
+    | happy_buddha single_directional=False | 4.75 ms | 335.20 ms | 688.49 ms |
+    | lucy single_directional=True | 91.58 ms | 8.472 s | > 10 min (predicted) |
+    | lucy single_directional=False | 207.50 ms | 17.878 s | > 10 min (predicted) |
 
 ## `hausdorff_points_to_points`
 
 <figure class="bench-figure">
-<svg class="bench-chart" width="640" height="102" viewBox="0 0 640 102" role="img" aria-label="hausdorff_points_to_points on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="84"/><text class="bench-tick" x="196.0" y="97" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="258.4" y1="0" x2="258.4" y2="84"/><text class="bench-tick" x="258.4" y="97" text-anchor="middle">1x</text><line class="bench-grid" x1="320.8" y1="0" x2="320.8" y2="84"/><text class="bench-tick" x="320.8" y="97" text-anchor="middle">10x</text><line class="bench-grid" x1="383.2" y1="0" x2="383.2" y2="84"/><text class="bench-tick" x="383.2" y="97" text-anchor="middle">100x</text><line class="bench-grid" x1="445.6" y1="0" x2="445.6" y2="84"/><text class="bench-tick" x="445.6" y="97" text-anchor="middle">1000x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="84"/><text class="bench-tick" x="508.0" y="97" text-anchor="middle">10000x</text><g><title>ordito (CUDA): 4.47 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="62.4" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="263.4" y="18.0">1x · 4.47 ms</text></g><g><title>MeshLib: 75.73 ms, 17x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="139.1" height="10"/><image class="bench-logo bench-logo-meshlib" href="../assets/logos/meshlib.png" x="172.0" y="27.5" width="18.0" height="13.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">MeshLib</text><text class="bench-value" x="340.1" y="38.0">17x · 75.73 ms</text></g><g><title>Open3D: 284.50 ms, 64x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="174.9" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="46.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="58.0" text-anchor="end">Open3D</text><text class="bench-value" x="375.9" y="58.0">64x · 284.50 ms</text></g><g><title>MeshLab: 7.591 s, 1698x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="69.0" width="263.9" height="10"/><image class="bench-logo bench-logo-meshlab" href="../assets/logos/meshlab.png" x="172.0" y="65.0" width="18.0" height="18.0"/><text class="bench-label" x="166" y="78.0" text-anchor="end">MeshLab</text><text class="bench-value" x="464.9" y="78.0">1698x · 7.591 s</text></g></svg>
+<svg class="bench-chart" width="640" height="102" viewBox="0 0 640 102" role="img" aria-label="hausdorff_points_to_points on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="84"/><text class="bench-tick" x="196.0" y="97" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="258.4" y1="0" x2="258.4" y2="84"/><text class="bench-tick" x="258.4" y="97" text-anchor="middle">1x</text><line class="bench-grid" x1="320.8" y1="0" x2="320.8" y2="84"/><text class="bench-tick" x="320.8" y="97" text-anchor="middle">10x</text><line class="bench-grid" x1="383.2" y1="0" x2="383.2" y2="84"/><text class="bench-tick" x="383.2" y="97" text-anchor="middle">100x</text><line class="bench-grid" x1="445.6" y1="0" x2="445.6" y2="84"/><text class="bench-tick" x="445.6" y="97" text-anchor="middle">1000x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="84"/><text class="bench-tick" x="508.0" y="97" text-anchor="middle">10000x</text><g><title>ordito (CUDA): 4.61 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="62.4" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="263.4" y="18.0">1x · 4.61 ms</text></g><g><title>MeshLib: 42.50 ms, 9.2x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="122.6" height="10"/><image class="bench-logo bench-logo-meshlib" href="../assets/logos/meshlib.png" x="172.0" y="27.5" width="18.0" height="13.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">MeshLib</text><text class="bench-value" x="323.6" y="38.0">9.2x · 42.50 ms</text></g><g><title>Open3D: 284.50 ms, 62x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="174.1" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="46.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="58.0" text-anchor="end">Open3D</text><text class="bench-value" x="375.1" y="58.0">62x · 284.50 ms</text></g><g><title>MeshLab: 7.591 s, 1646x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="69.0" width="263.1" height="10"/><image class="bench-logo bench-logo-meshlab" href="../assets/logos/meshlab.png" x="172.0" y="65.0" width="18.0" height="18.0"/><text class="bench-label" x="166" y="78.0" text-anchor="end">MeshLab</text><text class="bench-value" x="464.1" y="78.0">1646x · 7.591 s</text></g></svg>
 <figcaption>dragon (871 414 faces) · time relative to ordito, log scale</figcaption>
 </figure>
 
@@ -187,26 +97,26 @@ Benchmarks of [`ordito.metrics`](../api/ordito/metrics.md) against every library
 
     | Library | Median | Relative to ordito |
     |---|---|---|
-    | ordito (CUDA) | 4.47 ms | 1x |
-    | MeshLib | 75.73 ms | 17x |
-    | Open3D | 284.50 ms | 64x |
-    | MeshLab | 7.591 s | 1698x |
+    | ordito (CUDA) | 4.61 ms | 1x |
+    | MeshLib | 42.50 ms | 9.2x |
+    | Open3D | 284.50 ms | 62x |
+    | MeshLab | 7.591 s | 1646x |
 
 ??? note "All inputs"
 
     | Input | ordito (CUDA) | MeshLab | MeshLib | Open3D |
     |---|---|---|---|---|
-    | sphere_small | 423.2 µs |  |  |  |
-    | bunny_decimated | 452.2 µs | 14.76 ms | 1.36 ms | 4.45 ms |
-    | bunny | 661.7 µs | 137.26 ms | 5.64 ms | 24.18 ms |
-    | dragon | 4.47 ms | 7.591 s | 75.73 ms | 284.50 ms |
-    | happy_buddha | 4.54 ms | 10.813 s | 83.42 ms | 329.33 ms |
-    | lucy | 198.30 ms | > 10 min (predicted) | 5.540 s | 17.789 s |
+    | sphere_small | 460.3 µs |  |  |  |
+    | bunny_decimated | 451.9 µs | 14.76 ms | 1.99 ms | 4.45 ms |
+    | bunny | 647.7 µs | 137.26 ms | 3.86 ms | 24.18 ms |
+    | dragon | 4.61 ms | 7.591 s | 42.50 ms | 284.50 ms |
+    | happy_buddha | 4.62 ms | 10.813 s | 50.25 ms | 329.33 ms |
+    | lucy | 207.85 ms | > 10 min (predicted) | 2.824 s | 17.789 s |
 
-## `chamfer_mesh_to_mesh`
+## `chamfer_points_to_mesh`
 
 <figure class="bench-figure">
-<svg class="bench-chart" width="640" height="62" viewBox="0 0 640 62" role="img" aria-label="chamfer_mesh_to_mesh on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="44"/><text class="bench-tick" x="196.0" y="57" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="44"/><text class="bench-tick" x="274.0" y="57" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="44"/><text class="bench-tick" x="352.0" y="57" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="44"/><text class="bench-tick" x="430.0" y="57" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="44"/><text class="bench-tick" x="508.0" y="57" text-anchor="middle">1000x</text><g><title>ordito (CUDA): 15.11 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x · 15.11 ms</text></g><g><title>libigl: 1.832 s, 121x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="240.5" height="10"/><text class="bench-label" x="166" y="38.0" text-anchor="end">libigl</text><text class="bench-value" x="441.5" y="38.0">121x · 1.832 s</text></g></svg>
+<svg class="bench-chart" width="640" height="122" viewBox="0 0 640 122" role="img" aria-label="chamfer_points_to_mesh on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="104"/><text class="bench-tick" x="196.0" y="117" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="104"/><text class="bench-tick" x="274.0" y="117" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="104"/><text class="bench-tick" x="352.0" y="117" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="104"/><text class="bench-tick" x="430.0" y="117" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="104"/><text class="bench-tick" x="508.0" y="117" text-anchor="middle">1000x</text><g><title>ordito (CUDA): 12.46 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x · 12.46 ms</text></g><g><title>MeshLib: 75.22 ms, 6x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="138.9" height="10"/><image class="bench-logo bench-logo-meshlib" href="../assets/logos/meshlib.png" x="172.0" y="27.5" width="18.0" height="13.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">MeshLib</text><text class="bench-value" x="339.9" y="38.0">6x · 75.22 ms</text></g><g><title>Open3D: 576.49 ms, 46x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="207.9" height="10"/><image class="bench-logo bench-logo-open3d" href="../assets/logos/open3d.png" x="172.0" y="46.2" width="18.0" height="15.6"/><text class="bench-label" x="166" y="58.0" text-anchor="end">Open3D</text><text class="bench-value" x="408.9" y="58.0">46x · 576.49 ms</text></g><g><title>libigl: 913.85 ms, 73x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="69.0" width="223.5" height="10"/><text class="bench-label" x="166" y="78.0" text-anchor="end">libigl</text><text class="bench-value" x="424.5" y="78.0">73x · 913.85 ms</text></g><g><title>PyTorch3D (CUDA): 10.902 s, 875x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="89.0" width="307.5" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="85.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="98.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="508.5" y="98.0">875x · 10.902 s</text></g></svg>
 <figcaption>dragon (871 414 faces) · time relative to ordito, log scale</figcaption>
 </figure>
 
@@ -214,24 +124,52 @@ Benchmarks of [`ordito.metrics`](../api/ordito/metrics.md) against every library
 
     | Library | Median | Relative to ordito |
     |---|---|---|
-    | ordito (CUDA) | 15.11 ms | 1x |
-    | libigl | 1.832 s | 121x |
+    | ordito (CUDA) | 12.46 ms | 1x |
+    | MeshLib | 75.22 ms | 6x |
+    | Open3D | 576.49 ms | 46x |
+    | libigl | 913.85 ms | 73x |
+    | PyTorch3D (CUDA) | 10.902 s | 875x |
+
+??? note "All inputs"
+
+    | Input | ordito (CUDA) | libigl | MeshLib | Open3D | PyTorch3D (CUDA) |
+    |---|---|---|---|---|---|
+    | sphere_small | 559.0 µs |  |  |  |  |
+    | bunny_decimated | 814.7 µs | 35.31 ms | 477.9 µs | 15.15 ms | 4.62 ms |
+    | bunny | 1.40 ms | 70.06 ms | 3.37 ms | 41.59 ms | 78.40 ms |
+    | dragon | 12.46 ms | 913.85 ms | 75.22 ms | 576.49 ms | 10.902 s |
+    | happy_buddha | 10.03 ms | 1.049 s | 76.59 ms | 642.79 ms | 16.875 s |
+    | lucy | 822.23 ms | 79.458 s | 7.960 s | 55.811 s | > 10 min (predicted) |
+
+## `chamfer_mesh_to_mesh`
+
+<figure class="bench-figure">
+<svg class="bench-chart" width="640" height="62" viewBox="0 0 640 62" role="img" aria-label="chamfer_mesh_to_mesh on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="44"/><text class="bench-tick" x="196.0" y="57" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="44"/><text class="bench-tick" x="274.0" y="57" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="44"/><text class="bench-tick" x="352.0" y="57" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="44"/><text class="bench-tick" x="430.0" y="57" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="44"/><text class="bench-tick" x="508.0" y="57" text-anchor="middle">1000x</text><g><title>ordito (CUDA): 15.42 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x · 15.42 ms</text></g><g><title>libigl: 1.832 s, 119x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="239.9" height="10"/><text class="bench-label" x="166" y="38.0" text-anchor="end">libigl</text><text class="bench-value" x="440.9" y="38.0">119x · 1.832 s</text></g></svg>
+<figcaption>dragon (871 414 faces) · time relative to ordito, log scale</figcaption>
+</figure>
+
+??? note "Values"
+
+    | Library | Median | Relative to ordito |
+    |---|---|---|
+    | ordito (CUDA) | 15.42 ms | 1x |
+    | libigl | 1.832 s | 119x |
 
 ??? note "All inputs"
 
     | Input | ordito (CUDA) | libigl |
     |---|---|---|
-    | sphere_small | 559.7 µs |  |
-    | bunny_decimated | 880.5 µs | 70.87 ms |
-    | bunny | 2.21 ms | 140.31 ms |
-    | dragon | 15.11 ms | 1.832 s |
-    | happy_buddha | 13.68 ms | 2.106 s |
-    | lucy | 1.292 s | 142.095 s |
+    | sphere_small | 549.4 µs |  |
+    | bunny_decimated | 886.1 µs | 70.87 ms |
+    | bunny | 1.96 ms | 140.31 ms |
+    | dragon | 15.42 ms | 1.832 s |
+    | happy_buddha | 14.58 ms | 2.106 s |
+    | lucy | 1.338 s | 142.095 s |
 
 ## `hausdorff_mesh_to_mesh`
 
 <figure class="bench-figure">
-<svg class="bench-chart" width="640" height="82" viewBox="0 0 640 82" role="img" aria-label="hausdorff_mesh_to_mesh on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="64"/><text class="bench-tick" x="196.0" y="77" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="64"/><text class="bench-tick" x="274.0" y="77" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="64"/><text class="bench-tick" x="352.0" y="77" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="64"/><text class="bench-tick" x="430.0" y="77" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="64"/><text class="bench-tick" x="508.0" y="77" text-anchor="middle">1000x</text><g><title>ordito (CUDA): 14.66 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x · 14.66 ms</text></g><g><title>MeshLib: 234.11 ms, 16x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="171.9" height="10"/><image class="bench-logo bench-logo-meshlib" href="../assets/logos/meshlib.png" x="172.0" y="27.5" width="18.0" height="13.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">MeshLib</text><text class="bench-value" x="372.9" y="38.0">16x · 234.11 ms</text></g><g><title>libigl: 1.810 s, 124x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="241.2" height="10"/><text class="bench-label" x="166" y="58.0" text-anchor="end">libigl</text><text class="bench-value" x="442.2" y="58.0">124x · 1.810 s</text></g></svg>
+<svg class="bench-chart" width="640" height="82" viewBox="0 0 640 82" role="img" aria-label="hausdorff_mesh_to_mesh on dragon (871 414 faces)"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="64"/><text class="bench-tick" x="196.0" y="77" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="64"/><text class="bench-tick" x="274.0" y="77" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="64"/><text class="bench-tick" x="352.0" y="77" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="64"/><text class="bench-tick" x="430.0" y="77" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="64"/><text class="bench-tick" x="508.0" y="77" text-anchor="middle">1000x</text><g><title>ordito (CUDA): 15.73 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x · 15.73 ms</text></g><g><title>MeshLib: 152.39 ms, 9.7x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="154.9" height="10"/><image class="bench-logo bench-logo-meshlib" href="../assets/logos/meshlib.png" x="172.0" y="27.5" width="18.0" height="13.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">MeshLib</text><text class="bench-value" x="355.9" y="38.0">9.7x · 152.39 ms</text></g><g><title>libigl: 1.810 s, 115x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="49.0" width="238.8" height="10"/><text class="bench-label" x="166" y="58.0" text-anchor="end">libigl</text><text class="bench-value" x="439.8" y="58.0">115x · 1.810 s</text></g></svg>
 <figcaption>dragon (871 414 faces) · time relative to ordito, log scale</figcaption>
 </figure>
 
@@ -239,20 +177,82 @@ Benchmarks of [`ordito.metrics`](../api/ordito/metrics.md) against every library
 
     | Library | Median | Relative to ordito |
     |---|---|---|
-    | ordito (CUDA) | 14.66 ms | 1x |
-    | MeshLib | 234.11 ms | 16x |
-    | libigl | 1.810 s | 124x |
+    | ordito (CUDA) | 15.73 ms | 1x |
+    | MeshLib | 152.39 ms | 9.7x |
+    | libigl | 1.810 s | 115x |
 
 ??? note "All inputs"
 
     | Input | ordito (CUDA) | libigl | MeshLib |
     |---|---|---|---|
-    | sphere_small | 580.3 µs |  |  |
-    | bunny_decimated | 910.4 µs | 70.64 ms | 5.32 ms |
-    | bunny | 1.99 ms | 138.76 ms | 13.97 ms |
-    | dragon | 14.66 ms | 1.810 s | 234.11 ms |
-    | happy_buddha | 13.74 ms | 2.121 s | 247.79 ms |
-    | lucy | 1.288 s | 142.609 s | 23.356 s |
+    | sphere_small | 554.0 µs |  |  |
+    | bunny_decimated | 894.8 µs | 70.64 ms | 3.68 ms |
+    | bunny | 2.02 ms | 138.76 ms | 7.97 ms |
+    | dragon | 15.73 ms | 1.810 s | 152.39 ms |
+    | happy_buddha | 14.78 ms | 2.121 s | 162.61 ms |
+    | lucy | 1.339 s | 142.609 s | 15.539 s |
+
+## `chamfer_points_to_points_loss`
+
+<figure class="bench-figure">
+<svg class="bench-chart" width="640" height="62" viewBox="0 0 640 62" role="img" aria-label="chamfer_points_to_points_loss on dragon (871 414 faces) · single_directional=True"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="44"/><text class="bench-tick" x="196.0" y="57" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="300.0" y1="0" x2="300.0" y2="44"/><text class="bench-tick" x="300.0" y="57" text-anchor="middle">1x</text><line class="bench-grid" x1="404.0" y1="0" x2="404.0" y2="44"/><text class="bench-tick" x="404.0" y="57" text-anchor="middle">10x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="44"/><text class="bench-tick" x="508.0" y="57" text-anchor="middle">100x</text><g><title>ordito (CUDA): 2.42 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="104.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="305.0" y="18.0">1x · 2.42 ms</text></g><g><title>PyTorch3D (CUDA): 215.51 ms, 89x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="306.7" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="25.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="507.7" y="38.0">89x · 215.51 ms</text></g></svg>
+<figcaption>dragon (871 414 faces) · single_directional=True · time relative to ordito, log scale</figcaption>
+</figure>
+
+??? note "Values"
+
+    | Library | Median | Relative to ordito |
+    |---|---|---|
+    | ordito (CUDA) | 2.42 ms | 1x |
+    | PyTorch3D (CUDA) | 215.51 ms | 89x |
+
+??? note "All inputs"
+
+    | Input | ordito (CUDA) | PyTorch3D (CUDA) |
+    |---|---|---|
+    | sphere_small single_directional=True | 247.4 µs |  |
+    | sphere_small single_directional=False | 531.7 µs |  |
+    | bunny_decimated single_directional=True | 319.5 µs | 864.4 µs |
+    | bunny_decimated single_directional=False | 455.3 µs | 1.62 ms |
+    | bunny single_directional=True | 481.9 µs | 3.27 ms |
+    | bunny single_directional=False | 680.7 µs | 6.23 ms |
+    | dragon single_directional=True | 2.42 ms | 215.51 ms |
+    | dragon single_directional=False | 4.71 ms | 430.79 ms |
+    | happy_buddha single_directional=True | 2.63 ms | 343.89 ms |
+    | happy_buddha single_directional=False | 4.90 ms | 687.65 ms |
+    | lucy single_directional=True | 93.76 ms | > 10 min (predicted) |
+    | lucy single_directional=False | 212.49 ms | > 10 min (predicted) |
+
+## `chamfer_points_to_mesh_loss`
+
+<figure class="bench-figure">
+<svg class="bench-chart" width="640" height="62" viewBox="0 0 640 62" role="img" aria-label="chamfer_points_to_mesh_loss on dragon (871 414 faces) · single_directional=True"><line class="bench-grid" x1="196.0" y1="0" x2="196.0" y2="44"/><text class="bench-tick" x="196.0" y="57" text-anchor="middle">0.1x</text><line class="bench-baseline" x1="274.0" y1="0" x2="274.0" y2="44"/><text class="bench-tick" x="274.0" y="57" text-anchor="middle">1x</text><line class="bench-grid" x1="352.0" y1="0" x2="352.0" y2="44"/><text class="bench-tick" x="352.0" y="57" text-anchor="middle">10x</text><line class="bench-grid" x1="430.0" y1="0" x2="430.0" y2="44"/><text class="bench-tick" x="430.0" y="57" text-anchor="middle">100x</text><line class="bench-grid" x1="508.0" y1="0" x2="508.0" y2="44"/><text class="bench-tick" x="508.0" y="57" text-anchor="middle">1000x</text><g><title>ordito (CUDA): 10.36 ms, 1x ordito&#x27;s time</title><rect class="bench-subject" x="196" y="9.0" width="78.0" height="10"/><image class="bench-logo bench-logo-ordito" href="../assets/logos/ordito.png" x="172.4" y="5.0" width="17.2" height="18.0"/><text class="bench-label" x="166" y="18.0" text-anchor="end" font-weight="600">ordito (CUDA)</text><text class="bench-value" x="279.0" y="18.0">1x · 10.36 ms</text></g><g><title>PyTorch3D (CUDA): 5.443 s, 525x ordito&#x27;s time</title><rect class="bench-reference" x="196" y="29.0" width="290.2" height="10"/><image class="bench-logo bench-logo-pytorch3d" href="../assets/logos/pytorch3d.png" x="173.0" y="25.0" width="15.9" height="18.0"/><text class="bench-label" x="166" y="38.0" text-anchor="end">PyTorch3D (CUDA)</text><text class="bench-value" x="491.2" y="38.0">525x · 5.443 s</text></g></svg>
+<figcaption>dragon (871 414 faces) · single_directional=True · time relative to ordito, log scale</figcaption>
+</figure>
+
+??? note "Values"
+
+    | Library | Median | Relative to ordito |
+    |---|---|---|
+    | ordito (CUDA) | 10.36 ms | 1x |
+    | PyTorch3D (CUDA) | 5.443 s | 525x |
+
+??? note "All inputs"
+
+    | Input | ordito (CUDA) | PyTorch3D (CUDA) |
+    |---|---|---|
+    | sphere_small single_directional=True | 453.6 µs |  |
+    | sphere_small single_directional=False | 582.1 µs |  |
+    | bunny_decimated single_directional=True | 749.3 µs | 2.49 ms |
+    | bunny_decimated single_directional=False | 946.9 µs |  |
+    | bunny single_directional=True | 1.36 ms | 42.09 ms |
+    | bunny single_directional=False | 1.57 ms |  |
+    | dragon single_directional=True | 10.36 ms | 5.443 s |
+    | dragon single_directional=False | 12.94 ms |  |
+    | happy_buddha single_directional=True | 7.67 ms | 8.469 s |
+    | happy_buddha single_directional=False | 10.25 ms |  |
+    | lucy single_directional=True | 735.04 ms | > 10 min (predicted) |
+    | lucy single_directional=False | 827.81 ms |  |
 
 ## Without a reference
 
@@ -260,6 +260,6 @@ No other library computes these, so they have no comparison. ordito (CUDA)'s med
 
 | Function | Input | ordito (CUDA) |
 |---|---|---|
-| `chamfer_mesh_to_mesh_loss` | lucy | 1.299 s |
-| `chamfer_points_to_points_coincident` | lucy | 39.83 ms |
+| `chamfer_mesh_to_mesh_loss` | lucy | 1.347 s |
+| `chamfer_points_to_points_coincident` | lucy | 39.48 ms |
 
