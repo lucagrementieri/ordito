@@ -5,10 +5,10 @@ Render the benchmark documentation from a directory of ``--benchmark-json`` file
 
 Writes, from the cells `results.load` reads:
 
-- ``docs/benchmarks/<module>.md``, generated whole, for every module with at least one function a
-  reference library also computes: a summary chart of the module, then one chart per such function
-  and a collapsed table of every input it was measured on. A function no reference computes gets no
-  chart; the page lists those in one table at the end.
+- ``docs/benchmarks/<module>.md``, generated whole, for every module with a timed function: a
+  summary chart of the module, then one chart per function a reference library also computes, with a
+  collapsed table of every input it was measured on. A function no reference computes gets no chart;
+  the page lists those in one table at the end.
 - The ``Benchmarks`` entries of ``docs/SUMMARY.md``, nesting the module pages under the same
   shelves as the API reference.
 - The generated blocks of ``docs/benchmarks/index.md``, each between ``<!-- bench:NAME -->`` and
@@ -583,17 +583,20 @@ def module_page(
         "",
         f"*{machine}*",
         "",
-        "## Summary",
-        "",
-        _figure(
-            svg_chart(ratio_bars(per, "functions"), label=f"{module}: time relative to ordito"),
-            f"Time relative to ordito (CUDA), geometric mean over the {module} functions both "
-            "implement; in parentheses, the number of functions. Log scale."
-            + (_LIMIT_NOTE if data.any_timeout else ""),
-            ratio_table(per, "functions"),
-        ),
-        "",
     ]
+    if with_reference:
+        out += [
+            "## Summary",
+            "",
+            _figure(
+                svg_chart(ratio_bars(per, "functions"), label=f"{module}: time relative to ordito"),
+                f"Time relative to ordito (CUDA), geometric mean over the {module} functions both "
+                "implement; in parentheses, the number of functions. Log scale."
+                + (_LIMIT_NOTE if data.any_timeout else ""),
+                ratio_table(per, "functions"),
+            ),
+            "",
+        ]
     for (_module, group), keys in with_reference:
         key = representative(data, keys)
         assert key is not None
@@ -637,25 +640,36 @@ def write_nav(pages: set[str]) -> None:
 
 def benchmarked_functions() -> dict[tuple[str, str], list[str]]:
     """
-    Per benchmark group, the ``ordito`` functions its rows time: ``(module, group)`` to names.
+    Per benchmark group, the ``ordito`` names its rows time: ``(module, group)`` to dotted names.
 
-    Read off the benchmark sources: the ``od.<module>.<name>`` a test and the helpers it calls
-    name. A test names its setup too, so where the group's name spells some of them out, only the
-    longest such name is its subject (``boolean_union`` is ``union``, not the box it builds).
+    Read off the benchmark sources: the ``od.<module>.<name>`` a test, the helpers it calls and
+    the module tables it reads name. A test names its setup too, so where the group's name spells
+    some of them out, only the longest such name is its subject (``boolean_union`` is ``union``,
+    not the box it builds); a group named after another module's function times that one too.
     """
     subjects: dict[tuple[str, str], list[str]] = {}
     for path in sorted((_REPO / "benchmarks").glob("test_*.py")):
         module = path.stem.removeprefix("test_")
-        tree = ast.parse(path.read_text())
-        functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-        for name, node in functions.items():
+        definitions: dict[str, ast.stmt] = {}
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.FunctionDef):
+                definitions[node.name] = node
+            elif isinstance(node, ast.Assign | ast.AnnAssign):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                definitions |= {t.id: node for t in targets if isinstance(t, ast.Name)}
+        for name, node in definitions.items():
+            if not isinstance(node, ast.FunctionDef):
+                continue
             for group in _groups(node):
-                called = _od_names(name, functions, module, set())
+                used = _od_names(name, definitions, set())
+                called = {f for owner, f in used if owner == module}
                 spelled = [f for f in called if f"_{_snake(f)}_" in f"_{group}_"]
                 if spelled:
                     longest = max(len(f) for f in spelled)
                     called = {f for f in spelled if len(f) == longest}
-                subjects[module, group] = sorted(called)
+                names = {f"{module}.{f}" for f in called}
+                names |= {f"{owner}.{f}" for owner, f in used if f == group}
+                subjects[module, group] = sorted(names)
     return subjects
 
 
@@ -672,25 +686,122 @@ def _groups(node: ast.FunctionDef) -> list[str]:
     ]
 
 
-def _od_names(
-    name: str, functions: dict[str, ast.FunctionDef], module: str, seen: set[str]
-) -> set[str]:
-    """Return the ``od.<module>`` names ``functions[name]`` and its local callees mention."""
+def _od_names(name: str, definitions: dict[str, ast.stmt], seen: set[str]) -> set[tuple[str, str]]:
+    """Return the ``od.<module>.<name>`` ``definitions[name]`` and what it names mention."""
     if name in seen:
         return set()
     seen.add(name)
-    found: set[str] = set()
-    for node in ast.walk(functions[name]):
-        if isinstance(node, ast.Attribute) and ast.unparse(node.value) == f"od.{module}":
-            found.add(node.attr)
-        elif isinstance(node, ast.Name) and node.id in functions:
-            found |= _od_names(node.id, functions, module, seen)
+    found: set[tuple[str, str]] = set()
+    for node in ast.walk(definitions[name]):
+        if (owner := _od_module(node)) is not None:
+            found.add(owner)
+        elif isinstance(node, ast.Name) and node.id in definitions:
+            found |= _od_names(node.id, definitions, seen)
     return found
+
+
+def _od_module(node: ast.AST) -> tuple[str, str] | None:
+    """Return ``(module, name)`` when ``node`` spells ``od.<module>.<name>``."""
+    match node:
+        case ast.Attribute(value=ast.Attribute(value=ast.Name(id="od"), attr=module), attr=name):
+            return module, name
+        case _:
+            return None
 
 
 def _snake(name: str) -> str:
     """Return a function or class name as a group name spells it."""
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+
+
+# A method's group is ``<prefix>_<method>``, the prefix being its class's name unless listed here.
+_METHOD_PREFIXES = {
+    "Trimesh": ("mesh",),
+    "PointCloudHeatSolver": ("point_cloud_heat", "point_cloud"),
+    "SquaredLaplacianPreconditioner": ("squared_laplacian",),
+}
+# The groups that time methods their name does not spell.
+_METHOD_GROUPS = {
+    "mesh_attributes": ["with_attributes", "with_material", "submesh", "with_edit", "to_color"],
+    "mesh_invalidation": ["with_vertices", "with_faces"],
+    "mesh_moved_tree": ["with_vertices"],
+    "mesh_carry_directions": ["transform", "invert"],
+    "provenance_constructors": ["identity", "from_rows", "from_edge_points", "from_clusters"],
+    "geodesic_ball_walk": ["chunks"],
+    "edge_path_ball_walk": ["chunks"],
+}
+_GROUP_CLASSES = {
+    "provenance_constructors": "Provenance",
+    "geodesic_ball_walk": "GeodesicBallWalk",
+    "edge_path_ball_walk": "EdgePathBallWalk",
+}
+
+
+def _classes(module: str) -> dict[str, dict[str, ast.FunctionDef]]:
+    """Return the public methods and properties of each public class of ``ordito.<module>``."""
+    tree = ast.parse((_REPO / "ordito" / f"{module}.py").read_text())
+    return {
+        owner.name: {
+            node.name: node
+            for node in owner.body
+            if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")
+        }
+        for owner in tree.body
+        if isinstance(owner, ast.ClassDef) and not owner.name.startswith("_")
+    }
+
+
+def _method_names(module: str, group: str) -> list[str]:
+    """Return the ``<module>.<Class>.<method>`` names that ``group`` times."""
+    names: list[str] = []
+    for owner, methods in _classes(module).items():
+        prefixes = _METHOD_PREFIXES.get(owner, (_snake(owner),))
+        listed = (
+            _METHOD_GROUPS.get(group, []) if _GROUP_CLASSES.get(group, "Trimesh") == owner else []
+        )
+        names += [
+            f"{module}.{owner}.{method}"
+            for method in methods
+            if method in listed or group in {f"{prefix}_{method}" for prefix in prefixes}
+        ]
+    return names
+
+
+def _wrapped_links(links: dict[str, list[tuple[str, str]]]) -> dict[str, list[tuple[str, str]]]:
+    """
+    Link each ``Trimesh`` member without a row of its own to the functions its body calls.
+
+    ``Trimesh`` members are cached wrappers, so the wrapped function's timings are the first
+    access's cost. A member reading another member follows it.
+    """
+    members = _classes("mesh")["Trimesh"]
+
+    def calls(name: str, seen: set[str]) -> list[tuple[str, str]]:
+        if f"ordito.mesh.Trimesh.{name}" in links:
+            return links[f"ordito.mesh.Trimesh.{name}"]
+        if name in seen:
+            return []
+        seen.add(name)
+        found: list[tuple[str, str]] = []
+        for node in ast.walk(members[name]):
+            # A generic reduction has a row a dtype, none of them the member's cost.
+            if (owner := _od_module(node)) is not None and owner[0] != "reduce":
+                found += links.get(f"ordito.{owner[0]}.{owner[1]}", [])
+            elif (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "self"
+                and node.attr in members
+            ):
+                found += calls(node.attr, seen)
+        return list(dict.fromkeys(found))
+
+    wrapped = {
+        f"ordito.mesh.Trimesh.{name}": calls(name, set())
+        for name in members
+        if f"ordito.mesh.Trimesh.{name}" not in links
+    }
+    return {name: entries for name, entries in wrapped.items() if entries}
 
 
 def write_function_links(
@@ -700,7 +811,8 @@ def write_function_links(
     Write the table the API pages link their functions to the benchmark pages from.
 
     A group with a chart is linked at its heading; one no reference computes, at the page's table
-    of those. The template ``function.html.jinja`` beside the output reads it.
+    of those. The templates ``function.html.jinja`` and ``attribute.html.jinja`` beside the output
+    read it.
     """
     subjects = benchmarked_functions()
     links: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
@@ -708,12 +820,21 @@ def write_function_links(
         for (_module, group), keys in by_module[module]:
             charted = representative(data, keys) is not None
             anchor = group if charted else "without-a-reference"
-            for function in subjects.get((module, group), []):
-                links[f"ordito.{module}.{function}"].append((f"{module}/#{anchor}", group))
-    body = "".join(f"    {json.dumps(k)}: {json.dumps(v)},\n" for k, v in sorted(links.items()))
+            names = subjects.get((module, group), [])
+            if (_REPO / "ordito" / f"{module}.py").exists():
+                names = [*names, *_method_names(module, group)]
+            for name in names:
+                links[f"ordito.{name}"].append((f"{module}/#{anchor}", group))
+    tables = {"benchmarks": links, "wrapped": _wrapped_links(links)}
+    body = "".join(
+        f"{{% set {table} = {{\n"
+        + "".join(f"    {json.dumps(k)}: {json.dumps(v)},\n" for k, v in sorted(entries.items()))
+        + "} %}\n"
+        for table, entries in tables.items()
+    )
     _LINKS.write_text(
         "{#- Generated by benchmarks/tools/render_docs.py; edit that script, not this file. -#}\n"
-        "{% set benchmarks = {\n" + body + "} %}\n"
+        + body
     )
 
 
@@ -773,7 +894,7 @@ def main(argv: list[str] | None = None) -> None:
     pages = {
         module
         for module, groups in by_module.items()
-        if module in known and any(representative(data, keys) for _g, keys in groups)
+        if module in known and any(SUBJECT in data[k] for _g, keys in groups for k in keys)
     }
     _PAGES.mkdir(parents=True, exist_ok=True)
     for stale in _PAGES.glob("*.md"):

@@ -25,7 +25,7 @@ jobs:
       # `enable-cache` is load-bearing in *this* workflow, where elsewhere it only restates
       # the default: setup-uv's default is `auto`, which turns caching off for tag pushes --
       # the only event that triggers this file.
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       - run: uv python install

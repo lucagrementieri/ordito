@@ -55,10 +55,12 @@ Shelving decisions that are not obvious from the section titles:
         * [normals](benchmarks/normals.md)
         * [edges](benchmarks/edges.md)
         * [triangles](benchmarks/triangles.md)
+        * [halfedge](benchmarks/halfedge.md)
         * [adjacency](benchmarks/adjacency.md)
         * [boundary](benchmarks/boundary.md)
         * [selection](benchmarks/selection.md)
         * [validation](benchmarks/validation.md)
+        * [equality](benchmarks/equality.md)
         * [homology](benchmarks/homology.md)
         * [tangent_space](benchmarks/tangent_space.md)
     * Measures & shape descriptors
@@ -94,6 +96,7 @@ Shelving decisions that are not obvious from the section titles:
         * [laplacian](benchmarks/laplacian.md)
         * [energies](benchmarks/energies.md)
         * [linalg](benchmarks/linalg.md)
+        * [cholesky](benchmarks/cholesky.md)
         * [interpolation](benchmarks/interpolation.md)
         * [parametrization](benchmarks/parametrization.md)
     * Geodesics & heat-method solvers
