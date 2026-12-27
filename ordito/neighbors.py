@@ -1632,6 +1632,7 @@ def query_nearest(
             dim=m,
             inputs=[*search, bvh.id, *shared, min_bound, max_bound, wp.int32(0), order, *outputs],
             device=device,
+            block_dim=kernel_neighbors.nearest_row_block_dim(k, device),
         )
         return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
 
@@ -1730,6 +1731,7 @@ def query_nearest(
             *outputs,
         ],
         device=device,
+        block_dim=kernel_neighbors.nearest_row_block_dim(k, device),
     )
     if deferred is not None:
         _finish_deferred_nearest(
@@ -1822,6 +1824,7 @@ def _finish_deferred_nearest(
                 neighbor_distances,
             ],
             device=device,
+            block_dim=kernel_neighbors.nearest_row_block_dim(k, device),
         )
 
 

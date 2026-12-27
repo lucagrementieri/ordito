@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import NamedTuple
 
 import warp as wp
@@ -237,11 +238,20 @@ def sampled_start_scale(start_histogram: wp.array[wp.int32]) -> wp.float32:
 #
 # The register row beats the global-memory one at every bucket, by more the wider the row.
 # **64 is the last bucket because that is where the curve turns, not because the gain runs out**: a
-# row costs ``2 * K`` registers, and ``wp.get_cuda_kernel_properties`` reports the six shipped
-# buckets at 42-222 registers with ``local_memory_size`` **0** at every one, so nothing shipped
-# spills. A 96-wide row extrapolates past the 255-register-per-thread hardware limit and must
-# spill, which drops it back below the k=64 gain -- the bucket list ends where the register file
-# does, not at an arbitrary cut, and no in-repo caller asks for more.
+# row costs ``2 * K`` registers, and ``wp.get_cuda_kernel_properties`` reports the grid's buckets
+# at 52-201 registers with ``local_memory_size`` 0 up to 48 slots, and the 64-slot one at the
+# 255-register-per-thread hardware limit with 144 bytes spilled (Warp 1.20). A 96-wide row must
+# spill far more, which drops it back below the k=64 gain -- the bucket list ends where the
+# register file does, not at an arbitrary cut, and no in-repo caller asks for more.
+#
+# **A query pays for its bucket, not its ``k``**, in the walk as well as the insert: the wider
+# kernel's registers leave room for fewer blocks. So the buckets are close: at powers of two alone
+# the usual "k and itself" (9, 17, 33) carried nearly twice the row it needed (2026-12-27, CUDA
+# grid self-queries, with ``KNN_NARROW_ROW_BUCKETS``: k = 17 0.57x on lucy and 0.55x on dragon,
+# 0.91x on bunny; k = 33 0.53x, 0.46x, 0.66x; k = 9 0.81x, 0.85x, 0.98x). A 20 and a 36 bucket
+# would take another 5-8 % at their own sizes. Declined: a row holding exactly ``k`` in a wider
+# bucket (its first ``K - k`` slots filled below any distance, so a candidate past the k-th is
+# refused at once): 0.87-0.98x in the 64 bucket, but 1.5x at k = 24 of a 24 bucket on dragon.
 #
 # **``cuda_max_registers`` does not move that wall, and it was measured rather than assumed.**
 # Capping below a kernel's natural register count does not make it leaner, it makes it *spill*:
@@ -249,10 +259,17 @@ def sampled_start_scale(start_histogram: wp.array[wp.int32]) -> wp.float32:
 # several times slower, with results identical. That is also the answer to the 96-bucket question
 # above. The buckets stay uncapped.
 #
-# The buckets are not free: they cost ``2 x len(KNN_ROW_BUCKETS)`` generated kernels, which roughly
-# triples this module's cold-cache compile (once per Warp version and arch) and doubles its warm
-# per-process load.
-KNN_ROW_BUCKETS = (1, 4, 8, 16, 32, 64)
+# The buckets are not free: they cost ``4 x len(KNN_ROW_BUCKETS)`` generated kernels: going
+# from 6 to 12 took this module's cold CPU build from 6.6 to 11.2 s.
+KNN_ROW_BUCKETS = (1, 4, 8, 12, 16, 24, 32, 40, 48, 64)
+
+# The buckets launched in blocks of ``KNN_NARROW_ROW_BLOCK_DIM`` threads on CUDA. An SM holds as
+# many blocks as its register file has room for, and at 32 slots (147 registers) that is one block
+# of 256 threads against three of 128: 0.78-0.80x on dragon and lucy, par on bunny. Under 32 slots
+# two blocks of 256 fit already and 128 is at par; at 64 (255 registers and 144 bytes spilled) the
+# narrow block is 0.98-1.01x on the grid and 1.04-1.18x on the tree, so it keeps 256.
+KNN_NARROW_ROW_BUCKETS = (32, 40, 48)
+KNN_NARROW_ROW_BLOCK_DIM = 128
 
 # Which accelerator ``ball_count_in_radius`` / ``ball_collect`` traverse. The ball query is one
 # algorithm -- same acceptance rule, same emit protocol -- over two broad phases whose query
@@ -1222,6 +1239,25 @@ def _row_helpers(row_size: int) -> _RowHelpers:
 _ROW_HELPERS = {row_size: _row_helpers(row_size) for row_size in KNN_ROW_BUCKETS}
 
 
+def _row_kernel(kernel: Callable[..., None], row_size: int, name: str) -> wp.Kernel:
+    """``wp.kernel`` of a ``K = row_size`` row kernel, in its own module when launched narrower."""
+    # ``enable_backward=False`` is mandatory, not a choice: the row helpers take ``wp.ref``
+    # parameters and a ``wp.ref`` helper has no adjoint, so the module fails to compile without it.
+    # A launch's block width is a compile-time parameter of its module, so a kernel launched at
+    # ``KNN_NARROW_ROW_BLOCK_DIM`` lives in one of its own.
+    if row_size in KNN_NARROW_ROW_BUCKETS:
+        return wp.kernel(kernel, name=name, enable_backward=False, module="unique")
+    return wp.kernel(kernel, name=name, enable_backward=False)
+
+
+def nearest_row_block_dim(k: int, device: wp.Device | None) -> int:
+    """Block width of a register-row k-NN launch at ``k`` (``KNN_NARROW_ROW_BUCKETS``)."""
+    row_size = next((size for size in KNN_ROW_BUCKETS if k <= size), 0)
+    if device is not None and device.is_cuda and row_size in KNN_NARROW_ROW_BUCKETS:
+        return KNN_NARROW_ROW_BLOCK_DIM
+    return 256
+
+
 def _bvh_nearest_row_kernel(row_size: int, name: str, deferred: bool, per_row: bool = True):
     """
     ``K = row_size`` register-row variant of ``query_bvh_nearest_neighbors``.
@@ -1328,9 +1364,7 @@ def _bvh_nearest_row_kernel(row_size: int, name: str, deferred: bool, per_row: b
 
         row_write(row_distances, row_indices, tid, k, out_indices, out_distances)
 
-    # ``enable_backward=False`` is mandatory, not a choice: the row helpers take ``wp.ref``
-    # parameters and a ``wp.ref`` helper has no adjoint, so the module fails to compile without it.
-    return wp.kernel(_kernel, name=name, enable_backward=False)
+    return _row_kernel(_kernel, row_size, name)
 
 
 _BVH_NEAREST_ROW_KERNELS = {
@@ -1601,8 +1635,7 @@ def _hashgrid_nearest_row_kernel(row_size: int, name: str):
 
         row_write(row_distances, row_indices, tid, k, out_indices, out_distances)
 
-    # ``enable_backward=False`` for the ``wp.ref`` helpers, as in the BVH twin.
-    return wp.kernel(_kernel, name=name, enable_backward=False)
+    return _row_kernel(_kernel, row_size, name)
 
 
 _HASHGRID_NEAREST_ROW_KERNELS = {
@@ -2452,6 +2485,15 @@ _declare_map_kernels()
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(__name__, (TILE_1D,))
+    for table in (
+        _HASHGRID_NEAREST_ROW_KERNELS,
+        _BVH_NEAREST_ROW_KERNELS,
+        _BVH_NEAREST_PER_ROW_KERNELS,
+        _BVH_DEFERRED_ROW_KERNELS,
+    ):
+        for row_size, kernel in table.items():
+            if row_size in KNN_NARROW_ROW_BUCKETS:
+                declare_block_dims(kernel, (KNN_NARROW_ROW_BLOCK_DIM,))
     declare_block_dims(query_ball_count_tiled, (TILED_BALL_WALK_BLOCK_DIM,))
     declare_block_dims(query_geodesic_ball_collect_patches, (kernel_bfs.PATCH_SOURCES,))
     declare_block_dims(query_certified_balls, (kernel_bfs.CERTIFIED_SOURCES,))

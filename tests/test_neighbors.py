@@ -830,7 +830,9 @@ def test_query_nearest_per_query_radius(device: str, backend: Literal["bvh", "ha
 
 
 @pytest.mark.parametrize("backend", ["bvh", "hashgrid"])
-@pytest.mark.parametrize("k", [1, 4, 8, 9, 16, 17, 32, 33, 64, 65])
+@pytest.mark.parametrize(
+    "k", sorted({size + past for size in kernel_neighbors.KNN_ROW_BUCKETS for past in (0, 1)})
+)
 @pytest.mark.parametrize("ordered", [False, True])
 @pytest.mark.parity("query_nearest_bvh_k7", "scipy")
 @pytest.mark.parity("query_nearest_hashgrid_k7", "scipy")

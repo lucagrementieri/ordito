@@ -903,6 +903,9 @@ the helper or site named before building anything similar.
   sources it leaves go to the plain walk a warp each.
 - A relaxation that moves as a front over millions of nodes runs off a list of touched blocks,
   confirmed by the plain pass (`kernels/graph.envelope_listed_blocks_pass`); size-gated.
+- **A latency-bound kernel at 129-170 registers launches in 128-thread blocks** (three fit an SM
+  against one of 256; the 32-48-slot k-NN rows, 0.79x); read `wp.get_cuda_kernel_properties`. A
+  k-NN query pays for its row bucket, not its `k` (`kernels/neighbors.KNN_ROW_BUCKETS`).
 - **Cooperative BVH walks** pay only with few concurrent queries; do not re-run the tree-wide sweep.
 - A search that tests many balls inside one neighbourhood gathers its points once into the block's
   shared memory and tests there, where a grid walk a ball was most of it
