@@ -1000,6 +1000,13 @@ what is still open. Re-measure before acting on any of it, and delete an item wh
 - **The factored triangular solve's gather pass** (2026-12-03): folding `forward_gather` into
   `forward_rows` was estimated at 3-4 % of an `arap_parametrization` call (the solve runs every
   step) and not tried. The orthlyml brief's sweep is in `reference/component-status.md`.
+- **Two speed or accuracy changes that move outputs** (2026-12-27), each waiting for a decision:
+  seeding a mesh-to-mesh query's bound from a neighbour's answer (`lucy` 1.34 s; may name another
+  of several equally near faces), and forming `ball_pivoting.compute_ball_center` relative to one
+  vertex (its `float32` centre over two near-coincident points lands radii away).
+- **Large-scan rows the 2026-12 sweep did not reach** (`lucy`, CUDA): `triangulate_point_cloud`
+  0.40-0.58 s, `max_tangent_sphere_reach` 0.53 s, `thickness` interior 0.42 s, `simplify` 0.33 s
+  (`sphere_large`), `local_triangulation` 0.30 s, `offset_mesh` 0.22-0.26 s.
 - **A Class C pair an option could make Class A**, by porting the reference's algorithm:
   `offset_mesh(method="meshlib")` against MeshLib's `offsetMesh`, whose extraction is ported
   (`marching_cubes(method="openvdb")`, Class A) and whose OpenVDB `meshToLevelSet` band field is
