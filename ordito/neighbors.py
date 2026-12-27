@@ -37,7 +37,7 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Callable, Iterator
-from typing import Literal, cast, overload
+from typing import Any, Literal, cast, overload
 
 import numpy as np
 import warp as wp
@@ -47,6 +47,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     bounds_and_search_order,
+    is_scattered,
     offsets_buffer,
     read_array,
     read_scalar,
@@ -54,6 +55,7 @@ from ordito._common import (
     require_same_device,
     scan_count,
     search_order,
+    space_filling_order,
     tiled_ball_walk,
 )
 from ordito.constants import INT64_MAX, TILE_1D
@@ -2776,6 +2778,48 @@ class GeodesicBallWalk:
         self._max_epoch = (1 << (31 - bits)) - 1 if bits < 31 else 0
         self._tag_shift = bits
         self._epoch = 0
+        self._patches = self._patch_scratch()
+
+    def _patch_scratch(self) -> tuple[wp.array[Any, Any], ...] | None:
+        """
+        Order the sources for the patch walk and allocate its pools, or ``None`` for the plain walk.
+
+        Each chunk's sources go in Hilbert order, so a block's share a patch. A scrambled
+        numbering spreads one chunk's sources over the whole mesh, and keeps the plain walk; so
+        does a mesh of one chunk, whose walk is too short to repay the order (a 36 k-vertex scan
+        1.03x, spheres of 2.5 k and 10 k vertices 1.05x and 1.25x).
+        """
+        vertices, n, chunk = self._vertices, self._n, self.chunk
+        device = wp.get_device(vertices.device)
+        if not device.is_cuda or n <= chunk or is_scattered(vertices):
+            return None
+        # A stable sort of the Hilbert order by chunk.
+        keys, sources = _launch.carve(wp.int32, (2 * n, 2 * n), device)
+        _launch.copy(sources, space_filling_order(vertices), count=n)
+        _launch.launch(
+            kernel_neighbors.order_chunk_keys,
+            dim=n,
+            inputs=[chunk, sources],
+            outputs=[keys],
+            device=device,
+        )
+        _launch.radix_sort_pairs(keys, sources, count=n, end_bit=((n - 1) // chunk).bit_length())
+        # Copied out of the sort's double-width buffers, which die here.
+        order = _launch.clone(_launch.view(sources, 0, n))
+        blocks = -(-chunk // kernel_bfs.PATCH_SOURCES)
+        return (
+            order,
+            *(
+                odt.empty_2d((blocks, width), wp.int32, device=device)
+                for width in (
+                    2 * kernel_bfs.PATCH_SLOTS,
+                    kernel_bfs.PATCH_VERTICES,
+                    kernel_bfs.PATCH_VERTICES,
+                    kernel_bfs.PATCH_ENTRIES,
+                    2,
+                )
+            ),
+        )
 
     def chunks(self) -> Iterator[tuple[int, int]]:
         """
@@ -2804,27 +2848,32 @@ class GeodesicBallWalk:
                 tag, tag_mask = self._epoch << self._tag_shift, -(1 << self._tag_shift)
             else:
                 tag = tag_mask = 0
-            _launch.launch(
-                kernel_neighbors.query_geodesic_ball_collect,
-                dim=m,
-                inputs=[
-                    self._vertices,
-                    self._offsets,
-                    self._columns,
-                    self._radius,
-                    self._min_count,
-                    wp.int32(start),
-                    self.rows,
-                    self._visited_pool,
-                    self._ext_dist_pool,
-                    self._ext_idx_pool,
-                    tag,
-                    tag_mask,
-                    self.counts,
-                    self._overflow,
-                ],
-                device=self._vertices.device,
+            graph = (self._vertices, self._offsets, self._columns, self._radius, self._min_count)
+            scratch = (
+                self.rows,
+                self._visited_pool,
+                self._ext_dist_pool,
+                self._ext_idx_pool,
+                tag,
+                tag_mask,
+                self.counts,
+                self._overflow,
             )
+            if self._patches is None:
+                _launch.launch(
+                    kernel_neighbors.query_geodesic_ball_collect,
+                    dim=m,
+                    inputs=[*graph, wp.int32(start), *scratch],
+                    device=self._vertices.device,
+                )
+            else:
+                _launch.launch_tiled(
+                    kernel_neighbors.query_geodesic_ball_collect_patches,
+                    dim=[-(-m // kernel_bfs.PATCH_SOURCES)],
+                    inputs=[*graph, start, start + m, *self._patches, *scratch],
+                    block_dim=kernel_bfs.PATCH_SOURCES,
+                    device=self._vertices.device,
+                )
             yield start, m
         self._warn_clipped(stacklevel=4)
 

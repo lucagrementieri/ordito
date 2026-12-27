@@ -2411,6 +2411,57 @@ def test_geodesic_ball_chunks_agree(
         assert np.diff(whole[1].numpy()).max() <= 512
 
 
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="the patch walk is the CUDA form")
+@pytest.mark.parametrize("mesh_name", ["sphere_irregular", "saddle_graded", "sphere_well_shaped"])
+@pytest.mark.parametrize(
+    ("radius_scale", "min_count"), [(0.5, 6), (3.0, 6), (3.0, 40), (8.0, 1), (100.0, 1)]
+)
+def test_geodesic_ball_walk_patches_match_the_plain_walk(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_name: str,
+    radius_scale: float,
+    min_count: int,
+) -> None:
+    """
+    Ordito against ordito: sources that share a patch of the graph get the plain walk's rows.
+
+    ``kernels/neighbors.query_geodesic_ball_collect_patches`` is taken by a CUDA walk of more than
+    one chunk whose numbering is not scattered, so the chunk is lowered and the numbering declared
+    one or the other. The rows must agree entry for entry and the clipped sources in number: on
+    balls the nearest fallback completes, on balls a patch holds, on patches past their capacity
+    and on balls past their row, which a patch of 768 vertices can hold and a row of 512 cannot.
+    """
+    mesh_tm, _ = request.getfixturevalue(mesh_name)
+    vertices_wp, faces_wp = numpy_to_warp(
+        np.asarray(mesh_tm.vertices),
+        np.asarray(mesh_tm.faces, dtype=np.int32).reshape(-1),
+        "cuda:0",
+    )
+    radius = radius_scale * float(od.edges.mean_edge_length(vertices_wp, faces_wp))
+    monkeypatch.setattr(od.neighbors, "_GEODESIC_BALL_CHUNK", max(33, vertices_wp.size // 3))
+    walked: list[tuple[list[np.ndarray], np.ndarray, int]] = []
+    for scattered in (True, False):
+        monkeypatch.setattr(od.neighbors, "is_scattered", lambda _points, s=scattered: s)
+        walk = od.neighbors.GeodesicBallWalk(vertices_wp, faces_wp, radius, min_count)
+        assert (walk._patches is None) == scattered  # pyright: ignore[reportPrivateUsage]
+        rows: list[np.ndarray] = []
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for start, m in walk.chunks():
+                counts_np = walk.counts.numpy()[start : start + m]
+                rows_np = walk.rows.numpy()[:m]
+                rows.append(rows_np[np.arange(rows_np.shape[1])[None, :] < counts_np[:, None]])
+        overflow = int(walk._overflow.numpy()[0])  # pyright: ignore[reportPrivateUsage]
+        walked.append((rows, walk.counts.numpy(), overflow))
+    (plain_rows, plain_counts, plain_clipped), (rows, counts, clipped) = walked
+    assert len(rows) >= 3
+    assert plain_counts.max() > 1
+    assert np.array_equal(counts, plain_counts)
+    assert all(np.array_equal(a, b) for a, b in zip(rows, plain_rows, strict=True))
+    assert clipped == plain_clipped
+
+
 def test_geodesic_ball_refuses_a_list_past_its_offsets(
     device: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

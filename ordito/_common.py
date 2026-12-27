@@ -1112,13 +1112,22 @@ def search_order(
             SEARCH_ORDER_ALWAYS_QUERIES_CUDA if always_queries_cuda is None else always_queries_cuda
         )
     mode = _search_order_mode(queries, min_queries, always_queries_cuda)
-    if mode == _ORDER_TEST:
-        count = _launch.empty(1, dtype=wp.float32, device=queries.device)
-        _launch_long_steps_count(queries, count)
-        # The order's choice: a sort of every query is the cost the read decides against.
-        if not _counts_scattered(read_scalar(count, index=0)):
-            return None
-    return None if mode == _ORDER_NONE else space_filling_order(queries)
+    # The order's choice: a sort of every query is the cost the test's read decides against.
+    if mode == _ORDER_NONE or (mode == _ORDER_TEST and not is_scattered(queries)):
+        return None
+    return space_filling_order(queries)
+
+
+def is_scattered(points: wp.array[wp.vec3]) -> bool:
+    """
+    Whether consecutive ``points`` lie far apart, as in a scrambled numbering.
+
+    A small sampled launch and a readback; a scan's or a mesh's own order is not scattered.
+    """
+    count = _launch.empty(1, dtype=wp.float32, device=points.device)
+    _launch_long_steps_count(points, count)
+    # A host decision between two forms of a call.
+    return _counts_scattered(read_scalar(count, index=0))
 
 
 def bounds_and_search_order(

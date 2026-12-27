@@ -25,6 +25,9 @@ from the one matching its tag — so prose sections do not belong between them.
 - `graph.shortest_path_envelope` on a CUDA device relaxes only the parts of a large graph (a
   million nodes and more) that still move: a distance over a 14 M-vertex scan takes an eighth of
   the time. The answer is unchanged.
+- `neighbors.geodesic_ball`, `neighbors.GeodesicBallWalk` and `curvature.principal_curvature` on a
+  CUDA device walk nearby sources together on meshes past 65 536 vertices: about half the time on
+  a 14 M-vertex scan at the default radius. The answers are unchanged.
 - `smoothing.relax_approx(method="meshlib")` and the other edge-path neighbourhoods stop reading
   once a row is full, and `visibility`'s ray bundles trace in a coherent direction order; both are
   faster on large meshes. `visibility.obscurance` moves by rounding only, and

@@ -896,6 +896,11 @@ the helper or site named before building anything similar.
   (`reconstruction._bpa_grid`), never the list's bound; a retry whose answer depends on a
   neighbourhood waits for a stamp on it (`ball_pivoting.seed_region_changed`). Count repeated work
   on the largest mesh: `bunny` hid both.
+- Per-source graph walks whose sources overlap share one local copy of the graph a block, sources
+  in Hilbert order within their chunk (`bfs.shared_patch_build`; geodesic balls 0.38-0.76x); a
+  block whose patch fails takes the plain walk, never halves.
+- A relaxation that moves as a front over millions of nodes runs off a list of touched blocks,
+  confirmed by the plain pass (`kernels/graph.envelope_listed_blocks_pass`); size-gated.
 - **Cooperative BVH walks** pay only with few concurrent queries (`ball_pivoting`'s pivot search); do not re-run the tree-wide sweep.
 - A lone serial hash-grid walk splits across a warp (`kernels/neighbors.warp_grid_chunk`) only where few walks run; many short walks side by side lose.
 - A walk with costly candidates leaves its traversal loop with one candidate a lane (`kernels/proximity.nearest_offset_within`).

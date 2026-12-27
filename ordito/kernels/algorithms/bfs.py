@@ -23,6 +23,7 @@ import warp as wp
 
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels.array import device_is_cpu, row_chunk_entries, update_argmax, update_argmin
+from ordito.kernels.reduce import block_barrier, block_max, block_min, block_sum
 
 wp.set_module_options({"enable_backward": False})
 
@@ -34,6 +35,22 @@ PER_SOURCE_MAX_NEIGHBORS = 512
 VISITED_HASH_CAPACITY = 1024
 _VISITED_MAX_FILL = 768
 EXTRAS_CAPACITY = 64
+
+# The patch a block of sources shares (``shared_patch_build``): its vertices, their row entries,
+# its table's slots (a power of two) and the most its sources' box may span, in radii.
+# ``GeodesicBallWalk``'s kernels on ``lucy`` / ``dragon`` at five mean edges (2026-12-27, 32
+# sources a block, plain walk 582 / 28.0 ms): 768 vertices over 2 048 slots and a span of 3 ran
+# 202 / 20.4 ms, 512 vertices 240 / 21.2, 640 213 / 20.9, 896 at a span of 3.5 211 / 20.8, 1 024 at
+# 4 226 / 19.6; spans of 2.5 and 6 213 / 20.7 and 284 / 21.3. Splitting a block whose patch fails
+# into halves, down to 4 or 8 sources, lost (343-394 / 38-44 ms): the failed builds are spent and
+# the halves run in turn.
+PATCH_SOURCES = 32
+PATCH_VERTICES = 768
+PATCH_ENTRIES = 7 * PATCH_VERTICES
+PATCH_SLOTS = 2048
+_PATCH_SPAN = wp.float32(3.0)
+_PATCH_WORDS = PATCH_VERTICES // 32
+_PatchBits = wp.types.vector(length=_PATCH_WORDS, dtype=wp.uint32)
 
 
 @wp.func
@@ -417,6 +434,212 @@ def per_source_bfs_collect(
     if clipped or visited_n > _VISITED_MAX_FILL:
         wp.atomic_add(out_overflow, 0, 1)
     return collected
+
+
+@wp.func
+def patch_slot(vertex: wp.int32, table: wp.array[wp.int32]) -> wp.int32:
+    # The slot of ``table`` that holds ``vertex``, or the empty one its probe ends at. A slot is a
+    # (vertex, local index) pair of entries, the vertex ``-1`` where it is empty.
+    mask = wp.int32(PATCH_SLOTS) - 1
+    slot = kernel_grouping.hash_slot(vertex, mask)
+    while table[2 * slot] != vertex and table[2 * slot] != wp.int32(-1):
+        slot = kernel_grouping.next_slot(slot, mask)
+    return slot
+
+
+@wp.func
+def patch_insert(
+    vertex: wp.int32,
+    vertices: wp.array[wp.vec3],
+    adj_offsets: wp.array[wp.int32],
+    lower: wp.vec3,
+    upper: wp.vec3,
+    radius: wp.float32,
+    table: wp.array[wp.int32],
+    members: wp.array[wp.int32],
+    row_starts: wp.array[wp.int32],
+    cursors: wp.array[wp.int32],
+) -> wp.bool:
+    # Add ``vertex`` to the block's patch when it lies within ``radius`` of the sources' box and is
+    # not there yet. ``False`` when the patch has no room for it.
+    p = vertices[vertex]
+    outside = wp.max(wp.max(lower - p, p - upper), wp.vec3(0.0, 0.0, 0.0))
+    if wp.length(outside) >= radius:
+        return wp.bool(True)
+    slot = patch_slot(vertex, table)
+    while table[2 * slot] != vertex:
+        if wp.atomic_cas(table, 2 * slot, wp.int32(-1), vertex) == wp.int32(-1):
+            degree = adj_offsets[vertex + 1] - adj_offsets[vertex]
+            local = wp.atomic_add(cursors, 0, 1)
+            entry = wp.atomic_add(cursors, 1, degree)
+            if local >= members.shape[0] or entry + degree > wp.int32(PATCH_ENTRIES):
+                return wp.bool(False)
+            table[2 * slot + 1] = local
+            members[local] = vertex
+            row_starts[local] = entry
+            break
+        # Another lane took the slot: this vertex, or one its probe walks past.
+        slot = patch_slot(vertex, table)
+    return wp.bool(True)
+
+
+@wp.func
+def shared_patch_build(
+    source: wp.int32,
+    lane: wp.int32,
+    vertices: wp.array[wp.vec3],
+    adj_offsets: wp.array[wp.int32],
+    adj_columns: wp.array[wp.int32],
+    radius: wp.float32,
+    table: wp.array[wp.int32],
+    members: wp.array[wp.int32],
+    row_starts: wp.array[wp.int32],
+    entries: wp.array[wp.int32],
+    cursors: wp.array[wp.int32],
+) -> wp.int32:
+    """
+    Gather the piece of the graph a block's sources can reach, cooperatively; return its size.
+
+    ``source`` is the lane's own, ``-1`` for none. The patch holds every vertex reachable from a
+    source through vertices within ``radius`` of the sources' bounding box, so it holds each
+    source's whole ball. Vertex ``local`` of the patch is ``members[local]``, and its row is
+    ``entries[start : start + degree]`` with ``row_starts[local] = start | degree << 16``: the
+    neighbours in the graph's row order, as local indices, ``-1`` for one outside the patch. The
+    numbering is arrival order, so only what does not depend on it may be read off the patch.
+
+    Returns ``-1`` where the sources spread too far apart to share a patch or it outgrows its
+    capacities. Every lane of the block must call it, and it returns past a barrier.
+    """
+    width = wp.block_dim()
+    here = wp.vec3(0.0, 0.0, 0.0)
+    if source >= 0:
+        here = vertices[source]
+    lower = wp.vec3(0.0, 0.0, 0.0)
+    upper = wp.vec3(0.0, 0.0, 0.0)
+    for axis in range(3):
+        lower[axis] = block_min(wp.where(source >= 0, here[axis], wp.inf))
+        upper[axis] = block_max(wp.where(source >= 0, here[axis], -wp.inf))
+    # Negated, so a NaN position declines too.
+    if not (wp.length(upper - lower) < _PATCH_SPAN * radius):
+        return wp.int32(-1)
+    for slot in range(lane, wp.int32(PATCH_SLOTS), width):
+        table[2 * slot] = wp.int32(-1)
+    if lane < 2:
+        cursors[lane] = wp.int32(0)
+    if width == 1:
+        cursors[1] = wp.int32(0)
+    block_barrier()
+
+    fits = wp.bool(True)
+    if source >= 0:
+        fits = patch_insert(
+            source, vertices, adj_offsets, lower, upper, radius, table, members, row_starts, cursors
+        )
+    head = wp.int32(0)
+    size = wp.int32(0)
+    while True:
+        # Its two reductions are the barrier between a round's inserts and the next one's reads.
+        if block_sum(wp.where(fits, wp.int32(0), wp.int32(1))) != 0:
+            return wp.int32(-1)
+        size = cursors[0]
+        block_barrier()
+        if size == head:
+            break
+        for local in range(head + lane, size, width):
+            vertex = members[local]
+            for k in range(adj_offsets[vertex], adj_offsets[vertex + 1]):
+                fits = patch_insert(
+                    adj_columns[k],
+                    vertices,
+                    adj_offsets,
+                    lower,
+                    upper,
+                    radius,
+                    table,
+                    members,
+                    row_starts,
+                    cursors,
+                )
+                if not fits:
+                    break
+            if not fits:
+                break
+        head = size
+
+    for local in range(lane, size, width):
+        vertex = members[local]
+        begin = adj_offsets[vertex]
+        degree = adj_offsets[vertex + 1] - begin
+        start = row_starts[local]
+        row_starts[local] = start | (degree << 16)
+        for k in range(degree):
+            slot = patch_slot(adj_columns[begin + k], table)
+            entries[start + k] = wp.where(
+                table[2 * slot] == wp.int32(-1), wp.int32(-1), table[2 * slot + 1]
+            )
+    block_barrier()
+    return size
+
+
+@wp.func
+def shared_patch_collect(
+    source: wp.int32,
+    vertices: wp.array[wp.vec3],
+    radius: wp.float32,
+    size: wp.int32,
+    members: wp.array[wp.int32],
+    row_starts: wp.array[wp.int32],
+    entries: wp.array[wp.int32],
+    queue: wp.array[wp.int32],
+) -> tuple[wp.int32, wp.bool]:
+    """
+    ``per_source_bfs_collect``'s geodesic walk over a ``shared_patch_build`` patch.
+
+    The rows keep the graph's order, so ``queue`` receives the same vertices in the same order.
+    Whether a vertex is in the ball and not queued yet is one bit, so an entry costs no probe and no
+    distance. Returns ``(count, clipped)``. There is no nearest fallback: a caller with ``count``
+    under its ``min_count`` walks the source again with the plain form.
+    """
+    center = vertices[source]
+    waiting = _PatchBits()
+    word = wp.uint32(0)
+    own = wp.int32(0)
+    for local in range(size):
+        vertex = members[local]
+        if vertex == source:
+            own = local
+        elif wp.length(vertices[vertex] - center) < radius:
+            word |= wp.uint32(1) << wp.uint32(local & 31)
+        if (local & 31) == 31 or local == size - 1:
+            waiting[local >> 5] = word
+            word = wp.uint32(0)
+
+    # Local indices while it is walked, the vertices once it is done.
+    queue[0] = own
+    q_head = wp.int32(0)
+    q_tail = wp.int32(1)
+    clipped = wp.bool(False)
+    while q_head < q_tail and not clipped:
+        row = row_starts[queue[q_head]]
+        q_head += wp.int32(1)
+        start = row & wp.int32(0xFFFF)
+        for k in range(start, start + (row >> 16)):
+            local = entries[k]
+            if local < 0:
+                continue
+            word = waiting[local >> 5]
+            bit = wp.uint32(1) << wp.uint32(local & 31)
+            if (word & bit) == wp.uint32(0):
+                continue
+            if q_tail == queue.shape[0]:
+                clipped = wp.bool(True)
+                break
+            waiting[local >> 5] = word ^ bit
+            queue[q_tail] = local
+            q_tail += wp.int32(1)
+    for k in range(q_tail):
+        queue[k] = members[queue[k]]
+    return q_tail, clipped
 
 
 @wp.func

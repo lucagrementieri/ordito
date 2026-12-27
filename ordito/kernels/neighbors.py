@@ -2046,6 +2046,103 @@ def query_geodesic_ball_collect(
     )
 
 
+# Its own module: a launch's block width is a compile-time parameter of the module launched.
+@wp.kernel(module="unique", enable_backward=False)
+def query_geodesic_ball_collect_patches(
+    vertices: wp.array[wp.vec3],
+    adj_offsets: wp.array[wp.int32],
+    adj_columns: wp.array[wp.int32],
+    radius: wp.float32,
+    min_count: wp.int32,
+    chunk_start: wp.int32,
+    chunk_end: wp.int32,
+    order: wp.array[wp.int32],
+    patch_tables: wp.array2d[wp.int32],
+    patch_members: wp.array2d[wp.int32],
+    patch_rows: wp.array2d[wp.int32],
+    patch_entries: wp.array2d[wp.int32],
+    patch_cursors: wp.array2d[wp.int32],
+    queue_pool: wp.array2d[wp.int32],
+    visited_pool: wp.array2d[wp.int32],
+    ext_dist_pool: wp.array2d[wp.float32],
+    ext_idx_pool: wp.array2d[wp.int32],
+    visited_tag: wp.int32,
+    visited_tag_mask: wp.int32,
+    out_counts: wp.array[wp.int32],
+    out_overflow: wp.array[wp.int32],
+) -> None:
+    # ``query_geodesic_ball_collect`` for a block of sources near each other, tiled: the lanes
+    # gather the graph around them once (``bfs.shared_patch_build``) and each walks its ball over
+    # that copy, a bit a vertex in place of the visited row. The plain walk reads the graph and a
+    # table row of 4 KB for every source, ~290 MB a chunk against an L2 of 96; here the 32 sources
+    # read what one does. ``order`` lists each chunk's sources along a Hilbert curve, and every
+    # source still fills its own row, entry for entry the plain walk's. A block whose sources share
+    # no patch, or a source short of ``min_count``, takes the plain walk.
+    block, lane = wp.tid()
+    position = chunk_start + block * wp.block_dim() + lane
+    i = wp.int32(-1)
+    if position < chunk_end:
+        i = order[position]
+    size = kernel_bfs.shared_patch_build(
+        i,
+        lane,
+        vertices,
+        adj_offsets,
+        adj_columns,
+        radius,
+        patch_tables[block],
+        patch_members[block],
+        patch_rows[block],
+        patch_entries[block],
+        patch_cursors[block],
+    )
+    if i < 0:
+        return
+    t = i - chunk_start
+    count = wp.int32(-1)
+    clipped = wp.bool(False)
+    if size >= 0:
+        count, clipped = kernel_bfs.shared_patch_collect(
+            i,
+            vertices,
+            radius,
+            size,
+            patch_members[block],
+            patch_rows[block],
+            patch_entries[block],
+            queue_pool[t],
+        )
+    if count < min_count or size < 0:
+        count = kernel_bfs.per_source_bfs_collect(
+            i,
+            vertices,
+            adj_offsets,
+            adj_columns,
+            radius,
+            min_count,
+            queue_pool[t],
+            visited_pool[t],
+            ext_dist_pool[t],
+            ext_idx_pool[t],
+            visited_tag,
+            visited_tag_mask,
+            out_overflow,
+        )
+    elif clipped:
+        wp.atomic_add(out_overflow, 0, 1)
+    out_counts[i] = count
+
+
+@wp.kernel
+def order_chunk_keys(
+    chunk: wp.int32, order: wp.array[wp.int32], out_keys: wp.array[wp.int32]
+) -> None:
+    # The chunk of ``chunk`` consecutive indices each entry of ``order`` falls in, the key a stable
+    # sort groups them by.
+    i = wp.int32(wp.tid())
+    out_keys[i] = order[i] // chunk
+
+
 @wp.kernel
 def gather_queue_rows(
     queue_pool: wp.array2d[wp.int32],
@@ -2258,6 +2355,7 @@ def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(__name__, (TILE_1D,))
     declare_block_dims(query_ball_count_tiled, (TILED_BALL_WALK_BLOCK_DIM,))
+    declare_block_dims(query_geodesic_ball_collect_patches, (kernel_bfs.PATCH_SOURCES,))
     declare_block_dims(query_nearest_via_bvh, (DESCENT_WIDE_BLOCK_DIM,))
     declare_block_dims(nearest_points_both_ways, (DESCENT_WIDE_BLOCK_DIM,))
     declare_block_dims(nearest_other_distances, (DESCENT_WIDE_BLOCK_DIM,))
