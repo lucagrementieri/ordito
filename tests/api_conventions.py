@@ -717,6 +717,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The half-edge records a triangle list is linked into, face by face or by corners, and the
     # scratch of each.
     ("algorithms.mesh_builder", "link_triangles"): frozenset({"waiting"}),
+    # The records the threads write together, whose ``count`` is the build's status.
+    ("algorithms.mesh_builder", "write_corner_records"): frozenset({"t"}),
     ("algorithms.mesh_builder", "build_by_corners"): frozenset(
         {"t", "starts", "ring", "twin", "corner_edge", "fan_next"}
     ),

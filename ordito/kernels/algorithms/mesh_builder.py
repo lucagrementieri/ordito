@@ -24,7 +24,8 @@ The records are ``kernels/halfedge.HalfEdges``, edited through that module's spl
 The same linking rule builds the host half-edge structure of ``ordito._serial_mesh``, whose edge ids
 the ``method="meshlib"`` options break their ties by: ``link_triangles`` adds a triangle list face
 by face, and ``build_by_corners`` numbers a large manifold list by its corners instead. Both run in
-one thread on the CPU device.
+one thread on the CPU device; ``link_corner_fans`` and its neighbours write the second one's records
+on a CUDA device, a thread a corner.
 """
 
 import warp as wp
@@ -611,6 +612,31 @@ def corner_twin(
     return twin
 
 
+@wp.func
+def write_corner_record(
+    t: HalfEdges,
+    corner_vertex: wp.array[wp.int32],
+    twin: wp.array[wp.int32],
+    corner_edge: wp.array[wp.int32],
+    fan_next: wp.array[wp.int32],
+    corner: wp.int32,
+) -> None:
+    """Write the half-edge leaving ``corner``, and the open one entering it where it ends a fan."""
+    e = corner_edge[corner]
+    t.org[e] = corner_vertex[corner]
+    t.left[e] = corner // 3
+    entering = prev_corner(corner)
+    h = corner_edge[entering] ^ 1
+    t.next[e] = h
+    t.prev[h] = e
+    if twin[entering] < 0:
+        t.org[h] = corner_vertex[corner]
+        t.left[h] = -1
+        s = corner_edge[fan_next[corner]]
+        t.next[h] = s
+        t.prev[s] = h
+
+
 @wp.kernel(enable_backward=False, module="unique")
 def build_by_corners(
     t: HalfEdges,
@@ -714,19 +740,130 @@ def build_by_corners(
     for f in range(n_corners // 3):
         t.edge_per_face[f] = corner_edge[3 * f]
     for corner in range(n_corners):
-        e = corner_edge[corner]
-        if e < 0:
-            continue
-        t.org[e] = corner_vertex[corner]
-        t.left[e] = corner // 3
-        entering = prev_corner(corner)
-        h = corner_edge[entering] ^ 1
-        t.next[e] = h
-        t.prev[h] = e
-        if twin[entering] < 0:
-            t.org[h] = corner_vertex[corner]
-            t.left[h] = -1
-            s = corner_edge[fan_next[corner]]
-            t.next[h] = s
-            t.prev[s] = h
+        if corner_edge[corner] >= 0:
+            write_corner_record(t, corner_vertex, twin, corner_edge, fan_next, corner)
     t.count[0] = n_half
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def serial_triangles(t: HalfEdges, out_triangles: wp.array2d[wp.int32]) -> None:
+    """Write every face's corners from its entry edge on, ``-1`` for an invalid face."""
+    for f in range(out_triangles.shape[0]):
+        e = t.edge_per_face[f]
+        if e >= 0:
+            out_triangles[f, 0] = t.org[e]
+            out_triangles[f, 1] = t.org[e ^ 1]
+            out_triangles[f, 2] = t.org[t.prev[e ^ 1] ^ 1]
+        else:
+            for side in range(3):
+                out_triangles[f, side] = -1
+
+
+# ``build_by_corners`` over a device: the twins come from ``halfedge.halfedge_twins``, and each
+# kernel runs a thread a corner. ``status`` counts, past the twins' two rejections, whatever else
+# sends the list back to the host build: a repeated corner, a vertex whose fans the host build
+# refuses, or a fan of more than ``DEVICE_FAN_CORNERS`` corners, whose serial walk is the host's.
+DEVICE_BUILD_REFUSED = 2
+DEVICE_FAN_CORNERS = wp.int32(512)
+
+
+@wp.kernel(enable_backward=False)
+def mark_edge_owners(
+    corner_vertex: wp.array[wp.int32],
+    twin: wp.array[wp.int32],
+    out_owners: wp.array[wp.int32],
+    out_vertex_corners: wp.array[wp.vec4i],
+    out_status: wp.array[wp.int32],
+) -> None:
+    """
+    Flag the lower corner of every edge, and gather each vertex's corners.
+
+    ``out_owners`` has one entry more than there are corners, zero, for the scan that numbers the
+    edges. A vertex's row, zeroed, takes its corner count, how many of them start an open fan, the
+    sum of those, and the negated complement of its lowest corner.
+    """
+    corner = wp.int32(wp.tid())
+    n_corners = corner_vertex.shape[0]
+    if corner == n_corners:
+        out_owners[corner] = 0
+        return
+    v = corner_vertex[corner]
+    if v == corner_vertex[next_corner(corner)]:
+        wp.atomic_add(out_status, DEVICE_BUILD_REFUSED, 1)
+    back = twin[corner]
+    out_owners[corner] = wp.int32(back < 0 or corner < back)
+    opens = wp.int32(back < 0)
+    wp.atomic_add(out_vertex_corners, v, wp.vec4i(1, opens, opens * corner, 0))
+    # A maximum over a zeroed slot, of a value that is positive for every corner.
+    wp.atomic_max(out_vertex_corners, v, wp.vec4i(0, 0, 0, n_corners - corner))
+
+
+@wp.kernel(enable_backward=False)
+def link_corner_fans(
+    corner_vertex: wp.array[wp.int32],
+    twin: wp.array[wp.int32],
+    edge_ids: wp.array[wp.int32],
+    vertex_corners: wp.array[wp.vec4i],
+    out_corner_edge: wp.array[wp.int32],
+    out_fan_next: wp.array[wp.int32],
+    out_reached: wp.array[wp.int32],
+    out_status: wp.array[wp.int32],
+) -> None:
+    """
+    Write the number of a corner's half-edge, and walk the fan that starts at it.
+
+    ``out_reached``, zeroed, takes how many corners the walks from each vertex pass, and
+    ``out_fan_next`` as in ``build_by_corners``.
+    """
+    corner = wp.int32(wp.tid())
+    v = corner_vertex[corner]
+    back = twin[corner]
+    owned = back < 0 or corner < back
+    out_corner_edge[corner] = wp.where(
+        owned, 2 * edge_ids[corner], 2 * edge_ids[wp.max(back, 0)] + 1
+    )
+    at = vertex_corners[v]
+    lowest = corner_vertex.shape[0] - at[3]
+    if back >= 0 and (at[1] > 0 or corner != lowest):
+        return
+    if at[0] > DEVICE_FAN_CORNERS or at[1] > 2:
+        wp.atomic_add(out_status, DEVICE_BUILD_REFUSED, 1)
+        return
+    last = corner
+    reached = wp.int32(1)
+    while reached <= at[0]:
+        following = twin[prev_corner(last)]
+        if following < 0 or following == corner:
+            break
+        last = following
+        reached += 1
+    wp.atomic_add(out_reached, v, reached)
+    if back < 0:
+        out_fan_next[last] = wp.where(at[1] == 2, at[2] - corner, corner)
+
+
+@wp.kernel(enable_backward=False)
+def write_corner_records(
+    t: HalfEdges,
+    corner_vertex: wp.array[wp.int32],
+    twin: wp.array[wp.int32],
+    corner_edge: wp.array[wp.int32],
+    fan_next: wp.array[wp.int32],
+    vertex_corners: wp.array[wp.vec4i],
+    reached: wp.array[wp.int32],
+) -> None:
+    """
+    Write one corner's records, its face's entry edge and, from its lowest corner, its vertex's.
+
+    ``t.count`` is the build's status. ``fan_next`` starts at 0, so that a refused list writes
+    records in range.
+    """
+    corner = wp.int32(wp.tid())
+    v = corner_vertex[corner]
+    if corner % 3 == 0:
+        t.edge_per_face[corner // 3] = corner_edge[corner]
+    if corner == corner_vertex.shape[0] - vertex_corners[v][3]:
+        t.edge_per_vertex[v] = corner_edge[corner]
+        if reached[v] != vertex_corners[v][0]:
+            wp.atomic_add(t.count, DEVICE_BUILD_REFUSED, 1)
+    write_corner_record(t, corner_vertex, twin, corner_edge, fan_next, corner)

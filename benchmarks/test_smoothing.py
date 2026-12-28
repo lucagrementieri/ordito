@@ -1434,8 +1434,8 @@ def test_smooth_region_boundary_meshlib(bench_case: BenchCase) -> None:
 
     ``smooth_region_boundary``'s region and four passes; the band's flips and positions are equal
     (tests/test_smoothing.py::test_smooth_region_boundary_meshlib_method_matches_meshlib). ordito's
-    side runs the flips and the passes on the host after building the whole mesh's half-edge
-    structure there, which is what grows from ``sphere_small`` to ``sphere_med``.
+    side runs the flips and the passes on the host, over the whole mesh's half-edge structure, whose
+    build (on the device from 8 192 triangles) and export are what grow with the mesh.
     """
     region_np = np.ascontiguousarray(_free_mask_np(bench_case)[bench_case.faces_np].any(axis=1))
     if bench_case.kind == "meshlib":

@@ -1014,8 +1014,8 @@ def test_bridge_edges_smooth_meshlib(bench_case: BenchCase) -> None:
 
     ``bridge_edges_smooth``'s edge pair and step; the two strips are equal
     (tests/test_holes.py::test_bridge_edges_smooth_meshlib_method_matches_meshlib). The strip is a
-    handful of splits; what grows with the mesh on ordito's side is reading it back and building its
-    half-edge structure on the host, which the reference holds already.
+    handful of splits; what grows with the mesh on ordito's side is building its half-edge structure
+    (on the device from 8 192 triangles) and reading it back, which the reference holds already.
     """
     corners = bench_case.faces_np.reshape(-1, 3)
     directed = np.concatenate([corners[:, [0, 1]], corners[:, [1, 2]], corners[:, [2, 0]]], axis=0)

@@ -4853,7 +4853,13 @@ def bridge_edges_smooth(
     if method == "meshlib":
         vertices_np, faces_np = _serial_inputs(vertices, faces)
         result = _serial_mesh.bridge(
-            vertices_np, faces_np, (a0, a1), (b0, b1), sampling_step, track=return_provenance
+            vertices_np,
+            faces_np,
+            (a0, a1),
+            (b0, b1),
+            sampling_step,
+            track=return_provenance,
+            device=device,
         )
         if result.faces.shape[0] == faces_np.shape[0]:
             raise ValueError(

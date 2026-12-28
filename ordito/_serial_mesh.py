@@ -19,7 +19,7 @@ numbering and each DP diagonal are batched (NumPy), and the device receives the 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -33,6 +33,17 @@ _MAX_PARTS = 64
 
 # The slot of ``Topology.counts`` holding each record field's length.
 _FIELD_COUNT = {"nxt": 0, "prv": 0, "org": 0, "lft": 0, "edge_per_vertex": 1, "edge_per_face": 2}
+
+
+# The ``Topology`` field behind each ``kernels/halfedge.HalfEdges`` record.
+_RECORD_FIELD = {
+    "next": "nxt",
+    "prev": "prv",
+    "org": "org",
+    "left": "lft",
+    "edge_per_vertex": "edge_per_vertex",
+    "edge_per_face": "edge_per_face",
+}
 
 
 def _host(values: np.ndarray, dtype: type = wp.int32) -> wp.array[Any]:
@@ -143,12 +154,8 @@ class Topology:
             from ordito.kernels import halfedge as kernel_halfedge
 
             records = kernel_halfedge.HalfEdges()
-            records.next = _host(self._buffers["nxt"])
-            records.prev = _host(self._buffers["prv"])
-            records.org = _host(self._buffers["org"])
-            records.left = _host(self._buffers["lft"])
-            records.edge_per_vertex = _host(self._buffers["edge_per_vertex"])
-            records.edge_per_face = _host(self._buffers["edge_per_face"])
+            for record, name in _RECORD_FIELD.items():
+                setattr(records, record, _host(self._buffers[name]))
             # Slot 0, the half-edges, is the one ``make_edge`` advances.
             records.count = _host(self.counts)
             self._native = records
@@ -387,13 +394,17 @@ def tri_verts(topology: Topology, e: int) -> tuple[int, int, int]:
 
 def triangles(topology: Topology) -> np.ndarray:
     """``(n_faces, 3)`` vertex triples of every face id, ``-1`` rows for invalid ones."""
-    edges = topology.array("edge_per_face").astype(np.int64)
-    out = np.full((edges.size, 3), -1, dtype=np.int32)
-    valid = edges >= 0
-    e = edges[valid]
-    org = topology.array("org")
-    prv = topology.array("prv").astype(np.int64)
-    out[valid] = np.stack((org[e], org[e ^ 1], org[prv[e ^ 1] ^ 1]), axis=1)
+    from ordito.kernels.algorithms import mesh_builder as kernel_mesh_builder
+
+    out = np.empty((topology.size("edge_per_face"), 3), dtype=np.int32)
+    if out.size:
+        wp.launch(
+            kernel_mesh_builder.serial_triangles,
+            dim=1,
+            inputs=[topology.native()],
+            outputs=[_host(out)],
+            device="cpu",
+        )
     return out
 
 
@@ -402,21 +413,26 @@ def triangles(topology: Topology) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------
 
 
-def build(faces: np.ndarray, n_vertices: int) -> Topology:
+def build(faces: np.ndarray, n_vertices: int, device: wp.DeviceLike = None) -> Topology:
     """
     Build the connectivity of ``(n_faces, 3)`` triangles in the reference numbering.
 
     From ``_MIN_CORNER_BUILD`` triangles, a manifold triangle list (every edge in at most two
     triangles, opposite ways, and every vertex one fan or at most two open ones) is numbered by
     corners: an edge belongs to the lower of its two corners and edges are numbered in corner
-    order. Anything else is built face by face (``_build_face_by_face``).
+    order, on ``device`` where it is a CUDA one. Anything else is built face by face
+    (``_build_face_by_face``).
     """
     tris = np.ascontiguousarray(faces, dtype=np.int32).reshape(-1, 3)
     n_vertices = max(n_vertices, int(tris.max(initial=-1)) + 1)
     if tris.shape[0] == 0:
         return _unlinked(0, n_vertices)
     if tris.shape[0] >= _MIN_CORNER_BUILD:
-        built = _build_by_corners(tris, n_vertices)
+        built = None
+        if device is not None and wp.get_device(device).is_cuda and int(tris.min()) >= 0:
+            built = _build_on_device(tris, n_vertices, device)
+        if built is None:
+            built = _build_by_corners(tris, n_vertices)
         if built is not None:
             return built
     return _build_face_by_face(tris, n_vertices)
@@ -424,6 +440,67 @@ def build(faces: np.ndarray, n_vertices: int) -> Topology:
 
 # Below this many triangles the face-at-a-time build is the reference's choice.
 _MIN_CORNER_BUILD = 8192
+
+
+def _build_on_device(tris: np.ndarray, n_vertices: int, device: wp.DeviceLike) -> Topology | None:
+    """
+    Build what ``_build_by_corners`` builds on a CUDA ``device``, and read it back.
+
+    ``None`` when the list is not manifold, repeats a corner, or has a vertex too long for a walk.
+    """
+    import ordito as od
+    from ordito import _launch
+    from ordito._common import read_scalar, read_values
+    from ordito.kernels import halfedge as kernel_halfedge
+    from ordito.kernels.algorithms import mesh_builder as kernel_mesh_builder
+
+    n_corners = tris.size
+    corners = wp.array(tris.reshape(-1), dtype=wp.int32, device=device)
+    zeroed = wp.zeros(4 + n_vertices + n_corners, dtype=wp.int32, device=device)
+    status = _launch.view(zeroed, 0, 4)
+    reached = _launch.view(zeroed, 4, 4 + n_vertices)
+    fan_next = _launch.view(zeroed, 4 + n_vertices, zeroed.size)
+    twins = od.halfedge.halfedge_twins(corners, n_vertices, defect_counts=status)
+    vertex_corners = wp.zeros(n_vertices, dtype=wp.vec4i, device=device)
+    edge_ids = wp.empty(n_corners + 1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_mesh_builder.mark_edge_owners,
+        dim=n_corners + 1,
+        inputs=[corners, twins],
+        outputs=[edge_ids, vertex_corners, status],
+        device=device,
+    )
+    _launch.array_scan(edge_ids, edge_ids, inclusive=False)
+    corner_edge = wp.empty(n_corners, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_mesh_builder.link_corner_fans,
+        dim=n_corners,
+        inputs=[corners, twins, edge_ids, vertex_corners],
+        outputs=[corner_edge, fan_next, reached, status],
+        device=device,
+    )
+    records = kernel_halfedge.HalfEdges()
+    links = wp.empty((4, 2 * n_corners), dtype=wp.int32, device=device)
+    records.next, records.prev, records.org, records.left = (links[k] for k in range(4))
+    records.edge_per_vertex = wp.full(n_vertices, -1, dtype=wp.int32, device=device)
+    records.edge_per_face = wp.empty(tris.shape[0], dtype=wp.int32, device=device)
+    records.count = status
+    _launch.launch(
+        kernel_mesh_builder.write_corner_records,
+        dim=n_corners,
+        inputs=[records, corners, twins, corner_edge, fan_next, vertex_corners, reached],
+        device=device,
+    )
+    # Whether the list was manifold, and how much of the records to read, before the host edits.
+    if any(read_values(status, 0, 3)):
+        return None
+    topology = Topology(2 * n_corners, n_vertices, tris.shape[0])
+    topology.counts[:3] = 2 * read_scalar(edge_ids), n_vertices, tris.shape[0]
+    held = topology.native()
+    for name in ("next", "prev", "org", "left", "edge_per_vertex", "edge_per_face"):
+        used = topology.size(_RECORD_FIELD[name])
+        _launch.copy_to_host(getattr(held, name), getattr(records, name), 0, used)
+    return topology
 
 
 def _build_by_corners(tris: np.ndarray, n_vertices: int) -> Topology | None:
@@ -798,11 +875,9 @@ def fill_metric(name: str, topology: Topology, points: np.ndarray, rim_edge: int
     if name == "circumscribed":
         return Metric(triangle=_circumscribed(points), kernel_id=0)
     if name in ("plane", "plane_normalized"):
-        n = np.zeros(3)
-        for e in left_ring(topology, rim_edge):
-            o = points[topology.org[e]].astype(np.float64)
-            d = points[topology.org[e ^ 1]].astype(np.float64)
-            n = n + _cross(o, d)
+        start, end = _edge_ends(topology, points, left_ring(topology, rim_edge))
+        # A running sum: its terms add in rim order.
+        n = np.cumsum(_cross(start.astype(np.float64), end.astype(np.float64)), axis=0)[-1]
         length = float(np.sqrt(_lsq(n)))
         n = n * (1.0 / length) if length > 0 else np.zeros(3)
         return Metric(
@@ -821,10 +896,8 @@ def fill_metric(name: str, topology: Topology, points: np.ndarray, rim_edge: int
     if name == "max_dihedral":
         return Metric(edge=_max_dihedral_edge(points), use_max=True)
     if name == "complex_fill":
-        longest = F32(0)
-        for e in left_ring(topology, rim_edge):
-            v = points[topology.org[e ^ 1]] - points[topology.org[e]]
-            longest = max(longest, F32(_lsq(v)))
+        start, end = _edge_ends(topology, points, left_ring(topology, rim_edge))
+        longest = np.max(_lsq(end - start))
         inverse = F32(1) / longest if longest > 0 else F32(1)
         triangle, edge = _complex_fill(points, float(inverse))
         return Metric(triangle=triangle, edge=edge, kernel_id=5, inverse_area=float(inverse))
@@ -923,8 +996,6 @@ def plan_fill(
     across = np.array(
         [org[topology.prv[e] ^ 1] if topology.lft[e ^ 1] >= 0 else -1 for e in loop], dtype=np.int64
     )
-    weight = np.zeros((n, n), dtype=np.float64)
-    apex = np.full((n, n), -1, dtype=np.int64)
     linked: list[set[int]] = []
     if avoid_existing:
         for e in loop:
@@ -936,6 +1007,9 @@ def plan_fill(
         weight, apex = _fill_dp_on_device(
             points, vert, across, linked, metric, smooth_rim, max_subdivisions, device
         )
+    else:
+        weight = np.zeros((n, n), dtype=np.float64)
+        apex = np.full((n, n), -1, dtype=np.int64)
     for steps in range(2, 2 if native else n - 1):
         offsets = np.asarray(_apex_offsets(steps, max_subdivisions), dtype=np.int64)
         rows = np.arange(n, dtype=np.int64)
@@ -966,28 +1040,20 @@ def plan_fill(
         weight[rows, ends] = np.where(take, best_w, _DBL_MAX)
         apex[rows, ends] = np.where(take, v_idx.reshape(n, offsets.size)[rows, best], -1)
 
-    fin_w = _DBL_MAX
-    fin = -1
-    for i in range(n):
-        c = (i + 2) % n
-        w = combine(metric, weight[i, c], weight[c, i])
-        if edge is not None:
-            lv = int(vert[apex[i, c]]) if apex[i, c] >= 0 else -1
-            if lv < 0 and smooth_rim:
-                lv = int(across[i])
-            rv = int(vert[apex[c, i]]) if apex[c, i] >= 0 else -1
-            if rv < 0 and smooth_rim:
-                rv = int(across[c])
-            if lv >= 0 and rv >= 0:
-                term = edge(
-                    np.array([vert[i]]), np.array([vert[c]]), np.array([lv]), np.array([rv])
-                )[0]
-                with np.errstate(over="ignore", invalid="ignore"):
-                    w = combine(metric, w, term)
-        if w < fin_w:
-            fin_w = float(w)
-            fin = i
-    if fin < 0:
+    # The closing edge, over every rim position: the lightest, the first of a tie.
+    rows = np.arange(n)
+    ends = (rows + 2) % n
+    closing = combine(metric, weight[rows, ends], weight[ends, rows])
+    if edge is not None:
+        left = _apex_vertex(apex[rows, ends], vert, across, smooth_rim)
+        right = _apex_vertex(apex[ends, rows], vert, across[ends], smooth_rim)
+        with np.errstate(over="ignore", invalid="ignore"):
+            term = edge(vert, vert[ends], np.maximum(left, 0), np.maximum(right, 0))
+            both = (left >= 0) & (right >= 0)
+            closing = np.where(both, combine(metric, closing, term), closing)
+    closing = np.where(np.isnan(closing), np.inf, closing)
+    fin = int(np.argmin(closing))
+    if not closing[fin] < _DBL_MAX:
         return [], n
     c = (fin + 2) % n
     # The traceback queue: each entry is an interval (a, b) with its apex, and the code of the
@@ -1340,15 +1406,17 @@ _BAND_WORK_MAX_CUDA_LOOP = 6_000_000
 _BAND_WORK_MAX_CPU = 2_000_000_000
 
 
-class _HeldFactor(NamedTuple):
+@dataclasses.dataclass
+class _HeldFactor:
     """
-    A sparse factorization a loop of solves over one pattern refactors instead of rebuilding.
+    What a loop of solves over one pattern keeps: its band numbering, or its factorization.
 
-    ``factor`` is ``None`` until the first sparse solve; ``keys`` are its pattern's entry keys.
+    ``band`` is each unknown's position and the half-width; ``factor`` stays ``None`` until the
+    first sparse solve.
     """
 
-    factor: Any
-    keys: np.ndarray
+    band: tuple[np.ndarray, int] | None = None
+    factor: Any = None
 
 
 def _solve_spd(
@@ -1359,38 +1427,43 @@ def _solve_spd(
     rhs: np.ndarray,
     device: wp.DeviceLike,
     reuse: _HeldFactor | None = None,
-) -> tuple[np.ndarray, _HeldFactor | None]:
+) -> np.ndarray:
     """
     Solve the symmetric positive definite system given by COO entries, for ``(n, k)`` columns.
 
     A direct solve in ``float64``: a band factorization in one host thread where its work is small
     (or without a ``device``), otherwise a sparse Cholesky factorization on ``device``, refined, and
-    refactored in place when ``reuse`` holds one of the same pattern. Returns the solution and what
-    to pass as ``reuse`` to the next solve of the loop (``None`` without one).
+    refactored in place from the second of a loop's solves on. The solves of a loop share one
+    ``reuse``, and their ``rows`` and ``cols``.
     """
     from ordito.kernels import holes as kernel_holes
 
     if n == 0:
-        return np.zeros(rhs.shape), reuse
+        return np.zeros(rhs.shape)
     rows_wp = _host(np.ascontiguousarray(rows, dtype=np.int32))
     cols_wp = _host(np.ascontiguousarray(cols, dtype=np.int32))
-    position = np.empty(n, dtype=np.int32)
-    half_width = np.empty(1, dtype=np.int32)
-    wp.launch(
-        kernel_holes.serial_band_order,
-        dim=1,
-        inputs=[
-            rows_wp,
-            cols_wp,
-            _host(np.zeros(n + 2, dtype=np.int32)),
-            _host(np.empty(rows.size, dtype=np.int32)),
-            _host(np.zeros(n, dtype=np.int32)),
-            _host(np.empty(n, dtype=np.int32)),
-        ],
-        outputs=[_host(position), _host(half_width)],
-        device="cpu",
-    )
-    width = int(half_width[0])
+    if reuse is None or reuse.band is None:
+        position = np.empty(n, dtype=np.int32)
+        half_width = np.empty(1, dtype=np.int32)
+        wp.launch(
+            kernel_holes.serial_band_order,
+            dim=1,
+            inputs=[
+                rows_wp,
+                cols_wp,
+                _host(np.zeros(n + 2, dtype=np.int32)),
+                _host(np.empty(rows.size, dtype=np.int32)),
+                _host(np.zeros(n, dtype=np.int32)),
+                _host(np.empty(n, dtype=np.int32)),
+            ],
+            outputs=[_host(position), _host(half_width)],
+            device="cpu",
+        )
+        width = int(half_width[0])
+        if reuse is not None:
+            reuse.band = (position, width)
+    else:
+        position, width = reuse.band
     if device is None or n * width * width <= _band_work_max(device, reuse is not None):
         stacked = np.empty(rhs.shape)
         stacked[position] = rhs
@@ -1410,7 +1483,7 @@ def _solve_spd(
             ],
             device="cpu",
         )
-        return stacked[position], reuse
+        return stacked[position]
     import ordito as od
     import ordito.typing as odt
     from ordito._common import read_array
@@ -1427,19 +1500,19 @@ def _solve_spd(
         wp.array(values, dtype=wp.float64, device=device),
         nnz=int(unique.size),
     )
-    if reuse is not None and reuse.factor is not None and np.array_equal(reuse.keys, unique):
+    if reuse is not None and reuse.factor is not None:
         factor = reuse.factor
         factor.refactor(matrix)
     else:
         factor = od.cholesky.sparse_cholesky(matrix)
         if reuse is not None:
-            reuse = _HeldFactor(factor, unique)
+            reuse.factor = factor
     columns = np.ascontiguousarray(rhs.T)
     rhs_wp = odt.as_array2d(wp.array(columns, dtype=wp.float64, device=device), wp.float64)
     solution = odt.as_array2d(wp.zeros(columns.shape, dtype=wp.float64, device=device), wp.float64)
     factor.solve(rhs_wp, solution, tol=1e-15)
     # The answer feeds the host pipeline's next serial step.
-    return read_array(solution).T, reuse
+    return read_array(solution).T
 
 
 def _band_work_max(device: wp.DeviceLike, in_loop: bool) -> int:
@@ -1484,7 +1557,7 @@ def umbrella_fixed_rim(
     rows = np.concatenate((rings.rows[free_nbr], np.arange(verts_np.size)))
     cols = np.concatenate((col[free_nbr], np.arange(verts_np.size)))
     vals = np.concatenate((np.full(int(free_nbr.sum()), -1.0), rings.counts.astype(np.float64)))
-    x, _ = _solve_spd(rows, cols, vals, verts_np.size, rhs, device)
+    x = _solve_spd(rows, cols, vals, verts_np.size, rhs, device)
     data[verts_np] = x.astype(np.float32)
 
 
@@ -1534,12 +1607,70 @@ def _take(topology: Topology, name: str, index: np.ndarray) -> np.ndarray:
     return topology.array(name)[index].astype(np.int64)
 
 
-def _left_cotans(topology: Topology, data: np.ndarray, edges: np.ndarray) -> np.ndarray:
+class _LeastSquaresPlan(NamedTuple):
+    """
+    What a least-squares fairing of the ``free`` vertices reads off the connectivity alone.
+
+    ``first_layer`` is their first ring. ``rings`` walks the free vertices then that ring, a row of
+    the system each; ``free_col`` is each ring entry's free unknown (-1 for a fixed vertex), and
+    ``corners`` its edge's angles (``_left_corners`` of both sides). The matrix has a unit entry a
+    free vertex and one a ring entry reaching one: ``entries`` lists them grouped by row, the unit
+    ones as the first ``free.size``, and ``pairs`` the two entries of every product of the normal
+    equations.
+    """
+
+    free: np.ndarray
+    first_layer: np.ndarray
+    rings: _Rings
+    free_col: np.ndarray
+    corners: tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]
+    entries: tuple[np.ndarray, np.ndarray, np.ndarray]
+    pairs: tuple[np.ndarray, np.ndarray]
+
+
+def _least_squares_plan(topology: Topology, free_list: list[int]) -> _LeastSquaresPlan:
+    """Lay out the fairing of the ascending ``free_list`` (``_laplacian_least_squares``)."""
+    free = np.asarray(free_list, dtype=np.int64)
+    dest = _rings(topology, free).dest
+    index = np.full(topology.size("edge_per_vertex"), -1, dtype=np.int64)
+    index[free] = np.arange(free.size)
+    first_layer = np.unique(dest[index[dest] < 0])
+    rings = _rings(topology, np.concatenate((free, first_layer)))
+    free_col = index[rings.dest]
+    to_free = np.flatnonzero(free_col >= 0)
+    m_rows = np.concatenate((np.arange(free.size), rings.rows[to_free]))
+    m_cols = np.concatenate((np.arange(free.size), free_col[to_free]))
+    order = np.argsort(m_rows, kind="stable")
+    m_rows, m_cols = m_rows[order], m_cols[order]
+    lengths = np.bincount(m_rows, minlength=rings.counts.size)
+    squares = lengths * lengths
+    first = np.repeat(np.cumsum(lengths) - lengths, squares)
+    within = np.arange(first.size) - np.repeat(np.cumsum(squares) - squares, squares)
+    row_length = np.repeat(lengths, squares)
+    return _LeastSquaresPlan(
+        free,
+        first_layer,
+        rings,
+        free_col,
+        (_left_corners(topology, rings.edges), _left_corners(topology, rings.edges ^ 1)),
+        (m_rows, m_cols, order),
+        (first + within // row_length, first + within % row_length),
+    )
+
+
+def _left_corners(topology: Topology, edges: np.ndarray) -> tuple[np.ndarray, ...]:
+    """Each half-edge's end vertices, the one opposite it on its left, and whether it has one."""
+    return (
+        _take(topology, "org", edges),
+        _take(topology, "org", edges ^ 1),
+        _take(topology, "org", _take(topology, "prv", edges ^ 1) ^ 1),
+        _take(topology, "lft", edges) >= 0,
+    )
+
+
+def _left_cotans(data: np.ndarray, corners: tuple[np.ndarray, ...]) -> np.ndarray:
     """Each half-edge's cotangent of the angle opposite it in its left triangle, 0 with none."""
-    has = _take(topology, "lft", edges) >= 0
-    a = _take(topology, "org", edges)
-    b = _take(topology, "org", edges ^ 1)
-    c = _take(topology, "org", _take(topology, "prv", edges ^ 1) ^ 1)
+    a, b, c, has = corners
     u = data[a] - data[c]
     w = data[b] - data[c]
     nom = _dot(u, w)
@@ -1551,80 +1682,43 @@ def _left_cotans(topology: Topology, data: np.ndarray, edges: np.ndarray) -> np.
 
 
 def _laplacian_least_squares(
-    topology: Topology,
+    plan: _LeastSquaresPlan,
     data: np.ndarray,
-    free_list: list[int],
     values: np.ndarray,
     cotan: bool,
     device: wp.DeviceLike,
     reuse: _HeldFactor | None = None,
-) -> tuple[np.ndarray, _HeldFactor | None]:
+) -> np.ndarray:
     """
     Solve for the free values in the least-squares sense, the first ring's ``values`` held fixed.
 
     Every free vertex and every vertex of their first ring is asked to sit at the weighted mean of
     its neighbours. ``values`` is ``(n_vertices, k)``; weights are clamped cotangents (or ones),
     each row scaled by the reciprocal of its weight sum, and a row whose weights sum to zero is
-    dropped. Returns the solution and the factorization to reuse (``_solve_spd``).
+    zero. A loop over one ``plan`` passes one ``reuse`` (``_solve_spd``).
     """
-    n_free = len(free_list)
-    free_np = np.asarray(free_list, dtype=np.int64)
-    free_rings = _rings(topology, free_np)
-    is_free = np.zeros(topology.size("edge_per_vertex"), dtype=bool)
-    is_free[free_np] = True
-    first_layer = np.unique(free_rings.dest[~is_free[free_rings.dest]])
-    order = np.concatenate((free_np, first_layer))
-    rings = _rings(topology, order)
-    edges = rings.edges
+    n_free = plan.free.size
+    rings = plan.rings
     if cotan:
-        both = _left_cotans(topology, data, edges) + _left_cotans(topology, data, edges ^ 1)
+        both = _left_cotans(data, plan.corners[0]) + _left_cotans(data, plan.corners[1])
         weights = np.clip(both, F32(-1), F32(10)).astype(np.float64)
     else:
-        weights = np.ones(edges.size)
-    dest = rings.dest
-    totals_np = _sum_in_ring_order(rings, weights, order.size)
-    keep_row = totals_np != 0
-    scale = np.where(keep_row, 1.0 / np.where(keep_row, totals_np, 1.0), 0.0)
-    row_of_entry = rings.rows
-    coeff = -weights * scale[row_of_entry]
-    kept_rows = np.flatnonzero(keep_row)
-    row_id = np.full(order.size, -1, dtype=np.int64)
-    row_id[kept_rows] = np.arange(kept_rows.size)
-    index = np.full(topology.size("edge_per_vertex"), -1, dtype=np.int64)
-    index[free_np] = np.arange(n_free)
-    free_col = index[dest]
-    entry_ok = keep_row[row_of_entry]
-    is_free_nbr = (free_col >= 0) & entry_ok
-    m_rows = np.concatenate(
-        (row_id[np.arange(n_free)][keep_row[:n_free]], row_id[row_of_entry[is_free_nbr]])
-    )
-    m_cols = np.concatenate((np.flatnonzero(keep_row[:n_free]), free_col[is_free_nbr]))
-    m_vals = np.concatenate((np.ones(int(keep_row[:n_free].sum())), coeff[is_free_nbr]))
-    k_cols = values.shape[1]
-    rhs = np.zeros((len(order), k_cols))
-    layer = np.arange(n_free, len(order))
-    rhs[layer] = -values[first_layer] if first_layer.size else 0.0
-    fixed_nbr = (free_col < 0) & entry_ok
-    np.add.at(rhs, row_of_entry[fixed_nbr], -coeff[fixed_nbr, None] * values[dest[fixed_nbr]])
-    rhs = rhs[kept_rows]
+        weights = np.ones(rings.edges.size)
+    n_rows = rings.counts.size
+    totals = _sum_in_ring_order(rings, weights, n_rows)
+    keep = totals != 0
+    coeff = -weights * np.where(keep, 1.0 / np.where(keep, totals, 1.0), 0.0)[rings.rows]
+    m_rows, m_cols, order = plan.entries
+    m_vals = np.concatenate((keep[:n_free].astype(np.float64), coeff[plan.free_col >= 0]))[order]
+    rhs = np.zeros((n_rows, values.shape[1]))
+    rhs[n_free:] = -values[plan.first_layer] * keep[n_free:, None]
+    fixed = plan.free_col < 0
+    np.add.at(rhs, rings.rows[fixed], -coeff[fixed, None] * values[rings.dest[fixed]])
     # The normal equations M^T M x = M^T b, from M's entries grouped by row.
-    order_m = np.argsort(m_rows, kind="stable")
-    m_rows, m_cols, m_vals = m_rows[order_m], m_cols[order_m], m_vals[order_m]
-    row_starts = np.searchsorted(m_rows, np.arange(kept_rows.size + 1))
-    lengths = np.diff(row_starts)
-    pair_rows = np.repeat(np.arange(kept_rows.size), lengths * lengths)
-    first = np.repeat(row_starts[:-1], lengths * lengths)
-    within = np.arange(pair_rows.size) - np.repeat(
-        np.cumsum(lengths * lengths) - lengths * lengths, lengths * lengths
-    )
-    li = np.repeat(lengths, lengths * lengths)
-    ia = first + within // li
-    ib = first + within % li
-    del pair_rows
-    a_rows, a_cols, a_vals = m_cols[ia], m_cols[ib], m_vals[ia] * m_vals[ib]
-    b = np.zeros((n_free, k_cols))
+    ia, ib = plan.pairs
+    b = np.zeros((n_free, values.shape[1]))
     np.add.at(b, m_cols, m_vals[:, None] * rhs[m_rows])
-    return _solve_spd(a_rows, a_cols, a_vals, n_free, b, device, reuse)
+    return _solve_spd(m_cols[ia], m_cols[ib], m_vals[ia] * m_vals[ib], n_free, b, device, reuse)
 
 
 def cotan_fairing(
@@ -1640,8 +1734,12 @@ def cotan_fairing(
         return
     data = points.data
     free_list = sorted(verts)
-    x, _ = _laplacian_least_squares(
-        topology, data, free_list, data[: points.size].astype(np.float64), cotan, device
+    x = _laplacian_least_squares(
+        _least_squares_plan(topology, free_list),
+        data,
+        data[: points.size].astype(np.float64),
+        cotan,
+        device,
     )
     data[np.array(free_list)] = x.astype(np.float32)
 
@@ -2274,22 +2372,25 @@ def smooth_bridge(topology: Topology, points: Points, a: int, b: int, step: floa
 def smooth_region_rim(
     topology: Topology,
     points: Points,
+    faces: np.ndarray,
     region: np.ndarray,
     iterations: int,
     device: wp.DeviceLike = None,
 ) -> None:
-    """Flip the rim band of the face ``region``, then slide its vertices onto a level set."""
+    """
+    Flip the rim band of the face ``region``, then slide its vertices onto a level set.
+
+    ``faces`` is the ``(n_faces, 3)`` list ``topology`` was built from.
+    """
     n_verts = topology.size("edge_per_vertex")
     if not region.any() or iterations <= 0:
         return
     from ordito.kernels import holes as kernel_holes
 
-    tris = triangles(topology)
-    valid = (tris >= 0).all(axis=1)
     inside = np.zeros(n_verts, dtype=bool)
     outside = np.zeros(n_verts, dtype=bool)
-    inside[tris[valid & region].reshape(-1)] = True
-    outside[tris[valid & ~region].reshape(-1)] = True
+    inside[faces[region].reshape(-1)] = True
+    outside[faces[~region].reshape(-1)] = True
     field = np.where(inside, F32(-1), F32(1)).astype(np.float32)
     free_mask = inside & outside
     # A component whose every vertex is free would leave the system singular: fix it. A component
@@ -2326,13 +2427,14 @@ def smooth_region_rim(
     moved_wp = wp.array(moved, dtype=wp.vec3, device="cpu", copy=False)
     free_python = free_list.tolist()
     # Every iteration solves over the same pattern: only the cotangents move.
-    reuse: _HeldFactor | None = _HeldFactor(None, np.empty(0, dtype=np.int64))
+    plan = _least_squares_plan(topology, free_python) if free_python else None
+    reuse = _HeldFactor()
     for _ in range(iterations):
-        if free_list.size:
+        if plan is not None:
             # The least-squares cotangent-harmonic values of ``field`` at the free vertices, the
             # rest fixed.
-            x, reuse = _laplacian_least_squares(
-                topology, data, free_python, field.astype(np.float64)[:, None], True, device, reuse
+            x = _laplacian_least_squares(
+                plan, data, field.astype(np.float64)[:, None], True, device, reuse
             )
             field[free_list] = x[:, 0].astype(np.float32)
             wp.launch(
@@ -2452,10 +2554,11 @@ def _result(
     keep = topology.array("edge_per_vertex") >= 0
     n_total = keep.size
     keep[:n_input] |= ~was_valid
-    remap = np.cumsum(keep) - 1
     tris = triangles(topology)
-    valid_face = (tris >= 0).all(axis=1)
-    faces = remap[tris[valid_face]].astype(np.int32)
+    valid_face = tris[:, 0] >= 0
+    faces = tris if valid_face.all() else tris[valid_face]
+    if not keep.all():
+        faces = (np.cumsum(keep, dtype=np.int32) - 1)[faces]
     vertices = points.data[: points.size][:n_total][keep].copy()
     in_patch = np.zeros(valid_face.size, dtype=bool)
     in_patch[np.fromiter(patch, dtype=np.int64, count=len(patch))] = True
@@ -2483,10 +2586,10 @@ def _result(
 
 
 def _start(
-    vertices: np.ndarray, faces: np.ndarray, track: bool
+    vertices: np.ndarray, faces: np.ndarray, track: bool, device: wp.DeviceLike = None
 ) -> tuple[Topology, Points, np.ndarray]:
     """
-    Build the half-edge structure of the input and its position table.
+    Build the half-edge structure of the input, on ``device`` where that pays, and its positions.
 
     Raises
     ------
@@ -2495,7 +2598,7 @@ def _start(
         by two wound the same way, or a vertex whose faces form several separate fans.
     """
     n = vertices.shape[0]
-    topology = build(faces, n)
+    topology = build(faces, n, device)
     epf = topology.array("edge_per_face")
     unplaced = int(np.count_nonzero(epf < 0)) + faces.shape[0] - epf.shape[0]
     if unplaced:
@@ -2533,8 +2636,18 @@ def _refine_and_smooth(
 
 
 def _loop_length(topology: Topology, data: np.ndarray, loop: list[int]) -> float:
-    org = topology.org
-    return sum(float(np.sqrt(_lsq(data[org[x ^ 1]] - data[org[x]]))) for x in loop)
+    start, end = _edge_ends(topology, data, loop)
+    # A running sum: its terms add in loop order.
+    return float(np.cumsum(np.sqrt(_lsq(end - start)), dtype=np.float64)[-1])
+
+
+def _edge_ends(
+    topology: Topology, data: np.ndarray, edges: Iterable[int]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the positions each half-edge of ``edges`` runs from and to."""
+    ids = np.array(list(edges), dtype=np.int64)
+    org = topology.array("org")
+    return data[org[ids]], data[org[ids ^ 1]]
 
 
 def fill_holes(
@@ -2556,7 +2669,7 @@ def fill_holes(
     device: wp.DeviceLike = None,
 ) -> Result:
     """Fill every hole one at a time in rim id order: triangulate, refine, smooth."""
-    topology, points, was_valid = _start(vertices, faces, track)
+    topology, points, was_valid = _start(vertices, faces, track, device)
     holes = hole_representatives(topology)
     loops = [hole_loop(topology, h) for h in holes]
     if preserve_largest:
@@ -2605,7 +2718,7 @@ def refill(
     device: wp.DeviceLike = None,
 ) -> Result:
     """Delete the face region, then fill each rim it opened from that rim's first edge."""
-    topology, points, was_valid = _start(vertices, faces, track)
+    topology, points, was_valid = _start(vertices, faces, track, device)
     loops = delete_region_keep_rims(topology, set(np.flatnonzero(region_mask).tolist()))
     patch: set[int] = set()
     for loop in loops:
@@ -2652,7 +2765,7 @@ def stitch(
     device: wp.DeviceLike = None,
 ) -> Result:
     """Band the one hole of the first ``n_vertices_a`` vertices to the hole of the rest."""
-    topology, points, was_valid = _start(vertices, faces, track)
+    topology, points, was_valid = _start(vertices, faces, track, device)
     holes = hole_representatives(topology)
     a0 = next(h for h in holes if topology.org[h] < n_vertices_a)
     b0 = next(h for h in holes if topology.org[h] >= n_vertices_a)
@@ -2697,9 +2810,10 @@ def bridge(
     step: float,
     *,
     track: bool,
+    device: wp.DeviceLike = None,
 ) -> Result:
     """Bridge the rim edges ``edge_a`` and ``edge_b`` (vertex pairs) with a smooth strip."""
-    topology, points, was_valid = _start(vertices, faces, track)
+    topology, points, was_valid = _start(vertices, faces, track, device)
     a = _rim_half_edge(topology, *edge_a)
     b = _rim_half_edge(topology, *edge_b)
     patch = set(smooth_bridge(topology, points, a, b, step)) if a >= 0 and b >= 0 else set()
@@ -2716,7 +2830,8 @@ def rim_smooth(
     """Straighten the rim of the face region: band flips, then level-set slides."""
     vertices = np.asarray(vertices, dtype=np.float32).reshape(-1, 3)
     faces = np.asarray(faces, dtype=np.int32).reshape(-1, 3)
-    topology, points, _ = _start(vertices, faces, False)
-    smooth_region_rim(topology, points, np.asarray(region_mask, dtype=bool), iterations, device)
+    topology, points, _ = _start(vertices, faces, False, device)
+    region = np.asarray(region_mask, dtype=bool)
+    smooth_region_rim(topology, points, faces, region, iterations, device)
     tris = triangles(topology)
     return points.data[: points.size][: vertices.shape[0]].copy(), tris

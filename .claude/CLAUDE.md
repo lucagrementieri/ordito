@@ -998,6 +998,9 @@ the helper or site named before building anything similar.
   boxes cover, and a face stays where the other marked a cell (mesh crossing on `lucy` 54 -> 7 ms;
   the tree over all its faces was 31 of them, and a tree handed in still gains, 19 -> 6). Look for
   it wherever a tree is built to find pairs that touch.
+- **A host structure whose ids are a scan's order is built on the device and read back**, any list
+  the parallel form does not cover handed to the serial builder (`_serial_mesh._build_on_device`,
+  0.1x from 35 k faces).
 - **A limit other blocks lower is read from L2** (`reduce.load_coherent_float`): a plain load keeps
   the SM's stale L1 line, and a walk that never saw the limit fall took up to 94x.
 - An exact maximum over a box query prunes the candidates that cannot raise it (`kernels/polyline.ec_tree_ear_cost`).
