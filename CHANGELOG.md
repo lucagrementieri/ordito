@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `remesh.simplify` takes a sixth to a third of the time it took on a CUDA device for meshes past a
+  few tens of thousands of triangles (a seventeenth on a fine sphere), with the same mesh, vertex
+  and face order included.
 - `reconstruction.screened_poisson(method="dense")` takes a quarter to a half of the time it took on
   a CUDA device and two thirds of the memory, so that `depth=10` fits a 32 GB one. The surface moves
   within the solver's tolerance, a few thousandths of a cell at most, and `full_depth` no longer

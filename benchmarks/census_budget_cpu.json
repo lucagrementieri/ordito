@@ -7080,10 +7080,20 @@
    "sort": 1
   }
  },
+ "benchmarks/test_remesh.py::test_simplify[sphere_med-ordito-cpu]": {
+  "counts": {
+   "launch": 50,
+   "alloc": 82,
+   "h2h": 9,
+   "readback": 25,
+   "scan": 6,
+   "sort": 14
+  }
+ },
  "benchmarks/test_remesh.py::test_simplify[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 37,
-   "alloc": 84,
+   "alloc": 82,
    "h2h": 9,
    "readback": 12,
    "scan": 6,

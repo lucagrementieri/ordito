@@ -676,10 +676,13 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("remesh", "distribute_tangents"): frozenset({"tangents", "fixed"}),
     ("remesh", "mark_quads"): frozenset({"tangents"}),
     # ``simplify``'s one-thread decimation rounds keep their state between the two kernels of a
-    # round, the live ``edges`` and the counts in ``state``; the editing half also edits the
-    # halfedge mesh ``m`` in place, with each vertex's ``visited`` flag and ``total_cost``.
+    # round, the live ``edges`` and the counts in ``state``; the editing half also flags each
+    # moved vertex in ``visited``. CUDA's rounds renumber the added vertices of the halfedge mesh
+    # ``m`` and pack the live ``edges`` in place.
     ("remesh", "decimate_select"): frozenset({"edges", "state"}),
-    ("remesh", "decimate"): frozenset({"m", "visited", "total_cost", "state"}),
+    ("remesh", "decimate"): frozenset({"visited", "state"}),
+    ("remesh", "decimate_rename_starts"): frozenset({"m"}),
+    ("remesh", "decimate_fill_dead_slots"): frozenset({"edges"}),
     # The multifrontal factorization works in place: ``fronts`` holds each front's operator
     # entries, then its factor and the Schur complement its parent extends; ``blocks`` the solve
     # blocks each panel's update rewrites. The refinement loop's ``state`` / ``rhs_scale`` are its

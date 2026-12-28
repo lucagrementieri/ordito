@@ -98,6 +98,7 @@ from ordito.kernels.reduce import (
     group_sum_from_words,
     group_sum_words,
     last_atomic_block,
+    sync_block,
 )
 from ordito.kernels.scatter import (
     accumulate_endpoint_value,
@@ -7043,7 +7044,7 @@ def xyz(v: wp.vec4d) -> wp.vec3d:
 
 # -- decimation (``simplify``: Manifold's ``Decimate``) --------------------------------------------
 #
-# ``edge_op.cpp``'s quadric decimator, one thread over the halfedge mesh: each round prices every
+# ``edge_op.cpp``'s quadric decimator over the halfedge mesh: each round prices every
 # edge whose neighbourhood changed (a swap for the long edge of a flat triangle, a collapse to the
 # point of least squared distance from the faces around it otherwise), sorts the affordable ones by
 # cost and collapses them greedily, at most one per vertex a round. The topology edits are
@@ -7224,35 +7225,34 @@ def decimate_tri_worst(
 
 
 @wp.func
-def decimate_collapse_edge(
-    m: HalfedgeMesh,
-    edge: wp.int32,
-    cost: wp.vec3d,
-    new_pos: wp.vec3d,
-    epsilon: wp.float64,
-    orbit: wp.array[wp.int32],
+def decimate_refuses(
+    m: HalfedgeMesh, edge: wp.int32, cost: wp.vec3d, new_pos: wp.vec3d, epsilon: wp.float64
 ) -> wp.bool:
-    # ``CollapseEdge`` with a merger: unless short, refuse a collapse inverting a triangle or
-    # worsening the worst corner past 120 degrees (past 8 where it costs nothing); then move the
-    # end vertex to ``new_pos``, drop the start, and split the mesh where an edge would join four
-    # triangles.
-    pair = m.pair[edge]
-    if pair < 0:
+    # ``CollapseEdge``'s refusal: unless short, a collapse inverting a triangle or worsening the
+    # worst corner past 120 degrees (past 8 where it costs nothing).
+    if cost[1] == DECIMATE_SHORT:
         return False
+    worst = decimate_tri_worst(m, edge, new_pos, wp.vec2d())
+    if worst[2] == wp.float64(0.0):
+        return True
+    worst = decimate_tri_worst(m, m.pair[edge], new_pos, wp.vec2d(worst[0], worst[1]))
+    if worst[2] == wp.float64(0.0):
+        return True
+    threshold = wp.where(cost[0] > epsilon * epsilon, wp.float64(0.5), wp.float64(0.99))
+    return worst[1] > threshold and worst[1] > worst[0]
+
+
+@wp.func
+def decimate_collapse_edge(
+    m: HalfedgeMesh, edge: wp.int32, new_pos: wp.vec3d, orbit: wp.array[wp.int32]
+) -> None:
+    # ``CollapseEdge``'s edit: move the end vertex to ``new_pos``, drop the start, and split the
+    # mesh where an edge would join four triangles.
+    pair = m.pair[edge]
     t0 = wp.vec3i(edge, halfedge_next(edge), halfedge_prev(edge))
     t1 = wp.vec3i(pair, halfedge_next(pair), halfedge_prev(pair))
     start_vert = m.start[t0[0]]
     end_vert = m.start[t0[1]]
-    if cost[1] != DECIMATE_SHORT:
-        worst = decimate_tri_worst(m, edge, new_pos, wp.vec2d())
-        if worst[2] == wp.float64(0.0):
-            return False
-        worst = decimate_tri_worst(m, pair, new_pos, wp.vec2d(worst[0], worst[1]))
-        if worst[2] == wp.float64(0.0):
-            return False
-        threshold = wp.where(cost[0] > epsilon * epsilon, wp.float64(0.5), wp.float64(0.99))
-        if worst[1] > threshold and worst[1] > worst[0]:
-            return False
     # Orbit the end vertex.
     n_orbit = wp.int32(0)
     current = m.pair[t0[1]]
@@ -7285,7 +7285,36 @@ def decimate_collapse_edge(
     hm_update_vert(m, end_vert, start, t0[2])
     hm_collapse_tri(m, t0)
     hm_remove_if_folded(m, start)
-    return True
+
+
+@wp.func
+def decimate_apply_merger(
+    m: HalfedgeMesh,
+    edge: wp.int32,
+    cost: wp.vec3d,
+    new_pos: wp.vec3d,
+    orbit: wp.array[wp.int32],
+    visited: wp.array[wp.int32],
+    total_cost: wp.array[wp.float64],
+) -> None:
+    # An accepted merger's edit, its vertices marked moved and its cost added to its ends.
+    pair = m.pair[edge]
+    s = m.start[edge]
+    e = m.start[pair]
+    visited[s] = 1
+    visited[e] = 1
+    if cost[1] == DECIMATE_SWAP:
+        visited[m.start[halfedge_prev(edge)]] = 1
+        visited[m.start[halfedge_prev(pair)]] = 1
+        hm_swap_edge(
+            m,
+            wp.vec3i(edge, halfedge_next(edge), halfedge_prev(edge)),
+            wp.vec3i(pair, halfedge_next(pair), halfedge_prev(pair)),
+        )
+        return
+    decimate_collapse_edge(m, edge, new_pos, orbit)
+    total_cost[s] = total_cost[s] + cost[0]
+    total_cost[e] = total_cost[e] + cost[0]
 
 
 @wp.func
@@ -7398,6 +7427,28 @@ def decimate_partition(m: HalfedgeMesh, end: wp.int32, edges: wp.array[wp.int32]
 DECIMATE_KEY_MAGNITUDE = wp.int64(0x7FFFFFFFFFFFFFFF)
 
 
+@wp.func
+def decimate_key(cost: wp.float64) -> wp.int64:
+    # Adding zero gives both zeros one key.
+    bits = wp.cast(cost + wp.float64(0.0), wp.int64)
+    if bits < wp.int64(0):
+        bits = bits ^ DECIMATE_KEY_MAGNITUDE
+    return bits
+
+
+@wp.func
+def decimate_refresh_normal(m: HalfedgeMesh, tri: wp.int32, visited: wp.array[wp.int32]) -> None:
+    # A round's last step for one triangle: a live one with a moved vertex takes its new normal.
+    if m.pair[3 * tri] < 0:
+        return
+    v0 = m.start[3 * tri]
+    v1 = m.start[3 * tri + 1]
+    v2 = m.start[3 * tri + 2]
+    if visited[v0] != 0 or visited[v1] != 0 or visited[v2] != 0:
+        center = m.pos[v0]
+        m.tri_normal[tri] = safe_normalize(wp.cross(m.pos[v1] - center, m.pos[v2] - center))
+
+
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
 def decimate_select(
     m: HalfedgeMesh,
@@ -7429,11 +7480,7 @@ def decimate_select(
         edge = edges[k]
         if m.pair[edge] >= 0 and merger_cost[edge][1] <= max_cost:
             out_candidates[count] = edge
-            # Adding zero gives both zeros one key.
-            bits = wp.cast(merger_cost[edge][1] + wp.float64(0.0), wp.int64)
-            if bits < 0:
-                bits = bits ^ DECIMATE_KEY_MAGNITUDE
-            out_keys[count] = bits
+            out_keys[count] = decimate_key(merger_cost[edge][1])
             count += 1
     state[3] = count
 
@@ -7471,27 +7518,11 @@ def decimate(
         e = m.start[halfedge_next(edge)]
         if not short and (visited[s] != 0 or visited[e] != 0):
             continue
-        if cost[1] == DECIMATE_SWAP:
-            visited[s] = 1
-            visited[e] = 1
-            visited[m.start[halfedge_prev(edge)]] = 1
-            visited[m.start[halfedge_prev(pair)]] = 1
-            hm_swap_edge(
-                m,
-                wp.vec3i(edge, halfedge_next(edge), halfedge_prev(edge)),
-                wp.vec3i(pair, halfedge_next(pair), halfedge_prev(pair)),
-            )
-            known = decimate_grow(m, known, visited, total_cost)
-            changed += 1
+        if cost[1] != DECIMATE_SWAP and decimate_refuses(m, edge, cost, merger_pos[edge], epsilon):
             continue
-        collapsed = decimate_collapse_edge(m, edge, cost, merger_pos[edge], epsilon, orbit)
+        decimate_apply_merger(m, edge, cost, merger_pos[edge], orbit, visited, total_cost)
         known = decimate_grow(m, known, visited, total_cost)
-        if collapsed:
-            total_cost[s] = total_cost[s] + cost[0]
-            total_cost[e] = total_cost[e] + cost[0]
-            visited[s] = 1
-            visited[e] = 1
-            changed += 1
+        changed += 1
 
     state[0] = decimate_partition(m, state[0], edges)
     state[1] = known
@@ -7499,13 +7530,593 @@ def decimate(
     if changed == 0:
         return
     for tri in range(m.sizes[0] // 3):
-        if m.pair[3 * tri] >= 0:
-            v0 = m.start[3 * tri]
-            v1 = m.start[3 * tri + 1]
-            v2 = m.start[3 * tri + 2]
-            if visited[v0] != 0 or visited[v1] != 0 or visited[v2] != 0:
-                center = m.pos[v0]
-                m.tri_normal[tri] = safe_normalize(wp.cross(m.pos[v1] - center, m.pos[v2] - center))
+        decimate_refresh_normal(m, tri, visited)
+
+
+# The same rounds on CUDA, the greedy pass by deterministic reservations: the answer is the serial
+# pass's, vertex numbering included.
+#
+# A merger reads the closed rings of its vertices (a collapse's two ends, a swap's four corners)
+# and writes only what hangs on those vertices, so two mergers commute unless a vertex of one
+# lies in a ring of the other. A sub-round then has every pending merger bid its rank on its
+# vertices (``decimate_reserve``) and commits those with no lower bid anywhere in their rings
+# (``decimate_admit``, ``decimate_apply``). An edit only ever joins the rings of its own vertices,
+# so a merger with no lower pending vertex in its rings can never come to have one: committing it
+# early is committing it in turn.
+#
+# A collapse whose ends share a vertex besides the two opposite the edge splits the mesh there
+# (``hm_form_loop``) and writes that vertex's fan too, so it also waits until no lower bid stands
+# in that vertex's ring, and one folding a pair of triangles writes the edges across them: those
+# few run in one thread after the sub-round's others (``decimate_apply_splitting``). The vertices
+# they add are numbered as they come, and renumbered by their mergers' ranks when the round ends.
+
+
+@wp.struct
+class DecimateRound:
+    """The greedy pass's inputs and working buffers, fixed over ``_decimate_cuda``'s rounds."""
+
+    merger_cost: wp.array[wp.vec3d]
+    merger_pos: wp.array[wp.vec3d]
+    # The round's candidate halfedges by rank.
+    candidates: wp.array[wp.int32]
+    # Per vertex, moved this round, and the costs of its mergers so far.
+    visited: wp.array[wp.int32]
+    total_cost: wp.array[wp.float64]
+    # Per vertex, the lowest key bid on it: (sub-rounds left, rank), so an older sub-round's bids
+    # lose to any new one and the array is never cleared.
+    bids: wp.array[wp.int64]
+    # Per vertex, the last sub-round that found it in an end vertex's ring.
+    marks: wp.array[wp.int32]
+    # Ranks admitted this sub-round, the splitting ones from the back.
+    admitted: wp.array[wp.int32]
+    # Appended ranks so far: put off, admitted, admitted splitting.
+    counts: wp.array[wp.int32]
+
+
+@wp.func
+def decimate_pending_rank(
+    slot: wp.int32,
+    n_pending: wp.int32,
+    first_new: wp.int32,
+    row: wp.int32,
+    pending: wp.array2d[wp.int32],
+) -> wp.int32:
+    # A sub-round's mergers: the ones put off before it, then the next of the sorted candidates.
+    if slot < n_pending:
+        return pending[row, slot]
+    return first_new + (slot - n_pending)
+
+
+@wp.func
+def decimate_is_open(m: HalfedgeMesh, r: DecimateRound, edge: wp.int32) -> wp.bool:
+    # Whether the serial pass would still consider the merger: its edge lives and, unless the
+    # round takes short edges and swaps alone, neither end moved.
+    pair = m.pair[edge]
+    if pair < 0:
+        return False
+    if r.merger_cost[r.candidates[0]][1] == DECIMATE_SHORT:
+        return r.merger_cost[edge][1] < wp.float64(0.0)
+    return r.visited[m.start[edge]] == 0 and r.visited[m.start[pair]] == 0
+
+
+@wp.func
+def decimate_bid(bids: wp.array[wp.int64], vert: wp.int32, key: wp.int64) -> None:
+    if bids[vert] > key:
+        wp.atomic_min(bids, vert, key)
+
+
+@wp.func
+def decimate_ring_is_free(
+    m: HalfedgeMesh, first_edge: wp.int32, key: wp.int64, bids: wp.array[wp.int64]
+) -> wp.bool:
+    # No bid lower than ``key`` in the closed ring of ``first_edge``'s start.
+    if bids[m.start[first_edge]] < key:
+        return False
+    current = first_edge
+    steps = wp.int32(0)
+    while steps < m.sizes[0]:
+        pair = m.pair[current]
+        if bids[m.start[pair]] < key:
+            return False
+        current = halfedge_next(pair)
+        if current == first_edge:
+            break
+        steps += 1
+    return True
+
+
+@wp.func
+def decimate_ring_edge_to(m: HalfedgeMesh, first_edge: wp.int32, vert: wp.int32) -> wp.int32:
+    # The halfedge from ``first_edge``'s start to ``vert``, ``-1`` where there is none.
+    current = first_edge
+    steps = wp.int32(0)
+    while steps < m.sizes[0]:
+        pair = m.pair[current]
+        if m.start[pair] == vert:
+            return current
+        current = halfedge_next(pair)
+        if current == first_edge:
+            break
+        steps += 1
+    return -1
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def decimate_price_live(
+    m: HalfedgeMesh,
+    epsilon: wp.float64,
+    edges: wp.array[wp.int32],
+    merger_cost: wp.array[wp.vec3d],
+    merger_pos: wp.array[wp.vec3d],
+    visited: wp.array[wp.int32],
+    total_cost: wp.array[wp.float64],
+) -> None:
+    # ``decimate_select``'s pricing, a thread an edge: an edge's price is read and written by its
+    # forward halfedge alone.
+    edge = edges[wp.int32(wp.tid())]
+    decimate_price_edge(m, edge, epsilon, merger_cost, merger_pos, visited, total_cost)
+
+
+@wp.func
+def decimate_affordable(
+    m: HalfedgeMesh, edge: wp.int32, max_cost: wp.float64, merger_cost: wp.array[wp.vec3d]
+) -> wp.bool:
+    return m.pair[edge] >= 0 and merger_cost[edge][1] <= max_cost
+
+
+@wp.kernel
+def decimate_flag_candidates(
+    m: HalfedgeMesh,
+    max_cost: wp.float64,
+    edges: wp.array[wp.int32],
+    merger_cost: wp.array[wp.vec3d],
+    out_flags: wp.array[wp.int32],
+) -> None:
+    k = wp.int32(wp.tid())
+    out_flags[k] = wp.where(decimate_affordable(m, edges[k], max_cost, merger_cost), 1, 0)
+
+
+@wp.kernel
+def decimate_emit_candidates(
+    m: HalfedgeMesh,
+    max_cost: wp.float64,
+    edges: wp.array[wp.int32],
+    merger_cost: wp.array[wp.vec3d],
+    slots: wp.array[wp.int32],
+    out_candidates: wp.array[wp.int32],
+    out_keys: wp.array[wp.int64],
+) -> None:
+    # ``slots`` is the flags' inclusive scan.
+    k = wp.int32(wp.tid())
+    edge = edges[k]
+    if decimate_affordable(m, edge, max_cost, merger_cost):
+        slot = slots[k] - 1
+        out_candidates[slot] = edge
+        out_keys[slot] = decimate_key(merger_cost[edge][1])
+
+
+@wp.func
+def decimate_reserve_rank(
+    m: HalfedgeMesh, r: DecimateRound, rank: wp.int32, round_key: wp.int64
+) -> None:
+    # A pending merger bids on its vertices.
+    edge = r.candidates[rank]
+    if not decimate_is_open(m, r, edge):
+        return
+    key = round_key + wp.int64(rank)
+    pair = m.pair[edge]
+    decimate_bid(r.bids, m.start[edge], key)
+    decimate_bid(r.bids, m.start[pair], key)
+    if r.merger_cost[edge][1] == DECIMATE_SWAP:
+        decimate_bid(r.bids, m.start[halfedge_prev(edge)], key)
+        decimate_bid(r.bids, m.start[halfedge_prev(pair)], key)
+
+
+@wp.kernel
+def decimate_reserve(
+    m: HalfedgeMesh,
+    r: DecimateRound,
+    pending: wp.array2d[wp.int32],
+    row: wp.int32,
+    n_pending: wp.int32,
+    first_new: wp.int32,
+    round_key: wp.int64,
+) -> None:
+    rank = decimate_pending_rank(wp.int32(wp.tid()), n_pending, first_new, row, pending)
+    decimate_reserve_rank(m, r, rank, round_key)
+
+
+# ``decimate_split_kind``'s answers.
+DECIMATE_PLAIN = wp.int32(0)
+DECIMATE_SPLITS = wp.int32(1)
+DECIMATE_WAITS = wp.int32(2)
+
+
+@wp.func
+def decimate_split_kind(
+    m: HalfedgeMesh, r: DecimateRound, edge: wp.int32, swap: wp.bool, key: wp.int64, tag: wp.int32
+) -> wp.int32:
+    # Whether an edit writes past its own vertices' fans, and if so whether it may yet.
+    pair = m.pair[edge]
+    left = halfedge_prev(edge)
+    right = halfedge_prev(pair)
+    v_left = m.start[left]
+    v_right = m.start[right]
+    if swap:
+        # The new edge exists already.
+        return wp.where(
+            decimate_ring_edge_to(m, left, v_right) >= 0, DECIMATE_SPLITS, DECIMATE_PLAIN
+        )
+    kind = DECIMATE_PLAIN + wp.int32(0)
+    # The edges of ``right``'s fan the collapse joins bound two triangles with one apex: folded.
+    if m.start[halfedge_prev(m.pair[halfedge_next(pair)])] == m.start[halfedge_prev(m.pair[right])]:
+        kind = DECIMATE_SPLITS + wp.int32(0)
+    # ``marks`` finds the vertices in both ends' rings; another merger of the sub-round may have
+    # marked one too, so a hit is looked up.
+    current = pair
+    steps = wp.int32(0)
+    while steps < m.sizes[0]:
+        other = m.pair[current]
+        r.marks[m.start[other]] = tag
+        current = halfedge_next(other)
+        if current == pair:
+            break
+        steps += 1
+    current = edge
+    steps = wp.int32(0)
+    while steps < m.sizes[0]:
+        other = m.pair[current]
+        vert = m.start[other]
+        if (
+            r.marks[vert] == tag
+            and other != pair
+            and vert != v_left
+            and vert != v_right
+            and decimate_ring_edge_to(m, pair, vert) >= 0
+        ):
+            if not decimate_ring_is_free(m, other, key, r.bids):
+                return DECIMATE_WAITS
+            kind = DECIMATE_SPLITS + wp.int32(0)
+        current = halfedge_next(other)
+        if current == edge:
+            break
+        steps += 1
+    return kind
+
+
+# ``decimate_refuses`` in ``float32``: a bound on the error of a corner cosine, or of the sine a
+# triangle's turning is judged by. The edges are differenced in ``float64`` and rounded once, so a
+# unit vector's coordinates are within ``5e-7`` of the ``float64`` ones and a sum of three products
+# of them (a cross product's coordinate first) within ``1e-5``.
+DECIMATE_F32_BOUND = wp.float32(2e-5)
+
+
+@wp.func
+def decimate_unit_f32(a: wp.vec3d) -> wp.vec3:
+    # The unit vector, NaN where its squared length leaves the range that bound holds in.
+    v = wp.vec3(a)
+    len_sq = wp.dot(v, v)
+    if not (len_sq > wp.float32(1e-30) and len_sq < wp.float32(1e30)):
+        return wp.vec3(wp.nan, wp.nan, wp.nan)
+    return v / wp.sqrt(len_sq)
+
+
+@wp.func
+def decimate_tri_worst_f32(
+    m: HalfedgeMesh, first_edge: wp.int32, new_pos: wp.vec3d, worst: wp.vec3
+) -> wp.vec3:
+    # ``decimate_tri_worst`` in ``float32``, over ``worst``: the worst cosines before and after,
+    # then the least sine a triangle turns by (negative where one inverts), NaN once any is.
+    old_worst = worst[0]
+    new_worst = worst[1]
+    least = worst[2]
+    p_old = m.pos[m.start[first_edge]]
+    current = first_edge
+    steps = wp.int32(0)
+    while steps < m.sizes[0]:
+        current = halfedge_next(m.pair[current])
+        last = m.pair[halfedge_prev(current)]
+        if current != first_edge and last != first_edge:
+            p_curr = m.pos[m.start[halfedge_next(current)]]
+            p_last = m.pos[m.start[halfedge_prev(current)]]
+            o0 = decimate_unit_f32(p_old - p_last)
+            o1 = decimate_unit_f32(p_last - p_curr)
+            o2 = decimate_unit_f32(p_curr - p_old)
+            n0 = decimate_unit_f32(new_pos - p_last)
+            n2 = decimate_unit_f32(p_curr - new_pos)
+            turn = wp.dot(wp.cross(o1, n0), wp.vec3(m.tri_normal[current // 3]))
+            total = turn + wp.dot(o0, o2)
+            if not wp.isfinite(total):
+                return wp.vec3(old_worst, new_worst, wp.nan)
+            least = wp.min(least, turn)
+            if least < -DECIMATE_F32_BOUND:
+                break
+            old_worst = wp.max(old_worst, wp.max(wp.dot(o0, o1), wp.dot(o1, o2)))
+            old_worst = wp.max(old_worst, wp.dot(o2, o0))
+            new_worst = wp.max(new_worst, wp.max(wp.dot(n0, o1), wp.dot(o1, n2)))
+            new_worst = wp.max(new_worst, wp.dot(n2, n0))
+        steps += 1
+        if current == first_edge:
+            break
+    return wp.vec3(old_worst, new_worst, least)
+
+
+@wp.func
+def decimate_refuses_filtered(
+    m: HalfedgeMesh, edge: wp.int32, cost: wp.vec3d, new_pos: wp.vec3d, epsilon: wp.float64
+) -> wp.bool:
+    # ``decimate_refuses``, decided in ``float32`` wherever its bound allows.
+    if cost[1] == DECIMATE_SHORT:
+        return False
+    worst = decimate_tri_worst_f32(m, edge, new_pos, wp.vec3(0.0, 0.0, 1.0))
+    if worst[2] >= -DECIMATE_F32_BOUND:
+        worst = decimate_tri_worst_f32(m, m.pair[edge], new_pos, worst)
+    if worst[2] < -DECIMATE_F32_BOUND:
+        return True
+    if worst[2] > DECIMATE_F32_BOUND:
+        threshold = wp.where(cost[0] > epsilon * epsilon, wp.float32(0.5), wp.float32(0.99))
+        gain = worst[1] - worst[0]
+        if (
+            worst[1] < threshold - DECIMATE_F32_BOUND
+            or gain < wp.float32(-2.0) * DECIMATE_F32_BOUND
+        ):
+            return False
+        if (
+            worst[1] > threshold + DECIMATE_F32_BOUND
+            and gain > wp.float32(2.0) * DECIMATE_F32_BOUND
+        ):
+            return True
+    return decimate_refuses(m, edge, cost, new_pos, epsilon)
+
+
+@wp.func
+def decimate_admit_rank(
+    m: HalfedgeMesh,
+    r: DecimateRound,
+    epsilon: wp.float64,
+    rank: wp.int32,
+    round_key: wp.int64,
+    tag: wp.int32,
+    base: wp.vec3i,
+    out_row: wp.int32,
+    pending: wp.array2d[wp.int32],
+) -> None:
+    # Decide a pending merger whose rings hold no lower bid: refused, admitted, or admitted
+    # splitting. Any other waits. ``base`` is ``counts`` before the sub-round.
+    edge = r.candidates[rank]
+    if not decimate_is_open(m, r, edge):
+        return
+    key = round_key + wp.int64(rank)
+    pair = m.pair[edge]
+    cost = r.merger_cost[edge]
+    swap = cost[1] == DECIMATE_SWAP
+    free = decimate_ring_is_free(m, edge, key, r.bids)
+    if free:
+        free = decimate_ring_is_free(m, pair, key, r.bids)
+    if free and swap:
+        free = decimate_ring_is_free(m, halfedge_prev(edge), key, r.bids)
+        if free:
+            free = decimate_ring_is_free(m, halfedge_prev(pair), key, r.bids)
+    kind = DECIMATE_WAITS + wp.int32(0)
+    if free:
+        if not swap and decimate_refuses_filtered(m, edge, cost, r.merger_pos[edge], epsilon):
+            return
+        kind = decimate_split_kind(m, r, edge, swap, key, tag)
+    if kind == DECIMATE_WAITS:
+        pending[out_row, append_slot(r.counts, 0) - base[0]] = rank
+    elif kind == DECIMATE_PLAIN:
+        r.admitted[append_slot(r.counts, 1) - base[1]] = rank
+    else:
+        r.admitted[r.admitted.shape[0] - 1 - (append_slot(r.counts, 2) - base[2])] = rank
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def decimate_admit(
+    m: HalfedgeMesh,
+    r: DecimateRound,
+    epsilon: wp.float64,
+    pending: wp.array2d[wp.int32],
+    row: wp.int32,
+    n_pending: wp.int32,
+    first_new: wp.int32,
+    round_key: wp.int64,
+    tag: wp.int32,
+    base: wp.vec3i,
+) -> None:
+    # The mergers put off go to ``pending``'s other row.
+    rank = decimate_pending_rank(wp.int32(wp.tid()), n_pending, first_new, row, pending)
+    decimate_admit_rank(m, r, epsilon, rank, round_key, tag, base, 1 - row, pending)
+
+
+@wp.func
+def decimate_apply_rank(m: HalfedgeMesh, r: DecimateRound, rank: wp.int32) -> None:
+    # A plain edit, side by side with the sub-round's others: a collapse none of whose ends'
+    # other neighbours is shared, so ``decimate_collapse_edge`` without its orbits.
+    edge = r.candidates[rank]
+    pair = m.pair[edge]
+    cost = r.merger_cost[edge]
+    s = m.start[edge]
+    e = m.start[pair]
+    t0 = wp.vec3i(edge, halfedge_next(edge), halfedge_prev(edge))
+    t1 = wp.vec3i(pair, halfedge_next(pair), halfedge_prev(pair))
+    r.visited[s] = 1
+    r.visited[e] = 1
+    if cost[1] == DECIMATE_SWAP:
+        r.visited[m.start[t0[2]]] = 1
+        r.visited[m.start[t1[2]]] = 1
+        hm_swap_edge(m, t0, t1)
+        return
+    start = m.pair[t1[1]]
+    m.pos[s] = hm_nan()
+    m.pos[e] = r.merger_pos[edge]
+    hm_collapse_tri(m, t1)
+    hm_update_vert(m, e, start, t0[2])
+    hm_collapse_tri(m, t0)
+    r.total_cost[s] = r.total_cost[s] + cost[0]
+    r.total_cost[e] = r.total_cost[e] + cost[0]
+
+
+@wp.kernel
+def decimate_apply(m: HalfedgeMesh, r: DecimateRound) -> None:
+    decimate_apply_rank(m, r, r.admitted[wp.int32(wp.tid())])
+
+
+@wp.func
+def decimate_apply_splits(
+    m: HalfedgeMesh,
+    r: DecimateRound,
+    count: wp.int32,
+    first_vertex: wp.int32,
+    orbit: wp.array[wp.int32],
+    vertex_keys: wp.array[wp.int64],
+) -> None:
+    # The sub-round's splitting edits, in one thread and any order. Each vertex added since the
+    # round began (from ``first_vertex``) keeps its merger's rank and its turn as a sort key.
+    for i in range(count):
+        rank = r.admitted[r.admitted.shape[0] - 1 - i]
+        edge = r.candidates[rank]
+        known = m.sizes[1]
+        decimate_apply_merger(
+            m, edge, r.merger_cost[edge], r.merger_pos[edge], orbit, r.visited, r.total_cost
+        )
+        for v in range(known, decimate_grow(m, known, r.visited, r.total_cost)):
+            added = v - first_vertex
+            vertex_keys[added] = (wp.int64(rank) << wp.int64(32)) | wp.int64(added)
+
+
+@wp.kernel
+def decimate_apply_splitting(
+    m: HalfedgeMesh,
+    r: DecimateRound,
+    count: wp.int32,
+    first_vertex: wp.int32,
+    orbit: wp.array[wp.int32],
+    out_vertex_keys: wp.array[wp.int64],
+) -> None:
+    decimate_apply_splits(m, r, count, first_vertex, orbit, out_vertex_keys)
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def decimate_finish_block(
+    m: HalfedgeMesh,
+    r: DecimateRound,
+    epsilon: wp.float64,
+    pending: wp.array2d[wp.int32],
+    first_row: wp.int32,
+    n_first: wp.int32,
+    first_key: wp.int64,
+    first_tag: wp.int32,
+    first_base: wp.vec3i,
+    first_vertex: wp.int32,
+    orbit: wp.array[wp.int32],
+    out_vertex_keys: wp.array[wp.int64],
+    out_summary: wp.array[wp.int32],
+) -> None:
+    # The sub-rounds left once few mergers are, in one block with no readback between them.
+    # ``out_summary`` is the sub-rounds taken, then the vertex count.
+    _block, lane = wp.tid()
+    width = wp.block_dim()
+    n_pending = n_first + wp.int32(0)
+    base = first_base + wp.vec3i(0, 0, 0)
+    taken = wp.int32(0)
+    while n_pending > 0:
+        key = first_key - (wp.int64(taken) << wp.int64(32))
+        row = (first_row + taken) & 1
+        for slot in range(lane, n_pending, width):
+            decimate_reserve_rank(m, r, pending[row, slot], key)
+        sync_block()
+        for slot in range(lane, n_pending, width):
+            decimate_admit_rank(
+                m, r, epsilon, pending[row, slot], key, first_tag + taken, base, 1 - row, pending
+            )
+        sync_block()
+        total = wp.vec3i(r.counts[0], r.counts[1], r.counts[2])
+        for slot in range(lane, total[1] - base[1], width):
+            decimate_apply_rank(m, r, r.admitted[slot])
+        sync_block()
+        if total[2] != base[2]:
+            if lane == 0:
+                decimate_apply_splits(
+                    m, r, total[2] - base[2], first_vertex, orbit, out_vertex_keys
+                )
+            sync_block()
+        n_pending = total[0] - base[0]
+        base = total
+        taken += 1
+    if lane == 0:
+        out_summary[0] = taken
+        out_summary[1] = m.sizes[1]
+
+
+# ``decimate_finish_block``'s CUDA width.
+DECIMATE_FINISH_BLOCK_DIM = 256
+
+
+@wp.kernel
+def decimate_rename_positions(
+    m: HalfedgeMesh,
+    first_vertex: wp.int32,
+    order: wp.array[wp.int32],
+    out_renamed: wp.array[wp.int32],
+    out_positions: wp.array[wp.vec3d],
+) -> None:
+    # Added vertex ``order[i]`` is the serial pass's ``i``-th.
+    i = wp.int32(wp.tid())
+    out_renamed[order[i]] = first_vertex + i
+    out_positions[i] = m.pos[first_vertex + order[i]]
+
+
+@wp.kernel
+def decimate_rename_starts(
+    m: HalfedgeMesh, first_vertex: wp.int32, renamed: wp.array[wp.int32]
+) -> None:
+    h = wp.int32(wp.tid())
+    v = m.start[h]
+    if v >= first_vertex:
+        m.start[h] = renamed[v - first_vertex]
+
+
+@wp.kernel
+def decimate_flag_live(
+    m: HalfedgeMesh, edges: wp.array[wp.int32], out_flags: wp.array[wp.int32]
+) -> None:
+    k = wp.int32(wp.tid())
+    out_flags[k] = wp.where(m.pair[edges[k]] >= 0, 1, 0)
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def decimate_refresh_normals(m: HalfedgeMesh, visited: wp.array[wp.int32]) -> None:
+    decimate_refresh_normal(m, wp.int32(wp.tid()), visited)
+
+
+@wp.kernel
+def decimate_list_dead_slots(
+    m: HalfedgeMesh,
+    n_edges: wp.int32,
+    edges: wp.array[wp.int32],
+    live: wp.array[wp.int32],
+    out_dead: wp.array[wp.int32],
+) -> None:
+    # ``decimate_partition`` in closed form: with ``n`` edges alive, the dead slots among the
+    # first ``n``, from the left, take the live edges past them, from the right. ``live`` is the
+    # inclusive scan of the live flags.
+    k = wp.int32(wp.tid())
+    if k < live[n_edges - 1] and m.pair[edges[k]] < 0:
+        out_dead[k - live[k]] = k
+
+
+@wp.kernel
+def decimate_fill_dead_slots(
+    m: HalfedgeMesh,
+    n_edges: wp.int32,
+    edges: wp.array[wp.int32],
+    live: wp.array[wp.int32],
+    dead: wp.array[wp.int32],
+) -> None:
+    k = wp.int32(wp.tid())
+    n_live = live[n_edges - 1]
+    if k >= n_live and m.pair[edges[k]] >= 0:
+        edges[dead[n_live - live[k]]] = edges[k]
 
 
 # -- refinement (``Subdivide``) --------------------------------------------------------------------
@@ -8863,6 +9474,7 @@ _register_overloads()
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(__name__, (HUB_BLOCK_DIM,))
+    declare_block_dims(decimate_finish_block, (DECIMATE_FINISH_BLOCK_DIM,))
 
 
 _declare_block_dims()

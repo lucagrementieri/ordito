@@ -7833,10 +7833,22 @@
    "sort": 1
   }
  },
+ "benchmarks/test_remesh.py::test_simplify[sphere_med-ordito-cuda]": {
+  "counts": {
+   "launch": 328,
+   "alloc": 81,
+   "memset": 31,
+   "d2d": 6,
+   "h2d": 2,
+   "d2h": 109,
+   "scan": 21,
+   "sort": 12
+  }
+ },
  "benchmarks/test_remesh.py::test_simplify[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 41,
-   "alloc": 90,
+   "alloc": 88,
    "memset": 21,
    "d2d": 6,
    "h2d": 9,

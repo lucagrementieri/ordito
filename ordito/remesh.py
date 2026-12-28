@@ -7032,48 +7032,66 @@ def _decimate(
     """
     ``Decimate``'s collapse rounds on a halfedge mesh, in place; returns its new counts.
 
-    A round prices the edges, sorts the affordable mergers by total cost and edits down them. The
-    edits depend on one another, so one CPU thread runs them, on a host copy of a CUDA mesh; the
-    first round's pricing, the largest, and every round's sort stay on the mesh's device.
+    A round prices the edges, sorts the affordable mergers by total cost and edits down them,
+    greedily. CUDA commits the edits that cannot meet side by side, the CPU (for a small CUDA mesh
+    too) one after another; the mesh is the same, its numbering included.
     """
     device = mesh.start.device
-    cuda = wp.get_device(device).is_cuda
-    host = wp.get_device("cpu")
-    n_h, n_v = sizes
+    n_h, _ = sizes
     capacity = mesh.pos.shape[0]
     inf, nan = float("inf"), float("nan")
     merger_cost = _launch.full(n_h, wp.vec3d(inf, inf, nan), dtype=wp.vec3d, device=device)
     merger_pos = _launch.full(n_h, wp.vec3d(nan, nan, nan), dtype=wp.vec3d, device=device)
+    visited = _launch.zeros(capacity, dtype=wp.int32, device=device)
+    total_cost = _launch.zeros(capacity, dtype=wp.float64, device=device)
     _launch.launch(
         kernel_remesh.decimate_price_halfedges,
         dim=n_h,
-        inputs=[
-            mesh,
-            epsilon,
-            _launch.zeros(capacity, dtype=wp.int32, device=device),
-            _launch.zeros(capacity, dtype=wp.float64, device=device),
-        ],
+        inputs=[mesh, epsilon, visited, total_cost],
         outputs=[merger_cost, merger_pos],
         device=device,
     )
+    if wp.get_device(device).is_cuda and n_h > _DECIMATE_HOST_MAX:
+        return _decimate_rounds(
+            mesh, sizes, epsilon, max_cost, merger_cost, merger_pos, visited, total_cost
+        )
     struct = mesh
-    if cuda:
+    if wp.get_device(device).is_cuda:
         struct = mesh_to_host(mesh, sizes)
+        host = struct.start.device
         merger_cost = _launch.clone(merger_cost, device=host)
         merger_pos = _launch.clone(merger_pos, device=host)
-    edges = _launch.empty(n_h, dtype=wp.int32, device=host)
-    orbit = _launch.empty(n_h, dtype=wp.int32, device=host)
-    visited = _launch.zeros(capacity, dtype=wp.int32, device=host)
-    total_cost = _launch.zeros(capacity, dtype=wp.float64, device=host)
-    state = _launch.array([n_h, n_v, 0, 0], dtype=wp.int32, device=host)
-    # The radix sort's double-width buffers, on the mesh's device.
-    candidates = _launch.empty(2 * n_h, dtype=wp.int32, device=host)
-    keys = _launch.empty(2 * n_h, dtype=wp.int64, device=host)
-    if cuda:
-        sort_values = _launch.empty(2 * n_h, dtype=wp.int32, device=device)
-        sort_keys = _launch.empty(2 * n_h, dtype=wp.int64, device=device)
-    else:
-        sort_values, sort_keys = candidates, keys
+        visited = _launch.zeros(capacity, dtype=wp.int32, device=host)
+        total_cost = _launch.zeros(capacity, dtype=wp.float64, device=host)
+    counts = _decimate_rounds_serial(
+        struct, sizes, epsilon, max_cost, merger_cost, merger_pos, visited, total_cost
+    )
+    return counts if struct is mesh else mesh_from_host(mesh, struct)
+
+
+# Halfedges up to which one CPU thread beats the sub-rounds' launches on a CUDA mesh.
+_DECIMATE_HOST_MAX = 1 << 14
+
+
+def _decimate_rounds_serial(
+    mesh: HalfedgeMesh,
+    sizes: tuple[int, int],
+    epsilon: float,
+    max_cost: float,
+    merger_cost: wp.array[wp.vec3d],
+    merger_pos: wp.array[wp.vec3d],
+    visited: wp.array[wp.int32],
+    total_cost: wp.array[wp.float64],
+) -> tuple[int, int]:
+    """Run [`_decimate`][ordito.remesh._decimate]'s rounds in one thread, first prices given."""
+    device = mesh.start.device
+    n_h, n_v = sizes
+    edges = _launch.empty(n_h, dtype=wp.int32, device=device)
+    orbit = _launch.empty(n_h, dtype=wp.int32, device=device)
+    state = _launch.array([n_h, n_v, 0, 0], dtype=wp.int32, device=device)
+    # The radix sort's double-width buffers.
+    candidates = _launch.empty(2 * n_h, dtype=wp.int32, device=device)
+    keys = _launch.empty(2 * n_h, dtype=wp.int64, device=device)
     first = 1
     end = n_h
     while end > 0:
@@ -7081,7 +7099,7 @@ def _decimate(
             kernel_remesh.decimate_select,
             dim=1,
             inputs=[
-                struct,
+                mesh,
                 epsilon,
                 max_cost,
                 first,
@@ -7093,24 +7111,19 @@ def _decimate(
                 state,
             ],
             outputs=[candidates, keys],
-            device=host,
+            device=device,
         )
         first = 0
         # Host readback (a host array): the candidate count sizes the sort.
         count = int(read_values(state, 3, 1)[0])
         if count == 0:
             break
-        if cuda:
-            _launch.copy(sort_keys, keys, count=count)
-            _launch.copy(sort_values, candidates, count=count)
-        _launch.radix_sort_pairs(sort_keys, sort_values, count)
-        if cuda:
-            _launch.copy(candidates, sort_values, count=count)
+        _launch.radix_sort_pairs(keys, candidates, count)
         _launch.launch(
             kernel_remesh.decimate,
             dim=1,
             inputs=[
-                struct,
+                mesh,
                 epsilon,
                 candidates,
                 merger_cost,
@@ -7121,17 +7134,234 @@ def _decimate(
                 total_cost,
                 state,
             ],
-            device=host,
+            device=device,
         )
         # Host readback (a host array): the live edges left, and whether the round changed any.
         end, _, changed = (int(x) for x in read_values(state, 0, 3))
         if changed == 0:
             break
-    if cuda:
-        return mesh_from_host(mesh, struct)
     # Host readback: the rounds split vertices, and the counts size the compaction.
     n_h_out, n_v_out = read_values(mesh.sizes, 0, 2)
     return int(n_h_out), int(n_v_out)
+
+
+def _decimate_rounds(
+    mesh: HalfedgeMesh,
+    sizes: tuple[int, int],
+    epsilon: float,
+    max_cost: float,
+    merger_cost: wp.array[wp.vec3d],
+    merger_pos: wp.array[wp.vec3d],
+    visited: wp.array[wp.int32],
+    total_cost: wp.array[wp.float64],
+) -> tuple[int, int]:
+    """Run [`_decimate`][ordito.remesh._decimate]'s rounds on CUDA, first prices given."""
+    device = mesh.start.device
+    n_h, n_v = sizes
+    capacity = mesh.pos.shape[0]
+    edges = od.array.arange(n_h, device=device)
+    # The radix sort's double-width buffers; ``slots`` holds each scan in turn.
+    candidates = _launch.empty(2 * n_h, dtype=wp.int32, device=device)
+    keys = _launch.empty(2 * n_h, dtype=wp.int64, device=device)
+    slots = _launch.empty(n_h, dtype=wp.int32, device=device)
+    pending = odt.empty_2d((2, n_h), wp.int32, device=device)
+    dead = odt.as_dense(pending[0])
+    work = kernel_remesh.DecimateRound()
+    work.merger_cost = merger_cost
+    work.merger_pos = merger_pos
+    work.candidates = candidates
+    work.visited = visited
+    work.total_cost = total_cost
+    work.bids = _launch.full(capacity, _NO_BID, dtype=wp.int64, device=device)
+    work.marks = _launch.zeros(capacity, dtype=wp.int32, device=device)
+    work.admitted = _launch.empty(n_h, dtype=wp.int32, device=device)
+    # The append counters, then ``decimate_finish_block``'s summary.
+    counts = _launch.zeros(5, dtype=wp.int32, device=device)
+    work.counts = _launch.view(counts, 0, 3)
+    summary = _launch.view(counts, 3, 5)
+    base = [0, 0, 0]
+    sub_round = 0
+    end = n_h
+    while True:
+        _launch.launch(
+            kernel_remesh.decimate_flag_candidates,
+            dim=end,
+            inputs=[mesh, max_cost, edges, merger_cost],
+            outputs=[slots],
+            device=device,
+        )
+        listed = _launch.view(slots, 0, end)
+        _launch.array_scan(listed, listed)
+        _launch.launch(
+            kernel_remesh.decimate_emit_candidates,
+            dim=end,
+            inputs=[mesh, max_cost, edges, merger_cost, slots],
+            outputs=[candidates, keys],
+            device=device,
+        )
+        # Host readback: the candidate count sizes the sort and the sub-rounds.
+        count = int(read_scalar(listed))
+        if count == 0:
+            break
+        _launch.radix_sort_pairs(keys, candidates, count)
+        visited.zero_()
+        changed = 0
+        first_vertex = n_v
+        n_pending = 0
+        taken = 0
+        row = 0
+        while taken < count or n_pending > 0:
+            fresh = count - taken
+            dim = n_pending + fresh
+            sub_round += 1
+            round_key = (_DECIMATE_SUB_ROUNDS - sub_round) << 32
+            if fresh == 0 and dim <= _DECIMATE_BLOCK_MAX:
+                # The sort is done with ``keys`` and the scan with ``slots``: the splits number
+                # their vertices in one and orbit in the other.
+                _launch.launch_tiled(
+                    kernel_remesh.decimate_finish_block,
+                    dim=1,
+                    inputs=[
+                        mesh,
+                        work,
+                        epsilon,
+                        pending,
+                        row,
+                        n_pending,
+                        round_key,
+                        sub_round,
+                        wp.vec3i(*base),
+                        first_vertex,
+                        slots,
+                    ],
+                    outputs=[keys, summary],
+                    block_dim=kernel_remesh.DECIMATE_FINISH_BLOCK_DIM,
+                    device=device,
+                )
+                # Host readback: whether the round changed any edge, and the vertices it added.
+                *now, taken_sub_rounds, n_v = (int(x) for x in read_values(counts, 0, 5))
+                changed += sum(_counted_since(base, now)[1:])
+                base = now
+                sub_round += taken_sub_rounds
+                break
+            _launch.launch(
+                kernel_remesh.decimate_reserve,
+                dim=dim,
+                inputs=[mesh, work, pending, row, n_pending, taken, round_key],
+                device=device,
+            )
+            _launch.launch(
+                kernel_remesh.decimate_admit,
+                dim=dim,
+                inputs=[
+                    mesh,
+                    work,
+                    epsilon,
+                    pending,
+                    row,
+                    n_pending,
+                    taken,
+                    round_key,
+                    sub_round,
+                    wp.vec3i(*base),
+                ],
+                device=device,
+            )
+            # Host readback: how many mergers the sub-round admits and puts off, the next
+            # launches' sizes.
+            now = [int(x) for x in read_values(counts, 0, 3)]
+            n_pending, n_plain, n_splitting = _counted_since(base, now)
+            base = now
+            taken += fresh
+            row = 1 - row
+            if n_plain > 0:
+                _launch.launch(
+                    kernel_remesh.decimate_apply, dim=n_plain, inputs=[mesh, work], device=device
+                )
+            if n_splitting > 0:
+                _launch.launch(
+                    kernel_remesh.decimate_apply_splitting,
+                    dim=1,
+                    inputs=[mesh, work, n_splitting, first_vertex, slots],
+                    outputs=[keys],
+                    device=device,
+                )
+                # Host readback: the vertices the splits added.
+                n_v = int(read_values(mesh.sizes, 1, 1)[0])
+            changed += n_plain + n_splitting
+        if changed == 0:
+            break
+        if n_v > first_vertex:
+            _rename_added_vertices(mesh, n_h, first_vertex, n_v, keys)
+        _launch.launch(
+            kernel_remesh.decimate_refresh_normals,
+            dim=n_h // 3,
+            inputs=[mesh, visited],
+            device=device,
+        )
+        _launch.launch(
+            kernel_remesh.decimate_flag_live,
+            dim=end,
+            inputs=[mesh, edges],
+            outputs=[slots],
+            device=device,
+        )
+        _launch.array_scan(listed, listed)
+        for kernel in (
+            kernel_remesh.decimate_list_dead_slots,
+            kernel_remesh.decimate_fill_dead_slots,
+        ):
+            _launch.launch(kernel, dim=end, inputs=[mesh, end, edges, slots, dead], device=device)
+        # Host readback: the live edges left, the next round's launch size.
+        end = int(read_scalar(listed))
+        if end == 0:
+            break
+        _launch.launch(
+            kernel_remesh.decimate_price_live,
+            dim=end,
+            inputs=[mesh, epsilon, edges, merger_cost, merger_pos, visited, total_cost],
+            device=device,
+        )
+    return n_h, n_v
+
+
+# A vertex no merger bids on, and the sub-rounds a key has room to count down from.
+_NO_BID = (1 << 63) - 1
+_DECIMATE_SUB_ROUNDS = 1 << 30
+# Pending mergers one block finishes faster than launches with a readback a sub-round.
+_DECIMATE_BLOCK_MAX = 512
+
+
+def _counted_since(before: list[int], now: list[int]) -> list[int]:
+    """Return what running ``int32`` counters added between two readbacks, a wrap included."""
+    return [(b - a) & 0xFFFFFFFF for a, b in zip(before, now, strict=True)]
+
+
+def _rename_added_vertices(
+    mesh: HalfedgeMesh, n_h: int, first_vertex: int, n_v: int, keys: wp.array[wp.int64]
+) -> None:
+    """Renumber the vertices from ``first_vertex`` on in the order of their ``keys``."""
+    device = mesh.start.device
+    added = n_v - first_vertex
+    order = _launch.empty(2 * added, dtype=wp.int32, device=device)
+    _launch.copy(order, od.array.arange(added, device=device), count=added)
+    _launch.radix_sort_pairs(keys, order, added)
+    renamed = _launch.empty(added, dtype=wp.int32, device=device)
+    positions = _launch.empty(added, dtype=wp.vec3d, device=device)
+    _launch.launch(
+        kernel_remesh.decimate_rename_positions,
+        dim=added,
+        inputs=[mesh, first_vertex, order],
+        outputs=[renamed, positions],
+        device=device,
+    )
+    _launch.copy(mesh.pos, positions, dest_offset=first_vertex, count=added)
+    _launch.launch(
+        kernel_remesh.decimate_rename_starts,
+        dim=n_h,
+        inputs=[mesh, first_vertex, renamed],
+        device=device,
+    )
 
 
 def subdivide_smooth(

@@ -5641,7 +5641,16 @@ def _split_every_edge(mesh_wp: wp.Mesh, **kwargs: Any) -> tuple[Any, ...]:
 @pytest.mark.parity("simplify", "manifold3d")
 @pytest.mark.parametrize(
     ("shape", "tolerance"),
-    [("subdivided_box", 0.0), ("sphere", 0.02), ("sphere", 0.05), ("sphere_irregular", 0.0)],
+    [
+        ("subdivided_box", 0.0),
+        ("sphere", 0.02),
+        ("sphere", 0.05),
+        ("sphere_irregular", 0.0),
+        ("fine_sphere", 0.005),
+        ("rough_sphere", 0.1),
+        ("rough_sphere", 2.0),
+        ("thin_ring", 0.02),
+    ],
 )
 def test_simplify_matches_manifold3d(
     request: pytest.FixtureRequest, device: str, shape: str, tolerance: float
@@ -5652,12 +5661,22 @@ def test_simplify_matches_manifold3d(
     Class A. A subdivided box collapses to its twelve triangles at the mesh's own precision; an
     icosphere loses the vertices whose collapse moves its surface less than the tolerance (at
     ``0.01`` Manifold v4.0.0 keeps all 642, at ``0.02`` 302); ``sphere_irregular``'s needles stay
-    where nothing is collinear.
+    where nothing is collinear. The ``fine`` and ``rough`` meshes are past the size where CUDA edits
+    side by side: the rough spheres' collapses pinch the surface and split vertices, and the thin
+    ring's costs tie around it, so its edits run in index order.
     """
     if shape == "subdivided_box":
         mesh_tm = tm.creation.box(bounds=[[0, 0, 0], [1, 1, 1]]).subdivide().subdivide()
     elif shape == "sphere":
         mesh_tm = float32_trimesh(tm.creation.icosphere(subdivisions=3))
+    elif shape in ("fine_sphere", "rough_sphere"):
+        mesh_tm = tm.creation.icosphere(subdivisions=5)
+        if shape == "rough_sphere":
+            rng = np.random.default_rng(0)
+            mesh_tm.vertices *= 1.0 + 0.02 * rng.standard_normal((len(mesh_tm.vertices), 1))
+        mesh_tm = float32_trimesh(mesh_tm)
+    elif shape == "thin_ring":
+        mesh_tm = float32_trimesh(tm.creation.torus(1.0, 0.02, 200, 20))
     else:
         mesh_tm = float32_trimesh(request.getfixturevalue("sphere_irregular")[0])
     result_m3 = trimesh_to_manifold3d(mesh_tm).simplify(tolerance)

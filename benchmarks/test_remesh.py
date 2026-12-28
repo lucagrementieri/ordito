@@ -976,6 +976,7 @@ def test_quadric_decimate_qslim(bench_case: BenchCase, target_ratio: float) -> N
 @pytest.mark.benchmark(group="simplify")
 @pytest.mark.benchlibs("ordito", "manifold3d")
 @pytest.mark.benchaxis("scale")
+@pytest.mark.censuskeep("sphere_med", reason="CUDA decimates on the device past 16 k halfedges")
 def test_simplify(bench_case: BenchCase) -> None:
     """``od.remesh.simplify`` at a tolerance of a thousandth of the sphere's size."""
     vertices = np.asarray(bench_case.vertices_np, dtype=np.float64)

@@ -926,6 +926,12 @@ the helper or site named before building anything similar.
 - **Tile solves** win for K >= 16-32 only; the dense K = 5, 6 solves stay.
 - **Shapes that lose:** a line-per-thread lattice pass absorbing a cell-per-thread one; a serial walk storing gathered values instead of indices; a per-face edge marker instead of a per-edge one.
 
+- **A greedy pass in a fixed order runs on the device by deterministic reservations**, the answer
+  the serial pass's (`kernels/remesh.decimate_reserve`, `remesh._decimate_rounds`; `simplify`
+  320 -> 18.5 ms at 983 k halfedges): each pending item bids its rank on the vertices it writes
+  and commits when no lower bid stands in what it reads. Host thread below `1 << 14` halfedges.
+  Filter a `float64` decision in `float32` first: it was 85 of 100 µs a sub-round.
+
 **Host loops, capture and readbacks**
 
 - **Graph capture** wins when a launch sequence repeats identically (break-even ~2 replayed rounds), loses on once-through and short loops. The body may not allocate. Replays past a fixpoint cost full device time: replay one round a read unless each launch returns first on an idle flag. A captured path needs a plain-loop CPU sibling.
