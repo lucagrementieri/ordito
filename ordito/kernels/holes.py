@@ -52,9 +52,12 @@ from ordito.kernels.reduce import (
     load_volatile_int,
     take_ticket,
     thread_fence,
+    warp_ballot,
     warp_broadcast,
+    warp_lowest_lane,
     warp_shuffle_up_float,
     warp_shuffle_up_int,
+    warp_whole_min_float,
 )
 from ordito.kernels.triangles import corner_triple
 
@@ -3570,43 +3573,42 @@ class FillDp:
 
 
 @wp.func
-def serial_fill_dp_cell(
-    dp: FillDp, i: wp.int32, offsets_start: wp.int32, offsets_count: wp.int32, steps: wp.int32
-):
-    """Fill the DP cell ``(i, i + steps)``: its lightest apex, the first of a tie."""
-    n = dp.vert.shape[0]
-    c = (i + steps) % n
+def serial_fill_dp_blocked(dp: FillDp, i: wp.int32, c: wp.int32) -> wp.bool:
+    """Report whether rim positions ``i`` and ``c`` are joined by an edge already."""
     blocked = wp.bool(False)
     for k in range(dp.linked_offsets[i], dp.linked_offsets[i + 1]):
         if dp.linked[k] == c:
             blocked = True
-    # A fresh variable: initialized straight from a module constant, the accumulator would be the
-    # constant's own variable, and the later comparison with that constant would read itself.
-    best = wp.float64(_SERIAL_DBL_MAX) + wp.float64(0.0)
-    best_v = wp.int32(-1)
+    return blocked
+
+
+@wp.func
+def serial_fill_dp_weight(dp: FillDp, i: wp.int32, c: wp.int32, v: wp.int32) -> wp.float64:
+    """Weigh the DP cell ``(i, c)`` with its apex at ``v``; infinite where it has no weight."""
     va = dp.vert[i]
     vc = dp.vert[c]
-    for k in range(offsets_start, offsets_start + offsets_count):
-        v = (i + 1 + dp.offsets[k]) % n
-        vv = dp.vert[v]
-        w = dp.weight[i, v] + dp.weight[v, c]
-        if dp.has_triangle != 0:
-            w = w + serial_fill_triangle(
-                dp.points, va, vv, vc, dp.metric, dp.normal, dp.inverse_area
-            )
-        if dp.has_edge != 0:
-            left = serial_apex_vertex(dp.apex[i, v], dp.vert, dp.across[i], dp.smooth_rim)
-            right = serial_apex_vertex(dp.apex[v, c], dp.vert, dp.across[v], dp.smooth_rim)
-            if left >= 0:
-                w = w + serial_fill_edge(dp.points, va, vv, left, vc, dp.metric)
-            if right >= 0:
-                w = w + serial_fill_edge(dp.points, vv, vc, right, va, dp.metric)
-        if va == vc or wp.isnan(w):
-            w = wp.float64(wp.inf)
-        if w < best:
-            best = w
-            best_v = v
-    if best < wp.float64(_SERIAL_DBL_MAX) and not blocked:
+    vv = dp.vert[v]
+    w = dp.weight[i, v] + dp.weight[v, c]
+    if dp.has_triangle != 0:
+        w = w + serial_fill_triangle(dp.points, va, vv, vc, dp.metric, dp.normal, dp.inverse_area)
+    if dp.has_edge != 0:
+        left = serial_apex_vertex(dp.apex[i, v], dp.vert, dp.across[i], dp.smooth_rim)
+        right = serial_apex_vertex(dp.apex[v, c], dp.vert, dp.across[v], dp.smooth_rim)
+        if left >= 0:
+            w = w + serial_fill_edge(dp.points, va, vv, left, vc, dp.metric)
+        if right >= 0:
+            w = w + serial_fill_edge(dp.points, vv, vc, right, va, dp.metric)
+    if va == vc or wp.isnan(w):
+        w = wp.float64(wp.inf)
+    return w
+
+
+@wp.func
+def serial_fill_dp_store(
+    dp: FillDp, i: wp.int32, c: wp.int32, best: wp.float64, best_v: wp.int32
+) -> None:
+    """Write the DP cell ``(i, c)``: its lightest apex, or none where it has none or is barred."""
+    if best < wp.float64(_SERIAL_DBL_MAX) and not serial_fill_dp_blocked(dp, i, c):
         dp.weight[i, c] = best
         dp.apex[i, c] = best_v
     else:
@@ -3614,19 +3616,60 @@ def serial_fill_dp_cell(
         dp.apex[i, c] = -1
 
 
-# The two schedules of the cells differ only in how a diagonal waits for the one before it: a
-# launch each on CUDA, every diagonal in turn in one thread on the CPU (whose launches run their
-# threads in turn anyway). One block whose barrier ends each diagonal bought CUDA nothing
-# (2026-11-15: 0.97-1.0x on saddle_small, 1.04-1.05x on rim_short's 973-position holes at 256 and
-# 512 lanes; 1 024 lanes exceed the register file): a diagonal's cells, at most 20 apexes each, wait
-# on their own latency about as long as a launch is issued.
+@wp.func
+def serial_fill_dp_cell(
+    dp: FillDp, i: wp.int32, offsets_start: wp.int32, offsets_count: wp.int32, steps: wp.int32
+) -> None:
+    """Fill the DP cell ``(i, i + steps)``: its lightest apex, the first of a tie."""
+    n = dp.vert.shape[0]
+    c = (i + steps) % n
+    # A fresh variable: initialized straight from a module constant, the accumulator would be the
+    # constant's own variable, and the later comparison with that constant would read itself.
+    best = wp.float64(_SERIAL_DBL_MAX) + wp.float64(0.0)
+    best_v = wp.int32(-1)
+    for k in range(offsets_start, offsets_start + offsets_count):
+        v = (i + 1 + dp.offsets[k]) % n
+        w = serial_fill_dp_weight(dp, i, c, v)
+        if w < best:
+            best = w
+            best_v = v
+    serial_fill_dp_store(dp, i, c, best, best_v)
+
+
+# The two schedules of the cells: a launch a diagonal on CUDA, every diagonal in turn in one thread
+# on the CPU (whose launches run their threads in turn anyway). A cell's apexes are few dependent
+# loads and float64 terms each, so on CUDA a cell takes a warp and an apex a lane: the whole fill
+# 0.65x on rim_short and 0.83x on saddle_small against a thread a cell weighing its apexes in turn
+# (2026-12-28), and the diagonals now cost about what their launches do. One block whose barrier
+# ends each diagonal bought the thread-a-cell form nothing (2026-11-15).
+
+# Lanes a cell takes: a warp, which holds the 20 apexes or fewer of ``_serial_mesh._apex_offsets``.
+SERIAL_FILL_DP_LANES = 32
+
+
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
 def serial_fill_dp_diagonal(
     dp: FillDp, offsets_start: wp.int32, offsets_count: wp.int32, steps: wp.int32
 ) -> None:
-    """Fill the DP cells ``(i, i + steps)``: each one's lightest apex, the first of a tie."""
-    i = wp.int32(wp.tid())
-    serial_fill_dp_cell(dp, i, offsets_start, offsets_count, steps)
+    """
+    Fill the DP cells ``(i, i + steps)``: each one's lightest apex, the first of a tie.
+
+    ``SERIAL_FILL_DP_LANES`` threads a cell, a warp each: a lane weighs one apex.
+    """
+    t = wp.int32(wp.tid())
+    i = t // SERIAL_FILL_DP_LANES
+    lane = t - i * SERIAL_FILL_DP_LANES
+    n = dp.vert.shape[0]
+    c = (i + steps) % n
+    v = wp.int32(-1)
+    w = wp.float64(wp.inf)
+    if lane < offsets_count:
+        v = (i + 1 + dp.offsets[offsets_start + lane]) % n
+        w = serial_fill_dp_weight(dp, i, c, v)
+    best = warp_whole_min_float(w)
+    lightest = warp_ballot(-1, wp.int32(w == best))
+    if lane == warp_lowest_lane(lightest):
+        serial_fill_dp_store(dp, i, c, best, v)
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
@@ -3890,7 +3933,9 @@ def serial_band_solve(
 
 # The band search of ``method="meshlib"``'s stitch, natively: ``ordito._serial_mesh._band_search``
 # over its precomputed terms, a best-first search whose queue is the standard library's binary
-# heap sift for sift, so equal weights pop in the reference's order.
+# heap sift for sift, so equal weights pop in the reference's order. The queue is the cost: forming
+# every state's metric terms on CUDA first took 4 ms off a 37 ms search of 513 x 513 states and as
+# much again to launch and read back (2026-12-28, declined).
 
 
 SERIAL_BAND_COMPLEX = 0
@@ -3916,10 +3961,9 @@ class BandSearch:
     weight: wp.array2d[wp.float64]
     prev_a: wp.array2d[wp.int32]
     prev_b: wp.array2d[wp.int32]
-    # A queued snapshot is its weight and its state: ``(a, b)`` in row-major order, times 4, plus
-    # the step it came by (0 along A, 1 along B, 2 for the start).
-    heap_w: wp.array[wp.float64]
-    heap_s: wp.array[wp.int32]
+    # A queued snapshot is its weight and its state, side by side: ``(a, b)`` in row-major order,
+    # times 4, plus the step it came by (0 along A, 1 along B, 2 for the start).
+    heap: wp.array[wp.vec2d]
     # status[0]: queued snapshots; status[1]: 1 once the queue overflowed its capacity.
     status: wp.array[wp.int32]
 
@@ -3962,54 +4006,47 @@ def band_edge(q: BandSearch, a: wp.int32, b: wp.int32, lft: wp.int32, rgt: wp.in
 
 
 @wp.func
-def band_heap_set(q: BandSearch, i: wp.int32, w: wp.float64, s: wp.int32):
-    q.heap_w[i] = w
-    q.heap_s[i] = s
-
-
-@wp.func
-def band_sift_up(q: BandSearch, hole: wp.int32, w: wp.float64, s: wp.int32):
-    """Move ``(w, s)`` up from slot ``hole`` while its parent is heavier (the library's sift)."""
+def band_sift_up(q: BandSearch, hole: wp.int32, item: wp.vec2d):
+    """Move ``item`` up from slot ``hole`` while its parent is heavier (the library's sift)."""
     h = hole
     parent = (h - 1) // 2
-    while h > 0 and q.heap_w[parent] > w:
-        band_heap_set(q, h, q.heap_w[parent], q.heap_s[parent])
+    while h > 0 and q.heap[parent][0] > item[0]:
+        q.heap[h] = q.heap[parent]
         h = parent
         parent = (h - 1) // 2
-    band_heap_set(q, h, w, s)
+    q.heap[h] = item
 
 
 @wp.func
 def band_push(q: BandSearch, w: wp.float64, s: wp.int32):
     n = q.status[0]
-    if n >= q.heap_w.shape[0]:
+    if n >= q.heap.shape[0]:
         q.status[1] = 1
         return
     q.status[0] = n + 1
-    band_sift_up(q, n, w, s)
+    band_sift_up(q, n, wp.vec2d(w, wp.float64(s)))
 
 
 @wp.func
 def band_pop(q: BandSearch):
     """Remove the lightest snapshot into slot ``status[0]``, as the library's pop_heap does."""
     last = q.status[0] - 1
-    value_w = q.heap_w[last]
-    value_s = q.heap_s[last]
-    band_heap_set(q, last, q.heap_w[0], q.heap_s[0])
+    value = q.heap[last]
+    q.heap[last] = q.heap[0]
     length = last
     hole = wp.int32(0)
     second = wp.int32(0)
     while second < (length - 1) // 2:
         second = 2 * (second + 1)
-        if q.heap_w[second] > q.heap_w[second - 1]:
-            second -= 1
-        band_heap_set(q, hole, q.heap_w[second], q.heap_s[second])
+        # A selection, not a branch: which child is lighter is a coin toss.
+        second = second - wp.int32(q.heap[second][0] > q.heap[second - 1][0])
+        q.heap[hole] = q.heap[second]
         hole = second
     if (length & 1) == 0 and second == (length - 2) // 2:
         second = 2 * (second + 1)
-        band_heap_set(q, hole, q.heap_w[second - 1], q.heap_s[second - 1])
+        q.heap[hole] = q.heap[second - 1]
         hole = second - 1
-    band_sift_up(q, hole, value_w, value_s)
+    band_sift_up(q, hole, value)
     q.status[0] = last
 
 
@@ -4023,12 +4060,13 @@ def serial_band_search(q: BandSearch, start: wp.float64) -> None:
     while q.status[0] > 0 and q.status[1] == 0:
         band_pop(q)
         top = q.status[0]
-        w = q.heap_w[top]
-        a = (q.heap_s[top] // 4) // (nb + 1)
-        b = (q.heap_s[top] // 4) % (nb + 1)
+        w = q.heap[top][0]
+        state = wp.int32(q.heap[top][1])
+        a = (state // 4) // (nb + 1)
+        b = (state // 4) % (nb + 1)
         if a == na and b == nb:
             break
-        came = q.heap_s[top] % 4
+        came = state % 4
         for k in range(2):
             xa = a + 1 - k
             xb = b + k

@@ -915,6 +915,8 @@ the helper or site named before building anything similar.
   Nearest searches of a tree past ~8 M items want still fewer walks resident
   (`_common.search_order_and_spread`, 0.41-0.93x on `lucy`), but only scattered ones; collecting
   walks and rays lose.
+- **A DP cell with few dependent-load candidates takes a warp, a lane a candidate**
+  (`kernels/holes.serial_fill_dp_diagonal`, 0.41-0.83x a call), while a diagonal is short of threads.
 - **A lattice whose nodes each search a tree is launched by bricks** of `4 x 8 x 8` nodes a block
   (`kernels/array.lattice_brick_node`, 0.35-0.9x), its searches past 256 k nodes and 512 k faces
   bounded by one a `4**3` cell (`_common.lattice_signed_distance`). An own `float32` closest-face

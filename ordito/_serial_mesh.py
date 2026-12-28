@@ -19,7 +19,7 @@ numbering and each DP diagonal are batched (NumPy), and the device receives the 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -1076,7 +1076,7 @@ def _fill_dp_on_device(
         for k, steps in enumerate(range(2, n - 1)):
             _launch.launch(
                 kernel_holes.serial_fill_dp_diagonal,
-                dim=n,
+                dim=n * kernel_holes.SERIAL_FILL_DP_LANES,
                 inputs=[dp, start_list[k], start_list[k + 1] - start_list[k], steps],
                 device=resolved,
             )
@@ -1306,11 +1306,6 @@ def _native_mesh(
 # ---------------------------------------------------------------------------------------------
 
 
-def _vertex_on_hole(topology: Topology, v: int) -> bool:
-    e0 = topology.edge_per_vertex[v]
-    return e0 >= 0 and any(topology.lft[e] < 0 for e in org_ring(topology, e0))
-
-
 def _neighbours(topology: Topology, v: int) -> Iterator[int]:
     e0 = topology.edge_per_vertex[v]
     if e0 >= 0:
@@ -1523,6 +1518,17 @@ def _sum_in_ring_order(rings: _Rings, terms: np.ndarray, n_rows: int) -> np.ndar
     return out
 
 
+def _verts_off_holes(topology: Topology, verts: Collection[int]) -> list[int]:
+    """Return the distinct ``verts`` with a face in every sector of their ring, ascending."""
+    ids = np.unique(np.fromiter(verts, dtype=np.int64, count=len(verts)))
+    rows = np.flatnonzero(_take(topology, "edge_per_vertex", ids) >= 0)
+    rings = _rings(topology, ids[rows]) if rows.size else None
+    if rings is not None:
+        on_hole = rows[rings.rows[_take(topology, "lft", rings.edges) < 0]]
+        ids = np.delete(ids, on_hole)
+    return ids.tolist()
+
+
 def _take(topology: Topology, name: str, index: np.ndarray) -> np.ndarray:
     """``getattr(topology, name)[index]``, as ``int64``."""
     return topology.array(name)[index].astype(np.int64)
@@ -1651,7 +1657,7 @@ def smooth_patch(
     device: wp.DeviceLike = None,
 ) -> None:
     """Smooth the refined patch's new interior vertices, and its collar when ``natural``."""
-    verts = sorted(v for v in set(new_verts) if not _vertex_on_hole(topology, v))
+    verts = _verts_off_holes(topology, new_verts)
     umbrella_fixed_rim(topology, points, verts, device)
     if not smooth_rim:
         return
@@ -1689,7 +1695,7 @@ def smooth_patch(
             partial -= component
     incident = partial
     if incident:
-        verts = sorted(v for v in incident if not _vertex_on_hole(topology, v))
+        verts = _verts_off_holes(topology, incident)
         umbrella_fixed_rim(topology, points, verts, device)
         cotan_fairing(topology, points, verts, cotan, device)
 
@@ -1888,8 +1894,7 @@ def _band_search_native(
     q.prev_a = wp.array(prev_a, dtype=wp.int32, device="cpu", copy=False)
     q.prev_b = wp.array(prev_b, dtype=wp.int32, device="cpu", copy=False)
     capacity = 4 * (na + 1) * (nb + 1) + 16
-    q.heap_w = wp.array(np.empty(capacity), dtype=wp.float64, device="cpu", copy=False)
-    q.heap_s = _host(np.empty(capacity, dtype=np.int32))
+    q.heap = _host(np.empty((capacity, 2)), wp.vec2d)
     status = np.zeros(2, dtype=np.int32)
     q.status = wp.array(status, dtype=wp.int32, device="cpu", copy=False)
     wp.launch(kernel_holes.serial_band_search, dim=1, inputs=[q, float(start)], device="cpu")

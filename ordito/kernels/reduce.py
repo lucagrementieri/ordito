@@ -942,6 +942,25 @@ return value;
 def warp_group_sum_float(width: wp.int32, value: wp.float64) -> wp.float64: ...
 
 
+# The least ``value`` over the whole warp, to every lane of it: ``warp_group_sum_float``'s
+# butterfly, which every lane of the warp must reach. A NaN never wins.
+_WARP_WHOLE_MIN = """
+#if defined(__CUDA_ARCH__)
+double least = value;
+for (int offset = 16; offset > 0; offset >>= 1) {
+    least = fmin(least, __shfl_xor_sync(0xffffffffu, least, offset));
+}
+return least;
+#else
+return value;
+#endif
+"""
+
+
+@wp.func_native(_WARP_WHOLE_MIN)
+def warp_whole_min_float(value: wp.float64) -> wp.float64: ...
+
+
 @wp.func_native(_WARP_LANE_LEADS)
 def warp_lane_leads(lanes: wp.int32) -> wp.int32: ...
 
