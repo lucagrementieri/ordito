@@ -1058,6 +1058,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # blocks start, arriving ``-1``. (Its ``progress`` words are written inside
     # ``stitch_dp_warp_rows``, which this check does not read.)
     ("holes", "stitch_dp_stripes"): frozenset({"ticket"}),
+    # The serial method's fill DP: the same handout word, arriving zeroed, and the tables in ``dp``.
+    ("holes", "serial_fill_dp_rows"): frozenset({"dp", "ticket"}),
     ("visibility", "shape_diameter"): frozenset({"scratch"}),
     # The shrink runs each seeded sphere to convergence in place: ``radii`` / ``centers`` hold the
     # seed on entry and the answer on exit.

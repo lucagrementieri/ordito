@@ -3391,19 +3391,19 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[rim_short-ordito-cuda]": {
   "counts": {
-   "launch": 1032,
-   "alloc": 25,
-   "memset": 4,
-   "h2d": 15,
+   "launch": 16,
+   "alloc": 27,
+   "memset": 8,
+   "h2d": 13,
    "d2h": 6
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 279,
-   "alloc": 26,
-   "memset": 6,
-   "h2d": 10,
+   "launch": 15,
+   "alloc": 27,
+   "memset": 8,
+   "h2d": 9,
    "d2h": 12,
    "scan": 2
   }
@@ -3526,10 +3526,10 @@
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 303,
-   "alloc": 39,
-   "memset": 8,
-   "h2d": 16,
+   "launch": 25,
+   "alloc": 41,
+   "memset": 12,
+   "h2d": 14,
    "d2h": 15,
    "h2h": 2,
    "scan": 2
@@ -3537,10 +3537,10 @@
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 94,
-   "alloc": 18,
-   "memset": 2,
-   "h2d": 9,
+   "launch": 10,
+   "alloc": 19,
+   "memset": 4,
+   "h2d": 8,
    "d2h": 5,
    "h2h": 2
   }

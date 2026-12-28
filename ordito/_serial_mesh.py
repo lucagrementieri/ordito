@@ -708,7 +708,7 @@ class Metric(NamedTuple):
     triangle: Term | None = None
     edge: Term | None = None
     use_max: bool = False
-    # The id of the same metric in ``kernels/holes.serial_fill_dp_diagonal``, -1 when it has
+    # The id of the same metric in ``kernels/holes.serial_fill_dp_rows``, -1 when it has
     # none (a metric with transcendental terms, which the devices round differently).
     kernel_id: int = -1
     normal: np.ndarray | tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -983,8 +983,8 @@ def plan_fill(
     Returns the chords to create, each as two edge codes (a half-edge id, or ``-(2 i + 1)`` for
     the chord made by item ``i``) whose origins it joins, and the number of triangles; a plan with
     no chords and more than one triangle asks for a cone. With ``points`` and a ``device``, a metric
-    the kernel has fills its DP there (``kernels/holes.serial_fill_dp_diagonal``), a launch a
-    diagonal; otherwise each diagonal is one NumPy batch.
+    the kernel has fills its DP there (``kernels/holes.serial_fill_dp_rows``); otherwise each
+    diagonal is one NumPy batch.
     """
     loop = hole_loop(topology, a0)
     n = len(loop)
@@ -1002,13 +1002,14 @@ def plan_fill(
             linked.append({org[i ^ 1] for i in org_ring(topology, e)})
     triangle, edge = metric.triangle, metric.edge
     native = metric.kernel_id >= 0 and points is not None and device is not None
+    weight = np.zeros((0, 0) if native else (n, n), dtype=np.float64)
+    first = second = np.zeros(0)
     if native:
         assert points is not None
-        weight, apex = _fill_dp_on_device(
+        (first, second), apex = _fill_dp_on_device(
             points, vert, across, linked, metric, smooth_rim, max_subdivisions, device
         )
     else:
-        weight = np.zeros((n, n), dtype=np.float64)
         apex = np.full((n, n), -1, dtype=np.int64)
     for steps in range(2, 2 if native else n - 1):
         offsets = np.asarray(_apex_offsets(steps, max_subdivisions), dtype=np.int64)
@@ -1043,7 +1044,11 @@ def plan_fill(
     # The closing edge, over every rim position: the lightest, the first of a tie.
     rows = np.arange(n)
     ends = (rows + 2) % n
-    closing = combine(metric, weight[rows, ends], weight[ends, rows])
+    if native:
+        second = second[ends]
+    else:
+        first, second = weight[rows, ends], weight[ends, rows]
+    closing = combine(metric, first, second)
     if edge is not None:
         left = _apex_vertex(apex[rows, ends], vert, across, smooth_rim)
         right = _apex_vertex(apex[ends, rows], vert, across[ends], smooth_rim)
@@ -1091,25 +1096,20 @@ def _fill_dp_on_device(
     max_subdivisions: int,
     device: wp.DeviceLike,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fill the DP's weight and apex tables on ``device``: a launch a diagonal, one on the CPU."""
+    """
+    Fill the DP's apex table on ``device``, in one launch.
+
+    Returns the ``(2, n)`` weights of the cells ``(i, i + 2)`` and ``(i, i - 2)``, and the
+    ``(n, n)`` apexes.
+    """
     from ordito._common import read_array
     from ordito.kernels import holes as kernel_holes
 
     n = vert.size
-    positions: dict[int, list[int]] = {}
-    for i, v in enumerate(vert.tolist()):
-        positions.setdefault(v, []).append(i)
-    rows = [
-        sorted(j for d in linked[i] for j in positions.get(d, ())) if linked else []
-        for i in range(n)
-    ]
     linked_offsets = np.zeros(n + 1, dtype=np.int32)
-    linked_offsets[1:] = np.cumsum([len(r) for r in rows])
-    linked_flat = np.array([j for r in rows for j in r] or [0], dtype=np.int32)
-    per_step = [_apex_offsets(steps, max_subdivisions) for steps in range(2, n - 1)]
-    starts = np.zeros(len(per_step) + 1, dtype=np.int64)
-    starts[1:] = np.cumsum([len(o) for o in per_step])
-    flat = np.array([k for o in per_step for k in o] or [0], dtype=np.int32)
+    if linked:
+        linked_offsets[1:] = np.cumsum([len(r) for r in linked])
+    linked_flat = np.array([v for r in linked for v in r] or [0], dtype=np.int32)
     from ordito import _launch
 
     dp = kernel_holes.FillDp()
@@ -1118,36 +1118,28 @@ def _fill_dp_on_device(
     dp.across = wp.array(across.astype(np.int32), dtype=wp.int32, device=device)
     dp.linked_offsets = wp.array(linked_offsets, dtype=wp.int32, device=device)
     dp.linked = wp.array(linked_flat, dtype=wp.int32, device=device)
-    dp.offsets = wp.array(flat, dtype=wp.int32, device=device)
+    dp.max_subdivisions = max_subdivisions
     dp.metric = metric.kernel_id
     dp.has_triangle = int(metric.triangle is not None)
     dp.has_edge = int(metric.edge is not None)
     dp.smooth_rim = int(smooth_rim)
     dp.normal = wp.vec3d(*(float(x) for x in metric.normal))
     dp.inverse_area = float(metric.inverse_area)
-    weight = wp.zeros((n, n), dtype=wp.float64, device=device)
-    apex = wp.full((n, n), -1, dtype=wp.int32, device=device)
-    dp.weight = weight
-    dp.apex = apex
-    resolved = wp.get_device(device)
-    if resolved.is_cpu:
-        _launch.launch(
-            kernel_holes.serial_fill_dp_in_turn,
-            dim=1,
-            inputs=[dp, wp.array(starts.astype(np.int32), dtype=wp.int32, device=resolved)],
-            device=resolved,
-        )
+    dp.weight = wp.zeros((n, n), dtype=wp.float64, device=device)
+    dp.apex = apex = wp.full((n, n), -1, dtype=wp.int32, device=device)
+    dp.closing = closing = wp.zeros((2, n), dtype=wp.float64, device=device)
+    if wp.get_device(device).is_cpu:
+        _launch.launch(kernel_holes.serial_fill_dp_in_turn, dim=1, inputs=[dp], device=device)
     else:
-        start_list = starts.tolist()
-        for k, steps in enumerate(range(2, n - 1)):
-            _launch.launch(
-                kernel_holes.serial_fill_dp_diagonal,
-                dim=n * kernel_holes.SERIAL_FILL_DP_LANES,
-                inputs=[dp, start_list[k], start_list[k + 1] - start_list[k], steps],
-                device=resolved,
-            )
-    # The tables feed the host traceback that turns them into chords.
-    return read_array(weight), read_array(apex).astype(np.int64)
+        _launch.launch_tiled(
+            kernel_holes.serial_fill_dp_rows,
+            dim=kernel_holes.serial_fill_dp_row_count(n),
+            inputs=[dp, wp.zeros(1, dtype=wp.int32, device=device)],
+            block_dim=kernel_holes.SERIAL_FILL_DP_LANES,
+            device=device,
+        )
+    # Both feed the host's choice of the closing edge and the traceback into chords.
+    return read_array(closing), read_array(apex)
 
 
 def _apex_vertex(

@@ -3317,8 +3317,8 @@ def serial_subdivide(
     mesh.counts[4] = splits
 
 
-# The interval DP of ``method="meshlib"``'s hole triangulation, one launch a diagonal, a thread an
-# interval: ``ordito._serial_mesh.plan_fill``'s NumPy batch, element for element, for the metrics
+# The interval DP of ``method="meshlib"``'s hole triangulation (``serial_fill_dp_rows``):
+# ``ordito._serial_mesh.plan_fill``'s NumPy batch, element for element, for the metrics
 # built from ``+ - * /`` and square roots alone (correctly rounded on both devices, unfused here).
 SERIAL_METRIC_CIRCUMSCRIBED = 0
 SERIAL_METRIC_PLANE = 1
@@ -3416,14 +3416,14 @@ def serial_apex_vertex(
 
 @wp.struct
 class FillDp:
-    """The hole DP's fixed inputs and its two tables, one bundle for its launch a diagonal."""
+    """The hole DP's fixed inputs and its two tables, ``weight`` zeroed where not written yet."""
 
     points: wp.array[wp.vec3]
     vert: wp.array[wp.int32]
     across: wp.array[wp.int32]
     linked_offsets: wp.array[wp.int32]
     linked: wp.array[wp.int32]
-    offsets: wp.array[wp.int32]
+    max_subdivisions: wp.int32
     metric: wp.int32
     has_triangle: wp.int32
     has_edge: wp.int32
@@ -3432,25 +3432,67 @@ class FillDp:
     inverse_area: wp.float64
     weight: wp.array2d[wp.float64]
     apex: wp.array2d[wp.int32]
+    # ``weight`` of the cells ``(i, i + 2)`` and, behind them, ``(i, i - 2)``: a closing edge's two.
+    closing: wp.array2d[wp.float64]
 
 
 @wp.func
-def serial_fill_dp_blocked(dp: FillDp, i: wp.int32, c: wp.int32) -> wp.bool:
-    """Report whether rim positions ``i`` and ``c`` are joined by an edge already."""
-    blocked = wp.bool(False)
+def serial_apex_count(steps: wp.int32, max_subdivisions: wp.int32) -> wp.int32:
+    """Count the apexes the cell ``(i, i + steps)`` weighs."""
+    inner = steps - 1
+    if inner <= max_subdivisions:
+        return inner
+    half = max_subdivisions // 2
+    quarter = max_subdivisions // 4
+    return 2 * quarter + wp.where((inner - half) // half < 2, quarter, half)
+
+
+@wp.func
+def serial_apex_offset(steps: wp.int32, max_subdivisions: wp.int32, k: wp.int32) -> wp.int32:
+    """
+    Return apex ``k`` of the cell ``(i, i + steps)``, as its offset from ``i + 1``.
+
+    Every inner position up to ``max_subdivisions`` of them; past that a quarter as many at each end
+    and evenly spaced ones between (``ordito._serial_mesh._apex_offsets``).
+    """
+    inner = steps - 1
+    quarter = max_subdivisions // 4
+    if inner <= max_subdivisions or k < quarter:
+        return k
+    half = max_subdivisions // 2
+    between = half
+    stride = (inner - half) // half
+    if stride < 2:
+        stride = 2
+        between = quarter
+    if k < quarter + between:
+        return stride // 2 + quarter - 1 + (k - quarter) * stride
+    return inner - 2 * quarter - between + k
+
+
+@wp.func
+def serial_fill_dp_barred(dp: FillDp, i: wp.int32, c: wp.int32, best: wp.float64) -> wp.bool:
+    """Report whether the cell ``(i, c)`` has no weight, or an edge joins its two ends already."""
+    blocked = wp.bool(not (best < wp.float64(_SERIAL_DBL_MAX)))
     for k in range(dp.linked_offsets[i], dp.linked_offsets[i + 1]):
-        if dp.linked[k] == c:
+        if dp.linked[k] == dp.vert[c]:
             blocked = True
     return blocked
 
 
 @wp.func
-def serial_fill_dp_weight(dp: FillDp, i: wp.int32, c: wp.int32, v: wp.int32) -> wp.float64:
-    """Weigh the DP cell ``(i, c)`` with its apex at ``v``; infinite where it has no weight."""
+def serial_fill_dp_weight(
+    dp: FillDp, i: wp.int32, c: wp.int32, v: wp.int32, children: wp.float64
+) -> wp.float64:
+    """
+    Weigh the DP cell ``(i, c)`` with its apex at ``v``; infinite where it has no weight.
+
+    ``children`` is the weights of ``(i, v)`` and ``(v, c)`` added.
+    """
     va = dp.vert[i]
     vc = dp.vert[c]
     vv = dp.vert[v]
-    w = dp.weight[i, v] + dp.weight[v, c]
+    w = children
     if dp.has_triangle != 0:
         w = w + serial_fill_triangle(dp.points, va, vv, vc, dp.metric, dp.normal, dp.inverse_area)
     if dp.has_edge != 0:
@@ -3466,22 +3508,16 @@ def serial_fill_dp_weight(dp: FillDp, i: wp.int32, c: wp.int32, v: wp.int32) -> 
 
 
 @wp.func
-def serial_fill_dp_store(
-    dp: FillDp, i: wp.int32, c: wp.int32, best: wp.float64, best_v: wp.int32
-) -> None:
-    """Write the DP cell ``(i, c)``: its lightest apex, or none where it has none or is barred."""
-    if best < wp.float64(_SERIAL_DBL_MAX) and not serial_fill_dp_blocked(dp, i, c):
-        dp.weight[i, c] = best
-        dp.apex[i, c] = best_v
-    else:
-        dp.weight[i, c] = wp.float64(_SERIAL_DBL_MAX)
-        dp.apex[i, c] = -1
+def serial_note_closing(dp: FillDp, i: wp.int32, steps: wp.int32, weight: wp.float64) -> None:
+    """Keep the cell ``(i, i + steps)``'s weight where the closing edge reads it."""
+    if steps == 2:
+        dp.closing[0, i] = weight
+    if steps == dp.vert.shape[0] - 2:
+        dp.closing[1, i] = weight
 
 
 @wp.func
-def serial_fill_dp_cell(
-    dp: FillDp, i: wp.int32, offsets_start: wp.int32, offsets_count: wp.int32, steps: wp.int32
-) -> None:
+def serial_fill_dp_cell(dp: FillDp, i: wp.int32, steps: wp.int32) -> None:
     """Fill the DP cell ``(i, i + steps)``: its lightest apex, the first of a tie."""
     n = dp.vert.shape[0]
     c = (i + steps) % n
@@ -3489,60 +3525,129 @@ def serial_fill_dp_cell(
     # constant's own variable, and the later comparison with that constant would read itself.
     best = wp.float64(_SERIAL_DBL_MAX) + wp.float64(0.0)
     best_v = wp.int32(-1)
-    for k in range(offsets_start, offsets_start + offsets_count):
-        v = (i + 1 + dp.offsets[k]) % n
-        w = serial_fill_dp_weight(dp, i, c, v)
+    for k in range(serial_apex_count(steps, dp.max_subdivisions)):
+        v = (i + 1 + serial_apex_offset(steps, dp.max_subdivisions, k)) % n
+        w = serial_fill_dp_weight(dp, i, c, v, dp.weight[i, v] + dp.weight[v, c])
         if w < best:
             best = w
             best_v = v
-    serial_fill_dp_store(dp, i, c, best, best_v)
+    if serial_fill_dp_barred(dp, i, c, best):
+        best = wp.float64(_SERIAL_DBL_MAX) + wp.float64(0.0)
+        best_v = -1
+    dp.weight[i, c] = best
+    dp.apex[i, c] = best_v
+    serial_note_closing(dp, i, steps, best)
 
 
-# The two schedules of the cells: a launch a diagonal on CUDA, every diagonal in turn in one thread
-# on the CPU (whose launches run their threads in turn anyway). A cell's apexes are few dependent
-# loads and float64 terms each, so on CUDA a cell takes a warp and an apex a lane: the whole fill
-# 0.65x on rim_short and 0.83x on saddle_small against a thread a cell weighing its apexes in turn
-# (2026-12-28), and the diagonals now cost about what their launches do. One block whose barrier
-# ends each diagonal bought the thread-a-cell form nothing (2026-11-15).
-
-# Lanes a cell takes: a warp, which holds the 20 apexes or fewer of ``_serial_mesh._apex_offsets``.
+# Lanes a DP row takes: a warp, which holds the 20 apexes or fewer a cell weighs
+# (``serial_apex_count``, at ``_serial_mesh.plan_fill``'s ``max_subdivisions``).
 SERIAL_FILL_DP_LANES = 32
 
 
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def serial_fill_dp_diagonal(
-    dp: FillDp, offsets_start: wp.int32, offsets_count: wp.int32, steps: wp.int32
-) -> None:
-    """
-    Fill the DP cells ``(i, i + steps)``: each one's lightest apex, the first of a tie.
+def serial_fill_dp_row_count(n: int) -> int:
+    """Blocks ``serial_fill_dp_rows`` runs for a rim of ``n`` positions."""
+    return max(2 * n - 4, 0)
 
-    ``SERIAL_FILL_DP_LANES`` threads a cell, a warp each: a lane weighs one apex.
+
+_STORE_VOLATILE_DOUBLE_2D = """
+*(volatile double*)wp::data_at_byte_offset(values, wp::byte_offset(values, i, j)) = value;
+"""
+
+_LOAD_VOLATILE_DOUBLE_2D = """
+return *(volatile double*)wp::data_at_byte_offset(values, wp::byte_offset(values, i, j));
+"""
+
+
+@wp.func_native(_STORE_VOLATILE_DOUBLE_2D)
+def store_volatile_double_2d(
+    values: wp.array2d[wp.float64], i: wp.int32, j: wp.int32, value: wp.float64
+): ...
+
+
+@wp.func_native(_LOAD_VOLATILE_DOUBLE_2D)
+def load_volatile_double_2d(
+    values: wp.array2d[wp.float64], i: wp.int32, j: wp.int32
+) -> wp.float64: ...
+
+
+@wp.func
+def double_is_marked(value: wp.float64) -> wp.bool:
+    # Whether the sign bit is set, on a zero too.
+    return (wp.cast(value, wp.uint64) >> wp.uint64(63)) != wp.uint64(0)
+
+
+@wp.func
+def mark_double(value: wp.float64) -> wp.float64:
+    # ``value``, not negative, with its sign bit set.
+    return wp.cast(wp.cast(value, wp.uint64) | (wp.uint64(1) << wp.uint64(63)), wp.float64)
+
+
+# The two schedules of the cells: CUDA's rows, each a warp whose lanes weigh an apex each, and every
+# diagonal in turn in one thread on the CPU, whose launches run their threads in turn anyway.
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def serial_fill_dp_rows(dp: FillDp, ticket: wp.array[wp.int32]) -> None:
     """
-    t = wp.int32(wp.tid())
-    i = t // SERIAL_FILL_DP_LANES
-    lane = t - i * SERIAL_FILL_DP_LANES
+    Fill the DP in one launch, a block a row: cells ``(i, i + steps)`` in ascending ``steps``.
+
+    Each cell takes its lightest apex, the first of a tie, a lane an apex.
+    """
+    # The schedule of ``fill_dp_rows`` (a cell is its own flag, polled where it is read; a row is
+    # handed out by ``ticket`` after every row it can wait for) on a rim that closes on itself: a
+    # cell ``(i, c)`` may wrap past position 0, so around the rim every row waits on every other
+    # and no order of them is safe. Unrolled over two turns none does: row ``i`` below ``2 n - 4``
+    # reads only rows above it, and the rows of the second turn, down to the cells the first can
+    # reach, write the first's cells with the same values. ``dp.weight`` arrives zeroed and a
+    # written cell carries its sign bit; a rim edge weighs zero and is never written. CUDA only.
+    #
+    # It took the place of a launch a diagonal, whose 509 at a rim of 512 cost the host as much as
+    # the device (2026-12-28).
+    _row, lane = wp.tid()
     n = dp.vert.shape[0]
-    c = (i + steps) % n
-    v = wp.int32(-1)
-    w = wp.float64(wp.inf)
-    if lane < offsets_count:
-        v = (i + 1 + dp.offsets[offsets_start + lane]) % n
-        w = serial_fill_dp_weight(dp, i, c, v)
-    best = warp_whole_min_float(w)
-    lightest = warp_ballot(-1, wp.int32(w == best))
-    if lane == warp_lowest_lane(lightest):
-        serial_fill_dp_store(dp, i, c, best, v)
+    taken = wp.int32(0)
+    if lane == 0:
+        taken = wp.atomic_add(ticket, 0, 1)
+    first = 2 * n - 5 - warp_broadcast(-1, taken, 0)
+    i = first % n
+    for steps in range(2, wp.min(n - 1, 2 * n - 2 - first)):
+        c = (first + steps) % n
+        v = wp.int32(-1)
+        w = wp.float64(wp.inf)
+        if lane < serial_apex_count(steps, dp.max_subdivisions):
+            offset = 1 + serial_apex_offset(steps, dp.max_subdivisions, lane)
+            v = (first + offset) % n
+            right = wp.float64(0.0)
+            if offset < steps - 1:
+                right = load_volatile_double_2d(dp.weight, v, c)
+                while not double_is_marked(right):
+                    right = load_volatile_double_2d(dp.weight, v, c)
+            if dp.has_edge != 0:
+                # ``dp.apex`` of a cell is read behind its weight, which its owner stored after it.
+                thread_fence()
+            w = serial_fill_dp_weight(dp, i, c, v, wp.abs(dp.weight[i, v]) + wp.abs(right))
+        best = warp_whole_min_float(w)
+        lightest = warp_ballot(-1, wp.int32(w == best))
+        if lane == warp_lowest_lane(lightest):
+            if serial_fill_dp_barred(dp, i, c, best):
+                best = wp.float64(_SERIAL_DBL_MAX) + wp.float64(0.0)
+                v = -1
+            dp.apex[i, c] = v
+            serial_note_closing(dp, i, steps, best)
+            if dp.has_edge != 0:
+                thread_fence()
+            store_volatile_double_2d(dp.weight, i, c, mark_double(best))
+        # The row's own cells, to the lanes that read them next.
+        sync_block()
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def serial_fill_dp_in_turn(dp: FillDp, step_offsets: wp.array[wp.int32]) -> None:
+def serial_fill_dp_in_turn(dp: FillDp) -> None:
     """Fill every DP diagonal in turn in one thread, each one's cells in index order."""
     n = dp.vert.shape[0]
-    for k in range(step_offsets.shape[0] - 1):
-        start = step_offsets[k]
-        count = step_offsets[k + 1] - start
+    for steps in range(2, n - 1):
         for i in range(n):
-            serial_fill_dp_cell(dp, i, start, count, k + 2)
+            serial_fill_dp_cell(dp, i, steps)
 
 
 # The faces of a planned fill or band, linked in one thread (``ordito._serial_mesh.execute_fill``

@@ -921,9 +921,10 @@ the helper or site named before building anything similar.
 - **A DP whose cells wait on other rows' cells runs as one launch, a block a row**, taken from a
   ticket, each cell its own flag in its sign bit and polled where it is read
   (`kernels/holes.fill_dp_rows`, 0.44-1.0x a launch a span, replayed or not). A progress counter
-  behind fences cost 1.6x of it.
+  behind fences cost 1.6x of it. A rim that wraps is unrolled over two turns, so no row waits on one
+  not yet handed out (`serial_fill_dp_rows`).
 - **A DP cell with few dependent-load candidates takes a warp, a lane a candidate**
-  (`kernels/holes.serial_fill_dp_diagonal`, 0.41-0.83x a call), while a diagonal is short of threads.
+  (`kernels/holes.serial_fill_dp_rows`, 0.41-0.83x a call), while the cells are short of threads.
 - **A lattice whose nodes each search a tree is launched by bricks** of `4 x 8 x 8` nodes a block
   (`kernels/array.lattice_brick_node`, 0.35-0.9x), its searches past 256 k nodes and 512 k faces
   bounded by one a `4**3` cell (`_common.lattice_signed_distance`). An own `float32` closest-face

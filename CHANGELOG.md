@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `holes.fill_smooth(method="meshlib")` and `refill_region(method="meshlib")` take four fifths to
+  nine tenths of the time on a CUDA device, with the same mesh.
 - `holes.fill_min_weight`, `fill_loops_min_weight`, `fill_smooth` and `refill_region` triangulate
   long rims in two fifths to seven tenths of the time on a CUDA device, with the same faces.
 - `repair.fix_self_intersections(method="local")` takes two thirds to nine tenths of the time on a
