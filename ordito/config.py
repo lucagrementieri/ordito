@@ -33,6 +33,9 @@ deterministic either way):
   [`thicken_mesh`][ordito.levelset.thicken_mesh] and
   [`filter_mut_dif_laplacian`][ordito.smoothing.filter_mut_dif_laplacian] sum on the way (exact
   group sums when on);
+- the heat diffusions of [`ordito.heat`][ordito.heat] and
+  [`solve_spd_settled`][ordito.linalg.solve_spd_settled] (patches of rows relaxed from one iterate
+  into another when on; in place when off, repeating to the solve's tolerance);
 - the rotation right-hand side of every local step of
   [`arap`][ordito.parametrization.arap] and the low-distortion charts (each vertex's terms
   gathered over its adjacency row, ascending when on);

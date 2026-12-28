@@ -1457,6 +1457,152 @@ def _strip_heat_system(
     return system, vertices_wp.numpy()[:, 0].astype(np.float64)
 
 
+@pytest.mark.parametrize("system", ["strip", "strip-columns", "torus", "torus-vectors"])
+@pytest.mark.parametrize("deterministic", [False, True], ids=["in-place", "deterministic"])
+def test_solve_spd_settled_relaxes_overlapping_patches(
+    device: str, monkeypatch: pytest.MonkeyPatch, system: str, deterministic: bool
+) -> None:
+    """
+    Class A, against ``scipy.sparse.linalg.spsolve``: every entry to ``1e-6`` of its own vicinity.
+
+    With the rows' positions held in a factorization, CUDA solves a diffusion by overlapping
+    patches, so the settled iteration must not be built there; the CPU iterates. The strip's
+    field falls by ``1e-120`` over two patches, more than ``float32`` spans within either. Mutation
+    probes: keeping a settled row's round-off in the patch's right-hand side
+    (``patch_relaxation``'s ``residual[s]`` with no test of ``sum``) never settles the strip and
+    falls to the iteration; adding the correction to one lane fewer leaves rows at zero.
+    """
+    if system.startswith("strip"):
+        matrix_wp, xs = _strip_heat_system(device)
+        vertices_wp, _ = od.creation.grid(
+            count=(161, 3), extents=(160.0, 2.0), center=False, device=device
+        )
+        rhs_np = np.zeros((2 if system == "strip-columns" else 1, xs.size))
+        rhs_np[0, xs == 0.0] = 1.0
+        rhs_np[-1, xs == (0.0 if len(rhs_np) == 1 else xs.max())] = 1.0
+    else:
+        vertices_wp, faces_wp = od.creation.torus(2.0, 0.7, device=device)
+        if system == "torus":
+            matrix_wp = od.heat.heat_operators(vertices_wp, faces_wp)[0]
+        else:
+            matrix_wp = od.heat.vector_heat_operators(vertices_wp, faces_wp)[0]
+        rhs_np = np.zeros((1, int(matrix_wp.nrow) * matrix_wp.block_shape[0]))
+        rhs_np[0, 0] = 1.0
+    if odt.has_blocks(matrix_wp, wp.mat22d):
+        scalar_sp = bsr_to_csr(od.array.scalar_expansion(matrix_wp)).tocsc()
+    else:
+        scalar_sp = bsr_to_csr(matrix_wp).tocsc()
+    expected_np = np.stack([spla.spsolve(scalar_sp, column) for column in rhs_np])
+    assert np.ptp(expected_np) > 1e-3 * np.abs(expected_np).max()
+    magnitude_np = np.stack([abs(scalar_sp) @ np.abs(column) for column in expected_np])
+    magnitude_np /= scalar_sp.diagonal()
+    if system == "torus-vectors":
+        # A component that vanishes by symmetry beside its other one: a vector has one size.
+        magnitude_np = np.repeat(magnitude_np.reshape(-1, 2).max(axis=1), 2)[None]
+
+    settled: list[object] = []
+    cached = od.linalg._cached_solver
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        settled.append(kwargs.get("settle"))
+        return cached(*args, **kwargs)
+
+    monkeypatch.setattr(od.linalg, "_cached_solver", counting)
+    rhs_wp: odt.ArrayNd = wp.array(np.ascontiguousarray(rhs_np), dtype=wp.float64, device=device)
+    if system == "torus-vectors":
+        rhs_wp = wp.array(rhs_np.reshape(-1, 2), dtype=wp.vec2d, device=device)
+    elif len(rhs_np) == 1:
+        rhs_wp = rhs_wp.reshape((rhs_np.size,))
+    answers = []
+    with od.config.deterministic(deterministic):
+        for _ in range(3):
+            solution_wp = wp.zeros_like(rhs_wp)
+            holder = od.linalg.OperatorFactorization(matrix_wp, vertices_wp)
+            od.linalg.solve_spd_settled(
+                matrix_wp,
+                rhs_wp,
+                solution_wp,
+                check_rounds=16,
+                change_tolerance=1e-8,
+                settle_rounds=64,
+                factorization=holder,
+                narrow_values=False,
+            )
+            answers.append(solution_wp.numpy().reshape(expected_np.shape))
+            if wp.get_device(device).is_cuda:
+                assert settled == []
+                assert holder.factorization is None
+                assert not holder.iterate_rejected
+    if deterministic:
+        assert np.array_equal(answers[0], answers[1])
+        assert np.array_equal(answers[0], answers[2])
+    for answer_np in answers:
+        assert np.all(np.abs(answer_np - expected_np) <= 1e-6 * magnitude_np)
+
+
+@pytest.mark.parametrize(
+    "outcome", ["unfit", "stalled", "slow", "hard"], ids=["unfit", "stalled", "slow", "hard"]
+)
+def test_solve_spd_settled_leaves_what_patches_cannot_solve(
+    device: str, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """
+    Class A, against ``scipy.sparse.linalg.spsolve``: every way out of the patches is right too.
+
+    A hub joined to more rows than a patch's entries allow (``unfit``), a round limit of two
+    (``stalled``, whose iterate the iteration starts from), and the gates forced to call the patches
+    slow (iterated) and hard (factored, with no iteration built). Mutation probe: an unfit patch
+    that is not counted lets the rounds run with rows missing, wrong by more than ``1e-2``.
+    """
+    if outcome == "unfit":
+        # Every row of the first patch is coupled to 60 others of it.
+        n = 512
+        rows_np, cols_np = np.meshgrid(np.arange(256), np.arange(1, 31), indexing="ij")
+        i, j = rows_np.ravel(), ((rows_np + cols_np) % 256).ravel()
+        off = sp.coo_matrix((np.full(i.size, -0.02), (i, j)), shape=(n, n))
+        matrix_wp = scipy_to_bsr((off + off.T + 2.0 * sp.eye(n)).tocoo(), device)
+        points_np = np.stack([np.arange(n), np.zeros(n), np.zeros(n)], axis=1)
+        points_wp = wp.array(points_np.astype(np.float32), dtype=wp.vec3, device=device)
+    else:
+        points_wp, faces_wp = od.creation.torus(2.0, 0.7, device=device)
+        matrix_wp = od.heat.heat_operators(points_wp, faces_wp)[0]
+    if outcome == "stalled":
+        monkeypatch.setattr(od.linalg, "_PATCH_ROUNDS", 2)
+        monkeypatch.setattr(od.linalg, "_PATCH_ROUNDS_PER_WIDTH", 0.0)
+    elif outcome != "unfit":
+        monkeypatch.setattr(od.linalg, f"_PATCH_{outcome.upper()}_SHARE", -1.0)
+    n_rows = int(matrix_wp.nrow)
+    rhs_np = np.zeros(n_rows)
+    rhs_np[0] = 1.0
+    scalar_sp = bsr_to_csr(matrix_wp).tocsc()
+    expected_np = np.atleast_1d(spla.spsolve(scalar_sp, rhs_np))
+    assert np.ptp(expected_np) > 1e-3 * np.abs(expected_np).max()
+    settled: list[object] = []
+    cached = od.linalg._cached_solver
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        settled.append(kwargs.get("settle"))
+        return cached(*args, **kwargs)
+
+    monkeypatch.setattr(od.linalg, "_cached_solver", counting)
+    holder = od.linalg.OperatorFactorization(matrix_wp, points_wp)
+    solution_wp = wp.zeros(n_rows, dtype=wp.float64, device=device)
+    od.linalg.solve_spd_settled(
+        matrix_wp,
+        wp.array(rhs_np, dtype=wp.float64, device=device),
+        solution_wp,
+        check_rounds=16,
+        change_tolerance=1e-8,
+        settle_rounds=64,
+        factorization=holder,
+    )
+    factored = outcome == "hard" and wp.get_device(device).is_cuda
+    assert holder.iterate_rejected == factored
+    assert (holder.factorization is not None) == factored
+    assert len(settled) == (0 if factored else 1)
+    assert np.abs(solution_wp.numpy() - expected_np).max() <= 1e-7 * np.abs(expected_np).max()
+
+
 @pytest.mark.parametrize("probed", [True, False], ids=["probed", "after-a-rejected-iterate"])
 @pytest.mark.parametrize("n_columns", [1, 2], ids=["one-column", "two-columns"])
 def test_solve_spd_settled_marches_an_operator_too_large_to_factor(

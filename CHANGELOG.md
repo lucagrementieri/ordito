@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `heat.heat_geodesic`, `extend_scalar`, `transport_tangent_vectors`, `log_map` and
+  `heat_signed_distance` take a third to nine tenths of the time on a CUDA device for a mesh's first
+  call. The heat diffusions are solved to a tighter tolerance than before; with
+  `config.set_deterministic(True)` they repeat bit for bit, and without it to that tolerance.
 - `metrics.chamfer_points_to_mesh`, `chamfer_mesh_to_mesh`, `hausdorff_points_to_mesh`,
   `hausdorff_mesh_to_mesh` and the losses over a mesh, without `mesh=`, take a sixth to nine tenths
   of the time on a CUDA device for up to a few tens of thousands of points a side. The values are

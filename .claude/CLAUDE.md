@@ -955,6 +955,10 @@ the helper or site named before building anything similar.
   (`kernels/proximity.closest_face_in_runs`; `closest_point_on_mesh` 0.13-0.8x, `lucy` 58 -> 7.4 ms).
   The build is a sixth of `wp.Mesh`'s and the walk 5-7x shorter for far queries; thousands of near ones
   a mesh this shape wastes the lanes of. Try it wherever few long walks hold a launch.
+- **A solve whose every entry is wanted to its own size runs by overlapping patches**, a block a
+  patch, `float32` inside against a `float64` residual (`kernels/algorithms/patch_relaxation.py`; the
+  heat diffusions, 0.31-0.89x); a row already settled enters its patch's right-hand side as zero, and
+  a trial solve sorts out the operators whose patches are too ill-conditioned (factor those at once).
 - **A costly walk that few of a launch's items take is launched over those items**, by an index they
   already have (a vertex's least halfedge) before a compaction (`kernels/remesh.distribute_tangents`,
   a halfedge -> a vertex: 7.9 -> 1.5 ms).

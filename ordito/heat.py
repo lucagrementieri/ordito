@@ -3751,7 +3751,12 @@ class HeatSolver:
 
     @property
     def ill_conditioned(self) -> bool:
-        """Whether a settled diffusion on this mesh failed its backward-error check."""
+        """
+        Whether a settled diffusion on this mesh failed its backward-error check, or would have.
+
+        The second on a CUDA device, where a mesh of needles is recognized and its system factored
+        with no iteration.
+        """
         return self._ill_conditioned
 
     @property
@@ -5188,6 +5193,7 @@ class _StackedFactorization(twl.OperatorFactorization):
         # take (they settle, or factor by blocks): ``factor`` forms them when it does.
         super().__init__(stack)
         self._vertices: wp.array[wp.vec3] | None = vertices
+        self._points = vertices
         self._vector = vector
         self._heat = heat
         self._n_scalars = n_scalars
@@ -5256,6 +5262,10 @@ class _StackedFactorization(twl.OperatorFactorization):
         vector = self._vector.factor(self._heat)
         return vector and heat
 
+    def _systems(self) -> tuple[wp.array[wp.vec3] | None, int, int]:
+        """Return the mesh's vertices, the one vector system and the scalar ones over them."""
+        return self._points, 1, self._n_scalars
+
     def _by_blocks(self) -> bool:
         """Whether the stack is factored by its blocks rather than whole."""
         return (
@@ -5314,6 +5324,10 @@ class _PairedFactorization(twl.OperatorFactorization):
         super().__init__(stack)
         self._vector = vector
         self._heat = heat
+
+    def _systems(self) -> tuple[wp.array[wp.vec3] | None, int, int]:
+        """Return the vector system's points, and that the pair holds it twice."""
+        return self._vector._systems()[0], 2, 0
 
     @property
     def factorization(self) -> SparseCholesky | None:

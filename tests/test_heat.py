@@ -3289,14 +3289,15 @@ def test_a_discarded_factorization_is_logged(
 
 
 def test_nothing_is_logged_where_nothing_was_factored(
-    sphere_irregular: tuple[tm.Trimesh, wp.Mesh], caplog: pytest.LogCaptureFixture
+    sphere_well_shaped: tuple[tm.Trimesh, wp.Mesh], caplog: pytest.LogCaptureFixture
 ) -> None:
     """
     Not a library comparison: a one-shot call on a well-conditioned mesh builds nothing to drop.
 
     So the ``vertices, faces`` form logs nothing at ``INFO``.
+    The well-shaped sphere: on the irregular one's needles CUDA factors at the first solve.
     """
-    _, mesh_wp = sphere_irregular
+    _, mesh_wp = sphere_well_shaped
     sources, vectors = _unit_transport_source(mesh_wp.device)
     with caplog.at_level(logging.INFO, logger="ordito.heat"):
         od.heat.heat_geodesic(mesh_wp.points, mesh_wp.indices, sources)
@@ -3306,15 +3307,16 @@ def test_nothing_is_logged_where_nothing_was_factored(
 
 
 def test_release_factorizations_frees_them(
-    sphere_irregular: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
+    sphere_well_shaped: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Not a library comparison: ``Trimesh.release_factorizations`` drops what the solvers kept.
 
     After two calls the mesh holds two factorizations; released, it holds none, and the next call
     starts counting afresh (it iterates, building nothing).
+    The well-shaped sphere: on the irregular one's needles CUDA factors at the first solve.
     """
-    _, mesh_wp = sphere_irregular
+    _, mesh_wp = sphere_well_shaped
     sources, _ = _unit_transport_source(mesh_wp.device)
     mesh = od.Trimesh(mesh_wp.points, mesh_wp.indices)
     built = _count_factorizations(monkeypatch)

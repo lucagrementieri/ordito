@@ -148,6 +148,7 @@ from ordito._common import (
     require_same_device,
     scan_count,
     scoped_capture,
+    space_filling_order,
 )
 from ordito.cholesky import (
     NotPositiveDefiniteError,
@@ -163,6 +164,7 @@ from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels.algorithms import conjugate_gradient as kernel_cg
 from ordito.kernels.algorithms import multigrid as kernel_mg
+from ordito.kernels.algorithms import patch_relaxation as kernel_patches
 
 if TYPE_CHECKING:
     import numpy.typing as npt
@@ -179,6 +181,28 @@ CG_MAXITER_FACTOR = 10
 # A genuinely settled iterate sits orders of magnitude below it; one that "settled" on round-off
 # (a strongly graded mesh, a scan with slivers) sits at one.
 SETTLE_BACKWARD_ERROR = 1e-6
+
+# ``_relax_in_patches``: the componentwise backward error it leaves (a round is asked for only
+# above ten times it), the shares of hard and of slow patches (``kernels/algorithms/
+# patch_relaxation.TRIAL_HARD_STEPS``) from which an operator is factored and iterated instead,
+# its round limit, first batch of rounds and rounds a readback after it, and the readbacks in a row
+# that find no fewer patches unsettled at which it gives up. A front crosses ``sqrt(n_patches)``
+# patches or so and the rows behind it take ~15 rounds more.
+#
+# 2026-12-28, ``heat_geodesic`` against the settled iteration: 0.61-0.78x where the patches settle
+# (every benchmark mesh but the needle ones), 0.63-0.76x where the hard share factors at once
+# (``saddle_graded``, ``dragon``, ``happy_buddha``: the iteration was going to fail), 0.9-1.1x on a
+# 500-vertex mesh of needles. The slow share: at four times the default time 24 of 70 (``saddle``),
+# 62 of 141 (``bunny``) and 10 of 19 (``saddle_small``) are slow and settle, 0.65-0.84x; at thirty
+# times it nearly all are and none settles, 1.02-1.08x for having asked.
+_PATCH_TOLERANCE = 1e-10
+_PATCH_HARD_SHARE = 0.2
+_PATCH_SLOW_SHARE = 0.55
+_PATCH_ROUNDS = 40
+_PATCH_ROUNDS_PER_WIDTH = 4.0
+_PATCH_FIRST_ROUNDS = 8
+_PATCH_ROUNDS_PER_READ = 4
+_PATCH_STALLED_READS = 3
 
 # Componentwise backward error the direct fallback refines to.
 SETTLE_DIRECT_TOLERANCE = 1e-12
@@ -2387,8 +2411,10 @@ class OperatorFactorization:
     @property
     def iterate_rejected(self) -> bool:
         """
-        Whether a settled iterate of the operator failed its backward-error check.
+        Whether a settled iterate of the operator failed its backward-error check, or would have.
 
+        The second where the operator's patches were found ill-conditioned, and it was factored with
+        no iteration.
         Set by [`solve_spd_settled`][ordito.linalg.solve_spd_settled] when this holds its
         operator, and kept through [`release`][ordito.linalg.OperatorFactorization.release]: it
         describes the operator, not a factorization. An operator marched at once, past the memory
@@ -2513,6 +2539,11 @@ class OperatorFactorization:
             self._partition = None
         return self._coordinates
 
+    def _systems(self) -> tuple[wp.array[wp.vec3] | None, int, int]:
+        """Return the points the operator's rows sit at, and its 2-vector and scalar systems."""
+        blocks = odt.has_blocks(self._matrix, wp.mat22d)
+        return self._ordering_points(), int(blocks), int(not blocks)
+
     def solve(
         self, rhs: odt.ArrayNd, solution: odt.ArrayNd, *, tol: float, componentwise: bool = False
     ) -> None:
@@ -2565,14 +2596,14 @@ def solve_spd_settled(
     narrow_values: bool = True,
 ) -> wp.array[wp.int32]:
     """
-    Run Jacobi conjugate gradient until every entry of the solution has settled relative to itself.
+    Solve an SPD system until every entry of the solution has settled relative to itself.
 
-    A stopping rule for systems whose solution spans many orders of magnitude, where a residual
-    tolerance says nothing about the small entries: the heat method's diffusions, whose far field
-    sits hundreds of orders of magnitude below the source and is still zero, or noise, long after
-    the residual has converged. The solve runs at a zero residual tolerance, one continuous
-    iteration, and every ``check_rounds`` rounds compares the iterate with the one ``check_rounds``
-    earlier: it stops once no entry has newly become non-zero and none moved by
+    For systems whose solution spans many orders of magnitude, where a residual tolerance says
+    nothing about the small entries: the heat method's diffusions, whose far field sits hundreds of
+    orders of magnitude below the source and is still zero, or noise, long after the residual has
+    converged. A Jacobi conjugate gradient runs at a zero residual tolerance, one continuous
+    iteration, and every ``check_rounds`` rounds compares the iterate with the one
+    ``check_rounds`` earlier: it stops once no entry has newly become non-zero and none moved by
     ``change_tolerance`` or more of its own value -- or ``settle_rounds`` rounds after the count of
     non-zero entries last changed, the bound for an entry that never settles because it cancels
     toward zero. Or at ``maxiter``.
@@ -2587,6 +2618,16 @@ def solve_spd_settled(
     The check is tested on the device, inside the solve's recorded loop. As with
     [`solve_spd`][ordito.linalg.solve_spd], the solver state is kept for ``matrix``'s lifetime and
     a later solve against it replays the recorded loop.
+
+    On a CUDA device, a ``factorization`` that holds its rows' coordinates replaces that iteration
+    by a relaxation of overlapping patches of rows close in space, each solved on its own, until
+    every row's componentwise backward error is about ``1e-9`` or less; ``check_rounds``,
+    ``change_tolerance``, ``settle_rounds``, ``maxiter`` and ``narrow_values`` then play no part.
+    The iteration still runs where the patches are slow to solve (a diffusion over a long time) or
+    stop improving, from what they left; and an operator whose patches are ill-conditioned (a mesh
+    of needles) is factored at once, as a rejected iterate's is below. Unless
+    [`ordito.config`][ordito.config] asks for deterministic results, a relaxed solution repeats
+    from run to run to that error only, not bit for bit.
 
     The settled iterate is then verified: where its componentwise backward error exceeds
     [`SETTLE_BACKWARD_ERROR`][ordito.linalg.SETTLE_BACKWARD_ERROR] -- conjugate gradient's
@@ -2646,8 +2687,9 @@ def solve_spd_settled(
     Returns
     -------
     wp.array[wp.int32]
-        ``(1,)`` device array holding the rounds that took a step; zero when the solve went to a
-        held factorization directly, and the band solves' rounds when it marched at once. It
+        ``(1,)`` device array holding the rounds that took a step: the conjugate gradient's, the
+        patches' where those solved the system, the band solves' when it marched at once, and zero
+        when the solve went to a factorization directly. It
         belongs to the solver
         state kept for ``matrix`` and is overwritten by the next solve against it -- or, for an
         operator rebuilt per call, against the next operator of its shape, whose solve takes the
@@ -2736,6 +2778,21 @@ def solve_spd_settled(
         # would pass its check or not: march at once.
         rounds = _march_columns(scalar, rhs_flat, solution_flat, n_columns, scalar_rows=width == 1)
         return _launch.full(1, rounds, dtype=wp.int32, device=rhs.device)
+    if holder is not None:
+        relaxed = _relax_in_patches(holder, scalar, rhs_flat, solution_flat, n_columns)
+        if relaxed is not None and relaxed > 0:
+            return _launch.full(1, relaxed, dtype=wp.int32, device=rhs.device)
+        if relaxed == 0:
+            # Patches this hard to solve are an operator whose settled iterate fails its check:
+            # factor it without running one.
+            holder._iterate_rejected = True  # pyright: ignore[reportPrivateUsage]
+            if holder.factor():
+                _launch.zero_(solution_flat)
+                holder.solve(
+                    _columns_view(rhs_flat, n_columns), _columns_view(solution_flat, n_columns),
+                    tol=SETTLE_DIRECT_TOLERANCE, componentwise=True,
+                )  # fmt: skip
+                return _direct_result(holder, SETTLE_DIRECT_TOLERANCE, 0, rhs.device)[0]
     solver = _cached_solver(
         scalar,
         n_columns,
@@ -2789,6 +2846,131 @@ def solve_spd_settled(
         tol=SETTLE_DIRECT_TOLERANCE, componentwise=True,
     )  # fmt: skip
     return solver.iterations
+
+
+def _relax_in_patches(
+    holder: OperatorFactorization,
+    matrix: odt.BsrMatrix[wp.float64],
+    rhs: wp.array[wp.float64],
+    solution: wp.array[wp.float64],
+    n_columns: int,
+) -> int | None:
+    """
+    Solve ``holder``'s operator by overlapping patches of rows close in space (CUDA only).
+
+    ``matrix`` is its scalar form, ``rhs`` and ``solution`` hold ``n_columns`` flat columns and
+    ``solution`` is the initial guess, overwritten. Returns the rounds taken once every row's
+    componentwise backward error is within ``_PATCH_TOLERANCE``; ``0`` when enough patches are
+    ill-conditioned that the operator wants factoring, with nothing written; ``None`` when it does
+    not apply (no row positions, the CPU device, patches slow to solve), again with nothing written,
+    or gave up (its rounds stalled or reached their limit), with ``solution`` the iterate it had:
+    the iteration takes 208 rounds from there where it takes 304 from zero (``saddle``).
+    """
+    device = rhs.device
+    points, n_vectors, n_scalars = holder._systems()  # pyright: ignore[reportPrivateUsage]
+    if points is None or not wp.get_device(device).is_cuda:
+        return None
+    n = int(matrix.nrow)
+    n_patches = math.ceil(n / kernel_patches.PATCH_OWN)
+    order = space_filling_order(points)
+    if n_vectors > 0 or n_scalars > 1:
+        rows = _launch.empty(n, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_patches.patch_row_order,
+            dim=points.size,
+            inputs=[order, wp.int32(n_vectors), wp.int32(n_scalars)],
+            outputs=[rows],
+            device=device,
+        )
+        order = rows
+    scales = _launch.empty(n, dtype=wp.float64, device=device)
+    _launch.launch(
+        kernel_patches.diagonal_scales,
+        dim=n,
+        inputs=[matrix.offsets, matrix.columns, matrix.values],
+        outputs=[scales],
+        device=device,
+    )
+    members, sizes = _launch.carve(
+        wp.int32, (n_patches * kernel_patches.PATCH_ROWS, n_patches), device
+    )
+    starts, columns = _launch.carve(
+        wp.uint16,
+        (n_patches * (kernel_patches.PATCH_ROWS + 1), n_patches * kernel_patches.PATCH_ENTRIES),
+        device,
+    )
+    values = _launch.empty(
+        n_patches * kernel_patches.PATCH_ENTRIES, dtype=wp.float32, device=device
+    )
+    limit = _PATCH_ROUNDS + math.ceil(_PATCH_ROUNDS_PER_WIDTH * math.sqrt(n_patches))
+    # Slots 0 and 1 count the patches the trial finds slow and hard, slot ``1 + t`` those round
+    # ``t`` left unsettled.
+    counts = _launch.zeros(2 + limit, dtype=wp.int32, device=device)
+    _launch.launch_tiled(
+        kernel_patches.build_patches,
+        dim=(n_patches,),
+        inputs=[order, matrix.offsets, matrix.columns, matrix.values, scales],
+        outputs=[members, sizes, starts, columns, values, counts],
+        block_dim=kernel_patches.PATCH_OWN,
+        device=device,
+    )
+    # In place a patch reads what its neighbours have written so far, which saves rounds but not
+    # the same ones each run: the deterministic setting alternates two iterates.
+    iterates = (solution, _launch.empty_like(solution) if is_deterministic() else solution)
+
+    def launch_round(turn: int) -> None:
+        _launch.launch_tiled(
+            kernel_patches.patch_round_blocks if n_vectors > 0 else kernel_patches.patch_round,
+            dim=(1 if turn == 0 else n_columns, n_patches),
+            inputs=[
+                wp.int32(turn == 0),
+                wp.int32(1 + turn),
+                members,
+                sizes,
+                starts,
+                columns,
+                values,
+                matrix.offsets,
+                matrix.columns,
+                matrix.values,
+                scales,
+                rhs,
+                wp.float64(_PATCH_TOLERANCE),
+                iterates[(turn + 1) % 2],
+            ],
+            outputs=[iterates[turn % 2], counts],
+            block_dim=kernel_patches.PATCH_OWN,
+            device=device,
+        )
+
+    launch_round(0)
+    # Readback: which solve suits the operator is the host's to branch on.
+    slow, hard = read_values(counts, 0, 2)
+    if hard > _PATCH_HARD_SHARE * n_patches:
+        return 0
+    if slow > _PATCH_SLOW_SHARE * n_patches:
+        return None
+    turn = 0
+    batch = _PATCH_FIRST_ROUNDS + math.ceil(math.sqrt(n_patches))
+    fewest, stalled = n_patches * n_columns + 1, 0
+    while turn < limit:
+        for _ in range(min(batch, limit - turn)):
+            turn += 1
+            launch_round(turn)
+        batch = _PATCH_ROUNDS_PER_READ
+        # Readback: the rounds stop when one leaves no patch unsettled, or when they stall.
+        unsettled = read_scalar(counts, 1 + turn)
+        if unsettled == 0:
+            if iterates[turn % 2] is not solution:
+                _launch.copy(solution, iterates[turn % 2])
+            return turn
+        stalled = 0 if unsettled < fewest else stalled + 1
+        fewest = min(fewest, unsettled)
+        if stalled == _PATCH_STALLED_READS:
+            break
+    if iterates[turn % 2] is not solution:
+        _launch.copy(solution, iterates[turn % 2])
+    return None
 
 
 def _could_exceed_budget(n_rows: int, width: int) -> bool:

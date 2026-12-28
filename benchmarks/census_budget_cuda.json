@@ -2090,36 +2090,36 @@
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cuda-1]": {
   "counts": {
-   "launch": 32,
-   "alloc": 20,
-   "memset": 14,
-   "d2d": 2,
-   "d2h": 9,
+   "launch": 70,
+   "alloc": 28,
+   "memset": 16,
+   "d2d": 1,
+   "d2h": 13,
    "scan": 4,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cuda-4096]": {
   "counts": {
-   "launch": 48,
-   "alloc": 35,
-   "memset": 17,
-   "d2d": 3,
+   "launch": 86,
+   "alloc": 43,
+   "memset": 19,
+   "d2d": 2,
    "h2d": 1,
-   "d2h": 12,
+   "d2h": 16,
    "scan": 6,
-   "sort": 4
+   "sort": 5
   }
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cuda-64]": {
   "counts": {
-   "launch": 32,
-   "alloc": 20,
-   "memset": 14,
-   "d2d": 2,
-   "d2h": 9,
+   "launch": 70,
+   "alloc": 28,
+   "memset": 16,
+   "d2d": 1,
+   "d2h": 13,
    "scan": 4,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path_potpourri3d[sphere_med-ordito-cuda-1]": {
@@ -2598,25 +2598,23 @@
  },
  "benchmarks/test_heat.py::test_extend_scalar[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 14,
-   "alloc": 10,
-   "memset": 7,
-   "d2d": 1,
-   "d2h": 6,
+   "launch": 52,
+   "alloc": 18,
+   "memset": 9,
+   "d2h": 11,
    "scan": 1,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_extend_scalar[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 332,
-   "alloc": 40,
-   "memset": 23,
-   "d2d": 1,
-   "d2h": 11,
+   "launch": 333,
+   "alloc": 50,
+   "memset": 27,
+   "d2h": 10,
    "sync": 2,
    "scan": 19,
-   "sort": 19
+   "sort": 20
   }
  },
  "benchmarks/test_heat.py::test_fast_marching_distance[sphere_small-ordito-cuda]": {
@@ -2650,170 +2648,167 @@
  },
  "benchmarks/test_heat.py::test_heat_geodesic[sphere_small-ordito-cuda-full]": {
   "counts": {
-   "launch": 21,
-   "alloc": 10,
-   "memset": 8,
-   "d2d": 2,
-   "d2h": 7,
+   "launch": 38,
+   "alloc": 18,
+   "memset": 10,
+   "d2d": 1,
+   "d2h": 8,
    "scan": 1,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_heat_geodesic_conditioning[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 21,
-   "alloc": 10,
-   "memset": 8,
-   "d2d": 2,
-   "d2h": 7,
+   "launch": 59,
+   "alloc": 18,
+   "memset": 10,
+   "d2d": 1,
+   "d2h": 12,
    "scan": 1,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_heat_geodesic_conditioning[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 542,
-   "alloc": 46,
-   "memset": 29,
-   "d2d": 1,
-   "d2h": 14,
+   "launch": 543,
+   "alloc": 56,
+   "memset": 33,
+   "d2h": 13,
    "sync": 4,
    "scan": 19,
-   "sort": 19
+   "sort": 20
   }
  },
  "benchmarks/test_heat.py::test_heat_geodesic_igl[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 29,
-   "alloc": 14,
-   "memset": 10,
-   "d2d": 3,
-   "d2h": 10,
+   "launch": 85,
+   "alloc": 30,
+   "memset": 14,
+   "d2d": 1,
+   "d2h": 15,
    "scan": 1,
-   "sort": 1
+   "sort": 3
   }
  },
  "benchmarks/test_heat.py::test_heat_geodesic_igl[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 550,
-   "alloc": 50,
-   "memset": 31,
-   "d2d": 2,
-   "d2h": 17,
-   "sync": 4,
-   "scan": 19,
-   "sort": 19
+   "launch": 838,
+   "alloc": 100,
+   "memset": 55,
+   "d2h": 19,
+   "sync": 5,
+   "scan": 37,
+   "sort": 39
   }
  },
  "benchmarks/test_heat.py::test_heat_geodesic_potpourri3d[sphere_small-ordito-cuda-plain]": {
   "counts": {
-   "launch": 21,
-   "alloc": 10,
-   "memset": 8,
-   "d2d": 2,
-   "d2h": 7,
+   "launch": 38,
+   "alloc": 18,
+   "memset": 10,
+   "d2d": 1,
+   "d2h": 8,
    "scan": 1,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_heat_geodesic_potpourri3d[sphere_small-ordito-cuda-robust]": {
   "counts": {
-   "launch": 32,
-   "alloc": 25,
-   "memset": 14,
-   "d2d": 2,
-   "d2h": 9,
+   "launch": 49,
+   "alloc": 33,
+   "memset": 16,
+   "d2d": 1,
+   "d2h": 10,
    "scan": 2,
-   "sort": 3
+   "sort": 4
   }
  },
  "benchmarks/test_heat.py::test_heat_signed_distance[sphere_med-ordito-cuda-band]": {
   "counts": {
-   "launch": 32,
-   "alloc": 28,
-   "memset": 10,
-   "d2d": 2,
-   "d2h": 9,
+   "launch": 60,
+   "alloc": 37,
+   "memset": 12,
+   "d2d": 1,
+   "d2h": 8,
    "scan": 4,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_heat_signed_distance[sphere_med-ordito-cuda-ring]": {
   "counts": {
-   "launch": 32,
-   "alloc": 28,
-   "memset": 10,
-   "d2d": 2,
-   "d2h": 9,
+   "launch": 80,
+   "alloc": 37,
+   "memset": 12,
+   "d2d": 1,
+   "d2h": 13,
    "scan": 4,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_conditioning[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 32,
-   "alloc": 28,
-   "memset": 10,
-   "d2d": 2,
-   "d2h": 8,
+   "launch": 66,
+   "alloc": 37,
+   "memset": 12,
+   "d2d": 1,
+   "d2h": 11,
    "scan": 4,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_conditioning[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 780,
-   "alloc": 90,
-   "memset": 40,
-   "d2d": 1,
-   "d2h": 17,
+   "launch": 782,
+   "alloc": 101,
+   "memset": 44,
+   "d2h": 16,
    "sync": 4,
    "scan": 41,
-   "sort": 38
+   "sort": 39
   }
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_constraint[sphere_med-ordito-cuda-none]": {
   "counts": {
-   "launch": 31,
-   "alloc": 24,
-   "memset": 10,
-   "d2d": 2,
-   "d2h": 9,
+   "launch": 79,
+   "alloc": 33,
+   "memset": 12,
+   "d2d": 1,
+   "d2h": 13,
    "scan": 3,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_constraint[sphere_med-ordito-cuda-zero_set]": {
   "counts": {
-   "launch": 32,
-   "alloc": 28,
-   "memset": 10,
-   "d2d": 2,
-   "d2h": 9,
+   "launch": 80,
+   "alloc": 37,
+   "memset": 12,
+   "d2d": 1,
+   "d2h": 13,
    "scan": 4,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_potpourri3d[sphere_med-ordito-cuda-band]": {
   "counts": {
-   "launch": 29,
-   "alloc": 29,
-   "memset": 13,
-   "d2d": 2,
+   "launch": 70,
+   "alloc": 38,
+   "memset": 15,
+   "d2d": 1,
    "d2h": 9,
    "scan": 4,
-   "sort": 3
+   "sort": 4
   }
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_potpourri3d[sphere_med-ordito-cuda-ring]": {
   "counts": {
-   "launch": 29,
-   "alloc": 29,
-   "memset": 13,
-   "d2d": 2,
-   "d2h": 9,
+   "launch": 102,
+   "alloc": 38,
+   "memset": 15,
+   "d2d": 1,
+   "d2h": 17,
    "scan": 4,
-   "sort": 3
+   "sort": 4
   }
  },
  "benchmarks/test_heat.py::test_heat_solver_diffuse[saddle-ordito-cuda]": {
@@ -2918,63 +2913,60 @@
  },
  "benchmarks/test_heat.py::test_log_map[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 34,
-   "alloc": 28,
-   "memset": 9,
-   "d2d": 2,
+   "launch": 87,
+   "alloc": 37,
+   "memset": 11,
+   "d2d": 1,
    "h2d": 1,
-   "d2h": 7,
+   "d2h": 14,
    "scan": 3,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_log_map[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 882,
-   "alloc": 83,
-   "memset": 41,
-   "d2d": 1,
+   "launch": 884,
+   "alloc": 94,
+   "memset": 45,
    "h2d": 1,
-   "d2h": 18,
+   "d2h": 17,
    "sync": 6,
    "scan": 27,
-   "sort": 24
+   "sort": 25
   }
  },
  "benchmarks/test_heat.py::test_log_map_potpourri3d[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 34,
-   "alloc": 28,
-   "memset": 8,
-   "d2d": 2,
+   "launch": 81,
+   "alloc": 37,
+   "memset": 10,
+   "d2d": 1,
    "h2d": 1,
-   "d2h": 8,
+   "d2h": 12,
    "scan": 3,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_log_map_potpourri3d[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 788,
-   "alloc": 89,
-   "memset": 38,
-   "d2d": 1,
+   "launch": 790,
+   "alloc": 100,
+   "memset": 42,
    "h2d": 1,
-   "d2h": 16,
+   "d2h": 14,
    "sync": 4,
    "scan": 40,
-   "sort": 38
+   "sort": 39
   }
  },
  "benchmarks/test_heat.py::test_point_cloud_extend_scalar[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 32,
-   "alloc": 37,
-   "memset": 14,
-   "d2d": 1,
-   "d2h": 10,
+   "launch": 49,
+   "alloc": 45,
+   "memset": 16,
+   "d2h": 11,
    "scan": 3,
-   "sort": 4
+   "sort": 5
   }
  },
  "benchmarks/test_heat.py::test_point_cloud_heat_distance[sphere_small-ordito-cuda-amortized]": {
@@ -2988,24 +2980,24 @@
  },
  "benchmarks/test_heat.py::test_point_cloud_heat_distance[sphere_small-ordito-cuda-full]": {
   "counts": {
-   "launch": 39,
-   "alloc": 37,
-   "memset": 15,
-   "d2d": 2,
-   "d2h": 11,
+   "launch": 56,
+   "alloc": 45,
+   "memset": 17,
+   "d2d": 1,
+   "d2h": 12,
    "scan": 3,
-   "sort": 4
+   "sort": 5
   }
  },
  "benchmarks/test_heat.py::test_point_cloud_heat_signed_distance[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 42,
-   "alloc": 46,
-   "memset": 17,
-   "d2d": 2,
-   "d2h": 11,
+   "launch": 61,
+   "alloc": 55,
+   "memset": 19,
+   "d2d": 1,
+   "d2h": 12,
    "scan": 4,
-   "sort": 4
+   "sort": 5
   }
  },
  "benchmarks/test_heat.py::test_point_cloud_heat_solver[sphere_small-ordito-cuda]": {
@@ -3019,25 +3011,24 @@
  },
  "benchmarks/test_heat.py::test_point_cloud_log_map[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 42,
-   "alloc": 40,
-   "memset": 15,
-   "d2d": 2,
-   "d2h": 11,
+   "launch": 59,
+   "alloc": 48,
+   "memset": 17,
+   "d2d": 1,
+   "d2h": 12,
    "scan": 3,
-   "sort": 4
+   "sort": 5
   }
  },
  "benchmarks/test_heat.py::test_point_cloud_transport_tangent_vectors[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 35,
-   "alloc": 45,
-   "memset": 13,
-   "d2d": 1,
+   "launch": 56,
+   "alloc": 54,
+   "memset": 15,
    "h2d": 1,
-   "d2h": 9,
+   "d2h": 10,
    "scan": 3,
-   "sort": 4
+   "sort": 5
   }
  },
  "benchmarks/test_heat.py::test_tangent_to_world[sphere_small-ordito-cuda]": {
@@ -3057,14 +3048,13 @@
  },
  "benchmarks/test_heat.py::test_transport_tangent_vectors[saddle-ordito-cuda-full]": {
   "counts": {
-   "launch": 26,
-   "alloc": 28,
-   "memset": 7,
-   "d2d": 1,
+   "launch": 77,
+   "alloc": 37,
+   "memset": 9,
    "h2d": 1,
-   "d2h": 7,
+   "d2h": 12,
    "scan": 3,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_transport_tangent_vectors[saddle_graded-ordito-cuda-amortized]": {
@@ -3078,27 +3068,25 @@
  },
  "benchmarks/test_heat.py::test_transport_tangent_vectors[saddle_graded-ordito-cuda-full]": {
   "counts": {
-   "launch": 675,
-   "alloc": 77,
-   "memset": 34,
-   "d2d": 1,
+   "launch": 677,
+   "alloc": 88,
+   "memset": 38,
    "h2d": 1,
-   "d2h": 16,
+   "d2h": 14,
    "sync": 4,
    "scan": 27,
-   "sort": 24
+   "sort": 25
   }
  },
  "benchmarks/test_heat.py::test_transport_tangent_vectors_scale[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 26,
-   "alloc": 28,
-   "memset": 7,
-   "d2d": 1,
+   "launch": 47,
+   "alloc": 37,
+   "memset": 9,
    "h2d": 1,
-   "d2h": 6,
+   "d2h": 7,
    "scan": 3,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_heat.py::test_vector_heat_operators[sphere_small-ordito-cuda]": {
