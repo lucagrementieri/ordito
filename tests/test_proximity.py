@@ -1934,10 +1934,9 @@ def test_supplied_mesh_gives_the_same_answer(
     """
     Ordito against ordito: ``mesh=`` is an optimization, so it changes no distance.
 
-    ``signed_distance_on_mesh`` queries the same BVH over the same buffers either way, so there the
-    two are asserted bit for bit. A few closest points are searched without a ``wp.Mesh`` on CUDA,
-    in another tree, so of several faces equally near the two calls may name different ones: the
-    distances agree to rounding and each face is at its distance.
+    A few points are searched without a ``wp.Mesh`` on CUDA, in another tree, so of several faces
+    equally near the two calls may name different ones: the distances agree to rounding and each
+    face is at its distance.
     """
     _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     rng = np.random.default_rng(21)
@@ -1953,12 +1952,54 @@ def test_supplied_mesh_gives_the_same_answer(
         offsets_np = np.linalg.norm(closest.numpy() - points_wp.numpy(), axis=1)
         assert np.allclose(offsets_np, distance.numpy(), rtol=1e-6, atol=1e-6)
 
-    assert np.array_equal(
-        od.proximity.signed_distance_on_mesh(mesh_wp.points, mesh_wp.indices, points_wp).numpy(),
-        od.proximity.signed_distance_on_mesh(
-            mesh_wp.points, mesh_wp.indices, points_wp, mesh=prebuilt_wp
-        ).numpy(),
+
+@pytest.mark.parametrize("sign_mode", ["parity", "pseudonormal"])
+@pytest.mark.parametrize(
+    "mesh_name", ["sphere_irregular_hollow", "torus_irregular", "torus_irregular_holes", "fine"]
+)
+def test_supplied_mesh_gives_the_same_signed_distance(
+    request: pytest.FixtureRequest,
+    device: str,
+    mesh_name: str,
+    sign_mode: Literal["parity", "pseudonormal"],
+) -> None:
+    """
+    Ordito against ordito: ``mesh=`` changes no signed distance past rounding, and no sign.
+
+    A few points are searched and signed in runs of faces on CUDA (``signed_distance_in_runs``),
+    against the ``wp.Mesh`` walks whose answers the references above check. Half the points are near
+    the surface, where a lost crossing or a missing face of a vertex's fan turns a sign. ``fine``
+    has 81 920 faces, enough for two levels of runs above the first.
+    """
+    if mesh_name == "fine":
+        vertices_wp, faces_wp = od.creation.icosphere(6, device=device)
+    else:
+        mesh_wp = request.getfixturevalue(mesh_name)[1]
+        vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    vertices_np = vertices_wp.numpy()
+    rng = np.random.default_rng(22)
+    lower_np, upper_np = vertices_np.min(axis=0), vertices_np.max(axis=0)
+    scale = float(np.linalg.norm(upper_np - lower_np))
+    near_np = vertices_np[rng.integers(0, len(vertices_np), 2000)]
+    points_np = np.concatenate(
+        [
+            near_np + rng.normal(scale=0.01 * scale, size=near_np.shape),
+            rng.uniform(lower_np, upper_np, (2000, 3)),
+        ]
     )
+    points_wp = points_to_warp(points_np, device)
+    prebuilt_wp = wp.Mesh(points=vertices_wp, indices=faces_wp)
+    rebuilt_np, supplied_np = (
+        od.proximity.signed_distance_on_mesh(
+            vertices_wp, faces_wp, points_wp, sign_mode=sign_mode, mesh=mesh
+        ).numpy()
+        for mesh in (None, prebuilt_wp)
+    )
+    assert np.allclose(np.abs(rebuilt_np), np.abs(supplied_np), rtol=1e-5, atol=1e-6 * scale)
+    clear = np.abs(supplied_np) > 1e-5 * scale
+    assert clear.mean() > 0.99
+    assert 0 < (supplied_np[clear] < 0.0).sum() < clear.sum()
+    assert np.array_equal(rebuilt_np[clear] < 0.0, supplied_np[clear] < 0.0)
 
 
 @pytest.mark.parametrize("mesh_name", ["saddle_graded"])

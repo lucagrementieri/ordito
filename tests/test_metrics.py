@@ -187,7 +187,8 @@ def test_chamfer_distances_do_not_depend_on_the_search_order(
     The searches answer each query on its own, so the order ``_common.search_order`` hands them
     (here forced by dropping its gates, on queries scattered by construction: a sampled cloud and
     a scrambled mesh) must change no bit, in either direction or in the one-launch pair forms; nor
-    must the seeds a large mesh-to-mesh or cloud-to-mesh search bounds its queries by. The
+    must the seeds a large mesh-to-mesh or cloud-to-mesh search bounds its queries by. A search by
+    runs of faces (``_common.searches_face_runs``) agrees with the trees' to rounding. The
     index-order results carry the library comparisons above; the spy asserts the ordered arm ran.
     """
     sphere_tm, sphere_wp = sphere_irregular
@@ -219,7 +220,12 @@ def test_chamfer_distances_do_not_depend_on_the_search_order(
         arrays = (result,) if isinstance(result, wp.array) else result
         return [array.numpy() for array in cast("tuple[wp.array[wp.float32], ...]", arrays)]
 
+    in_runs = distances()
+    # A mesh this small is searched by runs of its faces on CUDA; the orders are the trees'.
+    monkeypatch.setattr(od.metrics, "searches_face_runs", lambda *_args: False)
     index_order = distances()
+    for runs_np, index_np in zip(in_runs, index_order, strict=True):
+        assert np.allclose(runs_np, index_np, rtol=0.0, atol=1e-6)
     orders: list[int] = []
     space_filling_order = _common.space_filling_order
 

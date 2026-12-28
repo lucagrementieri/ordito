@@ -5267,37 +5267,44 @@
  },
  "benchmarks/test_metrics.py::test_chamfer_mesh_to_mesh[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 3,
-   "d2h": 1
+   "launch": 10,
+   "alloc": 11,
+   "memset": 4,
+   "d2h": 1,
+   "sort": 2
   }
  },
  "benchmarks/test_metrics.py::test_chamfer_mesh_to_mesh_loss[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 3,
-   "memset": 5
+   "launch": 12,
+   "alloc": 11,
+   "memset": 9,
+   "sort": 2
   }
  },
  "benchmarks/test_metrics.py::test_chamfer_points_to_mesh[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 3,
-   "d2h": 1
+   "launch": 7,
+   "alloc": 7,
+   "memset": 2,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_metrics.py::test_chamfer_points_to_mesh_loss[sphere_small-ordito-cuda-oneway]": {
   "counts": {
-   "launch": 3,
-   "alloc": 3,
-   "memset": 5
+   "launch": 6,
+   "alloc": 7,
+   "memset": 7,
+   "sort": 1
   }
  },
  "benchmarks/test_metrics.py::test_chamfer_points_to_mesh_loss[sphere_small-ordito-cuda-symmetric]": {
   "counts": {
-   "launch": 5,
-   "alloc": 3,
-   "memset": 5
+   "launch": 9,
+   "alloc": 7,
+   "memset": 7,
+   "sort": 1
   }
  },
  "benchmarks/test_metrics.py::test_chamfer_points_to_points[sphere_small-ordito-cuda-oneway]": {
@@ -5337,18 +5344,20 @@
  },
  "benchmarks/test_metrics.py::test_hausdorff_mesh_to_mesh[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "launch": 9,
+   "alloc": 12,
+   "memset": 5,
+   "d2h": 1,
+   "sort": 2
   }
  },
  "benchmarks/test_metrics.py::test_hausdorff_points_to_mesh[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "launch": 6,
+   "alloc": 8,
+   "memset": 3,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_metrics.py::test_hausdorff_points_to_points[sphere_small-ordito-cuda]": {
@@ -7080,8 +7089,10 @@
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh[sphere_small-ordito-cuda-pseudonormal]": {
   "counts": {
-   "launch": 1,
-   "alloc": 1
+   "launch": 4,
+   "alloc": 5,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh[sphere_small-ordito-cuda-winding]": {

@@ -22,6 +22,14 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `metrics.chamfer_points_to_mesh`, `chamfer_mesh_to_mesh`, `hausdorff_points_to_mesh`,
+  `hausdorff_mesh_to_mesh` and the losses over a mesh, without `mesh=`, take a sixth to nine tenths
+  of the time on a CUDA device for up to a few tens of thousands of points a side. The values are
+  the same to `float32` rounding.
+- `proximity.signed_distance_on_mesh` without `mesh=` takes a seventh to three quarters of the time
+  on a CUDA device for up to a few thousand points, or one to a hundred faces of a large mesh, and
+  `sign_mode="pseudonormal"` for up to a few tens of thousands. The distances are the same to
+  `float32` rounding.
 - `proximity.closest_point_on_mesh` without `mesh=` takes a seventh to three quarters of the time on
   a CUDA device for up to a few tens of thousands of points, or one to four faces of a large mesh.
   The distances are the same to `float32` rounding; of several faces equally near a point, such as

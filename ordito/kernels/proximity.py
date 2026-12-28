@@ -15,6 +15,7 @@ from ordito.kernels.array import (
     morton_frame,
     ordered_item,
     point_curve_code,
+    popcount32,
     to_vec3,
     to_vec3d,
     walk_item,
@@ -52,6 +53,7 @@ from ordito.kernels.reduce import (
     minmax_vec3_chunk,
     thread_fence,
     warp_ballot,
+    warp_lanes_sum_float32,
     warp_lowest_lane,
     warp_min,
 )
@@ -623,6 +625,14 @@ def warp_lane_of_min(value: wp.float32) -> tuple[wp.float32, wp.int32]:
 
 
 @wp.func
+def is_skipped_sliver(a: wp.vec3, b: wp.vec3, c: wp.vec3) -> wp.bool:
+    # Whether ``wp.mesh_query_point_no_sign`` passes over triangle ``abc``: its closest point is not
+    # to be trusted in ``float32``. A face of no area is one (``0 / 0`` compares false).
+    edges_sq = wp.length_sq(b - a) + wp.length_sq(c - a) + wp.length_sq(c - b)
+    return not wp.length(wp.cross(b - a, c - a)) / edges_sq >= wp.float32(1e-6)
+
+
+@wp.func
 def weighted_corner_sum(a: wp.vec3, b: wp.vec3, c: wp.vec3, w: wp.vec2) -> wp.vec3:
     # ``mesh_eval_position``'s sum.
     return w[0] * a + w[1] * b + (wp.float32(1.0) - w[0] - w[1]) * c
@@ -643,7 +653,8 @@ def closest_face_in_runs(
     # calls it for one ``p`` (CUDA only). Depth first, the nearest box of a node first: a lane
     # holds the squared gap from ``p`` to its own child of every node on the path (infinite once
     # visited), so the path is all the stack there is. Of faces at one distance the first visited
-    # stands, the same one every run.
+    # stands, the same one every run. Slivers are passed over as ``wp.mesh_query_point_no_sign``
+    # does.
     n_faces = faces.shape[0] // 3
     firsts, counts, top = face_run_levels(n_faces)
     gaps = RunGaps()
@@ -673,8 +684,9 @@ def closest_face_in_runs(
             distance_sq = FLOAT32_INF_CONSTANT + wp.float32(0.0)
             if slot < n_faces:
                 a, b, c = kernel_triangles.face_vertices(vertices, faces, ordered_item(order, slot))
-                w = closest_point_weights(a, b, c, p)
-                distance_sq = wp.length_sq(weighted_corner_sum(a, b, c, w) - p)
+                if not is_skipped_sliver(a, b, c):
+                    w = closest_point_weights(a, b, c, p)
+                    distance_sq = wp.length_sq(weighted_corner_sum(a, b, c, w) - p)
             nearest, nearest_lane = warp_lane_of_min(distance_sq)
             if nearest < best:
                 best = nearest
@@ -701,12 +713,13 @@ def closest_point_in_runs(
     uppers: wp.array[wp.vec3],
     points: wp.array[wp.vec3],
     max_dist: wp.float32,
-    out_closest: wp.array[wp.vec3],
     out_distance: wp.array[wp.float32],
     out_face: wp.array[wp.int32],
+    out_closest: wp.array[wp.vec3],
     out_barycentric: wp.array[wp.vec3],
 ) -> None:
     # ``closest_point_on_mesh`` over ``face_run_boxes``' tree, a warp a point (CUDA only).
+    # ``out_closest`` and ``out_barycentric`` are written only when they hold a row per point.
     tid = wp.int32(wp.tid())
     lane = tid % RUN_FACES
     i = tid // RUN_FACES
@@ -723,9 +736,10 @@ def closest_point_in_runs(
         closest = weighted_corner_sum(a, b, c, w)
         distance = wp.length(p - closest)
         weights = wp.vec3(w[0], w[1], wp.float32(1.0) - w[0] - w[1])
-    out_closest[i] = closest
     out_distance[i] = distance
     out_face[i] = face
+    if out_closest.shape[0] > 0:
+        out_closest[i] = closest
     if out_barycentric.shape[0] > 0:
         out_barycentric[i] = weights
 
@@ -1449,11 +1463,7 @@ def signed_distance_from_query(
 # expression over the same ``rand_init(42)`` stream, so every ray it casts is Warp's; the rays it
 # skips could not change the vote. Native because the three ``randf`` draws of a direction are one
 # C++ expression, whose argument order a Python spelling would not reproduce.
-_INSIDE_PARITY_VOTE = """
-uint32_t rand_state = wp::rand_init(42);
-int vote = 0;
-for (int i = 0; i < n_sample; ++i) {
-    wp::vec3 dir;
+_PARITY_DIRECTION = """
     do {
         dir = wp::vec3(1.f, 1.f, 1.f)
             + wp::vec3(
@@ -1462,13 +1472,20 @@ for (int i = 0; i < n_sample; ++i) {
                   wp::randf(rand_state, -perturbation_scale, perturbation_scale)
               );
     } while (wp::length_sq(dir) < 1e-8f);
+"""
+_INSIDE_PARITY_VOTE = f"""
+uint32_t rand_state = wp::rand_init(42);
+int vote = 0;
+for (int i = 0; i < n_sample; ++i) {{
+    wp::vec3 dir;
+{_PARITY_DIRECTION}
     if (wp::mesh_query_ray_count_intersections(mesh_id, point, dir) % 2)
         vote++;
     if (vote * 2 >= n_sample)
         return true;
     if ((vote + n_sample - 1 - i) * 2 < n_sample)
         return false;
-}
+}}
 return vote * 2 >= n_sample;
 """
 
@@ -1477,6 +1494,155 @@ return vote * 2 >= n_sample;
 def inside_parity_vote(
     mesh_id: wp.uint64, point: wp.vec3, n_sample: wp.int32, perturbation_scale: wp.float32
 ) -> wp.bool: ...
+
+
+# The direction of that vote's ray ``sample``.
+@wp.func_native(f"""
+uint32_t rand_state = wp::rand_init(42);
+wp::vec3 dir;
+for (int i = 0; i <= sample; ++i) {{
+{_PARITY_DIRECTION}
+}}
+return dir;
+""")
+def parity_direction(sample: wp.int32, perturbation_scale: wp.float32) -> wp.vec3: ...
+
+
+# Whether the ray from ``p`` along ``dir`` crosses triangle ``abc``, as
+# ``wp.mesh_query_ray_count_intersections`` counts it.
+@wp.func_native("""
+float t, u, v, sign;
+wp::vec3* const normal = nullptr;
+return wp::intersect_ray_tri_woop(p, direction, a, b, c, t, u, v, sign, normal) && t >= 0.f;
+""")
+def ray_crosses_triangle(
+    p: wp.vec3, direction: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3
+) -> wp.bool: ...
+
+
+# Whether it meets a box, as that count tests a node.
+@wp.func_native("""
+float t;
+const wp::vec3 rcp_dir(1.f / direction[0], 1.f / direction[1], 1.f / direction[2]);
+return wp::intersect_ray_aabb_robust(p, direction, rcp_dir, lower, upper, t);
+""")
+def ray_meets_box(p: wp.vec3, direction: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> wp.bool: ...
+
+
+@wp.func
+def boxes_meet(a_lower: wp.vec3, a_upper: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> wp.bool:
+    return wp.min(a_upper - lower) >= wp.float32(0.0) and wp.min(upper - a_lower) >= wp.float32(0.0)
+
+
+@wp.func
+def run_box_ballot(
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    first: wp.int32,
+    count: wp.int32,
+    slot: wp.int32,
+    meets: wp.Function,
+    q0: wp.vec3,
+    q1: wp.vec3,
+) -> wp.int32:
+    # The lanes whose box ``slot`` of a level of ``count`` is there and ``meets(q0, q1, box)``.
+    hit = wp.bool(False)
+    if slot < count:
+        hit = meets(q0, q1, lowers[first + slot], uppers[first + slot])
+    return warp_ballot(-1, wp.where(hit, 1, 0))
+
+
+@wp.func
+def next_run_met(
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    firsts: RunLevels,
+    counts: RunLevels,
+    lane: wp.int32,
+    meets: wp.Function,
+    q0: wp.vec3,
+    q1: wp.vec3,
+    top: wp.int32,
+    level: wp.ref[wp.int32],
+    masks: wp.ref[RunLevels],
+    nodes: wp.ref[RunLevels],
+) -> wp.int32:
+    # The next run of faces whose box ``meets`` the query ``(q0, q1)``, to every lane of a warp
+    # walking ``face_run_boxes``' tree together, or -1 past the last. The walk is depth first, a
+    # node's children still to visit a bit each in ``masks``; the caller starts it at ``level``
+    # ``top`` with ``masks[top]`` that level's ``run_box_ballot`` and ``nodes[top]`` 0.
+    while level <= top:
+        mask = masks[level]
+        if mask == 0:
+            level += 1
+            continue
+        child = RUN_FACES * nodes[level] + warp_lowest_lane(mask)
+        masks[level] = mask & (mask - 1)
+        if level == 0:
+            return child
+        level -= 1
+        nodes[level] = child
+        masks[level] = run_box_ballot(
+            lowers, uppers, firsts[level], counts[level], RUN_FACES * child + lane, meets, q0, q1
+        )
+    return wp.int32(-1)
+
+
+@wp.func
+def inside_parity_vote_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lane: wp.int32,
+    p: wp.vec3,
+    n_sample: wp.int32,
+    perturbation_scale: wp.float32,
+) -> wp.bool:
+    # ``inside_parity_vote`` over ``face_run_boxes``' tree, to every lane of a warp casting each ray
+    # together: the same rays, tests and early end, so the same vote.
+    n_faces = faces.shape[0] // 3
+    firsts, counts, top = face_run_levels(n_faces)
+    vote = wp.int32(0)
+    for sample in range(n_sample):
+        direction = parity_direction(sample, perturbation_scale)
+        masks = RunLevels()
+        nodes = RunLevels()
+        level = top + 0
+        masks[level] = run_box_ballot(
+            lowers, uppers, firsts[level], counts[level], lane, ray_meets_box, p, direction
+        )
+        crossings = wp.int32(0)
+        while True:
+            run = next_run_met(
+                lowers,
+                uppers,
+                firsts,
+                counts,
+                lane,
+                ray_meets_box,
+                p,
+                direction,
+                top,
+                level,
+                masks,
+                nodes,
+            )
+            if run < 0:
+                break
+            slot = RUN_FACES * run + lane
+            crosses = wp.bool(False)
+            if slot < n_faces:
+                a, b, c = kernel_triangles.face_vertices(vertices, faces, ordered_item(order, slot))
+                crosses = ray_crosses_triangle(p, direction, a, b, c)
+            crossings += popcount32(wp.uint32(warp_ballot(-1, wp.where(crosses, 1, 0))))
+        vote += crossings % 2
+        if vote * 2 >= n_sample:
+            return True
+        if (vote + n_sample - 1 - sample) * 2 < n_sample:
+            return False
+    return vote * 2 >= n_sample
 
 
 @wp.func
@@ -1521,6 +1687,38 @@ def signed_distance_on_mesh(
     out_distance[i] = signed_distance_parity(
         mesh_id, points[i], max_dist, n_sample, perturbation_scale
     )
+
+
+@wp.kernel(enable_backward=False)
+def signed_distance_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    n_sample: wp.int32,
+    perturbation_scale: wp.float32,
+    out_distance: wp.array[wp.float32],
+) -> None:
+    # ``signed_distance_on_mesh`` over ``face_run_boxes``' tree, a warp a point (CUDA only).
+    tid = wp.int32(wp.tid())
+    lane = tid % RUN_FACES
+    i = tid // RUN_FACES
+    p = points[i]
+    face = closest_face_in_runs(vertices, faces, order, lowers, uppers, lane, p, max_dist)
+    distance = max_dist
+    if face >= 0:
+        a, b, c = kernel_triangles.face_vertices(vertices, faces, face)
+        distance = wp.length(p - weighted_corner_sum(a, b, c, closest_point_weights(a, b, c, p)))
+        if distance > TOLERANCE_MERGE_CONSTANT:
+            if inside_parity_vote_in_runs(
+                vertices, faces, order, lowers, uppers, lane, p, n_sample, perturbation_scale
+            ):
+                distance = -distance
+    if lane == 0:
+        out_distance[i] = distance
 
 
 # The lattice kernels' sampling parameters, ``signed_distance_on_mesh``'s defaults, so a lattice
@@ -1693,6 +1891,47 @@ PSEUDONORMAL_FEATURE_WEIGHT = wp.float32(1.0e-6)
 
 
 @wp.func
+def closest_feature(weights: wp.vec3) -> tuple[wp.int32, wp.int32]:
+    # The feature of a face its closest point lies on, given that point's corner weights: the two
+    # corners of an edge, one corner twice for a vertex, -1 twice for the face's inside.
+    zero0 = weights[0] <= PSEUDONORMAL_FEATURE_WEIGHT
+    zero1 = weights[1] <= PSEUDONORMAL_FEATURE_WEIGHT
+    zero2 = weights[2] <= PSEUDONORMAL_FEATURE_WEIGHT
+    n_zero = wp.where(zero0, 1, 0) + wp.where(zero1, 1, 0) + wp.where(zero2, 1, 0)
+    if n_zero == 0:
+        return -1, -1
+    if n_zero >= 2:
+        corner = wp.where(zero0, wp.where(zero1, 2, 1), 0)
+        return corner, corner
+    missing = wp.where(zero0, 0, wp.where(zero1, 1, 2))
+    return (missing + 1) % 3, (missing + 2) % 3
+
+
+@wp.func
+def feature_normal_term(
+    q0: wp.vec3, q1: wp.vec3, q2: wp.vec3, point_a: wp.vec3, point_b: wp.vec3, is_vertex: wp.bool
+) -> wp.vec3:
+    # What face ``(q0, q1, q2)`` adds to the pseudonormal of the feature from ``point_a`` to
+    # ``point_b``: its unit normal, times its angle there at a vertex, or zero when its corners do
+    # not include both.
+    a0 = vec3_equal(q0, point_a)
+    a1 = vec3_equal(q1, point_a)
+    a2 = vec3_equal(q2, point_a)
+    has_b = vec3_equal(q0, point_b) or vec3_equal(q1, point_b) or vec3_equal(q2, point_b)
+    if not ((a0 or a1 or a2) and has_b):
+        return wp.vec3(0.0, 0.0, 0.0)
+    unit = wp.normalize(triangle_area_vector(q0, q1, q2))
+    weight = wp.float32(1.0)
+    if is_vertex:
+        # The face's angle at the shared vertex, between its two edges leaving it.
+        at = wp.where(a0, q0, wp.where(a1, q1, q2))
+        ahead = wp.where(a0, q1, wp.where(a1, q2, q0))
+        behind = wp.where(a0, q2, wp.where(a1, q0, q1))
+        weight = vector_angle(ahead - at, behind - at)
+    return weight * unit
+
+
+@wp.func
 def closest_feature_pseudonormal(mesh_id: wp.uint64, face: wp.int32, weights: wp.vec3) -> wp.vec3:
     # The angle-weighted pseudonormal (Baerentzen & Aanaes 2005) of the feature of ``face`` its
     # closest point lies on, given that point's corner weights: the face's own unit normal inside
@@ -1709,11 +1948,8 @@ def closest_feature_pseudonormal(mesh_id: wp.uint64, face: wp.int32, weights: wp
     # and signs by half a pseudonormal. A non-manifold edge sums all its faces, a boundary edge or
     # vertex only those it has, and no precomputed adjacency is needed.
     corner = face * 3
-    zero0 = weights[0] <= PSEUDONORMAL_FEATURE_WEIGHT
-    zero1 = weights[1] <= PSEUDONORMAL_FEATURE_WEIGHT
-    zero2 = weights[2] <= PSEUDONORMAL_FEATURE_WEIGHT
-    n_zero = wp.where(zero0, 1, 0) + wp.where(zero1, 1, 0) + wp.where(zero2, 1, 0)
-    if n_zero == 0:
+    first, second = closest_feature(weights)
+    if first < 0:
         return wp.normalize(
             triangle_area_vector(
                 wp.mesh_get_point(mesh_id, corner),
@@ -1721,19 +1957,8 @@ def closest_feature_pseudonormal(mesh_id: wp.uint64, face: wp.int32, weights: wp
                 wp.mesh_get_point(mesh_id, corner + 2),
             )
         )
-    # The feature's two corners of ``face``: the edge's ends, or the vertex twice.
-    first = wp.int32(0)
-    second = wp.int32(0)
-    if n_zero >= 2:
-        first = wp.where(zero0, wp.where(zero1, 2, 1), 0)
-        second = first
-    else:
-        missing = wp.where(zero0, 0, wp.where(zero1, 1, 2))
-        first = (missing + 1) % 3
-        second = (missing + 2) % 3
     point_a = wp.mesh_get_point(mesh_id, corner + first)
     point_b = wp.mesh_get_point(mesh_id, corner + second)
-    is_vertex = first == second
     normal = wp.vec3(0.0, 0.0, 0.0)
     query = wp.mesh_query_aabb(mesh_id, wp.min(point_a, point_b), wp.max(point_a, point_b))
     other = wp.int32(0)
@@ -1742,20 +1967,7 @@ def closest_feature_pseudonormal(mesh_id: wp.uint64, face: wp.int32, weights: wp
         q0 = wp.mesh_get_point(mesh_id, base)
         q1 = wp.mesh_get_point(mesh_id, base + 1)
         q2 = wp.mesh_get_point(mesh_id, base + 2)
-        a0 = vec3_equal(q0, point_a)
-        a1 = vec3_equal(q1, point_a)
-        a2 = vec3_equal(q2, point_a)
-        has_b = vec3_equal(q0, point_b) or vec3_equal(q1, point_b) or vec3_equal(q2, point_b)
-        if (a0 or a1 or a2) and has_b:
-            unit = wp.normalize(triangle_area_vector(q0, q1, q2))
-            weight = wp.float32(1.0)
-            if is_vertex:
-                # The face's angle at the shared vertex, between its two edges leaving it.
-                at = wp.where(a0, q0, wp.where(a1, q1, q2))
-                ahead = wp.where(a0, q1, wp.where(a1, q2, q0))
-                behind = wp.where(a0, q2, wp.where(a1, q0, q1))
-                weight = vector_angle(ahead - at, behind - at)
-            normal = normal + weight * unit
+        normal = normal + feature_normal_term(q0, q1, q2, point_a, point_b, first == second)
     return normal
 
 
@@ -1789,6 +2001,93 @@ def signed_distance_on_mesh_pseudonormal(
             if wp.dot(p - closest, normal) < wp.float32(0.0):
                 distance = -distance
     out_distance[i] = distance
+
+
+@wp.func
+def closest_feature_pseudonormal_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lane: wp.int32,
+    face: wp.int32,
+    weights: wp.vec3,
+) -> wp.vec3:
+    # ``closest_feature_pseudonormal`` over ``face_run_boxes``' tree, to every lane of a warp.
+    a, b, c = kernel_triangles.face_vertices(vertices, faces, face)
+    first, second = closest_feature(weights)
+    if first < 0:
+        return wp.normalize(triangle_area_vector(a, b, c))
+    point_a = wp.where(first == 0, a, wp.where(first == 1, b, c))
+    point_b = wp.where(second == 0, a, wp.where(second == 1, b, c))
+    lower = wp.min(point_a, point_b)
+    upper = wp.max(point_a, point_b)
+    n_faces = faces.shape[0] // 3
+    firsts, counts, top = face_run_levels(n_faces)
+    masks = RunLevels()
+    nodes = RunLevels()
+    level = top + 0
+    masks[level] = run_box_ballot(
+        lowers, uppers, firsts[level], counts[level], lane, boxes_meet, lower, upper
+    )
+    normal = wp.vec3(0.0, 0.0, 0.0)
+    while True:
+        run = next_run_met(
+            lowers, uppers, firsts, counts, lane, boxes_meet, lower, upper, top, level, masks, nodes
+        )
+        if run < 0:
+            break
+        slot = RUN_FACES * run + lane
+        if slot < n_faces:
+            q0, q1, q2 = kernel_triangles.face_vertices(vertices, faces, ordered_item(order, slot))
+            normal = normal + feature_normal_term(q0, q1, q2, point_a, point_b, first == second)
+    return wp.vec3(
+        warp_lanes_sum_float32(-1, normal[0]),
+        warp_lanes_sum_float32(-1, normal[1]),
+        warp_lanes_sum_float32(-1, normal[2]),
+    )
+
+
+@wp.kernel(enable_backward=False)
+def signed_distance_in_runs_pseudonormal(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    out_distance: wp.array[wp.float32],
+) -> None:
+    # ``signed_distance_on_mesh_pseudonormal`` over ``face_run_boxes``' tree, a warp a point (CUDA
+    # only).
+    tid = wp.int32(wp.tid())
+    lane = tid % RUN_FACES
+    i = tid // RUN_FACES
+    p = points[i]
+    face = closest_face_in_runs(vertices, faces, order, lowers, uppers, lane, p, max_dist)
+    distance = max_dist
+    if face >= 0:
+        a, b, c = kernel_triangles.face_vertices(vertices, faces, face)
+        w = closest_point_weights(a, b, c, p)
+        offset = p - weighted_corner_sum(a, b, c, w)
+        distance = wp.length(offset)
+        if distance > TOLERANCE_MERGE_CONSTANT:
+            normal = closest_feature_pseudonormal_in_runs(
+                vertices,
+                faces,
+                order,
+                lowers,
+                uppers,
+                lane,
+                face,
+                wp.vec3(w[0], w[1], wp.float32(1.0) - w[0] - w[1]),
+            )
+            if wp.dot(offset, normal) < wp.float32(0.0):
+                distance = -distance
+    if lane == 0:
+        out_distance[i] = distance
 
 
 def signed_distance_lattice_kernel(sign_mode: str) -> wp.Kernel:

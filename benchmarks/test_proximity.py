@@ -834,7 +834,9 @@ def test_mesh_to_mesh_distance(bench_case: BenchCase, offset: float) -> None:
     meshlib's ``findDistance`` is a BVH-versus-BVH descent with a running bound -- pruning with
     information this two-phase form only has once the second phase starts -- and it is
     multi-threaded. So this is the row where a sequential-pruning algorithm is expected to compete
-    well against a wavefront. Both rows build their own acceleration structure inside the callable.
+    well against a wavefront. It also keeps both trees on its meshes after the first call (4.4 ms
+    on ``bunny`` with the builds, 0.44 ms after it), so its row times the descent alone, where
+    ordito's holds the build of its tree.
 
     Two things to read off the rows. They are **nearly flat in the face count up to about a
     million**, so over that range the cost is the candidate count and not the mesh;

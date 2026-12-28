@@ -1376,6 +1376,128 @@ def closest_face_seeds(
     return seeds
 
 
+# The most queries of a mesh with no tree yet that search ``kernels/proximity.face_run_boxes``' tree
+# on CUDA rather than build a ``wp.Mesh``: this many, or one to so many faces.
+#
+# 2026-12-28, RTX 5090, the call new/old by the query count (1, 10 000, 100 000, 1 M), queries a
+# tenth of the diagonal off the surface: 5 k faces 0.63, 0.33, 0.20, 0.43x, 82 k 0.51, 0.22 (5.2 ->
+# 1.1 ms), 0.19, 0.16x, ``dragon`` 0.21, 0.21, 0.39, 0.79x, ``lucy`` 0.14, 0.13 (58 -> 7.4 ms),
+# 0.18, 0.52x. Queries 1e-3 of the diagonal off, whose walks are short in either tree: 0.61, 0.66,
+# 1.5, 6.3x at 5 k faces, 0.69, 0.79, 1.5, 5.1x at 82 k, 0.26, 0.25, 0.53, 2.2x on ``dragon``, 0.14,
+# 0.14, 0.18, 0.49x on ``lucy``. The gate is where the second kind stops gaining; the first goes on
+# gaining past it, but nothing here knows which kind it was handed. ``metrics``' mesh distances:
+# under it, a cloud against a mesh 0.15-0.98x, two meshes of 5 k and 16 k faces 0.31-0.79x, both
+# ways or one; past it, a coincident pair of 70 k-82 k faces 0.9-1.1x and a shifted one 0.15-0.5x.
+_FACE_RUNS_QUERIES = 1 << 15
+_FACE_RUNS_FACES_PER_QUERY = 4
+
+# The same for queries that also cast ``signed_distance_on_mesh``'s parity rays, three or more each,
+# whose walks a ``wp.Mesh`` launch packs 32 to a warp: far queries 0.42-0.55x at 10 000 on 5 k-70 k
+# faces, 0.32x on ``dragon``, 0.14x on ``lucy`` (0.35x at 300 000), but near ones 1.25x, 0.78x and
+# 0.19x (1.12x). Pseudonormals cost little beside the search and take the gate above.
+_FACE_RUNS_PARITY_QUERIES = 1 << 13
+_FACE_RUNS_PARITY_FACES_PER_QUERY = 96
+
+
+def searches_face_runs(
+    n_queries: int, n_faces: int, device: wp.DeviceLike, *, casts_rays: bool = False
+) -> bool:
+    """Whether ``n_queries`` closest-face searches repay face runs, not a ``wp.Mesh``."""
+    few = max(_FACE_RUNS_QUERIES, n_faces // _FACE_RUNS_FACES_PER_QUERY)
+    if casts_rays:
+        few = max(_FACE_RUNS_PARITY_QUERIES, n_faces // _FACE_RUNS_PARITY_FACES_PER_QUERY)
+    return n_queries <= few and wp.get_device(device).is_cuda
+
+
+def closest_faces_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    points: wp.array[wp.vec3],
+    out_distance: odt.ArrayNdFloat32,
+    out_face: odt.ArrayNdInt32,
+    out_closest: wp.array[wp.vec3] | None = None,
+    out_weights: wp.array[wp.vec3] | None = None,
+    *,
+    max_dist: float | None = None,
+) -> None:
+    """
+    Write each point's distance to a mesh with no tree and the face it is to (CUDA only).
+
+    What [`closest_point_on_mesh`][ordito.proximity.closest_point_on_mesh] returns, by runs of
+    faces; the closest points and barycentric weights only where their buffers are given. For the
+    calls [`searches_face_runs`][ordito._common.searches_face_runs] picks.
+    """
+    from ordito.kernels import proximity as kernel_proximity
+
+    device = vertices.device
+    order, lowers, uppers = face_runs(vertices, faces)
+    _launch.launch(
+        kernel_proximity.closest_point_in_runs,
+        dim=points.size * kernel_proximity.RUN_FACES,
+        inputs=[
+            vertices,
+            faces,
+            order,
+            lowers,
+            uppers,
+            points,
+            wp.float32(math.inf if max_dist is None else max_dist),
+        ],
+        outputs=[out_distance, out_face, out_closest, out_weights],
+        device=device,
+    )
+
+
+def face_runs(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
+) -> tuple[wp.array[wp.int32] | None, wp.array[wp.vec3], wp.array[wp.vec3]]:
+    """
+    ``kernels/proximity.closest_face_in_runs``' tree: the faces' order and its boxes' corners.
+
+    The order is ``None`` for a mesh small enough to keep its own.
+    """
+    from ordito.kernels import proximity as kernel_proximity
+
+    device = faces.device
+    n_faces = faces.size // 3
+    order = None
+    if n_faces >= kernel_proximity.RUN_ORDER_FACES_FROM:
+        keys, order = _launch.sort_buffers(n_faces, wp.int32, device)
+        _launch.launch(
+            kernel_proximity.face_curve_keys,
+            dim=n_faces,
+            inputs=[vertices, faces, vertices_box(vertices), keys, order],
+            device=device,
+        )
+        _launch.radix_sort_pairs(keys, order, count=n_faces, end_bit=30)
+    n_runs = -(-n_faces // kernel_proximity.RUN_FACES)
+    n_boxes = n_runs
+    while n_runs > kernel_proximity.RUN_FACES:
+        n_runs = -(-n_runs // kernel_proximity.RUN_FACES)
+        n_boxes += n_runs
+    lowers, uppers = _launch.carve(wp.vec3, [n_boxes, n_boxes], device)
+    _launch.launch(
+        kernel_proximity.face_run_boxes,
+        dim=-(-n_faces // kernel_proximity.RUN_FACES),
+        inputs=[vertices, faces, order, _launch.zeros(n_boxes, dtype=wp.int32, device=device)],
+        outputs=[lowers, uppers],
+        device=device,
+    )
+    return order, lowers, uppers
+
+
+def vertices_box(vertices: wp.array[wp.vec3]) -> wp.array[wp.float32]:
+    """``[lower, -upper]`` of the vertices, left on the device."""
+    corners = _launch.full(6, math.inf, dtype=wp.float32, device=vertices.device)
+    _launch.launch(
+        kernel_reduce.minmax_vec3_chunked,
+        dim=kernel_reduce.chunks_1d(vertices.size),
+        inputs=[vertices, corners],
+        device=vertices.device,
+    )
+    return corners
+
+
 # Threads of a launch of closest-face walks from the nodes of a lattice, more than elsewhere
 # (``_launch.WALK_THREADS``): its far nodes walk long. Ray parity takes a wider budget still while
 # the nodes are few (2026-12-28, at 45 000-69 000 nodes, 32 lanes against 8: 0.68x on
