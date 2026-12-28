@@ -16,7 +16,13 @@ from ordito.kernels.array import (
     map_probe_single,
 )
 from ordito.kernels.halfedge import halfedge_endpoints
-from ordito.kernels.predicates import point_plane_dot, triangles_intersect, vec3_equal
+from ordito.kernels.predicates import (
+    aabbs_meet,
+    point_plane_dot,
+    triangle_aabb,
+    triangles_intersect,
+    vec3_equal,
+)
 from ordito.kernels.reduce import block_sum
 from ordito.kernels.remesh import write_split_children
 
@@ -427,6 +433,64 @@ def mark_crossing(
 
 
 @wp.kernel
+def flag_faces_in_overlap(
+    vertices_a: wp.array[wp.vec3],
+    faces_a: wp.array[wp.int32],
+    vertices_b: wp.array[wp.vec3],
+    faces_b: wp.array[wp.int32],
+    lower: wp.vec3,
+    upper: wp.vec3,
+    out_flags: wp.array[wp.int32],
+) -> None:
+    # 1 for every face whose box meets the intersection of the two meshes' boxes (``lower``,
+    # ``upper``), mesh a's faces first, then mesh b's (``faces_b`` is ``None`` when only a's are
+    # asked for). A crossing pair's boxes share a
+    # point of both meshes' boxes, so no pair of the broad phase is lost, and the comparisons are
+    # the walk's own (``predicates.aabbs_meet``) over the corners it compares: no margin is needed.
+    t = wp.int32(wp.tid())
+    n_a = faces_a.shape[0] // 3
+    if t < n_a:
+        a, b, c = kernel_triangles.face_vertices(vertices_a, faces_a, t)
+        face_lower, face_upper = triangle_aabb(a, b, c)
+        out_flags[t] = wp.int32(aabbs_meet(face_lower, face_upper, lower, upper))
+    else:
+        a, b, c = kernel_triangles.face_vertices(vertices_b, faces_b, t - n_a)
+        face_lower, face_upper = triangle_aabb(a, b, c)
+        out_flags[t] = wp.int32(aabbs_meet(face_lower, face_upper, lower, upper))
+
+
+@wp.kernel
+def compact_overlap_faces(
+    faces: wp.array[wp.int32],
+    inclusive: wp.array[wp.int32],
+    first: wp.int32,
+    out_faces: wp.array[wp.int32],
+    out_face_index: wp.array[wp.int32],
+) -> None:
+    # One mesh's faces ``flag_faces_in_overlap`` flagged, in index order, and the face each row
+    # came from. ``inclusive`` is both meshes' flags scanned in place, this mesh's from ``first``.
+    f = wp.int32(wp.tid())
+    start, count = kernel_array.scanned_count(inclusive, first + f)
+    if count != 0:
+        base = wp.int32(0)
+        if first > 0:
+            base = inclusive[first - 1]
+        a, b, c = kernel_triangles.corner_triple(faces, f)
+        kernel_triangles.write_corner_triple(out_faces, start - base, a, b, c)
+        out_face_index[start - base] = f
+
+
+@wp.kernel
+def mark_overlap_faces(
+    mask: wp.array[wp.bool], face_index: wp.array[wp.int32], out_mask: wp.array[wp.bool]
+) -> None:
+    # A mask over ``compact_overlap_faces``' rows, marked on the faces they came from.
+    k = wp.int32(wp.tid())
+    if mask[k]:
+        out_mask[face_index[k]] = True
+
+
+@wp.kernel
 def collect_face_box_candidates(
     mesh_id: wp.uint64,
     face_lower: wp.array[wp.vec3],
@@ -718,6 +782,8 @@ def compact_crossing_slots(
     bits: wp.array[wp.uint32],
     word_ranks: wp.array[wp.int32],
     swapped: wp.bool,
+    query_index: wp.array[wp.int32],
+    target_index: wp.array[wp.int32],
     out_pairs: wp.array2d[wp.int32],
     out_segments: wp.array2d[wp.vec3],
 ) -> None:
@@ -730,16 +796,24 @@ def compact_crossing_slots(
     #
     # ``out_pairs`` rows are in the caller's ``(a, b)`` column order: the broad phase queries the
     # *larger* mesh's faces against the smaller one's BVH, so ``swapped`` says the query is mesh b
-    # and puts the columns back. ``out_segments`` recomputes each kept slot's segment, the one
-    # ``crossing_slot_flags`` tested, rather than reading it from a per-slot buffer: that buffer is
+    # and puts the columns back. ``query_index`` / ``target_index``, where not ``None``, take a
+    # face of a cropped mesh back to the caller's. ``out_segments`` recomputes each kept slot's
+    # segment, the one ``crossing_slot_flags`` tested, rather than reading it from a per-slot
+    # buffer: that buffer is
     # ``max_hits`` segments per query face, and allocating it measured dearer than the recompute.
     k = wp.int32(wp.tid())
     i = kernel_array.nth_bit_position(bits, word_ranks, k)
     q = candidate_slot_owner(counts, max_hits, tail_queries, i)
     t = candidate_slot_target(targets, tail_targets, i)
     if out_pairs.shape[0] > 0:
-        out_pairs[k, 0] = wp.where(swapped, t, q)
-        out_pairs[k, 1] = wp.where(swapped, q, t)
+        query_face = q
+        if query_index.shape[0] > 0:
+            query_face = query_index[q]
+        target_face = t
+        if target_index.shape[0] > 0:
+            target_face = target_index[t]
+        out_pairs[k, 0] = wp.where(swapped, target_face, query_face)
+        out_pairs[k, 1] = wp.where(swapped, query_face, target_face)
     if out_segments.shape[0] > 0:
         qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, q)
         ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, t)

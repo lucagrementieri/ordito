@@ -1355,6 +1355,66 @@ def test_mesh_collision_pairs_prebuilt_mesh_matches(
     )
 
 
+@pytest.mark.parametrize("prebuilt", [False, True], ids=["arrays", "prebuilt"])
+@pytest.mark.parametrize("configuration", ["shifted_copy", "box", "box_first"])
+def test_mesh_collision_pairs_of_cropped_meshes_match(
+    sphere_and_box: SphereAndBox,
+    device: str,
+    configuration: str,
+    prebuilt: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Ordito against ordito: cropping two large meshes to their overlap leaves the answer alone.
+
+    The library comparisons above run below the size at which the broad phase first drops the faces
+    outside the overlap of the two meshes' boxes, so here that size is lowered to zero and the
+    pairs, the masks and the segments are held against the uncropped ones, up to the rows' order.
+    Each configuration drops faces of the query mesh, and of the other too unless its tree is
+    handed in; the last assertion takes the meshes apart along an axis, where nothing is left.
+    """
+    sphere_tm, sphere_wp, _box_tm, box_wp = sphere_and_box
+    if configuration == "shifted_copy":
+        other_tm = sphere_tm.copy()
+        other_tm.apply_transform(tm.transformations.rotation_matrix(0.3, [1.0, 2.0, 3.0]))
+        other_tm.apply_translation([0.6 * sphere_tm.extents[0], 0.0, 0.0])
+        first, second = sphere_wp, trimesh_to_warp(other_tm, device)
+    else:
+        first, second = (box_wp, sphere_wp) if configuration == "box_first" else (sphere_wp, box_wp)
+    arrays = (first.points, first.indices, second.points, second.indices)
+    mesh_a, mesh_b = (first, second) if prebuilt else (None, None)
+
+    def answers() -> list[np.ndarray]:
+        pairs = od.intersection.mesh_collision_pairs(*arrays, mesh_a=mesh_a, mesh_b=mesh_b)
+        masks = od.intersection.collision_masks(*arrays, mesh_a=mesh_a, mesh_b=mesh_b)
+        segments = od.intersection.mesh_with_mesh(*arrays, mesh_a=mesh_a, mesh_b=mesh_b)
+        rows = [lexsort_rows(pairs.numpy()), lexsort_rows(segments.numpy().reshape(-1, 6))]
+        return [*rows, *(mask.numpy() for mask in masks)]
+
+    whole = answers()
+    assert len(whole[0]) > 0  # non-vacuity: the two meshes cross
+    kept: list[tuple[int, int] | None] = []
+    crop_to_overlap = od.intersection._crop_to_overlap  # pyright: ignore[reportPrivateUsage]
+
+    def recorded(*args: Any, **kwargs: Any) -> Any:
+        crop = crop_to_overlap(*args, **kwargs)
+        kept.append(None if crop is None else (crop[0][0].size // 3, crop[1][0].size // 3))
+        return crop
+
+    monkeypatch.setattr(od.intersection, "_CROP_FROM_FACES", 0)
+    monkeypatch.setattr(od.intersection, "_crop_to_overlap", recorded)
+    for cropped_np, whole_np in zip(answers(), whole, strict=True):
+        assert np.array_equal(cropped_np, whole_np)
+    n_query = max(first.indices.size, second.indices.size) // 3
+    assert len(kept) == 3
+    assert all(sizes is not None and sizes[0] < n_query for sizes in kept)
+
+    apart = wp.array(second.points.numpy() + 10.0 * sphere_tm.extents, dtype=wp.vec3, device=device)
+    pairs = od.intersection.mesh_collision_pairs(first.points, first.indices, apart, second.indices)
+    assert pairs.shape == (0, 2)
+    assert kept[-1] is None
+
+
 @pytest.mark.parity(
     "mesh_collision_pairs",
     "pymeshfix",

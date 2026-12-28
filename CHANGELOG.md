@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `intersection.mesh_with_mesh`, `mesh_collision_pairs` and `collision_masks` look only at the faces
+  in the overlap of the two meshes' boxes from a million faces in all. Two 14 M-vertex scans that
+  barely touch take a hundredth of the time they took on a CUDA device, two that overlap by half
+  take half, and two that nearly coincide a fiftieth more. The answers are unchanged, though the
+  rows may come in another order.
 - The Boolean operations and plane cuts take a seventh to three quarters of the time they took on a
   CUDA device for meshes past ten thousand triangles or so, with the same output: the cleanup of
   the result moves only the triangles around the cut to the host.

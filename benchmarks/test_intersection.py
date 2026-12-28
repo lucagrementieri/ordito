@@ -517,8 +517,10 @@ def test_mesh_collision_pairs(bench_case: BenchCase, offset_fraction: float, set
     allocates a fixed number of candidate slots per query triangle whatever the geometry, so its
     cost barely moves between the two offsets; MeshLib descends two trees and exits almost
     immediately when there is nothing to find, then pays for the pairs when there is. So the ratio
-    here is a question about *early exit*, not about the narrow phase -- and the ``grazing`` row is
-    the one to watch if that ever changes.
+    here is a question about *early exit*, not about the narrow phase. From
+    ``intersection._CROP_FROM_FACES`` faces in all (past this row's size cap: ``--no-size-caps``)
+    ordito first drops the faces outside the overlap of the two boxes, and the ``grazing`` row falls
+    to the cost of finding that there is none.
     """
     skip_larger_than(bench_case, "bunny", "broad phase allocates 16 candidate slots per triangle")
     if bench_case.kind == "pyvista" and setup == "amortized":
