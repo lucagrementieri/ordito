@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- The Boolean operations and plane cuts take a seventh to three quarters of the time they took on a
+  CUDA device for meshes past ten thousand triangles or so, with the same output: the cleanup of
+  the result moves only the triangles around the cut to the host.
 - `remesh.simplify` takes a sixth to a third of the time it took on a CUDA device for meshes past a
   few tens of thousands of triangles (a seventeenth on a fine sphere), with the same mesh, vertex
   and face order included.

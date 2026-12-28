@@ -17,6 +17,7 @@ import warp as wp
 
 from ordito.kernels import polyline as kernel_polyline
 from ordito.kernels.algorithms.solid import pseudo_normal, safe_normalize, same_face
+from ordito.kernels.array import append_slot
 from ordito.kernels.halfedge import halfedge_next, halfedge_prev
 from ordito.kernels.predicates import project
 
@@ -1126,6 +1127,8 @@ def hm_swap_degenerate_edges(
     member: wp.array[wp.int32],
     candidates: wp.array[wp.int32],
     edges: wp.array[wp.int32],
+    outside: wp.int32,
+    escaped: wp.array[wp.int32],
 ) -> None:
     # ``SwapDegenerateEdges``: swap each colinear triangle's longest edge (or split the quad where
     # the swap would leave the other triangle colinear), working the triangles off a stack.
@@ -1150,7 +1153,7 @@ def hm_swap_degenerate_edges(
                 for i in range(3):
                     if near_flat[m.start[3 * tri + i]] != 0:
                         member[tri] = 1
-    splits_left = n_tri
+    splits_left = n_tri + outside
     # Manifold stacks every triangle and pops them last first, draining what each one pushes
     # before the next: the same walk, taking the candidates alone.
     top = wp.int32(0)
@@ -1162,6 +1165,8 @@ def hm_swap_degenerate_edges(
             continue
         top = hm_push(stack, top, root)
         while top > 0:
+            if top == stack.shape[0]:
+                escaped[0] = 1
             top -= 1
             t = stack[top]
             if not hm_valid(m, 3 * t):
@@ -1273,6 +1278,52 @@ def hm_replace_flat_normals(
             hm_mark(m, tri)
 
 
+@wp.func
+def hm_reaches_cut(
+    m: HalfedgeMesh,
+    candidates: wp.array[wp.int32],
+    cut: wp.array[wp.int32],
+    near_cut: wp.array[wp.int32],
+) -> wp.bool:
+    # Whether ``remove_degenerates`` on a piece of a mesh may have read past the piece's edge: a
+    # vertex it worked at (a listed triangle's, or a dirty one) within two edges of a ``cut``
+    # vertex, one missing triangles. A listed or dirty vertex's triangles are all an item's
+    # triangle can be, an item walks its triangle's and the one across's vertices, and an edge on
+    # the way that has gone since left its ends dirty.
+    for v in range(m.sizes[1]):
+        near_cut[v] = 0
+        if v < cut.shape[0] and cut[v] != 0:
+            near_cut[v] = 1
+            if m.dirty[v] != 0:
+                return True
+    n_tri = m.sizes[0] // 3
+    for level in range(1, 3):
+        for tri in range(n_tri):
+            if not hm_valid(m, 3 * tri):
+                continue
+            near = wp.bool(False)
+            for i in range(3):
+                mark = near_cut[m.start[3 * tri + i]]
+                near = near or (mark != 0 and mark <= level)
+            if near:
+                for i in range(3):
+                    v = m.start[3 * tri + i]
+                    if near_cut[v] == 0:
+                        near_cut[v] = level + 1
+    for tri in range(n_tri):
+        if not hm_valid(m, 3 * tri):
+            continue
+        listed = wp.bool(False)
+        for i in range(3):
+            listed = listed or candidates[3 * tri + i] != 0
+        for i in range(3):
+            v = m.start[3 * tri + i]
+            if near_cut[v] != 0 and (listed or m.dirty[v] != 0):
+                return True
+    # No room left to grow: an edit may have been refused for it.
+    return m.sizes[0] + 6 > m.sizes[2] or m.sizes[1] >= m.sizes[3]
+
+
 @wp.kernel
 def remove_degenerates(
     m: HalfedgeMesh,
@@ -1285,6 +1336,9 @@ def remove_degenerates(
     near_flat: wp.array[wp.int32],
     member: wp.array[wp.int32],
     edges: wp.array[wp.int32],
+    outside: wp.int32,
+    cut: wp.array[wp.int32],
+    out_escaped: wp.array[wp.int32],
 ) -> None:
     # ``RemoveDegenerates`` after ``CleanupTopology``, one thread: short edges collapse keeping
     # the new vertices, colinear triangles swap, colinear edges collapse (unless ``colinear`` is
@@ -1292,9 +1346,14 @@ def remove_degenerates(
     # again, their normals replaced around it. Each pass runs in Manifold's order and asks its
     # predicate only of the candidates ``flag_degenerate_work`` listed and of what the edits have
     # since touched (``dirty``, which arrives zero): nothing else can answer yes.
+    # On a piece of a mesh, ``outside`` is the triangles left out and ``cut`` flags the vertices
+    # missing some of theirs; ``out_escaped`` is then set where the answer may not be the whole
+    # mesh's. On a whole mesh ``cut`` is empty.
     m.dirty = dirty
     hm_collapse_short_edges(m, eps, True, candidates, edges)
-    hm_swap_degenerate_edges(m, eps, False, swap_count, stack, near_flat, member, candidates, edges)
+    hm_swap_degenerate_edges(
+        m, eps, False, swap_count, stack, near_flat, member, candidates, edges, outside, out_escaped
+    )
     if colinear != 0:
         edge = wp.int32(0)
         while edge < m.sizes[0]:
@@ -1307,8 +1366,209 @@ def remove_degenerates(
             edge += 1
     hm_collapse_short_edges(m, eps, False, candidates, edges)
     hm_replace_flat_normals(m, eps, candidates)
-    hm_swap_degenerate_edges(m, eps, True, swap_count, stack, near_flat, member, candidates, edges)
+    hm_swap_degenerate_edges(
+        m, eps, True, swap_count, stack, near_flat, member, candidates, edges, outside, out_escaped
+    )
     hm_replace_flat_normals(m, eps, candidates)
+    if cut.shape[0] > 0 and hm_reaches_cut(m, candidates, cut, near_flat):
+        out_escaped[0] = 1
+
+
+# ``remove_degenerates`` on the piece of a mesh around its candidates: the triangles within
+# ``PIECE_DEPTH`` edges of a listed one's vertices, cut out in order (so every pass meets its
+# items in the whole mesh's order), worked on the host and put back. Every cut is closed by
+# triangles to one more vertex, so the piece is a closed mesh and no walk can leave its arrays,
+# one that crosses a cut (and is then thrown away) included.
+
+PIECE_DEPTH = 5
+PIECE_FAR = wp.int32(1 << 30)
+
+
+@wp.kernel
+def seed_piece_depth(
+    m: HalfedgeMesh, candidates: wp.array[wp.int32], out_depth: wp.array[wp.int32]
+) -> None:
+    edge = wp.int32(wp.tid())
+    if candidates[edge] != 0:
+        tri = edge // 3
+        for i in range(3):
+            out_depth[m.start[3 * tri + i]] = 0
+
+
+@wp.kernel
+def grow_piece_depth(
+    m: HalfedgeMesh, level: wp.int32, depth: wp.array[wp.int32], out_kept: wp.array[wp.int32]
+) -> None:
+    # The triangles around a vertex under ``level`` edges from the seeds, and their vertices'
+    # depths; after the last level those triangles are the piece.
+    tri = wp.int32(wp.tid())
+    kept = wp.int32(0)
+    if hm_valid(m, 3 * tri):
+        for i in range(3):
+            if depth[m.start[3 * tri + i]] < level:
+                kept = 1
+        if kept != 0:
+            for i in range(3):
+                v = m.start[3 * tri + i]
+                if depth[v] > level:
+                    depth[v] = level
+    out_kept[tri] = kept
+
+
+@wp.kernel
+def flag_piece_vertices(depth: wp.array[wp.int32], out_kept: wp.array[wp.int32]) -> None:
+    v = wp.int32(wp.tid())
+    out_kept[v] = wp.where(depth[v] < PIECE_FAR, 1, 0)
+
+
+@wp.kernel
+def cut_piece_triangles(
+    m: HalfedgeMesh,
+    candidates: wp.array[wp.int32],
+    tri_offsets: wp.array[wp.int32],
+    vert_offsets: wp.array[wp.int32],
+    out_piece: HalfedgeMesh,
+    out_candidates: wp.array[wp.int32],
+    out_triangles: wp.array[wp.int32],
+    out_n_closing: wp.array[wp.int32],
+) -> None:
+    # A halfedge whose pair is left out is paired with the first of its closing triangle, which
+    # ``close_piece`` writes. A triangle has at most one: both triangles of an edge from a vertex
+    # under the last depth are in the piece.
+    tri = wp.int32(wp.tid())
+    slot = tri_offsets[tri]
+    if tri_offsets[tri + 1] == slot:
+        return
+    out_triangles[slot] = tri
+    for i in range(3):
+        h = 3 * tri + i
+        pair = m.pair[h]
+        other = tri_offsets[pair // 3]
+        out_piece.start[3 * slot + i] = vert_offsets[m.start[h]]
+        if tri_offsets[pair // 3 + 1] > other:
+            out_piece.pair[3 * slot + i] = 3 * other + pair % 3
+        else:
+            closing = tri_offsets[tri_offsets.shape[0] - 1] + append_slot(out_n_closing, 0)
+            out_piece.pair[3 * slot + i] = 3 * closing
+        out_candidates[3 * slot + i] = candidates[h]
+    out_piece.tri_mesh[slot] = m.tri_mesh[tri]
+    out_piece.tri_coplanar[slot] = m.tri_coplanar[tri]
+    out_piece.tri_normal[slot] = m.tri_normal[tri]
+    if m.tri_source.shape[0] > 0:
+        out_piece.tri_source[slot] = m.tri_source[tri]
+
+
+@wp.kernel
+def close_piece(
+    n_tris: wp.int32,
+    apex: wp.int32,
+    piece: HalfedgeMesh,
+    out_candidates: wp.array[wp.int32],
+    out_triangles: wp.array[wp.int32],
+) -> None:
+    # The triangle across each cut halfedge ``u v``: ``v u``, ``u apex``, ``apex v``. The one
+    # sharing its edge ``u apex`` is found by turning around ``u`` to the next cut.
+    h = wp.int32(wp.tid())
+    closing = piece.pair[h] // 3
+    if closing < n_tris:
+        return
+    u = piece.start[h]
+    piece.start[3 * closing] = piece.start[halfedge_next(h)]
+    piece.start[3 * closing + 1] = u
+    piece.start[3 * closing + 2] = apex
+    current = halfedge_prev(h)
+    steps = wp.int32(0)
+    while piece.pair[current] // 3 < n_tris and steps < 3 * n_tris:
+        current = halfedge_prev(piece.pair[current])
+        steps += 1
+    beside = piece.pair[current] // 3
+    piece.pair[3 * closing] = h
+    piece.pair[3 * closing + 1] = 3 * beside + 2
+    piece.pair[3 * beside + 2] = 3 * closing + 1
+    piece.tri_mesh[closing] = 0
+    piece.tri_coplanar[closing] = -1
+    piece.tri_normal[closing] = wp.vec3d()
+    if piece.tri_source.shape[0] > 0:
+        piece.tri_source[closing] = -1
+    for i in range(3):
+        out_candidates[3 * closing + i] = 0
+    out_triangles[closing] = -1
+
+
+@wp.kernel
+def cut_piece_vertices(
+    m: HalfedgeMesh,
+    depth: wp.array[wp.int32],
+    vert_offsets: wp.array[wp.int32],
+    out_piece: HalfedgeMesh,
+    out_cut: wp.array[wp.int32],
+    out_vertices: wp.array[wp.int32],
+) -> None:
+    # The closing triangles' vertex comes last, and is no vertex of the whole mesh.
+    v = wp.int32(wp.tid())
+    if v == depth.shape[0]:
+        apex = vert_offsets[v]
+        out_vertices[apex] = -1
+        out_piece.pos[apex] = wp.vec3d()
+        out_cut[apex] = 1
+        return
+    slot = vert_offsets[v]
+    if vert_offsets[v + 1] > slot:
+        out_vertices[slot] = v
+        out_piece.pos[slot] = m.pos[v]
+        out_cut[slot] = wp.where(depth[v] == PIECE_DEPTH, 1, 0)
+
+
+@wp.func
+def piece_origin(slot: wp.int32, origins: wp.array[wp.int32], n_whole: wp.int32) -> wp.int32:
+    # A piece element's index in the whole mesh: its own (``-1`` for what closes the piece), or
+    # past the end where the pass added it.
+    if slot < origins.shape[0]:
+        return origins[slot]
+    return n_whole + slot - origins.shape[0]
+
+
+@wp.kernel
+def restore_piece_triangles(
+    piece: HalfedgeMesh,
+    triangles: wp.array[wp.int32],
+    vertices: wp.array[wp.int32],
+    n_tris: wp.int32,
+    n_verts: wp.int32,
+    out_mesh: HalfedgeMesh,
+) -> None:
+    slot = wp.int32(wp.tid())
+    tri = piece_origin(slot, triangles, n_tris)
+    if tri < 0:
+        return
+    alive = piece.start[3 * slot] >= 0
+    for i in range(3):
+        h = 3 * tri + i
+        if not alive:
+            out_mesh.start[h] = -1
+            out_mesh.pair[h] = -1
+            continue
+        out_mesh.start[h] = piece_origin(piece.start[3 * slot + i], vertices, n_verts)
+        # A halfedge on the cut keeps its pair.
+        pair = piece.pair[3 * slot + i]
+        other = piece_origin(pair // 3, triangles, n_tris)
+        if other >= 0:
+            out_mesh.pair[h] = 3 * other + pair % 3
+    out_mesh.tri_mesh[tri] = piece.tri_mesh[slot]
+    out_mesh.tri_coplanar[tri] = piece.tri_coplanar[slot]
+    out_mesh.tri_normal[tri] = piece.tri_normal[slot]
+    if piece.tri_source.shape[0] > 0:
+        out_mesh.tri_source[tri] = piece.tri_source[slot]
+
+
+@wp.kernel
+def restore_piece_vertices(
+    piece: HalfedgeMesh, vertices: wp.array[wp.int32], n_verts: wp.int32, out_mesh: HalfedgeMesh
+) -> None:
+    slot = wp.int32(wp.tid())
+    v = piece_origin(slot, vertices, n_verts)
+    if v >= 0:
+        out_mesh.pos[v] = piece.pos[slot]
 
 
 @wp.kernel

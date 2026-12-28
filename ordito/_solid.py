@@ -780,7 +780,7 @@ def _morton_sorted(
 def halfedge_mesh(
     n_triangles: int,
     n_vertices: int,
-    positions: wp.array[wp.vec3d],
+    positions: wp.array[wp.vec3d] | None,
     device: wp.DeviceLike,
     *,
     with_source: bool = False,
@@ -788,8 +788,8 @@ def halfedge_mesh(
     """
     Allocate the result's halfedges with room for the simplification to grow them.
 
-    With ``with_source``, room for each triangle's source face (``tri_source``) too; without, it is
-    empty and the passes keep none.
+    ``positions`` fills the vertices, if given. With ``with_source``, room for each triangle's
+    source face (``tri_source``) too; without, it is empty and the passes keep none.
     """
     n_halfedges = 3 * n_triangles
     capacity = 2 * n_halfedges + 64
@@ -802,7 +802,8 @@ def halfedge_mesh(
     # The simplification appends vertices too: at most two a collapse or split, fewer than the
     # halfedges.
     pos = _launch.empty(n_vertices + capacity, dtype=wp.vec3d, device=device)
-    _launch.copy(pos, positions, count=n_vertices)
+    if positions is not None:
+        _launch.copy(pos, positions, count=n_vertices)
     sizes = _launch.array(
         [n_halfedges, n_vertices, capacity // 3 * 3, n_vertices + capacity],
         dtype=wp.int32,
@@ -1010,8 +1011,42 @@ def remove_degenerates(
     # holds nothing it would change.
     if int(read_values(found, 0, 1)[0]) == 0:
         return known
+    if wp.get_device(device).is_cuda and n_h > _PIECE_MIN_HALFEDGES:
+        done = _remove_degenerates_in_piece(result, known, epsilon, candidates, colinear=colinear)
+        if done is not None:
+            return done
+    counts, _ = _remove_listed_degenerates(
+        result, known, epsilon, _HostIn(candidates, n_h), None, 0, colinear=colinear
+    )
+    return counts
+
+
+# Halfedges below which the whole mesh's round trip to the host is cheaper than cutting out the
+# piece the serial pass needs, and the share of the triangles past which the piece is not worth
+# cutting.
+_PIECE_MIN_HALFEDGES = 1 << 15
+_PIECE_MAX_SHARE = 0.25
+
+
+def _remove_listed_degenerates(
+    result: HalfedgeMesh,
+    known: tuple[int, int],
+    epsilon: float,
+    candidates: _HostIn,
+    cut: _HostIn | None,
+    outside: int,
+    *,
+    colinear: bool,
+) -> tuple[tuple[int, int], bool]:
+    """
+    Run the serial pass of ``remove_degenerates`` over a mesh or a piece of one.
+
+    Returns the mesh's new counts, and whether the pass may have needed what a piece leaves out.
+    """
+    device = result.start.device
+    capacity = result.start.size
     n_pos = result.pos.shape[0]
-    # The candidates past ``n_h`` are left unwritten: a stray one costs a predicate, no more.
+    # The candidates past the used ones are left unwritten: a stray one costs a predicate, no more.
     scratch = [
         _HostScratch(n_pos, 0),  # dirty
         _HostScratch(capacity),  # swap counts
@@ -1020,21 +1055,142 @@ def remove_degenerates(
         _HostScratch(capacity // 3),  # the near-flat pass's triangles
         _HostScratch(capacity),  # an orbit's edges
     ]
-    inputs: list[object] = [_HostIn(candidates, n_h), *scratch]
+    inputs: list[object] = [candidates, *scratch]
     if wp.get_device(device).is_cpu:
-        inputs = [candidates]
+        inputs = [candidates.array]
         for item in scratch:
             if item.fill is None:
                 inputs.append(_launch.empty(item.size, dtype=wp.int32, device=device))
             else:
                 inputs.append(_launch.full(item.size, item.fill, dtype=wp.int32, device=device))
-    return _launch_serial(
-        result,
-        known,
-        kernel_solid_topology.remove_degenerates,
-        [epsilon, int(colinear), *inputs],
-        [],
+    kernel = kernel_solid_topology.remove_degenerates
+    flags = [epsilon, int(colinear)]
+    if cut is None:
+        host = wp.get_device("cpu")
+        whole = [_launch.empty(0, dtype=wp.int32, device=host)]
+        whole.append(_launch.zeros(1, dtype=wp.int32, device=host))
+        return _launch_serial(result, known, kernel, [*flags, *inputs, 0, *whole], []), False
+    escaped = _launch.zeros(1, dtype=wp.int32, device=device)
+    counts = _launch_serial(result, known, kernel, [*flags, *inputs, outside, cut], [escaped])
+    # Host readback: a piece's answer is used only where the pass stayed inside it.
+    return counts, int(read_values(escaped, 0, 1)[0]) != 0
+
+
+def _remove_degenerates_in_piece(
+    result: HalfedgeMesh,
+    known: tuple[int, int],
+    epsilon: float,
+    candidates: wp.array[wp.int32],
+    *,
+    colinear: bool,
+) -> tuple[int, int] | None:
+    """
+    Run ``remove_degenerates``' serial pass on the triangles around its candidates alone.
+
+    Only that piece travels to the host. Returns the mesh's new counts, or ``None``, the mesh
+    untouched, where the piece is too much of the mesh or the edits came near its cut.
+    """
+    device = result.start.device
+    n_h, n_v = known
+    n_tris = n_h // 3
+    depth = _launch.full(n_v, int(kernel_solid_topology.PIECE_FAR), dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_solid_topology.seed_piece_depth,
+        dim=n_h,
+        inputs=[result, candidates],
+        outputs=[depth],
+        device=device,
     )
+    tri_offsets, tri_flags = offsets_buffer(n_tris, device)
+    vert_offsets, vert_flags = offsets_buffer(n_v, device)
+    for level in range(1, kernel_solid_topology.PIECE_DEPTH + 1):
+        _launch.launch(
+            kernel_solid_topology.grow_piece_depth,
+            dim=n_tris,
+            inputs=[result, level, depth],
+            outputs=[tri_flags],
+            device=device,
+        )
+    _launch.launch(
+        kernel_solid_topology.flag_piece_vertices,
+        dim=n_v,
+        inputs=[depth],
+        outputs=[vert_flags],
+        device=device,
+    )
+    # Host readbacks: the piece's size decides whether to cut it, and sizes its buffers.
+    n_piece_tris = scan_count(tri_flags)
+    if n_piece_tris > _PIECE_MAX_SHARE * n_tris:
+        return None
+    n_piece_verts = scan_count(vert_flags)
+    # Each triangle has at most one side on the cut, and each of those takes a closing triangle.
+    piece = halfedge_mesh(
+        2 * n_piece_tris,
+        n_piece_verts + 1,
+        None,
+        device,
+        with_source=result.tri_source.shape[0] > 0,
+    )
+    piece_candidates = _launch.empty(piece.start.size, dtype=wp.int32, device=device)
+    triangles = _launch.empty(2 * n_piece_tris, dtype=wp.int32, device=device)
+    cut = _launch.empty(n_piece_verts + 1, dtype=wp.int32, device=device)
+    vertices = _launch.empty(n_piece_verts + 1, dtype=wp.int32, device=device)
+    n_closing = _launch.zeros(1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_solid_topology.cut_piece_triangles,
+        dim=n_tris,
+        inputs=[result, candidates, tri_offsets, vert_offsets],
+        outputs=[piece, piece_candidates, triangles, n_closing],
+        device=device,
+    )
+    _launch.launch(
+        kernel_solid_topology.close_piece,
+        dim=3 * n_piece_tris,
+        inputs=[n_piece_tris, n_piece_verts, piece],
+        outputs=[piece_candidates, triangles],
+        device=device,
+    )
+    _launch.launch(
+        kernel_solid_topology.cut_piece_vertices,
+        dim=n_v + 1,
+        inputs=[result, depth, vert_offsets],
+        outputs=[piece, cut, vertices],
+        device=device,
+    )
+    # Host readback: the closing triangles count among the halfedges the serial pass walks.
+    n_closed_tris = n_piece_tris + int(read_values(n_closing, 0, 1)[0])
+    triangles = _launch.view(triangles, 0, n_closed_tris)
+    known_piece = (3 * n_closed_tris, n_piece_verts + 1)
+    _launch.copy(piece.sizes, _launch.array(known_piece, dtype=wp.int32, device=device), count=2)
+    counts, escaped = _remove_listed_degenerates(
+        piece,
+        known_piece,
+        epsilon,
+        _HostIn(piece_candidates, known_piece[0]),
+        _HostIn(cut, n_piece_verts + 1),
+        n_tris - n_closed_tris,
+        colinear=colinear,
+    )
+    if escaped:
+        return None
+    _launch.launch(
+        kernel_solid_topology.restore_piece_triangles,
+        dim=counts[0] // 3,
+        inputs=[piece, triangles, vertices, n_tris, n_v],
+        outputs=[result],
+        device=device,
+    )
+    _launch.launch(
+        kernel_solid_topology.restore_piece_vertices,
+        dim=counts[1],
+        inputs=[piece, vertices, n_v],
+        outputs=[result],
+        device=device,
+    )
+    grown = (n_h + counts[0] - known_piece[0], n_v + counts[1] - known_piece[1])
+    if grown != known:
+        _launch.copy(result.sizes, _launch.array(grown, dtype=wp.int32, device=device), count=2)
+    return grown
 
 
 def _launch_serial(

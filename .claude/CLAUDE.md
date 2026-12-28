@@ -932,6 +932,11 @@ the helper or site named before building anything similar.
   and commits when no lower bid stands in what it reads. Host thread below `1 << 14` halfedges.
   Filter a `float64` decision in `float32` first: it was 85 of 100 µs a sub-round.
 
+- **A serial host pass over a mesh with little to do takes the piece around its work, not the
+  mesh** (`_solid._remove_degenerates_in_piece`, a Boolean's cleanup 180 -> 10 ms): cut out in
+  index order, its cuts closed so no walk leaves the arrays, and dropped for the whole mesh where
+  an edit came near a cut.
+
 **Host loops, capture and readbacks**
 
 - **Graph capture** wins when a launch sequence repeats identically (break-even ~2 replayed rounds), loses on once-through and short loops. The body may not allocate. Replays past a fixpoint cost full device time: replay one round a read unless each launch returns first on an idle flag. A captured path needs a plain-loop CPU sibling.

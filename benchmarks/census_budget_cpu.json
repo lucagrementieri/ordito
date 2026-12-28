@@ -420,7 +420,7 @@
  "benchmarks/test_boolean.py::test_difference_all[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 247,
-   "alloc": 368,
+   "alloc": 370,
    "h2h": 19,
    "readback": 62,
    "scan": 36,
@@ -440,7 +440,7 @@
  "benchmarks/test_boolean.py::test_intersection_all[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 246,
-   "alloc": 362,
+   "alloc": 363,
    "h2h": 19,
    "readback": 61,
    "scan": 36,
@@ -460,7 +460,7 @@
  "benchmarks/test_boolean.py::test_split_by_plane[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 131,
-   "alloc": 209,
+   "alloc": 211,
    "h2h": 18,
    "readback": 36,
    "scan": 19,
@@ -470,7 +470,7 @@
  "benchmarks/test_boolean.py::test_trim_by_plane[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 91,
-   "alloc": 141,
+   "alloc": 142,
    "h2h": 12,
    "readback": 23,
    "scan": 11,
@@ -490,7 +490,7 @@
  "benchmarks/test_boolean.py::test_union_all[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 246,
-   "alloc": 362,
+   "alloc": 363,
    "h2h": 19,
    "readback": 61,
    "scan": 36,

@@ -670,6 +670,10 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
         {"slot_halfedge", "sorted_sides", "sorted_diagonals"}
     ),
     ("algorithms.solid_topology", "split_pinched_fans"): frozenset({"m"}),
+    # The piece of a mesh ``remove_degenerates`` works on: the vertices' ``depth`` grows a level a
+    # launch, and the ``piece`` cut out so far gets its closing triangles.
+    ("algorithms.solid_topology", "grow_piece_depth"): frozenset({"depth"}),
+    ("algorithms.solid_topology", "close_piece"): frozenset({"piece"}),
     # The smoothing passes refine each halfedge's ``tangents`` in place, in ``CreateTangents``'
     # order: the distribution pass turns them between the ``fixed`` halfedges and unfixes a
     # vertex's lone one; the quad pass marks diagonals greedily, reading the marks it made.

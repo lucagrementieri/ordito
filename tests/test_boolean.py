@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import igl
 import manifold3d as m3
@@ -16,6 +16,7 @@ import warp as wp
 from meshlib import mrmeshpy as mm
 
 import ordito as od
+import ordito._solid as od_solid
 import ordito.boolean as od_boolean
 from tests.comparisons import assert_same_as_manifold3d, assert_same_cut_faces
 from tests.conftest import CLOSED_MESHES
@@ -143,6 +144,52 @@ def test_boolean_matches_manifold3d(
         ),
         result_m3,
     )
+
+
+@pytest.mark.parity("boolean_union", "manifold3d")
+@pytest.mark.parity("boolean_intersection", "manifold3d")
+@pytest.mark.parity("boolean_difference", "manifold3d")
+@pytest.mark.parametrize("cleaned", ["piece", "whole"])
+@pytest.mark.parametrize(("name", "operation"), OPERATIONS, ids=_OPERATION_IDS)
+def test_boolean_of_large_meshes_matches_manifold3d(
+    device: str, monkeypatch: pytest.MonkeyPatch, cleaned: str, name: str, operation: Operation
+) -> None:
+    """
+    A result past the size where CUDA cleans only the triangles around its cut is Manifold's too.
+
+    Class A, as ``test_boolean_matches_manifold3d``. ``piece`` is that path, which must be the one
+    taken; ``whole`` makes it give up, as it does where the edits come near the piece's edge, and
+    the whole mesh is cleaned from the state it left.
+    """
+    calls: list[tuple[int, int] | None] = []
+    in_piece = od_solid._remove_degenerates_in_piece  # pyright: ignore[reportPrivateUsage]
+
+    def record(*args: Any, **kwargs: Any) -> tuple[int, int] | None:
+        calls.append(in_piece(*args, **kwargs))
+        return calls[-1]
+
+    monkeypatch.setattr(od_solid, "_remove_degenerates_in_piece", record)
+    if cleaned == "whole":
+        serial = od_solid._remove_listed_degenerates  # pyright: ignore[reportPrivateUsage]
+
+        def give_up(*args: Any, **kwargs: Any) -> tuple[tuple[int, int], bool]:
+            counts, _ = serial(*args, **kwargs)
+            return counts, args[4] is not None
+
+        monkeypatch.setattr(od_solid, "_remove_listed_degenerates", give_up)
+    a_tm = float32_trimesh(tm.creation.icosphere(subdivisions=5))
+    b_tm = _moved_copy(a_tm, seed=7)
+    result_m3 = _m3_operation(name, trimesh_to_manifold3d(a_tm), trimesh_to_manifold3d(b_tm))
+    assert_same_as_manifold3d(
+        operation(
+            *numpy_to_warp(a_tm.vertices, a_tm.faces, device),
+            *numpy_to_warp(b_tm.vertices, b_tm.faces, device),
+        ),
+        result_m3,
+    )
+    if wp.get_device(device).is_cuda:
+        assert calls
+        assert all((counts is None) == (cleaned == "whole") for counts in calls)
 
 
 @pytest.mark.parity("boolean_union", "manifold3d")
