@@ -277,19 +277,21 @@ def triangles_allclose(
     unequal = _launch.zeros(2, dtype=wp.int32, device=device)
     centroids_a = _launch.empty(n_faces, dtype=wp.vec3, device=device)
     centroids_b = _launch.empty(n_faces, dtype=wp.vec3, device=device)
-    for vertices, faces, centroids in (
-        (vertices_a, faces_a, centroids_a),
-        (vertices_b, faces_b, centroids_b),
+    # A match's barycentre lies within a face's own tolerance, so the searches look no farther.
+    radii = _launch.empty(n_faces, dtype=wp.float32, device=device)
+    tolerances = (wp.float32(rtol), wp.float32(atol))
+    for vertices, faces, centroids, reach in (
+        (vertices_a, faces_a, centroids_a, radii),
+        (vertices_b, faces_b, centroids_b, None),
     ):
         _launch.launch(
             kernel_equality.checked_face_centroids,
             dim=n_faces,
-            inputs=[vertices, faces, centroids, unequal],
+            inputs=[vertices, faces, *tolerances, centroids, reach, unequal],
             device=device,
         )
-    match, _distance = od.neighbors.query_nearest(centroids_b, centroids_a)
+    match, _distance = od.neighbors.query_nearest(centroids_b, centroids_a, max_radius=radii)
     hits = _launch.zeros(n_faces, dtype=wp.int32, device=device)
-    tolerances = (wp.float32(rtol), wp.float32(atol))
     _launch.launch(
         kernel_equality.flag_unmatched_triangles,
         dim=n_faces,
@@ -306,7 +308,7 @@ def triangles_allclose(
     # A repeated triangle, or one beside its reversed twin, sends two faces to one centroid: each
     # face claims among its nearest centroids instead.
     candidates, _distances = od.neighbors.query_nearest(
-        centroids_b, centroids_a, min(_TIE_CANDIDATES, n_faces)
+        centroids_b, centroids_a, min(_TIE_CANDIDATES, n_faces), max_radius=radii
     )
     claimed = _launch.zeros(n_faces, dtype=wp.int32, device=device)
     _launch.launch(

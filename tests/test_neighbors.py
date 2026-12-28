@@ -769,6 +769,31 @@ def test_query_nearest_k1_descends_any_point_tree(
     assert np.all(np.isinf(distances_wp.numpy()[~within]))
 
 
+@pytest.mark.parametrize("backend", ["hashgrid", "bvh"])
+@pytest.mark.parametrize("k", [1, 3])
+def test_query_nearest_max_radius_is_inclusive(
+    device: str, k: int, backend: od.neighbors.QueryBackend
+) -> None:
+    """
+    Not a library comparison: a point at exactly ``max_radius`` is in range, zero included.
+
+    ``KDTree.query``'s ``distance_upper_bound`` is exclusive, so it has no answer to compare. The
+    distances are exact in ``float32``: 0, 0.5, 3 and 5 (a 3-4-5 triangle) from the origin.
+    """
+    points_wp = points_to_warp(
+        np.array([[0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 3.0], [3.0, 4.0, 0.0]]), device
+    )
+    for index, (offset, radius) in enumerate(
+        [((0.0, 0.0, 0.0), 0.0), ((0.0, 0.0, 9.0), 6.0), ((3.0, 4.0, 5.0), 5.0)]
+    ):
+        query_wp = points_to_warp(np.array([offset]), device)
+        found, distances = od.neighbors.query_nearest(
+            points_wp, query_wp, k=k, max_radius=radius, backend=backend
+        )
+        assert int(found.numpy().ravel()[0]) == [0, 2, 3][index]
+        assert float(distances.numpy().ravel()[0]) == radius
+
+
 @pytest.mark.parametrize("backend", ["bvh", "hashgrid"])
 @pytest.mark.parametrize("k", [1, 10, 70])
 @pytest.mark.parity("query_nearest_bvh_k7", "scipy")

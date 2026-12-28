@@ -1130,7 +1130,9 @@ def bvh_nearest_point(
     # ``wp.length``, so a row answers the same whichever search decided it.
     index = wp.int32(-1)
     distance = wp.float32(FLOAT32_INF_CONSTANT)
-    nearest = bvh_nearest_index(bvh_id, points, q, max_radius)
+    # The descent keeps a point only below its limit, and a limit under ~1e-19 squares to zero: it
+    # looks a hair past ``max_radius``, whose inclusive test is the one below.
+    nearest = bvh_nearest_index(bvh_id, points, q, 1.000001 * max_radius + 1.0e-18)
     if nearest >= 0:
         d = wp.length(points[nearest] - q)
         if d <= max_radius:

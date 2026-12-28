@@ -153,11 +153,15 @@ def checked_face_corners(
 def checked_face_centroids(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
+    rtol: wp.float32,
+    atol: wp.float32,
     out_centroids: wp.array[wp.vec3],
+    out_radii: wp.array[wp.float32],
     out_unequal: wp.array[wp.int32],
 ) -> None:
     # Every face's barycentre, the point ``triangles_allclose`` matches faces by; a face naming a
     # vertex outside the buffer raises ``out_unequal[0]`` (a plain store: every writer stores 1).
+    # With ``out_radii``, also how far off a matching triangle's barycentre can lie.
     f = wp.int32(wp.tid())
     v0, v1, v2, bad = checked_face_corners(vertices, faces, f)
     if bad != 0:
@@ -168,6 +172,15 @@ def checked_face_centroids(
     # ulp under rotation on 30-50 % of the scan meshes' faces.
     total = to_vec3d(v0) + to_vec3d(v1) + to_vec3d(v2)
     out_centroids[f] = wp.vec3(total / wp.float64(3.0))
+    if out_radii:
+        # Corners ``a`` and ``b`` match within ``atol + rtol |b|``, and ``|b| <= (|a| + atol) /
+        # (1 - rtol)`` then; the barycentres are no farther apart than the corners are at most. A
+        # hundredth and 8 ulps of the coordinates cover the rounding.
+        reach = wp.max(wp.max(wp.length(v0), wp.length(v1)), wp.length(v2))
+        radius = wp.float32(wp.inf)
+        if rtol < 0.5:
+            radius = 1.01 * (atol + rtol * (reach + atol) / (1.0 - rtol)) + 1.0e-6 * reach
+        out_radii[f] = radius
 
 
 @wp.func

@@ -352,6 +352,40 @@ def test_triangles_allclose_edge_cases(device: str) -> None:
         od.equality.triangles_allclose(vertices_wp, partial_wp, vertices_wp, partial_wp)
 
 
+@pytest.mark.parametrize("rtol", [0.0, 1e-5, 0.3])
+@pytest.mark.parametrize("step", [0.99, 1.01])
+def test_triangles_allclose_decides_at_the_tolerance(device: str, step: float, rtol: float) -> None:
+    """
+    Not a library comparison: triangles moved whole to either side of their tolerance.
+
+    Moving every corner alike moves the barycentre about as far as a match allows, which is the
+    radius the search is bounded by: a tighter bound would miss the pairs at ``0.99``. The first
+    triangle is collapsed on the origin, whose radius under ``atol = 0`` is zero.
+    """
+    rng = np.random.default_rng(5)
+    # Each triangle four times as far out as the one before, so the moved ones stay nearest theirs.
+    corners_np = rng.uniform(-0.1, 0.1, (5, 3, 3)).astype(np.float32)
+    corners_np[:, :, 0] += 4.0 ** np.arange(5, dtype=np.float32)[:, None]
+    corners_np[0] = 0.0
+    atol = 0.0 if rtol > 0.0 else 1e-2
+    if rtol > 0.0:
+        # The tolerance follows the target: scaling a triangle by ``1 / (1 + s)`` moves each corner
+        # by ``s`` of the target's distance.
+        moved_np = corners_np / (1.0 + step * rtol)
+    else:
+        moved_np = corners_np + np.array([step * atol, 0.0, 0.0])
+    faces_wp = wp.array(np.arange(15, dtype=np.int32), device=device)
+    equal = od.equality.triangles_allclose(
+        points_to_warp(corners_np.reshape(-1, 3), device),
+        faces_wp,
+        points_to_warp(moved_np.reshape(-1, 3), device),
+        faces_wp,
+        rtol=rtol,
+        atol=atol,
+    )
+    assert equal == (step < 1.0)
+
+
 @pytest.mark.parametrize("mesh_name", MESHES)
 def test_points_allclose(request: pytest.FixtureRequest, mesh_name: str) -> None:
     """

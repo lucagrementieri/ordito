@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `neighbors.query_nearest` with `k=1` finds a point at exactly `max_radius`, as it does for larger
+  `k`; `max_radius=0` finds a coincident one.
+- `equality.triangles_allclose` takes two thirds of the time on a CUDA device on meshes of tens of
+  millions of faces, with the same answers.
 - `heat.fast_marching_distance(method="meshlab")` from one source takes two fifths to two thirds of
   the time on a CUDA device on meshes of up to a few thousand vertices, with the same distances.
 - `linalg.eigsh` and `spectral.laplacian_eigenpairs` take a fifth to nine tenths of the time on a

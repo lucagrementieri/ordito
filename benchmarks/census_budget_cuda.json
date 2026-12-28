@@ -2056,7 +2056,7 @@
  "benchmarks/test_equality.py::test_triangles_allclose[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 4,
-   "alloc": 6,
+   "alloc": 7,
    "memset": 2,
    "d2h": 1
   }
