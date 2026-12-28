@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `neighbors.query_nearest` takes a third to nine tenths of the time on a CUDA device for more than
+  a dozen neighbours of tens of thousands of points, least for the most neighbours, with the same
+  distances; so do the point-cloud functions over such a table (`points.point_covariances`,
+  `points.point_frames`, `points.local_triangulation`, `reconstruction.triangulate_point_cloud`).
 - `neighbors.query_nearest` with `k=1` finds a point at exactly `max_radius`, as it does for larger
   `k`; `max_radius=0` finds a coincident one.
 - `equality.triangles_allclose` takes two thirds of the time on a CUDA device on meshes of tens of

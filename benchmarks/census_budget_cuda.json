@@ -6429,10 +6429,11 @@
  },
  "benchmarks/test_points.py::test_estimate_normals_knn[sphere_med-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 5,
-   "memset": 2,
-   "d2h": 2
+   "launch": 6,
+   "alloc": 9,
+   "memset": 4,
+   "d2h": 3,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_estimate_normals_knn[sphere_small-ordito-cuda]": {
@@ -6509,10 +6510,11 @@
  },
  "benchmarks/test_points.py::test_outlier_probability[sphere_med-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 8,
-   "memset": 3,
-   "d2h": 2
+   "launch": 8,
+   "alloc": 12,
+   "memset": 5,
+   "d2h": 3,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_outlier_probability[sphere_small-ordito-cuda]": {
@@ -6661,10 +6663,11 @@
  },
  "benchmarks/test_points.py::test_statistical_outlier_mask[sphere_med-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 9,
-   "memset": 4,
-   "d2h": 2
+   "launch": 8,
+   "alloc": 13,
+   "memset": 6,
+   "d2h": 3,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_statistical_outlier_mask[sphere_small-ordito-cuda]": {
@@ -7245,8 +7248,8 @@
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cuda-0.01]": {
   "counts": {
-   "launch": 31,
-   "alloc": 32,
+   "launch": 32,
+   "alloc": 33,
    "memset": 8,
    "d2h": 9,
    "scan": 6,
@@ -7255,8 +7258,8 @@
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cuda-0.02]": {
   "counts": {
-   "launch": 29,
-   "alloc": 31,
+   "launch": 30,
+   "alloc": 32,
    "memset": 7,
    "d2h": 8,
    "scan": 6,

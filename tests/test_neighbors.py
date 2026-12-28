@@ -1725,6 +1725,88 @@ def test_query_nearest_samples_its_start_radius(
             assert bvh_indices_wp.shape == indices_wp.shape
 
 
+@pytest.mark.parametrize("sampled", [False, True])
+@pytest.mark.parametrize("k", [2, 9, 16, 30, 33, 64])
+def test_query_nearest_by_shared_neighborhoods(
+    device: str, k: int, sampled: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Class A, against ``backend="bvh"``: rows a CUDA warp answers from one gathered box are exact.
+
+    ``_KNN_SHARED_FROM`` gates ``kernel_neighbors.shared_nearest_kernel``; it is lowered here to
+    reach it on small clouds. The cases hold what the pass must get right or hand over: a surface
+    whose density falls off a hundredfold (so the reach shrinks in places and is too short in
+    others), a solid cube, a lattice of exact ties, a stack of coincident points no box holds,
+    queries on, off and far from the cloud, a query count that is no multiple of the warp's, and a
+    NaN query. The comparison is bitwise, and the count of rows left over keeps it non-vacuous:
+    but for the far queries, and the lattice at the narrowest and widest rows, the warps answer a
+    third or more of them. On the CPU device the walk alone answers, so there the test compares two
+    backends only.
+    """
+    rng = np.random.default_rng(37)
+    n = 20_011
+    graded_np = rng.normal(size=(n, 3))
+    graded_np /= np.linalg.norm(graded_np, axis=1, keepdims=True)
+    graded_np[:, :2] *= (0.1 + np.abs(graded_np[:, 2:])) ** 2
+    cube_np = rng.random((n, 3))
+    axis = np.arange(27.0)
+    lattice_np = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), axis=-1).reshape(-1, 3)
+    stacked_np = np.vstack([cube_np, np.full((1000, 3), 0.5)])
+    near_np = graded_np + rng.normal(scale=0.01, size=graded_np.shape)
+    near_np[77] = np.nan
+    left_counts: list[wp.array[wp.int32]] = []
+    shared_kernel = kernel_neighbors.shared_nearest_kernel(k)
+
+    def capturing(real_launch: Callable[..., object]):
+        def capturing_launch(*args: object, **kwargs: object):
+            if kwargs.get("kernel", args[0] if args else None) is shared_kernel:
+                left_counts.append(cast("list[wp.array[wp.int32]]", kwargs["inputs"])[-4])
+            return real_launch(*args, **kwargs)
+
+        return capturing_launch
+
+    monkeypatch.setattr(od.neighbors, "_KNN_SHARED_FROM", ((2, 1),))
+    if sampled:
+        monkeypatch.setattr(od.neighbors, "_KNN_START_SAMPLE_MIN_QUERIES", 1)
+    monkeypatch.setattr(_launch, "launch", capturing(_launch.launch))
+    monkeypatch.setattr(wp, "launch", capturing(wp.launch))
+    for points_np, queries_np, most in (
+        (graded_np, graded_np, True),
+        (cube_np, cube_np, True),
+        (lattice_np, lattice_np, 9 <= k < 64),
+        (stacked_np, stacked_np, True),
+        (graded_np, near_np, True),
+        (graded_np, 3.0 * graded_np[:6001], False),
+    ):
+        points_wp = points_to_warp(points_np.astype(np.float32), device)
+        queries_wp = points_to_warp(queries_np.astype(np.float32), device)
+        radii_np = rng.uniform(0.0, 0.2, len(queries_np)).astype(np.float32)
+        for max_radius in (float("inf"), 0.05, wp.array(radii_np, dtype=wp.float32, device=device)):
+            left_counts.clear()
+            indices_wp, distances_wp = od.neighbors.query_nearest(
+                points_wp, queries_wp, k=k, backend="hashgrid", max_radius=max_radius
+            )
+            if wp.get_device(device).is_cuda:
+                left = int(left_counts[0].numpy()[0])
+                if most and isinstance(max_radius, float) and max_radius > 1.0:
+                    assert left < 0.7 * len(queries_np)
+            _, bvh_distances_wp = od.neighbors.query_nearest(
+                points_wp, queries_wp, k=k, backend="bvh", max_radius=max_radius
+            )
+            distances_np = distances_wp.numpy()
+            assert np.array_equal(distances_np, bvh_distances_wp.numpy())
+            # Indices through the distance they name, and each row names a point once.
+            indices_np = indices_wp.numpy()
+            found = indices_np >= 0
+            assert np.array_equal(found, np.isfinite(distances_np))
+            named = np.linalg.norm(
+                points_wp.numpy()[indices_np] - queries_wp.numpy()[:, None], axis=2
+            )
+            assert np.allclose(named[found], distances_np[found], rtol=1e-5, atol=1e-6)
+            ranked = np.sort(np.where(found, indices_np, -1 - np.arange(k)), axis=1)
+            assert np.all(ranked[:, 1:] != ranked[:, :-1])
+
+
 @pytest.mark.parametrize("backend", ["bvh", "hashgrid"])
 def test_query_nearest_degenerate_clouds(device: str, backend: Literal["bvh", "hashgrid"]):
     """Coincident, collinear and planar clouds: zero-extent axes must not break the search."""

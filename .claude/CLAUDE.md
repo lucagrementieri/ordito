@@ -909,6 +909,10 @@ the helper or site named before building anything similar.
 - **Costly work on a lane's few marked slots runs before its scan, by slot index**, not in the scan
   under `if marked` (`kernels/reconstruction.local_fan`, 0.38-0.53x): in the scan, a warp runs it at
   every slot any lane marked.
+- **Neighbouring queries gather their common neighbourhood once a warp, into shared memory, and test
+  it there in lockstep** (`kernels/neighbors.shared_nearest_kernel` over `warp_gather_box`; the k-NN
+  0.35-0.7x from 17 neighbours): marks a bit a point, then every lane inserts its own next mark. It
+  needs about as many queries as points, in the search order; what does not fit goes to the walk.
 - **A latency-bound kernel at 129-170 registers launches in 128-thread blocks** (three fit an SM
   against one of 256; the 32-48-slot k-NN rows, 0.79x); read `wp.get_cuda_kernel_properties`. A
   k-NN query pays for its row bucket, not its `k` (`kernels/neighbors.KNN_ROW_BUCKETS`).

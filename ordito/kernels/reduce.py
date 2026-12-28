@@ -1074,6 +1074,31 @@ return value;
 def warp_broadcast_vec3(lanes: wp.int32, value: wp.vec3, source: wp.int32) -> wp.vec3: ...
 
 
+# The componentwise least of ``value`` over the lanes of a whole warp that are ``taking``, to every
+# lane: the lower corner of what the lanes hold, and the negated upper one of the negated values.
+# Infinite where none is taking; a NaN never wins. Every lane of the warp must call it. The CPU
+# device returns ``value``.
+_WARP_MIN_VEC3 = """
+#if defined(__CUDA_ARCH__)
+float x = taking ? value[0] : INFINITY;
+float y = taking ? value[1] : INFINITY;
+float z = taking ? value[2] : INFINITY;
+for (int offset = 16; offset > 0; offset >>= 1) {
+    x = fminf(x, __shfl_xor_sync(0xffffffffu, x, offset));
+    y = fminf(y, __shfl_xor_sync(0xffffffffu, y, offset));
+    z = fminf(z, __shfl_xor_sync(0xffffffffu, z, offset));
+}
+return wp::vec3(x, y, z);
+#else
+return value;
+#endif
+"""
+
+
+@wp.func_native(_WARP_MIN_VEC3)
+def warp_min_vec3(value: wp.vec3, taking: wp.bool) -> wp.vec3: ...
+
+
 # The inclusive sum of ``value`` over a whole warp's lanes up to each lane (a shuffle scan), the
 # value itself on the CPU device. Every lane of the warp must call it.
 _WARP_INCLUSIVE_SUM = """

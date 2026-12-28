@@ -102,6 +102,7 @@ from ordito.kernels.neighbors import (
     hash_grid_box_axis,
     hash_grid_box_span,
     hash_grid_slot_point,
+    warp_gather_box,
     warp_grid_chunk,
     warp_grid_point,
 )
@@ -114,7 +115,6 @@ from ordito.kernels.predicates import (
 from ordito.kernels.reduce import (
     block_argmin,
     block_min,
-    sync_block,
     warp_ballot,
     warp_broadcast,
     warp_deposit,
@@ -1441,32 +1441,11 @@ def gather_pivot_box(
 ) -> wp.int32:
     # Store the points within ``reach`` of ``mp`` in the block's shared box and return how many
     # there are, past ``BPA_BOX_POINTS`` when the box does not hold them all. Every lane of a
-    # ``BPA_PIVOT_BLOCK`` calls it (``neighbors.warp_grid_chunk``) and may read the box after it.
-    width = wp.block_dim()
+    # ``BPA_PIVOT_BLOCK`` calls it (``neighbors.warp_gather_box``) and may read the box after it.
     first, counts = hash_grid_box(grid_id, mp, reach)
-    cells = counts[0] * counts[1] * counts[2]
-    held = wp.int32(0)
-    base = wp.int32(0)
-    while base < cells and held <= BPA_BOX_POINTS:
-        span = hash_grid_box_span(grid_id, first, counts, base + lane)
-        through, total = warp_grid_chunk(span)
-        head = wp.int32(0)
-        while head < total and held <= BPA_BOX_POINTS:
-            j = warp_grid_point(grid_id, span, through, total, head + lane)
-            near = wp.bool(False)
-            p_j = wp.vec3(0.0)
-            if j >= 0:
-                p_j = points[j]
-                near = wp.length_sq(p_j - mp) <= reach * reach
-            lanes = warp_ballot(-1, wp.int32(near))
-            at = held + warp_lane_rank(lanes)
-            if near and at < BPA_BOX_POINTS:
-                box_store(at, j, p_j)
-            held += popcount32(wp.uint32(lanes))
-            head += width
-        base += width
-    sync_block()
-    return held
+    return warp_gather_box(
+        lane, grid_id, points, first, counts, mp, mp, reach * reach, BPA_BOX_POINTS, box_store
+    )
 
 
 @wp.func
