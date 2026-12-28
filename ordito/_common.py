@@ -1398,11 +1398,14 @@ _FACE_RUNS_QUERIES = 1 << 15
 _FACE_RUNS_FACES_PER_QUERY = 4
 
 # The same for queries that also cast ``signed_distance_on_mesh``'s parity rays, three or more each,
-# whose walks a ``wp.Mesh`` launch packs 32 to a warp: far queries 0.42-0.55x at 10 000 on 5 k-70 k
-# faces, 0.32x on ``dragon``, 0.14x on ``lucy`` (0.35x at 300 000), but near ones 1.25x, 0.78x and
-# 0.19x (1.12x). Pseudonormals cost little beside the search and take the gate above.
-_FACE_RUNS_PARITY_QUERIES = 1 << 13
-_FACE_RUNS_PARITY_FACES_PER_QUERY = 96
+# whose walks a ``wp.Mesh`` launch packs 32 to a warp. 2026-12-28, runs / a mesh built and laid out
+# (``point_tree``), at 500, 2 000, 5 000, 8 000 and 20 000 queries: far ones on ``sphere_small``
+# 0.68, 0.84, 0.89, 0.96, 1.35x, ``sphere_med`` 0.86, 1.20, 1.15, 1.29, 1.38x, ``dragon`` 0.36,
+# 0.43, 0.47, 0.57, 0.84x, near ones 0.61, 0.78, 1.18, 1.40, 2.61x, 0.68, 0.85, 1.21, 1.42, 2.56x
+# and 0.34, 0.45, 0.61, 0.81, 1.51x; ``lucy`` 0.14-0.24x, at 100 000 0.30x and 0.57x, at 290 000
+# 0.72x and 1.19x. Pseudonormals cost little beside the search and take the gate above.
+_FACE_RUNS_PARITY_QUERIES = 1 << 12
+_FACE_RUNS_PARITY_FACES_PER_QUERY = 128
 
 
 # Rays from which a CUDA call lays the mesh's tree out for them (``ray_tree``): these, and one to so
@@ -1423,6 +1426,14 @@ _TREELET_RAYS_PER_FACE = 3
 # 000 points 0.45-0.95x, two meshes against each other 0.55-0.75x.
 _POINT_TREE_MIN_QUERIES = 1 << 8
 _POINT_TREE_FACES_PER_QUERY = 1 << 16
+# ``vote_tree``'s, in points that cast their parity rays and search nothing.
+#
+# 2026-12-28, RTX 5090, ``ray.contains_points`` with the layout / without, at 500, 2 000, 20 000,
+# 100 000 and 1 M points in the box: ``sphere_small`` 0.82, 0.80, 0.58, 0.49, 0.36x, ``bunny`` 0.70,
+# 0.57, 0.59, 0.56, 0.43x, ``dragon`` 0.78, 0.69, 0.75, 0.66, 0.53x, ``lucy`` 3.66, 3.21, 2.57,
+# 1.70, 0.69x, whose layout takes 3.5 ms; near the surface as much or less.
+_VOTE_TREE_MIN_POINTS = 1 << 8
+_VOTE_TREE_FACES_PER_POINT = 128
 
 
 def ray_tree(mesh: wp.Mesh, n_rays: int) -> wp.array[wp.vec4] | None:
@@ -1451,6 +1462,15 @@ def point_tree(mesh: wp.Mesh, n_queries: int, repeats: int = 1) -> wp.array[wp.v
     n_faces = mesh.indices.size // 3
     few = max(_POINT_TREE_MIN_QUERIES, n_faces // _POINT_TREE_FACES_PER_QUERY)
     if n_queries * repeats < few or not wp.get_device(mesh.device).is_cuda:
+        return None
+    return pack_tree(mesh, padded=False, rebuilt=False)
+
+
+def vote_tree(mesh: wp.Mesh, n_points: int) -> wp.array[wp.vec4] | None:
+    """[`point_tree`][ordito._common.point_tree] for ``n_points`` parity votes and no search."""
+    n_faces = mesh.indices.size // 3
+    few = max(_VOTE_TREE_MIN_POINTS, n_faces // _VOTE_TREE_FACES_PER_POINT)
+    if n_points < few or not wp.get_device(mesh.device).is_cuda:
         return None
     return pack_tree(mesh, padded=False, rebuilt=False)
 

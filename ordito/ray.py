@@ -7,7 +7,14 @@ import math
 import warp as wp
 
 from ordito import _launch
-from ordito._common import offsets_buffer, ray_tree, read_scalar, require_same_device, scan_count
+from ordito._common import (
+    offsets_buffer,
+    ray_tree,
+    read_scalar,
+    require_same_device,
+    scan_count,
+    vote_tree,
+)
 from ordito._solid import FLOAT32_EPSILON, positions_box, solid_from_mesh
 from ordito.config import is_deterministic
 from ordito.constants import TOLERANCE_PLANAR
@@ -635,6 +642,7 @@ def contains_points(
         dim=n * lanes,
         inputs=[
             mesh.id,
+            vote_tree(mesh, n),
             points,
             wp.int32(n_sample),
             wp.float32(perturbation_scale),

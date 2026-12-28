@@ -970,6 +970,8 @@ the helper or site named before building anything similar.
   return early. New closest-point kernels bind `kernels/proximity.closest_face` with
   `_common.point_tree`. Every lane must reach each collective: `a && f == __reduce_min_sync(...)`
   skips it.
+- **A parity vote counts its crossings over the same layout** (`proximity.inside_parity_vote`, 0.41-
+  0.76x; `ray.contains_points` through `_common.vote_tree`).
 - **A tree walk pops in one place, after its leaf**, not wherever a node has no near child: 0.7-0.8x
   of the tangent spheres (`kernels/algorithms/packed_tree.py`, `_CLOSEST_ALONE`).
 - **A costly walk that few of a launch's items take is launched over those items**, by an index they

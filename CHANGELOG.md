@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `ray.contains_points` and `Trimesh.contains_points` take a third to four fifths of the time on a
+  CUDA device from a few hundred points, or one to a hundred faces of a large mesh, with the same
+  answers; `proximity.signed_distance_on_mesh(sign_mode="parity")` and the lattice samplers over it
+  gain as much on their rays.
 - `proximity.closest_point_on_mesh`, `signed_distance_on_mesh` and `normals_at_closest_faces` over a
   given `mesh=` take a seventh to nine tenths of the time on a CUDA device from a few hundred
   points, with the same answers, down to the face named among several equally near. So do

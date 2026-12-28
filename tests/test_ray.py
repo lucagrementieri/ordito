@@ -12,6 +12,7 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 from ordito._common import pack_tree
+from tests.conftest import CLOSED_MESHES
 from tests.conversions import (
     float32_trimesh,
     numpy_to_meshlib_point_vector,
@@ -768,6 +769,41 @@ def test_contains_points_matches_open3d(request: pytest.FixtureRequest, mesh_nam
 
     points_wp = points_to_warp(points_np, mesh_wp.device)
     assert np.array_equal(od.ray.contains_points(mesh_wp, points_wp).numpy(), occupied_o3d)
+
+
+@pytest.mark.parametrize("n_sample", [1, 5])
+@pytest.mark.parametrize("mesh_name", [*CLOSED_MESHES, "unit_box", "bohemian_dome"])
+def test_contains_points_over_the_vote_tree_matches_warps_rays(
+    request: pytest.FixtureRequest, mesh_name: str, n_sample: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: the vote cast over ``vote_tree`` is the one cast over Warp's tree.
+
+    ``vote_tree`` is forced both ways, so the walk runs on the CPU device too, on points in the box,
+    on the surface's vertices and edge midpoints, whose rays start on faces, and on the planes of
+    the box's sides; the library comparisons above carry the oracles.
+    """
+    _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    rng = np.random.default_rng(43)
+    points_np = mesh_wp.points.numpy()
+    corners_np = points_np[mesh_wp.indices.numpy().reshape(-1, 3)]
+    lower, extent = points_np.min(axis=0), np.ptp(points_np, axis=0)
+    queries_np = np.concatenate(
+        [
+            lower + extent * rng.uniform(size=(4000, 3)),
+            points_np[:1000],
+            corners_np[:1000, :2].mean(axis=1),
+            lower + extent * rng.integers(0, 5, size=(500, 3)) / 4.0,
+        ]
+    )
+    queries_wp = points_to_warp(queries_np, mesh_wp.device)
+    answers: list[np.ndarray] = []
+    for tree in (None, pack_tree(mesh_wp, padded=False, rebuilt=False)):
+        monkeypatch.setattr(od.ray, "vote_tree", lambda *_, used=tree: used)
+        inside = od.ray.contains_points(mesh_wp, queries_wp, n_sample=n_sample)
+        answers.append(inside.numpy())
+    assert np.array_equal(answers[0], answers[1])
+    assert 0.02 < answers[0].mean() < 0.98
 
 
 def test_contains_cavity(sphere_irregular_hollow: tuple[tm.Trimesh, wp.Mesh]):

@@ -3,6 +3,7 @@ import warp as wp
 from ordito.constants import FLOAT32_INF_CONSTANT, TILE_1D, TOLERANCE_MERGE_CONSTANT, TWO_PI
 from ordito.kernels import triangles as kernel_triangles
 from ordito.kernels.algorithms.packed_tree import (
+    RAY_CROSSINGS,
     packed_tree_closest,
     packed_tree_closest_alone,
     packed_tree_face,
@@ -1582,27 +1583,68 @@ _PARITY_DIRECTION = """
               );
     } while (wp::length_sq(dir) < 1e-8f);
 """
-_INSIDE_PARITY_VOTE = f"""
+_INSIDE_PARITY_VOTE = """
 uint32_t rand_state = wp::rand_init(42);
 int vote = 0;
-for (int i = 0; i < n_sample; ++i) {{
+for (int i = 0; i < n_sample; ++i) {
     wp::vec3 dir;
-{_PARITY_DIRECTION}
-    if (wp::mesh_query_ray_count_intersections(mesh_id, point, dir) % 2)
+DIRECTION
+    if (count(dir) % 2)
         vote++;
     if (vote * 2 >= n_sample)
         return true;
     if ((vote + n_sample - 1 - i) * 2 < n_sample)
         return false;
-}}
+}
 return vote * 2 >= n_sample;
+""".replace("DIRECTION", _PARITY_DIRECTION)
+
+
+@wp.func_native(
+    """
+const auto count = [&](const wp::vec3& direction) {
+    return wp::mesh_query_ray_count_intersections(mesh_id, point, direction);
+};
 """
-
-
-@wp.func_native(_INSIDE_PARITY_VOTE)
-def inside_parity_vote(
+    + _INSIDE_PARITY_VOTE
+)
+def inside_parity_vote_by_mesh(
     mesh_id: wp.uint64, point: wp.vec3, n_sample: wp.int32, perturbation_scale: wp.float32
 ) -> wp.bool: ...
+
+
+@wp.func_native(
+    """
+const auto count = [&](const wp::vec3& direction) {
+const wp::vec3& origin = point;
+const float max_t = FLT_MAX;
+"""
+    + RAY_CROSSINGS
+    + "};\n"
+    + _INSIDE_PARITY_VOTE
+)
+def inside_parity_vote_by_tree(
+    tree: wp.array[wp.vec4], point: wp.vec3, n_sample: wp.int32, perturbation_scale: wp.float32
+) -> wp.bool: ...
+
+
+@wp.func
+def inside_parity_vote(
+    mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    point: wp.vec3,
+    n_sample: wp.int32,
+    perturbation_scale: wp.float32,
+) -> wp.bool:
+    # Over ``tree`` as ``closest_face`` searches it, or Warp's own for ``None``: one vote.
+    #
+    # 2026-12-28, RTX 5090, the vote alone, by the tree / by Warp's, 500 to 1 M points in the box or
+    # a hundredth of the extent off the surface, ``sphere_small`` to ``lucy``: 0.41-0.76x, no vote
+    # differing. The boxes are ``closest_face``'s, not widened as a ray's are elsewhere: no
+    # component of a vote's direction is zero.
+    if tree:
+        return inside_parity_vote_by_tree(tree, point, n_sample, perturbation_scale)
+    return inside_parity_vote_by_mesh(mesh_id, point, n_sample, perturbation_scale)
 
 
 # The direction of that vote's ray ``sample``.
@@ -1774,7 +1816,7 @@ def signed_distance_parity(
     )
     if face >= 0:
         if distance > TOLERANCE_MERGE_CONSTANT:
-            if inside_parity_vote(mesh_id, p, n_sample, perturbation_scale):
+            if inside_parity_vote(mesh_id, tree, p, n_sample, perturbation_scale):
                 return -distance
     return distance
 
@@ -2959,6 +3001,7 @@ def box_diagonal_d(corners: wp.array[wp.float32], box: wp.int32) -> wp.float64:
 @wp.kernel
 def contains_points_sign_parity(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     n_sample: wp.int32,
     perturbation_scale: wp.float32,
@@ -2980,7 +3023,7 @@ def contains_points_sign_parity(
     if not is_strictly_inside_aabb(p, bvh_node_bound(bvh, root, 0), bvh_node_bound(bvh, root, 1)):
         out_contains[tid] = False
         return
-    out_contains[tid] = inside_parity_vote(mesh_id, p, n_sample, perturbation_scale)
+    out_contains[tid] = inside_parity_vote(mesh_id, tree, p, n_sample, perturbation_scale)
 
 
 def _declare_block_dims() -> None:

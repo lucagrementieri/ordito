@@ -480,6 +480,11 @@ def packed_tree_hits(
 ) -> wp.bool: ...
 
 
+# How many faces the ray crosses, however far: ``wp.mesh_query_ray_count_intersections``. A body for
+# a snippet that casts several rays; its ``max_t`` is infinite.
+RAY_CROSSINGS = _WALK.format(start="int crossings = 0;", found="++crossings;", result="crossings")
+
+
 # The nearest hit of ``wp.mesh_query_ray``: ``(t, u, v, face)``, ``t`` negative when there is none
 # and the face's index as the bits of the last component (``packed_tree_face``).
 @wp.func_native(
