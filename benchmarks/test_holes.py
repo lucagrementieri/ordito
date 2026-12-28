@@ -18,11 +18,9 @@ independent drivers:
   the control. Read the remaining "launch-bound" phrasing in this module as a claim about the
   *many-rim* end, where the sweep is one launch and everything else is fixed cost.
 
-  Most of what *can* be removed already was. Widening the per-span launch from one thread per
-  interval to one *block* per interval, its lanes striding the apex loop, is worth several-fold on
-  the long rims: the grid is ``n_loops * (max_B - span)`` wide, so two long rims put ~1 024 threads
-  on the machine and the whole ``B^3`` term ran at a fraction of a percent of it. Same launch
-  count, same DP, byte-identical triangulation (see ``fill_dp_span_tiled``).
+  On CUDA the whole DP is one launch, a block a row of a loop's table, each polling the rows below
+  it cell by cell (``kernels/holes.fill_dp_rows``), so a long rim pays its spans' latency and not
+  a launch a span.
 * **Loop count**, which should cost nothing and does so only because the DP is batched across
   loops. Per loop it would be a ``.numpy()`` readback, a forbidden-chord pass over the whole mesh
   and its own span launches, so many three-vertex holes -- where the DP itself is one triangle per
@@ -403,9 +401,8 @@ def test_refill_region(bench_case: BenchCase, triangulate_only: bool) -> None:
     to meshlib where ``delete_region_keep_boundary``'s is an order of magnitude behind -- that group
     isolates the extraction, and the extraction is the part ordito does slowly.
 
-    **The launch count grows with the longest rim, not per rim and not per component.** The DP's
-    count is ``2 * (max_rim - 2)`` -- one launch per triangulation span across *all* loops
-    (``holes._run_hole_dp`` batches them) and a second sweep for the ``min_area`` retry. The two
+    **The launch count is flat in the rims.** The DP is one launch across *all* loops
+    (``holes._run_hole_dp``) and a second for the ``min_area`` retry. The two
     smoothing rows are flat in the launch count because their systems are the patch's, not the
     mesh's.
 

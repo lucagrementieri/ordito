@@ -550,10 +550,6 @@ _WARP_VERSION_ALLOWLIST: dict[tuple[str, str], str] = {
     # abort), the ``radix_sort_pairs`` key-dtype set, a matrix's missing ``.shape`` in kernel
     # scope, ``wp.Volume``'s zero-point raise and the inclusive BVH box test.
     # ---------------------------------------------------------------------------------------
-    ("kernels.holes", "1.16"): (
-        "measurement stamp: the runtime-vs-constant stride A/B on a 400-vertex loop was taken "
-        "on 1.16 and not re-run"
-    ),
     ("kernels.points", "1.16"): (
         "measurement stamp: the ``count = 1024`` capture-and-replay comparison was taken on "
         "1.16 and not re-run"
@@ -770,8 +766,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("heat", "sort_start_rows"): frozenset({"neighbors"}),
     ("equality", "claim_matching_triangles"): frozenset({"claimed"}),
     # ``holes``' two DP tables are in place, and they ride inside ``HoleFillTables`` rather than in
-    # the signature because their pointers are invariant across the whole span sweep and a launch
-    # argument is not free (see that struct's docstring). So the bundle itself is the written
+    # the signature because every helper of the sweep reads them (see that struct's docstring). So
+    # the bundle itself is the written
     # argument here, and ``out_tables`` would misread as write-only -- it is overwhelmingly
     # read-only inputs.
     # The validated union-find kernels work on the forest in place, as their unchecked siblings in
@@ -825,7 +821,7 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # place, then flipped in place round by round (each commit owns the two faces it rewrites).
     ("heat", "mollify_cover_lengths"): frozenset({"lengths"}),
     ("heat", "cover_flip_commit"): frozenset({"faces", "lengths"}),
-    ("holes", "fill_dp_span_tiled"): frozenset({"tables"}),
+    ("holes", "fill_dp_rows"): frozenset({"tables"}),
     # ``quadric_decimate``'s hub sums are added in place to the boundary planes the gather left in
     # each hub's quadric, so the array is read and written, not an output.
     ("remesh", "gather_hub_quadrics"): frozenset({"quadrics"}),

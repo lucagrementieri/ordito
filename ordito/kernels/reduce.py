@@ -1278,6 +1278,10 @@ def load_coherent_int_2d(values: wp.array2d[wp.int32], i: wp.int32, j: wp.int32)
 def load_volatile_int(values: wp.array[wp.int32], index: wp.int32) -> wp.int32: ...
 
 
+@wp.func_native(_LOAD_VOLATILE.replace("int*", "float*"))
+def load_volatile_float(values: wp.array[wp.float32], index: wp.int32) -> wp.float32: ...
+
+
 def _load_coherent_1d(value_type: str, length: int) -> str:
     # ``load_coherent_*_2d``'s read of one element of a rank-1 array: an ``int`` / ``float`` scalar
     # (``length`` 0) or a vector of ``length`` components of ``value_type``, each read from L2.

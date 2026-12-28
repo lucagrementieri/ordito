@@ -84,7 +84,6 @@ from ordito._common import (
     read_scalar,
     read_values,
     require_same_device,
-    scoped_capture,
 )
 from ordito.config import is_deterministic
 from ordito.constants import TOLERANCE_ZERO
@@ -526,20 +525,11 @@ def fill_min_weight(
     than [`fill_fan`][ordito.holes.fill_fan] for non-convex or non-planar holes
     and, unlike [`fill_cone`][ordito.holes.fill_cone], adds no vertices.
 
-    The ``O(B^3)`` DP runs on device as one parallel kernel launch per triangulation span, and
-    **every hole is solved in the same launches**: the per-loop ``B x B`` tables are packed into one
-    ragged buffer, so the launch count is ``max(B) - 1`` for the whole mesh rather than ``B - 1``
-    per hole, and the chord test, the plane normals and the min-area fallback decision are likewise
-    one pass each. The traceback runs on the device too, one thread per rim, so the predecessor
-    table never crosses the bus. A mesh with many small holes therefore costs about what one hole
-    costs.
-
-    Each span launch puts a **block** on every interval rather than a thread, with the block's lanes
-    striding the apex loop and a two-stage tile reduction picking the winner: the interval grid is
-    only ``n_loops * (max(B) - span)`` wide, so a mesh with a couple of long rims would otherwise
-    have only a few hundred threads carrying the whole cubic term. The reduction reproduces the DP's
-    smallest-apex tie-break exactly, which it has to, because the tie decides the triangles (see
-    ``kernels/holes.py::fill_dp_span_tiled``).
+    The ``O(B^3)`` DP runs on the device over **every hole at once**: the per-loop ``B x B`` tables
+    are packed into one ragged buffer, and the chord test, the plane normals and the min-area
+    fallback decision are likewise one pass each. The traceback runs on the device too, one thread
+    per rim, so the predecessor table never crosses the bus. A mesh with many small holes therefore
+    costs about what one hole costs.
 
     Parameters
     ----------
@@ -816,8 +806,8 @@ def _fill_packed_loops(
 
     The engine behind [`fill_loops_min_weight`][ordito.holes.fill_loops_min_weight]. Everything
     before the traceback is batched across loops — one Newell-normal and longest-edge pass, one
-    chord pass over the mesh, one ragged ``dp`` / ``prev`` pair, one launch per span rather than
-    per (loop, span), a device-side min-area retry mask instead of a host branch per loop, and a
+    chord pass over the mesh, one ragged ``dp`` / ``prev`` pair, one launch for the DP of every
+    loop, a device-side min-area retry mask instead of a host branch per loop, and a
     one-thread-per-loop traceback that keeps the predecessor table on the device. What is left on
     the host is two scalar reads of one small state buffer: whether any loop needs the fallback
     metric, and whether the traceback fell short of a full triangulation anywhere. ``n_vertices``
@@ -834,25 +824,21 @@ def _fill_packed_loops(
     total = loops.total
     n_loops = loops.n_loops
     # Every zeroed table of the call in one allocation (the state and chord mask, the positions
-    # below, the ``char_area`` scales), and every uninitialized one in another (the rim sort's
-    # keys, the ``dp`` / ``prev`` pair and the traceback's interval stack): each lives until the
-    # traceback has run.
-    zeroed, positions, rim_floats = _launch.carve_typed(
+    # below, the ``char_area`` scales, the DP's costs, whose zeros mark them unwritten), and every
+    # uninitialized one in another (the rim sort's keys, the DP's apexes and the traceback's
+    # interval stack): each lives until the traceback has run.
+    zeroed, positions, rim_floats, dp = _launch.carve_typed(
         (
             (wp.int32, n_slots + loops.dp_total),
             (wp.vec3, 2 * total + n_loops),
             (wp.float32, 2 * n_loops if measure_perimeters else n_loops),
+            (wp.float32, loops.dp_total),
         ),
         device,
         zeroed=True,
     )
-    rim_keys, dp, prev_and_counts, stack = _launch.carve_typed(
-        (
-            (wp.uint64, 2 * total),
-            (wp.float32, loops.dp_total),
-            (wp.int32, loops.dp_total + 2 * n_loops),
-            (wp.vec2i, total),
-        ),
+    rim_keys, prev_and_counts, stack = _launch.carve_typed(
+        ((wp.uint64, 2 * total), (wp.int32, loops.dp_total + 2 * n_loops), (wp.vec2i, total)),
         device,
     )
     state = _launch.view(zeroed, 0, n_slots)
@@ -959,9 +945,7 @@ def _fill_packed_loops(
         smooth_boundary,
         dp,
         prev,
-        _launch.view(
-            state, kernel_holes.FILL_STATE_SPAN_BASE, kernel_holes.FILL_STATE_SPAN_BASE + 1
-        ),
+        _launch.view(state, kernel_holes.FILL_STATE_TICKET, kernel_holes.FILL_STATE_TICKET + 1),
     )
 
     if metric in _METRICS_WITH_BAD_TERMS:
@@ -976,16 +960,8 @@ def _fill_packed_loops(
             inputs=[loops.offsets, loop_tables.dp_offsets, dp, active, state],
             device=device,
         )
-        # ...but *whether* any loop failed is worth one host read, because a pass with an all-zero
-        # mask is still a full ``max(B) - 1`` launch sweep in which every thread returns
-        # immediately -- that is pure marshalling and buys nothing on its own. The flag kernel
-        # raises the test itself as it writes the mask, so it is one 4-byte read rather than a
-        # readback of the ``n_loops`` buffer or a reduction over it.
-        #
-        # Declined (2026-11-09): issuing a short retry sweep (up to 8 spans) unread, its inactive
-        # loops' blocks returning at once, on CUDA. The read is short by then and the launch is
-        # not: ``holes_many`` / ``holes_dense`` fill_min_weight and fill_small 1.03-1.05x, the
-        # refill rows flat.
+        # *Whether* any loop failed is one 4-byte read: the flag kernel raises the test itself as it
+        # writes the mask.
         if read_scalar(state, kernel_holes.FILL_STATE_RETRY) > 0:
             _run_hole_dp(
                 loops,
@@ -1004,10 +980,10 @@ def _fill_packed_loops(
                 prev,
                 _launch.view(
                     state,
-                    kernel_holes.FILL_STATE_RETRY_SPAN_BASE,
-                    kernel_holes.FILL_STATE_RETRY_SPAN_BASE + 1,
+                    kernel_holes.FILL_STATE_RETRY_TICKET,
+                    kernel_holes.FILL_STATE_RETRY_TICKET + 1,
                 ),
-                seeded=True,
+                retry=True,
             )
 
     counts = _launch.view(prev_and_counts, loops.dp_total, loops.dp_total + 2 * n_loops)
@@ -1156,11 +1132,6 @@ def _traceback_fill_faces(
     return compacted, blocked_np
 
 
-# The grid (loops times the longest loop's slots) from which the DP's span launches cover the loops
-# longest first, each only those longer than its span (``kernels/holes.ordered_loop``).
-_HOLE_DP_ORDER_FROM = 1 << 15
-
-
 def _run_hole_dp(
     loops: _PackedLoops,
     loop_tables: _LoopTables,
@@ -1176,113 +1147,29 @@ def _run_hole_dp(
     smooth_boundary: bool,
     dp: wp.array[wp.float32],
     prev: wp.array[wp.int32],
-    span_base: wp.array[wp.int32],
-    tiled: bool | None = None,
-    captured: bool | None = None,
+    ticket: wp.array[wp.int32],
+    serial: bool | None = None,
     *,
-    seeded: bool = False,
+    retry: bool = False,
 ) -> None:
     """
     Fill the ragged ``dp`` / ``prev`` tables for every loop flagged in ``active``, in place.
 
-    One launch per triangulation span **across all loops**, so the sequence is ``max(B) - 2``
-    long for the whole mesh rather than ``B - 1`` per hole. That length is the floor: the spans are
-    a dependency chain and each one's parallelism is its ``(n_loops, max_B - span)`` grid, which is
-    what fills the device, so merging levels into one kernel trades exactly that away. Folding the
-    spans into one persistent block per loop was tried and loses for that reason, and a *blocked*
-    interval DP loses for it too -- tiles on one tile-diagonal are independent, but there are only
-    ``B / tile`` of them, against the ``B - span`` blocks a plain span level already has. Beating
-    either needs a grid-wide barrier, which Warp does not expose.
+    One launch for the mesh on either device, the two engines byte-identical. On CUDA a block takes
+    a row of one loop's table and polls the cells below it as their blocks write them
+    (``kernels/holes.fill_dp_rows``); the CPU device runs a launch's threads in turn, so there one
+    thread walks a loop span by span (``kernels/holes.fill_dp_sweep``). ``serial`` forces the
+    second on CUDA, for a test to compare them.
 
-    **What the chain does not have to be is a chain of *issued* launches**, and that is what
-    ``captured`` is. Every span launch differs from the next in one integer, so putting that
-    integer on the device (``HoleFillTables.span_base``) makes them identical, and one group of
-    ``HOLE_DP_GRAPH_SPANS`` is then recorded once and replayed to cover the sweep. Replaying costs
-    a fraction of issuing, so the host stops being the critical path and the sweep falls back to
-    the device time the kernels were already taking underneath it. The recorded group's grid is
-    sized for the *first* group, which over-covers every later one -- correct, because a thread
-    whose span has outrun its loop returns at the first guard, and nearly free, because the span
-    kernel's cost is flat in the grid's unused width. The same guard absorbs the final group's
-    overshoot past the last span, so no remainder group is needed.
-
-    ``None`` asks [`hole_dp_captures`][ordito.kernels.holes.hole_dp_captures], which wants the
-    sweep long enough that recording it is cheap beside it *and* light enough per span that the
-    host was the critical path at all -- the second bound is why this is not simply a rim-length
-    test. The CPU device has no graph to record and always takes the plain loop. ``captured``
-    exists so a test can force either and compare them, and the two must agree byte for byte.
-
-    ``seeded`` says an earlier sweep over the same tables already wrote the rim edges' base
-    entries (``kernels/holes.init_dp_row``), which no sweep overwrites, so the base launch is
-    skipped: the ``min_area`` retry's.
-
-    ``dp`` / ``prev`` are filled in place. They are bound into ``HoleFillTables`` rather than
-    passed per launch, because their pointers are invariant across the sweep -- see that struct's
-    docstring. ``span_base`` is a zeroed one-entry view the sweep steps (a slot of the fill's state
-    buffer, one per sweep), so the sweep allocates nothing of its own.
-
-    ``tiled`` selects the per-span engine: a block per interval with its lanes striding the apex
-    loop, or one thread per interval. Both produce byte-identical ``dp`` / ``prev`` on **both**
-    devices, so this is a pure cost knob and ``None`` picks whichever is faster on the device at
-    hand -- tiled on CUDA, where a block has lanes to spread the apex loop over; serial on CPU,
-    where it has one and the two engines do the same work. ``tiled`` exists so a test can force
-    either and compare them. The serial engine on the CPU device is not a launch per span but one
-    launch for the base table and the whole sweep, a thread per loop
-    (``kernels/holes.fill_dp_sweep``): the device runs a launch's threads in turn, so the span
-    launches bought it nothing but their own cost.
-
-    That portability rests on ``fill_dp_span_tiled`` striding by ``wp.block_dim()`` rather than by
-    the ``HOLE_DP_BLOCK`` it is launched with: the two agree on CUDA, and on CPU the former reads 1,
-    so the single lane covers every apex and the tile reductions after it degenerate to one-element
-    tiles holding that lane's own answer. With the constant it would silently minimize over every
-    32nd apex instead.
+    ``dp`` arrives zeroed for the first sweep. ``retry`` says it holds an earlier sweep's costs over
+    the same loops instead, which the sweep overwrites for the active ones. ``ticket`` is a zeroed
+    one-entry view, one a sweep, from which the row blocks take their rows.
     """
-    device = loops.flat_loops.device
-    resolved = wp.get_device(device)
-    if tiled is None:
-        tiled = not resolved.is_cpu
-    n_spans = loops.max_size - 2
-    if captured is None:
-        # Only CUDA has a graph to record; the rest of the decision is the kernel module's.
-        captured = resolved.is_cuda and kernel_holes.hole_dp_captures(loops.max_size, loops.n_loops)
-    # One of two lane counts, picked from the rim count *and* the longest rim -- see
-    # ``kernels/holes.hole_dp_block``, whose table shows why both matter. The recorded sweep's
-    # width; an issued one picks per span below.
-    block = kernel_holes.hole_dp_block(loops.max_size, loops.n_loops)
-    # The CPU device runs a launch's threads in turn, so one thread per loop writing its base table
-    # and walking its spans does the per-span loop's work with one launch.
-    swept = not tiled and resolved.is_cpu
-    if not swept:
-        if not seeded:
-            _launch.launch(
-                kernel_holes.init_dp_base,
-                dim=(loops.n_loops, loops.max_size),
-                inputs=[loops.offsets, loop_tables.dp_offsets, active, dp, prev],
-                device=device,
-            )
-        if n_spans <= 0:
-            # Every rim is a triangle or smaller, so the base table is already the whole answer.
-            return
-    # Built once, outside the loop: every field is invariant across spans, and a wp.launch argument
-    # costs host time whatever it holds. Rebuilding it per span would give the saving straight back.
+    device = wp.get_device(loops.flat_loops.device)
     tables = kernel_holes.HoleFillTables()
     tables.loop_pos = loop_pos
     tables.loop_offsets = loops.offsets
-    # A wide grid's loops are ordered longest first, so that a span's launch covers only the loops
-    # longer than it: a many-hole mesh is mostly short loops, whose blocks would otherwise fill
-    # every launch. A narrow grid keeps its order: its launches are latency-bound, and the lookup
-    # would be one more load in each block's chain.
-    ordered = loops.n_loops * loops.max_size >= _HOLE_DP_ORDER_FROM
-    tables.ordered = wp.int32(1 if ordered else 0)
-    tables.loop_order = loops.offsets
-    longer = [loops.n_loops] * (loops.max_size + 1)
-    if ordered:
-        by_length = np.argsort(-loops.sizes_np, kind="stable").astype(np.int32)
-        tables.loop_order = _launch.array(by_length, dtype=wp.int32, device=device)
-        # ``longer[span]``: the loops longer than ``span``, for every span the sweep names.
-        longer = (
-            loops.n_loops
-            - np.searchsorted(np.sort(loops.sizes_np), np.arange(loops.max_size + 1), "right")
-        ).tolist()
+    tables.loop_id = loop_tables.loop_id
     tables.dp_offsets = loop_tables.dp_offsets
     tables.active = active
     tables.plane_normals = plane_normals
@@ -1290,73 +1177,25 @@ def _run_hole_dp(
     tables.rim_opp_pos = rim_opp_pos
     tables.rim_opp_valid = rim_opp_valid
     tables.char_areas = char_areas
-    # The two in-place DP tables live in the bundle too: their pointers are invariant across the
-    # whole span sweep, and at about a microsecond per launch argument a long rim's hundreds of
-    # launches pay milliseconds to keep them in the signature. See ``HoleFillTables``.
     tables.dp = dp
     tables.prev = prev
-    # How far the replays have moved the recorded group on; the launch argument is the span the
-    # first group gives it. The caller's zeroed slot, and the plain loop below is simply one group
-    # covering every span at base 0, so both paths read the same convention.
-    tables.span_base = span_base
+    tables.ticket = ticket
+    tables.retry = wp.int32(1 if retry else 0)
     tables.metric_id = wp.int32(metric_id)
     tables.combine_id = wp.int32(combine_id)
     tables.smooth_bd = wp.int32(1 if smooth_boundary else 0)
-
-    # An issued sweep picks each span's lanes from that span's own interval count
-    # (``kernels/holes.hole_dp_span_block``), which only differs from ``block`` once some span has
-    # more apexes than a narrow block has lanes. A recorded group is replayed at shifted spans, so
-    # it keeps the one width.
-    span_blocks = None
-    if tiled and not captured and loops.max_size - 2 > kernel_holes.HOLE_DP_BLOCK:
-        # Each span's intervals over all loops, ``sum(max(B - span, 0))``: how many blocks that
-        # span's launch has work for. The loops longer than each span, and the sum of their lengths.
-        spans = np.arange(loops.max_size + 1)
-        sorted_np = np.sort(loops.sizes_np)
-        first_longer = np.searchsorted(sorted_np, spans, "right")
-        longer_sums = np.append(np.cumsum(sorted_np[::-1])[::-1], 0)[first_longer]
-        span_intervals = longer_sums - spans * (sorted_np.size - first_longer)
-        span_blocks = [kernel_holes.hole_dp_span_block(intervals) for intervals in span_intervals]
-
-    def issue(offset: int, width: int) -> None:
-        inputs = [tables, wp.int32(offset)]
-        # The loops longer than the span ``offset`` names, which a later replay's spans only cut.
-        dim = (max(longer[offset], 1), width)
-        if tiled:
-            _launch.launch_tiled(
-                kernel_holes.fill_dp_span_tiled,
-                dim=dim,
-                inputs=inputs,
-                block_dim=block if span_blocks is None else span_blocks[offset],
-                device=device,
-            )
-        else:
-            _launch.launch(kernel_holes.fill_dp_span, dim=dim, inputs=inputs, device=device)
-
-    if swept:
+    if device.is_cpu if serial is None else serial:
         _launch.launch(
             kernel_holes.fill_dp_sweep, dim=loops.n_loops, inputs=[tables], device=device
         )
         return
-    if not captured:
-        for span in range(2, loops.max_size):
-            issue(span, loops.max_size - span)
-        return
-    group = kernel_holes.HOLE_DP_GRAPH_SPANS
-    with scoped_capture(resolved) as capture:
-        for offset in range(group):
-            # Sized for the first group, which is the widest any later one needs.
-            issue(offset + 2, max(n_spans - offset, 1))
-        _launch.launch(
-            kernel_holes.advance_span_base,
-            dim=1,
-            inputs=[wp.int32(group), tables.span_base],
-            device=device,
-        )
-    graph = capture.graph
-    assert graph is not None
-    for _ in range((n_spans + group - 1) // group):
-        wp.capture_launch(graph)
+    _launch.launch_tiled(
+        kernel_holes.fill_dp_rows,
+        dim=loops.total,
+        inputs=[tables],
+        block_dim=kernel_holes.hole_dp_block(loops.max_size, loops.total),
+        device=device,
+    )
 
 
 def _pack_loops(loops: list[wp.array[wp.int32]]) -> _PackedLoops:

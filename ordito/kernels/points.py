@@ -2249,8 +2249,8 @@ def farthest_point_sample_block(
     # the points ``t, t + block_dim, ...`` throughout, so no other synchronization is needed --
     # including none between the initialization below and the first round.
     #
-    # Why a single block wins here where it loses elsewhere (``kernels/holes.py::
-    # fill_dp_span_tiled`` measured the opposite): a round is ``n`` distance updates, which one SM
+    # Why a single block wins here where it loses elsewhere (a block a loop lost in the hole-filling
+    # DP): a round is ``n`` distance updates, which one SM
     # finishes in about a microsecond, and the alternative -- one launch per round, even replayed
     # from a captured graph -- paid more than that in launch cost with the device idle. So the
     # per-round cost is what moved. That holds while a round fits one SM; a large cloud on CUDA

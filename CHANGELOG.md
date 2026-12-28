@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `holes.fill_min_weight`, `fill_loops_min_weight`, `fill_smooth` and `refill_region` triangulate
+  long rims in two fifths to seven tenths of the time on a CUDA device, with the same faces.
 - `repair.fix_self_intersections(method="local")` takes two thirds to nine tenths of the time on a
   CUDA device, with the same mesh.
 - `proximity.signed_distance_grid`, `levelset.signed_distance_level_set` and `levelset.offset_mesh`

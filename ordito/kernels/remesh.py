@@ -5168,7 +5168,7 @@ def objective_flip_candidates(
     # faces (a, b, c) and (a, c, d); the flip replaces it with b-d, giving (a, b, d) and (d, b, c).
     #
     # Fifteen arguments and **deliberately not bundled into a ``@wp.struct``**, unlike
-    # ``holes.stitch_dp_diag`` and ``holes.fill_dp_span``, which have the same width. Those launch
+    # ``holes.stitch_dp_diag``, which has the same width. That one launches
     # hundreds of times with nothing else in the loop; this one launches once per *flip round*, and
     # a round rebuilds the whole face adjacency around it, so a bundle would save a fraction of a
     # percent. The width alone is not the criterion; the launch count around it is.

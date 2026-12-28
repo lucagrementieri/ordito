@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import functools
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
@@ -503,7 +504,7 @@ def _total_fill_metric(
     vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], fill_flat: np.ndarray, metric: str
 ) -> float:
     """
-    Score a fill triangulation exactly as ``fill_dp_span`` accumulates it.
+    Score a fill triangulation exactly as ``fill_dp_rows`` accumulates it.
 
     Validated against MeshLib's own ``calcCombinedFillMetric``: per-triangle terms plus per-edge
     (dihedral) terms — interior edges use both adjacent fill apexes, rim edges the existing face's
@@ -1139,39 +1140,36 @@ def _star_tube(n: int = 64, seed: int = 3) -> tuple[np.ndarray, np.ndarray]:
 
 @pytest.mark.parametrize("metric", FILL_METRICS)
 @pytest.mark.parametrize("smooth_boundary", [True, False])
-def test_fill_dp_span_tiled_matches_serial(
-    monkeypatch: pytest.MonkeyPatch, device: str, metric: str, smooth_boundary: bool
+@pytest.mark.parametrize("block", [32, 128])
+def test_fill_dp_rows_match_serial(
+    monkeypatch: pytest.MonkeyPatch, device: str, metric: str, smooth_boundary: bool, block: int
 ) -> None:
     """
-    The tiled per-span engine must emit the **identical face set** as the serial one.
+    Ordito against ordito: CUDA's row-a-block DP emits the **identical face set** as the serial one.
 
     This is the gate the rest of the file cannot be: the interval DP's ``update_argmin`` takes the
     *smallest* apex ``k`` at equal cost, and that choice picks the triangles, so a reduction that
     resolves a tie to a different ``k`` produces an equal-count, equal-cost, **different**
-    triangulation. Measured on this very fixture set: inverting the tie-break to the largest ``k``
-    changes 76 of 144 (fixture, metric, flag) cases and every other test in this file still passes.
-    So byte-equality against the serial reference is the only thing that pins the tiled reduction,
-    and ``fill_dp_span`` stays in the module as that reference (it is also the default CPU engine).
-
-    Runs on **both** devices. It used to skip on CPU, because the tiled kernel strided its apex loop
-    by the ``HOLE_DP_BLOCK`` constant while ``wp.launch_tiled`` gives the CPU one lane per block --
-    so lane 0 stepped by 32 and the DP minimized over every 32nd apex. Striding by
-    ``wp.block_dim()`` instead makes the single CPU lane cover every apex, and this comparison is
-    what verifies that: on CPU it is now a genuine tiled-vs-serial check rather than a skip.
+    triangulation. Nor would another test see a row that read a cell before its owner wrote it. The
+    serial sweep, the CPU device's engine, is launched on CUDA as the reference. Both block widths
+    run, and the star tube's rims carry spans longer than either, so a lane takes several apexes.
     """
-    vertices_np, faces_np = _star_tube()
+    if not wp.get_device(device).is_cuda:
+        pytest.skip("the row-a-block schedule is CUDA's; the CPU device runs the serial sweep")
+    monkeypatch.setattr(kernel_holes, "hole_dp_block", lambda *_sizes: block)
+    vertices_np, faces_np = _star_tube(320 if block > 32 else 64)
     vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
     n_orig = faces_wp.size
 
     original = od.holes._run_hole_dp  # pyright: ignore[reportPrivateUsage]
     fills = {}
-    for tiled in (True, False):
+    for serial in (True, False):
         monkeypatch.setattr(
             od.holes,
             "_run_hole_dp",
-            lambda *args, _tiled=tiled, **kwargs: original(*args, **kwargs, tiled=_tiled),
+            lambda *args, _s=serial, **kwargs: original(*args, **kwargs, serial=_s),
         )
-        fills[tiled] = od.holes.fill_min_weight(
+        fills[serial] = od.holes.fill_min_weight(
             vertices_wp, faces_wp, metric=metric, smooth_boundary=smooth_boundary
         ).numpy()[n_orig:]
 
@@ -1179,168 +1177,47 @@ def test_fill_dp_span_tiled_matches_serial(
     assert np.array_equal(fills[True], fills[False])
 
 
-@pytest.mark.parametrize("metric", FILL_METRICS)
-@pytest.mark.parametrize("n_rim", [64, 66])
-def test_fill_dp_captured_matches_plain(
-    monkeypatch: pytest.MonkeyPatch, device: str, metric: str, n_rim: int
+def test_fill_dp_rows_match_serial_past_the_device(
+    monkeypatch: pytest.MonkeyPatch, device: str
 ) -> None:
     """
-    Ordito against ordito: the recorded span sweep must emit the **identical face set**.
+    Ordito against ordito: more rows than the device holds blocks, over holes of several lengths.
 
-    The plain per-span loop carries the oracle -- it is what the CPU device runs and what every
-    reference comparison in this file is written against. The recorded form differs only in where
-    the span comes from (``HoleFillTables.span_base`` plus a per-launch offset, stepped on the
-    device between groups) and in launching each group at the *first* group's grid width, so any
-    drift in either shows up here as a different triangulation rather than a different cost. As in
-    ``test_fill_dp_span_tiled_matches_serial``, equal totals would not be enough: the DP's
-    tie-break picks the triangles.
-
-    ``n_rim`` is the mechanism parameter. 64 leaves ``62 % HOLE_DP_GRAPH_SPANS`` spans over, so the
-    last replay runs past the final span and is absorbed by the kernel's own ``span >= b`` guard;
-    66 divides exactly and never reaches that branch. Both must give the same answer as the loop.
-
-    Skipped on the CPU device, which has no stream to record and always takes the plain loop.
+    A block waits on rows other blocks own, so rows handed out in the wrong order would leave the
+    resident blocks waiting for ones that never start: 160 holes of three sizes give 12 000 rows at
+    128 lanes, several times what a device holds. ``plane_normalized`` rejects the star rims, so the
+    ``min_area`` retry runs over the first sweep's cells as well, which is asserted.
     """
     if not wp.get_device(device).is_cuda:
-        pytest.skip("graph capture needs a CUDA stream; the CPU device runs the plain span loop")
-    vertices_np, faces_np = _star_tube(n_rim)
-    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
-    n_orig = faces_wp.size
-    # The shipped gate must actually choose the recorded path here, or the arms below agree
-    # because they are the same path twice.
-    assert kernel_holes.hole_dp_captures(n_rim, 2)
-
-    original = od.holes._run_hole_dp  # pyright: ignore[reportPrivateUsage]
-    fills = {}
-    for captured in (True, False):
-        monkeypatch.setattr(
-            od.holes,
-            "_run_hole_dp",
-            lambda *args, _c=captured, **kwargs: original(*args, **kwargs, captured=_c),
-        )
-        fills[captured] = od.holes.fill_min_weight(vertices_wp, faces_wp, metric=metric).numpy()[
-            n_orig:
-        ]
-
-    assert fills[False].size > 3 * 3, "fixture produced no fill to compare"
-    assert np.array_equal(fills[True], fills[False])
-
-
-@pytest.mark.parametrize("metric", FILL_METRICS)
-def test_fill_dp_span_widths_match_serial(
-    monkeypatch: pytest.MonkeyPatch, device: str, metric: str
-) -> None:
-    """
-    Ordito against ordito: an issued sweep switching block width by span emits identical faces.
-
-    An issued sweep launches each span at the width its interval count picks
-    (``kernels/holes.hole_dp_span_block``), so one sweep mixes narrow and wide blocks. The serial
-    engine carries the oracle, as in ``test_fill_dp_span_tiled_matches_serial``. The threshold is
-    lowered so the star tube's one 64-vertex rim switches at span 24 (40 intervals), and the sweep
-    is issued rather than recorded; the launches are asserted to have taken both widths. Skipped on
-    the CPU device, whose blocks run one lane whatever their width.
-    """
-    if not wp.get_device(device).is_cuda:
-        pytest.skip("the CPU device runs one lane a block, so the width changes nothing there")
-    monkeypatch.setattr(kernel_holes, "HOLE_DP_WIDE_INTERVALS", 40)
-    vertices_np, faces_np = _star_tube()
-    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+        pytest.skip("the row-a-block schedule is CUDA's; the CPU device runs the serial sweep")
+    monkeypatch.setattr(kernel_holes, "hole_dp_block", lambda *_sizes: 128)
+    parts_v: list[np.ndarray] = []
+    parts_f: list[np.ndarray] = []
+    n_vertices = 0
+    for tube in range(80):
+        vertices_np, faces_np = _star_tube((40, 64, 120)[tube % 3])
+        parts_v.append(vertices_np + np.array([10.0 * tube, 0.0, 0.0]))
+        parts_f.append(faces_np + n_vertices)
+        n_vertices += vertices_np.shape[0]
+    vertices_wp, faces_wp = numpy_to_warp(np.concatenate(parts_v), np.concatenate(parts_f), device)
     n_orig = faces_wp.size
 
-    widths: set[int] = set()
-    launch_tiled = od.holes._launch.launch_tiled  # pyright: ignore[reportPrivateUsage]
-
-    def spy(kernel: wp.Kernel, *args: Any, block_dim: int, **kwargs: Any) -> None:
-        if kernel is kernel_holes.fill_dp_span_tiled:
-            widths.add(block_dim)
-        launch_tiled(kernel, *args, block_dim=block_dim, **kwargs)
-
     original = od.holes._run_hole_dp  # pyright: ignore[reportPrivateUsage]
     fills = {}
-    for tiled in (True, False):
-        monkeypatch.setattr(
-            od.holes,
-            "_run_hole_dp",
-            lambda *args, _t=tiled, **kwargs: original(*args, **kwargs, tiled=_t, captured=False),
-        )
-        with monkeypatch.context() as patch:
-            patch.setattr(od.holes._launch, "launch_tiled", spy)  # pyright: ignore[reportPrivateUsage]
-            fills[tiled] = od.holes.fill_min_weight(vertices_wp, faces_wp, metric=metric).numpy()[
-                n_orig:
-            ]
+    retries: list[bool] = []
 
-    assert widths == {kernel_holes.HOLE_DP_BLOCK, kernel_holes.HOLE_DP_BLOCK_LONG}
-    assert fills[False].size > 3 * 3, "fixture produced no fill to compare"
+    def sweep(*args: Any, _serial: bool, **kwargs: Any) -> Any:
+        retries.append(kwargs.get("retry", False))
+        assert args[0].total >= 11_000
+        return original(*args, **kwargs, serial=_serial)
+
+    for serial in (True, False):
+        monkeypatch.setattr(od.holes, "_run_hole_dp", functools.partial(sweep, _serial=serial))
+        fills[serial] = od.holes.fill_min_weight(vertices_wp, faces_wp).numpy()[n_orig:]
+
+    assert retries == [False, True, False, True]
+    assert fills[True].size > 3 * 3, "fixture produced no fill to compare"
     assert np.array_equal(fills[True], fills[False])
-
-
-@pytest.mark.parametrize("tiled", [True, False], ids=["tiled", "serial"])
-def test_fill_dp_ordered_matches_unordered(
-    monkeypatch: pytest.MonkeyPatch, device: str, tiled: bool
-) -> None:
-    """
-    Ordito against ordito: the span sweep over the loops longest first emits the identical faces.
-
-    Above ``holes._HOLE_DP_ORDER_FROM`` the span launches index the loops through
-    ``HoleFillTables.loop_order`` and cover only those longer than the span; below it, the loops in
-    their own order. The unordered sweep is what every reference comparison in this file runs, so
-    it carries the oracle. Three holes of different lengths (asserted) make the order differ from
-    the loops' own; on CUDA the longest is long enough that the sweep is also recorded and replayed
-    over the narrowed grids. Both span engines run (the serial one only on CUDA: the CPU device
-    sweeps each loop in one thread and never reads the order).
-    """
-    if not tiled and not wp.get_device(device).is_cuda:
-        pytest.skip("the CPU device's serial engine is the one-launch sweep, which has no order")
-    vertices_wp, faces_wp = od.creation.icosphere(4, device=device)
-    vertices_np, faces_np = vertices_wp.numpy(), faces_wp.numpy().reshape(-1, 3)
-    centroids = vertices_np[faces_np].mean(axis=1)
-    removed = np.zeros(faces_np.shape[0], dtype=bool)
-    for center, radius in (
-        ((0.0, 0.0, 1.0), 0.45),
-        ((1.0, 0.0, 0.0), 0.2),
-        ((0.0, -1.0, 0.0), 0.08),
-    ):
-        removed |= np.linalg.norm(centroids - np.asarray(center), axis=1) < radius
-    kept_wp = wp.array(faces_np[~removed].ravel(), dtype=wp.int32, device=device)
-    n_orig = kept_wp.size
-
-    original = od.holes._run_hole_dp  # pyright: ignore[reportPrivateUsage]
-    sizes: list[np.ndarray] = []
-
-    def sweep(*args: Any, **kwargs: Any) -> Any:
-        sizes.append(np.asarray(args[0].sizes_np))
-        return original(*args, **kwargs, tiled=tiled)
-
-    monkeypatch.setattr(od.holes, "_run_hole_dp", sweep)
-    fills = {}
-    for order_from in (0, 1 << 30):
-        monkeypatch.setattr(od.holes, "_HOLE_DP_ORDER_FROM", order_from)
-        fills[order_from] = od.holes.fill_min_weight(vertices_wp, kept_wp).numpy()[n_orig:]
-
-    assert np.unique(sizes[0]).size == 3, "the fixture must leave three holes of distinct lengths"
-    assert fills[0].size > 3 * 3, "fixture produced no fill to compare"
-    assert np.array_equal(fills[0], fills[1 << 30])
-
-
-def test_hole_dp_captures_is_bounded_at_both_ends(device: str) -> None:
-    """
-    Not a library comparison: the sweep's launch schedule has no counterpart to compare against.
-
-    Pins the *shape* of the gate rather than its constants. A short sweep must decline, because
-    recording costs one ordinary launch per span in the group and is wasted beside a sequence of
-    the same order. A sweep whose spans each carry heavy device work must decline too, and that is
-    the half a reader is likely to drop: it is not a bound on rim length but on
-    ``n_loops * max_size ** 2``, so growing the rim *count* at a fixed length has to turn the gate
-    off exactly as growing the length does.
-    """
-    del device  # the gate is host-side arithmetic and reads no device
-    short, light = 8, 64
-    assert not kernel_holes.hole_dp_captures(short, 1), "a sweep of a few spans must decline"
-    assert kernel_holes.hole_dp_captures(light, 1), "the fixture the capture test uses must pass"
-    heavy_length = kernel_holes.HOLE_DP_CAPTURE_MAX_WORK
-    assert not kernel_holes.hole_dp_captures(heavy_length, 1), "one very long rim must decline"
-    # Same rim length, more rims: the work bound has to see this and a length bound cannot.
-    assert not kernel_holes.hole_dp_captures(light, kernel_holes.HOLE_DP_CAPTURE_MAX_WORK)
 
 
 def test_fill_min_weight_is_reproducible_when_deterministic(device: str) -> None:

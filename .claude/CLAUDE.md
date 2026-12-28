@@ -918,6 +918,10 @@ the helper or site named before building anything similar.
 - **A warp sharing one walk holds a candidate a lane and tests them together** once each lane has one
   (`kernels/intersection.mark_overflow_tail`, 0.12-0.35x); tested at the hit, the lockstep walk
   serializes them again.
+- **A DP whose cells wait on other rows' cells runs as one launch, a block a row**, taken from a
+  ticket, each cell its own flag in its sign bit and polled where it is read
+  (`kernels/holes.fill_dp_rows`, 0.44-1.0x a launch a span, replayed or not). A progress counter
+  behind fences cost 1.6x of it.
 - **A DP cell with few dependent-load candidates takes a warp, a lane a candidate**
   (`kernels/holes.serial_fill_dp_diagonal`, 0.41-0.83x a call), while a diagonal is short of threads.
 - **A lattice whose nodes each search a tree is launched by bricks** of `4 x 8 x 8` nodes a block

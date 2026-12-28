@@ -49,8 +49,7 @@ GOLDEN_TURN = wp.float64(math.modf(float(GOLDEN_ANGLE) / math.tau)[0])
 # 32 lanes measures the same as 64 to within noise; 256 loses on a short bundle, where most lanes
 # then sit idle. The stride below is ``wp.block_dim()``, not this constant, so the same kernel is
 # correct on the CPU device, where ``wp.launch_tiled`` runs one lane per block and
-# ``wp.block_dim()`` reads 1: that lane covers every ray and the tile reductions return its own sum
-# (the ``kernels/holes.py::fill_dp_span_tiled`` convention).
+# ``wp.block_dim()`` reads 1: that lane covers every ray and the tile reductions return its own sum.
 BUNDLE_BLOCK = 64
 
 

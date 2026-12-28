@@ -125,7 +125,7 @@ already landed, so read that commit before writing your own version.
    - Drive a fixed-width loop from counts kept on the device.
    - Skip a readback that only infers a bound the caller knows (step 5 below).
 8. **Replay what repeats.** Record a launch sequence that recurs identically and replay it as a
-   CUDA graph. Examples: `fill_min_weight`'s span sweep, the octree Gauss-Seidel wave group,
+   CUDA graph. Examples: the octree Gauss-Seidel wave group,
    `quadric_decimate`'s first-pass round loop. Keep a loop counter on the device so the rounds
    become identical. Read §14's capture verdict first: capture loses on once-through and short
    loops, and on batches replayed past a fixpoint.

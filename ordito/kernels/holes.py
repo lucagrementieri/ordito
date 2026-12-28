@@ -44,12 +44,13 @@ from ordito.kernels.reduce import (
     block_argmin,
     block_barrier,
     block_max,
-    block_min,
     block_sum,
     last_ticket,
     load_coherent_float_2d,
     load_coherent_int_2d,
+    load_volatile_float,
     load_volatile_int,
+    sync_block,
     take_ticket,
     thread_fence,
     warp_ballot,
@@ -68,7 +69,7 @@ wp.set_module_options({"enable_backward": False})
 # when summed.
 BAD_METRIC = wp.float32(1e10)
 
-# Fill-metric selectors for ``triangle_fill_metric`` / ``fill_edge_term`` / ``fill_dp_span``.
+# Fill-metric selectors for ``triangle_fill_metric`` / ``fill_edge_term`` / ``fill_dp_rows``.
 METRIC_PLANE_NORMALIZED = wp.int32(0)
 METRIC_MIN_AREA = wp.int32(1)
 METRIC_CIRCUMSCRIBED = wp.int32(2)
@@ -481,15 +482,14 @@ def init_dp_row(
     # dp[i, j] = min metric to triangulate the sub-polygon on chord (i, j) and the arc i..j;
     # adjacent spans (rim edges) cost 0. The ragged table packs every loop's ``B x B`` block end to
     # end, so loop ``ell`` owns ``out_dp[dp_offsets[ell] + i * B + j]``. Row ``i`` of loop ``ell``;
-    # rows past the loop's own ``B``, and inactive loops, return at once. Shared by
-    # ``init_dp_base`` and ``fill_dp_sweep``.
+    # rows past the loop's own ``B``, and inactive loops, return at once. ``fill_dp_sweep``'s base
+    # table; ``fill_dp_rows`` takes it only for a loop under three vertices.
     #
     # Only the rim edges are written, and their mirrors (``j == i - 1``, see ``store_dp``): the
     # sweep writes every interval of span 2 and up, and its mirror, before any interval reads it,
-    # and reads ``prev`` only there, so the rest of the table is never read unwritten. Nor do the
-    # sweeps write a rim edge, so the zeros outlast a sweep and the ``min_area`` retry needs none
-    # of its own. A loop under three vertices, which the sweep never reaches, keeps its whole row
-    # of ``BAD_METRIC`` and ``-1`` for what reads it (``flag_bad_triangulations``).
+    # and reads ``prev`` only there, so the rest of the table is never read unwritten. A loop under
+    # three vertices, which neither sweep reaches, keeps its whole row of ``BAD_METRIC`` and ``-1``
+    # for what reads it (``flag_bad_triangulations``).
     if active[ell] == 0:
         return
     b = loop_offsets[ell + 1] - loop_offsets[ell]
@@ -507,213 +507,67 @@ def init_dp_row(
         out_dp[row + i - 1] = 0.0
 
 
-@wp.kernel
-def init_dp_base(
-    loop_offsets: wp.array[wp.int32],
-    dp_offsets: wp.array[wp.int32],
-    active: wp.array[wp.int32],
-    out_dp: wp.array[wp.float32],
-    out_prev: wp.array[wp.int32],
-) -> None:
-    # ``init_dp_row`` over ``(n_loops, max_B)``, one thread per row. Writing the whole table here
-    # took 1 ms a sweep on lucy's 2 765-vertex rim (2026-11-09), a row of stores a thread.
-    ell, i = wp.tid()
-    init_dp_row(loop_offsets, dp_offsets, active, ell, i, out_dp, out_prev)
-
-
 # Slots of the min-weight fill's one ``wp.int32`` state buffer, which the host reads twice: whether
 # any loop needs the ``min_area`` retry (``flag_bad_triangulations``), and how many triangles the
 # traceback fell short of the padded ``B - 2`` per loop (``traceback_fill_triangles``). One
 # allocation serves both, since the second read is after the first. The rim-edge passes' face
 # range flag (``probe_rim_edges``, ``mark_forbidden_chords``) sits beside the shortfall and comes
-# back in its read. The last two slots are the two DP sweeps' ``HoleFillTables.span_base``, laid
+# back in its read. The last two slots are the two DP sweeps' ``HoleFillTables.ticket``, laid
 # down zeroed with the rest. Python-scope only: kernels reach these slots through views.
 FILL_STATE_RETRY = 0
 FILL_STATE_SHORTFALL = 1
 FILL_STATE_BAD_INDEX = 2
-FILL_STATE_SPAN_BASE = 3
-FILL_STATE_RETRY_SPAN_BASE = 4
+FILL_STATE_TICKET = 3
+FILL_STATE_RETRY_TICKET = 4
 FILL_STATE_SLOTS = 5
 
 
-# Lanes per block of ``fill_dp_span_tiled``: one block owns one interval and its lanes stride the
-# apex loop. Short spans leave lanes idle, which costs nothing the one-thread-per-interval kernel
-# was not already wasting on its ~1 024-wide grid.
+# Lanes per block of ``fill_dp_rows``: one block owns one row of one loop's table and its lanes
+# stride the apex loop. The whole grid is resident at once while the rows are few, and then the
+# wide block spreads each cell over the device; past that the rows themselves fill it and a narrow
+# block fits more of them. Timed (2026-12-28, the kernel's ms at 32 / 64 / 128 / 256 lanes, both
+# sweeps where the retry ran):
 #
-# **Two values, and the choice is an occupancy question rather than a rim-length one.** The grid is
-# ``(n_loops, max_size - span)``, so a *wide* block only pays when that grid on its own would
-# starve the device -- which is the block-per-item occupancy rule in a second place, and
-# getting it backwards costs over 10 %. Measured with the emitted face buffer identical at every
-# block size: the wide block wins at one or two long rims and **loses from a few dozen rims up,
-# whatever the rim length** -- the case with the longest spans and a hundred of them is the worst
-# loss, which is what rules out keying on rim length alone. Hence both conditions in
-# ``hole_dp_block``: a long rim for the lanes to have work, and few enough rims that the grid needs
-# them. Within the winning corner the size of the win is mesh-dependent, so treat the thresholds as
-# a floor rather than a formula.
+#     loops x rim   128x8.. 128x16  256x8  256x16  512x8  512x32  1024x4  2048x4  2765x1
+#     32            0.27    0.29    1.45   1.73    5.24   12.3    16.4    70.2    80.0
+#     64            0.24    0.27    1.17   1.68    4.67   12.6    13.4    59.3    49.9
+#     128           0.23    0.33    1.10   1.85    4.71   15.0    12.6    56.9    39.5
+#     256           0.24    0.54    1.59   2.92    6.52      -    16.0    73.2    42.8
 #
-# Two notes on method, each of which reversed a conclusion here. The previous reading of this knob,
-# "flat between 32 and 128", was taken on Warp 1.16 and no longer holds on 1.17 -- re-probe a tuning
-# constant after an upgrade rather than trusting the comment. And a first version of this cut keyed
-# on the rim length alone; it was caught by an A/B on a *scattered* deleted region, not by the
-# benchmark rows, so a many-rim case belongs in any future sweep of it. The old tie-break reason
-# still stands on its own terms -- a single-warp block takes the ``warp_count == 1`` fast path in
-# Warp's ``tile_reduce_impl`` -- it is simply outweighed when the grid is narrow and the apex loop
-# long.
+# and on many short rims the narrow block wins outright (4 000 of 12: 0.12 against 0.30 at 128;
+# 200 of 100: 0.72 against 1.53).
 HOLE_DP_BLOCK = 32
 HOLE_DP_BLOCK_LONG = 128
-# Longest rim at or above which the wide block can pay (measured flat for both at exactly 256)...
-HOLE_DP_LONG_RIM = 256
-# ...and the rim count above which the grid no longer needs it. Between 8 and 32 in the table above;
-# placed at the low end because the losses past it are consistent and the wins below it are not.
-HOLE_DP_WIDE_GRID_LOOPS = 4
+# The longest rim from which the wide block has work for its lanes, the row count up to which it
+# still fits the device, and the rim from which it wins whatever the row count.
+HOLE_DP_WIDE_FROM = 256
+HOLE_DP_WIDE_ROWS = 4096
+HOLE_DP_ALWAYS_WIDE_FROM = 1024
 
 
-# Spans per recorded CUDA graph in ``holes._run_hole_dp``, and the two bounds on when recording
-# one pays at all.
-#
-# The span sweep is a chain of ``max_B - 2`` launches differing only in which span they compute,
-# and through the middle of its range the *host* is the critical path: at a 512-vertex rim its 510
-# launches cost more wall than the kernels they issue, which overlap underneath them. Moving the
-# span onto the device (``HoleFillTables.span_base``) makes the launches identical, so one group of
-# ``HOLE_DP_GRAPH_SPANS`` can be recorded once and replayed over the whole sweep -- and a replayed
-# launch costs a fraction of an issued one.
-#
-# **The group size is a shallow optimum and the two bounds are not.** Swept over the real sweep
-# at four rim lengths, 8 won at every one and 16 came within a few percent; 64 and up lose,
-# because recording costs one ordinary launch per span in the group. Both bounds below were
-# measured the same way, interleaved in one clock state, with the emitted face buffer
-# byte-identical throughout.
-#
-# The lower bound is the sweep length, because recording is paid once against a sequence it has to
-# be short beside -- this is the "record and replay once" case, which loses outright:
-#
-#     spans   6     10    14    22    30    46    62
-#     ratio   0.57x 0.73x 0.84x 0.99x 1.20x 1.32x 1.44x
-#
-# The upper bound is the *device work a span launch carries*, which is what decides whether the
-# host was ever the critical path: a span level evaluates ``n_loops * (B - span) * (span - 1)``
-# apex candidates, so ``n_loops * B^2`` is that count up to a constant. Past the crossover the
-# kernels already cover their own launches and replaying them only adds the per-group advance. The
-# quantity separates rim *length* from rim *count* correctly, which is why it is not a bound on B:
-#
-#     n_loops*B^2   0.52M 0.59M 0.82M 0.88M 0.99M 1.05M 1.18M 1.57M 1.61M
-#     ratio         1.44x 1.34x 1.25x 1.07x 1.07x 1.03x 0.99x 0.91x 0.96x
-#
-# Two readings that are *not* the cause of the far end and were each measured away rather than
-# assumed: the replayed group's over-wide grid is free (0.91-1.02x for the same sweep issued at
-# maximal width, device-bound and host-bound alike), and the group size does not rescue it (every
-# size from 8 to 128 loses at 2 rims of 1 024).
-HOLE_DP_GRAPH_SPANS = 8
-HOLE_DP_CAPTURE_FROM = 32
-HOLE_DP_CAPTURE_MAX_WORK = 1_000_000
-
-
-def hole_dp_captures(max_size: int, n_loops: int) -> bool:
-    """
-    Whether the span sweep over ``n_loops`` rims whose longest is ``max_size`` should be recorded.
-
-    Long enough that recording it is short beside the sequence it replaces, and light enough per
-    span that the host was the critical path to begin with. See the tables above; the caller adds
-    the device test, since only CUDA has a graph to record.
-    """
-    return (
-        max_size - 2 >= HOLE_DP_CAPTURE_FROM
-        and n_loops * max_size * max_size <= HOLE_DP_CAPTURE_MAX_WORK
-    )
-
-
-def hole_dp_block(max_size: int, n_loops: int) -> int:
-    """
-    Lanes per block for a DP sweep over ``n_loops`` rims whose longest is ``max_size``.
-
-    Wide only when the rim is long enough to give the lanes work *and* there are few enough rims
-    that the ``(n_loops, max_size - span)`` grid would otherwise starve the device. See the table
-    above for why both conditions are needed.
-    """
-    if max_size >= HOLE_DP_LONG_RIM and n_loops <= HOLE_DP_WIDE_GRID_LOOPS:
+def hole_dp_block(max_size: int, n_rows: int) -> int:
+    """Lanes per block for a DP over ``n_rows`` rim vertices whose longest rim is ``max_size``."""
+    if max_size >= HOLE_DP_ALWAYS_WIDE_FROM or (
+        max_size >= HOLE_DP_WIDE_FROM and n_rows <= HOLE_DP_WIDE_ROWS
+    ):
         return HOLE_DP_BLOCK_LONG
     return HOLE_DP_BLOCK
-
-
-# The intervals below which an issued span launch takes the wide block (``hole_dp_span_block``).
-#
-# ``hole_dp_block`` fixes one width for a whole sweep, but a sweep's grid shrinks span by span: the
-# early spans have many intervals of few apexes each, the late ones few intervals of many. Timed a
-# launch at a time at both widths (2026-11-09), the wide block won every span below 500
-# intervals and lost every span above 2 000; between, the crossover moved with the mesh and the
-# metric (dragon's ~800, lucy's ~1 400 under ``plane_normalized``, higher in the ``min_area``
-# retry, whose branch and bound prunes less). Whole sweeps against the one-width rule, by
-# threshold:
-#
-#     threshold                      1 000   1 250   1 500   2 000
-#     refill_region dragon           0.72x   0.74x   0.75x   0.78x
-#     refill_region happy_buddha     0.62x   0.61x   0.61x   0.63x
-#     refill_region lucy             1.01x   0.97x   0.94x   0.92x
-#     two rims of 1 024              0.77x   0.82x   0.87x   0.99x
-#     two rims of 2 048              0.67x   0.67x   0.67x   0.70x
-#
-# 1 250 is the lowest that loses nowhere. The first three were the one-width rule's narrow,
-# narrow and wide choices: no single width matches a per-span one on any of them.
-HOLE_DP_WIDE_INTERVALS = 1250
-
-
-def hole_dp_span_block(intervals: int) -> int:
-    """Lanes per block for one span launch of an issued DP sweep over ``intervals`` intervals."""
-    return HOLE_DP_BLOCK_LONG if intervals < HOLE_DP_WIDE_INTERVALS else HOLE_DP_BLOCK
 
 
 @wp.struct
 class HoleFillTables:
     """
-    The hole-filling DP's invariant inputs, bundled so the per-span launches carry one argument.
+    The hole-filling DP's inputs, bundled so its helpers take one argument.
 
-    ``holes._run_hole_dp`` runs ``fill_dp_span`` once per span -- ``max_B - 2`` times for the whole
-    mesh -- and every one of these values is the same on every launch. A ``wp.launch`` argument
-    costs about a microsecond of host time, linearly and on both devices, so a 16-argument kernel
-    launched hundreds of times spent milliseconds marshalling constants. Only the span offset
-    stays an argument.
-
-    **``dp`` and ``prev`` are in here too, and that is a measured decision rather than a tidy
-    one.** They are the launch's in-place *output*, so leaving them as arguments reads better and
-    that is how this struct originally drew the line. But their pointers do not change across the
-    sweep either, and wherever the host is the sweep's critical path that legibility costs a real
-    fraction of the call. Moving the two in is a clear win on a long rim and flat on a short one,
-    whose sweep is a few dozen launches rather than hundreds. It still pays where the sweep is
-    *recorded* rather than issued, because recording marshals each launch exactly once as an
-    ordinary one, and on the CPU device, which never records at all.
-    ``holes._run_hole_dp`` binds them once, right where it binds everything else.
-
-    **``span_base`` is here for a different reason, and it is what lets the sweep be captured.**
-    The per-span launches differ in exactly one thing -- which span they are -- so moving that one
-    value onto the device makes consecutive launches *identical*, and an identical sequence is the
-    one thing CUDA graph capture pays for. The launch argument is then the offset within the
-    recorded group plus the span it starts at, and ``span_base[0]`` (``0`` for the first group)
-    how far the replays have moved the group on, stepped on the device by
-    [`advance_span_base`][ordito.kernels.holes.advance_span_base]. See ``holes._run_hole_dp``.
-
-    Build it ONCE in the wrapper and reuse it: construction is not free, and doing it per launch
-    would give most of the saving back.
-
-    A cross-*session* before/after read this as a win on the long rims and a loss on the short ones;
-    the loss was drift in the surrounding work, which is what interleaving in one clock state is
-    for.
-
-    **``loop_order`` and ``ordered`` narrow a wide grid.** A span launch spans every loop, and a
-    mesh with thousands of holes is mostly short ones whose blocks exit at once: on a scanned
-    cloud's reconstruction (4 517 holes, the longest 117) the 112 span launches cost 114 us of
-    device time each, nearly all of it empty blocks. With ``ordered`` the launches index the
-    loops longest first through ``loop_order`` and cover only those longer than the span
-    (``ordered_loop``): the fill 0.24x there, and on the other scanned reconstructions 0.40x
-    (1 939 holes), 0.63x (1 200) and 0.74x (1 603, the longest 50). A narrow grid
-    (about 5 000 blocks or fewer: a hundred-odd holes, or one long rim) keeps the loops' own order,
-    where the lookup's extra load in every block's chain measured 1.03-1.05x;
-    ``holes._HOLE_DP_ORDER_FROM`` is the grid size between the two.
+    ``dp`` and ``prev`` are the ragged tables the DP fills in place, a ``B x B`` block a loop from
+    ``dp_offsets[ell]``. ``ticket`` (one zeroed slot) and ``retry`` are read by ``fill_dp_rows``
+    alone: the rows' work counter, and whether this is the second sweep over tables the first one
+    filled, which flips the sign a written cell carries (``cell_is_written``).
     """
 
     loop_pos: wp.array[wp.vec3]
     loop_offsets: wp.array[wp.int32]
-    loop_order: wp.array[wp.int32]
-    ordered: wp.int32
+    loop_id: wp.array[wp.int32]
     dp_offsets: wp.array[wp.int32]
     active: wp.array[wp.int32]
     plane_normals: wp.array[wp.vec3]
@@ -723,7 +577,8 @@ class HoleFillTables:
     char_areas: wp.array[wp.float32]
     dp: wp.array[wp.float32]
     prev: wp.array[wp.int32]
-    span_base: wp.array[wp.int32]
+    ticket: wp.array[wp.int32]
+    retry: wp.int32
     metric_id: wp.int32
     combine_id: wp.int32
     smooth_bd: wp.int32
@@ -736,24 +591,20 @@ def store_dp(
     # Write interval (i, j)'s cost, ``i < j``, at ``(i, j)`` and mirrored at ``(j, i)``. A loop's
     # ``B x B`` block uses only its upper triangle, so the mirror costs no memory, and it is what
     # lets ``apex_children`` read child ``(k, j)`` -- the *column* of the apex loop -- contiguously
-    # in ``k``. ``init_dp_base`` seeds the mirrored rim edges.
+    # in ``k``. ``init_dp_row`` seeds the mirrored rim edges.
     tables.dp[base + i * b + j] = value
     tables.dp[base + j * b + i] = value
 
 
 @wp.func
-def apex_children(
-    tables: HoleFillTables, b: wp.int32, base: wp.int32, i: wp.int32, j: wp.int32, k: wp.int32
-) -> wp.float32:
-    # The two sub-intervals' combined cost for apex ``k`` of the interval (i, j): the first term
-    # of ``apex_cost``, and a lower bound on all of it. Every term ``apex_cost`` combines in after
-    # it is non-negative (areas, lengths, diameters, aspect ratios, ``exp``, ``abs`` and a fourth
-    # power; ``BAD_METRIC`` and infinity are positive) and both combines are monotone -- a float
-    # sum with a non-negative addend never rounds below its first operand, and a max never falls
-    # -- so the bound holds exactly in ``float32``, not just in exact arithmetic.
-    return combine_metric(
-        tables.dp[base + i * b + k], tables.dp[base + j * b + k], tables.combine_id
-    )
+def combine_children(tables: HoleFillTables, left: wp.float32, right: wp.float32) -> wp.float32:
+    # The combined cost of an apex's two sub-intervals: the first term of ``apex_cost``, and a lower
+    # bound on all of it. Every term ``apex_cost`` combines in after it is non-negative (areas,
+    # lengths, diameters, aspect ratios, ``exp``, ``abs`` and a fourth power; ``BAD_METRIC`` and
+    # infinity are positive) and both combines are monotone -- a float sum with a non-negative
+    # addend never rounds below its first operand, and a max never falls -- so the bound holds
+    # exactly in ``float32``, not just in exact arithmetic.
+    return combine_metric(left, right, tables.combine_id)
 
 
 @wp.func
@@ -773,16 +624,16 @@ def apex_cost(
     children: wp.float32,
 ) -> wp.float32:
     # Metric of triangulating the interval (i, j) with apex ``k``: the two sub-intervals' costs
-    # (``children``, from ``apex_children``), this triangle's term, and the per-edge (dihedral)
+    # (``children``, from ``combine_children``), this triangle's term, and the per-edge (dihedral)
     # terms for the interior chords (i, k) / (k, j) taken at the neighbouring sub-interval's apex --
     # or, for a rim edge, at the existing face's opposite vertex when ``tables.smooth_bd`` is set.
     k_pos = tables.loop_pos[o + k]
     tri = triangle_fill_metric(a_pos, k_pos, c_pos, plane_normal, char_area, tables.metric_id)
-    # The children were read by ``apex_children``, child ``(k, j)`` from its mirror in the free
-    # lower triangle (``store_dp``) so that, with the lanes of ``fill_dp_span_tiled`` striding
+    # The children were read by the caller, child ``(k, j)`` from its mirror in the free
+    # lower triangle (``store_dp``) so that, with the lanes of ``fill_dp_rows`` striding
     # ``k``, neither read is strided by the table's row length. A *separate* transposed table was
     # once a net loss -- its extra stores were not hidden while the triangle metric dominated the
-    # apex -- but the branch and bound in ``apex_children`` removes most metric evaluations, after
+    # apex -- but the branch and bound in ``relax_apex`` removes most metric evaluations, after
     # which the strided column read was the bulk of a long rim's sweep: on a 2 765-vertex rim the
     # in-table mirror took the fill from 1.22x to 1.57x the exhaustive loop, at no extra memory.
     left = base + i * b + k
@@ -839,18 +690,16 @@ def relax_apex(
     c_pos: wp.vec3,
     plane_normal: wp.vec3,
     char_area: wp.float32,
-    bound: wp.float32,
+    children: wp.float32,
     best_val: wp.ref[wp.float32],
     best_k: wp.ref[wp.int32],
 ):
-    # One apex of the interval (i, j) under the branch and bound both span kernels run: an apex
-    # whose children alone reach the running best cannot win the strict-``<`` argmin
-    # (``apex_children``'s bound is exact, and an equal cost keeps the earlier ``k``), nor can one
-    # whose children exceed ``bound`` (the tiled kernel's block-shared best; infinity elsewhere), so
-    # its triangle and edge terms are never evaluated. The answer, ties included, is the exhaustive
-    # loop's. One rule for the serial loop and both rounds of the tiled one.
-    children = apex_children(tables, b, base, i, j, k)
-    if children < best_val and children <= bound:
+    # One apex of the interval (i, j), its two children's combined cost given, under the branch and
+    # bound both DP kernels run: an apex whose children alone reach the running best cannot win the
+    # strict-``<`` argmin (``children`` is an exact lower bound, ``combine_children``, and an equal
+    # cost keeps the earlier ``k``), so its triangle and edge terms are never evaluated. The answer,
+    # ties included, is the exhaustive loop's.
+    if children < best_val:
         val = apex_cost(
             tables, o, b, base, i, j, k, is_top, a_pos, c_pos, plane_normal, char_area, children
         )
@@ -859,7 +708,7 @@ def relax_apex(
 
 @wp.func
 def interval_apex(value: wp.float32, apex: wp.int32) -> wp.int32:
-    # The apex both span kernels store beside interval cost ``value``. An infinite cost means every
+    # The apex both DP kernels store beside interval cost ``value``. An infinite cost means every
     # apex left available required at least one forbidden sub-chord (a genuinely infinite child
     # cost propagates through the sum/max in ``apex_cost``, never a finite BAD_METRIC), so there is
     # no legal triangulation of this span at all -- not merely a bad-looking one -- and the apex is
@@ -871,17 +720,9 @@ def interval_apex(value: wp.float32, apex: wp.int32) -> wp.int32:
 def fill_dp_interval(tables: HoleFillTables, ell: wp.int32, i: wp.int32, span: wp.int32):
     # The span-``span`` interval (i, j = i + span) of loop ``ell``, by one thread: the apex loop
     # in ascending ``k`` under ``relax_apex``'s branch and bound. Reads only strictly smaller
-    # spans, so any schedule that finishes span ``s - 1`` of a loop before its span ``s`` agrees
-    # byte for byte: ``fill_dp_span`` (a launch per span) and ``fill_dp_sweep`` (a thread per loop).
+    # spans, so any schedule that finishes an interval's sub-intervals first agrees byte for byte:
+    # ``fill_dp_sweep`` runs them span by span, and ``fill_dp_rows`` is the other schedule.
     # Intervals outside the loop, and inactive loops, return at once.
-    #
-    # The prologue it shares with ``fill_dp_span_tiled`` is deliberately not extracted. Three of
-    # its lines are early ``return``s and a ``@wp.func`` cannot return from its caller, so hoisting
-    # it would mean a validity flag plus restructured guards in the tiled kernel -- more code at the
-    # call site than it removes. What is left after the guards is five independent loads that read
-    # fine where they are; grouping them would name a bag, not a quantity. The genuinely shared
-    # arithmetic already moved: ``apex_cost`` went from 19 parameters to 14 when the tables became
-    # ``HoleFillTables``.
     if tables.active[ell] == 0:
         return
     b = tables.loop_offsets[ell + 1] - tables.loop_offsets[ell]
@@ -924,7 +765,7 @@ def fill_dp_interval(tables: HoleFillTables, ell: wp.int32, i: wp.int32, span: w
             c_pos,
             plane_normal,
             char_area,
-            FLOAT32_INF_CONSTANT,
+            combine_children(tables, tables.dp[base + i * b + k], tables.dp[base + j * b + k]),
             best_val,
             best_k,
         )
@@ -932,43 +773,11 @@ def fill_dp_interval(tables: HoleFillTables, ell: wp.int32, i: wp.int32, span: w
     tables.prev[base + i * b + j] = interval_apex(best_val, best_k)
 
 
-@wp.func
-def ordered_loop(tables: HoleFillTables, rank: wp.int32) -> wp.int32:
-    # The loop a span launch's ``rank`` names: ``tables.loop_order[rank]`` when the sweep is
-    # ordered longest first, else ``rank`` itself, with no load (``holes._run_hole_dp``).
-    ell = wp.int32(rank)
-    if tables.ordered != 0:
-        ell = tables.loop_order[rank]
-    return ell
-
-
-@wp.kernel(enable_backward=False)
-def fill_dp_span(tables: HoleFillTables, span_offset: wp.int32) -> None:
-    # One thread per span-``span`` interval (i, j = i + span) of every loop at once; reads only
-    # strictly smaller spans, so successive launches (span = 2, 3, ...) are the DP barriers.
-    #
-    # Launched over ``(n_loops, max_B - span)``, or with the loops ordered longest first
-    # (``ordered_loop``) over only those longer than the span: the launch *count* is ``max_B - 1``
-    # for the whole mesh instead of ``B - 1`` per loop, and an ordered launch past the short loops'
-    # spans carries none of them.
-    #
-    # This is the tie-break reference on CUDA; ``fill_dp_span_tiled`` must agree with it apex for
-    # apex (see ``tests/test_holes.py::test_fill_dp_span_tiled_matches_serial``). The CPU device
-    # runs the same intervals in one launch, ``fill_dp_sweep``.
-    rank, i = wp.tid()
-    # The span is the base the replays have stepped plus this launch's span in the first group, so
-    # that every launch of a recorded group is byte-identical bar one integer -- see
-    # ``HoleFillTables.span_base``.
-    fill_dp_interval(tables, ordered_loop(tables, rank), i, tables.span_base[0] + span_offset)
-
-
 @wp.kernel(enable_backward=False)
 def fill_dp_sweep(tables: HoleFillTables) -> None:
-    # One thread per loop walking its whole interval DP, span by span: the CPU engine. The CPU
-    # device runs a launch's threads one after another, so the span launches of ``fill_dp_span``
-    # bought it no parallelism, only a launch per span (510 on a 512-vertex rim); this is the same
-    # intervals in the same order within each loop, one launch for the mesh. Not for CUDA, where a
-    # thread per loop is the persistent schedule ``holes._run_hole_dp`` documents as losing.
+    # One thread per loop walking its whole interval DP, span by span: the CPU engine, and the
+    # tie-break reference ``fill_dp_rows`` must agree with apex for apex
+    # (``tests/test_holes.py::test_fill_dp_rows_match_serial``, which launches it on CUDA).
     # The loop's base table comes first, in the same thread (``init_dp_row``).
     ell = wp.int32(wp.tid())
     if tables.active[ell] == 0:
@@ -983,134 +792,186 @@ def fill_dp_sweep(tables: HoleFillTables) -> None:
             fill_dp_interval(tables, ell, i, span)
 
 
+@wp.func
+def cell_is_written(value: wp.float32, retry: wp.int32) -> wp.bool:
+    # Whether a cell of ``dp`` holds this sweep's cost. Costs are non-negative, so ``fill_dp_rows``
+    # keeps the answer in the sign bit: the table arrives zeroed (clear), the first sweep stores
+    # every cost with it set and the ``min_area`` retry, over the first's cells, with it clear.
+    return (wp.cast(value, wp.uint32) >> wp.uint32(31)) != wp.uint32(retry)
+
+
+# Publish one cell to the blocks polling it: ``dp[at] = value`` through a ``volatile`` pointer.
+_STORE_VOLATILE_FLOAT = """
+*(volatile float*)wp::data_at_byte_offset(values, wp::byte_offset(values, index)) = value;
+"""
+
+
+@wp.func_native(_STORE_VOLATILE_FLOAT)
+def store_volatile_float(values: wp.array[wp.float32], index: wp.int32, value: wp.float32): ...
+
+
+@wp.func
+def read_written_cell(tables: HoleFillTables, slot: wp.int32, first: wp.float32) -> wp.float32:
+    # The cost in ``dp[slot]``, read again until the block that owns the cell has written it;
+    # ``first`` is a read already issued.
+    value = first
+    while not cell_is_written(value, tables.retry):
+        value = load_volatile_float(tables.dp, slot)
+    return wp.abs(value)
+
+
+# The smallest of one ``uint64`` a lane over the block, to every lane, behind one barrier (a tile
+# reduction takes three): each warp's minimum goes to a shared slot and every lane folds the
+# slots. ``turn`` alternates between calls, so that a warp still folding one call's slots does not
+# see the next call's.
+_BLOCK_MIN_UINT64 = """
+#if defined(__CUDA_ARCH__)
+static __shared__ unsigned long long partial[2][WP_TILE_BLOCK_DIM / 32];
+unsigned long long least = value;
+for (int offset = 16; offset > 0; offset >>= 1) {
+    const unsigned long long other = __shfl_xor_sync(0xffffffffu, least, offset);
+    least = other < least ? other : least;
+}
+if ((threadIdx.x & 31) == 0)
+    partial[turn][threadIdx.x >> 5] = least;
+__syncthreads();
+for (int w = 0; w < WP_TILE_BLOCK_DIM / 32; ++w) {
+    const unsigned long long other = partial[turn][w];
+    least = other < least ? other : least;
+}
+return least;
+#else
+return value;
+#endif
+"""
+
+
+@wp.func_native(_BLOCK_MIN_UINT64)
+def block_min_uint64(value: wp.uint64, turn: wp.int32) -> wp.uint64: ...
+
+
 @wp.kernel(enable_backward=False)
-def fill_dp_span_tiled(tables: HoleFillTables, span_offset: wp.int32) -> None:
-    # One *block* per span-``span`` interval, its lanes striding the apex loop. Same DP, same launch
-    # count, ``block_dim`` times the parallelism: the serial kernel above puts at most
-    # ``n_loops * (max_B - span)`` threads on the machine, which for a single long boundary is a few
-    # hundred out of a few hundred thousand.
+def fill_dp_rows(tables: HoleFillTables) -> None:
+    # The whole DP of every active loop in one launch, a block a row: row ``i`` of a loop runs its
+    # intervals ``(i, j)`` in ascending ``j``, the lanes striding the apex loop, and each cell is
+    # its own flag. An interval reads ``(i, k)`` from its own row and ``(k, j)`` from the rows below
+    # it, polling each until its owner has written it (``cell_is_written``), so all the rows advance
+    # one span at a time with no launch or barrier between spans: 2.3 us a span on two rims of 512
+    # against 7.6 for a replayed launch a span (2026-12-28), the fill 0.5-0.9x from one rim of
+    # 2 765 to 4 000 of 12, byte-identical. Most of a span is the metric (1.5 us of the 2.3 at 512).
     #
-    # **The stride is ``wp.block_dim()``, not ``HOLE_DP_BLOCK``, and that is what makes this kernel
-    # portable.** On CUDA they agree, because the launch passes whichever of the two constants
-    # ``hole_dp_block`` picked -- which is a second reason the stride must be the runtime value and
-    # not the constant, since the constant is now only one of the two it could have been launched
-    # with. They differ on the CPU device, where ``wp.launch_tiled`` runs exactly one lane
-    # per block through Warp 1.20 (unless the experimental ``wp.config.enable_cpu_blocks`` is set)
-    # and ``wp.block_dim()`` reads 1. With the constant, lane 0 was the
-    # only lane running and it stepped by 32, so the DP minimized over every 32nd apex and returned
-    # a valid-looking, equal-count, *wrong* triangulation. With the runtime value the single CPU
-    # lane strides by 1, covers every apex, and the two tile reductions below degenerate to
-    # one-element tiles that return that lane's own answer. Byte-identical to ``fill_dp_span`` on
-    # both devices, and the runtime stride costs nothing on CUDA -- the loop body is an
-    # ``apex_cost`` call, so there was never much for a compile-time step to unroll.
+    # A row waits only on the rows below it, so a block takes its row from ``ticket``, last row
+    # first, rather than from its index: whatever order the blocks are scheduled in, a row is handed
+    # out only after every row it can wait for went to a block already running.
+    #
+    # Only the ``dp`` cells need polling, and no fence, when they are all an interval reads. The
+    # edge-term metrics also read ``prev`` behind a child's cost, so there the owner fences between
+    # storing the two, the reader fences after its poll, and a barrier publishes a row's own last
+    # ``prev`` to its lanes. CUDA only, in blocks of whole warps.
     #
     # **The tie-break is the contract, not the cost.** ``update_argmin`` takes the *smallest* apex
     # ``k`` at equal cost, and that choice decides the emitted triangles, so a differently-tied
-    # reduction is a valid, equal-cost, *different* filling -- which every metric/count test in the
-    # suite passes. The two-stage reduction below reproduces it exactly and without any float
-    # bit-packing: the block minimum of the cost, then the block minimum of ``k`` over just the
-    # lanes that attained it. A lane's own ``update_argmin`` already holds the smallest ``k`` at its
-    # own minimum, so the pair is (min cost, min k attaining it) -- which is what an ascending
-    # strict ``<`` scan returns. Lanes with no apex, and an all-non-finite interval, both leave
-    # ``(inf, -1)`` and agree with the serial kernel there too.
-    rank, i, t = wp.tid()
-    # As in ``fill_dp_span``: the loops longest first, and the stepped base plus this launch's span
-    # in the first group.
-    ell = ordered_loop(tables, rank)
-    span = tables.span_base[0] + span_offset
-    # Every guard below is warp-uniform (it reads only ``ell``, ``i`` and ``span``), so the whole
-    # block returns together and the tile reductions never run in divergent control flow.
+    # reduction is a valid, equal-cost, *different* filling, which every metric and count test
+    # passes. The block's minimum is over ``(cost, k)`` packed in one integer: costs are
+    # non-negative, so their bits order as they do, and equal costs fall to the lower ``k``.
+    #
+    # Declined (2026-12-28): a warp's or the block's best so far bounding the later rounds
+    # (0.97-1.18x); a progress counter a row behind fences (1.6x); the metric fixed at compile time
+    # and the apex position loaded ahead of the bound (0.9x and 1.0x, for a module a metric).
+    _row, t = wp.tid()
+    taken = wp.int32(0)
+    if t == 0:
+        taken = wp.atomic_add(tables.ticket, 0, 1)
+    slot = tables.loop_id.shape[0] - 1 - block_sum(taken)
+    ell = tables.loop_id[slot]
     if tables.active[ell] == 0:
         return
-    b = tables.loop_offsets[ell + 1] - tables.loop_offsets[ell]
-    if span >= b or i >= b - span:
-        return
-    j = i + span
-    base = tables.dp_offsets[ell]
-    if tables.forbidden[base + i * b + j] != 0:
-        # True infinity, not ``BAD_METRIC`` — see the identical branch in ``fill_dp_interval``.
-        if t == 0:
-            store_dp(tables, base, b, i, j, FLOAT32_INF_CONSTANT)
-            tables.prev[base + i * b + j] = -1
-        return
     o = tables.loop_offsets[ell]
+    b = tables.loop_offsets[ell + 1] - o
+    i = slot - o
+    if b < 3:
+        if t == 0:
+            init_dp_row(
+                tables.loop_offsets,
+                tables.dp_offsets,
+                tables.active,
+                ell,
+                i,
+                tables.dp,
+                tables.prev,
+            )
+        return
+    base = tables.dp_offsets[ell]
+    row = base + i * b
     plane_normal = tables.plane_normals[ell]
     char_area = tables.char_areas[ell]
-    a_pos = tables.loop_pos[o + i]
-    c_pos = tables.loop_pos[o + j]
-    is_top = i == 0 and j == b - 1
-    best_val = FLOAT32_INF_CONSTANT
-    best_k = wp.int32(-1)
-    # The serial kernel's branch and bound, in two rounds. Each lane's first apex is evaluated
-    # outright; once the apexes outnumber the lanes, one block minimum then hands every lane the
-    # best cost any lane has seen, and every later apex is skipped when its children alone reach
-    # the lane's own best *or exceed* the block's. The second test is strict because an apex tied
-    # with the block's best could still win on its smaller ``k``; an apex strictly above it can
-    # never be the block's minimum, and a lane whose recorded best it would have been then cannot
-    # hold the minimum either -- so the two-stage reduction below reads the exhaustive loop's pair.
+    a_pos = tables.loop_pos[slot]
+    chained = fill_metric_has_edge_terms(tables.metric_id)
+    written = wp.where(tables.retry != 0, wp.uint32(0), wp.uint32(0x80000000))
     stride = wp.block_dim()
-    k = i + 1 + t
-    if k < j:
-        relax_apex(
-            tables,
-            o,
-            b,
-            base,
-            i,
-            j,
-            k,
-            is_top,
-            a_pos,
-            c_pos,
-            plane_normal,
-            char_area,
-            FLOAT32_INF_CONSTANT,
-            best_val,
-            best_k,
+    # The row's last cost, which its lanes hold before they can read it back; a rim edge costs 0.
+    last = wp.float32(0.0)
+    for j in range(i + 2, b):
+        column = base + j * b
+        c_pos = tables.loop_pos[o + j]
+        # An interior chord that would duplicate a mesh edge has no triangulation, and its cost is
+        # true infinity, not ``BAD_METRIC``: see the identical branch in ``fill_dp_interval``.
+        allowed = tables.forbidden[row + j] == 0
+        is_top = i == 0 and j == b - 1
+        best_val = FLOAT32_INF_CONSTANT
+        best_k = wp.int32(-1)
+        k = i + 1 + t
+        while k < j:
+            # Two apexes a round, the second's costs loaded beside the first's.
+            ahead = wp.min(k + stride, j - 1)
+            right = load_volatile_float(tables.dp, column + k)
+            left = tables.dp[row + k]
+            right_ahead = load_volatile_float(tables.dp, column + ahead)
+            left_ahead = tables.dp[row + ahead]
+            for _turn in range(2):
+                if k < j:
+                    # Child ``(j - 1, j)`` is a rim edge, which costs nothing and is never written.
+                    right = wp.where(k == j - 1, wp.float32(0.0), right)
+                    if k < j - 1:
+                        right = read_written_cell(tables, column + k, right)
+                    left = wp.where(k == j - 1, last, wp.abs(left))
+                    if chained:
+                        thread_fence()
+                    if allowed:
+                        relax_apex(
+                            tables,
+                            o,
+                            b,
+                            base,
+                            i,
+                            j,
+                            k,
+                            is_top,
+                            a_pos,
+                            c_pos,
+                            plane_normal,
+                            char_area,
+                            combine_children(tables, left, right),
+                            best_val,
+                            best_k,
+                        )
+                k += stride
+                left = left_ahead
+                right = right_ahead
+        packed = (wp.uint64(wp.cast(best_val, wp.uint32)) << wp.uint64(32)) | wp.uint64(
+            wp.uint32(best_k)
         )
-        k += stride
-    shared = FLOAT32_INF_CONSTANT
-    if j - i - 1 > stride:
-        # Block-uniform: ``i``, ``j`` and the stride are the block's, so every lane reaches it.
-        shared = block_min(best_val)
-    while k < j:
-        relax_apex(
-            tables,
-            o,
-            b,
-            base,
-            i,
-            j,
-            k,
-            is_top,
-            a_pos,
-            c_pos,
-            plane_normal,
-            char_area,
-            shared,
-            best_val,
-            best_k,
-        )
-        k += stride
-    block_val, block_k = block_argmin(best_val, best_k)
-    if t == 0:
-        store_dp(tables, base, b, i, j, block_val)
-        tables.prev[base + i * b + j] = interval_apex(block_val, block_k)
-
-
-@wp.kernel(enable_backward=False)
-def advance_span_base(step: wp.int32, out_span_base: wp.array[wp.int32]) -> None:
-    # dim=1. Close a recorded group of span launches by moving the base on by one group's spans.
-    # It is the last node of the graph ``holes._run_hole_dp`` records, so every span
-    # kernel of the group has already read the old base by the time it runs, and consecutive
-    # replays serialize on the stream -- which is the whole reason the step cannot instead be
-    # folded into the last span kernel, whose blocks read the base at their own start and would
-    # race it.
-    #
-    # Deliberately not ``array.loop_advance``: that closes a ``wp.capture_while`` round and writes
-    # a condition and a progress flag this sweep has neither of -- its own docstring asks a hot
-    # round loop to price a bespoke advance first, and this is one.
-    out_span_base[0] = out_span_base[0] + step
+        packed = block_min_uint64(packed, j & 1)
+        last = wp.cast(wp.uint32(packed >> wp.uint64(32)), wp.float32)
+        if t == 0:
+            tables.prev[row + j] = interval_apex(last, wp.int32(wp.uint32(packed)))
+            if chained:
+                thread_fence()
+            marked = wp.cast(wp.cast(last, wp.uint32) | written, wp.float32)
+            store_volatile_float(tables.dp, row + j, marked)
+            store_volatile_float(tables.dp, column + i, marked)
+        if chained:
+            sync_block()
 
 
 @wp.kernel(enable_backward=False)
@@ -1213,7 +1074,8 @@ def flag_bad_triangulations(
     # caller's "does any loop need the fallback" test is one 4-byte read rather than a reduction
     # over the mask. Every writer stores the same value, so the race is benign.
     ell = wp.int32(wp.tid())
-    top = dp[dp_offsets[ell] + loop_offsets[ell + 1] - loop_offsets[ell] - 1]
+    # The magnitude: ``fill_dp_rows`` marks a written cell in the sign (``cell_is_written``).
+    top = wp.abs(dp[dp_offsets[ell] + loop_offsets[ell + 1] - loop_offsets[ell] - 1])
     bad = top >= BAD_METRIC
     out_retry[ell] = wp.where(bad, wp.int32(1), wp.int32(0))
     if bad:

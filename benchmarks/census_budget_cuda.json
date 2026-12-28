@@ -3226,7 +3226,7 @@
  },
  "benchmarks/test_holes.py::test_fill_loops_min_weight[holes_many-ordito-cuda]": {
   "counts": {
-   "launch": 9,
+   "launch": 8,
    "alloc": 6,
    "memset": 2,
    "d2d": 1,
@@ -3237,7 +3237,7 @@
  },
  "benchmarks/test_holes.py::test_fill_loops_min_weight[rim_short-ordito-cuda]": {
   "counts": {
-   "launch": 17,
+   "launch": 8,
    "alloc": 6,
    "memset": 2,
    "d2d": 1,
@@ -3247,42 +3247,6 @@
   }
  },
  "benchmarks/test_holes.py::test_fill_min_weight[holes_many-ordito-cuda]": {
-  "counts": {
-   "launch": 16,
-   "alloc": 10,
-   "memset": 5,
-   "d2d": 1,
-   "h2d": 1,
-   "d2h": 5,
-   "scan": 2,
-   "sort": 2
-  }
- },
- "benchmarks/test_holes.py::test_fill_min_weight[rim_short-ordito-cuda]": {
-  "counts": {
-   "launch": 24,
-   "alloc": 10,
-   "memset": 5,
-   "d2d": 1,
-   "h2d": 1,
-   "d2h": 5,
-   "scan": 2,
-   "sort": 2
-  }
- },
- "benchmarks/test_holes.py::test_fill_min_weight_chords[holes_many-ordito-cuda-chords]": {
-  "counts": {
-   "launch": 16,
-   "alloc": 10,
-   "memset": 5,
-   "d2d": 1,
-   "h2d": 1,
-   "d2h": 5,
-   "scan": 2,
-   "sort": 2
-  }
- },
- "benchmarks/test_holes.py::test_fill_min_weight_chords[holes_many-ordito-cuda-plain]": {
   "counts": {
    "launch": 15,
    "alloc": 10,
@@ -3294,9 +3258,45 @@
    "sort": 2
   }
  },
+ "benchmarks/test_holes.py::test_fill_min_weight[rim_short-ordito-cuda]": {
+  "counts": {
+   "launch": 15,
+   "alloc": 10,
+   "memset": 5,
+   "d2d": 1,
+   "h2d": 1,
+   "d2h": 5,
+   "scan": 2,
+   "sort": 2
+  }
+ },
+ "benchmarks/test_holes.py::test_fill_min_weight_chords[holes_many-ordito-cuda-chords]": {
+  "counts": {
+   "launch": 15,
+   "alloc": 10,
+   "memset": 5,
+   "d2d": 1,
+   "h2d": 1,
+   "d2h": 5,
+   "scan": 2,
+   "sort": 2
+  }
+ },
+ "benchmarks/test_holes.py::test_fill_min_weight_chords[holes_many-ordito-cuda-plain]": {
+  "counts": {
+   "launch": 14,
+   "alloc": 10,
+   "memset": 5,
+   "d2d": 1,
+   "h2d": 1,
+   "d2h": 5,
+   "scan": 2,
+   "sort": 2
+  }
+ },
  "benchmarks/test_holes.py::test_fill_min_weight_chords[rim_short-ordito-cuda-chords]": {
   "counts": {
-   "launch": 24,
+   "launch": 15,
    "alloc": 10,
    "memset": 5,
    "d2d": 1,
@@ -3308,7 +3308,7 @@
  },
  "benchmarks/test_holes.py::test_fill_min_weight_chords[rim_short-ordito-cuda-plain]": {
   "counts": {
-   "launch": 23,
+   "launch": 14,
    "alloc": 10,
    "memset": 5,
    "d2d": 1,
@@ -3320,7 +3320,7 @@
  },
  "benchmarks/test_holes.py::test_fill_small[holes_many-ordito-cuda]": {
   "counts": {
-   "launch": 16,
+   "launch": 15,
    "alloc": 10,
    "memset": 5,
    "d2d": 1,
@@ -3343,7 +3343,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[holes_many-ordito-cuda-dp_only]": {
   "counts": {
-   "launch": 16,
+   "launch": 15,
    "alloc": 12,
    "memset": 7,
    "d2d": 2,
@@ -3355,7 +3355,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[holes_many-ordito-cuda-refined]": {
   "counts": {
-   "launch": 61,
+   "launch": 60,
    "alloc": 55,
    "memset": 23,
    "d2d": 1,
@@ -3367,7 +3367,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[rim_short-ordito-cuda-dp_only]": {
   "counts": {
-   "launch": 24,
+   "launch": 15,
    "alloc": 12,
    "memset": 7,
    "d2d": 2,
@@ -3379,7 +3379,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[rim_short-ordito-cuda-refined]": {
   "counts": {
-   "launch": 127,
+   "launch": 118,
    "alloc": 60,
    "memset": 30,
    "d2d": 1,
@@ -3410,7 +3410,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cuda-derived]": {
   "counts": {
-   "launch": 65,
+   "launch": 64,
    "alloc": 58,
    "memset": 24,
    "d2d": 1,
@@ -3422,7 +3422,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cuda-explicit]": {
   "counts": {
-   "launch": 65,
+   "launch": 64,
    "alloc": 57,
    "memset": 24,
    "d2d": 1,
@@ -3434,7 +3434,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_many-ordito-cuda-derived]": {
   "counts": {
-   "launch": 61,
+   "launch": 60,
    "alloc": 55,
    "memset": 23,
    "d2d": 1,
@@ -3446,7 +3446,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_many-ordito-cuda-explicit]": {
   "counts": {
-   "launch": 61,
+   "launch": 60,
    "alloc": 54,
    "memset": 23,
    "d2d": 1,
@@ -3502,7 +3502,7 @@
  },
  "benchmarks/test_holes.py::test_refill_region[sphere_small-ordito-cuda-dp_only]": {
   "counts": {
-   "launch": 27,
+   "launch": 18,
    "alloc": 20,
    "memset": 8,
    "d2d": 1,
@@ -3514,7 +3514,7 @@
  },
  "benchmarks/test_holes.py::test_refill_region[sphere_small-ordito-cuda-refined]": {
   "counts": {
-   "launch": 175,
+   "launch": 166,
    "alloc": 103,
    "memset": 44,
    "d2d": 1,
@@ -8008,7 +8008,7 @@
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cuda-local]": {
   "counts": {
-   "launch": 263,
+   "launch": 234,
    "alloc": 174,
    "memset": 70,
    "d2d": 2,
@@ -8048,7 +8048,7 @@
  },
  "benchmarks/test_repair.py::test_make_solid[bunny-ordito-cuda]": {
   "counts": {
-   "launch": 65,
+   "launch": 56,
    "alloc": 56,
    "memset": 18,
    "d2d": 2,
@@ -8060,7 +8060,7 @@
  },
  "benchmarks/test_repair.py::test_make_solid[bunny_decimated-ordito-cuda]": {
   "counts": {
-   "launch": 104,
+   "launch": 80,
    "alloc": 69,
    "memset": 23,
    "d2d": 2,
@@ -8274,7 +8274,7 @@
  },
  "benchmarks/test_repair.py::test_remove_tunnels[handles_1-ordito-cuda]": {
   "counts": {
-   "launch": 94,
+   "launch": 85,
    "alloc": 45,
    "memset": 9,
    "d2d": 3,
@@ -8286,7 +8286,7 @@
  },
  "benchmarks/test_repair.py::test_remove_tunnels[handles_64-ordito-cuda]": {
   "counts": {
-   "launch": 116,
+   "launch": 99,
    "alloc": 45,
    "memset": 9,
    "d2d": 3,
