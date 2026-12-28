@@ -947,7 +947,12 @@ the helper or site named before building anything similar.
   the serial pass's (`kernels/remesh.decimate_reserve`, `remesh._decimate_rounds`; `simplify`
   320 -> 18.5 ms at 983 k halfedges): each pending item bids its rank on the vertices it writes
   and commits when no lower bid stands in what it reads. Host thread below `1 << 14` halfedges.
-  Filter a `float64` decision in `float32` first: it was 85 of 100 µs a sub-round.
+  Filter a `float64` decision in `float32` first: it was 85 of 100 µs a sub-round. A greedy
+  matching needs no bids: an edge that is the first open one of both its faces is in the serial
+  answer, and scattered costs finish in 3-4 rounds (`kernels/remesh.pair_quads`, 114 -> 0.03 ms).
+- **A costly walk that few of a launch's items take is launched over those items**, by an index they
+  already have (a vertex's least halfedge) before a compaction (`kernels/remesh.distribute_tangents`,
+  a halfedge -> a vertex: 7.9 -> 1.5 ms).
 
 - **A serial host pass over a mesh with little to do takes the piece around its work, not the
   mesh** (`_solid._remove_degenerates_in_piece`, a Boolean's cleanup 180 -> 10 ms): cut out in

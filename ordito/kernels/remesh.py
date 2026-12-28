@@ -8377,13 +8377,34 @@ def refine_face_keys(
     ranks: wp.array[wp.int32],
     inside: wp.array[wp.int32],
     added_offsets: wp.array[wp.int32],
-    out_keys: wp.array[wp.vec4i],
+    out_keys: wp.array2d[wp.int32],
 ) -> None:
     # Each face's sorted divisions, the partition it takes (all zero for a quad's upper triangle).
     f = wp.int32(wp.tid())
     d = refine_face_divisions(faces, twins, ranks, added_offsets, face_halfedges(inside, twins, f))
     idx = partition_sides(d)
-    out_keys[f] = wp.vec4i(d[idx[0]], d[idx[1]], d[idx[2]], d[idx[3]])
+    for i in range(4):
+        out_keys[f, i] = d[idx[i]]
+
+
+@wp.kernel(enable_backward=False)
+def refine_face_counts(
+    face_key: wp.array[wp.int32],
+    key_triangles: wp.array[wp.int32],
+    key_interior: wp.array[wp.int32],
+    first_interior: wp.int32,
+    out_triangles: wp.array[wp.int32],
+    out_interior: wp.array[wp.int32],
+) -> None:
+    # Each face's triangles and interior vertices, its partition's, into the ``f + 1`` slots of two
+    # offset tables to be scanned; the interior vertices are numbered from ``first_interior``.
+    f = wp.int32(wp.tid())
+    key = face_key[f]
+    out_triangles[f + 1] = key_triangles[key + 1] - key_triangles[key]
+    out_interior[f + 1] = key_interior[key]
+    if f == 0:
+        out_triangles[0] = 0
+        out_interior[0] = first_interior
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
@@ -8951,23 +8972,20 @@ def distribute_step(
     return safe_normalize(positions[faces[halfedge_next(current)]] - center)
 
 
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def distribute_tangents(
+@wp.func
+def distribute_arc(
     positions: wp.array[wp.vec3d],
     faces: wp.array[wp.int32],
     twins: wp.array[wp.int32],
     vertex_normals: wp.array[wp.vec3d],
     tangents: wp.array[wp.vec4d],
     fixed: wp.array[wp.int32],
-) -> None:
-    # ``DistributeTangents``: from each fixed halfedge to the next, rotate the free tangents so
-    # their angles share the ratios of the triangle angles between their edges. With one fixed
-    # halfedge the whole circle turns to an average offset and that halfedge is no longer fixed,
-    # so the quads may take its edge. The arcs are disjoint, and a vertex of one fixed halfedge
-    # has no other thread to read its flag.
-    h = wp.int32(wp.tid())
-    if fixed[h] == 0:
-        return
+    h: wp.int32,
+) -> wp.int32:
+    # ``DistributeTangents``: from the fixed halfedge ``h`` to the next, returned, rotate the free
+    # tangents so their angles share the ratios of the triangle angles between their edges. With one
+    # fixed halfedge the whole circle turns to an average offset and that halfedge is no longer
+    # fixed, so the quads may take its edge.
     approx_normal = vertex_normals[faces[h]]
     center = positions[faces[h]]
     first_tangent = safe_normalize(xyz(tangents[h]))
@@ -8998,9 +9016,9 @@ def distribute_tangents(
         steps += 1
         if fixed[current] != 0:
             break
-    if count == 1 or linalg_dot(normal, normal) == wp.float64(0.0):
-        return
     end = current
+    if count == 1 or linalg_dot(normal, normal) == wp.float64(0.0):
+        return end
     scale = current_angle / desired
     offset = wp.float64(0.0)
     if end == h:
@@ -9073,6 +9091,40 @@ def distribute_tangents(
             break
     if end == h:
         fixed[h] = 0
+    return end
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def distribute_tangents(
+    positions: wp.array[wp.vec3d],
+    faces: wp.array[wp.int32],
+    twins: wp.array[wp.int32],
+    vertex_normals: wp.array[wp.vec3d],
+    first_halfedge: wp.array[wp.int32],
+    tangents: wp.array[wp.vec4d],
+    fixed: wp.array[wp.int32],
+) -> None:
+    # ``distribute_arc`` over each arc of a vertex in turn. A thread a vertex, not a halfedge: a
+    # smooth vertex fixes one halfedge of its six, its least, and a warp of halfedges ran the
+    # ``float64`` walk for the few lanes that had one (5x).
+    v = wp.int32(wp.tid())
+    e = first_halfedge[v]
+    if e >= faces.shape[0]:
+        return
+    h = e
+    steps = wp.int32(0)
+    while fixed[h] == 0:
+        h = halfedge_next(twins[h])
+        steps += 1
+        if h == e or steps == twins.shape[0]:
+            return
+    last = h
+    steps = wp.int32(0)
+    while steps < twins.shape[0]:
+        h = distribute_arc(positions, faces, twins, vertex_normals, tangents, fixed, h)
+        steps += 1
+        if h == last or fixed[h] == 0:
+            break
 
 
 @wp.func
@@ -9136,6 +9188,70 @@ def mark_quads(
         zero = wp.float64(0.0)
         tangents[e] = wp.vec4d(zero, zero, zero, SMOOTH_INSIDE_QUAD)
         tangents[pair] = wp.vec4d(zero, zero, zero, SMOOTH_INSIDE_QUAD)
+
+
+@wp.func
+def lightest_open_side(
+    faces: wp.array[wp.int32],
+    twins: wp.array[wp.int32],
+    costs: wp.array[wp.float64],
+    paired: wp.array[wp.int32],
+    turn: wp.int32,
+    f: wp.int32,
+) -> wp.int32:
+    # The forward halfedge of face ``f``'s first candidate edge in ``mark_quads``' order (the
+    # cheapest, the lower halfedge of a tie) whose other face was not paired before round ``turn``;
+    # -1 when it has none.
+    lightest = wp.int32(-1)
+    least = wp.float64(0.0)
+    for side in range(3):
+        h = 3 * f + side
+        pair = twins[h]
+        e = wp.where(faces[h] < faces[halfedge_next(h)], h, pair)
+        cost = costs[e]
+        if cost < wp.float64(0.0):
+            continue
+        other = paired[pair // 3]
+        if other != 0 and other < turn:
+            continue
+        if lightest < 0 or cost < least or (cost == least and e < lightest):
+            lightest = e
+            least = cost
+    return lightest
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def pair_quads(
+    faces: wp.array[wp.int32],
+    twins: wp.array[wp.int32],
+    costs: wp.array[wp.float64],
+    turn: wp.int32,
+    paired: wp.array[wp.int32],
+    tangents: wp.array[wp.vec4d],
+    out_open: wp.array[wp.int32],
+) -> None:
+    # One round of ``mark_quads``' greedy pass with every face at once. The pass takes an edge when
+    # neither of its faces is in a quad yet, so an edge that comes first among the open edges of
+    # both its faces is taken whatever the rest do: each such pair of faces is made, and the rounds
+    # reach the pass's own answer. ``paired`` (zeroed) holds the round (from 1) that closed a
+    # face, and a round reads the faces it closes itself as still open, so the order its threads run
+    # in changes nothing. ``out_open[0]`` is the last round that left a face waiting.
+    f = wp.int32(wp.tid())
+    if paired[f] != 0:
+        return
+    e = lightest_open_side(faces, twins, costs, paired, turn, f)
+    if e < 0:
+        paired[f] = turn
+        return
+    other = twins[e] // 3
+    if other == f:
+        other = e // 3
+    if lightest_open_side(faces, twins, costs, paired, turn, other) != e:
+        out_open[0] = turn
+        return
+    paired[f] = turn
+    zero = wp.float64(0.0)
+    tangents[wp.where(e // 3 == f, e, twins[e])] = wp.vec4d(zero, zero, zero, SMOOTH_INSIDE_QUAD)
 
 
 @wp.func

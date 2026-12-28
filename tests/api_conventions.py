@@ -674,8 +674,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The smoothing passes refine each halfedge's ``tangents`` in place, in ``CreateTangents``'
     # order: the distribution pass turns them between the ``fixed`` halfedges and unfixes a
     # vertex's lone one; the quad pass marks diagonals greedily, reading the marks it made.
-    ("remesh", "distribute_tangents"): frozenset({"tangents", "fixed"}),
     ("remesh", "mark_quads"): frozenset({"tangents"}),
+    ("remesh", "pair_quads"): frozenset({"paired", "tangents"}),
     # ``simplify``'s one-thread decimation rounds keep their state between the two kernels of a
     # round, the live ``edges`` and the counts in ``state``; the editing half also flags each
     # moved vertex in ``visited``. CUDA's rounds renumber the added vertices of the halfedge mesh

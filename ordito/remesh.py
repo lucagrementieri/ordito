@@ -7538,12 +7538,11 @@ def _smoothing_tangents(
     )
     _launch.launch(
         kernel_remesh.distribute_tangents,
-        dim=n_h,
-        inputs=[solid.positions, solid.faces, twins, solid.vertex_normals, tangents, fixed],
+        dim=n_v,
+        inputs=[solid.positions, solid.faces, twins, solid.vertex_normals, first, tangents, fixed],
         device=device,
     )
-    # ``MarkQuads``: the candidates' costs on the device, their stable order on the host, the
-    # greedy pass in one thread.
+    # ``MarkQuads``: the candidates' costs, then its greedy pass in their order.
     costs = _launch.empty(n_h, dtype=wp.float64, device=device)
     _launch.launch(
         kernel_remesh.quad_costs,
@@ -7552,6 +7551,8 @@ def _smoothing_tangents(
         outputs=[costs],
         device=device,
     )
+    if wp.get_device(device).is_cuda and _pair_quads(solid.faces, twins, costs, tangents):
+        return tangents
     # Host readback: the greedy pass takes the candidates in ``std::stable_sort``'s cost order.
     costs_np = read_array(costs)
     candidates = np.flatnonzero(costs_np >= 0.0)
@@ -7565,6 +7566,42 @@ def _smoothing_tangents(
             device=device,
         )
     return tangents
+
+
+# Rounds of ``kernels/remesh.pair_quads`` between two reads of whether any face still waits.
+_PAIR_QUADS_ROUNDS = 4
+
+
+def _pair_quads(
+    faces: wp.array[wp.int32],
+    twins: wp.array[wp.int32],
+    costs: wp.array[wp.float64],
+    tangents: wp.array[wp.vec4d],
+) -> bool:
+    """
+    Mark ``MarkQuads``' quads in rounds over every face; ``False`` when they ran out unfinished.
+
+    What the rounds marked stands, and the serial pass over all the candidates finishes from it.
+    """
+    device = faces.device
+    n_t = faces.size // 3
+    paired = _launch.zeros(n_t + 1, dtype=wp.int32, device=device)
+    waiting = _launch.view(paired, n_t, n_t + 1)
+    turn = 0
+    while turn < max(n_t // 64, 64):
+        for _ in range(_PAIR_QUADS_ROUNDS):
+            turn += 1
+            _launch.launch(
+                kernel_remesh.pair_quads,
+                dim=n_t,
+                inputs=[faces, twins, costs, turn, paired, tangents],
+                outputs=[waiting],
+                device=device,
+            )
+        # Host readback: the last round that left a face waiting ends the loop when it is not this.
+        if read_scalar(waiting) != turn:
+            return True
+    return False
 
 
 class _Subdivision(NamedTuple):
@@ -7642,7 +7679,7 @@ def _subdivide(
             device=device,
         )
     n_added = scan_count(added_counts)
-    keys = _launch.empty(n_t, dtype=wp.vec4i, device=device)
+    keys = odt.empty_2d((n_t, 4), wp.int32, device=device)
     _launch.launch(
         kernel_remesh.refine_face_keys,
         dim=n_t,
@@ -7650,37 +7687,23 @@ def _subdivide(
         outputs=[keys],
         device=device,
     )
+    unique_keys, face_key, key_counts = od.grouping.unique_rows(
+        keys, return_inverse=True, return_counts=True
+    )
     # Host readback: the partitions are built on the host, one per distinct set of divisions.
-    keys_np = read_array(keys)
+    keys_np = read_array(unique_keys)
+    counts_np = read_array(key_counts).astype(np.int64)
     # The result's indices are ``int32``: its size is checked before any partition is built.
-    if float(np.minimum(_triangle_bound(keys_np), INT32_MAX).sum()) > INT32_MAX // 3:
+    bound_np = np.minimum(_triangle_bound(keys_np), INT32_MAX) * counts_np
+    if float(bound_np.sum()) > INT32_MAX // 3:
         raise ValueError("the refinement has too many triangles for int32 indices")
-    # ``np.unique(keys_np, axis=0, return_inverse=True)`` through one key a row: each row packs into
-    # an ``int64``, its first entry most significant and every entry offset to be non-negative, so
-    # the keys sort as the rows do lexicographically, where ``axis=0`` sorts a structured view at
-    # many times the cost. Rows too wide to pack take ``axis=0``.
-    low = int(keys_np.min())
-    span = int(keys_np.max()) - low + 1
-    if span ** keys_np.shape[1] >= 1 << 62:
-        unique_keys, face_key_np = np.unique(keys_np, axis=0, return_inverse=True)
-    else:
-        shifted = keys_np.astype(np.int64) - low
-        packed = shifted[:, 0]
-        for column in range(1, keys_np.shape[1]):
-            packed = packed * span + shifted[:, column]
-        _, first, face_key_np = np.unique(packed, return_index=True, return_inverse=True)
-        unique_keys = keys_np[first]
-    partitions = [_partition((int(a), int(b), int(c), int(d))) for a, b, c, d in unique_keys]
+    partitions = [_partition((int(a), int(b), int(c), int(d))) for a, b, c, d in keys_np]
     key_triangles_np = np.cumsum([0] + [len(tris) for _, tris in partitions], dtype=np.int64)
     key_vertices_np = np.cumsum([0] + [len(bary) for bary, _ in partitions], dtype=np.int64)
-    key_interior_np = np.diff(key_vertices_np) - unique_keys.sum(axis=1)
-    face_key_np = face_key_np.reshape(-1)
-    face_triangles_np = np.diff(key_triangles_np)[face_key_np]
-    face_interior_np = key_interior_np[face_key_np]
-    triangle_offsets_np = np.concatenate([[0], np.cumsum(face_triangles_np)])
-    interior_offsets_np = n_v + n_added + np.concatenate([[0], np.cumsum(face_interior_np)])
-    n_new_t = int(triangle_offsets_np[-1])
-    n_new_v = int(interior_offsets_np[-1])
+    key_interior_np = np.diff(key_vertices_np) - keys_np.sum(axis=1)
+    first_interior = n_v + n_added
+    n_new_t = int((np.diff(key_triangles_np) * counts_np).sum())
+    n_new_v = first_interior + int((key_interior_np * counts_np).sum())
     partition_triangles = np.asarray(
         [t for _, tris in partitions for t in tris], dtype=np.int32
     ).reshape(-1, 3)
@@ -7691,6 +7714,18 @@ def _subdivide(
     def upload(values: np.ndarray) -> wp.array[wp.int32]:
         return _launch.array(values.astype(np.int32), dtype=wp.int32, device=device)
 
+    key_triangles = upload(key_triangles_np)
+    triangle_offsets = _launch.empty(n_t + 1, dtype=wp.int32, device=device)
+    interior_offsets = _launch.empty(n_t + 1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_remesh.refine_face_counts,
+        dim=n_t,
+        inputs=[face_key, key_triangles, upload(key_interior_np), first_interior],
+        outputs=[triangle_offsets, interior_offsets],
+        device=device,
+    )
+    _launch.array_scan(triangle_offsets, triangle_offsets)
+    _launch.array_scan(interior_offsets, interior_offsets)
     bary_tri = _launch.empty(n_new_v, dtype=wp.int32, device=device)
     bary_uvw = _launch.empty(n_new_v, dtype=wp.vec4d, device=device)
     last = _launch.full(n_v, -1, dtype=wp.int32, device=device)
@@ -7729,13 +7764,13 @@ def _subdivide(
             inside,
             added_offsets,
             n_v,
-            upload(face_key_np),
-            upload(key_triangles_np),
+            face_key,
+            key_triangles,
             upload(key_vertices_np),
             _launch.array(partition_triangles, dtype=wp.vec3i, device=device),
             _launch.array(partition_bary, dtype=wp.vec4d, device=device),
-            upload(triangle_offsets_np),
-            upload(interior_offsets_np),
+            triangle_offsets,
+            interior_offsets,
             solid.face_normals,
             solid.face_mesh,
             solid.face_coplanar,

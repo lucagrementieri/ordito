@@ -5777,6 +5777,70 @@ def test_subdivide_smooth_matches_manifold3d(
     assert_same_as_manifold3d(result, _without_properties(result_m3))
 
 
+@pytest.mark.parametrize("costs_from", ["ties", "distinct", "one_direction"])
+@pytest.mark.parametrize("rounds", [1, None])
+def test_pair_quads_matches_the_greedy_pass(
+    device: str, costs_from: str, rounds: int | None
+) -> None:
+    """
+    Quads paired in rounds over every face are the ones the serial pass marks in cost order.
+
+    Ordito against ordito: ``mark_quads`` is the pass Manifold makes, compared with manifold3d
+    through ``subdivide_smooth``. Costs with many ties exercise the tie's order, distinct ones the
+    rounds' waiting, and costs rising along the faces a chain that outlasts the rounds. One round
+    alone leaves faces waiting for the serial pass to finish.
+    """
+    _, faces = od.creation.icosphere(3, device=device)
+    faces_np = faces.numpy()
+    twins = od.halfedge.halfedge_twins(faces)
+    n_h = faces.size
+    corners_np = faces_np.reshape(-1, 3)
+    forward = (corners_np < np.roll(corners_np, -1, axis=1)).reshape(-1)
+    rng = np.random.default_rng(7)
+    costs_np = {
+        "ties": rng.integers(0, 4, n_h).astype(np.float64),
+        "distinct": rng.random(n_h),
+        "one_direction": np.arange(n_h, dtype=np.float64),
+    }[costs_from]
+    candidate = forward & (rng.random(n_h) < 0.9)
+    costs_np = np.where(candidate, costs_np, -1.0)
+    costs = wp.array(costs_np, dtype=wp.float64, device=device)
+    candidates = np.flatnonzero(candidate)
+    order = candidates[np.argsort(costs_np[candidates], kind="stable")]
+
+    def finish(tangents: wp.array[wp.vec4d]) -> np.ndarray:
+        wp.launch(
+            kernel_remesh.mark_quads,
+            dim=1,
+            inputs=[wp.array(order.astype(np.int32), dtype=wp.int32, device=device), twins],
+            outputs=[tangents],
+            device=device,
+        )
+        return tangents.numpy()
+
+    serial = finish(wp.zeros(n_h, dtype=wp.vec4d, device=device))
+    marked = np.any(serial != 0.0, axis=1)
+    assert 0 < marked.sum() < n_h
+    tangents = wp.zeros(n_h, dtype=wp.vec4d, device=device)
+    if rounds is None:
+        finished = od.remesh._pair_quads(faces, twins, costs, tangents)
+        paired_np = tangents.numpy() if finished else finish(tangents)
+    else:
+        paired = wp.zeros(n_h // 3, dtype=wp.int32, device=device)
+        waiting = wp.zeros(1, dtype=wp.int32, device=device)
+        wp.launch(
+            kernel_remesh.pair_quads,
+            dim=n_h // 3,
+            inputs=[faces, twins, costs, 1, paired, tangents],
+            outputs=[waiting],
+            device=device,
+        )
+        assert waiting.numpy()[0] == 1
+        assert 0 < np.any(tangents.numpy() != 0.0, axis=1).sum() < marked.sum()
+        paired_np = finish(tangents)
+    assert np.array_equal(paired_np, serial)
+
+
 def test_subdivide_smooth_takes_exactly_one_refinement(device: str) -> None:
     """
     None or two of ``n``, ``length``, ``tolerance`` raise, and so does ``n`` below one.
