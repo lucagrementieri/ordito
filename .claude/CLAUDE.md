@@ -714,6 +714,9 @@ uv sync --all-groups                  # full environment; a bare `uv sync` unins
 
 - `ordito/kernels/` is omitted from coverage on purpose. Never write tests to raise a
   kernel-module figure, and do not raise the floor to chase `device.is_cuda` branches.
+- CI measures on a CPU runner, so CUDA-only wrapper code is excluded: an `if` requiring `is_cuda`
+  by itself, a function every caller of which sits behind a CUDA test by `# cuda only` on its `def`
+  (`exclude_also` in `pyproject.toml`). Never mark code a CPU test merely fails to reach.
 - Coverage gates wrapper branches only; it says nothing about vacuous comparisons (§7.4).
 
 ## 9. Performance work: measure before you change

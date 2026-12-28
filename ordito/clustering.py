@@ -968,7 +968,7 @@ def _replays_step_groups(device: wp.Device, n_steps: int, k: int, d: int) -> boo
     )
 
 
-def _replay_step_groups(
+def _replay_step_groups(  # cuda only
     n_steps: int,
     exact_step: Callable[[int], None],
     check: Callable[[int], None] | None,
@@ -1503,7 +1503,7 @@ def _register_walk(
     return width, quads
 
 
-def _assigns_by_warp(rows: odt.Array2dFloat, k: int, threads: int) -> bool:
+def _assigns_by_warp(rows: odt.Array2dFloat, k: int, threads: int) -> bool:  # cuda only
     """Whether an exact assignment of ``threads`` threads at a warp a point takes the warp form."""
     few = k < _LANES_MIN_CLUSTERS
     if rows.dtype == wp.float32 and kernel_clustering.row_width(int(rows.shape[1])):
@@ -1511,7 +1511,7 @@ def _assigns_by_warp(rows: odt.Array2dFloat, k: int, threads: int) -> bool:
     return not few or threads <= _LANES_GENERIC_FEW_MAX_THREADS
 
 
-def _assign_lanes(k: int, batch: int, d: int) -> int:
+def _assign_lanes(k: int, batch: int, d: int) -> int:  # cuda only
     """Return the lanes a block of the exact assignment's warp form walks ``k`` centroids with."""
     lanes = kernel_clustering.ASSIGN_LANES
     for width in kernel_clustering.ASSIGN_LANE_WIDTHS:

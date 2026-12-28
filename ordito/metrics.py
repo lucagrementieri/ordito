@@ -1384,7 +1384,7 @@ def _backward_may_take_grid(points: wp.array[wp.vec3]) -> bool:
     return wp.get_device(points.device).is_cuda and points.size >= _GRID_BACKWARD_MIN_POINTS
 
 
-def _backward_nearest(
+def _backward_nearest(  # cuda only
     points: wp.array[wp.vec3],
     queries: wp.array[wp.vec3],
     forward_distances: odt.ArrayNdFloat32,
@@ -1788,7 +1788,7 @@ def _launch_reduction_pair(
         )
 
 
-def _ordered_chamfer_terms(
+def _ordered_chamfer_terms(  # cuda only
     terms: list[_ChamferTerm], loss: wp.array[wp.float32], squared: bool
 ) -> Callable[[], None]:
     """
@@ -1898,7 +1898,7 @@ def _pull_gather(
     )
 
 
-def _launcher(
+def _launcher(  # cuda only
     kernel: odt.Kernel,
     dim: int,
     inputs: list[object],

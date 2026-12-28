@@ -3092,7 +3092,7 @@ def _poisson_multigrid(
     return _PoissonMultigrid(device, wp.float32(screen), res, weights, marks, storage, levels, last)
 
 
-def _mg_apply(
+def _mg_apply(  # cuda only
     multigrid: _PoissonMultigrid,
     source: wp.array[wp.float32],
     scratch: wp.array[wp.float32],
@@ -3134,7 +3134,7 @@ def _mg_apply(
     )
 
 
-def _mg_cycle(multigrid: _PoissonMultigrid, number: int) -> None:
+def _mg_cycle(multigrid: _PoissonMultigrid, number: int) -> None:  # cuda only
     """Level ``number``'s cycle from a zero guess, from its ``b`` into its ``x``."""
     device, screen = multigrid.device, multigrid.screen
     level = multigrid.levels[number - 1]
@@ -3850,7 +3850,7 @@ def _band_data(
     return data
 
 
-def _splat_ordered(
+def _splat_ordered(  # cuda only
     key_kernel: odt.Kernel,
     key_inputs: list[object],
     points: wp.array[wp.vec3],
@@ -4993,7 +4993,9 @@ def _bpa_waves_serial(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, b
     )
 
 
-def _bpa_wave(cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, begin: bool) -> None:
+def _bpa_wave(
+    cloud: _BpaCloud, budget: _BpaBudget, max_waves: int, *, begin: bool
+) -> None:  # cuda only
     """
     Queue one wave: seed or pivot, claim, commit, advance. No allocations, no readbacks.
 

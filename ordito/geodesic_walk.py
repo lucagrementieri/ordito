@@ -1813,7 +1813,7 @@ def _run_sweeps(sweep: _LoopSweep) -> list[int]:
     return values
 
 
-def _issue_sweep(sweep: _LoopSweep) -> None:
+def _issue_sweep(sweep: _LoopSweep) -> None:  # cuda only
     """One sweep: counts, rewrite, compaction and the closing state update."""
     vertices, faces, ring_offsets, ring_halfedges, is_boundary = sweep.mesh
     device = sweep.device

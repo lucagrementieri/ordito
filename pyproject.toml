@@ -246,19 +246,24 @@ omit = ["*.py:*", "ordito/kernels/*"]
 source = ["ordito"]
 
 [tool.coverage.report]
-# No ``exclude_also``, and that is measured rather than an omission. The two candidates a wrapper
-# layer this type-heavy suggests both turn out to be handled already: coverage.py 7.16 excludes an
-# ``if TYPE_CHECKING:`` block by itself (``analysis2`` reports 2 excluded lines in ``ordito/io.py``
-# with an empty config), and all 88 ``@overload`` stubs write ``...`` on the ``def`` line, which
-# *does* execute at import -- there is not one bare ``...`` line under ``ordito/``. Both patterns
-# were tried and changed the statement count by exactly 0; a pattern that matches nothing is worse
-# than no pattern, because it reads as a caveat someone has already handled.
+# The figure is measured on a CPU runner (``.github/workflows/test.yml``), which cannot run a CUDA
+# path whatever the tests do, so the wrapper code only a CUDA device reaches is left out of it. Two
+# forms: the body of an ``if`` that requires ``is_cuda`` (a condition with ``not``, ``or`` or a
+# conditional expression can hold on the CPU, and stays counted), and a function whose ``def``
+# carries ``# cuda only``. The mark is for a function every caller of which sits behind a CUDA test;
+# one that a CPU test merely fails to reach is uncovered, not CUDA-only.
 #
+# Nothing else is excluded. coverage.py drops an ``if TYPE_CHECKING:`` block by itself, and an
+# ``@overload`` stub writes ``...`` on its ``def`` line, which executes at import.
 # ``precision = 2`` so one figure serves all three consumers: the terminal report, the
 # ``coverage report --fail-under`` gate, and ``percent_covered_display`` in the JSON report that
 # the README badge is built from. An integer-rounded 94 % against a 93.79 % measurement would hide
 # a point of drift in the gate and make the badge disagree with the log.
 precision = 2
+exclude_also = [
+  '^[ \t]*(el)?if (?!.*\b(not|or|else)\b).*\bis_cuda\b.*:$',
+  '# cuda only\b',
+]
 show_missing = true
 skip_covered = true
 

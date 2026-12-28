@@ -3185,7 +3185,7 @@ def _march_settled(
         whole = -1 if has_outer > 0.0 else m
 
 
-def _solve_large_band(
+def _solve_large_band(  # cuda only
     system: odt.BsrMatrix[wp.float64],
     rhs: wp.array[wp.float64],
     x: wp.array[wp.float64],
@@ -4837,7 +4837,7 @@ class _LongRows:
     matrix with no long row pays for neither.
     """
 
-    def __init__(self, capacity: int, n_columns: int, device: wp.DeviceLike) -> None:
+    def __init__(self, capacity: int, n_columns: int, device: wp.DeviceLike) -> None:  # cuda only
         self.pieces = _launch.empty(capacity, dtype=wp.vec3i, device=device)
         self.count = _launch.zeros(1, dtype=wp.int32, device=device)
         self.n_columns = n_columns
@@ -4873,7 +4873,7 @@ class _LongRows:
         long_rows.relist(matrix, n)
         return long_rows
 
-    def relist(self, matrix: odt.CsrMatrix, n: int) -> bool:
+    def relist(self, matrix: odt.CsrMatrix, n: int) -> bool:  # cuda only
         """List ``matrix``'s long rows again; return whether ``active`` changed."""
         was_active = self.active
         _launch.zero_(self.count)

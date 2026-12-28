@@ -1132,7 +1132,7 @@ def signed_distance_on_mesh(
     return out_distance
 
 
-def _signed_distance_in_runs(
+def _signed_distance_in_runs(  # cuda only
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     points: wp.array[wp.vec3],

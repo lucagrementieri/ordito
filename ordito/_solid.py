@@ -923,7 +923,7 @@ def _remove_listed_degenerates(
     return counts, int(read_values(escaped, 0, 1)[0]) != 0
 
 
-def _remove_degenerates_in_piece(
+def _remove_degenerates_in_piece(  # cuda only
     result: HalfedgeMesh,
     known: tuple[int, int],
     epsilon: float,
@@ -1089,7 +1089,7 @@ def _launch_serial(
     return n_h, n_v
 
 
-def mesh_to_host(result: HalfedgeMesh, sizes: tuple[int, int]) -> HalfedgeMesh:
+def mesh_to_host(result: HalfedgeMesh, sizes: tuple[int, int]) -> HalfedgeMesh:  # cuda only
     """
     Return a host copy of the halfedge mesh, with room to grow and its used prefixes filled.
 
@@ -1107,7 +1107,7 @@ def mesh_to_host(result: HalfedgeMesh, sizes: tuple[int, int]) -> HalfedgeMesh:
     return cast(HalfedgeMesh, struct)
 
 
-def mesh_from_host(result: HalfedgeMesh, struct: HalfedgeMesh) -> tuple[int, int]:
+def mesh_from_host(result: HalfedgeMesh, struct: HalfedgeMesh) -> tuple[int, int]:  # cuda only
     """Copy a host halfedge mesh's used prefixes back into ``result``; return its counts."""
     sizes_np = read_array(struct.sizes)
     n_h, n_v = int(sizes_np[0]), int(sizes_np[1])
@@ -1156,7 +1156,7 @@ def _device_value(value: object) -> object:
     return value
 
 
-def launch_on_host(
+def launch_on_host(  # cuda only
     kernel: odt.Kernel,
     inputs: list[object],
     outputs: list[object],

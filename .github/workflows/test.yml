@@ -294,12 +294,12 @@ jobs:
 
       # The gate, and the last thing in the job so the badge is already published when it fires.
       #
-      # It is a ratchet, not a target: the measured figure on this configuration is **93.79 %** --
-      # 11 403 statements with 454 missed and 3 320 branch exits with 460 missed, over 3 397
-      # passed / 28 skipped -- so a floor of 90 leaves 3.79 points, roughly 558 statements, of
-      # slack. Deliberately loose, because a gate that trips on an honest work-in-progress module
-      # is a gate someone switches off. Raise it when the headroom gets wide; do not lower it
-      # without saying why in the commit.
+      # It is a ratchet, not a target: about 92.6 % was measured when CUDA-only wrapper code, which
+      # this runner cannot execute, was left out of the figure (`exclude_also` in `pyproject.toml`),
+      # so a floor of 90 leaves about 2.5 points of slack. Deliberately loose, because a gate that
+      # trips on an honest work-in-progress module is a gate someone switches off. Raise it when the
+      # headroom gets wide; do not lower it without saying why in the commit. A new function only a
+      # CUDA device reaches takes the `# cuda only` mark instead.
       #
       # `coverage report` re-reads the `.coverage` pytest-cov just wrote and the same
       # `[tool.coverage.report]` settings, so this cannot disagree with the number above.

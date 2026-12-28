@@ -57,7 +57,7 @@ DType = TypeVar("DType")
 ArrayT = TypeVar("ArrayT", bound="wp.array[Any, Any]")
 
 
-class _Entry:
+class _Entry:  # cuda only
     """One kernel's launch state on one CUDA context and block size."""
 
     __slots__ = (
@@ -289,7 +289,7 @@ class _Block:
         self.run = env["run"]
 
 
-def _packer(kernel: Any, arg: Any) -> Any:
+def _packer(kernel: Any, arg: Any) -> Any:  # cuda only
     """Return a function packing one argument value for ``arg``, or ``None`` on a miss."""
     arg_type = arg.type
     label = arg.label
@@ -360,7 +360,7 @@ def _accept(accepted: set[Any], candidate: Any, target: Any) -> bool:
     return False
 
 
-def _entry(kernel: Any, device: Any, block_dim: int) -> _Entry | Literal[False] | None:
+def _entry(kernel: Any, device: Any, block_dim: int) -> _Entry | Literal[False] | None:  # cuda only
     """
     Return ``kernel``'s cache entry on ``device``.
 
@@ -383,7 +383,7 @@ def _entry(kernel: Any, device: Any, block_dim: int) -> _Entry | Literal[False] 
     return entry
 
 
-def _remember(kernel: Any, device: Any, block_dim: int) -> None:
+def _remember(kernel: Any, device: Any, block_dim: int) -> None:  # cuda only
     """After a ``wp.launch`` of ``kernel``, cache its launch state if it is eligible."""
     module = kernel.module
     key = (device.context, block_dim)
@@ -622,7 +622,7 @@ def launch(
     return None
 
 
-def _extent(dim: Any, entry: _Entry) -> tuple[tuple[int, ...], int, int] | None:
+def _extent(dim: Any, entry: _Entry) -> tuple[tuple[int, ...], int, int] | None:  # cuda only
     """
     Return ``dim`` as ``(shape, size, coord_mult)``, as ``_build_launch_bounds_from_tuple`` sets it.
 
@@ -693,7 +693,7 @@ def _fallback(
     )
 
 
-def _slow(
+def _slow(  # cuda only
     kernel: odt.Kernel,
     dim: int | Sequence[int],
     inputs: Sequence[Any],
@@ -845,7 +845,7 @@ def _plain_cuda(runtime: Any, *arrays: Any) -> bool:
     return device.is_cuda
 
 
-def _scan_native(dtype: Any) -> tuple[Any, int, int, tuple[int, ...]] | None:
+def _scan_native(dtype: Any) -> tuple[Any, int, int, tuple[int, ...]] | None:  # cuda only
     """
     ``(native function, components, element bytes, trailing arguments)`` scanning ``dtype``.
 
@@ -1148,7 +1148,7 @@ INT_VECTOR_SCAN_UP_TO = 1 << 19
 INT_VECTOR_SCAN_FROM_BYTES = 56 << 20
 
 
-def _int_vector_scan(in_array: Any, out_array: Any, size: int) -> None:
+def _int_vector_scan(in_array: Any, out_array: Any, size: int) -> None:  # cuda only
     """Scan a contiguous CUDA ``int32`` vector array inclusively, in place or not, in tiles."""
     global _kernel_array
     kernel_array = _kernel_array
@@ -1170,7 +1170,7 @@ def _int_vector_scan(in_array: Any, out_array: Any, size: int) -> None:
                  block_dim=block_dim, device=device)  # fmt: skip
 
 
-def _float_scan_fixed_order(in_array: Any, out_array: Any, size: int) -> None:
+def _float_scan_fixed_order(in_array: Any, out_array: Any, size: int) -> None:  # cuda only
     """Scan a contiguous CUDA ``float32`` array inclusively, the same bits on every call."""
     global _kernel_array
     kernel_array = _kernel_array
@@ -1297,7 +1297,7 @@ def copy(dest: Any, src: Any, dest_offset: int = 0, src_offset: int = 0, count: 
     wp.copy(dest, src, dest_offset=dest_offset, src_offset=src_offset, count=count)
 
 
-def copy_to_host(dest: Any, src: Any, src_offset: int, count: int) -> None:
+def copy_to_host(dest: Any, src: Any, src_offset: int, count: int) -> None:  # cuda only
     """
     ``wp.copy(dest, src, src_offset=src_offset, count=count)`` into a pageable host buffer.
 
@@ -1447,7 +1447,7 @@ _free_order_events: dict[int, int] = {}
 _free_order_lock = threading.Lock()
 
 
-def _deallocate_in_stream_order(self: Any, ptr: Any, _size_in_bytes: int) -> None:
+def _deallocate_in_stream_order(self: Any, ptr: Any, _size_in_bytes: int) -> None:  # cuda only
     """
     Free a pool block only after the work queued on a non-blocking current stream.
 
@@ -1479,7 +1479,7 @@ def _deallocate_in_stream_order(self: Any, ptr: Any, _size_in_bytes: int) -> Non
     _ctx.runtime.core.wp_free_device_async(self.device.context, ptr, None)
 
 
-def _unguarded(allocator: Any) -> Any | None:
+def _unguarded(allocator: Any) -> Any | None:  # cuda only
     """
     ``allocator`` as an instance of a subclass freeing without the Python context guard.
 
@@ -1500,7 +1500,9 @@ def _unguarded(allocator: Any) -> Any | None:
     return shim
 
 
-def _template(dtype: Any, ndim: int, device: Any) -> tuple[dict[str, Any], Any, int, bool] | None:
+def _template(
+    dtype: Any, ndim: int, device: Any
+) -> tuple[dict[str, Any], Any, int, bool] | None:  # cuda only
     key = (dtype, ndim, device.context)
     template = _alloc_templates.get(key)
     # A template records the allocator it was made with; ``wp.set_mempool_enabled`` or a custom

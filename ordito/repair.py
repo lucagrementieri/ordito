@@ -1335,7 +1335,7 @@ def resolve_duplicated_faces(
     return resolved, kept_wp
 
 
-def _first_occurrence_faces_in_rings(
+def _first_occurrence_faces_in_rings(  # cuda only
     faces: wp.array[wp.int32], n_vertices: int, *, oriented: bool
 ) -> tuple[wp.array[wp.int32], wp.array[wp.int32]] | None:
     """
@@ -1373,7 +1373,7 @@ def _first_occurrence_faces_in_rings(
     return resolved, kept
 
 
-def _cancelled_faces_in_rings(
+def _cancelled_faces_in_rings(  # cuda only
     faces: wp.array[wp.int32], n_vertices: int
 ) -> tuple[wp.array[wp.int32], wp.array[wp.int32]] | None:
     """
@@ -1414,7 +1414,7 @@ def _cancelled_faces_in_rings(
     return resolved, kept
 
 
-def _resolved_faces_in_rings(
+def _resolved_faces_in_rings(  # cuda only
     faces: wp.array[wp.int32], n_vertices: int
 ) -> tuple[wp.array[wp.int32], wp.array[wp.int32]] | None:
     """
@@ -1465,7 +1465,7 @@ def _resolved_faces_in_rings(
     return resolved, kept
 
 
-def _face_rings(
+def _face_rings(  # cuda only
     faces: wp.array[wp.int32], n_vertices: int, tail_size: int, long_index: int, n_spare: int
 ) -> tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32], list[wp.array[wp.int32]]]:
     """

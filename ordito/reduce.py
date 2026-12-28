@@ -1475,7 +1475,7 @@ def _selects_order_statistics(values: odt.ArrayNdScalar) -> bool:
     return _SELECT_FROM_32 <= n <= _SELECT_UP_TO
 
 
-def _ordered_key_value(key: int, dtype: object) -> float:
+def _ordered_key_value(key: int, dtype: object) -> float:  # cuda only
     """Return the value an order-preserving key of ``kernels/reduce``'s radix select stands for."""
     if dtype is wp.uint32 or dtype is wp.uint64:
         return float(key)

@@ -200,7 +200,7 @@ def record_device_loop(
 
 
 @contextmanager
-def scoped_capture(
+def scoped_capture(  # cuda only
     device: wp.DeviceLike, *, force_module_load: bool | None = None
 ) -> Generator[wp.ScopedCapture]:
     """
@@ -255,7 +255,7 @@ def recordable_stream(device: wp.DeviceLike) -> Generator[None]:
     yield
 
 
-def _recording_stream(device: wp.Device, *, blocking: bool) -> wp.Stream:
+def _recording_stream(device: wp.Device, *, blocking: bool) -> wp.Stream:  # cuda only
     """
     Return this thread's recording stream for ``device``, blocking or not, created on first use.
 
@@ -272,7 +272,7 @@ def _recording_stream(device: wp.Device, *, blocking: bool) -> wp.Stream:
     return stream
 
 
-def _non_blocking_stream(device: wp.Device) -> wp.Stream:
+def _non_blocking_stream(device: wp.Device) -> wp.Stream:  # cuda only
     """
     Return a new Warp stream on ``device`` created with ``CU_STREAM_NON_BLOCKING``.
 
@@ -297,7 +297,7 @@ def _non_blocking_stream(device: wp.Device) -> wp.Stream:
     return stream
 
 
-def _destroy_stream(device: wp.Device, handle: int) -> None:
+def _destroy_stream(device: wp.Device, handle: int) -> None:  # cuda only
     """Destroy a stream ``_non_blocking_stream`` created."""
     driver = _cuda_driver()
     _push_context(driver, device)
@@ -713,7 +713,9 @@ def read_array(arr: odt.ArrayNd | wp.indexedarray[Any, Any]) -> np.ndarray:
 _VALUES_SCRATCH: dict[tuple[type, int], tuple[wp.array[Any], np.ndarray[Any, Any]]] = {}
 
 
-def load_mathdx_kernel(kernel: odt.Kernel, device: wp.DeviceLike, block_dim: int) -> None:
+def load_mathdx_kernel(
+    kernel: odt.Kernel, device: wp.DeviceLike, block_dim: int
+) -> None:  # cuda only
     """
     Build ``kernel``'s module on ``device`` at ``block_dim``, repairing a stale MathDx link cache.
 
@@ -1520,7 +1522,7 @@ def searches_face_runs(
     return n_queries <= few and wp.get_device(device).is_cuda
 
 
-def closest_faces_in_runs(
+def closest_faces_in_runs(  # cuda only
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     points: wp.array[wp.vec3],
@@ -1559,7 +1561,7 @@ def closest_faces_in_runs(
     )
 
 
-def face_runs(
+def face_runs(  # cuda only
     vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
 ) -> tuple[wp.array[wp.int32] | None, wp.array[wp.vec3], wp.array[wp.vec3]]:
     """
@@ -1890,7 +1892,7 @@ def scatter_normal_sums(
     return None, exact.launch_pass
 
 
-def radix_select_scratch(
+def radix_select_scratch(  # cuda only
     device: wp.DeviceLike,
 ) -> tuple[wp.array[wp.uint64], wp.array[wp.int32], wp.array[wp.int32]]:
     """
@@ -1911,7 +1913,7 @@ def radix_select_scratch(
     return state, hist, ticket
 
 
-def launch_radix_select(
+def launch_radix_select(  # cuda only
     values: odt.ArrayNdScalar,
     rank: int,
     pair: bool,

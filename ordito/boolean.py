@@ -1832,7 +1832,7 @@ class _HeavyHost(NamedTuple):
     scratch: wp.array[wp.int32]
 
 
-def _triangulate_heavy_on_host(
+def _triangulate_heavy_on_host(  # cuda only
     faces: list[tuple[int, int, int, int, int]],
     inputs: list[object],
     scratch: int,
@@ -1896,7 +1896,7 @@ def _triangulate_heavy_on_host(
     return _HeavyHost(faces, listed, host_inputs, h_triangles, host_scratch[0])
 
 
-def _write_heavy_on_host(
+def _write_heavy_on_host(  # cuda only
     held: _HeavyHost,
     inputs: list[object],
     slot_halfedge: wp.array[wp.int32],
@@ -1988,7 +1988,7 @@ def _copy_range(dest: odt.ArrayNd, src: odt.ArrayNd, start: int, count: int) -> 
         _launch.copy(dest, src, dest_offset=start, src_offset=start, count=count)
 
 
-def _launch_heavy_faces(
+def _launch_heavy_faces(  # cuda only
     kernel: odt.Kernel,
     n_faces: int,
     inputs: list[object],

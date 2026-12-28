@@ -3926,7 +3926,7 @@ class _DecimationBuffers:
         )
         return False
 
-    def _run_collapse_rounds(self, csr_offsets: wp.array[wp.int32]) -> None:
+    def _run_collapse_rounds(self, csr_offsets: wp.array[wp.int32]) -> None:  # cuda only
         """
         Commit independent sets of collapses against one scoring, until a round finds nothing new.
 
@@ -7145,7 +7145,7 @@ def _decimate_rounds_serial(
     return int(n_h_out), int(n_v_out)
 
 
-def _decimate_rounds(
+def _decimate_rounds(  # cuda only
     mesh: HalfedgeMesh,
     sizes: tuple[int, int],
     epsilon: float,
@@ -7337,7 +7337,7 @@ def _counted_since(before: list[int], now: list[int]) -> list[int]:
     return [(b - a) & 0xFFFFFFFF for a, b in zip(before, now, strict=True)]
 
 
-def _rename_added_vertices(
+def _rename_added_vertices(  # cuda only
     mesh: HalfedgeMesh, n_h: int, first_vertex: int, n_v: int, keys: wp.array[wp.int64]
 ) -> None:
     """Renumber the vertices from ``first_vertex`` on in the order of their ``keys``."""

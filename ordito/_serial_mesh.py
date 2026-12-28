@@ -443,7 +443,9 @@ def build(faces: np.ndarray, n_vertices: int, device: wp.DeviceLike = None) -> T
 _MIN_CORNER_BUILD = 8192
 
 
-def _build_on_device(tris: np.ndarray, n_vertices: int, device: wp.DeviceLike) -> Topology | None:
+def _build_on_device(
+    tris: np.ndarray, n_vertices: int, device: wp.DeviceLike
+) -> Topology | None:  # cuda only
     """
     Build what ``_build_by_corners`` builds on a CUDA ``device``, and read it back.
 
@@ -465,7 +467,9 @@ def _build_on_device(tris: np.ndarray, n_vertices: int, device: wp.DeviceLike) -
     return topology
 
 
-def _records_on_device(corners: wp.array[Any], n_vertices: int) -> tuple[Any, int] | None:
+def _records_on_device(
+    corners: wp.array[Any], n_vertices: int
+) -> tuple[Any, int] | None:  # cuda only
     """
     Return the records of ``_build_by_corners`` on the CUDA device of the flat face buffer.
 
@@ -2824,7 +2828,7 @@ def rim_smooth(
     )
 
 
-def _rim_smooth_piece(
+def _rim_smooth_piece(  # cuda only
     vertices: wp.array[Any], faces: wp.array[Any], region: wp.array[Any], iterations: int
 ) -> tuple[wp.array[Any], wp.array[Any]] | None:
     """
