@@ -22,6 +22,15 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `visibility.shape_diameter`, `ambient_occlusion` and `volumetric_obscurance` take a quarter to
+  nine tenths of the time on a CUDA device, with the same values. They copy the mesh's BVH into a
+  layout of their own for the call: 112 to 120 bytes a face of device memory while it runs.
+- `ray.intersects_first`, `intersects_any` and `longest_ray` take a third to two thirds of the time
+  on a CUDA device, and `first_hits` and `intersects_location` a third to four fifths from a few
+  hundred thousand rays, with the same hits. A ray that meets two faces at one distance, such as
+  through an edge, may name the other face from 65 536 rays on.
+- `Trimesh.mesh_for_rays` switches to `traced_mesh` about ten times later than before, since the
+  default BVH now traces nearly as fast.
 - `heat.heat_geodesic`, `extend_scalar`, `transport_tangent_vectors`, `log_map` and
   `heat_signed_distance` take a third to nine tenths of the time on a CUDA device for a mesh's first
   call. The heat diffusions are solved to a tighter tolerance than before; with

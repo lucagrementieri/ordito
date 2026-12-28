@@ -7,7 +7,14 @@ import math
 import warp as wp
 
 from ordito import _launch
-from ordito._common import offsets_buffer, read_scalar, require_same_device, scan_count
+from ordito._common import (
+    offsets_buffer,
+    packed_tree,
+    read_scalar,
+    repays_packed_tree,
+    require_same_device,
+    scan_count,
+)
 from ordito._solid import FLOAT32_EPSILON, positions_box, solid_from_mesh
 from ordito.config import is_deterministic
 from ordito.constants import TOLERANCE_PLANAR
@@ -28,7 +35,7 @@ def intersects_location(
     """
     Return world-space locations where rays hit the mesh surface (first hit per ray).
 
-    Uses ``wp.mesh_query_ray`` on the mesh BVH. Ray directions are unitized before
+    Casts the rays through the mesh's BVH. Ray directions are unitized before
     querying. Returns only rays that hit within ``max_t`` as sparse ``(m,)`` arrays,
     carrying the same set of hits as the dense output of
     [`intersects_first`][ordito.ray.intersects_first].
@@ -106,12 +113,13 @@ def intersects_location(
         faces, inclusive, hit_locations = _launch.carve_typed(
             ((wp.int32, n), (wp.int32, n), (wp.vec3, n)), device
         )
-        _launch.launch(
-            kernel_ray.first_hit_flags,
-            dim=n,
-            inputs=[wp.uint64(mesh.id), ray_origins, ray_directions, wp.float32(max_t)],
-            outputs=[faces, hit_locations, inclusive],
-            device=device,
+        _cast_rays(
+            (kernel_ray.first_hit_flags, kernel_ray.first_hit_flags_packed_tree),
+            mesh,
+            ray_origins,
+            ray_directions,
+            max_t,
+            [faces, hit_locations, inclusive],
         )
         # The hit count sizes the outputs.
         n_hits = scan_count(inclusive)
@@ -134,22 +142,13 @@ def intersects_location(
     counter = _launch.view(indices, 2 * n, 2 * n + 1)
     _launch.zero_(counter)
     locations = _launch.empty(n, dtype=wp.vec3, device=device)
-    lanes = _launch.walk_lanes(n, device)
-    _launch.launch(
-        kernel_ray.first_hit_append,
-        dim=n * lanes,
-        inputs=[
-            wp.uint64(mesh.id),
-            ray_origins,
-            ray_directions,
-            wp.float32(max_t),
-            wp.int32(lanes),
-            index_ray,
-            index_tri,
-            locations,
-            counter,
-        ],
-        device=device,
+    _cast_rays(
+        (kernel_ray.first_hit_append, kernel_ray.first_hit_append_packed_tree),
+        mesh,
+        ray_origins,
+        ray_directions,
+        max_t,
+        [index_ray, index_tri, locations, counter],
     )
     # Prefix views of the per-ray buffers rather than exact-size copies: three allocations and
     # three copies fewer, at the price of the returned arrays keeping ``n``-long storage alive.
@@ -174,7 +173,7 @@ def intersects_first(
     """
     Find the index of the first triangle each ray hits.
 
-    Uses ``wp.mesh_query_ray`` on the mesh BVH. Ray directions are unitized before
+    Casts the rays through the mesh's BVH. Ray directions are unitized before
     querying. The search along each ray is unbounded unless ``max_t`` is given.
 
     Parameters
@@ -228,19 +227,13 @@ def intersects_first(
         max_t = math.inf
 
     out_triangle_index = _launch.empty(n, dtype=wp.int32, device=ray_origins.device)
-    # ``first_hit`` returns ``(face, location)`` and ``wp.map`` wants one ``out=`` per returned
-    # value, so the location is written and dropped. Kept rather than given a face-only
-    # ``@wp.func`` of its own: that would generate a second ``map_*`` module to save one
-    # allocation and an (n,) vec3 store, well under a percent of a call this size. Not carved
-    # with the output: the returned faces would keep the scratch alive, four times their bytes.
-    locations_scratch = _launch.empty(n, dtype=wp.vec3, device=ray_origins.device)
-    _launch.map(
-        kernel_ray.first_hit,
-        wp.uint64(mesh.id),
+    _cast_rays(
+        (kernel_ray.first_faces, kernel_ray.first_faces_packed_tree),
+        mesh,
         ray_origins,
         ray_directions,
-        wp.float32(max_t),
-        out=[out_triangle_index, locations_scratch],
+        max_t,
+        [out_triangle_index],
     )
     return out_triangle_index
 
@@ -259,7 +252,7 @@ def first_hits(
     One row per ray, in ray order: the dense form of
     [`intersects_location`][ordito.ray.intersects_location], carrying what
     [`intersects_first`][ordito.ray.intersects_first] finds plus where along the ray and where in
-    the triangle the hit lies. Uses ``wp.mesh_query_ray`` on the mesh BVH; ray directions are
+    the triangle the hit lies. Casts through the mesh's BVH; ray directions are
     unitized before querying, so a distance is a length in the mesh's units.
 
     Parameters
@@ -345,23 +338,14 @@ def first_hits(
         return out_locations, out_distances, out_faces, out_weights
     if max_t is None:
         max_t = math.inf
-    lanes = _launch.walk_lanes(n, device, _launch.WALK_THREADS_NARROW)
-    _launch.launch(
-        kernel_ray.first_hits,
-        dim=n * lanes,
-        inputs=[
-            wp.uint64(mesh.id),
-            ray_origins,
-            ray_directions,
-            wp.float32(max_t),
-            both_ways,
-            wp.int32(lanes),
-            out_locations,
-            out_distances,
-            out_faces,
-            out_weights,
-        ],
-        device=device,
+    _cast_rays(
+        (kernel_ray.first_hits, kernel_ray.first_hits_packed_tree),
+        mesh,
+        ray_origins,
+        ray_directions,
+        max_t,
+        [both_ways, out_locations, out_distances, out_faces, out_weights],
+        _launch.WALK_THREADS_NARROW,
     )
     return out_locations, out_distances, out_faces, out_weights
 
@@ -376,7 +360,7 @@ def intersects_any(
     """
     Check whether each ray hits the mesh surface.
 
-    Uses ``wp.mesh_query_ray_anyhit`` on the mesh BVH. Ray directions are unitized
+    Casts the rays through the mesh's BVH. Ray directions are unitized
     before querying. The search along each ray is unbounded unless ``max_t`` is given.
 
     Parameters
@@ -432,13 +416,13 @@ def intersects_any(
         max_t = math.inf
 
     out_hit = _launch.empty(n, dtype=wp.bool, device=ray_origins.device)
-    _launch.map(
-        kernel_ray.any_hit,
-        wp.uint64(mesh.id),
+    _cast_rays(
+        (kernel_ray.any_hits, kernel_ray.any_hits_packed_tree),
+        mesh,
         ray_origins,
         ray_directions,
-        wp.float32(max_t),
-        out=out_hit,
+        max_t,
+        [out_hit],
     )
     return out_hit
 
@@ -454,7 +438,7 @@ def longest_ray(
     """
     Find the length of the longest unobstructed ray segment along each direction.
 
-    Uses iterative ``wp.mesh_query_ray`` on the mesh BVH. Ray directions are
+    Casts repeatedly through the mesh's BVH. Ray directions are
     unitized before querying. For each ray, returns the distance to the first mesh
     intersection strictly beyond ``planar_tol`` (to ignore degenerate on-surface
     hits), or ``inf`` when no such intersection exists within ``max_t``.
@@ -514,16 +498,45 @@ def longest_ray(
         max_t = math.inf
 
     out_distances = _launch.empty(n, dtype=wp.float32, device=ray_origins.device)
-    _launch.map(
-        kernel_ray.longest_ray_distance,
-        wp.uint64(mesh.id),
+    _cast_rays(
+        (kernel_ray.longest_rays, kernel_ray.longest_rays_packed_tree),
+        mesh,
         ray_origins,
         ray_directions,
-        wp.float32(max_t),
-        wp.float32(planar_tol),
-        out=out_distances,
+        max_t,
+        [wp.float32(planar_tol), out_distances],
     )
     return out_distances
+
+
+def _cast_rays(
+    kernels: tuple[wp.Kernel, wp.Kernel],
+    mesh: wp.Mesh,
+    ray_origins: wp.array[wp.vec3],
+    ray_directions: wp.array[wp.vec3],
+    max_t: float,
+    arguments: list[object],
+    threads: int = _launch.WALK_THREADS,
+) -> None:
+    """Launch a ray kernel, a ray an item: over Warp's tree or, the second, over the packed tree."""
+    n = ray_origins.size
+    device = ray_origins.device
+    traced = repays_packed_tree(mesh, n)
+    lanes = _launch.walk_lanes(n, device, threads)
+    _launch.launch(
+        kernels[traced],
+        dim=n * lanes,
+        inputs=[
+            wp.uint64(mesh.id),
+            *(packed_tree(mesh, n) if traced else (None, None)),
+            ray_origins,
+            ray_directions,
+            wp.float32(max_t),
+            wp.int32(lanes),
+            *arguments,
+        ],
+        device=device,
+    )
 
 
 def _validate_ray_inputs(ray_origins: wp.array[wp.vec3], ray_directions: wp.array[wp.vec3]) -> None:

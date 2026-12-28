@@ -4,6 +4,7 @@ from typing import Any
 import warp as wp
 
 from ordito.constants import FLOAT32_INF_CONSTANT, TILE_1D, TOLERANCE_PLANAR_CONSTANT
+from ordito.kernels.algorithms.packed_tree import packed_tree_hits, packed_tree_nearest
 from ordito.kernels.array import (
     UINT32_SIGN_BIT,
     RegisterBlockedTable,
@@ -25,7 +26,7 @@ from ordito.kernels.proximity import (
     closest_point_query_within,
     face_offset_d,
 )
-from ordito.kernels.ray import longest_ray_distance
+from ordito.kernels.ray import longest_ray_distance, nearest_hit, nearest_hit_packed_tree
 from ordito.kernels.reduce import block_sum, minmax_vec3_chunk
 from ordito.kernels.sample import GOLDEN_ANGLE, fibonacci_direction
 
@@ -191,9 +192,21 @@ def bundle_ray(
     return bundle_direction(local, axis, basis_x, basis_y), weight
 
 
+# How much of a ray's weight its hit blocks, one of these four bound to each bundle kernel: by
+# measure (binary or attenuated) and by the tree the ray walks (Warp's, through ``mesh_id``, or the
+# one ``kernels/algorithms/packed_tree.py`` lays out, through ``nodes`` and ``faces``; the other's
+# arguments are unread). Both queries behind a branch in one body lost 0.90x.
+
+
 @wp.func
 def any_hit_share(
-    mesh_id: wp.uint64, origin: wp.vec3, direction: wp.vec3, max_t: wp.float32, tau: wp.float32
+    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+    tau: wp.float32,
 ) -> wp.float32:
     # The share of a ray's weight that is blocked under binary occlusion, where a hit at any
     # distance blocks fully (``tau`` is unread). Only whether the ray is blocked matters, so this
@@ -203,8 +216,27 @@ def any_hit_share(
 
 
 @wp.func
+def any_hit_share_packed_tree(
+    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+    tau: wp.float32,
+) -> wp.float32:
+    return wp.where(packed_tree_hits(nodes, faces, origin, direction, max_t), 1.0, 0.0)
+
+
+@wp.func
 def attenuated_hit_share(
-    mesh_id: wp.uint64, origin: wp.vec3, direction: wp.vec3, max_t: wp.float32, tau: wp.float32
+    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+    tau: wp.float32,
 ) -> wp.float32:
     # The blocked share under Iones et al.'s volumetric obscurance (``tau > 0``): an occluder at
     # distance ``t`` contributes ``exp(-tau t)``, so a distant wall barely darkens the point.
@@ -217,11 +249,30 @@ def attenuated_hit_share(
 
 
 @wp.func
+def attenuated_hit_share_packed_tree(
+    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+    tau: wp.float32,
+) -> wp.float32:
+    hit = packed_tree_nearest(nodes, faces, origin, direction, max_t)
+    share = wp.float32(0.0)
+    if hit[0] >= 0.0:
+        share = wp.exp(-tau * hit[0])
+    return share
+
+
+@wp.func
 def blocked_fraction(
     share: wp.Function,
     i: wp.int32,
     t: wp.int32,
     mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     directions: wp.array[wp.vec3],
@@ -233,8 +284,7 @@ def blocked_fraction(
     out_occlusion: wp.array[wp.float32],
 ) -> None:
     # Weighted fraction of point ``i``'s outward hemisphere bundle that is blocked, ``share`` (one
-    # of the two above) saying how much of a ray's weight its hit blocks. Two kernels bind it, since
-    # both queries behind a branch in one body lost 0.90x.
+    # of the four above) saying how much of a ray's weight its hit blocks.
     #
     # One block per point, lanes striding the bundle (see ``BUNDLE_BLOCK``); each lane accumulates
     # its rays and one ``block_sum`` (a barrier, so every lane runs it) combines them.
@@ -245,170 +295,59 @@ def blocked_fraction(
     for r in range(t, directions.shape[0], wp.block_dim()):
         direction, weight = bundle_ray(directions, r, weight_mode, axis, basis_x, basis_y)
         total_weight += weight
-        total_blocked += weight * share(mesh_id, origin, direction, max_t, tau)
+        total_blocked += weight * share(mesh_id, nodes, faces, origin, direction, max_t, tau)
     block = block_sum(wp.vec2(total_weight, total_blocked))
     if t == 0:
         out_occlusion[i] = wp.where(block[0] <= 0.0, wp.float32(0.0), block[1] / block[0])
 
 
-@wp.kernel
-def occlusion(
-    mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    directions: wp.array[wp.vec3],
-    tau: wp.float32,
-    weight_mode: wp.int32,
-    corners: wp.array[wp.float32],
-    caller_max_t: wp.float32,
-    offset_scale: wp.float64,
-    out_occlusion: wp.array[wp.float32],
-) -> None:
-    # Binary ambient occlusion (``blocked_fraction``).
-    i, t = wp.tid()
-    blocked_fraction(
-        any_hit_share, i, t, mesh_id, points, normals, directions, tau, weight_mode, corners,
-        caller_max_t, offset_scale, out_occlusion,
-    )  # fmt: skip
+def _bundle_kernel(name: str, share: wp.Function) -> wp.Kernel:
+    """Bind ``blocked_fraction`` to ``share`` as a kernel, a block a point."""
+
+    def bundle(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        points: wp.array[wp.vec3],
+        normals: wp.array[wp.vec3],
+        directions: wp.array[wp.vec3],
+        tau: wp.float32,
+        weight_mode: wp.int32,
+        corners: wp.array[wp.float32],
+        caller_max_t: wp.float32,
+        offset_scale: wp.float64,
+        out_occlusion: wp.array[wp.float32],
+    ) -> None:
+        i, t = wp.tid()
+        blocked_fraction(
+            share, i, t, mesh_id, nodes, faces, points, normals, directions, tau, weight_mode,
+            corners, caller_max_t, offset_scale, out_occlusion,
+        )  # fmt: skip
+
+    return wp.kernel(bundle, name=name)
 
 
-@wp.kernel
-def obscurance(
-    mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    directions: wp.array[wp.vec3],
-    tau: wp.float32,
-    weight_mode: wp.int32,
-    corners: wp.array[wp.float32],
-    caller_max_t: wp.float32,
-    offset_scale: wp.float64,
-    out_occlusion: wp.array[wp.float32],
-) -> None:
-    # Volumetric obscurance (``blocked_fraction``).
-    i, t = wp.tid()
-    blocked_fraction(
-        attenuated_hit_share, i, t, mesh_id, points, normals, directions, tau, weight_mode, corners,
-        caller_max_t, offset_scale, out_occlusion,
-    )  # fmt: skip
-
-
-# The point-major layout of the bundle kernels for large clouds: a block of ``POINT_MAJOR_BLOCK``
-# lanes takes ``POINT_MAJOR_POINTS`` points that are consecutive in Morton order
-# (``_common.space_filling_order``), lane ``t`` tracing point ``t % POINT_MAJOR_POINTS`` along ray
-# group ``t // POINT_MAJOR_POINTS``, so a warp traces 32 neighbouring points along one lattice
-# direction and their BVH walks share nodes. Per-point sums over the groups are one ``block_sum`` of
-# a vector holding each lane's sums in its own point's slot (reading them off a lane-sized
-# ``(groups, points)`` tile instead measured 0.89x / 0.87x at 64 / 256 rays on a 14 M-point scan).
-# It pays only once the cloud is dense enough for 32 Morton neighbours to be close
-# (``_OCCLUSION_POINT_MAJOR_FROM`` in ``ordito/visibility.py``); below that one block per point
-# wins. Outward bundles only (occlusion, and obscurance at 0.86x / 0.96x a block per point at 64 /
-# 256 rays on that scan): the same layout for ``shape_diameter``'s inward closest-hit bundle
-# measured 0.65x the speed (a row of scratch per point, scattered stores) and 0.98x with the
-# scratch ray-major; inward rays all cross the volume. CUDA only: the CPU device runs one lane per
-# block, which this partition cannot cover.
-POINT_MAJOR_POINTS = 32
-POINT_MAJOR_BLOCK = 128
-PointMajorSums = wp.types.vector(length=POINT_MAJOR_POINTS, dtype=wp.float32)
+# Binary ambient occlusion and volumetric obscurance, over Warp's tree and over the packed tree.
+#
+# A layout by points for large clouds (a block of 32 points consecutive along a Morton curve, a warp
+# tracing one lattice direction from all of them) was 0.86x a block a point over Warp's tree at 14 M
+# points, and is 1.00-1.31x over the packed tree from 36 k to 14 M points at 64 and 256 rays
+# (2026-12-28): its walks no longer wait on the loads the warp shared. Points in a scan's own order
+# trace within 2-15 % of the same points along a Morton curve.
+occlusion = _bundle_kernel("occlusion", any_hit_share)
+obscurance = _bundle_kernel("obscurance", attenuated_hit_share)
+occlusion_packed_tree = _bundle_kernel("occlusion_packed_tree", any_hit_share_packed_tree)
+obscurance_packed_tree = _bundle_kernel("obscurance_packed_tree", attenuated_hit_share_packed_tree)
 
 
 @wp.func
-def blocked_fraction_point_major(
-    share: wp.Function,
-    block: wp.int32,
+def trimmed_exit_mean(
+    cast_ray: wp.Function,
+    c: wp.int32,
     t: wp.int32,
     mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    order: wp.array[wp.int32],
-    directions: wp.array[wp.vec3],
-    tau: wp.float32,
-    weight_mode: wp.int32,
-    corners: wp.array[wp.float32],
-    caller_max_t: wp.float32,
-    offset_scale: wp.float64,
-    out_occlusion: wp.array[wp.float32],
-) -> None:
-    # ``blocked_fraction`` in the point-major layout (see ``POINT_MAJOR_POINTS``): the same rays and
-    # the same ``share``, summed over a different lane partition, so a value can differ from
-    # ``blocked_fraction``'s in its last bits. Launched ``dim=(ceil(n / POINT_MAJOR_POINTS),)`` at
-    # ``POINT_MAJOR_BLOCK`` lanes; ``order`` is the Morton permutation.
-    max_t, offset = bundle_limits(corners, caller_max_t, offset_scale)
-    p = t % POINT_MAJOR_POINTS
-    group = t // POINT_MAJOR_POINTS
-    slot = block * POINT_MAJOR_POINTS + p
-    total_weight = wp.float32(0.0)
-    total_blocked = wp.float32(0.0)
-    i = wp.int32(0)
-    if slot < points.shape[0]:
-        i = order[slot]
-        axis, basis_x, basis_y, origin = hemisphere_frame(
-            points, normals, i, offset, wp.float32(1.0)
-        )
-        groups = wp.block_dim() // POINT_MAJOR_POINTS
-        for r in range(group, directions.shape[0], groups):
-            direction, weight = bundle_ray(directions, r, weight_mode, axis, basis_x, basis_y)
-            total_weight += weight
-            total_blocked += weight * share(mesh_id, origin, direction, max_t, tau)
-    weights = PointMajorSums()
-    blocked = PointMajorSums()
-    for k in range(POINT_MAJOR_POINTS):
-        if k == p:
-            weights[k] = total_weight
-            blocked[k] = total_blocked
-    weights = block_sum(weights)
-    blocked = block_sum(blocked)
-    if group == 0 and slot < points.shape[0]:
-        out_occlusion[i] = wp.where(weights[p] <= 0.0, wp.float32(0.0), blocked[p] / weights[p])
-
-
-@wp.kernel
-def occlusion_point_major(
-    mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    order: wp.array[wp.int32],
-    directions: wp.array[wp.vec3],
-    tau: wp.float32,
-    weight_mode: wp.int32,
-    corners: wp.array[wp.float32],
-    caller_max_t: wp.float32,
-    offset_scale: wp.float64,
-    out_occlusion: wp.array[wp.float32],
-) -> None:
-    # Binary ambient occlusion (``blocked_fraction_point_major``).
-    i, t = wp.tid()
-    blocked_fraction_point_major(
-        any_hit_share, i, t, mesh_id, points, normals, order, directions, tau, weight_mode, corners,
-        caller_max_t, offset_scale, out_occlusion,
-    )  # fmt: skip
-
-
-@wp.kernel
-def obscurance_point_major(
-    mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    order: wp.array[wp.int32],
-    directions: wp.array[wp.vec3],
-    tau: wp.float32,
-    weight_mode: wp.int32,
-    corners: wp.array[wp.float32],
-    caller_max_t: wp.float32,
-    offset_scale: wp.float64,
-    out_occlusion: wp.array[wp.float32],
-) -> None:
-    # Volumetric obscurance (``blocked_fraction_point_major``).
-    i, t = wp.tid()
-    blocked_fraction_point_major(
-        attenuated_hit_share, i, t, mesh_id, points, normals, order, directions, tau, weight_mode,
-        corners, caller_max_t, offset_scale, out_occlusion,
-    )  # fmt: skip
-
-
-@wp.kernel
-def shape_diameter(
-    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     directions: wp.array[wp.vec3],
@@ -422,6 +361,8 @@ def shape_diameter(
 ) -> None:
     # Shapira et al.'s shape diameter function: a cone of rays *into* the volume, and the
     # outlier-trimmed cosine-weighted mean of the distances they travel before leaving it.
+    #
+    # ``cast_ray`` is ``ray.nearest_hit`` or its form over the packed tree.
     #
     # The trimming is what makes this robust rather than just a mean: near a concavity a handful of
     # rays escape through the opening or cross the whole model, and those few dominate an untrimmed
@@ -440,7 +381,6 @@ def shape_diameter(
     # chunks of points from ``first``, ``scratch`` holding the chunk's rows (row ``c`` is point
     # ``first + c``); a point's result depends on its own rays alone, so the chunking changes no
     # value.
-    c, t = wp.tid()
     i = first + c
     max_t, offset = bundle_limits(corners, caller_max_t, offset_scale)
     # Inward, so the bundle's axis is ``-normal`` and the origin steps *below* the surface.
@@ -453,12 +393,17 @@ def shape_diameter(
     for r in range(t, n_rays, wp.block_dim()):
         # How far the inward ray travels before leaving the volume, ``inf`` when it never does; the
         # ray started ``offset`` inside the surface, which the distance adds back.
-        query = wp.mesh_query_ray(
-            mesh_id, origin, bundle_direction(directions[r], axis, basis_x, basis_y), max_t
-        )
+        travelled = cast_ray(
+            mesh_id,
+            nodes,
+            faces,
+            origin,
+            bundle_direction(directions[r], axis, basis_x, basis_y),
+            max_t,
+        )[0]
         distance = wp.float32(wp.inf)
-        if query.result:
-            distance = offset + query.t
+        if travelled >= 0.0:
+            distance = offset + travelled
         if not wp.isinf(distance):
             total += distance
             total_sq += distance * distance
@@ -495,33 +440,80 @@ def shape_diameter(
         out_diameter[i] = wp.where(kept <= 0.0, mean, weighted / kept)
 
 
-@wp.kernel
-def longest_ray_along_normals(
-    mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    inward: wp.bool,
-    max_t: wp.float32,
-    planar_tol: wp.float32,
-    order: wp.array[wp.int32],
-    lanes: wp.int32,
-    out_thickness: wp.array[wp.float32],
-) -> None:
-    # ``thickness(method="ray")``: the direction (the normal, negated when ``inward``) and
-    # ``longest_ray``'s walk along it in one pass, so no direction buffer is written. The negation
-    # is the value ``wp.neg`` gave and ``longest_ray_distance`` normalizes it as ``longest_ray``
-    # does, so the hits are its own bit for bit on both devices. Forming the closest-face normal
-    # in this thread too (``normals_at_closest_faces_computed``'s body, even behind a uniform
-    # branch) moved 2-4 % of CUDA hits by an ulp or two, a code-generation effect the CPU device
-    # does not show, so that stays its own launch. ``order`` is the queries' search order
-    # (``_common.search_order``; empty for index order), which leaves every answer as it was.
-    item = walk_item(wp.int32(wp.tid()), lanes)
-    if item < 0:
-        return
-    i = ordered_item(order, item)
-    normal = normals[i]
-    direction = wp.where(inward, -normal, normal)
-    out_thickness[i] = longest_ray_distance(mesh_id, points[i], direction, max_t, planar_tol)
+def _shape_diameter_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
+    """Bind ``trimmed_exit_mean`` to ``cast_ray`` as a kernel, a block a point."""
+
+    def bundle(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        points: wp.array[wp.vec3],
+        normals: wp.array[wp.vec3],
+        directions: wp.array[wp.vec3],
+        corners: wp.array[wp.float32],
+        caller_max_t: wp.float32,
+        offset_scale: wp.float64,
+        trim: wp.float32,
+        first: wp.int32,
+        scratch: wp.array2d[wp.float32],
+        out_diameter: wp.array[wp.float32],
+    ) -> None:
+        c, t = wp.tid()
+        trimmed_exit_mean(
+            cast_ray, c, t, mesh_id, nodes, faces, points, normals, directions, corners,
+            caller_max_t, offset_scale, trim, first, scratch, out_diameter,
+        )  # fmt: skip
+
+    return wp.kernel(bundle, name=name)
+
+
+shape_diameter = _shape_diameter_kernel("shape_diameter", nearest_hit)
+shape_diameter_packed_tree = _shape_diameter_kernel(
+    "shape_diameter_packed_tree", nearest_hit_packed_tree
+)
+
+
+# ``thickness(method="ray")``: the direction (the normal, negated when ``inward``) and
+# ``longest_ray``'s walk along it in one pass, so no direction buffer is written. The negation
+# is the value ``wp.neg`` gave and ``longest_ray_distance`` normalizes it as ``longest_ray``
+# does, so the hits are its own bit for bit on both devices. Forming the closest-face normal
+# in this thread too (``normals_at_closest_faces_computed``'s body, even behind a uniform
+# branch) moved 2-4 % of CUDA hits by an ulp or two, a code-generation effect the CPU device
+# does not show, so that stays its own launch. ``order`` is the queries' search order
+# (``_common.search_order``; empty for index order), which leaves every answer as it was.
+def _longest_ray_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
+    """``thickness(method="ray")`` with its rays cast by ``cast_ray``."""
+
+    def cast_rays(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        points: wp.array[wp.vec3],
+        normals: wp.array[wp.vec3],
+        inward: wp.bool,
+        max_t: wp.float32,
+        planar_tol: wp.float32,
+        order: wp.array[wp.int32],
+        lanes: wp.int32,
+        out_thickness: wp.array[wp.float32],
+    ) -> None:
+        item = walk_item(wp.int32(wp.tid()), lanes)
+        if item < 0:
+            return
+        i = ordered_item(order, item)
+        normal = normals[i]
+        direction = wp.where(inward, -normal, normal)
+        out_thickness[i] = longest_ray_distance(
+            cast_ray, mesh_id, nodes, faces, points[i], direction, max_t, planar_tol
+        )
+
+    return wp.kernel(cast_rays, name=name)
+
+
+longest_ray_along_normals = _longest_ray_kernel("longest_ray_along_normals", nearest_hit)
+longest_ray_along_normals_packed_tree = _longest_ray_kernel(
+    "longest_ray_along_normals_packed_tree", nearest_hit_packed_tree
+)
 
 
 @wp.func
@@ -633,58 +625,72 @@ def shrink_tangent_sphere(
     return r, c
 
 
-@wp.kernel
-def seed_tangent_spheres(
-    mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    sign: wp.float32,
-    corners: wp.array[wp.float32],
-    threshold: wp.float64,
-    planar_tol: wp.float32,
-    order: wp.array[wp.int32],
-    lanes: wp.int32,
-    out_ray_dirs: wp.array[wp.vec3],
-    out_radii: wp.array[wp.float32],
-    out_centers: wp.array[wp.vec3],
-    out_not_converged: wp.array[wp.bool],
-    out_support_indices: wp.array[wp.int32],
-    out_n_support: wp.array[wp.int32],
-) -> None:
-    # ``max_tangent_sphere``'s seed, one thread per query: the ray direction, the longest ray along
-    # it (``ray.longest_ray``'s ``longest_ray_distance``) and the sphere it seeds, each read only
-    # at this thread's own index. A deferred query (its ray escapes) takes a slot of
-    # ``out_support_indices`` from ``out_n_support[0]`` (``append_slot``, one atomic a warp):
-    # arrival order, which nothing observes, since the support passes resolve each query on its
-    # own and scatter by its index.
-    #
-    # The shrink is ``shrink_tangent_spheres``, not this thread's continuation: run in one kernel
-    # with the ray walk it cost 1.1-1.6x device time on 10 k-160 k queries (the two walks' register
-    # demand is the kernel's), against this split. ``order`` as ``longest_ray_along_normals``'s.
-    item = walk_item(wp.int32(wp.tid()), lanes)
-    if item < 0:
-        return
-    i = ordered_item(order, item)
-    max_t, _convergence_threshold = tangent_sphere_limits(corners, threshold)
-    point = points[i]
-    # The unit ray direction ``sign * normalize(normal)``: scaling by ``+-1`` is exact, so the sign
-    # costs no rounding.
-    direction = sign * wp.normalize(normals[i])
-    distance = longest_ray_distance(mesh_id, point, direction, max_t, planar_tol)
-    # A finite longest-ray hit seeds the sphere directly; an escaped ray (inf distance) is deferred
-    # to the support-point passes, which seed it from the vertex cloud's support point.
-    radius = wp.float32(wp.inf)
-    needs_support = wp.bool(True)
-    if not wp.isinf(distance):
-        radius = distance * wp.float32(0.5)
-        needs_support = False
-    center = sphere_center(point, direction, radius)
-    out_ray_dirs[i] = direction
-    out_radii[i] = radius
-    out_centers[i] = center
-    out_not_converged[i] = not needs_support
-    if needs_support:
-        out_support_indices[append_slot(out_n_support, 0)] = i
+# ``max_tangent_sphere``'s seed, one thread per query: the ray direction, the longest ray along
+# it (``ray.longest_ray``'s ``longest_ray_distance``) and the sphere it seeds, each read only
+# at this thread's own index. A deferred query (its ray escapes) takes a slot of
+# ``out_support_indices`` from ``out_n_support[0]`` (``append_slot``, one atomic a warp):
+# arrival order, which nothing observes, since the support passes resolve each query on its
+# own and scatter by its index.
+#
+# The shrink is ``shrink_tangent_spheres``, not this thread's continuation: run in one kernel
+# with the ray walk it cost 1.1-1.6x device time on 10 k-160 k queries (the two walks' register
+# demand is the kernel's), against this split. ``order`` as ``longest_ray_along_normals``'s.
+def _seed_tangent_spheres_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
+    """``max_tangent_sphere``'s seeding pass with its rays cast by ``cast_ray``."""
+
+    def seed(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        points: wp.array[wp.vec3],
+        normals: wp.array[wp.vec3],
+        sign: wp.float32,
+        corners: wp.array[wp.float32],
+        threshold: wp.float64,
+        planar_tol: wp.float32,
+        order: wp.array[wp.int32],
+        lanes: wp.int32,
+        out_ray_dirs: wp.array[wp.vec3],
+        out_radii: wp.array[wp.float32],
+        out_centers: wp.array[wp.vec3],
+        out_not_converged: wp.array[wp.bool],
+        out_support_indices: wp.array[wp.int32],
+        out_n_support: wp.array[wp.int32],
+    ) -> None:
+        item = walk_item(wp.int32(wp.tid()), lanes)
+        if item < 0:
+            return
+        i = ordered_item(order, item)
+        max_t, _convergence_threshold = tangent_sphere_limits(corners, threshold)
+        point = points[i]
+        # The unit ray direction ``sign * normalize(normal)``: scaling by ``+-1`` is exact, so the
+        # sign costs no rounding.
+        direction = sign * wp.normalize(normals[i])
+        distance = longest_ray_distance(
+            cast_ray, mesh_id, nodes, faces, point, direction, max_t, planar_tol
+        )
+        # A finite longest-ray hit seeds the sphere directly; an escaped ray (inf distance) is
+        # deferred to the support-point passes, which seed it from the vertex cloud's support point.
+        radius = wp.float32(wp.inf)
+        needs_support = wp.bool(True)
+        if not wp.isinf(distance):
+            radius = distance * wp.float32(0.5)
+            needs_support = False
+        center = sphere_center(point, direction, radius)
+        out_ray_dirs[i] = direction
+        out_radii[i] = radius
+        out_centers[i] = center
+        out_not_converged[i] = not needs_support
+        if needs_support:
+            out_support_indices[append_slot(out_n_support, 0)] = i
+
+    return wp.kernel(seed, name=name)
+
+
+seed_tangent_spheres = _seed_tangent_spheres_kernel("seed_tangent_spheres", nearest_hit)
+seed_tangent_spheres_packed_tree = _seed_tangent_spheres_kernel(
+    "seed_tangent_spheres_packed_tree", nearest_hit_packed_tree
+)
 
 
 @wp.kernel
@@ -726,6 +732,29 @@ def shrink_tangent_spheres(
 SUPPORT_ARGMAX_WIDTHS = (4, 2, 1)
 
 
+# Support point of the vertex cloud per deferred query: argmax of dot(v, n). One thread per
+# (query, vertex slice) strides over the vertices, reduces its own running best into a
+# packed (projection, index) key, and commits one atomic; the packed key's ordering makes
+# atomic_max the global argmax with the lowest index as tie-break.
+#
+# `_sliced`, not `_tiled`, and the name is the contract: this is launched with a plain
+# `wp.launch` and must stay lane-free, because the threads partition the **outer** work --
+# the vertex cloud -- rather than a sequence one block owns, so there is no `wp.block_dim()`
+# to stride by. On the CPU device, where `wp.launch_tiled` runs one lane per block through
+# Warp 1.20, that lane would cover `1/block_dim` of the slice. See
+# `obscurance` above for the other side of the rule -- one block per point,
+# striding by `wp.block_dim()`, `wp.tile_sum` on both devices.
+#
+# Converting this to one block per deferred query is the same trade
+# `kernels/points.py::hull_support_extremes` records and it is **declined for the same
+# measured reason**: the slice dimension is what fills the device here, so the block form
+# leaves one block per query and loses badly once the cloud is large. `obscurance` above
+# qualified because it had no slice dimension at all.
+#
+# Thread ``(b, j)`` takes queries ``b * width ..`` over vertex slice ``j``: each vertex it
+# loads is projected onto every one of their normals from registers, so the cloud is
+# streamed once per ``width`` queries. Each query keeps its own running best in the same
+# vertex order, so the keys it commits are the one-query form's.
 def _support_argmax_sliced_kernel(width: int) -> wp.Kernel:
     """Build ``support_argmax_sliced`` over ``width`` deferred queries per thread."""
     normals_t = wp.types.matrix(shape=(width, 3), dtype=wp.float32)
@@ -740,29 +769,6 @@ def _support_argmax_sliced_kernel(width: int) -> wp.Kernel:
         support_indices: wp.array[wp.int32],
         out_packed: wp.array[wp.uint64],
     ) -> None:
-        # Support point of the vertex cloud per deferred query: argmax of dot(v, n). One thread per
-        # (query, vertex slice) strides over the vertices, reduces its own running best into a
-        # packed (projection, index) key, and commits one atomic; the packed key's ordering makes
-        # atomic_max the global argmax with the lowest index as tie-break.
-        #
-        # `_sliced`, not `_tiled`, and the name is the contract: this is launched with a plain
-        # `wp.launch` and must stay lane-free, because the threads partition the **outer** work --
-        # the vertex cloud -- rather than a sequence one block owns, so there is no `wp.block_dim()`
-        # to stride by. On the CPU device, where `wp.launch_tiled` runs one lane per block through
-        # Warp 1.20, that lane would cover `1/block_dim` of the slice. See
-        # `obscurance` above for the other side of the rule -- one block per point,
-        # striding by `wp.block_dim()`, `wp.tile_sum` on both devices.
-        #
-        # Converting this to one block per deferred query is the same trade
-        # `kernels/points.py::hull_support_extremes` records and it is **declined for the same
-        # measured reason**: the slice dimension is what fills the device here, so the block form
-        # leaves one block per query and loses badly once the cloud is large. `obscurance` above
-        # qualified because it had no slice dimension at all.
-        #
-        # Thread ``(b, j)`` takes queries ``b * width ..`` over vertex slice ``j``: each vertex it
-        # loads is projected onto every one of their normals from registers, so the cloud is
-        # streamed once per ``width`` queries. Each query keeps its own running best in the same
-        # vertex order, so the keys it commits are the one-query form's.
         b, j = wp.tid()
         n_queries = support_indices.shape[0]
         q0 = b * width
@@ -957,7 +963,7 @@ def seed_support_spheres_by_tree(
 
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
-    declare_block_dims(__name__, (BUNDLE_BLOCK, POINT_MAJOR_BLOCK))
+    declare_block_dims(__name__, (BUNDLE_BLOCK,))
 
 
 _declare_block_dims()

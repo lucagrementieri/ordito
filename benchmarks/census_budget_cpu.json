@@ -6471,13 +6471,13 @@
  "benchmarks/test_ray.py::test_intersects_first[shells_8-ordito-cpu]": {
   "counts": {
    "launch": 1,
-   "alloc": 2
+   "alloc": 1
   }
  },
  "benchmarks/test_ray.py::test_intersects_first[sphere_med-ordito-cpu]": {
   "counts": {
    "launch": 1,
-   "alloc": 2
+   "alloc": 1
   }
  },
  "benchmarks/test_ray.py::test_intersects_location[shells_8-ordito-cpu]": {

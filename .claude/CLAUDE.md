@@ -959,6 +959,11 @@ the helper or site named before building anything similar.
   patch, `float32` inside against a `float64` residual (`kernels/algorithms/patch_relaxation.py`; the
   heat diffusions, 0.31-0.89x); a row already settled enters its patch's right-hand side as zero, and
   a trial solve sorts out the operators whose patches are too ill-conditioned (factor those at once).
+- **Many walks of one tree take a copy of it laid out for them** (`_common.packed_tree`,
+  `kernels/algorithms/packed_tree.py`): both children's boxes in the node, the leaves' positions in
+  tree order, small subtrees rebuilt by surface area when the rays pay for it. The ray bundles
+  0.27-0.87x with the same values. A new ray kernel binds `kernels/ray.nearest_hit` / `any_hit` and
+  their `_packed_tree` forms, gated by `_common.repays_packed_tree`.
 - **A costly walk that few of a launch's items take is launched over those items**, by an index they
   already have (a vertex's least halfedge) before a compaction (`kernels/remesh.distribute_tangents`,
   a halfedge -> a vertex: 7.9 -> 1.5 ms).

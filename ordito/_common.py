@@ -36,6 +36,7 @@ from ordito.constants import ITEMS_PER_SLICE_CPU, ITEMS_PER_SLICE_CUDA, TILE_1D
 from ordito.kernels import array as kernel_array
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
+from ordito.kernels.algorithms import packed_tree as kernel_packed_tree
 
 T = TypeVar("T")
 
@@ -1397,6 +1398,62 @@ _FACE_RUNS_FACES_PER_QUERY = 4
 # 0.19x (1.12x). Pseudonormals cost little beside the search and take the gate above.
 _FACE_RUNS_PARITY_QUERIES = 1 << 13
 _FACE_RUNS_PARITY_FACES_PER_QUERY = 96
+
+
+# Rays from which a CUDA call lays the mesh's tree out for them (``repays_packed_tree``).
+_PACKED_TREE_MIN_RAYS = 1 << 16
+_PACKED_TREE_FACES_PER_RAY = 2
+# Rays from which that layout also rebuilds its smallest subtrees.
+_TREELET_MIN_RAYS = 10_000_000
+_TREELET_RAYS_PER_FACE = 3
+
+
+def repays_packed_tree(mesh: wp.Mesh, n_rays: int) -> bool:
+    """
+    Whether tracing ``n_rays`` rays pays for [`packed_tree`][ordito._common.packed_tree]'s layout.
+
+    CUDA only: the CPU walks Warp's own tree as fast. A kernel over that tree takes ``None`` for
+    the layout's two arrays.
+    """
+    n_faces = mesh.indices.size // 3
+    return wp.get_device(mesh.device).is_cuda and n_rays >= max(
+        _PACKED_TREE_MIN_RAYS, n_faces // _PACKED_TREE_FACES_PER_RAY
+    )
+
+
+def packed_tree(mesh: wp.Mesh, n_rays: int) -> tuple[wp.array[wp.vec4], wp.array[wp.vec4]]:
+    """
+    Lay ``mesh``'s BVH out for ``n_rays`` rays: its nodes and its faces in the tree's order.
+
+    One launch over the tree the mesh holds, whichever builder made it, and from
+    ``_TREELET_MIN_RAYS`` rays a second that rebuilds its smallest subtrees; see
+    ``kernels/algorithms/packed_tree.py`` for the layout and the walks that take it. It holds a copy
+    of the positions the mesh had, so it lives for one call.
+    """
+    device = mesh.device
+    n_faces = mesh.indices.size // 3
+    nodes = _launch.empty(kernel_packed_tree.NODE_ROWS * n_faces, dtype=wp.vec4, device=device)
+    faces = _launch.empty(kernel_packed_tree.FACE_ROWS * n_faces, dtype=wp.vec4, device=device)
+    rebuilt = n_rays >= _TREELET_MIN_RAYS + _TREELET_RAYS_PER_FACE * n_faces
+    treelets = _launch.empty(n_faces // 2 if rebuilt else 0, dtype=wp.vec2i, device=device)
+    counts = _launch.zeros(2 if rebuilt else 0, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_packed_tree.build_packed_tree,
+        dim=2 * n_faces,
+        inputs=[mesh.id, kernel_packed_tree.TREELET_FACES if rebuilt else 0, treelets, counts],
+        outputs=[nodes, faces],
+        device=device,
+    )
+    if rebuilt:
+        _launch.launch(
+            kernel_packed_tree.rebuild_treelets,
+            dim=min(n_faces // 2, kernel_packed_tree.TREELET_THREADS),
+            inputs=[mesh.id, treelets, counts],
+            outputs=[nodes, faces],
+            block_dim=kernel_packed_tree.TREELET_BLOCK,
+            device=device,
+        )
+    return nodes, faces
 
 
 def searches_face_runs(

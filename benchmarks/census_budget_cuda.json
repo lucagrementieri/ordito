@@ -7163,13 +7163,13 @@
  "benchmarks/test_ray.py::test_intersects_first[shells_8-ordito-cuda]": {
   "counts": {
    "launch": 1,
-   "alloc": 2
+   "alloc": 1
   }
  },
  "benchmarks/test_ray.py::test_intersects_first[sphere_med-ordito-cuda]": {
   "counts": {
    "launch": 1,
-   "alloc": 2
+   "alloc": 1
   }
  },
  "benchmarks/test_ray.py::test_intersects_location[shells_8-ordito-cuda]": {
@@ -9810,15 +9810,15 @@
  },
  "benchmarks/test_visibility.py::test_ambient_occlusion[sphere_small-ordito-cuda-256]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
+   "launch": 3,
+   "alloc": 5,
    "memset": 1
   }
  },
  "benchmarks/test_visibility.py::test_ambient_occlusion[sphere_small-ordito-cuda-64]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
+   "launch": 3,
+   "alloc": 5,
    "memset": 1
   }
  },
@@ -9832,15 +9832,15 @@
  },
  "benchmarks/test_visibility.py::test_shape_diameter[sphere_small-ordito-cuda-256]": {
   "counts": {
-   "launch": 2,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 6,
    "memset": 1
   }
  },
  "benchmarks/test_visibility.py::test_shape_diameter[sphere_small-ordito-cuda-64]": {
   "counts": {
-   "launch": 2,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 6,
    "memset": 1
   }
  },
@@ -9872,15 +9872,15 @@
  },
  "benchmarks/test_visibility.py::test_volumetric_obscurance[sphere_small-ordito-cuda-256]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
+   "launch": 3,
+   "alloc": 5,
    "memset": 1
   }
  },
  "benchmarks/test_visibility.py::test_volumetric_obscurance[sphere_small-ordito-cuda-64]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
+   "launch": 3,
+   "alloc": 5,
    "memset": 1
   }
  },

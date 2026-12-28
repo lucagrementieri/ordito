@@ -311,38 +311,29 @@ def test_ambient_occlusion_uniform_weight_differs_from_cosine(
     assert uniform_np.mean() > cosine_np.mean()
 
 
-@pytest.mark.parametrize("measure", ["ambient_occlusion", "volumetric_obscurance"])
-@pytest.mark.parametrize("weight", ["cosine", "uniform"])
-@pytest.mark.parametrize("n_rays", [7, 64, 300])
-def test_point_major_bundle_matches_block_per_point(
-    torus_irregular: tuple[tm.Trimesh, wp.Mesh],
-    measure: str,
-    weight: Literal["cosine", "uniform"],
-    n_rays: int,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "measure", ["ambient_occlusion", "volumetric_obscurance", "shape_diameter"]
+)
+@pytest.mark.parametrize("mesh_name", ["torus_irregular_holes", "sphere_irregular_hollow"])
+def test_ray_bundles_over_the_packed_tree_match_warps_walk(
+    mesh_name: str, measure: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Ordito against ordito: the point-major layout against one block per point.
+    Ordito against ordito: a bundle over the packed tree returns the one over Warp's, bit for bit.
 
-    A CUDA cloud past ``_OCCLUSION_POINT_MAJOR_FROM`` points is traced 32 Morton-neighbouring
-    points to a block; forcing the threshold to zero must reproduce the default layout's field
-    (the same rays and tests, summed in another lane order: equal to float32 rounding). The ray
-    counts cover fewer rays than a block's four groups, a partial last group and several rays per
-    lane. On the CPU device the threshold has no effect and both arms are the default path. The
-    pymeshlab ranking test carries the oracle.
+    ``repays_packed_tree`` is forced both ways, so the tree's kernels run on the CPU device too. The
+    pymeshlab and libigl comparisons carry the oracles, for whichever form their size takes.
     """
-    _mesh_tm, mesh_wp = torus_irregular
+    _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     normals_wp = _vertex_normals_wp(mesh_wp)
     trace = getattr(od.visibility, measure)
-    default_np = trace(
-        mesh_wp, mesh_wp.points, normals=normals_wp, n_rays=n_rays, weight=weight
-    ).numpy()
-    monkeypatch.setattr(od.visibility, "_OCCLUSION_POINT_MAJOR_FROM", 0)
-    point_major_np = trace(
-        mesh_wp, mesh_wp.points, normals=normals_wp, n_rays=n_rays, weight=weight
-    ).numpy()
-    assert np.ptp(default_np) > 0.1  # non-vacuity: the torus's hole occludes some points
-    assert np.allclose(point_major_np, default_np, rtol=0.0, atol=1e-6)
+    fields: list[np.ndarray] = []
+    for traced in (False, True):
+        monkeypatch.setattr(od.visibility, "repays_packed_tree", lambda *_, traced=traced: traced)
+        fields.append(trace(mesh_wp, mesh_wp.points, normals=normals_wp, n_rays=70).numpy())
+    finite_np = fields[0][np.isfinite(fields[0])]
+    assert np.ptp(finite_np) > 1e-3  # non-vacuity: the field varies over the mesh
+    assert np.array_equal(fields[0], fields[1])
 
 
 @pytest.mark.parametrize("n_rays", [1, 7, 64, 300])

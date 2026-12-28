@@ -42,14 +42,14 @@ import warp as wp
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    packed_tree,
     read_scalar,
+    repays_packed_tree,
     require_same_device,
     scan_count,
     search_order,
-    space_filling_order,
 )
 from ordito.constants import TOLERANCE_PLANAR
-from ordito.kernels import array as kernel_array
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import repair as kernel_repair
 from ordito.kernels import visibility as kernel_visibility
@@ -65,14 +65,6 @@ from ordito.proximity import (
 # and large enough to clear float32 error on the starting triangle. The inward bundles offset
 # *below* the surface by the same fraction, for the same reason.
 _SURFACE_OFFSET = 1e-4
-
-# Point count from which the outward bundles (``_occlusion_bundle``) trace a CUDA cloud in the
-# point-major layout (a block of Morton-consecutive points, a warp per ray direction; see
-# ``kernels/visibility.py``) rather than one block per point. Set on binary occlusion by sweeping
-# random vertex subsets of a 14 M-point scan at 64 rays: break-even at ~2-4 M points (0.96x the
-# speed at 1 M, 1.02x at 4 M, 1.16x at 14 M, sort included).
-_OCCLUSION_POINT_MAJOR_FROM = 4_000_000
-
 
 # Vertex tests of the exhaustive support-point pass (escaped rays times mesh vertices) from which
 # ``_tangent_spheres`` first walks the mesh's tree (``seed_support_spheres_by_tree``), and the
@@ -130,7 +122,7 @@ def ambient_occlusion(
     mesh
         Triangle mesh with a built BVH (``wp.Mesh``). The occluder *and* the surface being shaded.
         Every ray is traced through this BVH, so its quality sets the cost and not the values:
-        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle markedly
+        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle a little
         faster than [`Trimesh.warp_mesh`][ordito.mesh.Trimesh.warp_mesh] for a costlier build, and
         [`Trimesh.mesh_for_rays`][ordito.mesh.Trimesh.mesh_for_rays] picks between the two.
     points
@@ -233,7 +225,7 @@ def volumetric_obscurance(
     mesh
         Triangle mesh with a built BVH (``wp.Mesh``).
         Every ray is traced through this BVH, so its quality sets the cost and not the values:
-        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle markedly
+        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle a little
         faster than [`Trimesh.warp_mesh`][ordito.mesh.Trimesh.warp_mesh] for a costlier build, and
         [`Trimesh.mesh_for_rays`][ordito.mesh.Trimesh.mesh_for_rays] picks between the two.
     points
@@ -331,21 +323,17 @@ def _occlusion_bundle(
     # this wins over a thread per point, and why the width is 64.
     # Binary occlusion asks only whether each ray is blocked (an any-hit trace); obscurance needs
     # the nearest hit's distance.
-    head = [mesh.id, points, normals]
+    traced = repays_packed_tree(mesh, m * n_rays)
+    head = [mesh.id, *(packed_tree(mesh, m * n_rays) if traced else (None, None)), points, normals]
     trace = [directions, wp.float32(tau), _WEIGHT_MODES[weight], *limits, out_occlusion]
-    if m >= _OCCLUSION_POINT_MAJOR_FROM and wp.get_device(device).is_cuda:
-        _launch.launch_tiled(
-            kernel_visibility.obscurance_point_major
-            if tau > 0.0
-            else kernel_visibility.occlusion_point_major,
-            dim=(-(-m // kernel_visibility.POINT_MAJOR_POINTS),),
-            inputs=[*head, space_filling_order(points, int(kernel_array.CURVE_MORTON)), *trace],
-            block_dim=kernel_visibility.POINT_MAJOR_BLOCK,
-            device=device,
+    if tau > 0.0:
+        kernel = (
+            kernel_visibility.obscurance_packed_tree if traced else kernel_visibility.obscurance
         )
-        return out_occlusion
+    else:
+        kernel = kernel_visibility.occlusion_packed_tree if traced else kernel_visibility.occlusion
     _launch.launch_tiled(
-        kernel_visibility.obscurance if tau > 0.0 else kernel_visibility.occlusion,
+        kernel,
         dim=(m,),
         inputs=[*head, *trace],
         block_dim=kernel_visibility.BUNDLE_BLOCK,
@@ -386,7 +374,7 @@ def shape_diameter(
         Triangle mesh with a built BVH (``wp.Mesh``). Should be closed: on an open surface the rays
         that find nothing on the far side are simply absent from the mean.
         Every ray is traced through this BVH, so its quality sets the cost and not the values:
-        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle markedly
+        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle a little
         faster than [`Trimesh.warp_mesh`][ordito.mesh.Trimesh.warp_mesh] for a costlier build, and
         [`Trimesh.mesh_for_rays`][ordito.mesh.Trimesh.mesh_for_rays] picks between the two.
     points
@@ -489,12 +477,18 @@ def shape_diameter(
     chunk = min(m, max(1, _SHAPE_DIAMETER_SCRATCH // n_rays))
     scratch = odt.empty_2d((chunk, n_rays), wp.float32, device=device)
     out_diameter = _launch.empty(m, dtype=wp.float32, device=device)
+    traced = repays_packed_tree(mesh, m * n_rays)
+    nodes, faces = packed_tree(mesh, m * n_rays) if traced else (None, None)
     for first in range(0, m, chunk):
         _launch.launch_tiled(
-            kernel_visibility.shape_diameter,
+            kernel_visibility.shape_diameter_packed_tree
+            if traced
+            else kernel_visibility.shape_diameter,
             dim=(min(chunk, m - first),),
             inputs=[
                 mesh.id,
+                nodes,
+                faces,
                 points,
                 normals,
                 directions,
@@ -604,11 +598,15 @@ def thickness(
     out_thickness = _launch.empty(points.size, dtype=wp.float32, device=points.device)
     if points.size > 0:
         lanes = _launch.walk_lanes(points.size, points.device)
+        traced = repays_packed_tree(mesh, points.size)
         _launch.launch(
-            kernel_visibility.longest_ray_along_normals,
+            kernel_visibility.longest_ray_along_normals_packed_tree
+            if traced
+            else kernel_visibility.longest_ray_along_normals,
             dim=points.size * lanes,
             inputs=[
                 wp.uint64(mesh.id),
+                *(packed_tree(mesh, points.size) if traced else (None, None)),
                 points,
                 normals,
                 not exterior,
@@ -788,11 +786,15 @@ def _tangent_spheres(
     # order, which changes no answer.
     order = search_order(points)
     lanes = _launch.walk_lanes(m, device, _launch.WALK_THREADS_NARROW)
+    traced = repays_packed_tree(mesh, m)
     _launch.launch(
-        kernel_visibility.seed_tangent_spheres,
+        kernel_visibility.seed_tangent_spheres_packed_tree
+        if traced
+        else kernel_visibility.seed_tangent_spheres,
         dim=m * lanes,
         inputs=[
             wp.uint64(mesh.id),
+            *(packed_tree(mesh, m) if traced else (None, None)),
             points,
             normals,
             wp.float32(-1.0 if inwards else 1.0),

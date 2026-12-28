@@ -1,21 +1,86 @@
 import warp as wp
 
-from ordito.kernels.array import (
-    append_slot,
-    declare_lazy_kernels,
-    declare_map_signatures,
-    map_probe,
-    map_probe_single,
-    walk_item,
+from ordito.kernels.algorithms.packed_tree import (
+    packed_tree_face,
+    packed_tree_hits,
+    packed_tree_nearest,
 )
+from ordito.kernels.array import append_slot, walk_item
 from ordito.kernels.predicates import TieOperand, tie_edge_face
 
 wp.set_module_options({"enable_backward": False})
 
 
+# A ray's nearest hit ``(t, u, v, face)``, ``t`` negative when there is none and the face as the
+# bits of the last component (``packed_tree.packed_tree_face``), and whether it hits at all: each
+# over Warp's tree, through ``mesh_id``, and over the one ``kernels/algorithms/packed_tree.py`` lays
+# out, through ``nodes`` and ``faces``; the other's arguments are unread. Every kernel below is
+# built for both (a ``_packed_tree`` name beside the plain one): both walks behind a branch in one
+# body would cost it the registers of the two.
+
+
+@wp.func
+def nearest_hit(
+    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+) -> wp.vec4:
+    query = wp.mesh_query_ray(mesh_id, origin, direction, max_t)
+    hit = wp.vec4(-1.0, 0.0, 0.0, 0.0)
+    if query.result:
+        hit = wp.vec4(query.t, query.u, query.v, wp.cast(query.face, wp.float32))
+    return hit
+
+
+@wp.func
+def nearest_hit_packed_tree(
+    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+) -> wp.vec4:
+    return packed_tree_nearest(nodes, faces, origin, direction, max_t)
+
+
+@wp.func
+def any_hit(
+    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+) -> wp.bool:
+    return wp.mesh_query_ray_anyhit(mesh_id, origin, direction, max_t)
+
+
+@wp.func
+def any_hit_packed_tree(
+    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+) -> wp.bool:
+    return packed_tree_hits(nodes, faces, origin, direction, max_t)
+
+
 @wp.func
 def first_hit_record(
-    mesh_id: wp.uint64, origin: wp.vec3, direction: wp.vec3, max_t: wp.float32, both_ways: wp.bool
+    cast_ray: wp.Function,
+    mesh_id: wp.uint64,
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+    both_ways: wp.bool,
 ) -> tuple[wp.vec3, wp.float32, wp.int32, wp.vec3]:
     # A ray's first hit: its location, its distance along the unit ray, the face (-1 on a miss)
     # and the hit's weights on that face's three corners in order (``mesh_eval_position``'s
@@ -29,112 +94,207 @@ def first_hit_record(
     # same ``float32`` expression on both sides of the cast.
     #
     # The casts take their rays in index order. Taking them in the Hilbert order of their origins
-    # (``_common.space_filling_order``, as the tree searches do) was measured and declined
-    # (2026-11-11, CUDA, the sort included): rays fired from a shell around the mesh lose at every
-    # size (1.04-1.18x at 2**20 rays, 1.1-1.65x below), the ordered cast itself at par, while rays
-    # leaving the surface gain from 2**18 (0.73-0.87x; 0.46-0.59x at 2**20). Telling the two apart
-    # takes a sampled test and a readback, a host sync these casts do not otherwise make.
+    # (``_common.space_filling_order``, as the tree searches do) was measured over Warp's tree and
+    # declined (2026-11-11, CUDA, the sort included): rays fired from a shell around the mesh lose
+    # at every size (1.04-1.18x at 2**20 rays, 1.1-1.65x below), the ordered cast itself at par,
+    # while rays leaving the surface gain from 2**18 (0.73-0.87x; 0.46-0.59x at 2**20). Telling the
+    # two apart takes a sampled test and a readback, a host sync these casts do not otherwise make.
     unit_direction = wp.normalize(direction)
     location = origin
     distance = wp.float32(wp.inf)
     face = wp.int32(-1)
     weights = wp.vec3(0.0, 0.0, 0.0)
-    query = wp.mesh_query_ray(mesh_id, origin, unit_direction, max_t)
-    if query.result:
-        location = origin + unit_direction * query.t
-        distance = query.t
-        face = query.face
-        weights = wp.vec3(query.u, query.v, wp.float32(1.0) - query.u - query.v)
+    hit = cast_ray(mesh_id, nodes, faces, origin, unit_direction, max_t)
+    if hit[0] >= 0.0:
+        location = origin + unit_direction * hit[0]
+        distance = hit[0]
+        face = packed_tree_face(hit)
+        weights = wp.vec3(hit[1], hit[2], wp.float32(1.0) - hit[1] - hit[2])
     if both_ways:
-        backward = wp.mesh_query_ray(mesh_id, origin, -unit_direction, max_t)
-        if backward.result:
-            if backward.t < wp.abs(distance):
-                location = origin - unit_direction * backward.t
-                distance = -backward.t
-                face = backward.face
-                weights = wp.vec3(backward.u, backward.v, wp.float32(1.0) - backward.u - backward.v)
+        hit = cast_ray(mesh_id, nodes, faces, origin, -unit_direction, max_t)
+        if hit[0] >= 0.0 and hit[0] < wp.abs(distance):
+            location = origin - unit_direction * hit[0]
+            distance = -hit[0]
+            face = packed_tree_face(hit)
+            weights = wp.vec3(hit[1], hit[2], wp.float32(1.0) - hit[1] - hit[2])
     return location, distance, face, weights
 
 
 @wp.func
-def first_hit(
-    mesh_id: wp.uint64, origin: wp.vec3, direction: wp.vec3, max_t: wp.float32
-) -> tuple[wp.int32, wp.vec3]:
-    # ``first_hit_record``'s face and location, forward only: what ``intersects_first`` and the
-    # sparse ``intersects_location`` kernels read.
-    location, _distance, face, _weights = first_hit_record(mesh_id, origin, direction, max_t, False)
-    return face, location
-
-
-@wp.kernel
-def first_hits(
+def longest_ray_distance(
+    cast_ray: wp.Function,
     mesh_id: wp.uint64,
-    ray_origins: wp.array[wp.vec3],
-    ray_directions: wp.array[wp.vec3],
+    nodes: wp.array[wp.vec4],
+    faces: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
     max_t: wp.float32,
-    both_ways: wp.bool,
-    lanes: wp.int32,
-    out_locations: wp.array[wp.vec3],
-    out_distances: wp.array[wp.float32],
-    out_faces: wp.array[wp.int32],
-    out_barycentric: wp.array[wp.vec3],
-) -> None:
-    # ``ray.first_hits``: every ray's ``first_hit_record`` at its own index.
-    i = walk_item(wp.int32(wp.tid()), lanes)
-    if i < 0:
-        return
-    location, distance, face, weights = first_hit_record(
-        mesh_id, ray_origins[i], ray_directions[i], max_t, both_ways
-    )
-    out_locations[i] = location
-    out_distances[i] = distance
-    out_faces[i] = face
-    out_barycentric[i] = weights
+    planar_tol: wp.float32,
+) -> wp.float32:
+    # ``direction`` need not be unit length; the offset walk below assumes a unit ray.
+    #
+    # The 64-step cap bounds how many hits inside ``planar_tol`` of the origin the walk will step
+    # over before giving up, and exhausting it returns ``wp.inf`` -- i.e. reports the ray as
+    # unobstructed when it is not. Reaching that needs 64 surfaces stacked within one
+    # ``planar_tol`` band along one ray, which takes coincident or duplicated geometry rather
+    # than a fine mesh; a caller who has that should dedupe (``repair.merge_vertices``) instead of
+    # raising the cap, since every extra step is a full BVH descent for every ray in the launch.
+    unit_direction = wp.normalize(direction)
+    t_offset = wp.float32(0.0)
+    cur_origin = origin
+    for _i in range(64):
+        remaining = max_t - t_offset
+        if remaining <= wp.float32(0.0):
+            break
+        t = cast_ray(mesh_id, nodes, faces, cur_origin, unit_direction, remaining)[0]
+        if t < 0.0:
+            break
+        dist = t_offset + t
+        if dist > planar_tol:
+            return dist
+        t_offset = t_offset + t + planar_tol
+        cur_origin = origin + unit_direction * t_offset
+        if t_offset >= max_t:
+            break
+    return wp.inf
 
 
-@wp.kernel
-def first_hit_append(
-    mesh_id: wp.uint64,
-    ray_origins: wp.array[wp.vec3],
-    ray_directions: wp.array[wp.vec3],
-    max_t: wp.float32,
-    lanes: wp.int32,
-    out_index_ray: wp.array[wp.int32],
-    out_index_tri: wp.array[wp.int32],
-    out_locations: wp.array[wp.vec3],
-    out_count: wp.array[wp.int32],
-) -> None:
-    # Single-pass compaction: each ray that hits claims one output slot, in arrival order (one
-    # atomic a warp, ``append_slot``); the deterministic setting takes ``first_hit_flags`` instead.
-    i = walk_item(wp.int32(wp.tid()), lanes)
-    if i < 0:
-        return
-    face, location = first_hit(mesh_id, ray_origins[i], ray_directions[i], max_t)
-    if face >= 0:
-        slot = append_slot(out_count, 0)
-        out_index_ray[slot] = i
-        out_index_tri[slot] = face
-        out_locations[slot] = location
+def _first_hits_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
+    """``ray.first_hits``: every ray's ``first_hit_record`` at its own index."""
+
+    def cast_rays(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        ray_origins: wp.array[wp.vec3],
+        ray_directions: wp.array[wp.vec3],
+        max_t: wp.float32,
+        lanes: wp.int32,
+        both_ways: wp.bool,
+        out_locations: wp.array[wp.vec3],
+        out_distances: wp.array[wp.float32],
+        out_faces: wp.array[wp.int32],
+        out_barycentric: wp.array[wp.vec3],
+    ) -> None:
+        i = walk_item(wp.int32(wp.tid()), lanes)
+        if i < 0:
+            return
+        location, distance, face, weights = first_hit_record(
+            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, both_ways
+        )
+        out_locations[i] = location
+        out_distances[i] = distance
+        out_faces[i] = face
+        out_barycentric[i] = weights
+
+    return wp.kernel(cast_rays, name=name)
 
 
-@wp.kernel
-def first_hit_flags(
-    mesh_id: wp.uint64,
-    ray_origins: wp.array[wp.vec3],
-    ray_directions: wp.array[wp.vec3],
-    max_t: wp.float32,
-    out_faces: wp.array[wp.int32],
-    out_locations: wp.array[wp.vec3],
-    out_flags: wp.array[wp.int32],
-) -> None:
-    # ``first_hit_append``'s ray-ordered form, for the deterministic setting: every ray's hit at
-    # its own index and a ``0`` / ``1`` hit flag, which the wrapper scans in place and
-    # ``compact_scanned_hits`` compacts in ascending ray order.
-    i = wp.int32(wp.tid())
-    face, location = first_hit(mesh_id, ray_origins[i], ray_directions[i], max_t)
-    out_faces[i] = face
-    out_locations[i] = location
-    out_flags[i] = wp.where(face >= 0, 1, 0)
+first_hits = _first_hits_kernel("first_hits", nearest_hit)
+first_hits_packed_tree = _first_hits_kernel("first_hits_packed_tree", nearest_hit_packed_tree)
+
+
+def _first_faces_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
+    """``ray.intersects_first``: the face each ray hits first, -1 on a miss."""
+
+    def cast_rays(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        ray_origins: wp.array[wp.vec3],
+        ray_directions: wp.array[wp.vec3],
+        max_t: wp.float32,
+        lanes: wp.int32,
+        out_faces: wp.array[wp.int32],
+    ) -> None:
+        i = walk_item(wp.int32(wp.tid()), lanes)
+        if i < 0:
+            return
+        _location, _distance, face, _weights = first_hit_record(
+            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, False
+        )
+        out_faces[i] = face
+
+    return wp.kernel(cast_rays, name=name)
+
+
+first_faces = _first_faces_kernel("first_faces", nearest_hit)
+first_faces_packed_tree = _first_faces_kernel("first_faces_packed_tree", nearest_hit_packed_tree)
+
+
+# Single-pass compaction: each ray that hits claims one output slot, in arrival order (one
+# atomic a warp, ``append_slot``); the deterministic setting takes ``first_hit_flags``.
+def _first_hit_append_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
+    """``ray.intersects_location``'s hits, each in the next output slot."""
+
+    def cast_rays(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        ray_origins: wp.array[wp.vec3],
+        ray_directions: wp.array[wp.vec3],
+        max_t: wp.float32,
+        lanes: wp.int32,
+        out_index_ray: wp.array[wp.int32],
+        out_index_tri: wp.array[wp.int32],
+        out_locations: wp.array[wp.vec3],
+        out_count: wp.array[wp.int32],
+    ) -> None:
+        i = walk_item(wp.int32(wp.tid()), lanes)
+        if i < 0:
+            return
+        location, _distance, face, _weights = first_hit_record(
+            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, False
+        )
+        if face >= 0:
+            slot = append_slot(out_count, 0)
+            out_index_ray[slot] = i
+            out_index_tri[slot] = face
+            out_locations[slot] = location
+
+    return wp.kernel(cast_rays, name=name)
+
+
+first_hit_append = _first_hit_append_kernel("first_hit_append", nearest_hit)
+first_hit_append_packed_tree = _first_hit_append_kernel(
+    "first_hit_append_packed_tree", nearest_hit_packed_tree
+)
+
+
+# Every ray's hit at its own index and a ``0`` / ``1`` hit flag, which the wrapper scans in
+# place and ``compact_scanned_hits`` compacts in ascending ray order.
+def _first_hit_flags_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
+    """``first_hit_append``'s ray-ordered form, for the deterministic setting."""
+
+    def cast_rays(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        ray_origins: wp.array[wp.vec3],
+        ray_directions: wp.array[wp.vec3],
+        max_t: wp.float32,
+        lanes: wp.int32,
+        out_faces: wp.array[wp.int32],
+        out_locations: wp.array[wp.vec3],
+        out_flags: wp.array[wp.int32],
+    ) -> None:
+        i = walk_item(wp.int32(wp.tid()), lanes)
+        if i < 0:
+            return
+        location, _distance, face, _weights = first_hit_record(
+            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, False
+        )
+        out_faces[i] = face
+        out_locations[i] = location
+        out_flags[i] = wp.where(face >= 0, 1, 0)
+
+    return wp.kernel(cast_rays, name=name)
+
+
+first_hit_flags = _first_hit_flags_kernel("first_hit_flags", nearest_hit)
+first_hit_flags_packed_tree = _first_hit_flags_kernel(
+    "first_hit_flags_packed_tree", nearest_hit_packed_tree
+)
 
 
 @wp.kernel
@@ -156,45 +316,58 @@ def compact_scanned_hits(
         out_locations[slot] = locations[i]
 
 
-@wp.func
-def any_hit(mesh_id: wp.uint64, origin: wp.vec3, direction: wp.vec3, max_t: wp.float32) -> wp.bool:
-    return wp.mesh_query_ray_anyhit(mesh_id, origin, wp.normalize(direction), max_t)
+def _any_hits_kernel(name: str, hits: wp.Function) -> wp.Kernel:
+    """``ray.intersects_any``: whether each ray hits."""
+
+    def cast_rays(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        ray_origins: wp.array[wp.vec3],
+        ray_directions: wp.array[wp.vec3],
+        max_t: wp.float32,
+        lanes: wp.int32,
+        out_hits: wp.array[wp.bool],
+    ) -> None:
+        i = walk_item(wp.int32(wp.tid()), lanes)
+        if i < 0:
+            return
+        direction = wp.normalize(ray_directions[i])
+        out_hits[i] = hits(mesh_id, nodes, faces, ray_origins[i], direction, max_t)
+
+    return wp.kernel(cast_rays, name=name)
 
 
-@wp.func
-def longest_ray_distance(
-    mesh_id: wp.uint64,
-    origin: wp.vec3,
-    direction: wp.vec3,
-    max_t: wp.float32,
-    planar_tol: wp.float32,
-) -> wp.float32:
-    # ``direction`` need not be unit length; the offset walk below assumes a unit ray.
-    #
-    # The 64-step cap bounds how many hits inside ``planar_tol`` of the origin the walk will step
-    # over before giving up, and exhausting it returns ``wp.inf`` -- i.e. reports the ray as
-    # unobstructed when it is not. Reaching that needs 64 surfaces stacked within one
-    # ``planar_tol`` band along one ray, which takes coincident or duplicated geometry rather
-    # than a fine mesh; a caller who has that should dedupe (``repair.merge_vertices``) instead of
-    # raising the cap, since every extra step is a full BVH descent for every ray in the launch.
-    unit_direction = wp.normalize(direction)
-    t_offset = wp.float32(0.0)
-    cur_origin = origin
-    for _i in range(64):
-        remaining = max_t - t_offset
-        if remaining <= wp.float32(0.0):
-            break
-        query = wp.mesh_query_ray(mesh_id, cur_origin, unit_direction, remaining)
-        if not query.result:
-            break
-        dist = t_offset + query.t
-        if dist > planar_tol:
-            return dist
-        t_offset = t_offset + query.t + planar_tol
-        cur_origin = origin + unit_direction * t_offset
-        if t_offset >= max_t:
-            break
-    return wp.inf
+any_hits = _any_hits_kernel("any_hits", any_hit)
+any_hits_packed_tree = _any_hits_kernel("any_hits_packed_tree", any_hit_packed_tree)
+
+
+def _longest_rays_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
+    """``ray.longest_ray``: each ray's ``longest_ray_distance``."""
+
+    def cast_rays(
+        mesh_id: wp.uint64,
+        nodes: wp.array[wp.vec4],
+        faces: wp.array[wp.vec4],
+        ray_origins: wp.array[wp.vec3],
+        ray_directions: wp.array[wp.vec3],
+        max_t: wp.float32,
+        lanes: wp.int32,
+        planar_tol: wp.float32,
+        out_distances: wp.array[wp.float32],
+    ) -> None:
+        i = walk_item(wp.int32(wp.tid()), lanes)
+        if i < 0:
+            return
+        out_distances[i] = longest_ray_distance(
+            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, planar_tol
+        )
+
+    return wp.kernel(cast_rays, name=name)
+
+
+longest_rays = _longest_rays_kernel("longest_rays", nearest_hit)
+longest_rays_packed_tree = _longest_rays_kernel("longest_rays_packed_tree", nearest_hit_packed_tree)
 
 
 # -- segment casts (``Impl::RayCast``) -------------------------------------------------------------
@@ -373,43 +546,3 @@ def write_segment_hits(
         slot += 1
     for k in range(first, slot):
         out_crossings[k] = wp.int32(0) - signs[out_crossings[k]]
-
-
-def _declare_map_kernels() -> None:
-    """
-    Pre-declare this module's forking ``wp.map`` signatures so each builds one module, not three.
-
-    See ``kernels/array.py::declare_map_signatures`` for why this exists, how the table was
-    derived and what forks a ``wp.map`` module; only this module's *own* forking ops belong
-    here (the shared builtins are declared there).
-    """
-    dense, single = map_probe, map_probe_single
-    declare_map_signatures(
-        [
-            (any_hit, (wp.uint64(1), dense(wp.vec3), dense(wp.vec3), wp.float32(1)), wp.bool),
-            (any_hit, (wp.uint64(1), single(wp.vec3), single(wp.vec3), wp.float32(1)), wp.bool),
-        ]
-    )
-
-
-_declare_map_kernels()
-
-
-@declare_lazy_kernels
-def _declare_lazy_map_kernels() -> None:
-    """Declare the ``wp.map`` signatures this module's ops are reached at, each its own module."""
-    dense = map_probe
-    declare_map_signatures(
-        [
-            (
-                first_hit,
-                (wp.uint64(1), dense(wp.vec3), dense(wp.vec3), wp.float32(1)),
-                (wp.int32, wp.vec3),
-            ),
-            (
-                longest_ray_distance,
-                (wp.uint64(1), dense(wp.vec3), dense(wp.vec3), wp.float32(1), wp.float32(1)),
-                wp.float32,
-            ),
-        ]
-    )

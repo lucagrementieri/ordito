@@ -28,12 +28,13 @@ _R = TypeVar("_R")
 _LOGGER = logging.getLogger(__name__)
 
 # `Trimesh.mesh_for_rays`' budget: the rays whose saving would pay for `traced_mesh`'s build, as a
-# fixed part plus a part per face. On an RTX 5090 (Warp 1.18) the cuBQL build costs ~6 ms over the
-# default plus ~0.1 us a face, and its tree saves ~0.4-1.6 ns a traced ray (any-hit bundles at the
-# low end, closest-hit at the high end); the measured break-even sat at 84-255 rays a face from
-# 0.87 M to 28 M faces and at 230-2 150 on 16-69 k faces, which this pair of constants follows.
-_TRACED_MESH_FIXED_RAYS = 8_000_000
-_TRACED_MESH_RAYS_PER_FACE = 160
+# fixed part plus a part per face. On an RTX 5090 (2026-12-28) the cuBQL build costs 4-8 ms over the
+# default on 5-82 k faces, 76 ms on 0.87 M and 3.9 s on 28 M, and saves 0.01-0.12 ns a traced ray of
+# a bundle, whose walk (``kernels/algorithms/packed_tree.py``) rebuilds the default tree's small
+# subtrees itself: break-even at 780-1 800 rays a face on ``dragon``, 1 160-1 380 on ``lucy`` and
+# 1 500-4 800 between. Over Warp's own walk it had been 84-255.
+_TRACED_MESH_FIXED_RAYS = 200_000_000
+_TRACED_MESH_RAYS_PER_FACE = 1_400
 # The normal matrix ``Trimesh.transform``'s launch receives when it carries no direction (unread).
 _ZERO_MAT33 = wp.mat33()
 # The attribute table of a `Trimesh` given none, shared: it is read-only.
@@ -751,9 +752,9 @@ class Trimesh:
         Build `warp_mesh`'s geometry into a `warp.Mesh` whose BVH is built for tracing many rays.
 
         On a CUDA device it is built by Warp's cuBQL builder (``bvh_constructor="cubql"``), whose
-        tree returns the same hits as the default builder's and traces a ray bundle markedly faster,
+        tree returns the same hits as the default builder's and traces a ray bundle a little faster,
         for a build that costs many times more. It therefore pays only on a mesh that will trace of
-        the order of a hundred rays a face or more over its life;
+        the order of a thousand rays a face or more over its life;
         [`mesh_for_rays`][ordito.mesh.Trimesh.mesh_for_rays] chooses between the two automatically.
 
         Where cuBQL cannot help, this is `warp_mesh` itself, so no BVH is built twice: on the CPU

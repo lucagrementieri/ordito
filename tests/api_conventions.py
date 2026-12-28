@@ -487,10 +487,6 @@ _WARP_VERSION_ALLOWLIST: dict[tuple[str, str], str] = {
         "measurement stamp and history: the cube-against-ball re-timing of the edge scan after "
         "1.18 slowed the sphere walk was taken on 1.18 and not re-run"
     ),
-    ("mesh", "1.18"): (
-        "measurement stamp: the cuBQL build cost, per-ray saving and break-even behind "
-        "``mesh_for_rays``' budget constants were measured on 1.18 and not re-run"
-    ),
     ("tests.api_conventions", "1.18"): (
         "deliberate history: the heading of the allowlist block the 1.18 upgrade added"
     ),
@@ -713,6 +709,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The half-edge records a triangle list is linked into, face by face or by corners, and the
     # scratch of each.
     ("algorithms.mesh_builder", "link_triangles"): frozenset({"waiting"}),
+    # The list's counters: how many treelets it holds and how many have been taken, which this
+    # launch advances.
+    ("algorithms.packed_tree", "rebuild_treelets"): frozenset({"treelet_counts"}),
     # The records the threads write together, whose ``count`` is the build's status.
     ("algorithms.mesh_builder", "write_corner_records"): frozenset({"t"}),
     ("algorithms.mesh_builder", "build_by_corners"): frozenset(
@@ -1061,7 +1060,6 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("holes", "stitch_dp_stripes"): frozenset({"ticket"}),
     # The serial method's fill DP: the same handout word, arriving zeroed, and the tables in ``dp``.
     ("holes", "serial_fill_dp_rows"): frozenset({"dp", "ticket"}),
-    ("visibility", "shape_diameter"): frozenset({"scratch"}),
     # The shrink runs each seeded sphere to convergence in place: ``radii`` / ``centers`` hold the
     # seed on entry and the answer on exit.
     ("visibility", "shrink_tangent_spheres"): frozenset({"radii", "centers"}),

@@ -11,6 +11,7 @@ import warp as wp
 from meshlib import mrmeshpy as mm
 
 import ordito as od
+from ordito._common import packed_tree
 from tests.conversions import (
     float32_trimesh,
     numpy_to_meshlib_point_vector,
@@ -31,6 +32,45 @@ def _assert_longest_ray_allclose(distances_wp_np: np.ndarray, distances_tm_np: n
         assert np.allclose(
             distances_wp_np[finite_tm], distances_tm_np[finite_tm], rtol=1e-5, atol=1e-5
         )
+
+
+def _assert_packed_tree_casts_as_warp(
+    mesh_wp: wp.Mesh, monkeypatch: pytest.MonkeyPatch, rebuild: bool, max_t: float = 1e6
+) -> np.ndarray:
+    """Cast one ray set over both trees, assert the hits agree and return which rays hit."""
+    device = mesh_wp.device
+    rng = np.random.default_rng(29)
+    points_np = mesh_wp.points.numpy()
+    lower, extent = points_np.min(axis=0), np.ptp(points_np, axis=0)
+    origins_np = lower + extent * rng.uniform(-0.2, 1.2, size=(3000, 3))
+    # Rays from the vertices along the axes meet boxes edge-on; the last ones are not rays at all.
+    on_surface = rng.integers(0, len(points_np), 600)
+    origins_np = np.concatenate([origins_np, points_np[on_surface], origins_np[:4]])
+    directions_np = rng.normal(size=origins_np.shape)
+    signs = np.where(np.arange(600) % 2, 1.0, -1.0)
+    directions_np[3000:3600] = np.eye(3)[np.arange(600) % 3] * signs[:, None]
+    directions_np[-4:] = [[np.nan] * 3, [0.0] * 3, [np.inf, 0.0, 0.0], [1.0, 0.0, np.nan]]
+    rays = points_to_warp(origins_np, device), points_to_warp(directions_np, device)
+
+    answers: list[tuple[np.ndarray, ...]] = []
+    n_rays = 10**10 if rebuild else 1
+    monkeypatch.setattr(od.ray, "packed_tree", lambda mesh, _n: packed_tree(mesh, n_rays))
+    for traced in (False, True):
+        monkeypatch.setattr(od.ray, "repays_packed_tree", lambda *_, traced=traced: traced)
+        _locations, distances, faces, weights = od.ray.first_hits(mesh_wp, *rays, max_t=max_t)
+        hits = od.ray.intersects_any(mesh_wp, *rays, max_t=max_t)
+        answers.append((distances.numpy(), faces.numpy(), weights.numpy(), hits.numpy()))
+    (t_np, face_np, weights_np, any_np), (t_rt, face_rt, weights_rt, any_rt) = answers
+    hit = face_np >= 0
+    assert np.array_equal(hit, face_rt >= 0)
+    assert np.array_equal(hit, any_np)
+    assert np.array_equal(hit, any_rt)
+    assert np.allclose(t_np[hit], t_rt[hit], rtol=1e-6, atol=1e-6)
+    # The weights go with the face, which only a tie leaves open.
+    same_face = hit & (face_np == face_rt)
+    assert np.allclose(weights_np[same_face], weights_rt[same_face], rtol=0.0, atol=1e-5)
+    assert not hit[-4:].any()
+    return hit
 
 
 def _upward_rays(mesh_tm: tm.Trimesh, n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -59,6 +99,59 @@ def _upward_rays(mesh_tm: tm.Trimesh, n: int, seed: int) -> tuple[np.ndarray, np
     ).astype(np.float32)
     directions_np = np.tile([0.0, 0.0, 1.0], (n, 1)).astype(np.float32)
     return origins_np, directions_np
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+@pytest.mark.parametrize("builder", [None, "sah", "median", "cubql"])
+@pytest.mark.parametrize("mesh_name", ["sphere_irregular", "saddle_graded", "unit_box"])
+def test_packed_tree_casts_as_warp(
+    request: pytest.FixtureRequest,
+    mesh_name: str,
+    builder: str | None,
+    rebuild: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Ordito against ordito: ``packed_tree``'s walks return ``wp.mesh_query_ray``'s hits.
+
+    Through ``first_hits`` and ``intersects_any``, over the tree of every builder Warp has, whose
+    node numberings differ, as it is and with its small subtrees rebuilt, and again after
+    the mesh has been refit to moved vertices. The weights are compared where both name one face;
+    two hit at one distance may be named either way. The library comparisons below carry the
+    oracles.
+    """
+    _mesh_tm, fixture_wp = request.getfixturevalue(mesh_name)
+    device = fixture_wp.device
+    if builder == "cubql" and (device.is_cpu or not wp.is_cubql_available()):
+        builder = None  # the CPU device has no cuBQL builder and takes its default
+    mesh_wp = wp.Mesh(
+        points=wp.clone(fixture_wp.points), indices=fixture_wp.indices, bvh_constructor=builder
+    )
+    hit = _assert_packed_tree_casts_as_warp(mesh_wp, monkeypatch, rebuild)
+    assert 0.05 < hit.mean() < 0.95  # both answers occur
+    capped = _assert_packed_tree_casts_as_warp(mesh_wp, monkeypatch, rebuild, max_t=0.1)
+    assert 0 < capped.sum() < hit.sum()
+    moved_np = mesh_wp.points.numpy() * [1.0, 0.5, 2.0] + [3.0, 0.0, -1.0]
+    mesh_wp.points = points_to_warp(moved_np, device)
+    assert 0.05 < _assert_packed_tree_casts_as_warp(mesh_wp, monkeypatch, rebuild).mean() < 0.95
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+@pytest.mark.parametrize("n_copies", [1, 3, 32, 200])
+def test_packed_tree_over_coincident_faces(
+    device: str, n_copies: int, rebuild: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: trees with no node to open, and leaves of many faces.
+
+    One face or three is a tree whose root is a leaf; 200 coincident faces share one Morton code,
+    so the CUDA builder splits them by index alone.
+    """
+    vertices_np = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.2], [0.0, 1.0, 0.4]])
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, np.tile([[0, 1, 2]], (n_copies, 1)), device)
+    mesh_wp = wp.Mesh(points=vertices_wp, indices=faces_wp)
+    hit = _assert_packed_tree_casts_as_warp(mesh_wp, monkeypatch, rebuild)
+    assert 0 < hit.sum() < hit.shape[0]
 
 
 def test_intersects_location_ascends_under_the_deterministic_setting(
