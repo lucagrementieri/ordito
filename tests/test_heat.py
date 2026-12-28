@@ -1220,7 +1220,7 @@ def _geodesic_distance_pymeshlab(mesh_tm: tm.Trimesh, sources: list[int]) -> np.
 @pytest.mark.parametrize("mesh_name", [*MESHES, "torus_irregular", "torus_irregular_holes"])
 @pytest.mark.parity("fast_marching_distance_meshlab", "pymeshlab")
 def test_fast_marching_distance_meshlab_matches_pymeshlab(
-    request: pytest.FixtureRequest, mesh_name: str, sources: str
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mesh_name: str, sources: str
 ) -> None:
     """
     Class A: MeshLab's geodesic front from one source or three, vertex for vertex.
@@ -1254,11 +1254,15 @@ def test_fast_marching_distance_meshlab_matches_pymeshlab(
     assert scale > (1.0 if len(chosen) == 1 else 0.5)  # non-vacuity: the reference propagated
     assert np.count_nonzero(distance_pml == 0.0) == len(chosen)  # every vertex reached
 
+    # On CUDA one source on a mesh this small runs on the host; the second round takes the device's
+    # own loop.
     sources_wp = wp.array(chosen, dtype=wp.int32, device=mesh_wp.device)
-    distance_wp = od.heat.fast_marching_distance(
-        mesh_wp.points, mesh_wp.indices, sources_wp, method="meshlab"
-    ).numpy()
-    assert np.allclose(distance_wp, distance_pml, rtol=0.0, atol=1e-5 * scale)
+    for host_max in (od.heat._ORDERED_FRONT_HOST_MAX, 0):  # pyright: ignore[reportPrivateUsage]
+        monkeypatch.setattr(od.heat, "_ORDERED_FRONT_HOST_MAX", host_max)
+        distance_wp = od.heat.fast_marching_distance(
+            mesh_wp.points, mesh_wp.indices, sources_wp, method="meshlab"
+        ).numpy()
+        assert np.allclose(distance_wp, distance_pml, rtol=0.0, atol=1e-5 * scale)
 
 
 @pytest.mark.parametrize("n_sources", [1, 3])
@@ -1284,6 +1288,7 @@ def test_fast_marching_distance_meshlab_is_independent_of_its_layout(
     sources_wp = wp.array(
         [0, n_vertices // 3, n_vertices // 2][:n_sources], dtype=wp.int32, device=mesh_wp.device
     )
+    monkeypatch.setattr(od.heat, "_ORDERED_FRONT_HOST_MAX", 0)  # keep one source on the device
     fields = []
     for lanes, blocks in ((32, 1 << 12), (1, 1 << 12), (32, 1), (8, 64)):
         monkeypatch.setattr(od.heat, "_ORDERED_FRONT_LANES", lanes)

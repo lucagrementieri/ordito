@@ -2629,9 +2629,9 @@
  },
  "benchmarks/test_heat.py::test_fast_marching_distance_meshlab[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 22,
-   "alloc": 8,
-   "memset": 2,
+   "launch": 14,
+   "alloc": 12,
+   "h2d": 1,
    "d2h": 3,
    "scan": 3,
    "sort": 2

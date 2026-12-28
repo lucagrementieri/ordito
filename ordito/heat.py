@@ -932,6 +932,13 @@ def _unfolding_front(
     several = sources.size > 1
     if sources.size == 0:
         return _launch.full(n_vertices, math.inf, dtype=wp.float64, device=device)
+    if wp.get_device(device).is_cuda and not several and n_vertices <= _ORDERED_FRONT_HOST_MAX:
+        labels = _unfolding_front(
+            _launch.clone(vertices, device="cpu"),
+            _launch.clone(faces, device="cpu"),
+            _launch.clone(sources, device="cpu"),
+        )
+        return _launch.clone(labels, device=device)
     n_labelled = n_vertices if several else 0
     blocks = min(n_vertices, _ORDERED_FRONT_BLOCKS)
     lanes = _ORDERED_FRONT_LANES
@@ -1171,6 +1178,11 @@ for _kernel in (
 ):
     kernel_array.declare_block_dims(_kernel, (_ORDERED_FRONT_LANES,))
 _ORDERED_FRONT_ROUNDS_PER_VERTEX = 64
+# Vertices up to which one CPU thread takes a CUDA mesh's front from one source: a step pops the few
+# vertices of a narrow front, less than its launches cost. Whole calls against the launched loop
+# (2026-12-28): 0.4x at 162-642 vertices, 0.4-0.7x at 2.5 k-5 k, 1.03x at 8 k (``bunny_decimated``);
+# from 16 sources 0.4-1.6x with no size that splits them, so several keep the device.
+_ORDERED_FRONT_HOST_MAX = 1 << 13
 # Rounds a replayed body of the ordered front's CUDA loop runs. Two against one, whole calls
 # (2026-11-09, byte-identical): one source 0.96-0.99x from ``sphere_small`` to bunny, sixteen
 # 0.98-1.00x; four 0.94-1.05x.
@@ -3007,6 +3019,10 @@ def _distance_from_heat(
     vertices, faces = mesh.vertices, mesh.faces
     device = vertices.device
     n_vertices = vertices.size
+    # Solved from zero. Declined (2026-12-28): Varadhan's ``-sqrt(t) log(heat)`` as the guess,
+    # within a few per cent of the distance. The Poisson solve ran 39 rounds from either on a 41 k
+    # sphere, 77 from either at 164 k, 117 -> 109 on ``bunny`` and 80 -> 76 from 16 sources: the
+    # residual the tolerance reads is not the smooth part the guess gets right.
     if phi is None:
         phi = _launch.zeros(n_vertices, dtype=wp.float64, device=device)
     cover = solver._cover  # pyright: ignore[reportPrivateUsage]
