@@ -51,6 +51,9 @@ from ordito.kernels.reduce import (
     load_coherent_vec4,
     minmax_vec3_chunk,
     thread_fence,
+    warp_ballot,
+    warp_lowest_lane,
+    warp_min,
 )
 
 wp.set_module_options({"enable_backward": False})
@@ -510,6 +513,216 @@ def closest_point_on_mesh(
     closest, distance, face, weights = closest_point_query_within_barycentric(
         mesh_id, p, bound, max_dist
     )
+    out_closest[i] = closest
+    out_distance[i] = distance
+    out_face[i] = face
+    if out_barycentric.shape[0] > 0:
+        out_barycentric[i] = weights
+
+
+# A tree over a mesh for a few searches, built in a tenth to a half of a ``wp.Mesh``'s time: the
+# faces in Hilbert order (``face_curve_keys``) cut into runs of ``RUN_FACES``, the runs into runs of
+# as many, and so on until one is left, each with its box. There is no hierarchy to build, only
+# boxes to take, and a node's ``RUN_FACES`` children lie side by side, so a warp tests them all at
+# once: ``closest_face_in_runs`` visits a few tens to a few hundred nodes where a thread's walk of
+# the binary tree visits thousands one after the other, and the longest of those held the launch.
+RUN_FACES = 32
+
+# A mesh of no more faces than this keeps its faces in index order: its runs' boxes overlap more,
+# and the keys, the sort and the box they need cost more than that.
+RUN_ORDER_FACES_FROM = 1 << 10
+
+# Levels of the tree over an ``int32``'s worth of faces, and one to spare.
+_RUN_LEVELS = 7
+RunLevels = wp.types.vector(length=_RUN_LEVELS, dtype=wp.int32)
+RunGaps = wp.types.vector(length=_RUN_LEVELS, dtype=wp.float32)
+
+
+@wp.func_native("return wp::closest_point_to_triangle(a, b, c, p);")
+def closest_point_weights(a: wp.vec3, b: wp.vec3, c: wp.vec3, p: wp.vec3) -> wp.vec2: ...
+
+
+@wp.func
+def face_run_levels(n_faces: wp.int32) -> tuple[RunLevels, RunLevels, wp.int32]:
+    # Each level's first box and its count, from the faces' runs up, and the last level: the first
+    # with no more boxes than a warp tests at once.
+    firsts = RunLevels()
+    counts = RunLevels()
+    level = wp.int32(0)
+    first = wp.int32(0)
+    count = (n_faces + RUN_FACES - 1) // RUN_FACES
+    counts[0] = count
+    while count > RUN_FACES:
+        first += count
+        count = (count + RUN_FACES - 1) // RUN_FACES
+        level += 1
+        firsts[level] = first
+        counts[level] = count
+    return firsts, counts, level
+
+
+@wp.kernel
+def face_run_boxes(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    tickets: wp.array[wp.int32],
+    out_lowers: wp.array[wp.vec3],
+    out_uppers: wp.array[wp.vec3],
+) -> None:
+    # The box of each run of faces, then of every run above it: the last of a node's children to
+    # draw its ticket (``tickets`` is zeroed) takes the box of them all and climbs on, as in
+    # ``winding_tree_nodes``.
+    k = wp.int32(wp.tid())
+    n_faces = faces.shape[0] // 3
+    firsts, counts, top = face_run_levels(n_faces)
+    lower = wp.vec3(FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT)
+    upper = -lower
+    for position in range(RUN_FACES * k, wp.min(RUN_FACES * (k + 1), n_faces)):
+        a, b, c = kernel_triangles.face_vertices(vertices, faces, ordered_item(order, position))
+        face_lower, face_upper = triangle_aabb(a, b, c)
+        lower = wp.min(lower, face_lower)
+        upper = wp.max(upper, face_upper)
+    level = wp.int32(0)
+    while True:
+        out_lowers[firsts[level] + k] = lower
+        out_uppers[firsts[level] + k] = upper
+        if level == top:
+            return
+        parent = k // RUN_FACES
+        n_children = wp.min(counts[level] - RUN_FACES * parent, RUN_FACES)
+        first_child = firsts[level] + RUN_FACES * parent
+        level += 1
+        thread_fence()
+        if wp.atomic_add(tickets, firsts[level] + parent, 1) != n_children - 1:
+            return
+        thread_fence()
+        for child in range(first_child, first_child + n_children):
+            lower = wp.min(lower, load_coherent_vec3(out_lowers, child))
+            upper = wp.max(upper, load_coherent_vec3(out_uppers, child))
+        k = parent
+
+
+@wp.func
+def run_gap_sq(
+    lowers: wp.array[wp.vec3], uppers: wp.array[wp.vec3], box: wp.int32, p: wp.vec3
+) -> wp.float32:
+    gap = wp.max(wp.max(lowers[box] - p, p - uppers[box]), wp.vec3(0.0, 0.0, 0.0))
+    return wp.length_sq(gap)
+
+
+@wp.func
+def warp_lane_of_min(value: wp.float32) -> tuple[wp.float32, wp.int32]:
+    # The least of a whole warp's values, none negative, and the lowest lane that has it, to every
+    # lane: such ``float32``s order as their bits do.
+    bits = wp.cast(value, wp.int32)
+    least = warp_min(bits)
+    return wp.cast(least, wp.float32), warp_lowest_lane(
+        warp_ballot(-1, wp.where(bits == least, 1, 0))
+    )
+
+
+@wp.func
+def weighted_corner_sum(a: wp.vec3, b: wp.vec3, c: wp.vec3, w: wp.vec2) -> wp.vec3:
+    # ``mesh_eval_position``'s sum.
+    return w[0] * a + w[1] * b + (wp.float32(1.0) - w[0] - w[1]) * c
+
+
+@wp.func
+def closest_face_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lane: wp.int32,
+    p: wp.vec3,
+    max_dist: wp.float32,
+) -> wp.int32:
+    # The face nearest ``p`` and nearer than ``max_dist``, or -1, to every lane of a whole warp that
+    # calls it for one ``p`` (CUDA only). Depth first, the nearest box of a node first: a lane
+    # holds the squared gap from ``p`` to its own child of every node on the path (infinite once
+    # visited), so the path is all the stack there is. Of faces at one distance the first visited
+    # stands, the same one every run.
+    n_faces = faces.shape[0] // 3
+    firsts, counts, top = face_run_levels(n_faces)
+    gaps = RunGaps()
+    nodes = RunLevels()
+    best = max_dist * max_dist
+    winner = wp.int32(-1)
+    level = top + 0
+    node = wp.int32(0)
+    gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+    # A query that is not a number is near nothing; every box's gap to it would read zero.
+    if lane < counts[level] and wp.isfinite(p):
+        gap = run_gap_sq(lowers, uppers, firsts[level] + lane, p)
+    while True:
+        nearest, nearest_lane = warp_lane_of_min(gap)
+        if not nearest < best:
+            level += 1
+            if level > top:
+                break
+            gap = gaps[level]
+            node = nodes[level]
+            continue
+        if lane == nearest_lane:
+            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+        child = RUN_FACES * node + nearest_lane
+        slot = RUN_FACES * child + lane
+        if level == 0:
+            distance_sq = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+            if slot < n_faces:
+                a, b, c = kernel_triangles.face_vertices(vertices, faces, ordered_item(order, slot))
+                w = closest_point_weights(a, b, c, p)
+                distance_sq = wp.length_sq(weighted_corner_sum(a, b, c, w) - p)
+            nearest, nearest_lane = warp_lane_of_min(distance_sq)
+            if nearest < best:
+                best = nearest
+                winner = RUN_FACES * child + nearest_lane
+        else:
+            gaps[level] = gap
+            nodes[level] = node
+            level -= 1
+            node = child
+            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+            if slot < counts[level]:
+                gap = run_gap_sq(lowers, uppers, firsts[level] + slot, p)
+    if winner < 0:
+        return winner
+    return ordered_item(order, winner)
+
+
+@wp.kernel
+def closest_point_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    out_closest: wp.array[wp.vec3],
+    out_distance: wp.array[wp.float32],
+    out_face: wp.array[wp.int32],
+    out_barycentric: wp.array[wp.vec3],
+) -> None:
+    # ``closest_point_on_mesh`` over ``face_run_boxes``' tree, a warp a point (CUDA only).
+    tid = wp.int32(wp.tid())
+    lane = tid % RUN_FACES
+    i = tid // RUN_FACES
+    p = points[i]
+    face = closest_face_in_runs(vertices, faces, order, lowers, uppers, lane, p, max_dist)
+    if lane != 0:
+        return
+    closest = p
+    distance = max_dist
+    weights = wp.vec3(0.0, 0.0, 0.0)
+    if face >= 0:
+        a, b, c = kernel_triangles.face_vertices(vertices, faces, face)
+        w = closest_point_weights(a, b, c, p)
+        closest = weighted_corner_sum(a, b, c, w)
+        distance = wp.length(p - closest)
+        weights = wp.vec3(w[0], w[1], wp.float32(1.0) - w[0] - w[1])
     out_closest[i] = closest
     out_distance[i] = distance
     out_face[i] = face
@@ -1729,7 +1942,7 @@ WINDING_NUMBER_TILED = RegisterBlockedTable(
 #   ``atan2`` was 0.81x.
 # - **The 14-DOP test is 1.24-1.25x over the box alone**; leaf size is flat from 4 to 32 faces (32
 #   stores the fewest cap edges); a 128-lane block is 1.23x over 32 lanes; Morton-sorting the
-#   queries is 1.04-1.08x and not done. **The faces are in Hilbert order** (``winding_face_keys``):
+#   queries is 1.04-1.08x and not done. **The faces are in Hilbert order** (``face_curve_keys``):
 #   against Morton, build and walk, 1.14 / 1.24x on ``bunny`` (10 k / 100 k queries), 1.19 / 1.35x
 #   on ``dragon``, 1.21 / 1.44x on ``happy_buddha``, and the worst error against a float64 sum fell
 #   from 3.9e-5 to 6.9e-6 (shorter patch boundaries, fewer caps a query). Taking
@@ -1791,7 +2004,7 @@ def diagonal_slabs(p: wp.vec3) -> wp.vec4:
 
 
 @wp.kernel
-def winding_face_keys(
+def face_curve_keys(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     corners: wp.array[wp.float32],

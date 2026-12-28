@@ -441,6 +441,72 @@ def test_closest_point_on_mesh_seeded_is_the_unseeded_answer(
         assert np.array_equal(seeded, expected)
 
 
+@pytest.mark.parametrize("max_dist", [None, 0.2])
+@pytest.mark.parametrize("n_faces", [1, 31, 32, 33, 1023, 1024, 1025, 32769])
+def test_closest_point_in_runs_matches_igl(
+    device: str, monkeypatch: pytest.MonkeyPatch, n_faces: int, max_dist: float | None
+) -> None:
+    """
+    Class A: distances against igl's AABB tree, at the face counts where the run tree changes shape.
+
+    A run is 32 faces and a level 32 runs, a mesh below 1 024 faces keeps its own order, and
+    32 769 faces have a third level. A lost child, a level's wrong first box or a box missing a face
+    leaves some query with a farther face. The CPU answers from a ``wp.Mesh``.
+    """
+    vertices, all_faces = od.creation.icosphere(6, device=device)
+    # Every other face is a neighbour's, and the runs of the smaller counts are far apart.
+    order_np = np.random.default_rng(5).permutation(all_faces.size // 3)[:n_faces]
+    faces_np = all_faces.numpy().reshape(-1, 3)[order_np]
+    vertices_np = vertices.numpy() * np.array([1.0, 0.6, 0.3], dtype=np.float32)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    rng = np.random.default_rng(6)
+    # Far points, and the first faces' centroids, each of which only its own face is at.
+    points_np = np.concatenate(
+        [rng.normal(scale=0.8, size=(300, 3)), vertices_np[faces_np[:4096]].mean(axis=1)]
+    ).astype(np.float32)
+    points_wp = points_to_warp(points_np, device)
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("a few queries build no wp.Mesh")
+
+    if wp.get_device(device).is_cuda:
+        monkeypatch.setattr(wp, "Mesh", refuse)
+    closest, distance, face, weights = od.proximity.closest_point_on_mesh(
+        vertices_wp, faces_wp, points_wp, max_dist=max_dist, return_barycentric=True
+    )
+    squared_igl, _, _ = igl.point_mesh_squared_distance(
+        points_np.astype(np.float64), vertices_np.astype(np.float64), faces_np
+    )
+    distance_igl = np.sqrt(squared_igl)
+    found = face.numpy() >= 0
+    limit = math.inf if max_dist is None else max_dist
+    assert np.array_equal(found, distance_igl < limit)
+    assert found.any()
+    assert max_dist is None or not found.all()
+    assert np.allclose(distance.numpy()[found], distance_igl[found], rtol=1e-5, atol=1e-5)
+    assert np.all(distance.numpy()[~found] == limit)
+    corners_np = vertices_np[faces_np[face.numpy()[found]]]
+    rebuilt_np = np.einsum("ij,ijk->ik", weights.numpy()[found], corners_np)
+    assert np.allclose(rebuilt_np, closest.numpy()[found], rtol=1e-5, atol=1e-5)
+    assert np.allclose(closest.numpy()[~found], points_np[~found])
+
+
+@pytest.mark.parametrize("supplied", [False, True])
+def test_closest_point_on_mesh_of_a_point_that_is_not_finite(device: str, supplied: bool) -> None:
+    """Not a library comparison: a NaN or infinite query is a miss, with and without a tree."""
+    vertices, faces = od.creation.icosphere(3, device=device)
+    nan, inf = math.nan, math.inf
+    points = wp.array(
+        [[nan, 0.0, 0.0], [nan, nan, nan], [inf, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        dtype=wp.vec3,
+        device=device,
+    )
+    mesh = wp.Mesh(points=vertices, indices=faces) if supplied else None
+    _, distance, face = od.proximity.closest_point_on_mesh(vertices, faces, points, mesh=mesh)
+    assert np.array_equal(face.numpy() < 0, [True, True, True, False])
+    assert np.all(np.isinf(distance.numpy()[:3]))
+
+
 @pytest.mark.parametrize("ordered", [False, True], ids=["index", "ordered"])
 def test_closest_face_seeds_are_each_runs_first_answer(
     saddle_graded: tuple[tm.Trimesh, wp.Mesh],
@@ -1866,12 +1932,12 @@ def test_supplied_mesh_gives_the_same_answer(
     request: pytest.FixtureRequest, mesh_name: str
 ) -> None:
     """
-    ``mesh=`` is an optimization, so its only correctness obligation is to change nothing.
+    Ordito against ordito: ``mesh=`` is an optimization, so it changes no distance.
 
-    Asserted **exactly**, not approximately: both paths query the same BVH over the same buffers,
-    so the results must be bit-identical, and a tolerance here would hide a mesh built over the
-    wrong geometry. Covers both queries and both of ``signed_distance_on_mesh``'s parity settings
-    that accept a mesh at all.
+    ``signed_distance_on_mesh`` queries the same BVH over the same buffers either way, so there the
+    two are asserted bit for bit. A few closest points are searched without a ``wp.Mesh`` on CUDA,
+    in another tree, so of several faces equally near the two calls may name different ones: the
+    distances agree to rounding and each face is at its distance.
     """
     _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     rng = np.random.default_rng(21)
@@ -1882,8 +1948,10 @@ def test_supplied_mesh_gives_the_same_answer(
     supplied = od.proximity.closest_point_on_mesh(
         mesh_wp.points, mesh_wp.indices, points_wp, mesh=prebuilt_wp
     )
-    for from_rebuild, from_supplied in zip(rebuilt, supplied, strict=True):
-        assert np.array_equal(from_rebuild.numpy(), from_supplied.numpy())
+    assert np.allclose(rebuilt[1].numpy(), supplied[1].numpy(), rtol=1e-6, atol=1e-6)
+    for closest, distance, _faces in (rebuilt, supplied):
+        offsets_np = np.linalg.norm(closest.numpy() - points_wp.numpy(), axis=1)
+        assert np.allclose(offsets_np, distance.numpy(), rtol=1e-6, atol=1e-6)
 
     assert np.array_equal(
         od.proximity.signed_distance_on_mesh(mesh_wp.points, mesh_wp.indices, points_wp).numpy(),

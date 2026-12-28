@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `proximity.closest_point_on_mesh` without `mesh=` takes a seventh to three quarters of the time on
+  a CUDA device for up to a few tens of thousands of points, or one to four faces of a large mesh.
+  The distances are the same to `float32` rounding; of several faces equally near a point, such as
+  those around a vertex, it may now report another than a call with `mesh=` does.
 - `remesh.subdivide_smooth` takes a twentieth to half of the time on a CUDA device, with the same
   mesh.
 - `holes.fill_smooth(method="meshlib")` and `refill_region(method="meshlib")` take four fifths to

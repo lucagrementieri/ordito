@@ -993,6 +993,7 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The winding tree's merge tickets: each parent's arrival count, cleared by its second arrival,
     # so the zeroed cursors ``fill_cap_edges`` takes next can be lent for them.
     ("proximity", "winding_tree_nodes"): frozenset({"tickets"}),
+    ("proximity", "face_run_boxes"): frozenset({"tickets"}),
     ("grouping", "hash_insert"): frozenset({"slot_counts"}),
     # The deterministic orientation's Boruvka rounds (``face_flip_mask``, ``face_orientation_bits``)
     # carry their forest across launches: ``parents`` is the component forest each round hooks and

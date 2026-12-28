@@ -950,6 +950,11 @@ the helper or site named before building anything similar.
   Filter a `float64` decision in `float32` first: it was 85 of 100 µs a sub-round. A greedy
   matching needs no bids: an edge that is the first open one of both its faces is in the serial
   answer, and scattered costs finish in 3-4 rounds (`kernels/remesh.pair_quads`, 114 -> 0.03 ms).
+- **A few searches of a mesh with no tree yet build no `wp.Mesh`**: faces in Hilbert order, boxes over
+  runs of 32, of 32 runs, ..., and a warp a query testing a node's 32 children at once
+  (`kernels/proximity.closest_face_in_runs`; `closest_point_on_mesh` 0.13-0.8x, `lucy` 58 -> 7.4 ms).
+  The build is a sixth of `wp.Mesh`'s and the walk 5-7x shorter for far queries; thousands of near ones
+  a mesh this shape wastes the lanes of. Try it wherever few long walks hold a launch.
 - **A costly walk that few of a launch's items take is launched over those items**, by an index they
   already have (a vertex's least halfedge) before a compaction (`kernels/remesh.distribute_tangents`,
   a halfedge -> a vertex: 7.9 -> 1.5 ms).

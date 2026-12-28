@@ -7006,8 +7006,10 @@
  },
  "benchmarks/test_proximity.py::test_closest_point_on_mesh[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 1,
-   "alloc": 3
+   "launch": 4,
+   "alloc": 7,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_proximity.py::test_containing_faces_2d[ordito-cuda-lattice240]": {

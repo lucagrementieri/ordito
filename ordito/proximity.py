@@ -165,8 +165,8 @@ def closest_point_on_mesh(
     """
     For each query point, find the closest point on any triangle of the mesh.
 
-    Uses ``wp.mesh_query_point_no_sign`` via ``wp.Mesh``. Distances are unsigned
-    Euclidean lengths in ``float32``.
+    Distances are unsigned Euclidean lengths in ``float32``. Where several faces are equally near,
+    as around the vertex a point is nearest to, any one of them is reported.
 
     Parameters
     ----------
@@ -174,7 +174,7 @@ def closest_point_on_mesh(
         ``(n_vertices,)`` mesh vertex positions.
     faces
         ``(3 * n_faces,)`` flat triangle index array.
-        The internally built ``wp.Mesh`` aliases these buffers rather than copying them;
+        A ``wp.Mesh`` built internally aliases these buffers rather than copying them;
         do not mutate them for the duration of the call.
     points
         ``(m,)`` query positions in space.
@@ -185,9 +185,10 @@ def closest_point_on_mesh(
         diagonal of the box enclosing the mesh and the query points.
     mesh
         A ``wp.Mesh`` already built over ``vertices`` and ``faces``, to spare the clone and BVH
-        build this otherwise pays on every call. Purely an optimization: the answer is identical
-        either way, and it is not checked against ``vertices`` / ``faces`` -- passing a mesh over
-        *different* geometry silently answers for that geometry, since only ``mesh`` is queried.
+        build this otherwise pays on every call. Purely an optimization: the distances are the same
+        up to rounding either way, though of equally near faces another may be reported. It is not
+        checked against ``vertices`` / ``faces`` -- passing a mesh over *different* geometry
+        silently answers for that geometry, since only ``mesh`` is queried.
         [`Trimesh.warp_mesh`][ordito.mesh.Trimesh.warp_mesh] is a cached property and is what to
         pass.
     return_barycentric
@@ -273,6 +274,8 @@ def closest_point_on_mesh(
             return out_closest, out_distance, out_face, out_weights
         return out_closest, out_distance, out_face
 
+    if mesh is None and _searches_face_runs(m, n_faces, device):
+        return _closest_point_in_runs(vertices, faces, points, max_dist, return_barycentric)
     # The order is chosen before the mesh is built, so the read it may take waits on no build.
     order, spread = search_order_and_spread(points, n_faces)
     if mesh is None:
@@ -308,6 +311,115 @@ def closest_point_on_mesh(
     if out_weights is not None:
         return out_closest, out_distance, out_face, out_weights
     return out_closest, out_distance, out_face
+
+
+# The most queries of a mesh with no tree yet that search ``kernels/proximity.face_run_boxes``' tree
+# on CUDA rather than build a ``wp.Mesh``: this many, or one to so many faces.
+#
+# 2026-12-28, RTX 5090, the call new/old by the query count (1, 10 000, 100 000, 1 M), queries a
+# tenth of the diagonal off the surface: 5 k faces 0.63, 0.33, 0.20, 0.43x, 82 k 0.51, 0.22 (5.2 ->
+# 1.1 ms), 0.19, 0.16x, ``dragon`` 0.21, 0.21, 0.39, 0.79x, ``lucy`` 0.14, 0.13 (58 -> 7.4 ms),
+# 0.18, 0.52x. Queries 1e-3 of the diagonal off, whose walks are short in either tree: 0.61, 0.66,
+# 1.5, 6.3x at 5 k faces, 0.69, 0.79, 1.5, 5.1x at 82 k, 0.26, 0.25, 0.53, 2.2x on ``dragon``, 0.14,
+# 0.14, 0.18, 0.49x on ``lucy``. The gate is where the second kind stops gaining; the first goes on
+# gaining past it, but nothing here knows which kind it was handed.
+_FACE_RUNS_QUERIES = 1 << 15
+_FACE_RUNS_FACES_PER_QUERY = 4
+
+
+def _searches_face_runs(n_queries: int, n_faces: int, device: wp.DeviceLike) -> bool:
+    """Whether ``n_queries`` closest-face searches repay face runs, not a ``wp.Mesh``."""
+    few = max(_FACE_RUNS_QUERIES, n_faces // _FACE_RUNS_FACES_PER_QUERY)
+    return n_queries <= few and wp.get_device(device).is_cuda
+
+
+def _closest_point_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    points: wp.array[wp.vec3],
+    max_dist: float | None,
+    return_barycentric: bool,
+) -> (
+    tuple[wp.array[wp.vec3], wp.array[wp.float32], wp.array[wp.int32]]
+    | tuple[wp.array[wp.vec3], wp.array[wp.float32], wp.array[wp.int32], wp.array[wp.vec3]]
+):
+    """``closest_point_on_mesh`` without a ``wp.Mesh``."""
+    device = vertices.device
+    m = points.size
+    order, lowers, uppers = _face_runs(vertices, faces)
+    out_closest = _launch.empty(m, dtype=wp.vec3, device=device)
+    out_distance = _launch.empty(m, dtype=wp.float32, device=device)
+    out_face = _launch.empty(m, dtype=wp.int32, device=device)
+    out_weights = _launch.empty(m, dtype=wp.vec3, device=device) if return_barycentric else None
+    _launch.launch(
+        kernel_proximity.closest_point_in_runs,
+        dim=m * kernel_proximity.RUN_FACES,
+        inputs=[
+            vertices,
+            faces,
+            order,
+            lowers,
+            uppers,
+            points,
+            wp.float32(math.inf if max_dist is None else max_dist),
+            out_closest,
+            out_distance,
+            out_face,
+            out_weights,
+        ],
+        device=device,
+    )
+    if out_weights is not None:
+        return out_closest, out_distance, out_face, out_weights
+    return out_closest, out_distance, out_face
+
+
+def _face_runs(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
+) -> tuple[wp.array[wp.int32] | None, wp.array[wp.vec3], wp.array[wp.vec3]]:
+    """
+    ``kernels/proximity.closest_face_in_runs``' tree: the faces' order and its boxes' corners.
+
+    The order is ``None`` for a mesh small enough to keep its own.
+    """
+    device = faces.device
+    n_faces = faces.size // 3
+    order = None
+    if n_faces >= kernel_proximity.RUN_ORDER_FACES_FROM:
+        keys, order = _launch.sort_buffers(n_faces, wp.int32, device)
+        _launch.launch(
+            kernel_proximity.face_curve_keys,
+            dim=n_faces,
+            inputs=[vertices, faces, _corners_box(vertices), keys, order],
+            device=device,
+        )
+        _launch.radix_sort_pairs(keys, order, count=n_faces, end_bit=30)
+    n_runs = -(-n_faces // kernel_proximity.RUN_FACES)
+    n_boxes = n_runs
+    while n_runs > kernel_proximity.RUN_FACES:
+        n_runs = -(-n_runs // kernel_proximity.RUN_FACES)
+        n_boxes += n_runs
+    lowers, uppers = _launch.carve(wp.vec3, [n_boxes, n_boxes], device)
+    _launch.launch(
+        kernel_proximity.face_run_boxes,
+        dim=-(-n_faces // kernel_proximity.RUN_FACES),
+        inputs=[vertices, faces, order, _launch.zeros(n_boxes, dtype=wp.int32, device=device)],
+        outputs=[lowers, uppers],
+        device=device,
+    )
+    return order, lowers, uppers
+
+
+def _corners_box(vertices: wp.array[wp.vec3]) -> wp.array[wp.float32]:
+    """``[lower, -upper]`` of the vertices, left on the device."""
+    corners = _launch.full(6, math.inf, dtype=wp.float32, device=vertices.device)
+    _launch.launch(
+        kernel_reduce.minmax_vec3_chunked,
+        dim=kernel_reduce.chunks_1d(vertices.size),
+        inputs=[vertices, corners],
+        device=vertices.device,
+    )
+    return corners
 
 
 def closest_point_on_edges(
@@ -1463,13 +1575,7 @@ def _winding_number_tree(
     n_leaves = 1 << depth
     n_nodes = 2 * n_leaves
 
-    corners_box = _launch.full(6, math.inf, dtype=wp.float32, device=device)
-    _launch.launch(
-        kernel_reduce.minmax_vec3_chunked,
-        dim=kernel_reduce.chunks_1d(vertices.size),
-        inputs=[vertices, corners_box],
-        device=device,
-    )
+    corners_box = _corners_box(vertices)
     # The halfedge pairing first: the scratch it frees on return goes back to the memory pool,
     # where the tables below take it up again. Allocated after it, the tables would grow the pool,
     # and the readback below, which synchronizes, would hand that scratch back to the driver.
@@ -1497,7 +1603,7 @@ def _winding_number_tree(
     )
     perimeter, fill = _launch.carve(wp.int32, [n_nodes, n_nodes], device, zeroed=True)
     _launch.launch(
-        kernel_proximity.winding_face_keys,
+        kernel_proximity.face_curve_keys,
         dim=n_faces,
         inputs=[vertices, faces, corners_box, keys, order],
         device=device,
