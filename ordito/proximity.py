@@ -625,6 +625,8 @@ def mesh_to_mesh_distance(
             faces_b,
             margin=margin * (1.0 + 1e-4),
             target_share=CROP_SHARE if mesh_b is None else _CROP_SHARE_WITH_TREE,
+            # On the CPU the lattice saves the walk no more than it costs (0.98-1.2x).
+            lattice=mesh_b is None and wp.get_device(device).is_cuda,
         )
         # ``None`` is a caller's bound below the answer: the walk's to report.
         if crop is not None:

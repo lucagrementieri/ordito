@@ -990,8 +990,12 @@ the helper or site named before building anything similar.
   queries to the exhaustive pass; a vertex no face names is outside the tree. Size-gated.
 - **A closest pair over two meshes is one box-gap walk a query face, near child first**, against a
   limit all threads share, behind a `float32` certificate (`kernels/proximity.nearest_face_pairs`,
-  0.01-0.9x), the meshes first cropped to each other's box past a million faces
-  (`_common.crop_to_overlap`).
+  0.01-0.9x).
+- **Two large meshes are cropped to the faces near each other before a tree is built**
+  (`_common.crop_to_overlap`, past a million faces): each marks a byte a cell of a lattice its face
+  boxes cover, and a face stays where the other marked a cell (mesh crossing on `lucy` 54 -> 7 ms;
+  the tree over all its faces was 31 of them, and a tree handed in still gains, 19 -> 6). Look for
+  it wherever a tree is built to find pairs that touch.
 - **A limit other blocks lower is read from L2** (`reduce.load_coherent_float`): a plain load keeps
   the SM's stale L1 line, and a walk that never saw the limit fall took up to 94x.
 - An exact maximum over a box query prunes the candidates that cannot raise it (`kernels/polyline.ec_tree_ear_cost`).

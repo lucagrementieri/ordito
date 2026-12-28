@@ -519,8 +519,8 @@ def test_mesh_collision_pairs(bench_case: BenchCase, offset_fraction: float, set
     immediately when there is nothing to find, then pays for the pairs when there is. So the ratio
     here is a question about *early exit*, not about the narrow phase. From
     ``intersection._CROP_FROM_FACES`` faces in all (past this row's size cap: ``--no-size-caps``)
-    ordito first drops the faces outside the overlap of the two boxes, and the ``grazing`` row falls
-    to the cost of finding that there is none.
+    ordito first drops the faces near none of the other mesh's, and the ``grazing`` row falls to the
+    cost of finding that there is none.
     """
     skip_larger_than(bench_case, "bunny", "broad phase allocates 16 candidate slots per triangle")
     if bench_case.kind == "pyvista" and setup == "amortized":

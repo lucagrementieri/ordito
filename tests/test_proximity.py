@@ -1134,10 +1134,11 @@ def test_mesh_to_mesh_distance_on_a_deep_bvh_with_a_crowded_leaf(device: str) ->
     assert face_b == winner
 
 
+@pytest.mark.parametrize("lattice", [False, True], ids=["boxes", "lattice"])
 @pytest.mark.parametrize("prebuilt", [False, True], ids=["arrays", "prebuilt"])
 @pytest.mark.parametrize("shift", [0.7, 1.3], ids=["crossing", "apart"])
 def test_mesh_to_mesh_distance_of_cropped_meshes_matches(
-    device: str, shift: float, prebuilt: bool, monkeypatch: pytest.MonkeyPatch
+    device: str, shift: float, prebuilt: bool, lattice: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Ordito against ordito: cropping two large meshes to their overlap leaves the answer alone.
@@ -1145,8 +1146,13 @@ def test_mesh_to_mesh_distance_of_cropped_meshes_matches(
     The library comparisons run below the size at which the faces far from the other mesh's box are
     dropped, so here that size is lowered to zero. The kept faces are renumbered, so ``face_a`` is
     what a lost index map would change. Where the meshes cross, ``face_a`` is also held against the
-    lowest face [`collision_masks`][ordito.intersection.collision_masks] flags.
+    lowest face [`collision_masks`][ordito.intersection.collision_masks] flags. ``lattice`` lowers
+    the gates of the lattice of covered cells too, which a call on CUDA with no tree takes.
     """
+    if lattice:
+        monkeypatch.setattr(_common, "_OVERLAP_CELLS_FROM_FACES", 0)
+        monkeypatch.setattr(_common, "_OVERLAP_CELLS_FROM_FACES_EACH", 0)
+        monkeypatch.setattr(_common, "_OVERLAP_CELLS_MIN", 1)
     first_tm = tm.creation.icosphere(subdivisions=4, radius=1.0)
     first_tm.apply_transform(tm.transformations.rotation_matrix(0.3, [1.0, 2.0, 3.0]))
     second_tm = first_tm.copy()

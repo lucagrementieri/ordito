@@ -68,8 +68,8 @@ _CAP_PLANAR_TOLERANCE = 1e-5
 # scan are all ``int32``.
 _MAX_CANDIDATE_SLOTS = 2**31 - 1
 
-# Faces in the two meshes together from which the broad phase first drops those outside the overlap
-# of the meshes' boxes.
+# Faces in the two meshes together from which the broad phase first drops those near none of the
+# other mesh's.
 _CROP_FROM_FACES = 1 << 20
 
 
@@ -1369,10 +1369,10 @@ def _candidate_face_pairs(
     other mesh. A prebuilt ``mesh_a`` / ``mesh_b`` is used when it is the side that supplies the
     BVH, and built otherwise.
 
-    Two large meshes that overlap in part are first cropped to the faces in the overlap of their
-    boxes (``_common.crop_to_overlap``): ``query_faces`` / ``target_faces`` then list those faces
-    alone and ``query_index`` / ``target_index`` say which of the caller's faces they are, ``None``
-    for a mesh left whole.
+    Two large meshes are first cropped to the faces near one of the other mesh's
+    (``_common.crop_to_overlap``), so a tree is built over those and walked for those:
+    ``query_faces`` / ``target_faces`` then list those faces alone and ``query_index`` /
+    ``target_index`` say which of the caller's faces they are, ``None`` for a mesh left whole.
 
     Raises
     ------

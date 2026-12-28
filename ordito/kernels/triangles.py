@@ -1345,32 +1345,128 @@ def face_aabb_bounds(
     write_face_aabb(vertices, faces, f, out_lower, out_upper)
 
 
+# Most lattice cells a face's box may cover in ``mark_face_cells``; a larger face turns the lattice
+# off for the call.
+FACE_CELLS_MAX = 4096
+
+
+@wp.struct
+class OverlapCells:
+    """The two meshes ``mark_face_cells`` and ``flag_faces_near_cells`` read, and their lattice."""
+
+    vertices_a: wp.array[wp.vec3]
+    faces_a: wp.array[wp.int32]
+    vertices_b: wp.array[wp.vec3]
+    faces_b: wp.array[wp.int32]
+    # The box a face of each mesh has to meet to be near the other mesh.
+    lower_a: wp.vec3
+    upper_a: wp.vec3
+    lower_b: wp.vec3
+    upper_b: wp.vec3
+    # The lattice: its corner, the cells per unit length and the cells along each axis.
+    origin: wp.vec3
+    inverse_size: wp.vec3
+    shape: wp.vec3i
+    # How near counts as meeting, added to the box of the face that is asked about.
+    margin: wp.float32
+
+
+@wp.func
+def overlap_face_box(pair: OverlapCells, t: wp.int32) -> tuple[wp.vec3, wp.vec3, wp.int32, wp.bool]:
+    # The box of face ``t`` (mesh a's faces first, then mesh b's), its mesh, and whether the box
+    # meets the mesh's test box. The comparisons are a tree walk's own (``predicates.aabbs_meet``)
+    # over the corners it compares, so with the other mesh's box as the test box no pair of faces
+    # whose boxes meet is lost.
+    n_a = pair.faces_a.shape[0] // 3
+    if t < n_a:
+        a, b, c = face_vertices(pair.vertices_a, pair.faces_a, t)
+        lower, upper = triangle_aabb(a, b, c)
+        return lower, upper, wp.int32(0), aabbs_meet(lower, upper, pair.lower_a, pair.upper_a)
+    a, b, c = face_vertices(pair.vertices_b, pair.faces_b, t - n_a)
+    lower, upper = triangle_aabb(a, b, c)
+    return lower, upper, wp.int32(1), aabbs_meet(lower, upper, pair.lower_b, pair.upper_b)
+
+
 @wp.kernel
-def flag_faces_near_box(
-    vertices_a: wp.array[wp.vec3],
-    faces_a: wp.array[wp.int32],
-    lower_a: wp.vec3,
-    upper_a: wp.vec3,
-    vertices_b: wp.array[wp.vec3],
-    faces_b: wp.array[wp.int32],
-    lower_b: wp.vec3,
-    upper_b: wp.vec3,
+def flag_faces_near_box(pair: OverlapCells, out_flags: wp.array[wp.int32]) -> None:
+    # 1 for every face whose box meets its mesh's test box, for a call with no lattice.
+    # A mesh a branch rather than ``overlap_face_box``, whose merged results cost the CPU 1.1x.
+    t = wp.int32(wp.tid())
+    n_a = pair.faces_a.shape[0] // 3
+    if t < n_a:
+        a, b, c = face_vertices(pair.vertices_a, pair.faces_a, t)
+        lower, upper = triangle_aabb(a, b, c)
+        out_flags[t] = wp.int32(aabbs_meet(lower, upper, pair.lower_a, pair.upper_a))
+    else:
+        a, b, c = face_vertices(pair.vertices_b, pair.faces_b, t - n_a)
+        lower, upper = triangle_aabb(a, b, c)
+        out_flags[t] = wp.int32(aabbs_meet(lower, upper, pair.lower_b, pair.upper_b))
+
+
+@wp.func
+def overlap_cell(pair: OverlapCells, p: wp.vec3) -> wp.vec3i:
+    # The lattice cell of ``p``, clamped into the lattice. Every step is monotone in each coordinate
+    # whatever its rounding, so two boxes sharing a point cover a common cell.
+    cell = wp.cw_mul(p - pair.origin, pair.inverse_size)
+    return wp.vec3i(
+        wp.int32(wp.clamp(cell[0], 0.0, wp.float32(pair.shape[0] - 1))),
+        wp.int32(wp.clamp(cell[1], 0.0, wp.float32(pair.shape[1] - 1))),
+        wp.int32(wp.clamp(cell[2], 0.0, wp.float32(pair.shape[2] - 1))),
+    )
+
+
+@wp.kernel
+def mark_face_cells(
+    pair: OverlapCells, first: wp.int32, cells: wp.array2d[wp.uint8], oversized: wp.array[wp.int32]
+) -> None:
+    # In place: 1 in row ``mesh`` of ``cells`` for every lattice cell the box of a face near the
+    # other mesh covers. A box covering too many, or not finite, sets ``oversized`` instead. Faces
+    # from ``first`` on; every store of a cell is the same byte, so none is atomic.
+    lower, upper, mesh, near = overlap_face_box(pair, first + wp.int32(wp.tid()))
+    if not near:
+        return
+    low = overlap_cell(pair, lower)
+    high = overlap_cell(pair, upper)
+    n_covered = (high[0] - low[0] + 1) * (high[1] - low[1] + 1)
+    if (
+        n_covered > FACE_CELLS_MAX
+        or n_covered * (high[2] - low[2] + 1) > FACE_CELLS_MAX
+        or not (wp.isfinite(lower) and wp.isfinite(upper))
+    ):
+        oversized[0] = 1
+        return
+    for i in range(low[0], high[0] + 1):
+        for j in range(low[1], high[1] + 1):
+            row = (i * pair.shape[1] + j) * pair.shape[2]
+            for k in range(low[2], high[2] + 1):
+                if cells[mesh, row + k] == wp.uint8(0):
+                    cells[mesh, row + k] = wp.uint8(1)
+
+
+@wp.kernel
+def flag_faces_near_cells(
+    pair: OverlapCells,
+    cells: wp.array2d[wp.uint8],
+    oversized: wp.array[wp.int32],
     out_flags: wp.array[wp.int32],
 ) -> None:
-    # 1 for every face whose box meets its mesh's test box, mesh a's faces first, then mesh b's
-    # (``faces_b`` is ``None`` when only a's are asked for). The comparisons are a tree walk's own
-    # (``predicates.aabbs_meet``) over the corners it compares, so with the other mesh's box as the
-    # test box no pair of faces whose boxes meet is lost.
+    # 1 for every face whose box, grown by the margin, covers a cell the other mesh marked; for
+    # every face near the other mesh's box when a face was ``oversized``.
     t = wp.int32(wp.tid())
-    n_a = faces_a.shape[0] // 3
-    if t < n_a:
-        a, b, c = face_vertices(vertices_a, faces_a, t)
-        lower, upper = triangle_aabb(a, b, c)
-        out_flags[t] = wp.int32(aabbs_meet(lower, upper, lower_a, upper_a))
-    else:
-        a, b, c = face_vertices(vertices_b, faces_b, t - n_a)
-        lower, upper = triangle_aabb(a, b, c)
-        out_flags[t] = wp.int32(aabbs_meet(lower, upper, lower_b, upper_b))
+    lower, upper, mesh, near = overlap_face_box(pair, t)
+    flag = wp.int32(near)
+    if near and oversized[0] == 0 and wp.isfinite(lower) and wp.isfinite(upper):
+        flag = wp.int32(0)
+        grown = wp.vec3(pair.margin, pair.margin, pair.margin)
+        low = overlap_cell(pair, lower - grown)
+        high = overlap_cell(pair, upper + grown)
+        for i in range(low[0], high[0] + 1):
+            for j in range(low[1], high[1] + 1):
+                row = (i * pair.shape[1] + j) * pair.shape[2]
+                for k in range(low[2], high[2] + 1):
+                    if cells[1 - mesh, row + k] != wp.uint8(0):
+                        flag = wp.int32(1)
+    out_flags[t] = flag
 
 
 @wp.kernel
@@ -1381,8 +1477,9 @@ def compact_flagged_faces(
     out_faces: wp.array[wp.int32],
     out_face_index: wp.array[wp.int32],
 ) -> None:
-    # One mesh's faces ``flag_faces_near_box`` flagged, in index order, and the face each row came
-    # from. ``inclusive`` is both meshes' flags scanned in place, this mesh's from ``first``.
+    # One mesh's faces that ``flag_faces_near_box`` or ``flag_faces_near_cells`` flagged, in index
+    # order, and the face each row came from. ``inclusive`` is both meshes' flags scanned in place,
+    # this mesh's from ``first``.
     f = wp.int32(wp.tid())
     start, count = scanned_count(inclusive, first + f)
     if count != 0:

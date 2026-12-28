@@ -1145,6 +1145,21 @@ def search_order_and_spread(
 # Largest share of the faces that ``crop_to_overlap`` crops to.
 CROP_SHARE = 0.75
 
+# The cells of ``crop_to_overlap``'s lattice, a byte a mesh each: below, and from, so many faces in
+# the two meshes. ``mesh_with_mesh`` on CUDA by the cells, 2026-12-28, a mesh and its copy 5 % of
+# the diagonal off: ``lucy`` 12.8 ms at 2**19, 8.9 at 2**23, 8.2 at 2**25 and 8.7 at 2**27 (54 with
+# no lattice), ``dragon`` 1.25, 1.18, 1.41 and 2.38 (1.98), ``happy_buddha`` the same shape.
+_OVERLAP_CELLS = 1 << 23
+_OVERLAP_CELLS_MANY = 1 << 25
+_OVERLAP_CELLS_MANY_FACES_FROM = 1 << 24
+
+# A lattice is worth its two passes where the boxes alone would keep this many faces, each mesh has
+# this many (a few large triangles cover too many cells), and it is no coarser than this for a wide
+# margin.
+_OVERLAP_CELLS_FROM_FACES = 1 << 19
+_OVERLAP_CELLS_FROM_FACES_EACH = 1 << 12
+_OVERLAP_CELLS_MIN = 1 << 12
+
 
 def crop_to_overlap(
     query_vertices: wp.array[wp.vec3],
@@ -1154,6 +1169,7 @@ def crop_to_overlap(
     *,
     margin: float = 0.0,
     target_share: float = CROP_SHARE,
+    lattice: bool = True,
 ) -> (
     tuple[
         tuple[wp.array[wp.int32], wp.array[wp.int32] | None],
@@ -1162,9 +1178,11 @@ def crop_to_overlap(
     | None
 ):
     """
-    Return each mesh's faces within ``margin`` of the other's box, or ``None`` if one has none.
+    Return each mesh's faces near the other's, or ``None`` if one has none.
 
     Every pair of faces whose boxes come within ``margin`` of each other along each axis is kept.
+    A face is near when its box meets the other mesh's and, with ``lattice``, covers a cell of a
+    lattice over the overlap of the two boxes that a face of the other mesh covers too.
     Each mesh comes back as ``(faces, face_index)``: the kept faces over the same vertices, in
     index order, and the input face each one is. A mesh that keeps more than its share
     (``CROP_SHARE``, ``target_share`` for the target) is returned whole, its index ``None``; a
@@ -1176,7 +1194,6 @@ def crop_to_overlap(
 
     device = query_vertices.device
     n_query = query_faces.size // 3
-    whole = (query_faces, None), (target_faces, None)
     corners = _launch.full(12, math.inf, dtype=wp.float32, device=device)
     _launch.launch(
         kernel_reduce.minmax_vec3_pair_chunked,
@@ -1198,31 +1215,58 @@ def crop_to_overlap(
     overlap = np.minimum(upper, test_upper) - np.maximum(lower, test_lower)
     if (overlap < 0.0).any():
         return None
+    crop_target = target_share > 0.0
+    n_target = target_faces.size // 3
+    # The faces the boxes would keep, spread evenly over them.
     extents = upper - lower
     shares = np.divide(overlap, extents, out=np.ones((2, 3)), where=extents > 0.0).prod(axis=1)
-    crop_target = target_share > 0.0
-    n_target = target_faces.size // 3 if crop_target else 0
-    # Not worth a pass over the faces where, spread evenly over the boxes, most would stay.
-    if shares[0] * n_query + shares[1] * n_target > CROP_SHARE * (n_query + n_target):
-        return whole
-    boxes_wp = [wp.vec3(*corner) for corner in (*test_lower.tolist(), *test_upper.tolist())]
-    flags = _launch.empty(n_query + n_target, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_triangles.flag_faces_near_box,
-        dim=n_query + n_target,
-        inputs=[
-            query_vertices,
-            query_faces,
-            boxes_wp[0],
-            boxes_wp[2],
-            target_vertices,
-            target_faces if crop_target else None,
-            boxes_wp[1],
-            boxes_wp[3],
-        ],
-        outputs=[flags],
-        device=device,
-    )
+    n_kept = shares[0] * n_query + (shares[1] * n_target if crop_target else 0.0)
+    pair = kernel_triangles.OverlapCells()
+    n_cells = 0
+    if (
+        lattice
+        and n_kept >= _OVERLAP_CELLS_FROM_FACES
+        and min(n_query, n_target) >= _OVERLAP_CELLS_FROM_FACES_EACH
+    ):
+        region = np.array([lower.max(axis=0) - margin, upper.min(axis=0) + margin])
+        n_cells = _set_overlap_lattice(pair, region, margin, n_query + n_target)
+    if n_cells < _OVERLAP_CELLS_MIN:
+        # Not worth a pass over the faces where the boxes would keep most.
+        if n_kept > CROP_SHARE * (n_query + (n_target if crop_target else 0)):
+            return (query_faces, None), (target_faces, None)
+        n_cells = 0
+    pair.vertices_a, pair.faces_a = query_vertices, query_faces
+    pair.vertices_b, pair.faces_b = target_vertices, target_faces
+    pair.lower_a, pair.lower_b = (wp.vec3(*corner) for corner in test_lower.tolist())
+    pair.upper_a, pair.upper_b = (wp.vec3(*corner) for corner in test_upper.tolist())
+    flags = _launch.empty(n_query + (n_target if crop_target else 0), dtype=wp.int32, device=device)
+    if n_cells == 0:
+        _launch.launch(
+            kernel_triangles.flag_faces_near_box,
+            dim=flags.size,
+            inputs=[pair],
+            outputs=[flags],
+            device=device,
+        )
+    else:
+        cells = _launch.zeros((2, n_cells), dtype=wp.uint8, device=device)
+        oversized = _launch.zeros(1, dtype=wp.int32, device=device)
+        # A target returned whole asks nothing of the query mesh's cells.
+        first = 0 if crop_target else n_query
+        _launch.launch(
+            kernel_triangles.mark_face_cells,
+            dim=n_query + n_target - first,
+            inputs=[pair, first, cells, oversized],
+            device=device,
+        )
+        _launch.launch(
+            kernel_triangles.flag_faces_near_cells,
+            dim=flags.size,
+            inputs=[pair, cells, oversized],
+            outputs=[flags],
+            device=device,
+        )
+        del cells
     # Host readbacks: the kept counts, which size the cropped face lists.
     n_kept = scan_count(flags)
     n_kept_query = int(read_scalar(flags, index=n_query - 1)) if crop_target else n_kept
@@ -1249,6 +1293,33 @@ def crop_to_overlap(
     if not crop_target:
         return query, (target_faces, None)
     return query, cropped(target_faces, n_query, n_kept - n_kept_query, target_share)
+
+
+def _set_overlap_lattice(pair: Any, region: np.ndarray, margin: float, n_faces: int) -> int:
+    """
+    Set the lattice of a ``kernels/triangles.OverlapCells`` over ``region``; return its cell count.
+
+    Cubic cells, an axis thinner than one taking a single layer, and none finer than ``margin``, so
+    a box grown by it covers few.
+    """
+    extents = np.maximum(region[1] - region[0], 0.0)
+    counts = np.ones(3, dtype=np.int64)
+    n_cells = _OVERLAP_CELLS if n_faces < _OVERLAP_CELLS_MANY_FACES_FROM else _OVERLAP_CELLS_MANY
+    axes = extents > 0.0
+    while axes.any():
+        size = max((extents[axes].prod() / n_cells) ** (1.0 / axes.sum()), margin)
+        if (extents[axes] >= size).all():
+            counts[axes] = np.ceil(extents[axes] / size)
+            break
+        axes &= extents >= size
+    inverse_size = np.divide(counts, extents, out=np.zeros(3), where=extents > 0.0)
+    pair.origin = wp.vec3(*region[0].tolist())
+    pair.inverse_size = wp.vec3(*inverse_size.tolist())
+    pair.shape = wp.vec3i(*counts.tolist())
+    # Rounded up past the rounding of a box corner grown by it.
+    if margin > 0.0:
+        pair.margin = margin * (1.0 + 1e-6) + 5e-7 * float(np.abs(region).max())
+    return int(counts.prod())
 
 
 # Queries from which a closest-face launch on CUDA is worth seeding (``closest_face_seeds``); the

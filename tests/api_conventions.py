@@ -673,6 +673,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # launch, and the ``piece`` cut out so far gets its closing triangles.
     ("algorithms.solid_topology", "grow_piece_depth"): frozenset({"depth"}),
     ("algorithms.solid_topology", "close_piece"): frozenset({"piece"}),
+    # The cells each mesh's faces cover, which every thread adds to and the flagging pass reads.
+    ("triangles", "mark_face_cells"): frozenset({"cells", "oversized"}),
     # The smoothing passes refine each halfedge's ``tangents`` in place, in ``CreateTangents``'
     # order: the distribution pass turns them between the ``fixed`` halfedges and unfixes a
     # vertex's lone one; the quad pass marks diagonals greedily, reading the marks it made.

@@ -1356,6 +1356,61 @@ def test_mesh_collision_pairs_prebuilt_mesh_matches(
     )
 
 
+@pytest.mark.parametrize("margin", [0.0, 0.07])
+@pytest.mark.parametrize("n_cells", [1 << 9, 1 << 17])
+def test_crop_to_overlap_keeps_every_near_face(
+    device: str, margin: float, n_cells: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Not a library comparison: the crop is held against every pair of face boxes, by brute force.
+
+    A face whose box comes within ``margin`` of a face box of the other mesh along each axis must be
+    kept, on a coarse and on a fine lattice; a face the lattice drops lies apart from all of them.
+    Fewer than the boxes alone keep, or the lattice did nothing.
+    """
+    first_tm = tm.creation.icosphere(subdivisions=3, radius=1.0)
+    first_tm.apply_transform(tm.transformations.rotation_matrix(0.3, [1.0, 2.0, 3.0]))
+    second_tm = first_tm.copy()
+    second_tm.apply_translation([0.3, 0.2, -0.1])
+    arrays = (
+        *numpy_to_warp(first_tm.vertices, first_tm.faces, device),
+        *numpy_to_warp(second_tm.vertices, second_tm.faces, device),
+    )
+
+    def kept() -> list[np.ndarray]:
+        crop = _common.crop_to_overlap(*arrays, margin=margin, target_share=1.0)
+        assert crop is not None
+        n_faces = arrays[1].size // 3
+        return [np.arange(n_faces) if index is None else index.numpy() for _faces, index in crop]
+
+    monkeypatch.setattr(_common, "CROP_SHARE", 1.0)
+    by_boxes = kept()
+    monkeypatch.setattr(_common, "_OVERLAP_CELLS_FROM_FACES", 0)
+    monkeypatch.setattr(_common, "_OVERLAP_CELLS_FROM_FACES_EACH", 0)
+    monkeypatch.setattr(_common, "_OVERLAP_CELLS_MIN", 1)
+    monkeypatch.setattr(_common, "_OVERLAP_CELLS", n_cells)
+    by_cells = kept()
+
+    corners = [
+        arrays[2 * side].numpy()[arrays[2 * side + 1].numpy().reshape(-1, 3)] for side in range(2)
+    ]
+    (lower_a, lower_b), (upper_a, upper_b) = (
+        [side.min(axis=1) for side in corners],
+        [side.max(axis=1) for side in corners],
+    )
+    near = (lower_a[:, None] <= upper_b[None] + margin) & (
+        lower_b[None] <= upper_a[:, None] + margin
+    )
+    pairs = near.all(axis=2)
+    for side in range(2):
+        needed = np.flatnonzero(pairs.any(axis=1 - side))
+        assert needed.size > 0
+        assert np.isin(needed, by_cells[side]).all()
+        assert np.isin(by_cells[side], by_boxes[side]).all()
+        assert by_cells[side].size < by_boxes[side].size
+
+
+@pytest.mark.parametrize("lattice", [False, True], ids=["boxes", "lattice"])
 @pytest.mark.parametrize("prebuilt", [False, True], ids=["arrays", "prebuilt"])
 @pytest.mark.parametrize("configuration", ["shifted_copy", "box", "box_first"])
 def test_mesh_collision_pairs_of_cropped_meshes_match(
@@ -1363,6 +1418,7 @@ def test_mesh_collision_pairs_of_cropped_meshes_match(
     device: str,
     configuration: str,
     prebuilt: bool,
+    lattice: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
@@ -1373,7 +1429,12 @@ def test_mesh_collision_pairs_of_cropped_meshes_match(
     pairs, the masks and the segments are held against the uncropped ones, up to the rows' order.
     Each configuration drops faces of the query mesh, and of the other too unless its tree is
     handed in; the last assertion takes the meshes apart along an axis, where nothing is left.
+    ``lattice`` lowers the gates of the lattice of covered cells too; the box's large triangles
+    cover too many of them, so its configurations take the way back to the boxes.
     """
+    if lattice:
+        monkeypatch.setattr(_common, "_OVERLAP_CELLS_FROM_FACES", 0)
+        monkeypatch.setattr(_common, "_OVERLAP_CELLS_FROM_FACES_EACH", 0)
     sphere_tm, sphere_wp, _box_tm, box_wp = sphere_and_box
     if configuration == "shifted_copy":
         other_tm = sphere_tm.copy()
