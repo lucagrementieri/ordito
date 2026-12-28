@@ -6526,6 +6526,9 @@ deterministic either way):</p>
   <a class="autorefs autorefs-internal" title="thicken_mesh" href="../levelset/#ordito.levelset.thicken_mesh"><code>thicken_mesh</code></a> and
   <a class="autorefs autorefs-internal" title="filter_mut_dif_laplacian" href="../smoothing/#ordito.smoothing.filter_mut_dif_laplacian"><code>filter_mut_dif_laplacian</code></a> sum on the way (exact
   group sums when on);</li>
+<li>the heat diffusions of <a class="autorefs autorefs-internal" title="ordito.heat" href="../heat/#ordito.heat"><code>ordito.heat</code></a> and
+  <a class="autorefs autorefs-internal" title="solve_spd_settled" href="../linalg/#ordito.linalg.solve_spd_settled"><code>solve_spd_settled</code></a> (patches of rows relaxed from one iterate
+  into another when on; in place when off, repeating to the solve's tolerance);</li>
 <li>the rotation right-hand side of every local step of
   <a class="autorefs autorefs-internal" title="arap" href="../parametrization/#ordito.parametrization.arap"><code>arap</code></a> and the low-distortion charts (each vertex's terms
   gathered over its adjacency row, ascending when on);</li>
@@ -6596,9 +6599,9 @@ override wins over the default for as long as it is active, even if the default 
 
           
     <details class="doc doc-backlinks ordito-backlinks">
-      <summary>Referenced by 8 places</summary>
+      <summary>Referenced by 9 places</summary>
         <p><span class="ordito-backlinks-section">API Reference</span>
-<span class="ordito-backlink"><a href="./#ordito.config">config</a></span> · <span class="ordito-backlink"><a href="./#ordito.config">config</a> › <a href="./#ordito.config.deterministic">deterministic</a></span> · <span class="ordito-backlink"><a href="./#ordito.config">config</a> › <a href="./#ordito.config.is_deterministic">is_deterministic</a></span> · <span class="ordito-backlink"><a href="./#ordito.config">config</a> › <a href="./#ordito.config.set_deterministic">set_deterministic</a></span> · <span class="ordito-backlink"><a href="../laplacian/#ordito.laplacian">laplacian</a> › <a href="../laplacian/#ordito.laplacian.mass_matrix_entries">mass_matrix_entries</a></span> · <span class="ordito-backlink"><a href="../voxels/#ordito.voxels">voxels</a> › <a href="../voxels/#ordito.voxels.voxel_down_sample">voxel_down_sample</a></span></p>
+<span class="ordito-backlink"><a href="./#ordito.config">config</a></span> · <span class="ordito-backlink"><a href="./#ordito.config">config</a> › <a href="./#ordito.config.deterministic">deterministic</a></span> · <span class="ordito-backlink"><a href="./#ordito.config">config</a> › <a href="./#ordito.config.is_deterministic">is_deterministic</a></span> · <span class="ordito-backlink"><a href="./#ordito.config">config</a> › <a href="./#ordito.config.set_deterministic">set_deterministic</a></span> · <span class="ordito-backlink"><a href="../laplacian/#ordito.laplacian">laplacian</a> › <a href="../laplacian/#ordito.laplacian.mass_matrix_entries">mass_matrix_entries</a></span> · <span class="ordito-backlink"><a href="../linalg/#ordito.linalg">linalg</a> › <a href="../linalg/#ordito.linalg.solve_spd_settled">solve_spd_settled</a></span> · <span class="ordito-backlink"><a href="../voxels/#ordito.voxels">voxels</a> › <a href="../voxels/#ordito.voxels.voxel_down_sample">voxel_down_sample</a></span></p>
         <p><span class="ordito-backlinks-section">Concepts</span>
 <span class="ordito-backlink"><a href="../../../reproducibility/#reproducible-results">Reproducible results</a> › <a href="../../../reproducibility/#turning-it-on">Turning it on</a></span> · <span class="ordito-backlink"><a href="../../../reproducibility/#reproducible-results">Reproducible results</a> › <a href="../../../reproducibility/#what-it-governs">What it governs</a></span></p>
     </details>
@@ -6741,10 +6744,7 @@ is_deterministic : Read the setting in force.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/config.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">125</span>
-<span class="normal">126</span>
-<span class="normal">127</span>
-<span class="normal">128</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">128</span>
 <span class="normal">129</span>
 <span class="normal">130</span>
 <span class="normal">131</span>
@@ -6773,7 +6773,10 @@ is_deterministic : Read the setting in force.</p>
 <span class="normal">154</span>
 <span class="normal">155</span>
 <span class="normal">156</span>
-<span class="normal">157</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">set_deterministic</span><span class="p">(</span><span class="n">enabled</span><span class="p">:</span> <span class="nb">bool</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">157</span>
+<span class="normal">158</span>
+<span class="normal">159</span>
+<span class="normal">160</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">set_deterministic</span><span class="p">(</span><span class="n">enabled</span><span class="p">:</span> <span class="nb">bool</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Set the process-wide default for reproducible results (see [`ordito.config`][ordito.config]).</span>
 
@@ -6872,10 +6875,7 @@ thread or task, or the process-wide default set by
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/config.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">160</span>
-<span class="normal">161</span>
-<span class="normal">162</span>
-<span class="normal">163</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">163</span>
 <span class="normal">164</span>
 <span class="normal">165</span>
 <span class="normal">166</span>
@@ -6893,7 +6893,10 @@ thread or task, or the process-wide default set by
 <span class="normal">178</span>
 <span class="normal">179</span>
 <span class="normal">180</span>
-<span class="normal">181</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">is_deterministic</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="normal">181</span>
+<span class="normal">182</span>
+<span class="normal">183</span>
+<span class="normal">184</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">is_deterministic</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Whether results are reproducible in the current context (see [`ordito.config`][ordito.config]).</span>
 
@@ -7027,10 +7030,7 @@ block inherit it), nests, and restores the previous value on exit, also when the
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/config.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">184</span>
-<span class="normal">185</span>
-<span class="normal">186</span>
-<span class="normal">187</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">187</span>
 <span class="normal">188</span>
 <span class="normal">189</span>
 <span class="normal">190</span>
@@ -7068,7 +7068,10 @@ block inherit it), nests, and restores the previous value on exit, also when the
 <span class="normal">222</span>
 <span class="normal">223</span>
 <span class="normal">224</span>
-<span class="normal">225</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@contextlib</span><span class="o">.</span><span class="n">contextmanager</span>
+<span class="normal">225</span>
+<span class="normal">226</span>
+<span class="normal">227</span>
+<span class="normal">228</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@contextlib</span><span class="o">.</span><span class="n">contextmanager</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">deterministic</span><span class="p">(</span><span class="n">enabled</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Generator</span><span class="p">[</span><span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Override the determinism setting within a ``with`` block.</span>

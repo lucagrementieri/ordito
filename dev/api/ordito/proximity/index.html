@@ -6997,8 +6997,8 @@ sign.</p>
     <div class="doc doc-contents ">
   
         <p>For each query point, find the closest point on any triangle of the mesh.</p>
-<p>Uses <code>wp.mesh_query_point_no_sign</code> via <code>wp.Mesh</code>. Distances are unsigned
-Euclidean lengths in <code>float32</code>.</p>
+<p>Distances are unsigned Euclidean lengths in <code>float32</code>. Where several faces are equally near,
+as around the vertex a point is nearest to, any one of them is reported.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -7038,7 +7038,7 @@ Euclidean lengths in <code>float32</code>.</p>
             <td>
               <div class="doc-md-description">
                 <p><code>(3 * n_faces,)</code> flat triangle index array.
-The internally built <code>wp.Mesh</code> aliases these buffers rather than copying them;
+A <code>wp.Mesh</code> built internally aliases these buffers rather than copying them;
 do not mutate them for the duration of the call.</p>
               </div>
             </td>
@@ -7091,9 +7091,10 @@ diagonal of the box enclosing the mesh and the query points.</p>
             <td>
               <div class="doc-md-description">
                 <p>A <code>wp.Mesh</code> already built over <code>vertices</code> and <code>faces</code>, to spare the clone and BVH
-build this otherwise pays on every call. Purely an optimization: the answer is identical
-either way, and it is not checked against <code>vertices</code> / <code>faces</code> -- passing a mesh over
-<em>different</em> geometry silently answers for that geometry, since only <code>mesh</code> is queried.
+build this otherwise pays on every call. Purely an optimization: the distances are the same
+up to rounding either way, though of equally near faces another may be reported. It is not
+checked against <code>vertices</code> / <code>faces</code> -- passing a mesh over <em>different</em> geometry
+silently answers for that geometry, since only <code>mesh</code> is queried.
 <a class="autorefs autorefs-internal" title="warp_mesh" href="../mesh/#ordito.mesh.Trimesh.warp_mesh"><code>Trimesh.warp_mesh</code></a> is a cached property and is what to
 pass.</p>
               </div>
@@ -7248,7 +7249,22 @@ reproduce the point:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">173</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">158</span>
+<span class="normal">159</span>
+<span class="normal">160</span>
+<span class="normal">161</span>
+<span class="normal">162</span>
+<span class="normal">163</span>
+<span class="normal">164</span>
+<span class="normal">165</span>
+<span class="normal">166</span>
+<span class="normal">167</span>
+<span class="normal">168</span>
+<span class="normal">169</span>
+<span class="normal">170</span>
+<span class="normal">171</span>
+<span class="normal">172</span>
+<span class="normal">173</span>
 <span class="normal">174</span>
 <span class="normal">175</span>
 <span class="normal">176</span>
@@ -7405,7 +7421,9 @@ reproduce the point:</p>
 <span class="normal">327</span>
 <span class="normal">328</span>
 <span class="normal">329</span>
-<span class="normal">330</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">closest_point_on_mesh</span><span class="p">(</span>
+<span class="normal">330</span>
+<span class="normal">331</span>
+<span class="normal">332</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">closest_point_on_mesh</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -7420,8 +7438,8 @@ reproduce the point:</p>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    For each query point, find the closest point on any triangle of the mesh.</span>
 
-<span class="sd">    Uses ``wp.mesh_query_point_no_sign`` via ``wp.Mesh``. Distances are unsigned</span>
-<span class="sd">    Euclidean lengths in ``float32``.</span>
+<span class="sd">    Distances are unsigned Euclidean lengths in ``float32``. Where several faces are equally near,</span>
+<span class="sd">    as around the vertex a point is nearest to, any one of them is reported.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -7429,7 +7447,7 @@ reproduce the point:</p>
 <span class="sd">        ``(n_vertices,)`` mesh vertex positions.</span>
 <span class="sd">    faces</span>
 <span class="sd">        ``(3 * n_faces,)`` flat triangle index array.</span>
-<span class="sd">        The internally built ``wp.Mesh`` aliases these buffers rather than copying them;</span>
+<span class="sd">        A ``wp.Mesh`` built internally aliases these buffers rather than copying them;</span>
 <span class="sd">        do not mutate them for the duration of the call.</span>
 <span class="sd">    points</span>
 <span class="sd">        ``(m,)`` query positions in space.</span>
@@ -7440,9 +7458,10 @@ reproduce the point:</p>
 <span class="sd">        diagonal of the box enclosing the mesh and the query points.</span>
 <span class="sd">    mesh</span>
 <span class="sd">        A ``wp.Mesh`` already built over ``vertices`` and ``faces``, to spare the clone and BVH</span>
-<span class="sd">        build this otherwise pays on every call. Purely an optimization: the answer is identical</span>
-<span class="sd">        either way, and it is not checked against ``vertices`` / ``faces`` -- passing a mesh over</span>
-<span class="sd">        *different* geometry silently answers for that geometry, since only ``mesh`` is queried.</span>
+<span class="sd">        build this otherwise pays on every call. Purely an optimization: the distances are the same</span>
+<span class="sd">        up to rounding either way, though of equally near faces another may be reported. It is not</span>
+<span class="sd">        checked against ``vertices`` / ``faces`` -- passing a mesh over *different* geometry</span>
+<span class="sd">        silently answers for that geometry, since only ``mesh`` is queried.</span>
 <span class="sd">        [`Trimesh.warp_mesh`][ordito.mesh.Trimesh.warp_mesh] is a cached property and is what to</span>
 <span class="sd">        pass.</span>
 <span class="sd">    return_barycentric</span>
@@ -7528,8 +7547,26 @@ reproduce the point:</p>
             <span class="k">return</span> <span class="n">out_closest</span><span class="p">,</span> <span class="n">out_distance</span><span class="p">,</span> <span class="n">out_face</span><span class="p">,</span> <span class="n">out_weights</span>
         <span class="k">return</span> <span class="n">out_closest</span><span class="p">,</span> <span class="n">out_distance</span><span class="p">,</span> <span class="n">out_face</span>
 
+    <span class="n">out_closest</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">out_distance</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">out_face</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">out_weights</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_barycentric</span> <span class="k">else</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">mesh</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">searches_face_runs</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">n_faces</span><span class="p">,</span> <span class="n">device</span><span class="p">):</span>
+        <span class="n">closest_faces_in_runs</span><span class="p">(</span>
+            <span class="n">vertices</span><span class="p">,</span>
+            <span class="n">faces</span><span class="p">,</span>
+            <span class="n">points</span><span class="p">,</span>
+            <span class="n">out_distance</span><span class="p">,</span>
+            <span class="n">out_face</span><span class="p">,</span>
+            <span class="n">out_closest</span><span class="p">,</span>
+            <span class="n">out_weights</span><span class="p">,</span>
+            <span class="n">max_dist</span><span class="o">=</span><span class="n">max_dist</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">out_weights</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">out_closest</span><span class="p">,</span> <span class="n">out_distance</span><span class="p">,</span> <span class="n">out_face</span><span class="p">,</span> <span class="n">out_weights</span>
+        <span class="k">return</span> <span class="n">out_closest</span><span class="p">,</span> <span class="n">out_distance</span><span class="p">,</span> <span class="n">out_face</span>
     <span class="c1"># The order is chosen before the mesh is built, so the read it may take waits on no build.</span>
-    <span class="n">order</span> <span class="o">=</span> <span class="n">search_order</span><span class="p">(</span><span class="n">points</span><span class="p">)</span>
+    <span class="n">order</span><span class="p">,</span> <span class="n">spread</span> <span class="o">=</span> <span class="n">search_order_and_spread</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">n_faces</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">mesh</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">require_nonempty_mesh</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="s2">"closest_point_on_mesh"</span><span class="p">)</span>
         <span class="c1"># The mesh aliases the caller's buffers and is discarded here, so it needs no copy.</span>
@@ -7537,17 +7574,15 @@ reproduce the point:</p>
     <span class="k">if</span> <span class="n">max_dist</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">max_dist</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span>
 
-    <span class="n">seeds</span> <span class="o">=</span> <span class="n">closest_face_seeds</span><span class="p">((</span><span class="n">mesh</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">order</span><span class="p">),</span> <span class="n">max_dist</span><span class="o">=</span><span class="n">max_dist</span><span class="p">)</span>
-    <span class="n">out_closest</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">out_distance</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">out_face</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">out_weights</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_barycentric</span> <span class="k">else</span> <span class="kc">None</span>
-    <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+    <span class="n">tree</span> <span class="o">=</span> <span class="n">point_tree</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">m</span><span class="p">)</span>
+    <span class="n">seeds</span> <span class="o">=</span> <span class="n">closest_face_seeds</span><span class="p">((</span><span class="n">mesh</span><span class="p">,</span> <span class="n">tree</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">order</span><span class="p">),</span> <span class="n">max_dist</span><span class="o">=</span><span class="n">max_dist</span><span class="p">)</span>
+    <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">tree_items</span><span class="o">=</span><span class="n">spread</span><span class="p">)</span>
     <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
         <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">closest_point_on_mesh</span><span class="p">,</span>
         <span class="n">dim</span><span class="o">=</span><span class="n">m</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
         <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
             <span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+            <span class="n">tree</span><span class="p">,</span>
             <span class="n">points</span><span class="p">,</span>
             <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">max_dist</span><span class="p">),</span>
             <span class="n">order</span><span class="p">,</span>
@@ -7840,9 +7875,7 @@ point <code>(a, a, a)</code> <em>is</em> returned; only the segment shape is los
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">333</span>
-<span class="normal">334</span>
-<span class="normal">335</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">335</span>
 <span class="normal">336</span>
 <span class="normal">337</span>
 <span class="normal">338</span>
@@ -8015,7 +8048,9 @@ point <code>(a, a, a)</code> <em>is</em> returned; only the segment shape is los
 <span class="normal">505</span>
 <span class="normal">506</span>
 <span class="normal">507</span>
-<span class="normal">508</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">closest_point_on_edges</span><span class="p">(</span>
+<span class="normal">508</span>
+<span class="normal">509</span>
+<span class="normal">510</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">closest_point_on_edges</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">edges</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dInt32</span><span class="p">,</span>
     <span class="n">queries</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -8225,14 +8260,13 @@ clearance between edge interiors, and every vertex of each is further from the o
 that.</p>
 <p>Two phases. An upper bound comes first -- the smallest distance from a <em>sample</em> of points on
 <code>A</code>'s faces to <code>B</code>, which is a real distance between the surfaces and therefore an upper
-bound on their minimum. Then every face of <code>A</code> queries a BVH over <code>B</code>'s faces with its own
-bounding box grown by that bound, and each candidate pair gets the exact triangle-triangle
-distance. The bound is what makes the broad phase sound rather than heuristic: the true minimum
-is at most the bound, so the pair achieving it has boxes within that distance and cannot be
-culled -- and that argument needs an upper bound rather than a <em>tight</em> one, which is why
-sampling is sound and why supplying your own coarse <code>upper_bound</code> is too. The returned
-distance is exact either way; a looser bound only leaves more candidates for the narrow phase to
-reject.</p>
+bound on their minimum. Then every face of <code>A</code> walks a BVH over <code>B</code>'s faces, leaving every
+box farther than the smallest distance found so far, and the faces it reaches get the exact
+triangle-triangle distance. The bound is what makes the walk sound rather than heuristic: the
+true minimum is at most the bound, so the pair achieving it has boxes within that distance and
+cannot be culled -- and that argument needs an upper bound rather than a <em>tight</em> one, which is
+why sampling is sound and why supplying your own coarse <code>upper_bound</code> is too. The returned
+distance is exact either way; a looser bound only leaves more pairs to reject.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -8478,9 +8512,7 @@ implementation, and faces only where the configuration is generic.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">511</span>
-<span class="normal">512</span>
-<span class="normal">513</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">513</span>
 <span class="normal">514</span>
 <span class="normal">515</span>
 <span class="normal">516</span>
@@ -8714,69 +8746,7 @@ implementation, and faces only where the configuration is generic.</p>
 <span class="normal">744</span>
 <span class="normal">745</span>
 <span class="normal">746</span>
-<span class="normal">747</span>
-<span class="normal">748</span>
-<span class="normal">749</span>
-<span class="normal">750</span>
-<span class="normal">751</span>
-<span class="normal">752</span>
-<span class="normal">753</span>
-<span class="normal">754</span>
-<span class="normal">755</span>
-<span class="normal">756</span>
-<span class="normal">757</span>
-<span class="normal">758</span>
-<span class="normal">759</span>
-<span class="normal">760</span>
-<span class="normal">761</span>
-<span class="normal">762</span>
-<span class="normal">763</span>
-<span class="normal">764</span>
-<span class="normal">765</span>
-<span class="normal">766</span>
-<span class="normal">767</span>
-<span class="normal">768</span>
-<span class="normal">769</span>
-<span class="normal">770</span>
-<span class="normal">771</span>
-<span class="normal">772</span>
-<span class="normal">773</span>
-<span class="normal">774</span>
-<span class="normal">775</span>
-<span class="normal">776</span>
-<span class="normal">777</span>
-<span class="normal">778</span>
-<span class="normal">779</span>
-<span class="normal">780</span>
-<span class="normal">781</span>
-<span class="normal">782</span>
-<span class="normal">783</span>
-<span class="normal">784</span>
-<span class="normal">785</span>
-<span class="normal">786</span>
-<span class="normal">787</span>
-<span class="normal">788</span>
-<span class="normal">789</span>
-<span class="normal">790</span>
-<span class="normal">791</span>
-<span class="normal">792</span>
-<span class="normal">793</span>
-<span class="normal">794</span>
-<span class="normal">795</span>
-<span class="normal">796</span>
-<span class="normal">797</span>
-<span class="normal">798</span>
-<span class="normal">799</span>
-<span class="normal">800</span>
-<span class="normal">801</span>
-<span class="normal">802</span>
-<span class="normal">803</span>
-<span class="normal">804</span>
-<span class="normal">805</span>
-<span class="normal">806</span>
-<span class="normal">807</span>
-<span class="normal">808</span>
-<span class="normal">809</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">mesh_to_mesh_distance</span><span class="p">(</span>
+<span class="normal">747</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">mesh_to_mesh_distance</span><span class="p">(</span>
     <span class="n">vertices_a</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces_a</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">vertices_b</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -8795,14 +8765,13 @@ implementation, and faces only where the configuration is generic.</p>
 
 <span class="sd">    Two phases. An upper bound comes first -- the smallest distance from a *sample* of points on</span>
 <span class="sd">    ``A``'s faces to ``B``, which is a real distance between the surfaces and therefore an upper</span>
-<span class="sd">    bound on their minimum. Then every face of ``A`` queries a BVH over ``B``'s faces with its own</span>
-<span class="sd">    bounding box grown by that bound, and each candidate pair gets the exact triangle-triangle</span>
-<span class="sd">    distance. The bound is what makes the broad phase sound rather than heuristic: the true minimum</span>
-<span class="sd">    is at most the bound, so the pair achieving it has boxes within that distance and cannot be</span>
-<span class="sd">    culled -- and that argument needs an upper bound rather than a *tight* one, which is why</span>
-<span class="sd">    sampling is sound and why supplying your own coarse ``upper_bound`` is too. The returned</span>
-<span class="sd">    distance is exact either way; a looser bound only leaves more candidates for the narrow phase to</span>
-<span class="sd">    reject.</span>
+<span class="sd">    bound on their minimum. Then every face of ``A`` walks a BVH over ``B``'s faces, leaving every</span>
+<span class="sd">    box farther than the smallest distance found so far, and the faces it reaches get the exact</span>
+<span class="sd">    triangle-triangle distance. The bound is what makes the walk sound rather than heuristic: the</span>
+<span class="sd">    true minimum is at most the bound, so the pair achieving it has boxes within that distance and</span>
+<span class="sd">    cannot be culled -- and that argument needs an upper bound rather than a *tight* one, which is</span>
+<span class="sd">    why sampling is sound and why supplying your own coarse ``upper_bound`` is too. The returned</span>
+<span class="sd">    distance is exact either way; a looser bound only leaves more pairs to reject.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -8888,176 +8857,107 @@ implementation, and faces only where the configuration is generic.</p>
     <span class="k">if</span> <span class="n">n_faces_a</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">n_faces_b</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span>
 
-    <span class="c1"># One structure over B, shared by both phases. It is bound to a name for the whole call because</span>
-    <span class="c1"># the kernels read its BVH by id through ``wp.mesh_get_bvh``, and a collected ``wp.Mesh`` would</span>
-    <span class="c1"># leave them a dangling id.</span>
+    <span class="n">index_a</span> <span class="o">=</span> <span class="n">index_b</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">crop_from</span> <span class="o">=</span> <span class="n">_CROP_FROM_FACES</span> <span class="k">if</span> <span class="n">mesh_b</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_CROP_FROM_FACES_WITH_TREE</span>
+    <span class="k">if</span> <span class="n">n_faces_a</span> <span class="o">+</span> <span class="n">n_faces_b</span> <span class="o">&gt;=</span> <span class="n">crop_from</span><span class="p">:</span>
+        <span class="c1"># Only faces within the bound of the other mesh's box can achieve the answer, so two large</span>
+        <span class="c1"># meshes are cut down to those before a tree is built or a face walked. The corner samples</span>
+        <span class="c1"># give the bound when the caller has none; the readback sizes nothing, it is the margin.</span>
+        <span class="n">margin</span> <span class="o">=</span> <span class="n">upper_bound</span>
+        <span class="k">if</span> <span class="n">margin</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">bounds</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+            <span class="n">_launch_corner_gap</span><span class="p">(</span>
+                <span class="n">vertices_a</span><span class="p">,</span>
+                <span class="n">faces_a</span><span class="p">,</span>
+                <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_faces_a</span> <span class="o">//</span> <span class="n">_SEED_SAMPLE_TARGET</span><span class="p">),</span>
+                <span class="n">vertices_b</span><span class="p">,</span>
+                <span class="n">faces_b</span><span class="p">,</span>
+                <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_faces_b</span> <span class="o">//</span> <span class="n">_SEED_SAMPLE_TARGET</span><span class="p">),</span>
+                <span class="n">bounds</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="n">margin</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">read_scalar</span><span class="p">(</span><span class="n">bounds</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">kernel_proximity</span><span class="o">.</span><span class="n">SEED_SQ_SLOT</span><span class="p">))))</span>
+        <span class="n">crop</span> <span class="o">=</span> <span class="n">crop_to_overlap</span><span class="p">(</span>
+            <span class="n">vertices_a</span><span class="p">,</span>
+            <span class="n">faces_a</span><span class="p">,</span>
+            <span class="n">vertices_b</span><span class="p">,</span>
+            <span class="n">faces_b</span><span class="p">,</span>
+            <span class="n">margin</span><span class="o">=</span><span class="n">margin</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">+</span> <span class="mf">1e-4</span><span class="p">),</span>
+            <span class="n">target_share</span><span class="o">=</span><span class="n">CROP_SHARE</span> <span class="k">if</span> <span class="n">mesh_b</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">_CROP_SHARE_WITH_TREE</span><span class="p">,</span>
+            <span class="c1"># On the CPU the lattice saves the walk no more than it costs (0.98-1.2x).</span>
+            <span class="n">lattice</span><span class="o">=</span><span class="n">mesh_b</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">is_cuda</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="c1"># ``None`` is a caller's bound below the answer: the walk's to report.</span>
+        <span class="k">if</span> <span class="n">crop</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="p">(</span><span class="n">faces_a</span><span class="p">,</span> <span class="n">index_a</span><span class="p">),</span> <span class="p">(</span><span class="n">faces_b</span><span class="p">,</span> <span class="n">index_b</span><span class="p">)</span> <span class="o">=</span> <span class="n">crop</span>
+            <span class="n">n_faces_a</span> <span class="o">=</span> <span class="n">faces_a</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span>
+            <span class="n">n_faces_b</span> <span class="o">=</span> <span class="n">faces_b</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span>
+            <span class="k">if</span> <span class="n">index_b</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">mesh_b</span> <span class="o">=</span> <span class="kc">None</span>
+
+    <span class="c1"># One tree over B for both phases, bound to a name for the whole call: the kernels take its id.</span>
     <span class="k">if</span> <span class="n">mesh_b</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">require_nonempty_mesh</span><span class="p">(</span><span class="n">faces_b</span><span class="p">,</span> <span class="s2">"mesh_to_mesh_distance"</span><span class="p">)</span>
         <span class="n">mesh_b</span> <span class="o">=</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">(</span><span class="n">points</span><span class="o">=</span><span class="n">vertices_b</span><span class="p">,</span> <span class="n">indices</span><span class="o">=</span><span class="n">faces_b</span><span class="p">)</span>
 
-    <span class="c1"># The per-face AABBs stay: the kernel's box-gap prune reads them, so they are not merely the</span>
-    <span class="c1"># input to a build. There is no second acceleration structure built over them -- the kernels</span>
-    <span class="c1"># read the ``wp.Mesh`` built above's own BVH directly with ``wp.mesh_get_bvh``.</span>
-    <span class="n">lower</span><span class="p">,</span> <span class="n">upper</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">carve</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="p">[</span><span class="n">n_faces_b</span><span class="p">,</span> <span class="n">n_faces_b</span><span class="p">],</span> <span class="n">device</span><span class="p">)</span>
-    <span class="c1"># The walk's three running scalars in one buffer (``kernels.proximity.*_SLOT``): the published</span>
-    <span class="c1"># prune limit, the corner seed and the upper bound that grows every face's query box.</span>
+    <span class="c1"># The walk's limit and the seed that caps the sampled queries (``kernels.proximity.*_SLOT``).</span>
     <span class="k">if</span> <span class="n">upper_bound</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="c1"># The smallest distance from a *sample* of A's surface to B is a real distance between the</span>
-        <span class="c1"># surfaces, so it bounds the answer from above; it is what lets the broad phase cull at</span>
-        <span class="c1"># all. A subsample because a minimum over a subset is still an upper bound and this query</span>
-        <span class="c1"># can otherwise dominate the call on a large mesh -- see ``_BOUND_SAMPLE_TARGET``; face</span>
-        <span class="c1"># corners rather than vertices, because a vertex no face references is not a point of A's</span>
-        <span class="c1"># surface and would bound nothing. The bound and the prune limit it seeds are written on</span>
-        <span class="c1"># the device, so the walk below is issued behind them with no readback.</span>
-        <span class="n">sample_stride</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_faces_a</span> <span class="o">//</span> <span class="n">_BOUND_SAMPLE_TARGET</span><span class="p">),</span> <span class="n">_BOUND_SAMPLE_MAX_STRIDE</span><span class="p">)</span>
+        <span class="c1"># surfaces, so it bounds the answer from above. A subsample because a minimum over a subset</span>
+        <span class="c1"># is still an upper bound and this query can otherwise dominate the call on a large mesh --</span>
+        <span class="c1"># see ``_BOUND_SAMPLE_TARGET``; face corners rather than vertices, because a vertex no face</span>
+        <span class="c1"># references is not a point of A's surface and would bound nothing. The limit is written on</span>
+        <span class="c1"># the device, so the walk below is issued behind it with no readback.</span>
+        <span class="n">sample_stride</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_faces_a</span> <span class="o">//</span> <span class="n">_BOUND_SAMPLE_TARGET</span><span class="p">)</span>
         <span class="n">n_samples</span> <span class="o">=</span> <span class="p">(</span><span class="n">n_faces_a</span> <span class="o">+</span> <span class="n">sample_stride</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">//</span> <span class="n">sample_stride</span>
         <span class="c1"># Unbounded, a closest-point query from a point far from B walks most of B's BVH. So the</span>
         <span class="c1"># queries are capped by a cheap, loose upper bound first -- the closest pair between two</span>
         <span class="c1"># small corner samples, brute force -- and a point farther than it is a miss that stops at</span>
         <span class="c1"># the top of the tree. See ``_SEED_SAMPLE_TARGET``.</span>
-        <span class="n">seed_step</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_samples</span> <span class="o">//</span> <span class="n">_SEED_SAMPLE_TARGET</span><span class="p">)</span>
-        <span class="n">target_stride</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_faces_b</span> <span class="o">//</span> <span class="n">_SEED_SAMPLE_TARGET</span><span class="p">)</span>
-        <span class="n">bounds</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-        <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-            <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">sampled_corner_gap_sq</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="p">(</span><span class="n">kernel_proximity</span><span class="o">.</span><span class="n">SEED_SLICES</span><span class="p">,</span> <span class="p">(</span><span class="n">n_samples</span> <span class="o">+</span> <span class="n">seed_step</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">//</span> <span class="n">seed_step</span><span class="p">),</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
-                <span class="n">vertices_a</span><span class="p">,</span>
-                <span class="n">faces_a</span><span class="p">,</span>
-                <span class="n">sample_stride</span> <span class="o">*</span> <span class="n">seed_step</span><span class="p">,</span>
-                <span class="n">vertices_b</span><span class="p">,</span>
-                <span class="n">faces_b</span><span class="p">,</span>
-                <span class="n">target_stride</span><span class="p">,</span>
-                <span class="p">(</span><span class="n">n_faces_b</span> <span class="o">+</span> <span class="n">target_stride</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">//</span> <span class="n">target_stride</span><span class="p">,</span>
-                <span class="n">bounds</span><span class="p">,</span>
-            <span class="p">],</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
+        <span class="n">bounds</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">_launch_corner_gap</span><span class="p">(</span>
+            <span class="n">vertices_a</span><span class="p">,</span>
+            <span class="n">faces_a</span><span class="p">,</span>
+            <span class="n">sample_stride</span> <span class="o">*</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_samples</span> <span class="o">//</span> <span class="n">_SEED_SAMPLE_TARGET</span><span class="p">),</span>
+            <span class="n">vertices_b</span><span class="p">,</span>
+            <span class="n">faces_b</span><span class="p">,</span>
+            <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_faces_b</span> <span class="o">//</span> <span class="n">_SEED_SAMPLE_TARGET</span><span class="p">),</span>
+            <span class="n">bounds</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="c1"># The same launch writes ``lower`` / ``upper``, B's per-face boxes, from trailing threads.</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
             <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">sampled_corner_distance_min</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">n_samples</span> <span class="o">+</span> <span class="n">n_faces_b</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">mesh_b</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">vertices_a</span><span class="p">,</span> <span class="n">faces_a</span><span class="p">,</span> <span class="n">sample_stride</span><span class="p">,</span> <span class="n">n_samples</span><span class="p">,</span> <span class="n">vertices_b</span><span class="p">,</span> <span class="n">faces_b</span><span class="p">],</span>
-            <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">bounds</span><span class="p">,</span> <span class="n">lower</span><span class="p">,</span> <span class="n">upper</span><span class="p">],</span>
+            <span class="n">dim</span><span class="o">=</span><span class="n">n_samples</span><span class="p">,</span>
+            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">mesh_b</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">vertices_a</span><span class="p">,</span> <span class="n">faces_a</span><span class="p">,</span> <span class="n">sample_stride</span><span class="p">],</span>
+            <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">bounds</span><span class="p">],</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>
-        <span class="c1"># Seeded at the caller's bound, so every thread prunes against it from its first candidate</span>
-        <span class="c1"># instead of waiting for some other thread to publish one.</span>
-        <span class="c1">#</span>
-        <span class="c1"># Seeded at *exactly* ``upper_bound ** 2`` this is wrong: the prune skips a candidate whose</span>
-        <span class="c1"># box gap is ``&gt;=`` the limit, so when the bound *is* the answer -- two spheres whose</span>
-        <span class="c1"># closest points are vertices -- the very pair achieving it is skipped and the result comes</span>
-        <span class="c1"># back ``inf``. The relative bump is what keeps that pair, and it is a relative ``1e-4``</span>
-        <span class="c1"># rather than an ulp because a bound from ``mesh_query_point_no_sign`` is itself accurate</span>
-        <span class="c1"># to a few times 1e-5; the margin clears that by several times and weakens the prune by</span>
-        <span class="c1"># nothing measurable. ``max`` covers touching meshes, where the bound is ``0`` and any</span>
-        <span class="c1"># positive limit keeps the exactly-zero-gap pair. The sampled bound above is published</span>
-        <span class="c1"># into the limit by the identical rule, on the device (``publish_best_sq``).</span>
+        <span class="c1"># Seeded at *exactly* ``upper_bound ** 2`` this is wrong: the walk skips a box whose gap is</span>
+        <span class="c1"># ``&gt;=`` the limit, so when the bound *is* the answer -- two spheres whose closest points</span>
+        <span class="c1"># are vertices -- the very pair achieving it is skipped and the result comes back ``inf``.</span>
+        <span class="c1"># The relative bump is what keeps that pair, ``1e-4`` rather than an ulp because a bound</span>
+        <span class="c1"># from ``mesh_query_point_no_sign`` is itself accurate to a few times 1e-5. ``max`` covers</span>
+        <span class="c1"># touching meshes, where the bound is ``0`` and any positive limit keeps the</span>
+        <span class="c1"># exactly-zero-gap pair. The sampled bound above is published into the limit by the same</span>
+        <span class="c1"># rule, on the device (``publish_best_sq``).</span>
         <span class="n">bounds</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
             <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
-                <span class="p">[</span>
-                    <span class="nb">max</span><span class="p">(</span><span class="n">upper_bound</span> <span class="o">*</span> <span class="n">upper_bound</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">+</span> <span class="mf">1e-4</span><span class="p">),</span> <span class="n">_MIN_POSITIVE_FLOAT32</span><span class="p">),</span>
-                    <span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span>
-                    <span class="n">upper_bound</span><span class="p">,</span>
-                <span class="p">],</span>
+                <span class="p">[</span><span class="nb">max</span><span class="p">(</span><span class="n">upper_bound</span> <span class="o">*</span> <span class="n">upper_bound</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">+</span> <span class="mf">1e-4</span><span class="p">),</span> <span class="n">_MIN_POSITIVE_FLOAT32</span><span class="p">),</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">],</span>
                 <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
             <span class="p">),</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
 
-        <span class="c1"># The per-face boxes, which the sampled bound's launch writes in the other branch.</span>
-        <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-            <span class="n">kernel_triangles</span><span class="o">.</span><span class="n">face_aabb_bounds</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">n_faces_b</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">vertices_b</span><span class="p">,</span> <span class="n">faces_b</span><span class="p">,</span> <span class="n">lower</span><span class="p">,</span> <span class="n">upper</span><span class="p">],</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-
     <span class="n">distance_sq</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n_faces_a</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="c1"># The broad phase is wildly unbalanced -- most query faces return no candidate at all, while a</span>
-    <span class="c1"># few carry most of the traversal -- so the walk runs in two passes on CUDA: a thread per face,</span>
-    <span class="c1"># capped, then a *block* per face that exceeded the cap. See ``_QUERY_CANDIDATE_CAP``. On the</span>
-    <span class="c1"># cpu device ``wp.launch_tiled`` runs one lane per block, so the second pass would be a serial</span>
-    <span class="c1"># re-walk; there the cap is disabled and the first pass settles every face instead.</span>
-    <span class="n">tiled</span> <span class="o">=</span> <span class="n">prefers_tiled_reduction</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">candidate_cap</span> <span class="o">=</span> <span class="n">_QUERY_CANDIDATE_CAP</span> <span class="k">if</span> <span class="n">tiled</span> <span class="k">else</span> <span class="n">INT32_MAX</span>
-    <span class="n">witness</span><span class="p">,</span> <span class="n">overflow</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">carve</span><span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="p">[</span><span class="n">n_faces_a</span><span class="p">,</span> <span class="n">n_faces_a</span> <span class="k">if</span> <span class="n">tiled</span> <span class="k">else</span> <span class="mi">1</span><span class="p">],</span> <span class="n">device</span><span class="p">)</span>
-    <span class="c1"># ``counter[0]`` and ``counter[2]`` count the faces the thread pass appends to the two ends of</span>
-    <span class="c1"># ``overflow``; ``counter[1]`` and ``counter[3]`` are the two tiled passes' work claims.</span>
-    <span class="c1">#</span>
-    <span class="c1"># On CUDA the same zeroed allocation also holds, after those four, B's BVH leaves</span>
-    <span class="c1"># ``wp.tile_bvh_query_aabb`` must not be walked into (``kernels.proximity.TILE_WALK_LEAF_MAX``)</span>
-    <span class="c1"># as a node bitset: the thread pass sends a straggler whose box may meet one to the second tiled</span>
-    <span class="c1"># pass. A binary tree over ``n_faces_b`` leaves has fewer than ``2 * n_faces_b`` nodes. The</span>
-    <span class="c1"># bitset is never read on the cpu device, where no face overflows, so ``counter`` stands in.</span>
-    <span class="n">n_nodes</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">n_faces_b</span> <span class="k">if</span> <span class="n">tiled</span> <span class="k">else</span> <span class="mi">0</span>
-    <span class="n">counter</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">4</span> <span class="o">+</span> <span class="p">(</span><span class="n">n_nodes</span> <span class="o">+</span> <span class="mi">31</span><span class="p">)</span> <span class="o">//</span> <span class="mi">32</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">overfull</span> <span class="o">=</span> <span class="n">counter</span>
-    <span class="k">if</span> <span class="n">tiled</span><span class="p">:</span>
-        <span class="n">overfull</span> <span class="o">=</span> <span class="n">counter</span><span class="p">[</span><span class="mi">4</span><span class="p">:]</span>
-        <span class="n">counter</span> <span class="o">=</span> <span class="n">counter</span><span class="p">[:</span><span class="mi">4</span><span class="p">]</span>
-        <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-            <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">mark_overfull_leaves</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">n_nodes</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">mesh_b</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">overfull</span><span class="p">],</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
+    <span class="n">witness</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n_faces_a</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">n_faces_a</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">_launch</span><span class="o">.</span><span class="n">WALK_THREADS_NARROW</span><span class="p">)</span>
     <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-        <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">face_to_mesh_distance</span><span class="p">,</span>
-        <span class="n">dim</span><span class="o">=</span><span class="n">n_faces_a</span><span class="p">,</span>
-        <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
-            <span class="n">vertices_a</span><span class="p">,</span>
-            <span class="n">faces_a</span><span class="p">,</span>
-            <span class="n">vertices_b</span><span class="p">,</span>
-            <span class="n">faces_b</span><span class="p">,</span>
-            <span class="n">lower</span><span class="p">,</span>
-            <span class="n">upper</span><span class="p">,</span>
-            <span class="n">mesh_b</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
-            <span class="n">overfull</span><span class="p">,</span>
-            <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">(</span><span class="n">candidate_cap</span><span class="p">),</span>
-            <span class="n">bounds</span><span class="p">,</span>
-            <span class="n">distance_sq</span><span class="p">,</span>
-            <span class="n">witness</span><span class="p">,</span>
-            <span class="n">counter</span><span class="p">,</span>
-            <span class="n">overflow</span><span class="p">,</span>
-        <span class="p">],</span>
+        <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">nearest_face_pairs</span><span class="p">,</span>
+        <span class="n">dim</span><span class="o">=</span><span class="n">n_faces_a</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
+        <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">vertices_a</span><span class="p">,</span> <span class="n">faces_a</span><span class="p">,</span> <span class="n">vertices_b</span><span class="p">,</span> <span class="n">faces_b</span><span class="p">,</span> <span class="n">mesh_b</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">lanes</span><span class="p">,</span> <span class="n">bounds</span><span class="p">],</span>
+        <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">distance_sq</span><span class="p">,</span> <span class="n">witness</span><span class="p">],</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="k">if</span> <span class="n">tiled</span><span class="p">:</span>
-        <span class="c1"># Persistent blocks that claim stragglers until the counts the thread pass left on the</span>
-        <span class="c1"># device run out, so no count is read back to size a launch. The cpu device reports no</span>
-        <span class="c1"># multiprocessors, so without the floor of one SM the launch would have no block and every</span>
-        <span class="c1"># straggler would keep the thread pass's partial answer; its blocks run one after another,</span>
-        <span class="c1"># so one SM's worth claims the whole list.</span>
-        <span class="n">sm_count</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">sm_count</span><span class="p">)</span>
-        <span class="n">straggler_blocks</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">n_faces_a</span><span class="p">,</span> <span class="n">_STRAGGLER_BLOCKS_PER_SM</span> <span class="o">*</span> <span class="n">sm_count</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">kernel</span> <span class="ow">in</span> <span class="p">(</span>
-            <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">face_to_mesh_distance_tiled</span><span class="p">,</span>
-            <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">face_to_mesh_distance_tiled_overfull</span><span class="p">,</span>
-        <span class="p">):</span>
-            <span class="n">_launch</span><span class="o">.</span><span class="n">launch_tiled</span><span class="p">(</span>
-                <span class="n">kernel</span><span class="p">,</span>
-                <span class="n">dim</span><span class="o">=</span><span class="n">straggler_blocks</span><span class="p">,</span>
-                <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
-                    <span class="n">vertices_a</span><span class="p">,</span>
-                    <span class="n">faces_a</span><span class="p">,</span>
-                    <span class="n">vertices_b</span><span class="p">,</span>
-                    <span class="n">faces_b</span><span class="p">,</span>
-                    <span class="n">lower</span><span class="p">,</span>
-                    <span class="n">upper</span><span class="p">,</span>
-                    <span class="n">mesh_b</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
-                    <span class="n">counter</span><span class="p">,</span>
-                    <span class="n">overflow</span><span class="p">,</span>
-                    <span class="n">bounds</span><span class="p">,</span>
-                    <span class="n">distance_sq</span><span class="p">,</span>
-                    <span class="n">witness</span><span class="p">,</span>
-                    <span class="n">counter</span><span class="p">,</span>
-                <span class="p">],</span>
-                <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-                <span class="n">block_dim</span><span class="o">=</span><span class="n">_QUERY_TILE_WIDTH</span><span class="p">,</span>
-            <span class="p">)</span>
     <span class="c1"># One launch reduces the packed ``(distance_sq, face_a)`` key -- low half the winning face, high</span>
     <span class="c1"># half its squared distance's own float32 bits -- and writes that face's witness beside it, so</span>
     <span class="c1"># all three answers come back in one readback.</span>
@@ -9074,7 +8974,13 @@ implementation, and faces only where the configuration is generic.</p>
     <span class="c1"># third is the reduction's ticket).</span>
     <span class="n">key</span><span class="p">,</span> <span class="n">face_b</span> <span class="o">=</span> <span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">read_values</span><span class="p">(</span><span class="n">result</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>
     <span class="n">best_distance_sq</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">key</span> <span class="o">&gt;&gt;</span> <span class="mi">32</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint32</span><span class="p">)</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
-    <span class="k">return</span> <span class="n">math</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">best_distance_sq</span><span class="p">)),</span> <span class="n">key</span> <span class="o">&amp;</span> <span class="mh">0xFFFFFFFF</span><span class="p">,</span> <span class="n">face_b</span>
+    <span class="n">face_a</span> <span class="o">=</span> <span class="n">key</span> <span class="o">&amp;</span> <span class="mh">0xFFFFFFFF</span>
+    <span class="c1"># Host readbacks: the winning faces' own indices, where the meshes were cropped.</span>
+    <span class="k">if</span> <span class="n">index_a</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">face_a</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">read_scalar</span><span class="p">(</span><span class="n">index_a</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="n">face_a</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">index_b</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">face_b</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="n">face_b</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">read_scalar</span><span class="p">(</span><span class="n">index_b</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="n">face_b</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">math</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">best_distance_sq</span><span class="p">)),</span> <span class="n">face_a</span><span class="p">,</span> <span class="n">face_b</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -9270,7 +9176,41 @@ convention.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">812</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">778</span>
+<span class="normal">779</span>
+<span class="normal">780</span>
+<span class="normal">781</span>
+<span class="normal">782</span>
+<span class="normal">783</span>
+<span class="normal">784</span>
+<span class="normal">785</span>
+<span class="normal">786</span>
+<span class="normal">787</span>
+<span class="normal">788</span>
+<span class="normal">789</span>
+<span class="normal">790</span>
+<span class="normal">791</span>
+<span class="normal">792</span>
+<span class="normal">793</span>
+<span class="normal">794</span>
+<span class="normal">795</span>
+<span class="normal">796</span>
+<span class="normal">797</span>
+<span class="normal">798</span>
+<span class="normal">799</span>
+<span class="normal">800</span>
+<span class="normal">801</span>
+<span class="normal">802</span>
+<span class="normal">803</span>
+<span class="normal">804</span>
+<span class="normal">805</span>
+<span class="normal">806</span>
+<span class="normal">807</span>
+<span class="normal">808</span>
+<span class="normal">809</span>
+<span class="normal">810</span>
+<span class="normal">811</span>
+<span class="normal">812</span>
 <span class="normal">813</span>
 <span class="normal">814</span>
 <span class="normal">815</span>
@@ -9356,36 +9296,7 @@ convention.</p>
 <span class="normal">895</span>
 <span class="normal">896</span>
 <span class="normal">897</span>
-<span class="normal">898</span>
-<span class="normal">899</span>
-<span class="normal">900</span>
-<span class="normal">901</span>
-<span class="normal">902</span>
-<span class="normal">903</span>
-<span class="normal">904</span>
-<span class="normal">905</span>
-<span class="normal">906</span>
-<span class="normal">907</span>
-<span class="normal">908</span>
-<span class="normal">909</span>
-<span class="normal">910</span>
-<span class="normal">911</span>
-<span class="normal">912</span>
-<span class="normal">913</span>
-<span class="normal">914</span>
-<span class="normal">915</span>
-<span class="normal">916</span>
-<span class="normal">917</span>
-<span class="normal">918</span>
-<span class="normal">919</span>
-<span class="normal">920</span>
-<span class="normal">921</span>
-<span class="normal">922</span>
-<span class="normal">923</span>
-<span class="normal">924</span>
-<span class="normal">925</span>
-<span class="normal">926</span>
-<span class="normal">927</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">normals_at_closest_faces</span><span class="p">(</span>
+<span class="normal">898</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">normals_at_closest_faces</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -9464,9 +9375,12 @@ convention.</p>
 
     <span class="k">if</span> <span class="n">max_dist</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">max_dist</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span>
-    <span class="n">order</span> <span class="o">=</span> <span class="n">search_order</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">sampled_on_cuda</span><span class="o">=</span><span class="n">kernel_proximity</span><span class="o">.</span><span class="n">SAMPLED_ORDER_ON_CUDA</span><span class="p">)</span>
+    <span class="n">order</span><span class="p">,</span> <span class="n">spread</span> <span class="o">=</span> <span class="n">search_order_and_spread</span><span class="p">(</span>
+        <span class="n">points</span><span class="p">,</span> <span class="n">mesh</span><span class="o">.</span><span class="n">indices</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span><span class="p">,</span> <span class="n">sampled_on_cuda</span><span class="o">=</span><span class="n">kernel_proximity</span><span class="o">.</span><span class="n">SAMPLED_ORDER_ON_CUDA</span>
+    <span class="p">)</span>
+    <span class="n">tree</span> <span class="o">=</span> <span class="n">point_tree</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">m</span><span class="p">)</span>
     <span class="n">out_normals</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+    <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">tree_items</span><span class="o">=</span><span class="n">spread</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">face_normals</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="c1"># No table: the hit face's normal is formed in the query's thread, the same value the</span>
         <span class="c1"># per-face table would hold.</span>
@@ -9475,6 +9389,7 @@ convention.</p>
             <span class="n">dim</span><span class="o">=</span><span class="n">m</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
             <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
                 <span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+                <span class="n">tree</span><span class="p">,</span>
                 <span class="n">points</span><span class="p">,</span>
                 <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">max_dist</span><span class="p">),</span>
                 <span class="n">mesh</span><span class="o">.</span><span class="n">points</span><span class="p">,</span>
@@ -9491,6 +9406,7 @@ convention.</p>
         <span class="n">dim</span><span class="o">=</span><span class="n">m</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
         <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
             <span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+            <span class="n">tree</span><span class="p">,</span>
             <span class="n">points</span><span class="p">,</span>
             <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">max_dist</span><span class="p">),</span>
             <span class="n">face_normals</span><span class="p">,</span>
@@ -9761,9 +9677,9 @@ standard choice for a once-wound closed surface.</p>
             <td>
               <div class="doc-md-description">
                 <p>A <code>wp.Mesh</code> already built over <code>vertices</code> and <code>faces</code>, to spare the clone and BVH
-build. With <code>sign_mode="winding"</code> it must have been built with
-<code>support_winding_number=True</code>; without that flag the winding builtin silently answers with
-ray parity, so such a mesh is refused.</p>
+build; the distances are the same up to rounding either way. With <code>sign_mode="winding"</code>
+it must have been built with <code>support_winding_number=True</code>; without that flag the winding
+builtin silently answers with ray parity, so such a mesh is refused.</p>
               </div>
             </td>
             <td>
@@ -9879,7 +9795,36 @@ a flat square is <code>+</code> or <code>-</code> by the side its normals face:<
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 930</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 901</span>
+<span class="normal"> 902</span>
+<span class="normal"> 903</span>
+<span class="normal"> 904</span>
+<span class="normal"> 905</span>
+<span class="normal"> 906</span>
+<span class="normal"> 907</span>
+<span class="normal"> 908</span>
+<span class="normal"> 909</span>
+<span class="normal"> 910</span>
+<span class="normal"> 911</span>
+<span class="normal"> 912</span>
+<span class="normal"> 913</span>
+<span class="normal"> 914</span>
+<span class="normal"> 915</span>
+<span class="normal"> 916</span>
+<span class="normal"> 917</span>
+<span class="normal"> 918</span>
+<span class="normal"> 919</span>
+<span class="normal"> 920</span>
+<span class="normal"> 921</span>
+<span class="normal"> 922</span>
+<span class="normal"> 923</span>
+<span class="normal"> 924</span>
+<span class="normal"> 925</span>
+<span class="normal"> 926</span>
+<span class="normal"> 927</span>
+<span class="normal"> 928</span>
+<span class="normal"> 929</span>
+<span class="normal"> 930</span>
 <span class="normal"> 931</span>
 <span class="normal"> 932</span>
 <span class="normal"> 933</span>
@@ -10081,18 +10026,7 @@ a flat square is <code>+</code> or <code>-</code> by the side its normals face:<
 <span class="normal">1129</span>
 <span class="normal">1130</span>
 <span class="normal">1131</span>
-<span class="normal">1132</span>
-<span class="normal">1133</span>
-<span class="normal">1134</span>
-<span class="normal">1135</span>
-<span class="normal">1136</span>
-<span class="normal">1137</span>
-<span class="normal">1138</span>
-<span class="normal">1139</span>
-<span class="normal">1140</span>
-<span class="normal">1141</span>
-<span class="normal">1142</span>
-<span class="normal">1143</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">signed_distance_on_mesh</span><span class="p">(</span>
+<span class="normal">1132</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">signed_distance_on_mesh</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -10190,9 +10124,9 @@ a flat square is <code>+</code> or <code>-</code> by the side its normals face:<
 <span class="sd">        standard choice for a once-wound closed surface.</span>
 <span class="sd">    mesh</span>
 <span class="sd">        A ``wp.Mesh`` already built over ``vertices`` and ``faces``, to spare the clone and BVH</span>
-<span class="sd">        build. With ``sign_mode="winding"`` it must have been built with</span>
-<span class="sd">        ``support_winding_number=True``; without that flag the winding builtin silently answers with</span>
-<span class="sd">        ray parity, so such a mesh is refused.</span>
+<span class="sd">        build; the distances are the same up to rounding either way. With ``sign_mode="winding"``</span>
+<span class="sd">        it must have been built with ``support_winding_number=True``; without that flag the winding</span>
+<span class="sd">        builtin silently answers with ray parity, so such a mesh is refused.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -10258,13 +10192,21 @@ a flat square is <code>+</code> or <code>-</code> by the side its normals face:<
         <span class="k">return</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">n_faces</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">_launch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"inf"</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="n">mesh</span> <span class="ow">is</span> <span class="kc">None</span>
+        <span class="ow">and</span> <span class="n">sign_mode</span> <span class="o">!=</span> <span class="s2">"winding"</span>
+        <span class="ow">and</span> <span class="n">searches_face_runs</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">n_faces</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">casts_rays</span><span class="o">=</span><span class="n">sign_mode</span> <span class="o">==</span> <span class="s2">"parity"</span><span class="p">)</span>
+    <span class="p">):</span>
+        <span class="k">return</span> <span class="n">_signed_distance_in_runs</span><span class="p">(</span>
+            <span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">max_dist</span><span class="p">,</span> <span class="n">sign_mode</span><span class="p">,</span> <span class="n">n_sample</span><span class="p">,</span> <span class="n">perturbation_scale</span>
+        <span class="p">)</span>
     <span class="c1"># The order is chosen before the mesh is built, so the read it may take waits on no build.</span>
-    <span class="n">order</span> <span class="o">=</span> <span class="n">search_order</span><span class="p">(</span><span class="n">points</span><span class="p">)</span>
+    <span class="n">order</span><span class="p">,</span> <span class="n">spread</span> <span class="o">=</span> <span class="n">search_order_and_spread</span><span class="p">(</span><span class="n">points</span><span class="p">,</span> <span class="n">n_faces</span><span class="p">)</span>
     <span class="n">mesh</span> <span class="o">=</span> <span class="n">_signed_distance_mesh</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">sign_mode</span><span class="p">,</span> <span class="n">mesh</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">max_dist</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">max_dist</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span>
     <span class="n">out_distance</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+    <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">tree_items</span><span class="o">=</span><span class="n">spread</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">sign_mode</span> <span class="o">==</span> <span class="s2">"winding"</span><span class="p">:</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
             <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">signed_distance_on_mesh_winding</span><span class="p">,</span>
@@ -10282,11 +10224,20 @@ a flat square is <code>+</code> or <code>-</code> by the side its normals face:<
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">out_distance</span>
+    <span class="n">tree</span> <span class="o">=</span> <span class="n">point_tree</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">m</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">sign_mode</span> <span class="o">==</span> <span class="s2">"pseudonormal"</span><span class="p">:</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
             <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">signed_distance_on_mesh_pseudonormal</span><span class="p">,</span>
             <span class="n">dim</span><span class="o">=</span><span class="n">m</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">max_dist</span><span class="p">),</span> <span class="n">order</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">(</span><span class="n">lanes</span><span class="p">),</span> <span class="n">out_distance</span><span class="p">],</span>
+            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
+                <span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+                <span class="n">tree</span><span class="p">,</span>
+                <span class="n">points</span><span class="p">,</span>
+                <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">max_dist</span><span class="p">),</span>
+                <span class="n">order</span><span class="p">,</span>
+                <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">(</span><span class="n">lanes</span><span class="p">),</span>
+                <span class="n">out_distance</span><span class="p">,</span>
+            <span class="p">],</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">out_distance</span>
@@ -10295,6 +10246,7 @@ a flat square is <code>+</code> or <code>-</code> by the side its normals face:<
         <span class="n">dim</span><span class="o">=</span><span class="n">m</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
         <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
             <span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+            <span class="n">tree</span><span class="p">,</span>
             <span class="n">points</span><span class="p">,</span>
             <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">max_dist</span><span class="p">),</span>
             <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">(</span><span class="n">n_sample</span><span class="p">),</span>
@@ -10610,24 +10562,7 @@ outward, closed:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1173</span>
-<span class="normal">1174</span>
-<span class="normal">1175</span>
-<span class="normal">1176</span>
-<span class="normal">1177</span>
-<span class="normal">1178</span>
-<span class="normal">1179</span>
-<span class="normal">1180</span>
-<span class="normal">1181</span>
-<span class="normal">1182</span>
-<span class="normal">1183</span>
-<span class="normal">1184</span>
-<span class="normal">1185</span>
-<span class="normal">1186</span>
-<span class="normal">1187</span>
-<span class="normal">1188</span>
-<span class="normal">1189</span>
-<span class="normal">1190</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1190</span>
 <span class="normal">1191</span>
 <span class="normal">1192</span>
 <span class="normal">1193</span>
@@ -10738,7 +10673,12 @@ outward, closed:</p>
 <span class="normal">1298</span>
 <span class="normal">1299</span>
 <span class="normal">1300</span>
-<span class="normal">1301</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">signed_distance_grid</span><span class="p">(</span>
+<span class="normal">1301</span>
+<span class="normal">1302</span>
+<span class="normal">1303</span>
+<span class="normal">1304</span>
+<span class="normal">1305</span>
+<span class="normal">1306</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">signed_distance_grid</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">voxel_size</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -10854,19 +10794,7 @@ outward, closed:</p>
     <span class="k">if</span> <span class="n">sign_mode</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"parity"</span><span class="p">,</span> <span class="s2">"winding"</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"sign_mode must be 'parity' or 'winding', got </span><span class="si">{</span><span class="n">sign_mode</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
     <span class="n">mesh</span> <span class="o">=</span> <span class="n">_signed_distance_mesh</span><span class="p">(</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="p">,</span> <span class="n">sign_mode</span><span class="p">,</span> <span class="n">mesh</span><span class="p">)</span>
-    <span class="n">device</span> <span class="o">=</span> <span class="n">vertices</span><span class="o">.</span><span class="n">device</span>
-    <span class="c1"># Node 0 and the node spacing of the lattice, as ``voxels.grid_points`` derives them.</span>
-    <span class="n">lower</span><span class="p">,</span> <span class="n">step</span> <span class="o">=</span> <span class="n">kernel_array</span><span class="o">.</span><span class="n">lattice_lower_and_step</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">box</span><span class="p">)</span>
-    <span class="n">field</span> <span class="o">=</span> <span class="n">odt</span><span class="o">.</span><span class="n">empty_3d</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="c1"># ``signed_distance_on_mesh``'s defaults: no cutoff, and its sampling parameters.</span>
-    <span class="n">kernel</span><span class="p">,</span> <span class="n">parameters</span> <span class="o">=</span> <span class="n">kernel_proximity</span><span class="o">.</span><span class="n">signed_distance_lattice_kernel</span><span class="p">(</span><span class="n">sign_mode</span><span class="p">)</span>
-    <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-        <span class="n">kernel</span><span class="p">,</span>
-        <span class="n">dim</span><span class="o">=</span><span class="n">shape</span><span class="p">,</span>
-        <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">lower</span><span class="p">,</span> <span class="n">step</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">inf</span><span class="p">),</span> <span class="o">*</span><span class="n">parameters</span><span class="p">,</span> <span class="n">field</span><span class="p">],</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="k">return</span> <span class="n">field</span><span class="p">,</span> <span class="n">box</span>
+    <span class="k">return</span> <span class="n">lattice_signed_distance</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">box</span><span class="p">,</span> <span class="n">sign_mode</span><span class="p">),</span> <span class="n">box</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -11059,12 +10987,7 @@ without sampling it:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1304</span>
-<span class="normal">1305</span>
-<span class="normal">1306</span>
-<span class="normal">1307</span>
-<span class="normal">1308</span>
-<span class="normal">1309</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1309</span>
 <span class="normal">1310</span>
 <span class="normal">1311</span>
 <span class="normal">1312</span>
@@ -11137,7 +11060,12 @@ without sampling it:</p>
 <span class="normal">1379</span>
 <span class="normal">1380</span>
 <span class="normal">1381</span>
-<span class="normal">1382</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">signed_distance_lattice</span><span class="p">(</span>
+<span class="normal">1382</span>
+<span class="normal">1383</span>
+<span class="normal">1384</span>
+<span class="normal">1385</span>
+<span class="normal">1386</span>
+<span class="normal">1387</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">signed_distance_lattice</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">voxel_size</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
@@ -11420,12 +11348,7 @@ left-to-right summation makes it the exact-sum reference.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1385</span>
-<span class="normal">1386</span>
-<span class="normal">1387</span>
-<span class="normal">1388</span>
-<span class="normal">1389</span>
-<span class="normal">1390</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1390</span>
 <span class="normal">1391</span>
 <span class="normal">1392</span>
 <span class="normal">1393</span>
@@ -11547,7 +11470,12 @@ left-to-right summation makes it the exact-sum reference.</p>
 <span class="normal">1509</span>
 <span class="normal">1510</span>
 <span class="normal">1511</span>
-<span class="normal">1512</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">winding_number</span><span class="p">(</span>
+<span class="normal">1512</span>
+<span class="normal">1513</span>
+<span class="normal">1514</span>
+<span class="normal">1515</span>
+<span class="normal">1516</span>
+<span class="normal">1517</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">winding_number</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -11876,7 +11804,8 @@ the three sides meeting there; a box away from the cube overlaps none:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1650</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1649</span>
+<span class="normal">1650</span>
 <span class="normal">1651</span>
 <span class="normal">1652</span>
 <span class="normal">1653</span>
@@ -11985,8 +11914,7 @@ the three sides meeting there; a box away from the cube overlaps none:</p>
 <span class="normal">1756</span>
 <span class="normal">1757</span>
 <span class="normal">1758</span>
-<span class="normal">1759</span>
-<span class="normal">1760</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">query_mesh_aabb_with_offsets</span><span class="p">(</span>
+<span class="normal">1759</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">query_mesh_aabb_with_offsets</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">query_lower</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">query_upper</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -12289,7 +12217,8 @@ same triangulation pays for it each time -- there is no prebuilt-index entry poi
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/proximity.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1763</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1762</span>
+<span class="normal">1763</span>
 <span class="normal">1764</span>
 <span class="normal">1765</span>
 <span class="normal">1766</span>
@@ -12509,6 +12438,7 @@ same triangulation pays for it each time -- there is no prebuilt-index entry poi
         <span class="n">dim</span><span class="o">=</span><span class="n">m</span><span class="p">,</span>
         <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
             <span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+            <span class="n">point_tree</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">m</span><span class="p">),</span>
             <span class="n">vertices</span><span class="p">,</span>
             <span class="n">faces</span><span class="p">,</span>
             <span class="n">points</span><span class="p">,</span>

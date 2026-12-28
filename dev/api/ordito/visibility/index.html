@@ -6751,7 +6751,7 @@ differ from each other exactly in the <code>weight</code> argument below.</p>
               <div class="doc-md-description">
                 <p>Triangle mesh with a built BVH (<code>wp.Mesh</code>). The occluder <em>and</em> the surface being shaded.
 Every ray is traced through this BVH, so its quality sets the cost and not the values:
-<a class="autorefs autorefs-internal" title="traced_mesh" href="../mesh/#ordito.mesh.Trimesh.traced_mesh"><code>Trimesh.traced_mesh</code></a> traces a large bundle markedly
+<a class="autorefs autorefs-internal" title="traced_mesh" href="../mesh/#ordito.mesh.Trimesh.traced_mesh"><code>Trimesh.traced_mesh</code></a> traces a large bundle a little
 faster than <a class="autorefs autorefs-internal" title="warp_mesh" href="../mesh/#ordito.mesh.Trimesh.warp_mesh"><code>Trimesh.warp_mesh</code></a> for a costlier build, and
 <a class="autorefs autorefs-internal" title="mesh_for_rays" href="../mesh/#ordito.mesh.Trimesh.mesh_for_rays"><code>Trimesh.mesh_for_rays</code></a> picks between the two.</p>
               </div>
@@ -6969,7 +6969,11 @@ nothing but the sphere:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/visibility.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">111</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">107</span>
+<span class="normal">108</span>
+<span class="normal">109</span>
+<span class="normal">110</span>
+<span class="normal">111</span>
 <span class="normal">112</span>
 <span class="normal">113</span>
 <span class="normal">114</span>
@@ -7063,11 +7067,7 @@ nothing but the sphere:</p>
 <span class="normal">202</span>
 <span class="normal">203</span>
 <span class="normal">204</span>
-<span class="normal">205</span>
-<span class="normal">206</span>
-<span class="normal">207</span>
-<span class="normal">208</span>
-<span class="normal">209</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">ambient_occlusion</span><span class="p">(</span>
+<span class="normal">205</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">ambient_occlusion</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -7089,7 +7089,7 @@ nothing but the sphere:</p>
 <span class="sd">    mesh</span>
 <span class="sd">        Triangle mesh with a built BVH (``wp.Mesh``). The occluder *and* the surface being shaded.</span>
 <span class="sd">        Every ray is traced through this BVH, so its quality sets the cost and not the values:</span>
-<span class="sd">        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle markedly</span>
+<span class="sd">        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle a little</span>
 <span class="sd">        faster than [`Trimesh.warp_mesh`][ordito.mesh.Trimesh.warp_mesh] for a costlier build, and</span>
 <span class="sd">        [`Trimesh.mesh_for_rays`][ordito.mesh.Trimesh.mesh_for_rays] picks between the two.</span>
 <span class="sd">    points</span>
@@ -7224,7 +7224,7 @@ by distance keeps the response local.</p>
               <div class="doc-md-description">
                 <p>Triangle mesh with a built BVH (<code>wp.Mesh</code>).
 Every ray is traced through this BVH, so its quality sets the cost and not the values:
-<a class="autorefs autorefs-internal" title="traced_mesh" href="../mesh/#ordito.mesh.Trimesh.traced_mesh"><code>Trimesh.traced_mesh</code></a> traces a large bundle markedly
+<a class="autorefs autorefs-internal" title="traced_mesh" href="../mesh/#ordito.mesh.Trimesh.traced_mesh"><code>Trimesh.traced_mesh</code></a> traces a large bundle a little
 faster than <a class="autorefs autorefs-internal" title="warp_mesh" href="../mesh/#ordito.mesh.Trimesh.warp_mesh"><code>Trimesh.warp_mesh</code></a> for a costlier build, and
 <a class="autorefs autorefs-internal" title="mesh_for_rays" href="../mesh/#ordito.mesh.Trimesh.mesh_for_rays"><code>Trimesh.mesh_for_rays</code></a> picks between the two.</p>
               </div>
@@ -7434,7 +7434,11 @@ from about <code>exp(-0.1)</code> to <code>exp(-1)</code> as <code>tau</code> gr
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/visibility.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">212</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">208</span>
+<span class="normal">209</span>
+<span class="normal">210</span>
+<span class="normal">211</span>
+<span class="normal">212</span>
 <span class="normal">213</span>
 <span class="normal">214</span>
 <span class="normal">215</span>
@@ -7516,11 +7520,7 @@ from about <code>exp(-0.1)</code> to <code>exp(-1)</code> as <code>tau</code> gr
 <span class="normal">291</span>
 <span class="normal">292</span>
 <span class="normal">293</span>
-<span class="normal">294</span>
-<span class="normal">295</span>
-<span class="normal">296</span>
-<span class="normal">297</span>
-<span class="normal">298</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">volumetric_obscurance</span><span class="p">(</span>
+<span class="normal">294</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">volumetric_obscurance</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -7544,7 +7544,7 @@ from about <code>exp(-0.1)</code> to <code>exp(-1)</code> as <code>tau</code> gr
 <span class="sd">    mesh</span>
 <span class="sd">        Triangle mesh with a built BVH (``wp.Mesh``).</span>
 <span class="sd">        Every ray is traced through this BVH, so its quality sets the cost and not the values:</span>
-<span class="sd">        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle markedly</span>
+<span class="sd">        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle a little</span>
 <span class="sd">        faster than [`Trimesh.warp_mesh`][ordito.mesh.Trimesh.warp_mesh] for a costlier build, and</span>
 <span class="sd">        [`Trimesh.mesh_for_rays`][ordito.mesh.Trimesh.mesh_for_rays] picks between the two.</span>
 <span class="sd">    points</span>
@@ -7672,7 +7672,7 @@ and part segmentation rather than the one-ray version.</p>
                 <p>Triangle mesh with a built BVH (<code>wp.Mesh</code>). Should be closed: on an open surface the rays
 that find nothing on the far side are simply absent from the mean.
 Every ray is traced through this BVH, so its quality sets the cost and not the values:
-<a class="autorefs autorefs-internal" title="traced_mesh" href="../mesh/#ordito.mesh.Trimesh.traced_mesh"><code>Trimesh.traced_mesh</code></a> traces a large bundle markedly
+<a class="autorefs autorefs-internal" title="traced_mesh" href="../mesh/#ordito.mesh.Trimesh.traced_mesh"><code>Trimesh.traced_mesh</code></a> traces a large bundle a little
 faster than <a class="autorefs autorefs-internal" title="warp_mesh" href="../mesh/#ordito.mesh.Trimesh.warp_mesh"><code>Trimesh.warp_mesh</code></a> for a costlier build, and
 <a class="autorefs autorefs-internal" title="mesh_for_rays" href="../mesh/#ordito.mesh.Trimesh.mesh_for_rays"><code>Trimesh.mesh_for_rays</code></a> picks between the two.</p>
               </div>
@@ -7901,7 +7901,17 @@ shorter chords:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/visibility.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">357</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">347</span>
+<span class="normal">348</span>
+<span class="normal">349</span>
+<span class="normal">350</span>
+<span class="normal">351</span>
+<span class="normal">352</span>
+<span class="normal">353</span>
+<span class="normal">354</span>
+<span class="normal">355</span>
+<span class="normal">356</span>
+<span class="normal">357</span>
 <span class="normal">358</span>
 <span class="normal">359</span>
 <span class="normal">360</span>
@@ -8048,13 +8058,7 @@ shorter chords:</p>
 <span class="normal">501</span>
 <span class="normal">502</span>
 <span class="normal">503</span>
-<span class="normal">504</span>
-<span class="normal">505</span>
-<span class="normal">506</span>
-<span class="normal">507</span>
-<span class="normal">508</span>
-<span class="normal">509</span>
-<span class="normal">510</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">shape_diameter</span><span class="p">(</span>
+<span class="normal">504</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">shape_diameter</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -8086,7 +8090,7 @@ shorter chords:</p>
 <span class="sd">        Triangle mesh with a built BVH (``wp.Mesh``). Should be closed: on an open surface the rays</span>
 <span class="sd">        that find nothing on the far side are simply absent from the mean.</span>
 <span class="sd">        Every ray is traced through this BVH, so its quality sets the cost and not the values:</span>
-<span class="sd">        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle markedly</span>
+<span class="sd">        [`Trimesh.traced_mesh`][ordito.mesh.Trimesh.traced_mesh] traces a large bundle a little</span>
 <span class="sd">        faster than [`Trimesh.warp_mesh`][ordito.mesh.Trimesh.warp_mesh] for a costlier build, and</span>
 <span class="sd">        [`Trimesh.mesh_for_rays`][ordito.mesh.Trimesh.mesh_for_rays] picks between the two.</span>
 <span class="sd">    points</span>
@@ -8189,12 +8193,16 @@ shorter chords:</p>
     <span class="n">chunk</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">_SHAPE_DIAMETER_SCRATCH</span> <span class="o">//</span> <span class="n">n_rays</span><span class="p">))</span>
     <span class="n">scratch</span> <span class="o">=</span> <span class="n">odt</span><span class="o">.</span><span class="n">empty_2d</span><span class="p">((</span><span class="n">chunk</span><span class="p">,</span> <span class="n">n_rays</span><span class="p">),</span> <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
     <span class="n">out_diameter</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">tree</span> <span class="o">=</span> <span class="n">ray_tree</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">m</span> <span class="o">*</span> <span class="n">n_rays</span><span class="p">)</span>
     <span class="k">for</span> <span class="n">first</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">m</span><span class="p">,</span> <span class="n">chunk</span><span class="p">):</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch_tiled</span><span class="p">(</span>
-            <span class="n">kernel_visibility</span><span class="o">.</span><span class="n">shape_diameter</span><span class="p">,</span>
+            <span class="n">kernel_visibility</span><span class="o">.</span><span class="n">shape_diameter</span>
+            <span class="k">if</span> <span class="n">tree</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="k">else</span> <span class="n">kernel_visibility</span><span class="o">.</span><span class="n">shape_diameter_packed_tree</span><span class="p">,</span>
             <span class="n">dim</span><span class="o">=</span><span class="p">(</span><span class="nb">min</span><span class="p">(</span><span class="n">chunk</span><span class="p">,</span> <span class="n">m</span> <span class="o">-</span> <span class="n">first</span><span class="p">),),</span>
             <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
                 <span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+                <span class="n">tree</span><span class="p">,</span>
                 <span class="n">points</span><span class="p">,</span>
                 <span class="n">normals</span><span class="p">,</span>
                 <span class="n">directions</span><span class="p">,</span>
@@ -8437,7 +8445,13 @@ by the narrow side, while the ray along the normal crosses the full height:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/visibility.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">513</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">507</span>
+<span class="normal">508</span>
+<span class="normal">509</span>
+<span class="normal">510</span>
+<span class="normal">511</span>
+<span class="normal">512</span>
+<span class="normal">513</span>
 <span class="normal">514</span>
 <span class="normal">515</span>
 <span class="normal">516</span>
@@ -8545,9 +8559,7 @@ by the narrow side, while the ray along the normal crosses the full height:</p>
 <span class="normal">618</span>
 <span class="normal">619</span>
 <span class="normal">620</span>
-<span class="normal">621</span>
-<span class="normal">622</span>
-<span class="normal">623</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">thickness</span><span class="p">(</span>
+<span class="normal">621</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">thickness</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -8641,11 +8653,15 @@ by the narrow side, while the ray along the normal crosses the full height:</p>
     <span class="n">out_thickness</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">points</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">points</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
         <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">points</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">points</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">tree</span> <span class="o">=</span> <span class="n">ray_tree</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">points</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-            <span class="n">kernel_visibility</span><span class="o">.</span><span class="n">longest_ray_along_normals</span><span class="p">,</span>
+            <span class="n">kernel_visibility</span><span class="o">.</span><span class="n">longest_ray_along_normals</span>
+            <span class="k">if</span> <span class="n">tree</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="k">else</span> <span class="n">kernel_visibility</span><span class="o">.</span><span class="n">longest_ray_along_normals_packed_tree</span><span class="p">,</span>
             <span class="n">dim</span><span class="o">=</span><span class="n">points</span><span class="o">.</span><span class="n">size</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
             <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
                 <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">(</span><span class="n">mesh</span><span class="o">.</span><span class="n">id</span><span class="p">),</span>
+                <span class="n">tree</span><span class="p">,</span>
                 <span class="n">points</span><span class="p">,</span>
                 <span class="n">normals</span><span class="p">,</span>
                 <span class="ow">not</span> <span class="n">exterior</span><span class="p">,</span>
@@ -8903,7 +8919,9 @@ its radius; outwards nothing stops it:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/visibility.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">626</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">624</span>
+<span class="normal">625</span>
+<span class="normal">626</span>
 <span class="normal">627</span>
 <span class="normal">628</span>
 <span class="normal">629</span>
@@ -8983,9 +9001,7 @@ its radius; outwards nothing stops it:</p>
 <span class="normal">703</span>
 <span class="normal">704</span>
 <span class="normal">705</span>
-<span class="normal">706</span>
-<span class="normal">707</span>
-<span class="normal">708</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">max_tangent_sphere</span><span class="p">(</span>
+<span class="normal">706</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">max_tangent_sphere</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>

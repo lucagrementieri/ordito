@@ -6951,8 +6951,7 @@ so its <code>R</code> is this matrix's linear block divided by the scale and <em
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/registration.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 74</span>
-<span class="normal"> 75</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 75</span>
 <span class="normal"> 76</span>
 <span class="normal"> 77</span>
 <span class="normal"> 78</span>
@@ -7122,7 +7121,8 @@ so its <code>R</code> is this matrix's linear block divided by the scale and <em
 <span class="normal">242</span>
 <span class="normal">243</span>
 <span class="normal">244</span>
-<span class="normal">245</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">procrustes</span><span class="p">(</span>
+<span class="normal">245</span>
+<span class="normal">246</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">procrustes</span><span class="p">(</span>
     <span class="n">a</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">b</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">weights</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -7728,8 +7728,7 @@ rounds discount:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/registration.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">282</span>
-<span class="normal">283</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">283</span>
 <span class="normal">284</span>
 <span class="normal">285</span>
 <span class="normal">286</span>
@@ -7910,7 +7909,8 @@ rounds discount:</p>
 <span class="normal">461</span>
 <span class="normal">462</span>
 <span class="normal">463</span>
-<span class="normal">464</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">procrustes_from_offsets</span><span class="p">(</span>
+<span class="normal">464</span>
+<span class="normal">465</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">procrustes_from_offsets</span><span class="p">(</span>
     <span class="n">a</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">b</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">offsets</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
@@ -8527,8 +8527,7 @@ correspondences are given:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/registration.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">470</span>
-<span class="normal">471</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">471</span>
 <span class="normal">472</span>
 <span class="normal">473</span>
 <span class="normal">474</span>
@@ -8883,7 +8882,14 @@ correspondences are given:</p>
 <span class="normal">823</span>
 <span class="normal">824</span>
 <span class="normal">825</span>
-<span class="normal">826</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">icp</span><span class="p">(</span>
+<span class="normal">826</span>
+<span class="normal">827</span>
+<span class="normal">828</span>
+<span class="normal">829</span>
+<span class="normal">830</span>
+<span class="normal">831</span>
+<span class="normal">832</span>
+<span class="normal">833</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">icp</span><span class="p">(</span>
     <span class="n">a</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">target_vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">target_faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -9066,6 +9072,7 @@ correspondences are given:</p>
     <span class="p">)</span>
     <span class="n">search_index</span> <span class="o">=</span> <span class="n">mesh</span> <span class="k">if</span> <span class="n">mesh</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">cloud_tree</span>
     <span class="k">assert</span> <span class="n">search_index</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+    <span class="n">tree</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">mesh</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">point_tree</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">max_iterations</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">method</span> <span class="o">==</span> <span class="s2">"pyvista"</span><span class="p">:</span>
         <span class="c1"># VTK's landmarks: every ``n // 100``-th point while ``n &gt; 100``, so between 100 and 199 of</span>
         <span class="c1"># them, few enough for the whole loop to run as one block: one launch and one readback.</span>
@@ -9078,6 +9085,7 @@ correspondences are given:</p>
             <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
             <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
                 <span class="n">search_index</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+                <span class="n">tree</span><span class="p">,</span>
                 <span class="n">target_vertices</span><span class="p">,</span>
                 <span class="nb">isinstance</span><span class="p">(</span><span class="n">search_index</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">Bvh</span><span class="p">),</span>
                 <span class="n">a</span><span class="p">,</span>
@@ -9123,8 +9131,10 @@ correspondences are given:</p>
     <span class="n">ticket</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">state_and_ticket</span><span class="p">,</span> <span class="n">words</span><span class="p">,</span> <span class="n">words</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
 
     <span class="n">order</span> <span class="o">=</span> <span class="n">_icp_order</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">target_vertices</span><span class="p">,</span> <span class="n">mesh</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
     <span class="n">search_inputs</span> <span class="o">=</span> <span class="p">[</span>
         <span class="n">search_index</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+        <span class="n">tree</span><span class="p">,</span>
         <span class="n">target_vertices</span><span class="p">,</span>
         <span class="n">a</span><span class="p">,</span>
         <span class="n">total</span><span class="p">,</span>
@@ -9132,6 +9142,7 @@ correspondences are given:</p>
         <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">query_max</span><span class="p">),</span>
         <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">max_distance</span> <span class="k">if</span> <span class="n">max_distance</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="mf">0.0</span><span class="p">),</span>
         <span class="n">order</span><span class="p">,</span>
+        <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">(</span><span class="n">lanes</span><span class="p">),</span>
         <span class="n">closest</span><span class="p">,</span>
         <span class="n">weights</span><span class="p">,</span>
     <span class="p">]</span>
@@ -9166,6 +9177,7 @@ correspondences are given:</p>
                 <span class="nb">int</span><span class="p">(</span><span class="n">max_iterations</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">),</span>
                 <span class="n">blocks</span><span class="p">,</span>
                 <span class="n">search_index</span><span class="o">.</span><span class="n">id</span><span class="p">,</span>
+                <span class="n">tree</span><span class="p">,</span>
                 <span class="n">target_vertices</span><span class="p">,</span>
                 <span class="n">a</span><span class="p">,</span>
                 <span class="n">mesh</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">,</span>
@@ -9196,7 +9208,7 @@ correspondences are given:</p>
     <span class="k">def</span><span class="w"> </span><span class="nf">iterate</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
             <span class="n">kernel_registration</span><span class="o">.</span><span class="n">point_to_point_correspondence_pass</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">n</span><span class="p">,</span>
+            <span class="n">dim</span><span class="o">=</span><span class="n">n</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
             <span class="n">inputs</span><span class="o">=</span><span class="n">search_inputs</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
@@ -9696,14 +9708,7 @@ a mesh target.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/registration.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 875</span>
-<span class="normal"> 876</span>
-<span class="normal"> 877</span>
-<span class="normal"> 878</span>
-<span class="normal"> 879</span>
-<span class="normal"> 880</span>
-<span class="normal"> 881</span>
-<span class="normal"> 882</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 882</span>
 <span class="normal"> 883</span>
 <span class="normal"> 884</span>
 <span class="normal"> 885</span>
@@ -10159,7 +10164,16 @@ a mesh target.</p>
 <span class="normal">1335</span>
 <span class="normal">1336</span>
 <span class="normal">1337</span>
-<span class="normal">1338</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">icp_point_to_plane</span><span class="p">(</span>
+<span class="normal">1338</span>
+<span class="normal">1339</span>
+<span class="normal">1340</span>
+<span class="normal">1341</span>
+<span class="normal">1342</span>
+<span class="normal">1343</span>
+<span class="normal">1344</span>
+<span class="normal">1345</span>
+<span class="normal">1346</span>
+<span class="normal">1347</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">icp_point_to_plane</span><span class="p">(</span>
     <span class="n">a</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">target_vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">target_faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -10409,7 +10423,9 @@ a mesh target.</p>
     <span class="k">assert</span> <span class="n">normal_table</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
     <span class="n">search_index</span> <span class="o">=</span> <span class="n">mesh</span> <span class="k">if</span> <span class="n">mesh</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">cloud_tree</span>
     <span class="k">assert</span> <span class="n">search_index</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-    <span class="n">search_target</span> <span class="o">=</span> <span class="p">[</span><span class="n">search_index</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">target_vertices</span><span class="p">]</span>
+    <span class="n">tree</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">mesh</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">point_tree</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">max_iterations</span><span class="p">)</span>
+    <span class="n">lanes</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">walk_lanes</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+    <span class="n">search_target</span> <span class="o">=</span> <span class="p">[</span><span class="n">search_index</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">tree</span><span class="p">,</span> <span class="n">target_vertices</span><span class="p">]</span>
     <span class="n">search_options</span> <span class="o">=</span> <span class="p">[</span>
         <span class="n">mesh</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">(</span><span class="n">query_max</span><span class="p">),</span>
@@ -10421,8 +10437,8 @@ a mesh target.</p>
         <span class="n">source</span><span class="p">,</span> <span class="n">source_step</span> <span class="o">=</span> <span class="p">(</span><span class="n">current</span><span class="p">,</span> <span class="n">step</span><span class="p">)</span> <span class="k">if</span> <span class="n">stepped</span> <span class="k">else</span> <span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">total</span><span class="p">)</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
             <span class="n">kernel_registration</span><span class="o">.</span><span class="n">point_to_plane_correspondence_pass</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">n</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="o">*</span><span class="n">search_target</span><span class="p">,</span> <span class="n">source</span><span class="p">,</span> <span class="n">source_step</span><span class="p">,</span> <span class="o">*</span><span class="n">search_options</span><span class="p">],</span>
+            <span class="n">dim</span><span class="o">=</span><span class="n">n</span> <span class="o">*</span> <span class="n">lanes</span><span class="p">,</span>
+            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="o">*</span><span class="n">search_target</span><span class="p">,</span> <span class="n">source</span><span class="p">,</span> <span class="n">source_step</span><span class="p">,</span> <span class="o">*</span><span class="n">search_options</span><span class="p">,</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">(</span><span class="n">lanes</span><span class="p">)],</span>
             <span class="n">outputs</span><span class="o">=</span><span class="n">search_outputs</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
