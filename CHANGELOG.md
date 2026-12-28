@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `reconstruction.screened_poisson(method="dense")` takes a quarter to a half of the time it took on
+  a CUDA device and two thirds of the memory, so that `depth=10` fits a 32 GB one. The surface moves
+  within the solver's tolerance, a few thousandths of a cell at most, and `full_depth` no longer
+  changes what this method computes.
 - The `method="meshlib"` options of `holes.fill_smooth`, `refill_region`, `stitch_smooth`,
   `bridge_edges_smooth` and `smoothing.smooth_region_boundary` take a sixth to four fifths of the
   time they took. The meshes are unchanged.

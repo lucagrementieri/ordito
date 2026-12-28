@@ -79,8 +79,8 @@ from ordito.kernels.reconstruction import (
     poisson_lerp_corners,
     poisson_neighbor_degree,
     poisson_prolong_node,
+    screened_laplacian_diagonal,
     screened_laplacian_row,
-    screened_laplacian_scaled_inverse_diagonal,
     screened_row_value,
 )
 from ordito.kernels.reduce import NVRTC12_STRUCT_TERM_OPTIONS, block_sum, term_sum_1d
@@ -246,7 +246,7 @@ def band_rhs(
     weights: wp.array[wp.float32],
     out_b: wp.array[wp.float32],
 ) -> None:
-    # ``poisson_level_setup``'s right-hand side ``-div V`` on the band (``normalized_divergence``,
+    # ``poisson_rhs``'s right-hand side ``-div V`` on the band (``normalized_divergence``,
     # which reads a component off the band as zero). The two kernels differ only in how a thread
     # finds its node: a band slot (overhanging slots write zero) or a dense grid point.
     n = wp.int32(wp.tid())
@@ -411,28 +411,6 @@ def restrict_band_ordered(
                                     total_w += weight * weights[n]
     out_b[tid] = total_b
     out_weights[tid] = total_w
-
-
-@wp.kernel
-def dense_base_setup(
-    b: wp.array[wp.float32],
-    weights: wp.array[wp.float32],
-    res: wp.int32,
-    inv_lap: wp.float32,
-    screen: wp.float32,
-    omega: wp.float32,
-    out_b: wp.array[wp.float32],
-    out_smoother: wp.array[wp.float32],
-) -> None:
-    # The dense base level's system in the form the dense solver takes: its operator
-    # ``lap * L + s W`` divided by ``lap`` (so ``screen`` here is ``s / lap`` and the right-hand
-    # side is scaled by ``inv_lap``), and that operator's damped-Jacobi scaling.
-    i, j, k = wp.tid()
-    idx = poisson_grid_index(i, j, k, res)
-    out_b[idx] = b[idx] * inv_lap
-    out_smoother[idx] = screened_laplacian_scaled_inverse_diagonal(
-        wp.float32(1.0), weights[idx], screen, omega, res, i, j, k
-    )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -664,7 +642,7 @@ def band_level_setup(
 ) -> None:
     # The band solve's right-hand side ``b + lap * sum ghosts`` (every out-of-band neighbour's
     # Dirichlet value moved onto it), its start ``x`` and the Jacobi inverse diagonal
-    # ``1 / (lap * deg + screen * W)`` (``screened_laplacian_scaled_inverse_diagonal``, undamped).
+    # ``1 / (lap * deg + screen * W)`` (``screened_laplacian_diagonal``).
     # The start is the prolonged coarse solution when ``previous`` is empty (the cascade);
     # otherwise ``x`` is corrected in place by the prolonged change of the coarse solution since
     # ``previous`` (an FAS cycle's coarse-grid correction).
@@ -689,9 +667,7 @@ def band_level_setup(
         x[n] = start[0]
     else:
         x[n] = x[n] + (start[0] - band_prolong(coarse_map, previous, nbk_c, res_c, i, j, k)[0])
-    out_inv_diag[n] = screened_laplacian_scaled_inverse_diagonal(
-        lap, weights[n], screen, wp.float32(1.0), res, i, j, k
-    )
+    out_inv_diag[n] = 1.0 / screened_laplacian_diagonal(lap, weights[n], screen, res, i, j, k)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -951,8 +927,8 @@ def band_cg_matvec_dots(
     out_alpha_old: wp.array[wp.float64],
     out_state: wp.array[wp.int32],
 ) -> None:
-    # ``poisson_cg_matvec_dots`` on a band level: ``w = A u`` with the band row, the round's three
-    # dots (``cg_round_terms``) and the shared tail (``cg_publish_round_dots``).
+    # ``conjugate_gradient.cg_matvec_dots`` on a band level: ``w = A u`` with the band row, the
+    # round's three dots (``cg_round_terms``) and the shared tail (``cg_publish_round_dots``).
     blk, t = wp.tid()
     band_cg_matvec_dots_block(
         blk, t, n, span, brick_coords, brick_map, nbk, res, lap, weights, screen, r, u,

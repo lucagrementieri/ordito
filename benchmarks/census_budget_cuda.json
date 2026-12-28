@@ -7278,8 +7278,8 @@
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cuda-adaptive-7]": {
   "counts": {
-   "launch": 155,
-   "alloc": 55,
+   "launch": 80,
+   "alloc": 50,
    "memset": 16,
    "d2d": 7,
    "d2h": 8,
@@ -7289,9 +7289,9 @@
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cuda-dense-7]": {
   "counts": {
-   "launch": 81,
-   "alloc": 22,
-   "memset": 7,
+   "launch": 44,
+   "alloc": 21,
+   "memset": 10,
    "d2h": 7,
    "scan": 3,
    "sort": 1

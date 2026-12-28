@@ -314,7 +314,7 @@ def smoothing_norm_term(local: wp.int32, offset: wp.int32, terms: SmoothingNormT
     #
     # **The diagonal is read during the row walk deliberately, and this is the fourth spelling of
     # "get the diagonal" in the tree.** The other three are ``linalg._multigrid_levels`` (through
-    # ``wps.bsr_get_diag``), ``reconstruction.poisson_level_setup`` and
+    # ``wps.bsr_get_diag``), ``reconstruction.screened_laplacian_diagonal`` and
     # ``algorithms/conjugate_gradient.scaled_diagonal_apply``. Routing this one through
     # ``wps.bsr_get_diag`` was measured and declined at several times the cost of a separate scale
     # launch, flat in the system size, and here the walk is the residual's own, so the diagonal

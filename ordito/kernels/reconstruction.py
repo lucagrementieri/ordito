@@ -11,15 +11,10 @@ triangle predicates, shared with ``kernels/predicates.py``.
 import warp as wp
 
 from ordito.constants import FLOAT32_INF_CONSTANT, PI, TILE_1D, TWO_PI
-from ordito.kernels.algorithms.conjugate_gradient import (
-    cg_coefficients_column,
-    cg_publish_round_dots,
-    cg_round_terms,
-    cg_update_block,
-    cg_widen,
-)
+from ordito.kernels.algorithms.conjugate_gradient import cg_threshold
 from ordito.kernels.array import (
     LOOP_CONDITION,
+    LOOP_ROUND,
     append_slot,
     append_slot_if,
     cube_corner_offset,
@@ -62,6 +57,9 @@ from ordito.kernels.proximity import (
 from ordito.kernels.reduce import (
     block_chunk_1d,
     block_sum,
+    fold_block_values,
+    last_ticket,
+    stage_block_value,
     store_sum_and_count,
     sync_block,
     term_sum_1d,
@@ -2852,9 +2850,9 @@ def normalized_field_component(
 ) -> wp.float32:
     # One splatted vector-field component divided by its own density weight -- the per-element
     # operation `normalize_vector_field` used to do as a separate pass. Kept as a `@wp.func` (not a
-    # standalone kernel) so `poisson_level_setup` can read a normalized value at each of its six
+    # standalone kernel) so `poisson_rhs` can read a normalized value at each of its six
     # neighbour offsets directly, rather than reading back a value a prior launch wrote: see the
-    # measurement in ``poisson_level_setup`` below.
+    # measurement in ``poisson_rhs`` below.
     inv = 1.0 / wp.max(weights[idx], POISSON_WEIGHT_EPS)
     return field[idx] * inv
 
@@ -2896,7 +2894,7 @@ def normalized_divergence(
     k: wp.int32,
 ) -> wp.float32:
     # The right-hand side ``-div V`` at lattice node ``(i, j, k)`` of the dense grid
-    # (``brick_map`` empty, ``poisson_level_setup``) or a band (``poisson_band.band_rhs``): central
+    # (``brick_map`` empty, ``poisson_rhs``) or a band (``poisson_band.band_rhs``): central
     # differences of the normalized components in index space, one-sided at the grid boundary
     # (denominator 1 there). That denominator is 0, not 1, at res == 1 (every axis's clamp
     # collapses to ip == im), but reconstruction.screened_poisson validates
@@ -2934,44 +2932,29 @@ def normalized_divergence(
 def poisson_neighbor_degree(i: wp.int32, j: wp.int32, k: wp.int32, res: wp.int32) -> wp.float32:
     # Number of (i, j, k)'s up-to-6 axis-aligned grid neighbours that lie inside [0, res) -- the
     # diagonal degree of the homogeneous-Neumann 7-point Poisson stencil. Shared so
-    # ``screened_laplacian_row``'s operator and ``poisson_level_setup``'s Jacobi
-    # preconditioner can never disagree about which grid nodes are boundary nodes.
-    deg = wp.float32(0.0)
-    if i + 1 < res:
-        deg += 1.0
-    if i - 1 >= 0:
-        deg += 1.0
-    if j + 1 < res:
-        deg += 1.0
-    if j - 1 >= 0:
-        deg += 1.0
-    if k + 1 < res:
-        deg += 1.0
-    if k - 1 >= 0:
-        deg += 1.0
-    return deg
+    # ``screened_laplacian_value``'s operator and the V-cycle's diagonals
+    # (``screened_laplacian_diagonal``) can never disagree about which nodes are boundary nodes.
+    missing = wp.where(i + 1 < res, 0, 1) + wp.where(i > 0, 0, 1)
+    missing += wp.where(j + 1 < res, 0, 1) + wp.where(j > 0, 0, 1)
+    missing += wp.where(k + 1 < res, 0, 1) + wp.where(k > 0, 0, 1)
+    return wp.float32(6 - missing)
 
 
 @wp.func
-def screened_laplacian_scaled_inverse_diagonal(
+def screened_laplacian_diagonal(
     lap: wp.float32,
     weight: wp.float32,
     screen: wp.float32,
-    omega: wp.float32,
     res: wp.int32,
     i: wp.int32,
     j: wp.int32,
     k: wp.int32,
 ) -> wp.float32:
-    # ``omega / A_ii`` for ``screened_laplacian_row``'s operator at a node of density ``weight``,
-    # ``A_ii`` taken as 1 where it is not positive: the damped-Jacobi scaling of every V-cycle level
-    # -- the solve's own grid (``poisson_level_setup``, ``lap = 1``) and each coarser one
-    # (``poisson_mg_coarsen``). Stored with the damping folded in because every reader multiplies by
-    # ``omega * (1 / A_ii)`` anyway, so the stored product is the value it formed.
+    # ``A_ii`` of ``screened_laplacian_row``'s operator at a node of density ``weight``, taken as 1
+    # where it is not positive. Shared by every V-cycle smoother and the band levels' Jacobi scaling
+    # (``poisson_band.band_level_setup``).
     d = lap * poisson_neighbor_degree(i, j, k, res) + screen * weight
-    if d <= 0.0:
-        d = 1.0
-    return omega * (1.0 / d)
+    return wp.where(d > 0.0, d, wp.float32(1.0))
 
 
 @wp.func
@@ -2991,6 +2974,49 @@ def screened_row_value(
 
 
 @wp.func
+def poisson_neighbor_sum(
+    x: wp.array[wp.float32], res: wp.int32, i: wp.int32, j: wp.int32, k: wp.int32
+) -> wp.float32:
+    # ``x`` summed over a node's neighbours inside the grid (``poisson_neighbor_degree``'s boundary
+    # test). Read branch-free, a neighbour past a wall at the node's own address and then dropped:
+    # behind a branch each of the six loads waits for the one before it.
+    idx = poisson_grid_index(i, j, k, res)
+    area = res * res
+    a0 = x[idx + wp.where(i + 1 < res, area, 0)]
+    a1 = x[idx - wp.where(i > 0, area, 0)]
+    b0 = x[idx + wp.where(j + 1 < res, res, 0)]
+    b1 = x[idx - wp.where(j > 0, res, 0)]
+    c0 = x[idx + wp.where(k + 1 < res, 1, 0)]
+    c1 = x[idx - wp.where(k > 0, 1, 0)]
+    acc = wp.where(i + 1 < res, a0, 0.0) + wp.where(i > 0, a1, 0.0)
+    acc += wp.where(j + 1 < res, b0, 0.0) + wp.where(j > 0, b1, 0.0)
+    acc += wp.where(k + 1 < res, c0, 0.0) + wp.where(k > 0, c1, 0.0)
+    return acc
+
+
+@wp.func
+def screened_laplacian_value(
+    lap: wp.float32,
+    x: wp.array[wp.float32],
+    weight: wp.float32,
+    screen: wp.float32,
+    res: wp.int32,
+    i: wp.int32,
+    j: wp.int32,
+    k: wp.int32,
+) -> wp.float32:
+    # Row ``(i, j, k)`` of ``A x`` for ``A = L_N + screen * diag(W)``, the homogeneous-Neumann
+    # 7-point stencil plus the screening term at a node of density ``weight``, with the stencil
+    # scaled by ``lap``: 1 on the grid the solve is posed on, ``2 ** level`` on the multigrid
+    # preconditioner's coarser grids. Shared by the solve's launches (``poisson_cg_initial``,
+    # ``poisson_cg_direction``, ``poisson_cg_step``) and the V-cycle, so none of them can apply a
+    # different operator.
+    deg = poisson_neighbor_degree(i, j, k, res)
+    acc = poisson_neighbor_sum(x, res, i, j, k)
+    return screened_row_value(lap, deg, acc, screen, weight, x[poisson_grid_index(i, j, k, res)])
+
+
+@wp.func
 def screened_laplacian_row(
     lap: wp.float32,
     x: wp.array[wp.float32],
@@ -3001,178 +3027,360 @@ def screened_laplacian_row(
     j: wp.int32,
     k: wp.int32,
 ) -> wp.float32:
-    # Row ``(i, j, k)`` of ``A x`` for ``A = L_N + screen * diag(W)``, the homogeneous-Neumann
-    # 7-point stencil plus the screening term, with the stencil scaled by ``lap``: 1 on the grid the
-    # solve is posed on, ``2 ** level`` on the multigrid preconditioner's coarser grids (see
-    # ``poisson_mg_coarsen``). Shared by the solve's initial residual
-    # (``poisson_cg_initial``), its rounds' mat-vec (``poisson_cg_matvec_dots``) and the V-cycle's
-    # smoother and residual, so none of them can apply a different operator.
-    idx = poisson_grid_index(i, j, k, res)
-    xc = x[idx]
-    deg = poisson_neighbor_degree(i, j, k, res)
-    # Same boundary test as ``poisson_neighbor_degree``, expanded to also gather the live
-    # neighbours' values -- the six bounds checks are free next to the six global loads they guard.
-    acc = wp.float32(0.0)
-    if i + 1 < res:
-        acc += x[poisson_grid_index(i + 1, j, k, res)]
-    if i - 1 >= 0:
-        acc += x[poisson_grid_index(i - 1, j, k, res)]
-    if j + 1 < res:
-        acc += x[poisson_grid_index(i, j + 1, k, res)]
-    if j - 1 >= 0:
-        acc += x[poisson_grid_index(i, j - 1, k, res)]
-    if k + 1 < res:
-        acc += x[poisson_grid_index(i, j, k + 1, res)]
-    if k - 1 >= 0:
-        acc += x[poisson_grid_index(i, j, k - 1, res)]
-    return screened_row_value(lap, deg, acc, screen, weights[idx], xc)
+    # ``screened_laplacian_value`` at the density stored for the node.
+    weight = weights[poisson_grid_index(i, j, k, res)]
+    return screened_laplacian_value(lap, x, weight, screen, res, i, j, k)
+
+
+@wp.func
+def poisson_mark_side(res: wp.int32) -> wp.int32:
+    # Bricks along a side of the mark table (``reconstruction._PoissonMultigrid``).
+    return (res + 7) >> 3
+
+
+@wp.func
+def poisson_near_sample(
+    marks: wp.array[wp.int32], res: wp.int32, i: wp.int32, j: wp.int32, k: wp.int32
+) -> wp.bool:
+    # Whether a weight within two nodes of ``(i, j, k)`` can be nonzero: its brick's mark.
+    side = poisson_mark_side(res)
+    return marks[((i >> 3) * side + (j >> 3)) * side + (k >> 3)] != 0
+
+
+@wp.func
+def poisson_weight_at(
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    res: wp.int32,
+    i: wp.int32,
+    j: wp.int32,
+    k: wp.int32,
+) -> wp.float32:
+    # The finest grid's screening weight at a node, read only in a brick marked near a sample.
+    if poisson_near_sample(marks, res, i, j, k):
+        return weights[poisson_grid_index(i, j, k, res)]
+    return wp.float32(0.0)
+
+
+# The finest grid's stencils run a thread a ``2**3``-node cell, not a thread a node: its nodes share
+# most of their neighbours, so a cell's reads are 4 a node where a node's are 7, and near the rate
+# of a copy. At 513 nodes a side 0.84x (the V-cycle's residual) and 0.57x (its last sweep, which
+# shares its coarse reads too). Bricks of nodes a block, for the same sharing in L1, lost
+# (1.14-1.49x). A side is odd, so the cells of its last layer hold fewer nodes.
+@wp.func
+def poisson_cell_node(cell: wp.vec3i, corner: wp.int32) -> wp.vec3i:
+    # The ``corner``-th node (``cube_corner_offset``) of the cell at ``cell``.
+    return 2 * cell + cube_corner_offset(corner)
+
+
+@wp.func
+def poisson_in_grid(node: wp.vec3i, res: wp.int32) -> wp.bool:
+    # Whether a node at or past the origin lies inside the ``res**3`` grid.
+    return wp.max(node) < res
+
+
+@wp.func
+def poisson_cell_range(blk: wp.int32, t: wp.int32, blocks: wp.int32, cells: wp.int32) -> wp.vec3i:
+    # Lane ``t`` of block ``blk``'s walk over its share of the cells, as a range's
+    # ``(start, stop, step)``. On CUDA the blocks take turns, a block's width of cells at a time:
+    # the blocks resident together then sweep the grid as one front a few planes thick, whose
+    # neighbour planes stay in the L2, where a contiguous run a block spreads them over a quarter of
+    # it (0.67x for ``poisson_mg_prolong_smooth`` on a ``513**3`` grid). One lane a block, the CPU
+    # device's, takes the contiguous run.
+    if device_is_cpu() != 0:
+        span = (cells + blocks - 1) // blocks
+        return wp.vec3i(blk * span + t, wp.min((blk + 1) * span, cells), 1)
+    return wp.vec3i(blk * wp.block_dim() + t, cells, blocks * wp.block_dim())
+
+
+# The dense solve's preconditioned conjugate gradient (``reconstruction._solve_screened_poisson``)
+# keeps its scalars and its dots' stage in one ``float64`` buffer: the squared stopping threshold,
+# the squared residual, ``gamma = r.u``, ``alpha``, ``beta``, the ticket of the launch summing a dot
+# and a slot a block. Each launch stores its blocks' sums and the block drawing the last ticket adds
+# them in one order and advances the recurrence, so the next launch reads settled scalars.
+POISSON_CG_THRESHOLD = 0
+POISSON_CG_RESIDUAL = 1
+POISSON_CG_GAMMA = 2
+POISSON_CG_ALPHA = 3
+POISSON_CG_BETA = 4
+POISSON_CG_TICKET = 5
+POISSON_CG_HEAD = 6
+
+
+@wp.func
+def poisson_cg_stage(
+    blk: wp.int32, t: wp.int32, blocks: wp.int32, value: wp.float32, dots: wp.array[wp.float64]
+) -> wp.int32:
+    # Store block ``blk``'s sum of ``value``; non-zero, in every lane, for the last block.
+    total = wp.float64(block_sum(value))
+    return stage_block_value(
+        t, total, dots, POISSON_CG_HEAD + blk, POISSON_CG_TICKET, blocks, last_ticket
+    )
+
+
+@wp.func
+def poisson_cg_total(t: wp.int32, blocks: wp.int32, dots: wp.array[wp.float64]) -> wp.float64:
+    # The last block's sum of every block's, with the ticket reset for the next launch.
+    total = fold_block_values(t, dots, POISSON_CG_HEAD, 1, blocks, wp.float64(0.0))
+    if t == 0:
+        dots[POISSON_CG_TICKET] = wp.float64(0.0)
+    return total
+
+
+@wp.func
+def poisson_cg_seed(
+    blk: wp.int32,
+    t: wp.int32,
+    blocks: wp.int32,
+    b_sq: wp.float32,
+    tol_sq: wp.float64,
+    dots: wp.array[wp.float64],
+    state: wp.array[wp.int32],
+) -> None:
+    # Close the launch that wrote the first residual, from its share ``b_sq`` of ``||b||^2``: the
+    # threshold ``cg_seed`` sets, ``gamma = inf`` so that the first ``beta`` is zero, and the loop
+    # state. Block-collective.
+    if poisson_cg_stage(blk, t, blocks, b_sq, dots) != 0:
+        total = poisson_cg_total(t, blocks, dots)
+        if t == 0:
+            dots[POISSON_CG_THRESHOLD] = cg_threshold(tol_sq, wp.float64(0.0), total)
+            dots[POISSON_CG_RESIDUAL] = total
+            dots[POISSON_CG_GAMMA] = wp.float64(wp.inf)
+            dots[POISSON_CG_ALPHA] = wp.float64(1.0)
+            state[LOOP_ROUND] = 0
+            state[LOOP_CONDITION] = 1
 
 
 @wp.kernel(enable_backward=False)
 def poisson_cg_initial(
-    n: wp.int32,
-    span: wp.int32,
+    blocks: wp.int32,
     res: wp.int32,
     weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
     screen: wp.float32,
-    rhs: wp.array[wp.float32],
+    b: wp.array[wp.float32],
+    scale: wp.float32,
+    warm: wp.int32,
     x: wp.array[wp.float32],
-    smoother: wp.array[wp.float32],
+    tol_sq: wp.float64,
     out_r: wp.array[wp.float32],
-    out_u: wp.array[wp.float32],
-    out_p: wp.array[wp.float32],
-    out_s: wp.array[wp.float32],
-    out_start: wp.array[wp.float32],
-    out_partials: wp.array3d[wp.float64],
+    out_dots: wp.array[wp.float64],
+    out_state: wp.array[wp.int32],
 ) -> None:
-    # ``kernels/algorithms/conjugate_gradient.cg_initial`` with the screened Laplacian applied
-    # matrix-free: ``r = b - A x`` from the warm start, ``p = s = 0`` and the first stage of
-    # ``||b||^2`` in ``float64``, over one column padded to whole blocks of ``span`` entries. A CSR
-    # of this stencil would be seven entries a node, and at ``2 ** 8 + 1`` nodes a side that is
-    # more memory than the whole solve.
-    #
-    # Where ``cg_initial`` writes ``u = D^-1 r``, this writes the preconditioner's first step
-    # instead: the V-cycle's zero-start pre-smoothing sweep ``smoother * r`` (``smoother`` being
-    # ``screened_laplacian_scaled_inverse_diagonal``), which is the sweep's own arithmetic on the
-    # stored ``float32`` residual. The V-cycle then writes ``u``'s live rows; only its pad is
-    # written here, as the zero every reduction over it assumes.
+    # The first residual, ``scale * b - A x`` from a warm start and ``scale * b`` from zero, and the
+    # recurrence's seeds (``poisson_cg_seed``). ``poisson_rhs`` does both for the dense grid's.
     blk, t = wp.tid()
-    acc = wp.float64(0.0)
-    for kk in range(t, span, wp.block_dim()):
-        local = blk * span + kk
-        b = wp.float64(0.0)
-        r = wp.float32(0.0)
-        if local < n:
-            g = unravel_cube(local, res)
-            b = wp.float64(rhs[local])
-            r = wp.float32(
-                b
-                - wp.float64(
-                    screened_laplacian_row(
-                        wp.float32(1.0), x, weights, screen, res, g[0], g[1], g[2]
+    side = (res + 1) // 2
+    walk = poisson_cell_range(blk, t, blocks, side * side * side)
+    acc = wp.float32(0.0)
+    for c in range(walk[0], walk[1], walk[2]):
+        cell = unravel_cube(c, side)
+        for corner in range(8):
+            g = poisson_cell_node(cell, corner)
+            if poisson_in_grid(g, res):
+                idx = poisson_grid_index(g[0], g[1], g[2], res)
+                value = scale * b[idx]
+                acc += value * value
+                if warm != 0:
+                    weight = poisson_weight_at(weights, marks, res, g[0], g[1], g[2])
+                    value -= screened_laplacian_value(
+                        wp.float32(1.0), x, weight, screen, res, g[0], g[1], g[2]
                     )
-                )
-            )
-            out_start[local] = smoother[local] * r
-        else:
-            out_u[local] = wp.float32(0.0)
-        out_r[local] = r
-        out_p[local] = wp.float32(0.0)
-        out_s[local] = wp.float32(0.0)
-        acc += b * b
-    total = block_sum(acc)
-    if t == 0:
-        out_partials[0, 0, blk] = total
+                out_r[idx] = value
+    poisson_cg_seed(blk, t, blocks, acc, tol_sq, out_dots, out_state)
 
 
 @wp.func
-def poisson_cg_matvec_dots_block(
-    blk: wp.int32,
-    t: wp.int32,
-    n: wp.int32,
-    span: wp.int32,
-    res: wp.int32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    r: wp.array[wp.float32],
-    u: wp.array[wp.float32],
-    gamma_new: wp.array[wp.float64],
-    alpha_new: wp.array[wp.float64],
-    w: wp.array[wp.float32],
-    partials: wp.array3d[wp.float64],
-    gamma_old: wp.array[wp.float64],
-    alpha_old: wp.array[wp.float64],
-    state: wp.array[wp.int32],
-) -> None:
-    # Block ``blk`` of ``poisson_cg_matvec_dots``, lane ``t``. Block-collective.
-    acc = wp.vec3(0.0, 0.0, 0.0)
-    for kk in range(t, span, wp.block_dim()):
-        local = blk * span + kk
-        wl = wp.float32(0.0)
-        if local < n:
-            g = unravel_cube(local, res)
-            wl = screened_laplacian_row(wp.float32(1.0), u, weights, screen, res, g[0], g[1], g[2])
-        w[local] = wl
-        acc += cg_round_terms(r[local], u[local], wl)
-    total = cg_widen(block_sum(acc))
-    cg_publish_round_dots(
-        total, 0, blk, t, gamma_new, alpha_new, partials, gamma_old, alpha_old, state
-    )
-
-
-@wp.kernel
-def poisson_cg_matvec_dots(
-    n: wp.int32,
-    span: wp.int32,
-    res: wp.int32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    r: wp.array[wp.float32],
-    u: wp.array[wp.float32],
-    gamma_new: wp.array[wp.float64],
-    alpha_new: wp.array[wp.float64],
-    out_w: wp.array[wp.float32],
-    out_partials: wp.array3d[wp.float64],
-    out_gamma_old: wp.array[wp.float64],
-    out_alpha_old: wp.array[wp.float64],
-    out_state: wp.array[wp.int32],
-) -> None:
-    # ``conjugate_gradient.cg_matvec_dots`` with the screened Laplacian applied matrix-free, for
-    # the dense Poisson grid's one column: ``w = A u`` and the round's three dots
-    # (``cg_round_terms``), then the shared tail (``cg_publish_round_dots``). ``cg_update`` is
-    # shared outright, at its ``float32`` overload.
-    blk, t = wp.tid()
-    poisson_cg_matvec_dots_block(
-        blk, t, n, span, res, weights, screen, r, u, gamma_new, alpha_new, out_w, out_partials,
-        out_gamma_old, out_alpha_old, out_state,
-    )  # fmt: skip
+def poisson_cg_gamma_block(t: wp.int32, blocks: wp.int32, dots: wp.array[wp.float64]) -> None:
+    # The one block of ``poisson_cg_gamma``, lane ``t``.
+    gamma = poisson_cg_total(t, blocks, dots)
+    if t == 0:
+        dots[POISSON_CG_BETA] = gamma / dots[POISSON_CG_GAMMA]
+        dots[POISSON_CG_GAMMA] = gamma
 
 
 @wp.kernel(enable_backward=False)
-def poisson_level_setup(
+def poisson_cg_gamma(blocks: wp.int32, dots: wp.array[wp.float64]) -> None:
+    # ``gamma = r.u`` from the shares the V-cycle's last launch stored, and ``beta``.
+    _block, t = wp.tid()
+    poisson_cg_gamma_block(t, blocks, dots)
+
+
+@wp.func
+def poisson_cg_direction_block(
+    blk: wp.int32,
+    t: wp.int32,
+    blocks: wp.int32,
+    res: wp.int32,
+    maxiter: wp.int32,
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    u: wp.array[wp.float32],
+    state: wp.array[wp.int32],
+    p: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
+) -> None:
+    # Block ``blk`` of ``poisson_cg_direction``, lane ``t``. Block-collective.
+    beta = wp.float32(dots[POISSON_CG_BETA])
+    side = (res + 1) // 2
+    walk = poisson_cell_range(blk, t, blocks, side * side * side)
+    acc = wp.float32(0.0)
+    for c in range(walk[0], walk[1], walk[2]):
+        cell = unravel_cube(c, side)
+        for corner in range(8):
+            g = poisson_cell_node(cell, corner)
+            if poisson_in_grid(g, res):
+                weight = poisson_weight_at(weights, marks, res, g[0], g[1], g[2])
+                row = screened_laplacian_value(
+                    wp.float32(1.0), u, weight, screen, res, g[0], g[1], g[2]
+                )
+                idx = poisson_grid_index(g[0], g[1], g[2], res)
+                value = u[idx]
+                acc += row * value
+                # ``p`` holds nothing before the first round, whose ``beta`` is zero.
+                p[idx] = wp.where(beta != 0.0, value + beta * p[idx], value)
+    if poisson_cg_stage(blk, t, blocks, acc, dots) != 0:
+        delta = poisson_cg_total(t, blocks, dots)
+        if t == 0:
+            gamma = dots[POISSON_CG_GAMMA]
+            curvature = delta - dots[POISSON_CG_BETA] * gamma / dots[POISSON_CG_ALPHA]
+            alpha = wp.float64(0.0)
+            # ``cg_step_scalars``' test: past the cap or at the round-off floor no step is taken.
+            if curvature != wp.float64(0.0) and state[LOOP_ROUND] < maxiter:
+                alpha = gamma / curvature
+            dots[POISSON_CG_ALPHA] = alpha
+
+
+@wp.kernel(enable_backward=False)
+def poisson_cg_direction(
+    blocks: wp.int32,
+    res: wp.int32,
+    maxiter: wp.int32,
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    u: wp.array[wp.float32],
+    state: wp.array[wp.int32],
+    p: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
+) -> None:
+    # A round's first half: ``p = u + beta p`` in place, and ``alpha = gamma / p.Ap`` from
+    # ``p.Ap = u.Au - beta gamma / alpha_old`` (Chronopoulos and Gear's identity), so that the
+    # launch's stencil reads the old iterate ``u`` rather than the ``p`` it is writing.
+    blk, t = wp.tid()
+    poisson_cg_direction_block(
+        blk, t, blocks, res, maxiter, weights, marks, screen, u, state, p, dots
+    )
+
+
+@wp.func
+def poisson_cg_step_block(
+    blk: wp.int32,
+    t: wp.int32,
+    blocks: wp.int32,
+    res: wp.int32,
+    maxiter: wp.int32,
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    warm: wp.int32,
+    p: wp.array[wp.float32],
+    x: wp.array[wp.float32],
+    r: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
+    state: wp.array[wp.int32],
+) -> None:
+    # Block ``blk`` of ``poisson_cg_step``, lane ``t``. Block-collective.
+    alpha = wp.float32(dots[POISSON_CG_ALPHA])
+    starting = warm == 0 and state[LOOP_ROUND] == 0
+    side = (res + 1) // 2
+    walk = poisson_cell_range(blk, t, blocks, side * side * side)
+    acc = wp.float32(0.0)
+    for c in range(walk[0], walk[1], walk[2]):
+        cell = unravel_cube(c, side)
+        for corner in range(8):
+            g = poisson_cell_node(cell, corner)
+            if poisson_in_grid(g, res):
+                weight = poisson_weight_at(weights, marks, res, g[0], g[1], g[2])
+                row = screened_laplacian_value(
+                    wp.float32(1.0), p, weight, screen, res, g[0], g[1], g[2]
+                )
+                idx = poisson_grid_index(g[0], g[1], g[2], res)
+                step = wp.where(alpha != 0.0, alpha * p[idx], 0.0)
+                # A solve from zero never reads ``x`` before its first round has written it.
+                if starting:
+                    x[idx] = step
+                else:
+                    x[idx] += step
+                value = r[idx] - wp.where(alpha != 0.0, alpha * row, 0.0)
+                r[idx] = value
+                acc += value * value
+    if poisson_cg_stage(blk, t, blocks, acc, dots) != 0:
+        residual = poisson_cg_total(t, blocks, dots)
+        if t == 0:
+            dots[POISSON_CG_RESIDUAL] = residual
+            stepped = dots[POISSON_CG_ALPHA] != wp.float64(0.0)
+            rounds = state[LOOP_ROUND] + wp.where(stepped, 1, 0)
+            state[LOOP_ROUND] = rounds
+            # A NaN residual fails the test and stops the loop, as ``cg_step_scalars`` has it.
+            going = stepped and rounds < maxiter and residual > dots[POISSON_CG_THRESHOLD]
+            state[LOOP_CONDITION] = wp.where(going, 1, 0)
+
+
+@wp.kernel(enable_backward=False)
+def poisson_cg_step(
+    blocks: wp.int32,
+    res: wp.int32,
+    maxiter: wp.int32,
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    warm: wp.int32,
+    p: wp.array[wp.float32],
+    x: wp.array[wp.float32],
+    r: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
+    state: wp.array[wp.int32],
+) -> None:
+    # A round's second half: ``x += alpha p`` and ``r -= alpha A p``, with ``A p`` formed where
+    # it is used, then the residual's test.
+    blk, t = wp.tid()
+    poisson_cg_step_block(
+        blk, t, blocks, res, maxiter, weights, marks, screen, warm, p, x, r, dots, state
+    )
+
+
+@wp.kernel(enable_backward=False)
+def poisson_rhs(
+    blocks: wp.int32,
     vx: wp.array[wp.float32],
     vy: wp.array[wp.float32],
     vz: wp.array[wp.float32],
     weights: wp.array[wp.float32],
-    screen: wp.float32,
     res: wp.int32,
-    omega: wp.float32,
+    tol_sq: wp.float64,
     out_b: wp.array[wp.float32],
-    out_smoother: wp.array[wp.float32],
+    out_dots: wp.array[wp.float64],
+    out_state: wp.array[wp.int32],
 ) -> None:
-    # The two per-node passes a solve level needs, in one launch: the right-hand side and the
-    # V-cycle's damped-Jacobi scaling on this grid (``screened_laplacian_scaled_inverse_diagonal``).
-    # They are independent -- neither reads the other -- and both already read ``weights`` at this
-    # node, so fusing removes a launch over the whole ``res**3`` grid and shares the node index.
-    i, j, k = wp.tid()
-    centre = poisson_grid_index(i, j, k, res)
+    # The dense solve's right-hand side, the negative divergence of the density-normalized field,
+    # which is its first residual, and the recurrence's seeds (``poisson_cg_seed``).
+    blk, t = wp.tid()
     # The empty brick map: a dense grid.
     dense = wp.array(ptr=wp.uint64(0), shape=(0,), dtype=wp.int32)
-    out_b[centre] = normalized_divergence(vx, vy, vz, weights, dense, 0, res, i, j, k)
-
-    out_smoother[centre] = screened_laplacian_scaled_inverse_diagonal(
-        wp.float32(1.0), weights[centre], screen, omega, res, i, j, k
-    )
+    side = (res + 1) // 2
+    walk = poisson_cell_range(blk, t, blocks, side * side * side)
+    acc = wp.float32(0.0)
+    for c in range(walk[0], walk[1], walk[2]):
+        cell = unravel_cube(c, side)
+        for corner in range(8):
+            g = poisson_cell_node(cell, corner)
+            if poisson_in_grid(g, res):
+                value = normalized_divergence(vx, vy, vz, weights, dense, 0, res, g[0], g[1], g[2])
+                out_b[poisson_grid_index(g[0], g[1], g[2], res)] = value
+                acc += value * value
+    poisson_cg_seed(blk, t, blocks, acc, tol_sq, out_dots, out_state)
 
 
 @wp.func
@@ -3181,8 +3389,8 @@ def poisson_prolong_node(
 ) -> wp.float32:
     # ``(P coarse)`` at fine node ``(i, j, k)``, trilinear factor-2 prolongation:
     # ``res_f - 1 == 2 * (res_c - 1)``, so fine node ``i`` sits at coarse coordinate ``i / 2``.
-    # The V-cycle's coarse-grid correction (``poisson_mg_prolong_add``), whose restriction is its
-    # exact adjoint.
+    # The V-cycle's own forms of it are ``poisson_stencil_prolong`` and
+    # ``poisson_prolong_with_laplacian``.
     return poisson_sample_grid(
         coarse, res_c, wp.float32(i) * 0.5, wp.float32(j) * 0.5, wp.float32(k) * 0.5
     )
@@ -3198,8 +3406,22 @@ def poisson_prolong_node(
 # the 7-point index-space Laplacian under trilinear ``P`` is a 27-point stencil whose action on
 # smooth modes tends to twice the coarse 7-point one (and ``P^T diag(W) P`` has row sums ``P^T W``),
 # so this is that product rediscretized -- spectrally within a factor of four of it, which is all a
-# preconditioner needs, and still matrix-free. Restriction is ``P^T`` and the smoother damped
-# Jacobi, the same number of sweeps before and after, which keeps the cycle symmetric.
+# preconditioner needs, and still matrix-free. Restriction is ``P^T``, and each level smooths after
+# the correction in the reverse of the order it smoothed before it, which keeps the cycle symmetric.
+#
+# **The finest level's cost is the bytes it moves**, so of its one damped-Jacobi sweep a side it
+# stores neither the sweep from zero (``omega D^-1 b``), formed from ``b`` where the residual reads
+# it (``poisson_mg_start_residual_node``), nor the corrected start, formed where the last sweep
+# reads it (``poisson_mg_prolong_smooth_cell``). The screening weights are zero away from the
+# samples, so a node reads its weight only in a brick marked as near one (``poisson_mark_near``,
+# ``poisson_weight_at``).
+#
+# **The coarser levels smooth harder**, by red-black Gauss-Seidel sweeps in place: that is where
+# the preconditioner falls short, since a coarse level sees the screening of a dense cloud lumped on
+# its diagonal. Rounds to ``1e-5`` at depth 8 (``lucy`` / ``dragon`` / ``bunny``): one Jacobi sweep
+# at every level 25 / 20 / 14, two red-black sweeps more a side below the finest 15 / 12 / 9, and
+# the same on the finest level too 13 / 11 / 9, not worth its launches over the whole lattice.
+POISSON_MG_OMEGA = wp.float32(6.0 / 7.0)
 
 
 @wp.func
@@ -3240,25 +3462,471 @@ def poisson_restrict_node(
 
 
 @wp.func
-def poisson_mg_coarsen_node(
+def poisson_mark_near(
+    marks: wp.array[wp.int32], res: wp.int32, reach: wp.int32, i: wp.int32, j: wp.int32, k: wp.int32
+) -> None:
+    # Mark every ``8**3``-node brick of the ``res**3`` grid holding a node within ``reach < 4`` of
+    # node ``(i, j, k)`` along each axis: those of the box's eight corners.
+    side = poisson_mark_side(res)
+    for c in range(8):
+        o = cube_corner_offset(c)
+        a = wp.clamp(i + (2 * o[0] - 1) * reach, 0, res - 1) >> 3
+        b = wp.clamp(j + (2 * o[1] - 1) * reach, 0, res - 1) >> 3
+        d = wp.clamp(k + (2 * o[2] - 1) * reach, 0, res - 1) >> 3
+        slot = (a * side + b) * side + d
+        if marks[slot] == 0:
+            marks[slot] = 1
+
+
+@wp.func
+def poisson_start_at(
+    b: wp.array[wp.float32],
     weights: wp.array[wp.float32],
-    res_f: wp.int32,
-    res_c: wp.int32,
-    lap: wp.float32,
     screen: wp.float32,
-    omega: wp.float32,
-    out_weights: wp.array[wp.float32],
-    out_smoother: wp.array[wp.float32],
+    res: wp.int32,
+    i: wp.int32,
+    j: wp.int32,
+    k: wp.int32,
+) -> wp.float32:
+    # The finest level's sweep from zero, ``omega D^-1 b``, at one node; zero outside the grid,
+    # where the reads are clamped rather than skipped so that a caller's neighbours load together.
+    ci = wp.clamp(i, 0, res - 1)
+    cj = wp.clamp(j, 0, res - 1)
+    ck = wp.clamp(k, 0, res - 1)
+    idx = poisson_grid_index(ci, cj, ck, res)
+    diagonal = poisson_neighbor_degree(ci, cj, ck, res) + screen * weights[idx]
+    inside = ci == i and cj == j and ck == k
+    return wp.where(inside, POISSON_MG_OMEGA, 0.0) * b[idx] / diagonal
+
+
+@wp.func
+def poisson_start_row(
+    b: wp.array[wp.float32],
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    res: wp.int32,
+    i: wp.int32,
+    j: wp.int32,
+    k: wp.int32,
+) -> wp.vec4:
+    # What the finest level's two launches read of its sweep from zero ``x = omega D^-1 b`` at a
+    # node, with ``x`` formed from ``b`` and stored nowhere: the node's scaling ``omega / D``, the
+    # sum of ``x`` over its neighbours, its degree and its weight. With no weight near and no wall
+    # close the scaling is one constant.
+    if wp.min(wp.min(i, j), k) >= 2 and wp.max(wp.max(i, j), k) < res - 2:
+        if not poisson_near_sample(marks, res, i, j, k):
+            scaling = POISSON_MG_OMEGA / 6.0
+            around = scaling * poisson_neighbor_sum(b, res, i, j, k)
+            return wp.vec4(scaling, around, 6.0, 0.0)
+    weight = weights[poisson_grid_index(i, j, k, res)]
+    degree = poisson_neighbor_degree(i, j, k, res)
+    around = wp.float32(0.0)
+    for side in range(2):
+        step = 2 * side - 1
+        around += poisson_start_at(b, weights, screen, res, i + step, j, k)
+        around += poisson_start_at(b, weights, screen, res, i, j + step, k)
+        around += poisson_start_at(b, weights, screen, res, i, j, k + step)
+    return wp.vec4(POISSON_MG_OMEGA / (degree + screen * weight), around, degree, weight)
+
+
+@wp.func
+def poisson_mg_start_residual_node(
+    b: wp.array[wp.float32],
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    res: wp.int32,
+    i: wp.int32,
+    j: wp.int32,
+    k: wp.int32,
+) -> wp.float32:
+    # ``b - A x`` at one node for the finest level's sweep from zero (``poisson_start_row``).
+    #
+    # Declined: restricting it in the same launch, ``P^T (b - A x)`` as one 81-node stencil of ``b``
+    # a coarse node, which stores nothing. 3x this launch and the restriction at 513 nodes a side:
+    # each warp fetches 21 rows of ``b``, and it took 143 registers.
+    row = poisson_start_row(b, weights, marks, screen, res, i, j, k)
+    value = b[poisson_grid_index(i, j, k, res)]
+    return value - screened_row_value(
+        wp.float32(1.0), row[2], row[1], screen, row[3], row[0] * value
+    )
+
+
+@wp.func
+def poisson_face_mean(
+    coarse: wp.array[wp.float32], res_c: wp.int32, corner: wp.vec3i, u: wp.vec3i, v: wp.vec3i
+) -> wp.float32:
+    # The mean of ``coarse`` at ``corner``, ``corner + u``, ``corner + v`` and ``corner + u + v``.
+    stride = wp.vec3i(res_c * res_c, res_c, 1)
+    base = wp.dot(corner, stride)
+    du = wp.dot(u, stride)
+    dv = wp.dot(v, stride)
+    return wp.float32(0.25) * (
+        (coarse[base] + coarse[base + du]) + (coarse[base + dv] + coarse[base + du + dv])
+    )
+
+
+@wp.func
+def poisson_prolong_with_laplacian(
+    coarse: wp.array[wp.float32], res_c: wp.int32, i: wp.int32, j: wp.int32, k: wp.int32
+) -> wp.vec2:
+    # ``(P c, L P c)`` at a fine node: ``poisson_prolong_node``'s value and the 7-point Neumann
+    # Laplacian of the prolonged field, whose neighbours are not evaluated. Along an axis the
+    # field is linear between coarse nodes, so its second difference is zero at an odd coordinate
+    # and half the coarse field's at an even one, interpolated across the other two; the coarse
+    # neighbour past a wall is the wall's own value, which is the one-sided difference there.
+    odd = wp.vec3i(i & 1, j & 1, k & 1)
+    base = wp.vec3i(i >> 1, j >> 1, k >> 1)
+    ei = wp.vec3i(odd[0], 0, 0)
+    ej = wp.vec3i(0, odd[1], 0)
+    ek = wp.vec3i(0, 0, odd[2])
+    value = wp.float32(0.5) * (
+        poisson_face_mean(coarse, res_c, base, ej, ek)
+        + poisson_face_mean(coarse, res_c, base + ei, ej, ek)
+    )
+    lap = wp.float32(0.0)
+    if odd[0] == 0:
+        low = wp.vec3i(wp.max(base[0] - 1, 0), base[1], base[2])
+        high = wp.vec3i(wp.min(base[0] + 1, res_c - 1), base[1], base[2])
+        lap += value - wp.float32(0.5) * (
+            poisson_face_mean(coarse, res_c, low, ej, ek)
+            + poisson_face_mean(coarse, res_c, high, ej, ek)
+        )
+    if odd[1] == 0:
+        low = wp.vec3i(base[0], wp.max(base[1] - 1, 0), base[2])
+        high = wp.vec3i(base[0], wp.min(base[1] + 1, res_c - 1), base[2])
+        lap += value - wp.float32(0.5) * (
+            poisson_face_mean(coarse, res_c, low, ei, ek)
+            + poisson_face_mean(coarse, res_c, high, ei, ek)
+        )
+    if odd[2] == 0:
+        low = wp.vec3i(base[0], base[1], wp.max(base[2] - 1, 0))
+        high = wp.vec3i(base[0], base[1], wp.min(base[2] + 1, res_c - 1))
+        lap += value - wp.float32(0.5) * (
+            poisson_face_mean(coarse, res_c, low, ei, ej)
+            + poisson_face_mean(coarse, res_c, high, ei, ej)
+        )
+    return wp.vec2(value, lap)
+
+
+PoissonStencil = wp.types.vector(length=27, dtype=wp.float32)
+
+
+@wp.func
+def poisson_axis_value(center: wp.float32, above: wp.float32, odd: wp.int32) -> wp.float32:
+    # A linear field's value along one axis: at a coarse node, or half way to the one above.
+    return wp.where(odd == 0, center, wp.float32(0.5) * (center + above))
+
+
+@wp.func
+def poisson_axis_difference(
+    below: wp.float32, center: wp.float32, above: wp.float32, odd: wp.int32
+) -> wp.float32:
+    # Minus that field's second difference there: zero half way, where it is linear.
+    return wp.where(odd == 0, center - wp.float32(0.5) * (below + above), wp.float32(0.0))
+
+
+@wp.func
+def poisson_stencil_prolong(coarse: PoissonStencil, corner: wp.vec3i) -> wp.vec2:
+    # ``poisson_prolong_with_laplacian`` at fine offset ``corner`` (0 or 1 an axis) from the coarse
+    # node whose ``3**3`` neighbourhood is ``coarse``, row-major: the value and minus the second
+    # difference of a product of linear functions, an axis at a time.
+    oi = corner[0]
+    oj = corner[1]
+    ok = corner[2]
+    v1 = poisson_axis_value(coarse[4], coarse[5], ok)
+    v2 = poisson_axis_value(coarse[7], coarse[8], ok)
+    v3 = poisson_axis_value(coarse[10], coarse[11], ok)
+    v4 = poisson_axis_value(coarse[13], coarse[14], ok)
+    v5 = poisson_axis_value(coarse[16], coarse[17], ok)
+    v6 = poisson_axis_value(coarse[19], coarse[20], ok)
+    v7 = poisson_axis_value(coarse[22], coarse[23], ok)
+    v8 = poisson_axis_value(coarse[25], coarse[26], ok)
+    d4 = poisson_axis_difference(coarse[12], coarse[13], coarse[14], ok)
+    d5 = poisson_axis_difference(coarse[15], coarse[16], coarse[17], ok)
+    d7 = poisson_axis_difference(coarse[21], coarse[22], coarse[23], ok)
+    d8 = poisson_axis_difference(coarse[24], coarse[25], coarse[26], ok)
+    w0 = poisson_axis_value(v1, v2, oj)
+    w1 = poisson_axis_value(v4, v5, oj)
+    w2 = poisson_axis_value(v7, v8, oj)
+    lap = (
+        poisson_axis_difference(w0, w1, w2, oi)
+        + poisson_axis_value(
+            poisson_axis_difference(v3, v4, v5, oj), poisson_axis_difference(v6, v7, v8, oj), oi
+        )
+        + poisson_axis_value(poisson_axis_value(d4, d5, oj), poisson_axis_value(d7, d8, oj), oi)
+    )
+    return wp.vec2(poisson_axis_value(w1, w2, oi), lap)
+
+
+@wp.func
+def poisson_mg_prolong_smooth_cell(
+    coarse: wp.array[wp.float32],
+    res_c: wp.int32,
+    b: wp.array[wp.float32],
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    res: wp.int32,
+    cell: wp.vec3i,
+    out_x: wp.array[wp.float32],
+) -> wp.float32:
+    # The finest level's way up over one cell (``poisson_cell_node``), whose first node is the
+    # coarse node of the same index: at each node the sweep from zero corrected by the coarse
+    # solution, ``y = omega D^-1 b + P c``, and the second damped-Jacobi sweep
+    # ``x = y + omega D^-1 (b - A y)``, with ``y`` never stored -- ``A y``'s neighbours are the
+    # start's, read off ``b`` (``poisson_start_row``), and ``L P c``. Returns the cell's ``b.x``.
+    base = poisson_grid_index(cell[0], cell[1], cell[2], res_c)
+    stencil = PoissonStencil()
+    # A coarse neighbour past a wall is the wall's own value (``poisson_prolong_with_laplacian``).
+    for di in range(3):
+        si = wp.clamp(cell[0] + di - 1, 0, res_c - 1) - cell[0]
+        for dj in range(3):
+            sj = wp.clamp(cell[1] + dj - 1, 0, res_c - 1) - cell[1]
+            for dk in range(3):
+                sk = wp.clamp(cell[2] + dk - 1, 0, res_c - 1) - cell[2]
+                stencil[9 * di + 3 * dj + dk] = coarse[base + (si * res_c + sj) * res_c + sk]
+    dot = wp.float32(0.0)
+    for corner in range(8):
+        g = poisson_cell_node(cell, corner)
+        if poisson_in_grid(g, res):
+            prolonged = poisson_stencil_prolong(stencil, cube_corner_offset(corner))
+            row = poisson_start_row(b, weights, marks, screen, res, g[0], g[1], g[2])
+            idx = poisson_grid_index(g[0], g[1], g[2], res)
+            value = b[idx]
+            start = row[0] * value
+            corrected = start + prolonged[0]
+            applied = (row[2] * start - row[1]) + prolonged[1] + screen * row[3] * corrected
+            x = corrected + row[0] * (value - applied)
+            out_x[idx] = x
+            dot += value * x
+    return dot
+
+
+@wp.func
+def poisson_mg_prolong_smooth_block(
+    blk: wp.int32,
+    t: wp.int32,
+    blocks: wp.int32,
+    coarse: wp.array[wp.float32],
+    res_c: wp.int32,
+    b: wp.array[wp.float32],
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    res: wp.int32,
+    out_x: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
+) -> None:
+    # Block ``blk`` of ``poisson_mg_prolong_smooth``, lane ``t``. Block-collective.
+    walk = poisson_cell_range(blk, t, blocks, res_c * res_c * res_c)
+    acc = wp.float32(0.0)
+    for c in range(walk[0], walk[1], walk[2]):
+        acc += poisson_mg_prolong_smooth_cell(
+            coarse, res_c, b, weights, marks, screen, res, unravel_cube(c, res_c), out_x
+        )
+    total = block_sum(acc)
+    if t == 0:
+        dots[POISSON_CG_HEAD + blk] = wp.float64(total)
+
+
+@wp.kernel(enable_backward=False)
+def poisson_mg_start_residual(
+    b: wp.array[wp.float32],
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    res: wp.int32,
+    out_residual: wp.array[wp.float32],
+) -> None:
+    # The finest level's sweep from zero and its residual, a thread a cell (``poisson_cell_node``).
+    ci, cj, ck = wp.tid()
+    for corner in range(8):
+        g = poisson_cell_node(wp.vec3i(ci, cj, ck), corner)
+        if poisson_in_grid(g, res):
+            out_residual[poisson_grid_index(g[0], g[1], g[2], res)] = (
+                poisson_mg_start_residual_node(b, weights, marks, screen, res, g[0], g[1], g[2])
+            )
+
+
+@wp.kernel(enable_backward=False)
+def poisson_mg_restrict(
+    fine: wp.array[wp.float32], res: wp.int32, res_c: wp.int32, out_coarse: wp.array[wp.float32]
+) -> None:
+    # ``P^T fine``, one thread a coarse node.
+    ci, cj, ck = wp.tid()
+    out_coarse[poisson_grid_index(ci, cj, ck, res_c)] = poisson_restrict_node(fine, res, ci, cj, ck)
+
+
+@wp.kernel(enable_backward=False)
+def poisson_mg_prolong_smooth(
+    blocks: wp.int32,
+    coarse: wp.array[wp.float32],
+    res_c: wp.int32,
+    b: wp.array[wp.float32],
+    weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    screen: wp.float32,
+    res: wp.int32,
+    out_x: wp.array[wp.float32],
+    out_dots: wp.array[wp.float64],
+) -> None:
+    # The finest level's way up, a lane a cell, and a share of ``gamma = b.x`` a block, which
+    # ``poisson_cg_gamma`` adds: the last block's fold (``poisson_cg_stage``) took this kernel from
+    # 76 registers to 86, and two blocks an SM where three fit (1.3-1.45x).
+    blk, t = wp.tid()
+    poisson_mg_prolong_smooth_block(
+        blk, t, blocks, coarse, res_c, b, weights, marks, screen, res, out_x, out_dots
+    )
+
+
+# The coarser levels. A side is odd, so a node's colour -- the parity of ``i + j + k`` -- is its
+# flat index's, and a pass over one colour is ``flat = 2 h + colour``. A red-black sweep is red then
+# black before the correction and black then red after it.
+POISSON_RED = 0
+POISSON_BLACK = 1
+
+
+@wp.func
+def poisson_relax_node(
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    res: wp.int32,
+    b: wp.array[wp.float32],
+    x: wp.array[wp.float32],
+    flat: wp.int32,
+) -> None:
+    # One node's Gauss-Seidel update in place: the value its row takes from its neighbours, which
+    # are all of the other colour.
+    g = unravel_cube(flat, res)
+    diagonal = screened_laplacian_diagonal(lap, weights[flat], screen, res, g[0], g[1], g[2])
+    x[flat] = (b[flat] + lap * poisson_neighbor_sum(x, res, g[0], g[1], g[2])) / diagonal
+
+
+@wp.func
+def poisson_relax_start_node(
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    res: wp.int32,
+    b: wp.array[wp.float32],
+    x: wp.array[wp.float32],
+    flat: wp.int32,
+) -> None:
+    # The first red pass from a zero guess, which reads no neighbour.
+    g = unravel_cube(flat, res)
+    x[flat] = b[flat] / screened_laplacian_diagonal(
+        lap, weights[flat], screen, res, g[0], g[1], g[2]
+    )
+
+
+@wp.func
+def poisson_relax_corrected_node(
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    res: wp.int32,
+    b: wp.array[wp.float32],
+    coarse: wp.array[wp.float32],
+    res_c: wp.int32,
+    x: wp.array[wp.float32],
+    flat: wp.int32,
+) -> None:
+    # The coarse-grid correction and the first black pass after it: ``x + P c`` is formed only at
+    # the red neighbours a black node reads (their sum is ``deg P c - L P c`` more than ``x``'s),
+    # and stored nowhere, since the red pass that follows overwrites every red node from the black
+    # ones.
+    g = unravel_cube(flat, res)
+    prolonged = poisson_prolong_with_laplacian(coarse, res_c, g[0], g[1], g[2])
+    degree = poisson_neighbor_degree(g[0], g[1], g[2], res)
+    around = poisson_neighbor_sum(x, res, g[0], g[1], g[2]) + (degree * prolonged[0] - prolonged[1])
+    diagonal = screened_laplacian_diagonal(lap, weights[flat], screen, res, g[0], g[1], g[2])
+    x[flat] = (b[flat] + lap * around) / diagonal
+
+
+@wp.func
+def poisson_mg_restrict_red_node(
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    res: wp.int32,
+    b: wp.array[wp.float32],
+    x: wp.array[wp.float32],
     ci: wp.int32,
     cj: wp.int32,
     ck: wp.int32,
-):
-    # ``poisson_mg_coarsen`` at one coarse node.
-    idx = poisson_grid_index(ci, cj, ck, res_c)
-    weight = poisson_restrict_node(weights, res_f, ci, cj, ck)
-    out_weights[idx] = weight
-    out_smoother[idx] = screened_laplacian_scaled_inverse_diagonal(
-        lap, weight, screen, omega, res_c, ci, cj, ck
+) -> wp.float32:
+    # ``P^T (b - A x)`` at one coarse node after a black pass, which left every black residual zero:
+    # the coarse node's own fine node and the twelve red ones at two steps are all it reads.
+    acc = wp.float32(0.0)
+    for di in range(-1, 2):
+        for dj in range(-1, 2):
+            for dk in range(-1, 2):
+                if (di + dj + dk) % 2 == 0:
+                    i = 2 * ci + di
+                    j = 2 * cj + dj
+                    k = 2 * ck + dk
+                    if wp.min(wp.min(i, j), k) >= 0 and wp.max(wp.max(i, j), k) < res:
+                        acc += poisson_restrict_weight(di, dj, dk) * (
+                            b[poisson_grid_index(i, j, k, res)]
+                            - screened_laplacian_row(lap, x, weights, screen, res, i, j, k)
+                        )
+    return acc
+
+
+# Red-black sweeps a side at the first coarser level and at every one below it. The first is an
+# eighth of the lattice, where a sweep is still bytes: a second one there took no round off. The
+# ones below cost their launches, and a third sweep paid at depth 8 and up (``lucy``, depth 9:
+# 22, 17, 15 and 15 rounds with 1 to 4, the solve's device time 1.39, 1.11, 1 and 1.01x).
+POISSON_MG_SWEEPS_FIRST = 1
+POISSON_MG_SWEEPS = 3
+
+
+@wp.func
+def poisson_mg_sweeps(level: wp.int32) -> wp.int32:
+    return wp.where(level == 1, POISSON_MG_SWEEPS_FIRST, POISSON_MG_SWEEPS)
+
+
+@wp.kernel(enable_backward=False)
+def poisson_mg_relax(
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    res: wp.int32,
+    b: wp.array[wp.float32],
+    color: wp.int32,
+    zero: wp.int32,
+    coarse: wp.array[wp.float32],
+    res_c: wp.int32,
+    x: wp.array[wp.float32],
+) -> None:
+    # One colour's pass over a coarser level, a thread a node: from a zero guess with ``zero`` set,
+    # after the correction by ``coarse`` when that is given, plain otherwise.
+    flat = 2 * wp.int32(wp.tid()) + color
+    if zero != 0:
+        poisson_relax_start_node(lap, weights, screen, res, b, x, flat)
+    elif res_c != 0:
+        poisson_relax_corrected_node(lap, weights, screen, res, b, coarse, res_c, x, flat)
+    else:
+        poisson_relax_node(lap, weights, screen, res, b, x, flat)
+
+
+@wp.kernel(enable_backward=False)
+def poisson_mg_restrict_red(
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    res: wp.int32,
+    b: wp.array[wp.float32],
+    x: wp.array[wp.float32],
+    res_c: wp.int32,
+    out_coarse: wp.array[wp.float32],
+) -> None:
+    ci, cj, ck = wp.tid()
+    out_coarse[poisson_grid_index(ci, cj, ck, res_c)] = poisson_mg_restrict_red_node(
+        lap, weights, screen, res, b, x, ci, cj, ck
     )
 
 
@@ -3267,159 +3935,34 @@ def poisson_mg_coarsen(
     weights: wp.array[wp.float32],
     res_f: wp.int32,
     res_c: wp.int32,
-    lap: wp.float32,
-    screen: wp.float32,
-    omega: wp.float32,
+    marks: wp.array[wp.int32],
     out_weights: wp.array[wp.float32],
-    out_smoother: wp.array[wp.float32],
 ) -> None:
-    # One V-cycle level's operator from the level above: ``W_c = P^T W_f`` and the level's
-    # damped-Jacobi scaling, which reads only the node's own coarse weight -- so one launch.
+    # One V-cycle level's screening from the level above, ``W_c = P^T W_f``; with ``marks`` (the
+    # finest level's), the bricks within two nodes of a weight too.
     ci, cj, ck = wp.tid()
-    poisson_mg_coarsen_node(
-        weights, res_f, res_c, lap, screen, omega, out_weights, out_smoother, ci, cj, ck
-    )
+    poisson_mg_coarsen_node(weights, res_f, res_c, marks, out_weights, ci, cj, ck)
 
 
 @wp.func
-def poisson_mg_restrict_node(
-    fine: wp.array[wp.float32],
+def poisson_mg_coarsen_node(
+    weights: wp.array[wp.float32],
     res_f: wp.int32,
     res_c: wp.int32,
-    smoother: wp.array[wp.float32],
-    out_coarse: wp.array[wp.float32],
-    out_start: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
+    out_weights: wp.array[wp.float32],
     ci: wp.int32,
     cj: wp.int32,
     ck: wp.int32,
-):
-    # ``P^T fine`` into the coarse level's right-hand side at one coarse node, and that level's
-    # zero-start pre-smoothing sweep ``smoother * b`` from the same register: every level's cycle
-    # starts from a zero guess, where a sweep reads no neighbour, so the sweep is pointwise and
-    # needs no launch of its own.
-    idx = poisson_grid_index(ci, cj, ck, res_c)
-    value = poisson_restrict_node(fine, res_f, ci, cj, ck)
-    out_coarse[idx] = value
-    out_start[idx] = smoother[idx] * value
-
-
-@wp.kernel(enable_backward=False)
-def poisson_mg_restrict(
-    fine: wp.array[wp.float32],
-    res_f: wp.int32,
-    res_c: wp.int32,
-    smoother: wp.array[wp.float32],
-    out_coarse: wp.array[wp.float32],
-    out_start: wp.array[wp.float32],
 ) -> None:
-    ci, cj, ck = wp.tid()
-    poisson_mg_restrict_node(fine, res_f, res_c, smoother, out_coarse, out_start, ci, cj, ck)
+    # ``poisson_mg_coarsen`` at one coarse node. A positive coarse weight has a fine one within a
+    # node of its own fine node, hence the reach of three.
+    weight = poisson_restrict_node(weights, res_f, ci, cj, ck)
+    out_weights[poisson_grid_index(ci, cj, ck, res_c)] = weight
+    if marks.shape[0] != 0 and weight > 0.0:
+        poisson_mark_near(marks, res_f, 3, 2 * ci, 2 * cj, 2 * ck)
 
 
-@wp.func
-def poisson_mg_prolong_add_node(
-    coarse: wp.array[wp.float32],
-    res_c: wp.int32,
-    res_f: wp.int32,
-    fine: wp.array[wp.float32],
-    out_fine: wp.array[wp.float32],
-    i: wp.int32,
-    j: wp.int32,
-    k: wp.int32,
-):
-    # ``out = fine + P coarse`` at one fine node, the coarse-grid correction. ``out_fine`` may be
-    # ``fine`` itself: a node reads and writes only its own entry.
-    idx = poisson_grid_index(i, j, k, res_f)
-    out_fine[idx] = fine[idx] + poisson_prolong_node(coarse, res_c, i, j, k)
-
-
-@wp.kernel(enable_backward=False)
-def poisson_mg_prolong_add(
-    coarse: wp.array[wp.float32],
-    res_c: wp.int32,
-    res_f: wp.int32,
-    fine: wp.array[wp.float32],
-    out_fine: wp.array[wp.float32],
-) -> None:
-    i, j, k = wp.tid()
-    poisson_mg_prolong_add_node(coarse, res_c, res_f, fine, out_fine, i, j, k)
-
-
-@wp.func
-def poisson_mg_smooth_node(
-    res: wp.int32,
-    lap: wp.float32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    smoother: wp.array[wp.float32],
-    b: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    out_x: wp.array[wp.float32],
-    i: wp.int32,
-    j: wp.int32,
-    k: wp.int32,
-):
-    # One damped-Jacobi sweep ``out = x + omega D^-1 (b - A x)`` at one node of a V-cycle level,
-    # out of place because a sweep reads every neighbour's previous value. ``smoother`` is
-    # ``omega D^-1``. The zero-start sweep every level opens with is not this: it reads no
-    # neighbour, so it rides in whichever launch produced the level's right-hand side
-    # (``poisson_mg_restrict``, ``poisson_cg_initial`` and the conjugate gradient's ``cg_update``).
-    idx = poisson_grid_index(i, j, k, res)
-    ax = screened_laplacian_row(lap, x, weights, screen, res, i, j, k)
-    out_x[idx] = x[idx] + smoother[idx] * (b[idx] - ax)
-
-
-@wp.kernel(enable_backward=False)
-def poisson_mg_smooth(
-    res: wp.int32,
-    lap: wp.float32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    smoother: wp.array[wp.float32],
-    b: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    out_x: wp.array[wp.float32],
-) -> None:
-    i, j, k = wp.tid()
-    poisson_mg_smooth_node(res, lap, weights, screen, smoother, b, x, out_x, i, j, k)
-
-
-@wp.func
-def poisson_mg_residual_node(
-    res: wp.int32,
-    lap: wp.float32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    b: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    out_r: wp.array[wp.float32],
-    i: wp.int32,
-    j: wp.int32,
-    k: wp.int32,
-):
-    # ``b - A x`` at one node of a V-cycle level, the residual the next level corrects.
-    idx = poisson_grid_index(i, j, k, res)
-    out_r[idx] = b[idx] - screened_laplacian_row(lap, x, weights, screen, res, i, j, k)
-
-
-@wp.kernel(enable_backward=False)
-def poisson_mg_residual(
-    res: wp.int32,
-    lap: wp.float32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    b: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    out_r: wp.array[wp.float32],
-) -> None:
-    i, j, k = wp.tid()
-    poisson_mg_residual_node(res, lap, weights, screen, b, x, out_r, i, j, k)
-
-
-# The CPU device's V-cycle: the launches above in one thread. A launch's threads run there one
-# after another anyway, and every pass is out of place or reads and writes only its own node, so
-# the node order decides nothing and the bits are the launches'.
-#
 # Each V-cycle vector starts on a multiple of this many elements, as ``_launch.carve`` places a
 # table (``reconstruction._PoissonMultigrid`` cuts its views at the same starts).
 POISSON_MG_ALIGN = 32
@@ -3431,337 +3974,233 @@ def poisson_mg_stride(res: wp.int32) -> wp.int32:
     return (res * res * res + POISSON_MG_ALIGN - 1) // POISSON_MG_ALIGN * POISSON_MG_ALIGN
 
 
+@wp.struct
+class PoissonLevel:
+    """One coarser V-cycle level: its grid, operator scale and vectors."""
+
+    res: wp.int32
+    lap: wp.float32
+    weights: wp.array[wp.float32]
+    x: wp.array[wp.float32]
+    b: wp.array[wp.float32]
+
+
 @wp.func
-def poisson_mg_level_layout(res0: wp.int32, level: wp.int32) -> wp.vec3i:
-    # Level ``level``'s nodes a side, where its vectors start and their stride, in the one-buffer
-    # layout ``reconstruction._PoissonMultigrid`` cuts: the finest level's ``start``, then per
-    # coarser level its weights, smoother, ``start``, ``tmp``, ``residual``, ``x`` and ``b``, each
-    # ``res**3`` long at a ``poisson_mg_stride`` stride. The finest level's residual and corrected
-    # start share the caller's scratch vector instead.
-    res = res0
+def poisson_mg_level(
+    res0: wp.int32, level: wp.int32, storage: wp.array[wp.float32]
+) -> PoissonLevel:
+    # Level ``level >= 1`` below a ``res0`` grid, in the one-buffer layout
+    # ``reconstruction._PoissonMultigrid`` cuts: per level its weights, ``x`` and ``b``, each
+    # ``res**3`` long at a ``poisson_mg_stride`` stride.
+    res = (res0 - 1) // 2 + 1
     offset = wp.int32(0)
-    for m in range(level):
-        offset += wp.where(m == 0, 1, 7) * poisson_mg_stride(res)
+    for _ in range(1, level):
+        offset += 3 * poisson_mg_stride(res)
         res = (res - 1) // 2 + 1
-    return wp.vec3i(res, offset, poisson_mg_stride(res))
+    stride = poisson_mg_stride(res)
+    n = res * res * res
+    out = PoissonLevel()
+    out.res = res
+    out.lap = wp.float32(1 << level)
+    out.weights = storage[offset : offset + n]
+    out.x = storage[offset + stride : offset + stride + n]
+    out.b = storage[offset + 2 * stride : offset + 2 * stride + n]
+    return out
+
+
+@wp.func
+def poisson_relax_pass(
+    t: wp.int32, level: PoissonLevel, screen: wp.float32, color: wp.int32, zero: wp.bool
+) -> None:
+    # Lane ``t`` of one colour's pass over ``level``. Block-collective.
+    for flat in range(2 * t + color, level.res * level.res * level.res, 2 * wp.block_dim()):
+        if zero:
+            poisson_relax_start_node(
+                level.lap, level.weights, screen, level.res, level.b, level.x, flat
+            )
+        else:
+            poisson_relax_node(level.lap, level.weights, screen, level.res, level.b, level.x, flat)
+    sync_block()
+
+
+@wp.func
+def poisson_mg_block_cycle(
+    t: wp.int32,
+    res0: wp.int32,
+    first: wp.int32,
+    last: wp.int32,
+    screen: wp.float32,
+    storage: wp.array[wp.float32],
+) -> None:
+    # Lane ``t`` of the V-cycle over levels ``first`` to ``last``, from ``first``'s ``b`` into its
+    # ``x``, every pass strided over the block's lanes with a barrier after it. On CUDA the levels
+    # too small to be worth a launch each run here in one block; the CPU device, where a block is
+    # one lane, runs every coarser level here.
+    for level in range(first, last + 1):
+        fine = poisson_mg_level(res0, level, storage)
+        if level > first:
+            above = poisson_mg_level(res0, level - 1, storage)
+            for flat in range(t, fine.res * fine.res * fine.res, wp.block_dim()):
+                g = unravel_cube(flat, fine.res)
+                fine.b[flat] = poisson_mg_restrict_red_node(
+                    above.lap, above.weights, screen, above.res, above.b, above.x, g[0], g[1], g[2]
+                )
+            sync_block()
+        for sweep in range(poisson_mg_sweeps(level)):
+            poisson_relax_pass(t, fine, screen, POISSON_RED, sweep == 0)
+            poisson_relax_pass(t, fine, screen, POISSON_BLACK, False)
+    for step in range(last - first + 1):
+        level = last - step
+        fine = poisson_mg_level(res0, level, storage)
+        for sweep in range(poisson_mg_sweeps(level)):
+            if sweep == 0 and level < last:
+                below = poisson_mg_level(res0, level + 1, storage)
+                n = fine.res * fine.res * fine.res
+                for flat in range(2 * t + POISSON_BLACK, n, 2 * wp.block_dim()):
+                    poisson_relax_corrected_node(
+                        fine.lap, fine.weights, screen, fine.res, fine.b, below.x, below.res,
+                        fine.x, flat,
+                    )  # fmt: skip
+                sync_block()
+            elif sweep > 0:
+                # The coarsest level's black pass would repeat the one before it.
+                poisson_relax_pass(t, fine, screen, POISSON_BLACK, False)
+            poisson_relax_pass(t, fine, screen, POISSON_RED, False)
+
+
+@wp.func
+def poisson_mg_block_coarsen(
+    t: wp.int32, res0: wp.int32, first: wp.int32, last: wp.int32, storage: wp.array[wp.float32]
+) -> None:
+    # Lane ``t`` of the weights of levels ``first >= 2`` to ``last``, each from the level above.
+    no_marks = wp.array(ptr=wp.uint64(0), shape=(0,), dtype=wp.int32)
+    for level in range(first, last + 1):
+        above = poisson_mg_level(res0, level - 1, storage)
+        below = poisson_mg_level(res0, level, storage)
+        for flat in range(t, below.res * below.res * below.res, wp.block_dim()):
+            g = unravel_cube(flat, below.res)
+            poisson_mg_coarsen_node(
+                above.weights, above.res, below.res, no_marks, below.weights, g[0], g[1], g[2]
+            )
+        sync_block()
+
+
+# Lanes of the one block that runs every small level on CUDA: 0.8x the time of 256 a cycle, and 1024
+# gains nothing more.
+POISSON_MG_TAIL_BLOCK_DIM = 512
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def poisson_mg_tail_coarsen(
+    res0: wp.int32, first: wp.int32, last: wp.int32, storage: wp.array[wp.float32]
+) -> None:
+    # One block: ``poisson_mg_block_coarsen``.
+    _block, t = wp.tid()
+    poisson_mg_block_coarsen(t, res0, first, last, storage)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def poisson_mg_tail(
+    res0: wp.int32,
+    first: wp.int32,
+    last: wp.int32,
+    screen: wp.float32,
+    storage: wp.array[wp.float32],
+) -> None:
+    # One block: ``poisson_mg_block_cycle``.
+    _block, t = wp.tid()
+    poisson_mg_block_cycle(t, res0, first, last, screen, storage)
 
 
 @wp.kernel(enable_backward=False)
 def poisson_mg_coarsen_serial(
     res0: wp.int32,
-    screen: wp.float32,
-    coarsest: wp.int32,
-    omega: wp.float32,
+    last: wp.int32,
     weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
     storage: wp.array[wp.float32],
 ) -> None:
-    # ``dim=1``: every ``poisson_mg_coarsen`` launch of ``reconstruction._PoissonMultigrid``'s
-    # hierarchy below ``res0`` in one thread, level by level, into each coarser level's weights
-    # and smoother in ``storage`` (``poisson_mg_level_layout``). Each node writes only its own
-    # entries, so the node order is free.
-    lap = wp.float32(1.0)
-    level = wp.int32(0)
-    res = res0
-    while res > coarsest:
-        coarse = poisson_mg_level_layout(res0, level + 1)
-        res_c = coarse[0]
-        nc = res_c * res_c * res_c
-        oc = coarse[1]
-        ac = coarse[2]
-        lap = lap * wp.float32(2.0)
-        fine = poisson_mg_level_layout(res0, level)
-        n = res * res * res
-        o = fine[1]
-        for ci in range(res_c):
-            for cj in range(res_c):
-                for ck in range(res_c):
-                    if level == 0:
-                        poisson_mg_coarsen_node(
-                            weights, res, res_c, lap, screen, omega, storage[oc : oc + nc],
-                            storage[oc + ac : oc + ac + nc], ci, cj, ck,
-                        )  # fmt: skip
-                    else:
-                        poisson_mg_coarsen_node(
-                            storage[o : o + n], res, res_c, lap, screen, omega,
-                            storage[oc : oc + nc], storage[oc + ac : oc + ac + nc], ci, cj, ck,
-                        )  # fmt: skip
-        res = res_c
-        level += 1
-
-
-@wp.func
-def poisson_mg_smooth_pass(
-    res: wp.int32,
-    lap: wp.float32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    smoother: wp.array[wp.float32],
-    b: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    out_x: wp.array[wp.float32],
-):
-    # ``poisson_mg_smooth`` over a whole level, node by node.
-    for i in range(res):
-        for j in range(res):
-            for k in range(res):
-                poisson_mg_smooth_node(res, lap, weights, screen, smoother, b, x, out_x, i, j, k)
-
-
-@wp.func
-def poisson_mg_residual_pass(
-    res: wp.int32,
-    lap: wp.float32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    b: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    out_r: wp.array[wp.float32],
-):
-    # ``poisson_mg_residual`` over a whole level, node by node.
-    for i in range(res):
-        for j in range(res):
-            for k in range(res):
-                poisson_mg_residual_node(res, lap, weights, screen, b, x, out_r, i, j, k)
-
-
-@wp.func
-def poisson_mg_restrict_pass(
-    fine_residual: wp.array[wp.float32],
-    res: wp.int32,
-    res_c: wp.int32,
-    coarse_smoother: wp.array[wp.float32],
-    out_coarse_b: wp.array[wp.float32],
-    out_coarse_start: wp.array[wp.float32],
-):
-    # ``poisson_mg_restrict`` over a whole coarse level, node by node.
-    for ci in range(res_c):
-        for cj in range(res_c):
-            for ck in range(res_c):
-                poisson_mg_restrict_node(
-                    fine_residual, res, res_c, coarse_smoother, out_coarse_b, out_coarse_start,
-                    ci, cj, ck,
-                )  # fmt: skip
-
-
-@wp.func
-def poisson_mg_prolong_add_pass(
-    coarse_x: wp.array[wp.float32],
-    res_c: wp.int32,
-    res: wp.int32,
-    start: wp.array[wp.float32],
-    out_corrected: wp.array[wp.float32],
-):
-    # ``poisson_mg_prolong_add`` over a whole level, node by node.
-    for i in range(res):
-        for j in range(res):
-            for k in range(res):
-                poisson_mg_prolong_add_node(coarse_x, res_c, res, start, out_corrected, i, j, k)
+    # ``dim=1``, the CPU device's: every level's weights and the finest level's marks in one thread.
+    below = poisson_mg_level(res0, 1, storage)
+    for ci in range(below.res):
+        for cj in range(below.res):
+            for ck in range(below.res):
+                poisson_mg_coarsen_node(weights, res0, below.res, marks, below.weights, ci, cj, ck)
+    poisson_mg_block_coarsen(0, res0, 2, last, storage)
 
 
 @wp.func
 def poisson_mg_vcycle(
     res0: wp.int32,
+    last: wp.int32,
     screen: wp.float32,
-    coarsest: wp.int32,
-    coarse_sweeps: wp.int32,
     weights: wp.array[wp.float32],
-    smoother: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
     source: wp.array[wp.float32],
     storage: wp.array[wp.float32],
     scratch: wp.array[wp.float32],
     destination: wp.array[wp.float32],
-):
-    # ``reconstruction._PoissonMultigrid``'s V-cycle at one sweep a side, in one thread, every
-    # launch of it in launch order: the residual and restriction down to ``coarsest`` nodes a side,
-    # ``coarse_sweeps - 1`` sweeps there after the zero-start one, then the prolongation and
-    # sweep back up into ``destination``. The finest level reads ``weights``, ``smoother``
-    # and ``source``, keeps its ``start`` first in ``storage`` and its residual and corrected
-    # start in ``scratch``; every other vector is a view of ``storage``
-    # (``poisson_mg_level_layout``). The finest ``start`` arrives holding its zero-start sweep, as
-    # the launched cycle's does.
-    levels = wp.int32(1)
-    side = res0
-    while side > coarsest:
-        side = (side - 1) // 2 + 1
-        levels += 1
-    lap = wp.float32(1.0)
-    for level in range(levels - 1):
-        fine = poisson_mg_level_layout(res0, level)
-        res = fine[0]
-        n = res * res * res
-        o = fine[1]
-        a = fine[2]
-        coarse = poisson_mg_level_layout(res0, level + 1)
-        res_c = coarse[0]
-        nc = res_c * res_c * res_c
-        oc = coarse[1]
-        ac = coarse[2]
-        coarse_smoother = storage[oc + ac : oc + ac + nc]
-        coarse_b = storage[oc + 6 * ac : oc + 6 * ac + nc]
-        coarse_start = storage[oc + 2 * ac : oc + 2 * ac + nc]
-        # A coarser level's ``start`` and ``residual`` are its third and fifth vectors.
-        if level == 0:
-            poisson_mg_residual_pass(res, lap, weights, screen, source, storage[0:n], scratch)
-            poisson_mg_restrict_pass(scratch, res, res_c, coarse_smoother, coarse_b, coarse_start)
-        else:
-            residual = storage[o + 4 * a : o + 4 * a + n]
-            poisson_mg_residual_pass(
-                res,
-                lap,
-                storage[o : o + n],
-                screen,
-                storage[o + 6 * a : o + 6 * a + n],
-                storage[o + 2 * a : o + 2 * a + n],
-                residual,
-            )
-            poisson_mg_restrict_pass(residual, res, res_c, coarse_smoother, coarse_b, coarse_start)
-        lap = lap * wp.float32(2.0)
-    # The coarsest level: its sweeps after the zero-start one, alternating with ``tmp`` so that
-    # the last lands in ``x``.
-    last = poisson_mg_level_layout(res0, levels - 1)
-    res = last[0]
-    n = res * res * res
-    o = last[1]
-    a = last[2]
-    cur = o + 2 * a
-    count = coarse_sweeps - 1
-    for sweep in range(count):
-        target = wp.where((count - 1 - sweep) % 2 == 0, o + 5 * a, o + 3 * a)
-        poisson_mg_smooth_pass(
-            res,
-            lap,
-            storage[o : o + n],
-            screen,
-            storage[o + a : o + a + n],
-            storage[o + 6 * a : o + 6 * a + n],
-            storage[cur : cur + n],
-            storage[target : target + n],
-        )
-        cur = target
-    # Back up: each level's ``start`` plus the prolonged correction into ``tmp`` (the finest
-    # level's: ``scratch``), swept into its ``x`` (the finest level's: ``destination``).
-    for step in range(levels - 1):
-        level = levels - 2 - step
-        lap = lap * wp.float32(0.5)
-        fine = poisson_mg_level_layout(res0, level)
-        res = fine[0]
-        n = res * res * res
-        o = fine[1]
-        a = fine[2]
-        coarse = poisson_mg_level_layout(res0, level + 1)
-        res_c = coarse[0]
-        nc = res_c * res_c * res_c
-        oc = coarse[1]
-        ac = coarse[2]
-        coarse_x = storage[oc + 5 * ac : oc + 5 * ac + nc]
-        if level == 0:
-            poisson_mg_prolong_add_pass(coarse_x, res_c, res, storage[0:n], scratch)
-            poisson_mg_smooth_pass(
-                res, lap, weights, screen, smoother, source, scratch, destination
-            )
-        else:
-            fine_tmp = storage[o + 3 * a : o + 3 * a + n]
-            poisson_mg_prolong_add_pass(
-                coarse_x, res_c, res, storage[o + 2 * a : o + 2 * a + n], fine_tmp
-            )
-            poisson_mg_smooth_pass(
-                res,
-                lap,
-                storage[o : o + n],
-                screen,
-                storage[o + a : o + a + n],
-                storage[o + 6 * a : o + 6 * a + n],
-                fine_tmp,
-                storage[o + 5 * a : o + 5 * a + n],
-            )
-
-
-@wp.kernel(enable_backward=False)
-def poisson_mg_vcycle_serial(
-    res0: wp.int32,
-    screen: wp.float32,
-    coarsest: wp.int32,
-    coarse_sweeps: wp.int32,
-    weights: wp.array[wp.float32],
-    smoother: wp.array[wp.float32],
-    source: wp.array[wp.float32],
-    storage: wp.array[wp.float32],
-    scratch: wp.array[wp.float32],
-    out_destination: wp.array[wp.float32],
+    blocks: wp.int32,
+    dots: wp.array[wp.float64],
 ) -> None:
-    # ``dim=1``: one ``poisson_mg_vcycle`` into ``out_destination``.
-    poisson_mg_vcycle(
-        res0, screen, coarsest, coarse_sweeps, weights, smoother, source, storage, scratch,
-        out_destination,
-    )  # fmt: skip
+    # The whole V-cycle in one thread, for the CPU device, in the launches' order. Every pass is out
+    # of place or reads only the other colour, so the node order decides nothing.
+    below = poisson_mg_level(res0, 1, storage)
+    for i in range(res0):
+        for j in range(res0):
+            for k in range(res0):
+                scratch[poisson_grid_index(i, j, k, res0)] = poisson_mg_start_residual_node(
+                    source, weights, marks, screen, res0, i, j, k
+                )
+    for ci in range(below.res):
+        for cj in range(below.res):
+            for ck in range(below.res):
+                below.b[poisson_grid_index(ci, cj, ck, below.res)] = poisson_restrict_node(
+                    scratch, res0, ci, cj, ck
+                )
+    poisson_mg_block_cycle(0, res0, 1, last, screen, storage)
+    for blk in range(blocks):
+        poisson_mg_prolong_smooth_block(
+            blk, 0, blocks, below.x, below.res, source, weights, marks, screen, res0, destination,
+            dots,
+        )  # fmt: skip
 
 
 @wp.kernel
 def poisson_cg_rounds_serial(
-    n: wp.int32,
-    span: wp.int32,
-    stride: wp.int32,
-    update_span: wp.int32,
-    maxiter: wp.int32,
-    fold: wp.int32,
-    n_blocks: wp.int32,
+    blocks: wp.int32,
     res: wp.int32,
+    maxiter: wp.int32,
     weights: wp.array[wp.float32],
+    marks: wp.array[wp.int32],
     screen: wp.float32,
-    coarsest: wp.int32,
-    coarse_sweeps: wp.int32,
-    smoother: wp.array[wp.float32],
+    last: wp.int32,
     storage: wp.array[wp.float32],
-    atol_sq: wp.array[wp.float64],
+    warm: wp.int32,
     r: wp.array[wp.float32],
     u: wp.array[wp.float32],
     p: wp.array[wp.float32],
-    s: wp.array[wp.float32],
-    gamma_old: wp.array[wp.float64],
-    alpha_old: wp.array[wp.float64],
-    gamma_new: wp.array[wp.float64],
-    alpha_new: wp.array[wp.float64],
+    scratch: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
     state: wp.array[wp.int32],
-    out_w: wp.array[wp.float32],
-    out_partials: wp.array3d[wp.float64],
-    out_coefficients: wp.array2d[wp.float64],
-    out_x: wp.array[wp.float32],
-    out_dots: wp.array2d[wp.float64],
-    out_iterations: wp.array[wp.int32],
+    x: wp.array[wp.float32],
 ) -> None:
     # Every round of ``reconstruction._solve_screened_poisson`` on the CPU device, in one launch of
-    # one one-lane block: the V-cycle the seed is followed by, then while the loop state's
-    # condition holds, ``poisson_cg_matvec_dots``'
-    # blocks, then (unfolded) ``cg_coefficients``' one column, then ``cg_update``'s blocks (its
-    # "Jacobi apply" at ``smoother`` writes the finest zero-start sweep, the first ``storage``
-    # vector), then the V-cycle from ``r`` into ``u`` (with ``w``, read by then, as its finest
-    # scratch). That device runs a launch's blocks one after another and ``wp.capture_while``
-    # there tests the same condition word before each round, so this is the launched loop to the
-    # bit (``conjugate_gradient.cg_round_serial``'s argument, for the whole loop).
-    start = storage[0:n]
-    poisson_mg_vcycle(
-        res, screen, coarsest, coarse_sweeps, weights, smoother, r, storage, out_w, u
-    )  # fmt: skip
+    # one one-lane block: that device runs a launch's blocks one after another and
+    # ``wp.capture_while`` there tests the same condition word before each round, so this is the
+    # launched loop to the bit (``conjugate_gradient.cg_round_serial``'s argument, for the whole
+    # loop).
     while state[LOOP_CONDITION] != 0:
-        for blk in range(n_blocks):
-            poisson_cg_matvec_dots_block(
-                blk, 0, n, span, res, weights, screen, r, u, gamma_new, alpha_new, out_w,
-                out_partials, gamma_old, alpha_old, state,
-            )  # fmt: skip
-        if fold == 0:
-            cg_coefficients_column(
-                0, 0, 1, maxiter, n_blocks, out_partials, gamma_old, alpha_old, atol_sq, state,
-                out_coefficients, gamma_new, alpha_new, out_dots, out_iterations,
-            )  # fmt: skip
-        for blk in range(stride // update_span):
-            cg_update_block(
-                0, blk, 0, stride, update_span, n, 1, maxiter, fold, n_blocks, 1, out_partials,
-                out_coefficients, gamma_old, alpha_old, atol_sq, smoother, out_w, p, s, r, u,
-                state, out_x, start, gamma_new, alpha_new, out_dots, out_iterations,
-            )  # fmt: skip
-        poisson_mg_vcycle(
-            res, screen, coarsest, coarse_sweeps, weights, smoother, r, storage, out_w, u
-        )  # fmt: skip
+        poisson_mg_vcycle(res, last, screen, weights, marks, r, storage, scratch, u, blocks, dots)
+        poisson_cg_gamma_block(0, blocks, dots)
+        for blk in range(blocks):
+            poisson_cg_direction_block(
+                blk, 0, blocks, res, maxiter, weights, marks, screen, u, state, p, dots
+            )
+        for blk in range(blocks):
+            poisson_cg_step_block(
+                blk, 0, blocks, res, maxiter, weights, marks, screen, warm, p, x, r, dots, state
+            )
 
 
 @wp.func
@@ -4176,6 +4615,8 @@ def meshlab_signed_distance(
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(__name__, (TILE_1D,))
+    declare_block_dims(poisson_mg_tail, (POISSON_MG_TAIL_BLOCK_DIM,))
+    declare_block_dims(poisson_mg_tail_coarsen, (POISSON_MG_TAIL_BLOCK_DIM,))
 
 
 _declare_block_dims()

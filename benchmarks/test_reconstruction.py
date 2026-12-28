@@ -80,7 +80,7 @@ Sizing notes:
 - ``screened_poisson`` in ``dense`` mode is dominated by the ``2 ** depth`` cubed node grid rather
   than the point count, so it costs the same on ``bunny_decimated`` and ``bunny``; ``adaptive``
   stores that grid only near the surface, so it scales with the surface instead, and is the only
-  backend with a depth-10 row (the dense lattice does not fit the device there).
+  backend with a depth-10 row (the dense lattice takes 26 GB there).
 
 Everything is capped at ``bunny``, and the cap is load-bearing: point-cloud triangulation and ball
 pivoting are superlinear in the cloud size. The CPU screened-Poisson references made it
@@ -120,7 +120,7 @@ _BPA_RADIUS_FRACTION = 1.5
 # Octree depths of ``ordito.reconstruction.screened_poisson``. This is the module's dominant knob
 # by a wide margin: ``dense`` mode is a ``2^depth`` cubed node grid, so each step is ~8x the nodes
 # and the point count is almost secondary. ``adaptive`` and ``octree`` store their tables only near
-# the surface, so they also run at depth 10, where the dense grid does not fit the device.
+# the surface, so they also run at depth 10, where the dense grid takes 26 GB.
 _POISSON_DEPTHS = [7, 9, 10]
 
 # A depth-9 dense solve and a ball-pivoting front are both seconds a call.
@@ -448,7 +448,7 @@ def test_screened_poisson(
     if bench_case.mesh_name not in MESHES_BY_NAME and depth != _POISSON_DEPTHS[0]:
         pytest.skip("the census row on a feature mesh counts the smallest depth only")
     if depth > 9 and (method == "dense" or bench_case.kind == "meshlib"):
-        pytest.skip("the dense 2^10 lattice does not fit the device; the sparse backends run")
+        pytest.skip("the dense 2^10 lattice takes 26 GB; the sparse backends run")
     if bench_case.kind == "meshlib":
         if method != "dense":
             pytest.skip("its lattice is uniform: there is no adaptive or octree variant to match")

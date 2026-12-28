@@ -84,9 +84,8 @@ CG_TILE = 256
 # partial, so a column of millions of entries at one tile a block spends more on those than on its
 # own streams -- measured on a 17-million-node Poisson grid, where 66 000 one-tile blocks ran the
 # mat-vec with its dots at several times its memory traffic. The block count is the fold width,
-# not the lane count. The default, and the screened-Poisson grids' (``float32`` vectors, the
-# matrix-free stencil): 512 there lost 1.03-1.07x at depth 8, 1024 tied. The ``float64`` CSR
-# solves take ``CG_CSR_TARGET_BLOCKS``.
+# not the lane count. The default, and the screened-Poisson bands' (``float32`` vectors, a
+# matrix-free stencil). The ``float64`` CSR solves take ``CG_CSR_TARGET_BLOCKS``.
 CG_TARGET_BLOCKS = 2048
 
 # ``CG_TARGET_BLOCKS`` for the CSR solves (``linalg._BatchedCg``), counted over all of a launch's
@@ -360,7 +359,7 @@ def cg_publish_round_dots(
     out_state: wp.array[wp.int32],
 ) -> None:
     # The tail every round's mat-vec launch shares, whatever applies the operator -- the CSR one
-    # below and ``kernels/reconstruction.poisson_cg_matvec_dots``' matrix-free stencil: lane 0
+    # below and ``kernels/algorithms/poisson_band.band_cg_matvec_dots``' matrix-free stencil: lane 0
     # publishes the block's ``(r.u, w.u, r.r)`` partials, block ``(c, 0)`` carries column ``c``'s
     # ``gamma`` and ``alpha`` from the slots the previous ``cg_update`` wrote into the ones the next
     # reads -- ``cg_update`` cannot write its own inputs, since every block of it reads them -- and

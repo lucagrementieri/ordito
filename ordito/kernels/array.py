@@ -46,6 +46,7 @@ LOOP_ADVANCE_STATE_SIZE = 3
 # ``strides * start`` itself, so one Warp-typed bound is three dispatches. Derived from the
 # constants rather than written out, so the two cannot drift.
 LOOP_CONDITION_VIEW = slice(int(LOOP_CONDITION), int(LOOP_CONDITION) + 1)
+LOOP_ROUND_VIEW = slice(int(LOOP_ROUND), int(LOOP_ROUND) + 1)
 LOOP_PROGRESS_VIEW = slice(int(LOOP_PROGRESS), int(LOOP_PROGRESS) + 1)
 
 

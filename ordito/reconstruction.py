@@ -1321,8 +1321,8 @@ def screened_poisson(
         that band with the lattice away from it held at the coarser solution (every coarser level's
         data is the finest level's, restricted, so that solution is a valid boundary value). Its
         surface agrees with ``dense`` to a small fraction of a cell, its cost follows the surface
-        rather than the volume, and it runs at ``depth=10``, whose dense lattice does not fit a
-        32 GB device. With ``depth == full_depth`` there is no band and it is the dense solve.
+        rather than the volume, and so does its memory: the dense lattice at ``depth=10`` takes
+        about 26 GB. With ``depth == full_depth`` there is no band and it is the dense solve.
         ``"octree"`` solves PoissonRecon's system the way ``open3d``'s
         ``create_from_point_cloud_poisson`` does, at the same parameters: hierarchical trilinear
         elements of every depth, active only near the samples above ``full_depth``, a normal field
@@ -2764,17 +2764,14 @@ def _poisson_dense_solve(
     """
     device = points.device
     n_nodes = res * res * res
-    # The splat's four accumulators borrow the solve's allocation: the weights lead it, ahead of
-    # the conjugate gradient's vectors, and the vector field ``V`` rides in ``r``, ``u`` and ``p``,
-    # which nothing reads before the solve's initial launch writes them; one memset zeroes the
-    # four. The right-hand side rides in ``w``, which nothing reads after that launch before the
-    # first round's mat-vec writes it, and the smoother lives as long as the solve.
-    work = _poisson_workspace(res, [n_nodes], device, leading=1)
-    r, u, w, p, _s = work.vectors
-    _launch.zero_(_launch.view(work.head, 0, 4 * work.stride))
-    weights = _launch.view(work.head, 0, n_nodes)
-    vx, vy, vz, rhs = (_launch.view(vector, 0, n_nodes) for vector in (r, u, p, w))
-    smoother = work.extra[0]
+    # The splatted vector field borrows three of the solve's vectors, which nothing reads before
+    # the first V-cycle writes them; ``poisson_rhs`` leaves the right-hand side where the solve
+    # wants its first residual.
+    solve = _poisson_solve(res, device)
+    weights = solve.weights
+    vx, vy, vz = solve.u, solve.scratch, solve.p
+    for field in (vx, vy, vz, weights):
+        _launch.zero_(field)
     if is_deterministic() and wp.get_device(device).is_cuda:
         _splat_ordered(
             kernel_reconstruction.splat_corner_keys,
@@ -2808,46 +2805,37 @@ def _poisson_dense_solve(
             ],
             device=device,
         )
-    _launch.launch(
-        kernel_reconstruction.poisson_level_setup,
-        dim=(res, res, res),
-        inputs=[vx, vy, vz, weights, wp.float32(screen), res, wp.float32(_MG_OMEGA)],
-        outputs=[rhs, smoother],
+    tolerance_sq = wp.float64(solver_tolerance * solver_tolerance)
+    _launch.launch_tiled(
+        kernel_reconstruction.poisson_rhs,
+        dim=(solve.blocks,),
+        inputs=[solve.blocks, vx, vy, vz, weights, res, tolerance_sq],
+        outputs=[solve.r, solve.dots, solve.state],
+        block_dim=int(kernel_cg.CG_TILE),
         device=device,
     )
-    solution = _launch.zeros(n_nodes, dtype=wp.float32, device=device)
-    rounds = _launch.empty(1, dtype=wp.int32, device=device)
-    residual_tolerance = _solve_screened_poisson(
-        weights,
-        screen,
-        res,
-        rhs,
-        smoother,
-        solution,
-        solver_iterations,
-        solver_tolerance,
-        rounds,
-        device,
-        work,
-    )
+    solution = _launch.empty(n_nodes, dtype=wp.float32, device=device)
+    multigrid = _poisson_multigrid(solve, screen, device)
+    _solve_screened_poisson(solve, multigrid, solution, solver_iterations, device)
     # One read of the round count, and one more only when it used its whole budget: a solve that
     # stops at ``solver_iterations`` above its tolerance says so, as ``linalg.solve_spd`` does.
-    _warn_if_unconverged(res, int(read_scalar(rounds)), residual_tolerance, solver_iterations)
+    rounds = int(read_scalar(solve.state, int(kernel_array.LOOP_ROUND)))
+    _warn_if_unconverged(res, rounds, solve.dots, solver_iterations)
     return solution
 
 
 def _warn_if_unconverged(
-    res: int, iterations: int, residual_tolerance: wp.array[wp.float64], solver_iterations: int
+    res: int, iterations: int, dots: wp.array[wp.float64], solver_iterations: int
 ) -> None:
     """
     Warn when a ``res**3`` level's solve used its whole budget and ended above its tolerance.
 
-    ``residual_tolerance`` is ``_solve_screened_poisson``'s device pair (squared threshold, squared
-    residual), read only for a level that hit the cap -- as ``linalg.solve_spd`` reports.
+    ``dots`` is ``_PoissonSolve.dots``, whose first two scalars, the squared threshold and the
+    squared residual, are read only for a level that hit the cap -- as ``linalg.solve_spd`` reports.
     """
     if iterations < solver_iterations:
         return
-    tolerance_sq, residual_sq = read_array(residual_tolerance)
+    tolerance_sq, residual_sq = read_values(dots, 0, 2)
     residual, tolerance = math.sqrt(float(residual_sq)), math.sqrt(float(tolerance_sq))
     if residual > tolerance:
         warnings.warn(
@@ -2858,220 +2846,167 @@ def _warn_if_unconverged(
         )
 
 
-def _poisson_workspace(
-    res: int, tables: list[int], device: wp.DeviceLike, *, leading: int = 0
-) -> _CgWorkspace:
-    """
-    ``_solve_screened_poisson``'s workspace on a ``res**3`` grid, with ``tables`` more views.
+# Most blocks a launch of the dense solve's conjugate gradient splits its cells into: a block takes
+# one tile of them up to here (``_PoissonSolve``).
+_POISSON_CG_MAX_BLOCKS = 1 << 13
 
-    The caller's ``tables`` lead ``extra`` and the V-cycle's storage is ``extra[-1]``; ``leading``
-    vectors precede the conjugate gradient's (``_cg_workspace``).
+
+class _PoissonSolve(NamedTuple):
     """
-    span, blocks, _fold = kernel_cg.cg_layout(res * res * res, od.linalg.CG_FOLD_MAX_BLOCKS)
-    return _cg_workspace(
-        blocks * span, blocks, [*tables, _mg_footprint(res)], 0, device, leading=leading
+    ``_solve_screened_poisson``'s buffers on a ``res**3`` grid, in two allocations.
+
+    The vectors live in one, every entry written before it is read; the scalars, marks and loop
+    state in a small zeroed one, since the caller tests them past the solve, which must not hold the
+    vectors.
+    """
+
+    res: int
+    blocks: int
+    """Blocks a launch that sums a dot runs: about a tile of cells, ``2**3`` nodes each, a block."""
+    weights: wp.array[wp.float32]
+    """``(res**3,)`` screening weights, the caller's to fill."""
+    r: wp.array[wp.float32]
+    u: wp.array[wp.float32]
+    scratch: wp.array[wp.float32]
+    p: wp.array[wp.float32]
+    storage: wp.array[wp.float32]
+    """The V-cycle's coarser levels (``_mg_footprint``)."""
+    dots: wp.array[wp.float64]
+    """``kernels/reconstruction.POISSON_CG_HEAD`` scalars and a slot a block."""
+    marks: wp.array[wp.int32]
+    """``(ceil(res / 8) ** 3,)`` flags: the grid's bricks within two nodes of a weight."""
+    state: wp.array[wp.int32]
+    """``(kernel_array.LOOP_STATE_SIZE,)`` device loop state, its round slot the rounds taken."""
+
+
+def _poisson_solve(
+    res: int, device: wp.DeviceLike, weights: wp.array[wp.float32] | None = None
+) -> _PoissonSolve:
+    """Allocate a ``res**3`` solve, ``weights`` included unless the caller holds them."""
+    n = res * res * res
+    parts = [n] * (4 if weights is not None else 5)
+    r, u, scratch, p, *rest, storage = _launch.carve(
+        wp.float32, [*parts, _mg_footprint(res)], device
     )
+    weights = rest[0] if weights is None else weights
+    cells = ((res + 1) // 2) ** 3
+    blocks = min(-(-cells // int(kernel_cg.CG_TILE)), _POISSON_CG_MAX_BLOCKS)
+    dots, marks, state = _launch.carve_typed(
+        (
+            (wp.float64, kernel_reconstruction.POISSON_CG_HEAD + blocks),
+            (wp.int32, ((res + 7) // 8) ** 3),
+            (wp.int32, kernel_array.LOOP_STATE_SIZE),
+        ),
+        device,
+        zeroed=True,
+    )
+    return _PoissonSolve(res, blocks, weights, r, u, scratch, p, storage, dots, marks, state)
 
 
 def _solve_screened_poisson(
-    weights: wp.array[wp.float32],
-    screen: float,
-    res: int,
-    rhs: wp.array[wp.float32],
-    smoother: wp.array[wp.float32],
+    solve: _PoissonSolve,
+    multigrid: _PoissonMultigrid,
     solution: wp.array[wp.float32],
     maxiter: int,
-    tol: float,
-    iterations: wp.array[wp.int32],
     device: wp.DeviceLike,
-    work: _CgWorkspace | None = None,
-) -> wp.array[wp.float64]:
+    *,
+    warm: bool = False,
+) -> None:
     """
-    Multigrid-preconditioned conjugate gradient on the grid's screened Laplacian, from ``solution``.
+    Multigrid-preconditioned conjugate gradient on the grid's screened Laplacian, into ``solution``.
 
-    The Chronopoulos-Gear round ``linalg``'s own solver runs -- two launches, the mat-vec with its
-    three dots (``poisson_cg_matvec_dots``) and the shared update ``cg_update`` -- with the
-    stencil applied matrix-free, since a CSR of it would be seven entries a node. The vectors stay
-    ``float32``: at ``2 ** 8 + 1`` nodes a side a round is bound by the bytes it moves, and doubling
-    them would double it; the dots' fold across blocks and ``alpha`` and ``beta`` are ``float64``.
-    The stopping rule is ``warp.optim.linear.cg``'s with ``atol = 0`` -- the relative residual
-    ``tol`` or ``maxiter`` rounds -- tested on device, so the loop is one recorded graph and nothing
-    is read back: the round count lands in ``iterations`` and the squared threshold and residual in
-    the returned length-2 array, for the caller to test once every level has been issued.
-    ``work`` is ``_poisson_workspace(res, ...)``'s, when the caller allocated it.
+    ``solve.r`` holds the first residual, and ``solve.dots`` and ``solve.state`` the recurrence's
+    seeds, as ``_start_screened_poisson`` (or ``poisson_rhs``) leaves them: from ``solution`` when
+    ``warm``, else from zero, and then ``solution`` arrives unwritten.
+
+    A round is the V-cycle ``u = M^-1 r``, ``p = u + beta p`` (``poisson_cg_direction``) and the
+    step along ``p`` (``poisson_cg_step``), the stencil applied matrix-free, since a CSR of it would
+    be seven entries a node. The vectors are ``float32``: past ``2 ** 8`` nodes a side a round is
+    bound by the bytes it moves, which is also why neither launch stores ``A p`` or reads it back,
+    as the two of ``linalg``'s solver do (0.55x their time at 513 nodes a side). The dots' folds and
+    ``alpha`` and ``beta`` are ``float64``.
+
+    The stopping rule is ``warp.optim.linear.cg``'s with ``atol = 0`` -- the relative residual or
+    ``maxiter`` rounds -- tested on device, so the loop is one recorded graph and nothing is read
+    back: the round count is ``solve.state``'s and the squared threshold and residual the first two
+    of ``solve.dots``.
     """
-    n = res * res * res
-    tile = int(kernel_cg.CG_TILE)
-    span, blocks, fold = kernel_cg.cg_layout(n, od.linalg.CG_FOLD_MAX_BLOCKS)
-    stride = blocks * span
-    # The V-cycle's vectors and coarse operators ride in the solve's ``float32`` allocation, which
-    # ``work`` is when the caller cut its own tables from it too.
-    if work is None:
-        work = _poisson_workspace(res, [], device)
-    r, u, w, p, s = work.vectors
-    partials, atol_sq, dots, coefficients = (
-        work.partials,
-        work.atol_sq,
-        work.dots,
-        work.coefficients,
-    )
-    gamma_old, alpha_old, gamma_new, alpha_new = work.recurrence
-    state = work.state
-    screen_f = wp.float32(screen)
-    multigrid = _poisson_multigrid(weights, screen, res, smoother, work.extra[-1], w, device)
-    # The V-cycle's first pre-smoothing sweep is pointwise, so the launches that produce the
-    # residual write it too -- this one and every round's ``cg_update``, whose Jacobi apply with
-    # ``smoother`` as the scaling is that sweep exactly.
-    start = multigrid.levels[0].start
-    _launch.launch_tiled(
-        kernel_reconstruction.poisson_cg_initial,
-        dim=(blocks,),
-        inputs=[n, span, res, weights, screen_f, rhs, solution, smoother],
-        outputs=[r, u, p, s, start, partials],
-        block_dim=tile,
-        device=device,
-    )
-    _launch.launch_tiled(
-        kernel_cg.cg_seed,
-        dim=(1,),
-        inputs=[wp.float64(tol * tol), wp.float64(0.0), blocks, partials],
-        outputs=[atol_sq, gamma_new, alpha_new, iterations, state],
-        block_dim=tile,
-        device=device,
-    )
-    if not (_MG_SWEEPS == 1 and wp.get_device(device).is_cpu):
-        _mg_apply(multigrid, r, u)
-    else:
-        # The CPU device runs a launch's blocks one after another: the first V-cycle and every
-        # round, its V-cycle included, in one launch, block by block in the launches' order
-        # (``poisson_cg_rounds_serial``).
+    res, blocks = solve.res, solve.blocks
+    operator = [solve.weights, multigrid.marks, multigrid.screen]
+    warm_flag = 1 if warm else 0
+    if wp.get_device(device).is_cpu:
         _launch.launch_tiled(
             kernel_reconstruction.poisson_cg_rounds_serial,
             dim=[1],
             inputs=[
-                n,
-                span,
-                stride,
-                tile,
-                maxiter,
-                1 if fold else 0,
                 blocks,
                 res,
-                weights,
-                screen_f,
-                _MG_COARSEST,
-                _MG_COARSE_SWEEPS,
-                smoother,
-                work.extra[-1],
-                atol_sq,
-                r,
-                u,
-                p,
-                s,
-                gamma_old,
-                alpha_old,
-                gamma_new,
-                alpha_new,
-                state,
+                maxiter,
+                *operator,
+                multigrid.last,
+                multigrid.storage,
+                warm_flag,
+                solve.r,
+                solve.u,
+                solve.p,
+                solve.scratch,
+                solve.dots,
+                solve.state,
+                solution,
             ],
-            outputs=[w, partials, coefficients, solution, dots, iterations],
             block_dim=1,
             device=device,
         )
-        return work.residual_pair
+        return
 
     def round_() -> None:
+        _mg_apply(multigrid, solve.r, solve.scratch, solve.u, blocks, solve.dots)
         _launch.launch_tiled(
-            kernel_reconstruction.poisson_cg_matvec_dots,
+            kernel_reconstruction.poisson_cg_gamma,
+            dim=[1],
+            inputs=[blocks, solve.dots],
+            block_dim=int(kernel_cg.CG_TILE),
+            device=device,
+        )
+        _launch.launch_tiled(
+            kernel_reconstruction.poisson_cg_direction,
             dim=(blocks,),
-            inputs=[n, span, res, weights, screen_f, r, u, gamma_new, alpha_new],
-            outputs=[w, partials, gamma_old, alpha_old, state],
-            block_dim=tile,
+            inputs=[blocks, res, maxiter, *operator, solve.u, solve.state, solve.p, solve.dots],
+            block_dim=int(kernel_cg.CG_TILE),
             device=device,
         )
-        if not fold:
-            _launch.launch_tiled(
-                kernel_cg.cg_coefficients,
-                dim=(1,),
-                inputs=[1, maxiter, blocks, partials, gamma_old, alpha_old, atol_sq, state],
-                outputs=[coefficients, gamma_new, alpha_new, dots, iterations],
-                block_dim=tile,
-                device=device,
-            )
         _launch.launch_tiled(
-            kernel_cg.CG_UPDATE[wp.float32],
-            # One tile a block: a pure stream unless it folds; see ``linalg._BatchedCg``.
-            dim=(1, stride // tile),
+            kernel_reconstruction.poisson_cg_step,
+            dim=(blocks,),
             inputs=[
-                stride,
-                tile,
-                n,
-                1,
-                maxiter,
-                1 if fold else 0,
                 blocks,
-                # The "Jacobi apply" at ``smoother`` is the V-cycle's zero-start sweep, into its
-                # start vector; the V-cycle writes ``u`` after the update.
-                1,
-                partials,
-                coefficients,
-                gamma_old,
-                alpha_old,
-                atol_sq,
-                smoother,
-                w,
-                p,
-                s,
-                r,
-                u,
-                state,
+                res,
+                maxiter,
+                *operator,
+                warm_flag,
+                solve.p,
+                solution,
+                solve.r,
+                solve.dots,
+                solve.state,
             ],
-            outputs=[solution, start, gamma_new, alpha_new, dots, iterations],
-            block_dim=tile,
+            block_dim=int(kernel_cg.CG_TILE),
             device=device,
         )
-        _mg_apply(multigrid, r, u)
 
     # Declined (2026-11-10): two or four rounds a replayed body, to pay the conditional-graph test
-    # (about 3 us a round) once a pair. A round past convergence takes no step (``cg_step_scalars``)
-    # but is not idle: it runs the mat-vec and the V-cycle whole. Same meshes; on ``bunny``, CUDA
-    # new/old, 2 rounds 1.11x at depth 6 and 1.02-1.03x at depth 8 (dense), 1.12-1.14x and
-    # 1.04-1.06x (adaptive, this loop and ``_solve_band_level``'s), 4 rounds 1.14-1.46x. A level
-    # takes 13-16 rounds of ~0.1-0.5 ms, so even rounds past convergence made free (every CG and
-    # V-cycle kernel returning on the condition) could save at most half the test, under 1.5 %.
-    run_device_loop(device, odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]), round_)
-    return work.residual_pair
+    # (about 3 us a round) once a pair. A round past convergence takes no step but is not idle: it
+    # runs its launches whole. Same meshes; on ``bunny``, CUDA new/old, 2 rounds 1.11x at depth 6
+    # and 1.02-1.03x at depth 8 (dense), 1.12-1.14x and 1.04-1.06x (adaptive, this loop and
+    # ``_solve_band_level``'s), 4 rounds 1.14-1.46x.
+    run_device_loop(device, odt.as_dense(solve.state[kernel_array.LOOP_CONDITION_VIEW]), round_)
 
 
-# Damped-Jacobi sweeps before and after each coarse-grid correction, the damping, the sweeps on the
-# coarsest level and its size. Swept on ``bunny`` at depth 8 to ``tol = 1e-5``: one sweep a side at
-# ``6/7`` (the classical optimum for the 7-point stencil in 3-D) was fastest at every level; two
-# sweeps, ``2/3``, or eight coarsest sweeps all cost 5-15 % more for no fewer iterations. Coarsening
-# to three nodes a side makes the coarsest level 27 unknowns, which four sweeps all but solve.
-_MG_SWEEPS = 1
-_MG_OMEGA = 6.0 / 7.0
-# At least two: the coarsest level's first sweep is the zero-start one its restriction writes.
-_MG_COARSE_SWEEPS = 4
+# The V-cycle's coarsest level, three nodes a side (27 unknowns, which its sweeps all but solve),
+# and the largest level one block runs on CUDA along with every level below it
+# (``kernels/reconstruction.poisson_mg_tail``) rather than a launch a pass.
 _MG_COARSEST = 3
-
-
-class _GridLevel(NamedTuple):
-    """
-    One level of a ``_PoissonMultigrid``: its grid, operator and working vectors.
-
-    ``b`` and ``x`` are ``None`` on the finest level, whose right-hand side and result are the
-    caller's vectors, and its ``tmp`` and ``residual`` are one scratch vector of the caller's.
-    """
-
-    res: int
-    lap: wp.float32
-    weights: wp.array[wp.float32]
-    smoother: wp.array[wp.float32]
-    b: wp.array[wp.float32] | None
-    x: wp.array[wp.float32] | None
-    start: wp.array[wp.float32]
-    tmp: wp.array[wp.float32]
-    residual: wp.array[wp.float32]
+_MG_TAIL = 17
 
 
 class _PoissonMultigrid(NamedTuple):
@@ -3079,231 +3014,195 @@ class _PoissonMultigrid(NamedTuple):
     Geometric V-cycle on the dense grid's nested node grids, as a conjugate-gradient preconditioner.
 
     Levels ``res, (res - 1) / 2 + 1, ...`` down to ``_MG_COARSEST`` nodes a side, level ``l``'s
-    operator ``2 ** l * L_l + screen * W_l`` (see the V-cycle note in ``kernels/reconstruction``),
-    ``_MG_SWEEPS`` damped-Jacobi sweeps at ``_MG_OMEGA`` before and after each coarse-grid
-    correction and ``_MG_COARSE_SWEEPS`` on the coarsest level. Every level is ``float32`` and
-    matrix-free. It keeps the iteration count near a dozen whatever the resolution, where Jacobi's
-    grows with it -- to the point that a 100-iteration cap left the finer levels two orders of
-    magnitude short of their tolerance.
+    operator ``2 ** l * L_l + screen * W_l``, matrix-free in ``float32``: one damped-Jacobi sweep a
+    side on the finest level, red-black Gauss-Seidel sweeps on the others (the V-cycle note in
+    ``kernels/reconstruction``, with what each buys). It keeps the iteration count near a dozen
+    whatever the resolution, where Jacobi's grows with it.
 
-    Every level's cycle starts from a zero guess, where the first sweep ``omega D^-1 b`` reads no
-    neighbour, so it is not a launch of its own: the launch that writes a level's right-hand side
-    writes that sweep into the level's ``start`` too (``poisson_mg_restrict`` on the coarse levels;
-    on the finest, the caller -- the conjugate gradient's initial-residual and update kernels --
-    into ``levels[0].start`` before each ``_mg_apply``). A cycle is then four launches a level,
-    which the CPU device runs as one (``kernels/reconstruction.poisson_mg_vcycle_serial``).
-
-    The finest level's residual is read only by the restriction, before the prolongation writes
-    the corrected start, so with one sweep a side the two share ``scratch``: a vector of the
-    caller's that is free while a cycle runs (the conjugate gradient's ``w``, read by each round's
-    update before the cycle and written by the next round's mat-vec after it).
+    The finest level stores its residual alone, in a vector of the caller's. The CPU
+    device runs the whole cycle in one launch (``kernels/reconstruction.poisson_mg_vcycle``).
     """
 
     device: wp.DeviceLike
     screen: wp.float32
+    res: int
+    weights: wp.array[wp.float32]
+    marks: wp.array[wp.int32]
+    """``(ceil(res / 8) ** 3,)`` flags: the finest grid's bricks within two nodes of a weight."""
     storage: wp.array[wp.float32]
-    scratch: wp.array[wp.float32]
+    """Every coarser level's weights, solution and right-hand side."""
     levels: list[_GridLevel]
+    """The coarser levels, first to last."""
+    last: int
+    """The coarsest level's number, the finest level being 0."""
+
+
+class _GridLevel(NamedTuple):
+    """One coarser level of a ``_PoissonMultigrid``: its grid, operator and vectors."""
+
+    res: int
+    lap: wp.float32
+    weights: wp.array[wp.float32]
+    x: wp.array[wp.float32]
+    b: wp.array[wp.float32]
 
 
 def _poisson_multigrid(
-    weights: wp.array[wp.float32],
-    screen: float,
-    res: int,
-    smoother: wp.array[wp.float32],
-    storage: wp.array[wp.float32],
-    scratch: wp.array[wp.float32],
-    device: wp.DeviceLike,
+    solve: _PoissonSolve, screen: float, device: wp.DeviceLike
 ) -> _PoissonMultigrid:
-    """Build the hierarchy below ``res`` in ``storage``, cut into the views ``_mg_widths(res)``."""
-    screen_f = wp.float32(screen)
+    """Build the hierarchy below ``solve``'s grid from its weights, in its ``storage``."""
+    res, weights, marks, storage = solve.res, solve.weights, solve.marks, solve.storage
     levels: list[_GridLevel] = []
-    widths = _mg_widths(res)
-    starts = itertools.accumulate((_mg_stride(width) for width in widths), initial=0)
-    views = (
-        _launch.view(storage, start, start + width)
-        for start, width in zip(starts, widths, strict=False)
-    )
-    lap = 1.0
-    w, smooth = weights, smoother
-    finest = True
-    # The CPU device runs a launch's threads one after another: every level's coarsening in
-    # one launch (``poisson_mg_coarsen_serial``), after the views are cut.
-    serial = wp.get_device(device).is_cpu
-    while True:
-        if finest:
-            vectors = [next(views), scratch, scratch]
-            b, x = None, None
-        else:
-            vectors = [next(views) for _ in range(5)]
-            b, x = vectors.pop(), vectors.pop()
-        levels.append(_GridLevel(res, wp.float32(lap), w, smooth, b, x, *vectors))
-        finest = False
-        if res <= _MG_COARSEST:
-            break
-        res_c = (res - 1) // 2 + 1
-        lap *= 2.0
-        w_c = next(views)
-        smooth_c = next(views)
-        if not serial:
-            _launch.launch(
-                kernel_reconstruction.poisson_mg_coarsen,
-                dim=(res_c, res_c, res_c),
-                inputs=[w, res, res_c, wp.float32(lap), screen_f, wp.float32(_MG_OMEGA)],
-                outputs=[w_c, smooth_c],
-                device=device,
-            )
-        res, w, smooth = res_c, w_c, smooth_c
-    if serial and len(levels) > 1:
-        finest_level = levels[0]
+    start = 0
+    for number, side in enumerate(_mg_coarse_sides(res), 1):
+        width, stride = side**3, _mg_stride(side**3)
+        w, x, b = (
+            _launch.view(storage, start + k * stride, start + k * stride + width) for k in range(3)
+        )
+        levels.append(_GridLevel(side, wp.float32(float(1 << number)), w, x, b))
+        start += 3 * stride
+    last = len(levels)
+    if wp.get_device(device).is_cpu:
         _launch.launch(
             kernel_reconstruction.poisson_mg_coarsen_serial,
             dim=1,
-            inputs=[
-                finest_level.res,
-                screen_f,
-                _MG_COARSEST,
-                wp.float32(_MG_OMEGA),
-                finest_level.weights,
-                storage,
-            ],
+            inputs=[res, last, weights, marks, storage],
             device=device,
         )
-    return _PoissonMultigrid(device, screen_f, storage, scratch, levels)
+    else:
+        above, side = weights, res
+        for number, level in enumerate(levels, 1):
+            if number > 1 and level.res <= _MG_TAIL:
+                _launch.launch_tiled(
+                    kernel_reconstruction.poisson_mg_tail_coarsen,
+                    dim=[1],
+                    inputs=[res, number, last, storage],
+                    block_dim=kernel_reconstruction.POISSON_MG_TAIL_BLOCK_DIM,
+                    device=device,
+                )
+                break
+            _launch.launch(
+                kernel_reconstruction.poisson_mg_coarsen,
+                dim=(level.res, level.res, level.res),
+                inputs=[above, side, level.res, marks if number == 1 else None],
+                outputs=[level.weights],
+                device=device,
+            )
+            above, side = level.weights, level.res
+    return _PoissonMultigrid(device, wp.float32(screen), res, weights, marks, storage, levels, last)
 
 
 def _mg_apply(
-    multigrid: _PoissonMultigrid, source: wp.array[wp.float32], destination: wp.array[wp.float32]
+    multigrid: _PoissonMultigrid,
+    source: wp.array[wp.float32],
+    scratch: wp.array[wp.float32],
+    destination: wp.array[wp.float32],
+    blocks: int,
+    dots: wp.array[wp.float64],
 ) -> None:
-    """``destination = M^-1 source`` by one V-cycle from zero; finest ``start`` holds its sweep."""
-    device = multigrid.device
-    if _MG_SWEEPS == 1 and wp.get_device(device).is_cpu:
-        finest = multigrid.levels[0]
-        _launch.launch(
-            kernel_reconstruction.poisson_mg_vcycle_serial,
-            dim=1,
-            inputs=[
-                finest.res,
-                multigrid.screen,
-                _MG_COARSEST,
-                _MG_COARSE_SWEEPS,
-                finest.weights,
-                finest.smoother,
-                source,
-                multigrid.storage,
-                multigrid.scratch,
-            ],
-            outputs=[destination],
+    """
+    ``destination = M^-1 source`` by one V-cycle from zero, on a CUDA device.
+
+    ``scratch`` holds the finest residual between two launches; ``dots`` receives
+    ``source.destination``, a share a block of ``blocks``.
+    """
+    device, screen, res = multigrid.device, multigrid.screen, multigrid.res
+    finest = [source, multigrid.weights, multigrid.marks, screen, res]
+    first = multigrid.levels[0]
+    _launch.launch(
+        kernel_reconstruction.poisson_mg_start_residual,
+        dim=(first.res, first.res, first.res),
+        inputs=finest,
+        outputs=[scratch],
+        device=device,
+    )
+    _launch.launch(
+        kernel_reconstruction.poisson_mg_restrict,
+        dim=(first.res, first.res, first.res),
+        inputs=[scratch, res, first.res],
+        outputs=[first.b],
+        device=device,
+    )
+    _mg_cycle(multigrid, 1)
+    _launch.launch_tiled(
+        kernel_reconstruction.poisson_mg_prolong_smooth,
+        dim=(blocks,),
+        inputs=[blocks, first.x, first.res, *finest],
+        outputs=[destination, dots],
+        block_dim=int(kernel_cg.CG_TILE),
+        device=device,
+    )
+
+
+def _mg_cycle(multigrid: _PoissonMultigrid, number: int) -> None:
+    """Level ``number``'s cycle from a zero guess, from its ``b`` into its ``x``."""
+    device, screen = multigrid.device, multigrid.screen
+    level = multigrid.levels[number - 1]
+    if level.res <= _MG_TAIL:
+        _launch.launch_tiled(
+            kernel_reconstruction.poisson_mg_tail,
+            dim=[1],
+            inputs=[multigrid.res, number, multigrid.last, screen, multigrid.storage],
+            block_dim=kernel_reconstruction.POISSON_MG_TAIL_BLOCK_DIM,
             device=device,
         )
         return
-    _mg_cycle(multigrid, 0, source, destination)
+    red, black = kernel_reconstruction.POISSON_RED, kernel_reconstruction.POISSON_BLACK
+    sweeps = kernel_reconstruction.POISSON_MG_SWEEPS
+    if number == 1:
+        sweeps = kernel_reconstruction.POISSON_MG_SWEEPS_FIRST
+    operator = [level.lap, level.weights, screen, level.res, level.b]
 
+    def relax(color: int, *, zero: bool = False, below: _GridLevel | None = None) -> None:
+        _launch.launch(
+            kernel_reconstruction.poisson_mg_relax,
+            dim=(level.res**3 + 1 - color) // 2,
+            inputs=[
+                *operator,
+                color,
+                1 if zero else 0,
+                None if below is None else below.x,
+                0 if below is None else below.res,
+                level.x,
+            ],
+            device=device,
+        )
 
-def _mg_cycle(
-    multigrid: _PoissonMultigrid, index: int, b: wp.array[wp.float32], out: wp.array[wp.float32]
-) -> None:
-    """``out = V_index(b)`` from a zero guess, whose first sweep is already in ``start``."""
-    levels, device, screen = multigrid.levels, multigrid.device, multigrid.screen
-    level = levels[index]
-    res = level.res
-    if index == len(levels) - 1:
-        _mg_sweeps(level, screen, b, level.start, _MG_COARSE_SWEEPS - 1, out, device)
-        return
-    # The pre-smoothing's remaining sweeps, ping-ponging between ``tmp`` and ``out`` (neither is
-    # read before the post-smoothing writes it).
-    cur = level.start
-    for sweep in range(1, _MG_SWEEPS):
-        nxt = level.tmp if sweep % 2 == 1 else out
-        _mg_smooth(level, screen, b, cur, nxt, device)
-        cur = nxt
+    for sweep in range(sweeps):
+        relax(red, zero=sweep == 0)
+        relax(black)
+    below = multigrid.levels[number]
     _launch.launch(
-        kernel_reconstruction.poisson_mg_residual,
-        dim=(res, res, res),
-        inputs=[res, level.lap, level.weights, screen, b, cur],
-        outputs=[level.residual],
+        kernel_reconstruction.poisson_mg_restrict_red,
+        dim=(below.res, below.res, below.res),
+        inputs=[*operator, level.x, below.res],
+        outputs=[below.b],
         device=device,
     )
-    coarse = levels[index + 1]
-    assert coarse.b is not None
-    assert coarse.x is not None
-    res_c = coarse.res
-    _launch.launch(
-        kernel_reconstruction.poisson_mg_restrict,
-        dim=(res_c, res_c, res_c),
-        inputs=[level.residual, res, res_c, coarse.smoother],
-        outputs=[coarse.b, coarse.start],
-        device=device,
-    )
-    _mg_cycle(multigrid, index + 1, coarse.b, coarse.x)
-    # Corrected into whichever of ``tmp`` / ``out`` lets the post-smoothing's alternation end in
-    # ``out``; in place when ``cur`` is already that vector, which the kernel allows.
-    corrected = level.tmp if _MG_SWEEPS % 2 == 1 else out
-    _launch.launch(
-        kernel_reconstruction.poisson_mg_prolong_add,
-        dim=(res, res, res),
-        inputs=[coarse.x, res_c, res, cur],
-        outputs=[corrected],
-        device=device,
-    )
-    _mg_sweeps(level, screen, b, corrected, _MG_SWEEPS, out, device)
+    _mg_cycle(multigrid, number + 1)
+    for sweep in range(sweeps):
+        relax(black, below=below if sweep == 0 else None)
+        relax(red)
 
 
-def _mg_sweeps(
-    level: _GridLevel,
-    screen: wp.float32,
-    b: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    count: int,
-    out: wp.array[wp.float32],
-    device: wp.DeviceLike,
-) -> None:
-    """``count >= 1`` sweeps from ``x``, alternating with ``level.tmp``, the last in ``out``."""
-    cur = x
-    for sweep in range(count):
-        target = out if (count - 1 - sweep) % 2 == 0 else level.tmp
-        _mg_smooth(level, screen, b, cur, target, device)
-        cur = target
-
-
-def _mg_smooth(
-    level: _GridLevel,
-    screen: wp.float32,
-    b: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    out: wp.array[wp.float32],
-    device: wp.DeviceLike,
-) -> None:
-    """One damped-Jacobi sweep at ``level`` from ``x`` into ``out``."""
-    res = level.res
-    _launch.launch(
-        kernel_reconstruction.poisson_mg_smooth,
-        dim=(res, res, res),
-        inputs=[res, level.lap, level.weights, screen, level.smoother, b, x],
-        outputs=[out],
-        device=device,
-    )
+def _mg_coarse_sides(res: int) -> list[int]:
+    """Nodes a side of every level below a ``res`` grid, down to ``_MG_COARSEST``."""
+    sides: list[int] = []
+    while res > _MG_COARSEST:
+        res = (res - 1) // 2 + 1
+        sides.append(res)
+    return sides
 
 
 def _mg_footprint(res: int) -> int:
-    """Return the length of the one buffer the vectors of ``_mg_widths(res)`` are cut from."""
-    return sum(_mg_stride(width) for width in _mg_widths(res))
-
-
-def _mg_widths(res: int) -> list[int]:
     """
-    Return the widths of the vectors below a ``res`` grid, in ``_poisson_multigrid``'s order.
+    Return the length of the buffer a ``res`` grid's coarser levels are cut from.
 
-    Every vector is a view of one buffer (``_mg_footprint(res)`` long), each starting on a multiple
-    of ``kernels/reconstruction.POISSON_MG_ALIGN``, so the whole hierarchy is one allocation
-    (the caller's), laid out as ``kernels/reconstruction.poisson_mg_level_layout`` reads it.
+    Three vectors a level, each starting on a multiple of
+    ``kernels/reconstruction.POISSON_MG_ALIGN``, laid out as
+    ``kernels/reconstruction.poisson_mg_level`` reads them.
     """
-    widths = [res**3]
-    while res > _MG_COARSEST:
-        res = (res - 1) // 2 + 1
-        widths += [res**3] * 2
-        widths += [res**3] * 5
-    return widths
+    return sum(3 * _mg_stride(side**3) for side in _mg_coarse_sides(res))
 
 
 def _mg_stride(width: int) -> int:
@@ -3410,35 +3309,14 @@ def _screened_poisson_band(
     _restrict_band(sample_bands[base + 1], *data[base + 1], None, res_b, base_b, base_w, missing)
 
     lap_b = float(1 << (depth - base))
-    rhs, smoother = _launch.carve(wp.float32, [res_b**3] * 2, device)
-    _launch.launch(
-        kernel_poisson_band.dense_base_setup,
-        dim=(res_b, res_b, res_b),
-        inputs=[
-            base_b,
-            base_w,
-            res_b,
-            wp.float32(1.0 / lap_b),
-            wp.float32(screen / lap_b),
-            wp.float32(_MG_OMEGA),
-        ],
-        outputs=[rhs, smoother],
-        device=device,
+    # The base system in the form the dense solver takes, its operator divided by ``lap_b``.
+    base_x = _launch.empty(res_b**3, dtype=wp.float32, device=device)
+    base_solve = _poisson_solve(res_b, device, base_w)
+    base_multigrid = _poisson_multigrid(base_solve, screen / lap_b, device)
+    _start_screened_poisson(
+        base_solve, base_multigrid, base_b, 1.0 / lap_b, None, solver_tolerance, device
     )
-    base_x = _launch.zeros(res_b**3, dtype=wp.float32, device=device)
-    base_rounds = _launch.empty(1, dtype=wp.int32, device=device)
-    base_residual = _solve_screened_poisson(
-        base_w,
-        screen / lap_b,
-        res_b,
-        rhs,
-        smoother,
-        base_x,
-        solver_iterations,
-        solver_tolerance,
-        base_rounds,
-        device,
-    )
+    _solve_screened_poisson(base_solve, base_multigrid, base_x, solver_iterations, device)
 
     # Pass 2: add the bricks the base surface crosses, and move the data onto the final bands.
     base_iso = _field_iso_value(
@@ -3463,11 +3341,13 @@ def _screened_poisson_band(
     # Every final band's brick count, the extraction band's and the base solve's round count in
     # one read, which waits for the base solve that the crossing bricks already depend on.
     built, (base_iterations,) = _compact_bands(
-        [*final_levels.values(), (extract_flags, res_f)], device, tail=base_rounds
+        [*final_levels.values(), (extract_flags, res_f)],
+        device,
+        tail=odt.as_dense(base_solve.state[kernel_array.LOOP_ROUND_VIEW]),
     )
     *final_built, extract = built
     bands = dict(zip(final_levels, final_built, strict=True))
-    _warn_if_unconverged(res_b, base_iterations, base_residual, solver_iterations)
+    _warn_if_unconverged(res_b, base_iterations, base_solve.dots, solver_iterations)
 
     # The band levels, coarse to fine, each from the prolonged level below it; then the FAS cycle.
     states: dict[int, _BandState] = {}
@@ -3499,7 +3379,7 @@ def _screened_poisson_band(
             missing,
             device,
         )
-    base_previous = base_x
+    base_previous, base_rhs = base_x, base_b
     # The FAS cycle. Down: each level's composite residual restricted, with its solution injected
     # where it covers the level below, into that level's tau-corrected right-hand side.
     for level in range(depth, base, -1):
@@ -3518,13 +3398,13 @@ def _screened_poisson_band(
             device=device,
         )
         if coarse is None:
-            base_previous = _launch.empty(res_b**3, dtype=wp.float32, device=device)
+            base_previous, base_rhs = _launch.carve(wp.float32, [res_b**3] * 2, device)
             coarse_args = [None, None, 0, res_b, wp.float32(lap_b), base_w, wp.float32(screen)]
             coarse_x, coarse_data, previous, out_rhs, scale = (
                 base_x,
                 base_b,
                 base_previous,
-                rhs,
+                base_rhs,
                 1.0 / lap_b,
             )
         else:
@@ -3563,17 +3443,16 @@ def _screened_poisson_band(
             outputs=[out_rhs],
             device=device,
         )
+    _start_screened_poisson(
+        base_solve, base_multigrid, base_rhs, 1.0, base_x, solver_tolerance, device
+    )
     _solve_screened_poisson(
-        base_w,
-        screen / lap_b,
-        res_b,
-        rhs,
-        smoother,
+        base_solve,
+        base_multigrid,
         base_x,
         min(_BAND_FAS_BASE_ROUNDS, solver_iterations),
-        solver_tolerance,
-        _launch.empty(1, dtype=wp.int32, device=device),
         device,
+        warm=True,
     )
     # Up: each band level corrected by its coarse level's change and solved again.
     for level in range(base + 1, depth + 1):
@@ -3692,6 +3571,37 @@ def _screened_poisson_band(
             device=device,
         )
     return vertices, faces
+
+
+def _start_screened_poisson(
+    solve: _PoissonSolve,
+    multigrid: _PoissonMultigrid,
+    b: wp.array[wp.float32],
+    scale: float,
+    start: wp.array[wp.float32] | None,
+    tol: float,
+    device: wp.DeviceLike,
+) -> None:
+    """Seed ``solve`` for the right-hand side ``scale * b`` from ``start``, or from zero."""
+    _launch.launch_tiled(
+        kernel_reconstruction.poisson_cg_initial,
+        dim=(solve.blocks,),
+        inputs=[
+            solve.blocks,
+            solve.res,
+            solve.weights,
+            multigrid.marks,
+            multigrid.screen,
+            b,
+            wp.float32(scale),
+            0 if start is None else 1,
+            start,
+            wp.float64(tol * tol),
+        ],
+        outputs=[solve.r, solve.dots, solve.state],
+        block_dim=int(kernel_cg.CG_TILE),
+        device=device,
+    )
 
 
 class _BandState(NamedTuple):
@@ -4198,30 +4108,20 @@ def _solve_band_level(
 
 
 def _cg_workspace(
-    stride: int,
-    blocks: int,
-    extra: list[int],
-    counts: int,
-    device: wp.DeviceLike,
-    *,
-    leading: int = 0,
+    stride: int, blocks: int, extra: list[int], counts: int, device: wp.DeviceLike
 ) -> _CgWorkspace:
     """
     One conjugate-gradient solve's buffers in two allocations.
 
-    ``leading`` vectors of ``stride`` entries for the caller, then the five ``float32`` vectors,
-    laid out ``r, u, p, s, w`` (``head`` spans the two groups, so the caller can zero the leading
-    vectors with ``r``, ``u`` and ``p`` in one memset), then a view per ``extra`` width (a
+    The five ``float32`` vectors of ``stride`` entries, then a view per ``extra`` width (a
     preconditioner's vectors, or the caller's own tables of the solve's lifetime); and, cut from
     one smaller allocation, the ``(3, 1, blocks)`` dot partials and the ten per-solve scalars in
     ``float64`` and the loop state and ``counts`` more ``int32`` slots. The small one is apart
     because the caller keeps the residual pair past the solve, which must not hold the vectors.
     Every entry is written before it is read, by the solve's initial launch or the seed.
     """
-    head, *tables = _launch.carve(wp.float32, [(leading + 5) * stride, *extra], device)
-    r, u, p, s, w = (
-        _launch.view(head, (leading + k) * stride, (leading + k + 1) * stride) for k in range(5)
-    )
+    head, *tables = _launch.carve(wp.float32, [5 * stride, *extra], device)
+    r, u, p, s, w = (_launch.view(head, k * stride, (k + 1) * stride) for k in range(5))
     reals, ints = _launch.carve_typed(
         ((wp.float64, 3 * blocks + 10), (wp.int32, kernel_array.LOOP_STATE_SIZE + counts)), device
     )

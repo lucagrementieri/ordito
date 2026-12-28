@@ -868,7 +868,7 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
 
 - `wp.tile_sum(wp.tile(x))[0]` is a block-wide barrier (~0.13 µs at 32 lanes, ~0.35 µs at 64-128).
 - A single-address atomic serializes the launch: lane partition, `wp.tile_sum`, one guarded commit per block at `kernel_reduce.blocks_1d(n)`. Do not convert a conditional atomic.
-- A CG round's cost is its block count, not its mat-vec (`CG_CSR_TARGET_BLOCKS = 512`, `CG_TARGET_BLOCKS = 2048` for the `float32` Poisson grids); re-probe at an upgrade.
+- A CG round's cost is its block count, not its mat-vec (`CG_CSR_TARGET_BLOCKS = 512`, `CG_TARGET_BLOCKS = 2048` for the `float32` Poisson bands); re-probe at an upgrade.
 - An append-only list whose order decides nothing takes `kernels/array.append_slot`; a read before `atomic_min` (`array.atomic_min_unless_below`) pays only where many threads hit one slot.
 - **`float64` runs at 1/64 of the `float32` rate**: put a `float32` filter with a rigorous bound ahead of a latency-bound chain (`predicates.orient3d_filtered_f32`); take constant divisions out of a wide integrand's loop (`reduce.store_folded_sum`); table a long row's `float64` transcendentals across the device first.
 - A fused term sum's fold width follows its term's latency: a dependent-load term takes a narrower `TermSum` (`tiles_per_block`), a fold over CSR rows `kernels/reduce.spanned_blocks_1d`.
@@ -935,6 +935,18 @@ the helper or site named before building anything similar.
 - **Producer-consumer fusion:** always fuse consecutive same-`dim` launches where the consumer reads the producer only at its own index. Price the fused region; a fusion that changes a slot or box index needs a debug-mode run. Fold-on-read loses on dependent chases.
 - **Gather-form fusion** wins below ~100 k faces and loses 1.7-2.1x on scrambled ~1 M-face meshes: price it on a scrambled large mesh.
 - Two block reductions of different widths share one launch at `dim = max(blocks)`.
+
+**Bytes-bound grids** (`screened_poisson(method="dense")` is the model, 0.28-0.5x)
+
+- Count the streams a round reads and writes: a conjugate gradient that forms `A p` where it is used
+  and takes `p.Ap` from `u.Au` moves 8 vectors where the two-launch form moves 12.
+- A stencil runs a thread a `2**3`-node cell, and a tiled one's blocks take turns over the grid
+  (`kernels/reconstruction.poisson_cell_range`), not a contiguous run a block: the resident blocks
+  then share their neighbour planes in L2.
+- A last-block fold costs registers: in a kernel past ~70 it lost 1.3-1.45x to a fold launch of its
+  own (`poisson_cg_gamma`); in one of 40 it is free.
+- A scatter whose lanes share a target cell pools the warp by the cell, not by the corner
+  (`splat_normals`, 0.1-0.5x).
 
 **Hub rows and long rings** (`fan_hub` is the fixture)
 

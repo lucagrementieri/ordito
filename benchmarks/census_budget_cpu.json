@@ -6579,8 +6579,8 @@
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cpu-adaptive-7]": {
   "counts": {
-   "launch": 63,
-   "alloc": 55,
+   "launch": 59,
+   "alloc": 50,
    "h2h": 7,
    "readback": 8,
    "scan": 7,
@@ -6589,8 +6589,8 @@
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cpu-dense-7]": {
   "counts": {
-   "launch": 20,
-   "alloc": 22,
+   "launch": 18,
+   "alloc": 21,
    "readback": 7,
    "scan": 3,
    "sort": 1
