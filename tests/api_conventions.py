@@ -645,18 +645,14 @@ _KERNEL_WRITE_CALLS = frozenset(
 _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``boolean``'s Manifold port. The pairing passes keep each item's rank among its kind in
     # ``record_rank`` / ``item_rank`` between their ranking and pairing loops; the ear clipper's
-    # circular lists and work lists live in ``ec``, cut at each face's offset; the coplanar flood
-    # grows ``coplanar`` and rewrites the grouped faces' ``face_normals`` in place, walking its
-    # ``stack``; ``slot_halfedge`` maps each polygon edge to its triangle halfedge for the pairing
-    # pass after, and the heavy pass sorts a face's sides and diagonals in ``sorted_sides`` /
-    # ``sorted_diagonals`` for its lookups; the topology cleanup edits the halfedge structure ``m``
-    # in place.
+    # circular lists and work lists live in ``ec``, cut at each face's offset; ``slot_halfedge``
+    # maps each polygon edge to its triangle halfedge for the pairing pass after, and the heavy pass
+    # sorts a face's sides and diagonals in ``sorted_sides`` / ``sorted_diagonals`` for its lookups;
+    # the topology cleanup edits the halfedge structure ``m`` in place.
     ("boolean", "emit_partial_edges"): frozenset({"record_rank"}),
     ("boolean", "emit_new_edges"): frozenset({"item_rank"}),
     ("boolean", "triangulate_faces"): frozenset({"ec"}),
     ("polyline", "triangulate_polygon_set"): frozenset({"ec"}),
-    ("algorithms.solid", "flood_coplanar"): frozenset({"coplanar", "face_normals", "stack"}),
-    ("algorithms.solid", "own_coplanar_groups"): frozenset({"coplanar"}),
     ("boolean", "write_result_halfedges"): frozenset(
         {"slot_halfedge", "sorted_sides", "sorted_diagonals"}
     ),
