@@ -33,6 +33,7 @@ import warp as wp
 from ordito.kernels.array import edge_twin
 from ordito.kernels.halfedge import HalfEdges, find_edge, make_edge, set_left, set_org, splice
 from ordito.kernels.predicates import vector_angle
+from ordito.kernels.triangles import corner_triple
 
 wp.set_module_options({"enable_backward": False})
 
@@ -867,3 +868,149 @@ def write_corner_records(
         if reached[v] != vertex_corners[v][0]:
             wp.atomic_add(t.count, DEVICE_BUILD_REFUSED, 1)
     write_corner_record(t, corner_vertex, twin, corner_edge, fan_next, corner)
+
+
+# The part of a mesh the rim smoothing of ``smooth_region_boundary(method="meshlib")`` reads and
+# edits, cut out of the records ``write_corner_records`` left on the device: every face touching a
+# vertex of the rim band (one in a region face and in another) or of the band's first ring. The host
+# steps walk only those vertices' rings, whole in the piece, and a flip joins two of them. Edges,
+# vertices and faces keep their order, which is what breaks the steps' ties, and a link that leaves
+# the piece points its half-edge at itself.
+REGION_SIDE = wp.int32(1)
+OTHER_SIDE = wp.int32(2)
+BOTH_SIDES = wp.int32(3)
+
+
+@wp.kernel(enable_backward=False)
+def mark_vertex_sides(
+    faces: wp.array[wp.int32], region: wp.array[wp.bool], out_sides: wp.array[wp.int32]
+) -> None:
+    """Mark, in zeroed ``out_sides``, whether each vertex has a face in the region and one not."""
+    f = wp.int32(wp.tid())
+    side = wp.where(region[f], REGION_SIDE, OTHER_SIDE)
+    for k in range(3):
+        wp.atomic_or(out_sides, faces[3 * f + k], side)
+
+
+@wp.kernel(enable_backward=False)
+def mark_rim_ring(
+    faces: wp.array[wp.int32], sides: wp.array[wp.int32], out_ring: wp.array[wp.int32]
+) -> None:
+    """Mark, in zeroed ``out_ring``, the rim band's vertices and their first ring."""
+    f = wp.int32(wp.tid())
+    a, b, c = corner_triple(faces, f)
+    if sides[a] == BOTH_SIDES or sides[b] == BOTH_SIDES or sides[c] == BOTH_SIDES:
+        out_ring[a] = 1
+        out_ring[b] = 1
+        out_ring[c] = 1
+
+
+@wp.kernel(enable_backward=False)
+def mark_rim_piece(
+    t: HalfEdges,
+    faces: wp.array[wp.int32],
+    ring: wp.array[wp.int32],
+    n_edges: wp.int32,
+    out_slots: wp.array[wp.int32],
+) -> None:
+    """
+    Flag what the piece keeps: the mesh's edges, then its vertices, then its faces, for one scan.
+
+    ``out_slots`` is zeroed, one longer than the three together.
+    """
+    f = wp.int32(wp.tid())
+    a, b, c = corner_triple(faces, f)
+    if ring[a] == 0 and ring[b] == 0 and ring[c] == 0:
+        return
+    out_slots[n_edges + a] = 1
+    out_slots[n_edges + b] = 1
+    out_slots[n_edges + c] = 1
+    out_slots[n_edges + ring.shape[0] + f] = 1
+    e = t.edge_per_face[f]
+    for _side in range(3):
+        out_slots[e // 2] = 1
+        e = t.prev[edge_twin(e)]
+
+
+@wp.func
+def piece_half_edge(slots: wp.array[wp.int32], h: wp.int32, outside: wp.int32) -> wp.int32:
+    # Half-edge ``h``'s number in the piece, ``outside`` where the piece leaves it out.
+    slot = slots[h // 2]
+    return wp.where(slots[h // 2 + 1] > slot, 2 * slot + h % 2, outside)
+
+
+@wp.kernel(enable_backward=False)
+def write_rim_piece(
+    t: HalfEdges,
+    vertices: wp.array[wp.vec3],
+    region: wp.array[wp.bool],
+    sides: wp.array[wp.int32],
+    slots: wp.array[wp.int32],
+    n_edges: wp.int32,
+    out_piece: HalfEdges,
+    out_vertices: wp.array[wp.vec3],
+    out_vertex_ids: wp.array[wp.int32],
+    out_vertex_sides: wp.array[wp.int32],
+    out_face_region: wp.array[wp.int32],
+) -> None:
+    """Write the piece's renumbered records, positions and marks; a thread an edge, vertex, face."""
+    i = wp.int32(wp.tid())
+    first_vertex = n_edges
+    first_face = n_edges + vertices.shape[0]
+    if i < n_edges and slots[i + 1] > slots[i]:
+        for side in range(2):
+            h = 2 * i + side
+            local = 2 * slots[i] + side
+            out_piece.next[local] = piece_half_edge(slots, t.next[h], local)
+            out_piece.prev[local] = piece_half_edge(slots, t.prev[h], local)
+            out_piece.org[local] = slots[first_vertex + t.org[h]] - slots[first_vertex]
+            f = t.left[h]
+            out_piece.left[local] = -1
+            if f >= 0:
+                slot = slots[first_face + f]
+                if slots[first_face + f + 1] > slot:
+                    out_piece.left[local] = slot - slots[first_face]
+    if i < vertices.shape[0]:
+        slot = slots[first_vertex + i]
+        if slots[first_vertex + i + 1] > slot:
+            v = slot - slots[first_vertex]
+            out_piece.edge_per_vertex[v] = piece_half_edge(slots, t.edge_per_vertex[i], -1)
+            out_vertices[v] = vertices[i]
+            out_vertex_ids[v] = i
+            out_vertex_sides[v] = sides[i]
+    if i < region.shape[0]:
+        slot = slots[first_face + i]
+        if slots[first_face + i + 1] > slot:
+            f = slot - slots[first_face]
+            out_piece.edge_per_face[f] = piece_half_edge(slots, t.edge_per_face[i], -1)
+            out_face_region[f] = wp.int32(region[i])
+
+
+@wp.kernel(enable_backward=False)
+def place_rim_piece(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    slots: wp.array[wp.int32],
+    n_edges: wp.int32,
+    piece_vertices: wp.array[wp.vec3],
+    piece_faces: wp.array[wp.int32],
+    out_vertices: wp.array[wp.vec3],
+    out_faces: wp.array[wp.int32],
+) -> None:
+    """Write the mesh with the edited piece in its place; a thread a vertex and a face."""
+    i = wp.int32(wp.tid())
+    if i < vertices.shape[0]:
+        slot = slots[n_edges + i]
+        if slots[n_edges + i + 1] > slot:
+            out_vertices[i] = piece_vertices[slot - slots[n_edges]]
+        else:
+            out_vertices[i] = vertices[i]
+    if i < faces.shape[0] // 3:
+        first_face = n_edges + vertices.shape[0]
+        slot = slots[first_face + i]
+        kept = slots[first_face + i + 1] > slot
+        for k in range(3):
+            if kept:
+                out_faces[3 * i + k] = piece_faces[3 * (slot - slots[first_face]) + k]
+            else:
+                out_faces[3 * i + k] = faces[3 * i + k]

@@ -3081,7 +3081,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[rim_short-ordito-cpu]": {
   "counts": {
-   "launch": 16,
+   "launch": 22,
    "alloc": 19,
    "h2h": 13,
    "readback": 6
@@ -3089,7 +3089,7 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 9,
+   "launch": 12,
    "alloc": 11,
    "h2h": 8,
    "readback": 4
@@ -3194,7 +3194,7 @@
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 19,
+   "launch": 25,
    "alloc": 21,
    "h2h": 15,
    "readback": 7
@@ -3202,7 +3202,7 @@
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 10,
+   "launch": 13,
    "alloc": 13,
    "h2h": 10,
    "readback": 5
@@ -3257,7 +3257,7 @@
  },
  "benchmarks/test_holes.py::test_stitch_smooth_meshlib[rim_short-ordito-cpu]": {
   "counts": {
-   "launch": 20,
+   "launch": 23,
    "alloc": 17,
    "h2h": 9,
    "readback": 8,
@@ -8283,9 +8283,9 @@
  },
  "benchmarks/test_smoothing.py::test_smooth_region_boundary_meshlib[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 12,
-   "alloc": 4,
-   "h2h": 4,
+   "launch": 19,
+   "alloc": 2,
+   "h2h": 2,
    "readback": 3
   }
  },

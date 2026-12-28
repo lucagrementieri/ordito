@@ -705,6 +705,11 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # chords' codes read; the band system's solution, its right-hand side on entry, and scratch.
     ("holes", "serial_add_chords"): frozenset({"chords"}),
     ("holes", "serial_band_order"): frozenset({"offsets", "columns"}),
+    # The fairing's marks of the free vertices, numbered in place, and a row's worth of scratch.
+    ("holes", "serial_pin_free_components"): frozenset({"free", "queue"}),
+    ("holes", "serial_fairing_rows"): frozenset({"index"}),
+    ("holes", "serial_fairing_pattern"): frozenset({"columns"}),
+    ("holes", "serial_fairing_system"): frozenset({"columns", "entry", "weights"}),
     ("holes", "serial_band_solve"): frozenset({"band", "solution"}),
     # The half-edge records a triangle list is linked into, face by face or by corners, and the
     # scratch of each.

@@ -3665,10 +3665,12 @@ def test_smooth_region_boundary_matches_meshlib(device: str, subdivisions: int) 
     assert np.abs(np.linalg.norm(smoothed_ml[moved_ml], axis=1) - 1.0).max() < 0.0065
 
 
-# A region below a tilted plane, whose staircase rim leaves band edges to flip at both
-# resolutions, and the same region speckled with single faces, where the flips do most of the work.
+# A region below a tilted plane, whose staircase rim leaves band edges to flip at every
+# resolution, and the same region speckled with single faces, where the flips do most of the work.
+# Five subdivisions pass ``_serial_mesh._MIN_CORNER_BUILD``, from which a CUDA call hands the host
+# only the faces around the rim.
 @pytest.mark.parity("smooth_region_boundary_meshlib", "meshlib")
-@pytest.mark.parametrize("subdivisions", [3, 4])
+@pytest.mark.parametrize("subdivisions", [3, 4, 5])
 @pytest.mark.parametrize("iterations", [1, 4])
 @pytest.mark.parametrize("speckled", [False, True])
 def test_smooth_region_boundary_meshlib_method_matches_meshlib(
@@ -3707,6 +3709,57 @@ def test_smooth_region_boundary_meshlib_method_matches_meshlib(
     assert np.abs(smoothed_ml - vertices_wp.numpy()).max() > 1e-3
     assert np.array_equal(flipped_wp.numpy().reshape(-1, 3), faces_ml)
     assert np.allclose(smoothed_wp.numpy(), smoothed_ml, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("region_name", ["half", "speckled", "none", "all"])
+@pytest.mark.parametrize("surface", ["open", "hub"])
+def test_smooth_region_boundary_meshlib_method_is_the_same_cut_out_of_the_mesh(
+    device: str, surface: str, region_name: str
+) -> None:
+    """
+    Ordito against ordito: the faces around the rim alone give the whole mesh's answer, to the bit.
+
+    On CUDA a large mesh hands the host a renumbered piece, placed back afterwards; on the CPU the
+    same steps walk the whole mesh. The surface is open and its faces are shuffled, so rims reach
+    the border and the ids follow no pattern; with a vertex of 600 faces the device refuses the
+    records and the call takes the whole mesh there too. A region with no rim changes nothing.
+    """
+    rng = np.random.default_rng(5)
+    grid_vertices, grid_faces = od.creation.grid(count=(90, 90), device="cpu")
+    vertices_np = grid_vertices.numpy() + rng.normal(0.0, 1e-3, (grid_vertices.size, 3))
+    faces_np = rng.permutation(grid_faces.numpy().reshape(-1, 3))
+    if surface == "hub":
+        angle = np.linspace(0.0, 2.0 * np.pi, 600, endpoint=False)
+        rim_np = np.stack((3.0 + np.cos(angle), np.sin(angle), np.zeros(600)), axis=1)
+        hub = len(vertices_np)
+        ring = hub + 1 + np.arange(600)
+        fan_np = np.stack((np.full(600, hub), ring, np.roll(ring, -1)), axis=1)
+        vertices_np = np.concatenate((vertices_np, [[3.0, 0.0, 0.0]], rim_np))
+        faces_np = np.concatenate((faces_np, fan_np))
+    centres_np = vertices_np[faces_np].mean(axis=1)
+    half_np = centres_np[:, 0] + 0.4 * centres_np[:, 1] > 0.03
+    region_np = {
+        "half": half_np,
+        "speckled": half_np | (rng.random(len(faces_np)) < 0.1),
+        "none": np.zeros(len(faces_np), dtype=bool),
+        "all": np.ones(len(faces_np), dtype=bool),
+    }[region_name]
+    answers = []
+    for where in (device, "cpu"):
+        vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np.ravel(), where)
+        smoothed_wp, flipped_wp = od.smoothing.smooth_region_boundary(
+            vertices_wp,
+            faces_wp,
+            wp.array(region_np, dtype=wp.bool, device=where),
+            method="meshlib",
+        )
+        answers.append((smoothed_wp.numpy(), flipped_wp.numpy().reshape(-1, 3)))
+    (smoothed, flipped), (smoothed_cpu, flipped_cpu) = answers
+    assert np.array_equal(flipped, flipped_cpu)
+    assert np.array_equal(smoothed, smoothed_cpu)
+    rimless = region_name in ("none", "all")
+    assert np.array_equal(flipped, faces_np) == rimless
+    assert np.array_equal(smoothed, vertices_np.astype(np.float32)) == rimless
 
 
 def test_smooth_region_boundary_rejects_an_unknown_method(device: str) -> None:

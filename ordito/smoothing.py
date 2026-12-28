@@ -64,7 +64,6 @@ from ordito import _launch, _serial_mesh, laplacian
 from ordito._common import (
     accumulate_and_normalize,
     offsets_buffer,
-    read_array,
     read_scalar,
     read_values,
     recordable_stream,
@@ -4457,15 +4456,7 @@ def smooth_region_boundary(
             f"of {region.dtype}"
         )
     if method == "meshlib":
-        # The flips and the passes run on the host: each flip rewrites the half-edge structure the
-        # next one walks.
-        smoothed_np, flipped_np = _serial_mesh.rim_smooth(
-            read_array(vertices), read_array(faces), read_array(region), iterations, device
-        )
-        return (
-            wp.array(smoothed_np, dtype=wp.vec3, device=device),
-            wp.array(flipped_np.reshape(-1), dtype=wp.int32, device=device),
-        )
+        return _serial_mesh.rim_smooth(vertices, faces, region, iterations)
     n_vertices = vertices.size
     if n_vertices == 0 or n_faces == 0 or iterations == 0:
         return _launch.clone(vertices)

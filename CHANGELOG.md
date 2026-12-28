@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `smoothing.smooth_region_boundary(method="meshlib")` takes a seventh to two thirds of the time on
+  a CUDA device, with the same mesh to the bit.
 - `ray.contains_points` and `Trimesh.contains_points` take a third to four fifths of the time on a
   CUDA device from a few hundred points, or one to a hundred faces of a large mesh, with the same
   answers; `proximity.signed_distance_on_mesh(sign_mode="parity")` and the lattice samplers over it

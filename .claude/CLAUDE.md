@@ -981,7 +981,8 @@ the helper or site named before building anything similar.
 - **A serial host pass over a mesh with little to do takes the piece around its work, not the
   mesh** (`_solid._remove_degenerates_in_piece`, a Boolean's cleanup 180 -> 10 ms): cut out in
   index order, its cuts closed so no walk leaves the arrays, and dropped for the whole mesh where
-  an edit came near a cut.
+  an edit came near a cut. Cut from records the device already holds, the piece is all that is read
+  back (`_serial_mesh._rim_smooth_piece`, 79 -> 11 ms on `dragon`).
 
 **Host loops, capture and readbacks**
 

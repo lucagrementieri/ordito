@@ -3154,6 +3154,46 @@ def rim_flip_wanted(mesh: SerialMesh, free: wp.array[wp.int32], e: wp.int32) -> 
     return serial_unfold_convex(mesh.points[v], mesh.points[b], mesh.points[c], mesh.points[d])
 
 
+@wp.kernel(enable_backward=False, module="unique")
+def serial_pin_free_components(
+    topo: HalfEdges, free: wp.array[wp.int32], queue: wp.array[wp.int32]
+) -> None:
+    """
+    Unmark every connected component of ``free`` vertices that has no other vertex beside it.
+
+    ``queue`` is scratch, an entry a free vertex. A component is walked from its lowest vertex; its
+    marks read 2 once walked and 1 again at the end.
+    """
+    for start in range(free.shape[0]):
+        if free[start] != 1:
+            continue
+        free[start] = 2
+        queue[0] = start
+        head = wp.int32(0)
+        tail = wp.int32(1)
+        pinned = wp.bool(False)
+        while head < tail:
+            e0 = topo.edge_per_vertex[queue[head]]
+            head += 1
+            e = e0
+            while True:
+                d = topo.org[e ^ 1]
+                if free[d] == 0:
+                    pinned = True
+                elif free[d] == 1:
+                    free[d] = 2
+                    queue[tail] = d
+                    tail += 1
+                e = topo.next[e]
+                if e == e0:
+                    break
+        if not pinned:
+            for k in range(tail):
+                free[queue[k]] = 0
+    for v in range(free.shape[0]):
+        free[v] = wp.min(free[v], 1)
+
+
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
 def serial_rim_flips(
     mesh: SerialMesh, free: wp.array[wp.int32], free_list: wp.array[wp.int32]
@@ -3760,6 +3800,194 @@ def serial_add_strip(
         last_a = x
         e1 = e2
     serial_new_face(t, e1)
+
+
+# The least-squares fairing of ``method="meshlib"`` (``ordito._serial_mesh._least_squares_plan``),
+# in one thread: a row a free vertex and a row a vertex of their first ring, each asking its vertex
+# to sit at the weighted mean of its neighbours, squared into the normal equations. ``index`` holds
+# a free vertex's unknown and a negative number for any other vertex. Every sum runs in ring order
+# from the vertex's stored edge, so the kernels build unfused and repeat to the bit.
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def serial_fairing_rows(
+    topo: HalfEdges,
+    free: wp.array[wp.int32],
+    index: wp.array[wp.int32],
+    out_first_ring: wp.array[wp.int32],
+    out_counts: wp.array[wp.int32],
+) -> None:
+    """
+    Write each free vertex's number to ``index`` (all -1), and list their first ring.
+
+    ``out_counts`` takes how many the ring has, the products of the normal equations, and the
+    longest vertex ring walked.
+    """
+    for k in range(free.shape[0]):
+        index[free[k]] = k
+    n_ring = wp.int32(0)
+    for k in range(free.shape[0]):
+        e0 = topo.edge_per_vertex[free[k]]
+        e = e0
+        while True:
+            d = topo.org[e ^ 1]
+            if index[d] == -1:
+                index[d] = -2
+                out_first_ring[n_ring] = d
+                n_ring += 1
+            e = topo.next[e]
+            if e == e0:
+                break
+    n_products = wp.int32(0)
+    longest = wp.int32(0)
+    for r in range(free.shape[0] + n_ring):
+        entries = wp.int32(r < free.shape[0])
+        v = free[wp.min(r, free.shape[0] - 1)]
+        if r >= free.shape[0]:
+            v = out_first_ring[r - free.shape[0]]
+        degree = wp.int32(0)
+        e0 = topo.edge_per_vertex[v]
+        e = e0
+        while True:
+            degree += 1
+            entries += wp.int32(index[topo.org[e ^ 1]] >= 0)
+            e = topo.next[e]
+            if e == e0:
+                break
+        n_products += entries * entries
+        longest = wp.max(longest, degree)
+    out_counts[0] = n_ring
+    out_counts[1] = n_products
+    out_counts[2] = longest
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def serial_fairing_pattern(
+    topo: HalfEdges,
+    row_vertices: wp.array[wp.int32],
+    n_free: wp.int32,
+    index: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    out_rows: wp.array[wp.int32],
+    out_cols: wp.array[wp.int32],
+) -> None:
+    """Write the unknowns each product of the normal equations joins; ``columns`` is scratch."""
+    slot = wp.int32(0)
+    for r in range(row_vertices.shape[0]):
+        entries = wp.int32(0)
+        if r < n_free:
+            columns[0] = r
+            entries = 1
+        e0 = topo.edge_per_vertex[row_vertices[r]]
+        e = e0
+        while True:
+            column = index[topo.org[e ^ 1]]
+            if column >= 0:
+                columns[entries] = column
+                entries += 1
+            e = topo.next[e]
+            if e == e0:
+                break
+        for i in range(entries):
+            for j in range(entries):
+                out_rows[slot] = columns[i]
+                out_cols[slot] = columns[j]
+                slot += 1
+
+
+@wp.func
+def serial_left_cotan(topo: HalfEdges, points: wp.array[wp.vec3], e: wp.int32) -> wp.float32:
+    # The cotangent of the angle opposite ``e`` in its left triangle, capped at the largest
+    # ``float32`` and 0 where there is none.
+    if topo.left[e] < 0:
+        return wp.float32(0.0)
+    c = points[topo.org[topo.prev[e ^ 1] ^ 1]]
+    u = points[topo.org[e]] - c
+    w = points[topo.org[e ^ 1]] - c
+    nom = ordered_dot(u, w)
+    den = wp.sqrt(ordered_length_sq(wp.cross(u, w)))
+    if wp.abs(nom) >= wp.float32(_SERIAL_FLT_MAX) * den:
+        if nom == wp.float32(0.0):
+            return wp.float32(0.0)
+        return wp.where(nom > wp.float32(0.0), wp.float32(1.0), wp.float32(-1.0)) * wp.float32(
+            _SERIAL_FLT_MAX
+        )
+    return nom / den
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def serial_fairing_system(
+    topo: HalfEdges,
+    points: wp.array[wp.vec3],
+    row_vertices: wp.array[wp.int32],
+    n_free: wp.int32,
+    index: wp.array[wp.int32],
+    values: wp.array[wp.float32],
+    cotan: wp.int32,
+    columns: wp.array[wp.int32],
+    entry: wp.array[wp.float64],
+    weights: wp.array[wp.float64],
+    out_products: wp.array[wp.float64],
+    out_rhs: wp.array[wp.float64],
+) -> None:
+    """
+    Write the normal equations' products, in ``serial_fairing_pattern``'s order, and right side.
+
+    ``values`` holds ``k`` columns a vertex, fixed off the free vertices, and ``out_rhs``, zeroed,
+    ``k`` an unknown. The weights are clamped cotangents, or ones; each row is scaled by the
+    reciprocal of its weight sum, and a row whose weights sum to zero is zero. ``columns``,
+    ``entry`` and ``weights`` are scratch of the longest ring and one more.
+    """
+    n_columns = out_rhs.shape[0] // n_free
+    slot = wp.int32(0)
+    for r in range(row_vertices.shape[0]):
+        v = row_vertices[r]
+        e0 = topo.edge_per_vertex[v]
+        total = wp.float64(0.0)
+        degree = wp.int32(0)
+        e = e0
+        while True:
+            weight = wp.float64(1.0)
+            if cotan != 0:
+                both = serial_left_cotan(topo, points, e) + serial_left_cotan(topo, points, e ^ 1)
+                weight = wp.float64(wp.min(wp.max(both, wp.float32(-1.0)), wp.float32(10.0)))
+            weights[degree] = weight
+            total += weight
+            degree += 1
+            e = topo.next[e]
+            if e == e0:
+                break
+        kept = wp.where(total != wp.float64(0.0), wp.float64(1.0), wp.float64(0.0))
+        scale = wp.where(total != wp.float64(0.0), wp.float64(1.0) / total, wp.float64(0.0))
+        entries = wp.int32(0)
+        if r < n_free:
+            columns[0] = r
+            entry[0] = kept
+            entries = 1
+        e = e0
+        for k in range(degree):
+            column = index[topo.org[e ^ 1]]
+            if column >= 0:
+                columns[entries] = column
+                entry[entries] = -weights[k] * scale
+                entries += 1
+            e = topo.next[e]
+        for c in range(n_columns):
+            target = wp.float64(0.0)
+            if r >= n_free:
+                target = -wp.float64(values[v * n_columns + c]) * kept
+            e = e0
+            for k in range(degree):
+                d = topo.org[e ^ 1]
+                if index[d] < 0:
+                    target += (weights[k] * scale) * wp.float64(values[d * n_columns + c])
+                e = topo.next[e]
+            for i in range(entries):
+                out_rhs[columns[i] * n_columns + c] += entry[i] * target
+        for i in range(entries):
+            for j in range(entries):
+                out_products[slot] = entry[i] * entry[j]
+                slot += 1
 
 
 # The host solve of ``method="meshlib"``'s smoothing systems (``ordito._serial_mesh._solve_spd``),

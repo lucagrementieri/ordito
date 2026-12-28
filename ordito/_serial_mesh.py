@@ -19,6 +19,7 @@ numbering and each DP diagonal are batched (NumPy), and the device receives the 
 from __future__ import annotations
 
 import dataclasses
+import itertools
 from collections.abc import Callable, Collection, Iterable, Iterator
 from typing import Any, NamedTuple
 
@@ -448,14 +449,37 @@ def _build_on_device(tris: np.ndarray, n_vertices: int, device: wp.DeviceLike) -
 
     ``None`` when the list is not manifold, repeats a corner, or has a vertex too long for a walk.
     """
+    from ordito import _launch
+
+    corners = wp.array(tris.reshape(-1), dtype=wp.int32, device=device)
+    built = _records_on_device(corners, n_vertices)
+    if built is None:
+        return None
+    records, n_half = built
+    topology = Topology(2 * tris.size, n_vertices, tris.shape[0])
+    topology.counts[:3] = n_half, n_vertices, tris.shape[0]
+    held = topology.native()
+    for name in ("next", "prev", "org", "left", "edge_per_vertex", "edge_per_face"):
+        used = topology.size(_RECORD_FIELD[name])
+        _launch.copy_to_host(getattr(held, name), getattr(records, name), 0, used)
+    return topology
+
+
+def _records_on_device(corners: wp.array[Any], n_vertices: int) -> tuple[Any, int] | None:
+    """
+    Return the records of ``_build_by_corners`` on the CUDA device of the flat face buffer.
+
+    A ``kernels/halfedge.HalfEdges`` with room for three edges a face, and its half-edge count, or
+    ``None`` as ``_build_on_device``.
+    """
     import ordito as od
     from ordito import _launch
     from ordito._common import read_scalar, read_values
     from ordito.kernels import halfedge as kernel_halfedge
     from ordito.kernels.algorithms import mesh_builder as kernel_mesh_builder
 
-    n_corners = tris.size
-    corners = wp.array(tris.reshape(-1), dtype=wp.int32, device=device)
+    device = corners.device
+    n_corners = corners.size
     zeroed = wp.zeros(4 + n_vertices + n_corners, dtype=wp.int32, device=device)
     status = _launch.view(zeroed, 0, 4)
     reached = _launch.view(zeroed, 4, 4 + n_vertices)
@@ -483,7 +507,7 @@ def _build_on_device(tris: np.ndarray, n_vertices: int, device: wp.DeviceLike) -
     links = wp.empty((4, 2 * n_corners), dtype=wp.int32, device=device)
     records.next, records.prev, records.org, records.left = (links[k] for k in range(4))
     records.edge_per_vertex = wp.full(n_vertices, -1, dtype=wp.int32, device=device)
-    records.edge_per_face = wp.empty(tris.shape[0], dtype=wp.int32, device=device)
+    records.edge_per_face = wp.empty(n_corners // 3, dtype=wp.int32, device=device)
     records.count = status
     _launch.launch(
         kernel_mesh_builder.write_corner_records,
@@ -491,16 +515,10 @@ def _build_on_device(tris: np.ndarray, n_vertices: int, device: wp.DeviceLike) -
         inputs=[records, corners, twins, corner_edge, fan_next, vertex_corners, reached],
         device=device,
     )
-    # Whether the list was manifold, and how much of the records to read, before the host edits.
+    # Whether the list was manifold, and how many edges it has: both decide what the host does next.
     if any(read_values(status, 0, 3)):
         return None
-    topology = Topology(2 * n_corners, n_vertices, tris.shape[0])
-    topology.counts[:3] = 2 * read_scalar(edge_ids), n_vertices, tris.shape[0]
-    held = topology.native()
-    for name in ("next", "prev", "org", "left", "edge_per_vertex", "edge_per_face"):
-        used = topology.size(_RECORD_FIELD[name])
-        _launch.copy_to_host(getattr(held, name), getattr(records, name), 0, used)
-    return topology
+    return records, 2 * int(read_scalar(edge_ids))
 
 
 def _build_by_corners(tris: np.ndarray, n_vertices: int) -> Topology | None:
@@ -1601,82 +1619,58 @@ def _take(topology: Topology, name: str, index: np.ndarray) -> np.ndarray:
 
 class _LeastSquaresPlan(NamedTuple):
     """
-    What a least-squares fairing of the ``free`` vertices reads off the connectivity alone.
+    What a least-squares fairing of ``n_free`` vertices reads off the connectivity alone.
 
-    ``first_layer`` is their first ring. ``rings`` walks the free vertices then that ring, a row of
-    the system each; ``free_col`` is each ring entry's free unknown (-1 for a fixed vertex), and
-    ``corners`` its edge's angles (``_left_corners`` of both sides). The matrix has a unit entry a
-    free vertex and one a ring entry reaching one: ``entries`` lists them grouped by row, the unit
-    ones as the first ``free.size``, and ``pairs`` the two entries of every product of the normal
-    equations.
+    ``row_vertices`` lists the free vertices then their first ring, a row of the system each, and
+    ``unknown`` holds each vertex's unknown, negative for one not free. ``rows`` and ``cols`` are
+    the unknowns every product of the normal equations joins, and ``scratch`` a row's worth of work.
     """
 
-    free: np.ndarray
-    first_layer: np.ndarray
-    rings: _Rings
-    free_col: np.ndarray
-    corners: tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]
-    entries: tuple[np.ndarray, np.ndarray, np.ndarray]
-    pairs: tuple[np.ndarray, np.ndarray]
+    n_free: int
+    row_vertices: wp.array[Any]
+    unknown: wp.array[Any]
+    rows: np.ndarray
+    cols: np.ndarray
+    scratch: tuple[wp.array[Any], wp.array[Any], wp.array[Any]]
 
 
 def _least_squares_plan(topology: Topology, free_list: list[int]) -> _LeastSquaresPlan:
     """Lay out the fairing of the ascending ``free_list`` (``_laplacian_least_squares``)."""
-    free = np.asarray(free_list, dtype=np.int64)
-    dest = _rings(topology, free).dest
-    index = np.full(topology.size("edge_per_vertex"), -1, dtype=np.int64)
-    index[free] = np.arange(free.size)
-    first_layer = np.unique(dest[index[dest] < 0])
-    rings = _rings(topology, np.concatenate((free, first_layer)))
-    free_col = index[rings.dest]
-    to_free = np.flatnonzero(free_col >= 0)
-    m_rows = np.concatenate((np.arange(free.size), rings.rows[to_free]))
-    m_cols = np.concatenate((np.arange(free.size), free_col[to_free]))
-    order = np.argsort(m_rows, kind="stable")
-    m_rows, m_cols = m_rows[order], m_cols[order]
-    lengths = np.bincount(m_rows, minlength=rings.counts.size)
-    squares = lengths * lengths
-    first = np.repeat(np.cumsum(lengths) - lengths, squares)
-    within = np.arange(first.size) - np.repeat(np.cumsum(squares) - squares, squares)
-    row_length = np.repeat(lengths, squares)
-    return _LeastSquaresPlan(
-        free,
-        first_layer,
-        rings,
-        free_col,
-        (_left_corners(topology, rings.edges), _left_corners(topology, rings.edges ^ 1)),
-        (m_rows, m_cols, order),
-        (first + within // row_length, first + within % row_length),
+    from ordito.kernels import holes as kernel_holes
+
+    free = np.asarray(free_list, dtype=np.int32)
+    index = _host(np.full(topology.size("edge_per_vertex"), -1, dtype=np.int32))
+    first_ring = np.empty(index.size, dtype=np.int32)
+    counts = np.empty(3, dtype=np.int32)
+    wp.launch(
+        kernel_holes.serial_fairing_rows,
+        dim=1,
+        inputs=[topology.native(), _host(free), index],
+        outputs=[_host(first_ring), _host(counts)],
+        device="cpu",
     )
-
-
-def _left_corners(topology: Topology, edges: np.ndarray) -> tuple[np.ndarray, ...]:
-    """Each half-edge's end vertices, the one opposite it on its left, and whether it has one."""
-    return (
-        _take(topology, "org", edges),
-        _take(topology, "org", edges ^ 1),
-        _take(topology, "org", _take(topology, "prv", edges ^ 1) ^ 1),
-        _take(topology, "lft", edges) >= 0,
+    n_ring, n_products, longest = counts.tolist()
+    row_vertices = _host(np.concatenate((free, np.sort(first_ring[:n_ring]))))
+    columns = _host(np.empty(longest + 1, dtype=np.int32))
+    rows, cols = np.empty((2, n_products), dtype=np.int32)
+    wp.launch(
+        kernel_holes.serial_fairing_pattern,
+        dim=1,
+        inputs=[topology.native(), row_vertices, free.size, index, columns],
+        outputs=[_host(rows), _host(cols)],
+        device="cpu",
     )
-
-
-def _left_cotans(data: np.ndarray, corners: tuple[np.ndarray, ...]) -> np.ndarray:
-    """Each half-edge's cotangent of the angle opposite it in its left triangle, 0 with none."""
-    a, b, c, has = corners
-    u = data[a] - data[c]
-    w = data[b] - data[c]
-    nom = _dot(u, w)
-    den = np.sqrt(_lsq(_cross(u, w)))
-    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-        capped = np.abs(nom) >= _FLT_MAX * den
-        out = np.where(capped, _FLT_MAX * np.sign(nom).astype(np.float32), nom / den)
-    return np.where(has, out, F32(0)).astype(np.float32)
+    work = np.empty((2, longest + 1))
+    scratch = (columns, _host(work[0], wp.float64), _host(work[1], wp.float64))
+    return _LeastSquaresPlan(free.size, row_vertices, index, rows, cols, scratch)
 
 
 def _laplacian_least_squares(
+    topology: Topology,
     plan: _LeastSquaresPlan,
-    data: np.ndarray,
-    values: np.ndarray,
+    points: wp.array[Any],
+    values: wp.array[Any],
+    n_columns: int,
     cotan: bool,
     device: wp.DeviceLike,
     reuse: _HeldFactor | None = None,
@@ -1685,32 +1679,31 @@ def _laplacian_least_squares(
     Solve for the free values in the least-squares sense, the first ring's ``values`` held fixed.
 
     Every free vertex and every vertex of their first ring is asked to sit at the weighted mean of
-    its neighbours. ``values`` is ``(n_vertices, k)``; weights are clamped cotangents (or ones),
-    each row scaled by the reciprocal of its weight sum, and a row whose weights sum to zero is
-    zero. A loop over one ``plan`` passes one ``reuse`` (``_solve_spd``).
+    its neighbours. ``values`` is flat, ``n_columns`` a vertex; weights are clamped cotangents (or
+    ones), each row scaled by the reciprocal of its weight sum, and a row whose weights sum to zero
+    is zero. A loop over one ``plan`` passes one ``reuse`` (``_solve_spd``).
     """
-    n_free = plan.free.size
-    rings = plan.rings
-    if cotan:
-        both = _left_cotans(data, plan.corners[0]) + _left_cotans(data, plan.corners[1])
-        weights = np.clip(both, F32(-1), F32(10)).astype(np.float64)
-    else:
-        weights = np.ones(rings.edges.size)
-    n_rows = rings.counts.size
-    totals = _sum_in_ring_order(rings, weights, n_rows)
-    keep = totals != 0
-    coeff = -weights * np.where(keep, 1.0 / np.where(keep, totals, 1.0), 0.0)[rings.rows]
-    m_rows, m_cols, order = plan.entries
-    m_vals = np.concatenate((keep[:n_free].astype(np.float64), coeff[plan.free_col >= 0]))[order]
-    rhs = np.zeros((n_rows, values.shape[1]))
-    rhs[n_free:] = -values[plan.first_layer] * keep[n_free:, None]
-    fixed = plan.free_col < 0
-    np.add.at(rhs, rings.rows[fixed], -coeff[fixed, None] * values[rings.dest[fixed]])
-    # The normal equations M^T M x = M^T b, from M's entries grouped by row.
-    ia, ib = plan.pairs
-    b = np.zeros((n_free, values.shape[1]))
-    np.add.at(b, m_cols, m_vals[:, None] * rhs[m_rows])
-    return _solve_spd(m_cols[ia], m_cols[ib], m_vals[ia] * m_vals[ib], n_free, b, device, reuse)
+    from ordito.kernels import holes as kernel_holes
+
+    products = np.empty(plan.rows.size)
+    rhs = np.zeros((plan.n_free, n_columns))
+    wp.launch(
+        kernel_holes.serial_fairing_system,
+        dim=1,
+        inputs=[
+            topology.native(),
+            points,
+            plan.row_vertices,
+            plan.n_free,
+            plan.unknown,
+            values,
+            int(cotan),
+            *plan.scratch,
+        ],
+        outputs=[_host(products, wp.float64), _host(rhs.reshape(-1), wp.float64)],
+        device="cpu",
+    )
+    return _solve_spd(plan.rows, plan.cols, products, plan.n_free, rhs, device, reuse)
 
 
 def cotan_fairing(
@@ -1727,9 +1720,11 @@ def cotan_fairing(
     data = points.data
     free_list = sorted(verts)
     x = _laplacian_least_squares(
+        topology,
         _least_squares_plan(topology, free_list),
-        data,
-        data[: points.size].astype(np.float64),
+        _host(data, wp.vec3),
+        _host(data.reshape(-1), wp.float32),
+        3,
         cotan,
         device,
     )
@@ -2364,7 +2359,7 @@ def smooth_bridge(topology: Topology, points: Points, a: int, b: int, step: floa
 def smooth_region_rim(
     topology: Topology,
     points: Points,
-    faces: np.ndarray,
+    sides: np.ndarray,
     region: np.ndarray,
     iterations: int,
     device: wp.DeviceLike = None,
@@ -2372,70 +2367,53 @@ def smooth_region_rim(
     """
     Flip the rim band of the face ``region``, then slide its vertices onto a level set.
 
-    ``faces`` is the ``(n_faces, 3)`` list ``topology`` was built from.
+    ``region`` is ``(n_faces,)`` ``int32`` flags, and ``sides`` each vertex's bits: 1 with a face in
+    the region, 2 with a face outside it. The steps read the band's vertices, their first ring and
+    the faces around either, and flip edges between those vertices only.
     """
-    n_verts = topology.size("edge_per_vertex")
-    if not region.any() or iterations <= 0:
-        return
     from ordito.kernels import holes as kernel_holes
 
-    inside = np.zeros(n_verts, dtype=bool)
-    outside = np.zeros(n_verts, dtype=bool)
-    inside[faces[region].reshape(-1)] = True
-    outside[faces[~region].reshape(-1)] = True
-    field = np.where(inside, F32(-1), F32(1)).astype(np.float32)
-    free_mask = inside & outside
+    free = (sides == 3).astype(np.int32)
+    if iterations <= 0 or not free.any():
+        return
+    field = np.where(sides & 1, F32(-1), F32(1)).astype(np.float32)
     # A component whose every vertex is free would leave the system singular: fix it. A component
     # holding a fixed vertex is one where some free vertex has a fixed neighbour, so the search
     # stays inside the free set.
-    seen: set[int] = set()
-    for v in np.flatnonzero(free_mask).tolist():
-        if v in seen:
-            continue
-        group = [v]
-        seen.add(v)
-        touches_fixed = False
-        k = 0
-        while k < len(group):
-            for d in _neighbours(topology, group[k]):
-                if not free_mask[d]:
-                    touches_fixed = True
-                elif d not in seen:
-                    seen.add(d)
-                    group.append(d)
-            k += 1
-        if not touches_fixed:
-            free_mask[group] = False
-    free_list = np.flatnonzero(free_mask).astype(np.int32)
-    mesh = _native_mesh(topology, points, region.astype(np.int32))
-    free_wp = wp.array(free_mask.astype(np.int32), dtype=wp.int32, device="cpu")
-    free_list_wp = wp.array(free_list, dtype=wp.int32, device="cpu")
+    free_wp = _host(free)
+    wp.launch(
+        kernel_holes.serial_pin_free_components,
+        dim=1,
+        inputs=[topology.native(), free_wp, _host(np.empty(free.size, dtype=np.int32))],
+        device="cpu",
+    )
+    free_list = np.flatnonzero(free).astype(np.int32)
+    if not free_list.size:
+        return
+    mesh = _native_mesh(topology, points, region)
+    free_list_wp = _host(free_list)
     wp.launch(
         kernel_holes.serial_rim_flips, dim=1, inputs=[mesh, free_wp, free_list_wp], device="cpu"
     )
     data = points.data
-    field_wp = wp.array(field, dtype=wp.float32, device="cpu", copy=False)
+    field_wp = _host(field, wp.float32)
     moved = np.empty((free_list.size, 3), dtype=np.float32)
-    moved_wp = wp.array(moved, dtype=wp.vec3, device="cpu", copy=False)
-    free_python = free_list.tolist()
+    moved_wp = _host(moved, wp.vec3)
     # Every iteration solves over the same pattern: only the cotangents move.
-    plan = _least_squares_plan(topology, free_python) if free_python else None
+    plan = _least_squares_plan(topology, free_list.tolist())
     reuse = _HeldFactor()
     for _ in range(iterations):
-        if plan is not None:
-            # The least-squares cotangent-harmonic values of ``field`` at the free vertices, the
-            # rest fixed.
-            x = _laplacian_least_squares(
-                plan, data, field.astype(np.float64)[:, None], True, device, reuse
-            )
-            field[free_list] = x[:, 0].astype(np.float32)
-            wp.launch(
-                kernel_holes.rim_slide,
-                dim=free_list.size,
-                inputs=[mesh, field_wp, free_list_wp],
-                outputs=[moved_wp],
-                device="cpu",
-            )
+        # The least-squares cotangent-harmonic values of ``field`` at the free vertices, the rest
+        # fixed.
+        x = _laplacian_least_squares(topology, plan, mesh.points, field_wp, 1, True, device, reuse)
+        field[free_list] = x[:, 0].astype(np.float32)
+        wp.launch(
+            kernel_holes.rim_slide,
+            dim=free_list.size,
+            inputs=[mesh, field_wp, free_list_wp],
+            outputs=[moved_wp],
+            device="cpu",
+        )
         data[free_list] = data[free_list] + F32(0.75) * (moved - data[free_list])
 
 
@@ -2813,17 +2791,131 @@ def bridge(
 
 
 def rim_smooth(
-    vertices: np.ndarray,
-    faces: np.ndarray,
-    region_mask: np.ndarray,
-    iterations: int,
-    device: wp.DeviceLike = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Straighten the rim of the face region: band flips, then level-set slides."""
-    vertices = np.asarray(vertices, dtype=np.float32).reshape(-1, 3)
-    faces = np.asarray(faces, dtype=np.int32).reshape(-1, 3)
-    topology, points, _ = _start(vertices, faces, False, device)
-    region = np.asarray(region_mask, dtype=bool)
-    smooth_region_rim(topology, points, faces, region, iterations, device)
-    tris = triangles(topology)
-    return points.data[: points.size][: vertices.shape[0]].copy(), tris
+    vertices: wp.array[Any], faces: wp.array[Any], region: wp.array[Any], iterations: int
+) -> tuple[wp.array[Any], wp.array[Any]]:
+    """
+    Straighten the rim of the face region: band flips, then level-set slides.
+
+    The steps run on the host, each flip rewriting the rings the next one walks. From
+    ``_MIN_CORNER_BUILD`` faces on a CUDA device, which numbers the edges itself, only the faces
+    around the rim are read back and written.
+    """
+    from ordito._common import read_array
+
+    device = wp.get_device(faces.device)
+    if device.is_cuda and faces.size // 3 >= _MIN_CORNER_BUILD:
+        smoothed = _rim_smooth_piece(vertices, faces, region, iterations)
+        if smoothed is not None:
+            return smoothed
+    # The host steps walk the whole mesh here.
+    positions = read_array(vertices)
+    tris = read_array(faces).reshape(-1, 3)
+    topology, points, _ = _start(positions, tris, False, device)
+    selected = read_array(region)
+    sides = np.zeros(topology.size("edge_per_vertex"), dtype=np.int32)
+    sides[tris[selected].reshape(-1)] = 1
+    outside = np.zeros(sides.size, dtype=bool)
+    outside[tris[~selected].reshape(-1)] = True
+    sides[outside] |= 2
+    smooth_region_rim(topology, points, sides, selected.astype(np.int32), iterations, device)
+    return (
+        wp.array(points.data[: vertices.size], dtype=wp.vec3, device=device),
+        wp.array(triangles(topology).reshape(-1), dtype=wp.int32, device=device),
+    )
+
+
+def _rim_smooth_piece(
+    vertices: wp.array[Any], faces: wp.array[Any], region: wp.array[Any], iterations: int
+) -> tuple[wp.array[Any], wp.array[Any]] | None:
+    """
+    ``rim_smooth`` over the faces around the rim alone, cut out of the mesh's records on the device.
+
+    The cut keeps every id order, so the answer is the whole mesh's. ``None`` where the device does
+    not build the records (``_records_on_device``).
+    """
+    from ordito import _launch
+    from ordito._common import read_array, read_scalar
+    from ordito.kernels import halfedge as kernel_halfedge
+    from ordito.kernels.algorithms import mesh_builder as kernel_mesh_builder
+
+    device = faces.device
+    n_vertices, n_faces = vertices.size, faces.size // 3
+    built = _records_on_device(faces, n_vertices)
+    if built is None:
+        return None
+    records, n_half = built
+    n_edges = n_half // 2
+    marks = wp.zeros(2 * n_vertices, dtype=wp.int32, device=device)
+    sides, ring = _launch.view(marks, 0, n_vertices), _launch.view(marks, n_vertices, marks.size)
+    _launch.launch(
+        kernel_mesh_builder.mark_vertex_sides,
+        dim=n_faces,
+        inputs=[faces, region],
+        outputs=[sides],
+        device=device,
+    )
+    _launch.launch(
+        kernel_mesh_builder.mark_rim_ring,
+        dim=n_faces,
+        inputs=[faces, sides],
+        outputs=[ring],
+        device=device,
+    )
+    slots = wp.zeros(n_edges + n_vertices + n_faces + 1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_mesh_builder.mark_rim_piece,
+        dim=n_faces,
+        inputs=[records, faces, ring, n_edges],
+        outputs=[slots],
+        device=device,
+    )
+    _launch.array_scan(slots, slots, inclusive=False)
+    # How much of the mesh the host is handed: it sizes the piece's buffers.
+    kept_edges = int(read_scalar(slots, n_edges))
+    kept_vertices = int(read_scalar(slots, n_edges + n_vertices)) - kept_edges
+    kept_faces = int(read_scalar(slots)) - kept_edges - kept_vertices
+    if kept_faces == 0 or iterations == 0:
+        return _launch.clone(vertices), _launch.clone(faces)
+    sizes = [2 * kept_edges] * 4 + [kept_vertices, kept_faces] + [kept_vertices] * 2 + [kept_faces]
+    bounds = np.cumsum([0, *sizes]).tolist()
+    packed = wp.empty(bounds[-1], dtype=wp.int32, device=device)
+    parts = [_launch.view(packed, lo, hi) for lo, hi in itertools.pairwise(bounds)]
+    piece = kernel_halfedge.HalfEdges()
+    for name, part in zip(_RECORD_FIELD, parts, strict=False):
+        setattr(piece, name, part)
+    piece.count = records.count
+    piece_vertices = wp.empty(kept_vertices, dtype=wp.vec3, device=device)
+    _launch.launch(
+        kernel_mesh_builder.write_rim_piece,
+        dim=max(n_edges, n_vertices, n_faces),
+        inputs=[records, vertices, region, sides, slots, n_edges, piece],
+        outputs=[piece_vertices, *parts[6:]],
+        device=device,
+    )
+    # The host steps edit the piece.
+    packed_np = read_array(packed)
+    held = [packed_np[lo:hi] for lo, hi in itertools.pairwise(bounds)]
+    points = Points(read_array(piece_vertices), kept_vertices)
+    topology = Topology(2 * kept_edges, kept_vertices, kept_faces)
+    topology.counts[:3] = 2 * kept_edges, kept_vertices, kept_faces
+    for name, values in zip(_RECORD_FIELD.values(), held, strict=False):
+        topology.array(name)[:] = values
+    vertex_ids, vertex_sides, face_region = held[6:]
+    smooth_region_rim(topology, points, vertex_sides, face_region, iterations, device)
+    out_vertices = wp.empty(n_vertices, dtype=wp.vec3, device=device)
+    out_faces = wp.empty(faces.size, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_mesh_builder.place_rim_piece,
+        dim=max(n_vertices, n_faces),
+        inputs=[
+            vertices,
+            faces,
+            slots,
+            n_edges,
+            wp.array(points.data, dtype=wp.vec3, device=device),
+            wp.array(vertex_ids[triangles(topology)].reshape(-1), dtype=wp.int32, device=device),
+        ],
+        outputs=[out_vertices, out_faces],
+        device=device,
+    )
+    return out_vertices, out_faces
