@@ -7029,17 +7029,17 @@
  },
  "benchmarks/test_proximity.py::test_mesh_to_mesh_distance[sphere_small-ordito-cuda-far]": {
   "counts": {
-   "launch": 7,
-   "alloc": 6,
-   "memset": 3,
+   "launch": 4,
+   "alloc": 4,
+   "memset": 2,
    "d2h": 1
   }
  },
  "benchmarks/test_proximity.py::test_mesh_to_mesh_distance[sphere_small-ordito-cuda-near]": {
   "counts": {
-   "launch": 7,
-   "alloc": 6,
-   "memset": 3,
+   "launch": 4,
+   "alloc": 4,
+   "memset": 2,
    "d2h": 1
   }
  },

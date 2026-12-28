@@ -26,7 +26,7 @@ from typing import Any
 
 import warp as wp
 
-from ordito.constants import FLOAT64_INF_CONSTANT, TOLERANCE_ZERO_CONSTANT, TOLERANCE_ZERO_F64
+from ordito.constants import FLOAT64_INF_CONSTANT, TOLERANCE_ZERO_CONSTANT
 from ordito.kernels import array as kernel_array
 from ordito.kernels.array import (
     cross2,
@@ -975,24 +975,26 @@ def segment_segment_distance_sq(
 
 
 @wp.func
-def point_segment_offset_d(ap: wp.vec3d, ab: wp.vec3d) -> wp.vec3d:
+def point_segment_offset(ap: Any, ab: Any) -> Any:
     # ``p`` minus its closest point on the segment from ``a`` to ``b``, given ``p - a`` and
     # ``b - a`` (``segment_parameter``); a zero-length segment is its point.
     return ap - ab * segment_parameter(ap, ab)
 
 
 @wp.func
-def point_triangle_offset(p: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d) -> wp.vec3d:
+def point_triangle_offset(p: Any, a: Any, b: Any, c: Any) -> Any:
     # ``p`` minus its closest point on a closed triangle, by the seven-region barycentric test. A
     # degenerate triangle falls through to its edges, which is why the vertex and edge regions are
     # tested before the interior one rather than after. The offset rather than the point, so the
-    # distance below is formed from the same differences it always was.
-    zero = wp.float64(0.0)
+    # distance below is formed from the same differences it always was. Either
+    # precision: ``float64`` where the distance decides, ``float32`` for the directions
+    # ``triangles_farther_than`` tries.
     ab = b - a
     ac = c - a
     ap = p - a
     d1 = wp.dot(ab, ap)
     d2 = wp.dot(ac, ap)
+    zero = type(d1)(0.0)
     if d1 <= zero and d2 <= zero:
         return ap
 
@@ -1024,10 +1026,10 @@ def point_triangle_offset(p: wp.vec3d, a: wp.vec3d, b: wp.vec3d, c: wp.vec3d) ->
     # whose corner angle's sine is under 1e-6 takes its nearest edge: its interior is within
     # rounding of its edges, and the quotients below would divide rounding by rounding.
     denominator = va + vb + vc
-    if not (denominator > TOLERANCE_ZERO_F64 * wp.length_sq(ab) * wp.length_sq(ac)):
-        to_ab = point_segment_offset_d(ap, ab)
-        to_ac = point_segment_offset_d(ap, ac)
-        to_bc = point_segment_offset_d(bp, c - b)
+    if not (denominator > type(va)(1e-12) * wp.length_sq(ab) * wp.length_sq(ac)):
+        to_ab = point_segment_offset(ap, ab)
+        to_ac = point_segment_offset(ap, ac)
+        to_bc = point_segment_offset(bp, c - b)
         best = wp.where(wp.length_sq(to_ac) < wp.length_sq(to_ab), to_ac, to_ab)
         return wp.where(wp.length_sq(to_bc) < wp.length_sq(best), to_bc, best)
     return ap - ab * (vb / denominator) - ac * (vc / denominator)
@@ -1086,6 +1088,71 @@ def triangle_triangle_distance_sq(
     best = wp.min(best, point_triangle_distance_sq(q1, p0, p1, p2))
     best = wp.min(best, point_triangle_distance_sq(q2, p0, p1, p2))
     return wp.float32(best)
+
+
+@wp.func
+def separation_exceeds(
+    a0: wp.vec3,
+    a1: wp.vec3,
+    a2: wp.vec3,
+    b0: wp.vec3,
+    b1: wp.vec3,
+    b2: wp.vec3,
+    direction: wp.vec3,
+    rounding: wp.float32,
+    limit_sq: wp.float32,
+) -> wp.bool:
+    # Whether the slab between the two triangles across ``direction`` is wider than
+    # ``sqrt(limit_sq)`` by more than ``rounding``, the bound on the ``float32`` projections' error.
+    # The slab's width is a lower bound on the triangles' distance, whatever the direction.
+    norm = wp.length(direction)
+    nearest_b = wp.min(wp.dot(b0, direction), wp.min(wp.dot(b1, direction), wp.dot(b2, direction)))
+    farthest_a = wp.max(wp.dot(a0, direction), wp.max(wp.dot(a1, direction), wp.dot(a2, direction)))
+    width = nearest_b - farthest_a - rounding * norm
+    return width > wp.float32(0.0) and width * width > limit_sq * norm * norm * wp.float32(
+        1.0 + 1e-6
+    )
+
+
+@wp.func
+def triangles_farther_than(
+    a0: wp.vec3,
+    a1: wp.vec3,
+    a2: wp.vec3,
+    b0: wp.vec3,
+    b1: wp.vec3,
+    b2: wp.vec3,
+    limit_sq: wp.float32,
+) -> wp.bool:
+    # Whether two triangles are certainly farther apart than ``sqrt(limit_sq)``, in ``float32``: the
+    # filter ahead of ``triangle_triangle_distance_sq``'s fifteen ``float64`` cases, a hundred times
+    # its cost. ``True`` is a proof (``separation_exceeds``, whose bound holds along any direction);
+    # ``False`` says nothing. The directions tried are the one between the centroids, tight for
+    # triangles far apart for their size, and those between the closest points of two rounds of
+    # alternating projections, which head for the closest pair's own, where the bound is the
+    # distance. A third round certified no more pairs on the scan meshes.
+    #
+    # Coordinates are taken about ``a``'s centroid, so the projections' error follows the pair's
+    # extent and not its place: under ``4e-7`` of the widest coordinate of each triangle.
+    centre = (a0 + a1 + a2) / wp.float32(3.0)
+    p0 = a0 - centre
+    p1 = a1 - centre
+    p2 = a2 - centre
+    q0 = b0 - centre
+    q1 = b1 - centre
+    q2 = b2 - centre
+    reach_a = wp.max(wp.max(wp.abs(p0)), wp.max(wp.max(wp.abs(p1)), wp.max(wp.abs(p2))))
+    reach_b = wp.max(wp.max(wp.abs(q0)), wp.max(wp.max(wp.abs(q1)), wp.max(wp.abs(q2))))
+    rounding = wp.float32(1e-6) * (reach_a + reach_b)
+    on_a = wp.vec3(0.0, 0.0, 0.0)
+    direction = (q0 + q1 + q2) / wp.float32(3.0)
+    for _round in range(2):
+        if separation_exceeds(p0, p1, p2, q0, q1, q2, direction, rounding, limit_sq):
+            return True
+        on_b = on_a - point_triangle_offset(on_a, q0, q1, q2)
+        direction = point_triangle_offset(on_b, p0, p1, p2)
+        on_a = on_b - direction
+    return separation_exceeds(p0, p1, p2, q0, q1, q2, direction, rounding, limit_sq)
 
 
 # Exact orientation signs

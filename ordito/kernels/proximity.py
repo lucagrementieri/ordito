@@ -26,7 +26,6 @@ from ordito.kernels.neighbors import (
     search_radius_bounds,
 )
 from ordito.kernels.predicates import (
-    aabbs_meet,
     barycentric_2d,
     closest_point_on_segment,
     is_in_aabb,
@@ -36,14 +35,14 @@ from ordito.kernels.predicates import (
     triangle_aabb,
     triangle_area_vector,
     triangle_triangle_distance_sq,
+    triangles_farther_than,
     vec3_equal,
     vector_angle,
 )
 from ordito.kernels.reduce import (
-    block_argmin,
     block_chunk,
-    block_max,
     block_sum,
+    load_coherent_float,
     load_coherent_int,
     load_coherent_vec3,
     load_coherent_vec3d,
@@ -54,20 +53,14 @@ from ordito.kernels.reduce import (
 
 wp.set_module_options({"enable_backward": False})
 
-# ``face_to_mesh_distance`` / ``_tiled`` publish each thread's own best distance into
-# ``global_best_sq`` so other threads can prune against it (see the wrapper's seeding comment for
-# why this needs a bound rather than a tight one). Publishing the *exact* value has the same
-# bound-is-the-answer failure the wrapper's seed epsilon already guards against, one level down and
-# across threads rather than across the two passes: whenever two distinct query faces genuinely tie
-# for the global minimum -- the documented common case, e.g. every face around the vertex realising
-# the closest approach -- and both have a tight (corner-touching) AABB against the target, the first
-# thread to publish the exact minimum prunes the *other* tied thread's own winning candidate before
-# it reaches the leaf test, leaving that thread's ``out_distance_sq`` at ``inf``. The reported
-# distance is still correct (the surviving thread found it too), but the documented "``face_a`` is
-# the lowest index on a tie" guarantee silently depends on scheduling order. The same relative
-# margin the wrapper's seed uses keeps every publication just loose enough that a tied thread's own
-# tight bound is never pruned by another thread's, at a prune strength cost too small to measure.
-_GLOBAL_BEST_RELAX = wp.float32(1.0 + 1e-4)
+# ``nearest_face_pairs`` publishes each thread's best squared distance so that every other can prune
+# against it, loosened by this factor. Published exactly, the first thread to reach the minimum
+# would prune the winning candidate of every face tied with it (the common case: each face around
+# the vertex realising the closest approach), and which face comes back as ``face_a`` would follow
+# the schedule rather than the lowest index. A few ``float32`` roundings suffice: every publication
+# is a ``float64`` distance rounded once, and what is pruned is pruned by a lower bound that carries
+# its own rounding. At 1e-4 the calls took 1.0-1.45x.
+_GLOBAL_BEST_RELAX = wp.float32(1.0 + 4e-6)
 
 # ...and a floor under that publication, for the one distance the relaxation cannot loosen: ``0``.
 # The prune skips a candidate whose box gap is ``>=`` the limit, so once some thread publishes an
@@ -78,14 +71,11 @@ _GLOBAL_BEST_RELAX = wp.float32(1.0 + 1e-4)
 # device on overlapping pairs, and not always the same one twice.
 _MIN_POSITIVE_FLOAT32 = wp.float32(1.1754943508222875e-38)
 
-# ``mesh_to_mesh_distance``'s three running scalars, one ``float32`` buffer: the published global
-# best squared distance every walker prunes against (slot 0, which ``update_nearest_face_pair``
-# reads), the brute-force corner seed that caps the sampled bound queries, and the sampled upper
-# bound itself, which grows every query face's broad-phase box. The bound stays on the device, so
-# the walk is issued behind the sampling with no readback in between.
+# ``mesh_to_mesh_distance``'s two running scalars, one ``float32`` buffer: the published squared
+# distance every face prunes against, and the brute-force corner seed that caps the sampled queries.
+# They stay on the device, so the walk is issued behind the sampling with no readback in between.
 BEST_SQ_SLOT = wp.int32(0)
 SEED_SQ_SLOT = wp.int32(1)
-UPPER_BOUND_SLOT = wp.int32(2)
 
 
 @wp.func
@@ -94,13 +84,41 @@ def publish_best_sq(global_best_sq: wp.array[wp.float32], distance_sq: wp.float3
     # ``_GLOBAL_BEST_RELAX`` and floored at ``_MIN_POSITIVE_FLOAT32`` for the reasons above. The
     # map is monotone in ``distance_sq``, so the minimum of the publications is the publication of
     # the minimum: the sampled bound phase seeds the limit with this rule too, one point at a time.
-    # A read before the atomic (``atomic_min_unless_below``) measured 1.00x on dragon
-    # ``mesh_to_mesh_distance``: the walkers publish rarely enough that the slot does not contend.
+    # A read before the atomic (``atomic_min_unless_below``) is not worth it: the walkers publish
+    # rarely enough that the slot does not contend.
     wp.atomic_min(
         global_best_sq,
         BEST_SQ_SLOT,
         wp.max(distance_sq * _GLOBAL_BEST_RELAX, _MIN_POSITIVE_FLOAT32),
     )
+
+
+# The largest finite ``float32``'s bits.
+_FLOAT32_MAX_BITS = wp.int32(0x7F7FFFFF)
+
+
+@wp.func
+def publish_crossing(global_best_sq: wp.array[wp.float32], f: wp.int32) -> None:
+    # Publish that query face ``f`` touches the target, in the slot ``publish_best_sq`` writes: a
+    # negative value, so it is under every distance, the more so the lower ``f`` is. The lowest such
+    # face is the answer, so a face above it has nothing left to find.
+    wp.atomic_min(
+        global_best_sq, BEST_SQ_SLOT, wp.float32(0.0) - wp.cast(_FLOAT32_MAX_BITS - f, wp.float32)
+    )
+
+
+@wp.func
+def shared_limit(global_best_sq: wp.array[wp.float32], f: wp.int32) -> wp.float32:
+    # The squared distance published so far, as query face ``f``'s limit: ``0`` where a lower face
+    # touches the target, which prunes everything, and the floor where a higher one does.
+    #
+    # From L2: another block's atomic leaves this SM's L1 line as it was, and a walk that never saw
+    # the limit fall took up to 94x (12 faces, a block or two, against ``dragon``).
+    limit = load_coherent_float(global_best_sq, BEST_SQ_SLOT)
+    if limit < 0.0:
+        crossing = _FLOAT32_MAX_BITS - wp.cast(wp.float32(0.0) - limit, wp.int32)
+        limit = wp.where(crossing < f, wp.float32(0.0), _MIN_POSITIVE_FLOAT32)
+    return limit
 
 
 @wp.func
@@ -222,6 +240,50 @@ def face_offset_d(mesh_id: wp.uint64, face: wp.int32, p: wp.vec3d) -> wp.vec3d:
     return point_triangle_offset(p, a, b, c)
 
 
+# Reads of a ``wp.Bvh``'s nodes, which no Warp builtin exposes (``warp/native/bvh.h``): a node's box
+# corner (``side`` 0 lower, 1 upper), its two packed indices (a leaf's range ``[first, second)`` in
+# ``primitive_indices``, an internal node's two children), its leaf bit, the primitive at a
+# position of ``primitive_indices`` and the root node. The layout is Warp's: re-probe these at every
+# Warp upgrade. A walk from the root needs no node count, and none is read: ``max_nodes`` is the
+# ``2n - 1`` capacity every builder allocates, and ``num_nodes`` is whatever the native stack held
+# on a CUDA LBVH, whose builder never writes it.
+_BVH_NODE_BOUND = """
+const wp::BVH& bvh = *(const wp::BVH*)bvh_id;
+const wp::BVHPackedNodeHalf* half = side == 0 ? bvh.node_lowers : bvh.node_uppers;
+const wp::BVHPackedNodeHalf n = wp::bvh_load_node(half, node);
+return wp::vec3(n.x, n.y, n.z);
+"""
+_BVH_NODE_INDEX = """
+const wp::BVH& bvh = *(const wp::BVH*)bvh_id;
+const wp::BVHPackedNodeHalf* half = side == 0 ? bvh.node_lowers : bvh.node_uppers;
+const wp::BVHPackedNodeHalf n = wp::bvh_load_node(half, node);
+return (int)n.i;
+"""
+_BVH_NODE_IS_LEAF = "return (int)wp::bvh_load_node(((wp::BVH*)bvh_id)->node_lowers, node).b;"
+_BVH_PRIMITIVE = "return ((wp::BVH*)bvh_id)->primitive_indices[position];"
+_BVH_ROOT = "return *((wp::BVH*)bvh_id)->root;"
+
+
+@wp.func_native(_BVH_NODE_BOUND)
+def bvh_node_bound(bvh_id: wp.uint64, node: wp.int32, side: wp.int32) -> wp.vec3: ...
+
+
+@wp.func_native(_BVH_NODE_INDEX)
+def bvh_node_index(bvh_id: wp.uint64, node: wp.int32, side: wp.int32) -> wp.int32: ...
+
+
+@wp.func_native(_BVH_NODE_IS_LEAF)
+def bvh_node_is_leaf(bvh_id: wp.uint64, node: wp.int32) -> wp.int32: ...
+
+
+@wp.func_native(_BVH_PRIMITIVE)
+def bvh_primitive(bvh_id: wp.uint64, position: wp.int32) -> wp.int32: ...
+
+
+@wp.func_native(_BVH_ROOT)
+def bvh_root(bvh_id: wp.uint64) -> wp.int32: ...
+
+
 # ``nearest_offset_within``'s walk over a mesh's ``wp.Bvh``, in place of ``wp.bvh_query_sphere``.
 # The tree's arrays are read through addresses taken once: read through the id at every node, a
 # node's load waits on a load of its array's address (the walk 1.05-1.07x). Slot 0 is
@@ -239,13 +301,6 @@ return (uint64_t)bvh.item_uppers;
 
 @wp.func_native(_BVH_BALL_ARRAY)
 def bvh_ball_array(bvh_id: wp.uint64, slot: wp.int32) -> wp.uint64: ...
-
-
-_BVH_BALL_ROOT = "return *((const wp::BVH*)bvh_id)->root;"
-
-
-@wp.func_native(_BVH_BALL_ROOT)
-def bvh_ball_root(bvh_id: wp.uint64) -> wp.int32: ...
 
 
 # One child of a ball walk, tested where its parent is popped: ``(-1 - first, end)`` for a leaf
@@ -351,7 +406,7 @@ def nearest_offset_within(
     firsts = BallWalkStack()
     seconds = BallWalkStack()
     count = wp.int32(0)
-    root = bvh_ball_child(lowers, uppers, bvh_ball_root(bvh), center, r_sq)
+    root = bvh_ball_child(lowers, uppers, bvh_root(bvh), center, r_sq)
     if root[1] >= 0:
         firsts[0] = root[0]
         seconds[0] = root[1]
@@ -824,98 +879,6 @@ def closest_point_on_edges(
         out_edge[tid] = best_edge
 
 
-@wp.func
-def face_pair_distance_sq(
-    a0: wp.vec3,
-    a1: wp.vec3,
-    a2: wp.vec3,
-    lower: wp.vec3,
-    upper: wp.vec3,
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    target_lower: wp.array[wp.vec3],
-    target_upper: wp.array[wp.vec3],
-    candidate: wp.int32,
-    limit: wp.float32,
-) -> wp.float32:
-    # One broad-phase candidate, tested: the exact triangle-triangle distance, or ``inf`` when the
-    # box gap alone already rules the pair out. A box-to-box gap is a lower bound on the triangle
-    # distance, so a candidate whose boxes are farther apart than ``limit`` cannot win and never
-    # reaches the fifteen-case leaf test.
-    #
-    # Shared by the two kernels below, which differ only in *who walks the candidates*: a thread
-    # each in ``face_to_mesh_distance``, a whole block in ``face_to_mesh_distance_tiled``.
-    #
-    # The box gap is the squared distance between the two boxes: per axis, the gap between them or
-    # zero when they overlap.
-    b_lower = target_lower[candidate]
-    b_upper = target_upper[candidate]
-    gap = wp.max(wp.max(lower - b_upper, b_lower - upper), wp.vec3(0.0, 0.0, 0.0))
-    if wp.length_sq(gap) >= limit:
-        return FLOAT32_INF_CONSTANT
-    b0, b1, b2 = kernel_triangles.face_vertices(target_vertices, target_faces, candidate)
-    return triangle_triangle_distance_sq(a0, a1, a2, b0, b1, b2)
-
-
-@wp.func
-def query_face_broad_phase(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32, upper_bound: wp.float32
-) -> tuple[wp.vec3, wp.vec3, wp.vec3, wp.vec3, wp.vec3, wp.vec3, wp.vec3]:
-    # One query face's three corners, its own AABB, and that box grown by ``upper_bound`` -- which
-    # is the box handed to the traversal, and the reason the ungrown one is returned beside it:
-    # ``face_pair_distance_sq`` prunes on the *ungrown* gap, so a caller needs both.
-    #
-    # Shared by the two kernels below, which differ only in who walks the candidates.
-    a0, a1, a2 = kernel_triangles.face_vertices(vertices, faces, f)
-    lower, upper = triangle_aabb(a0, a1, a2)
-    margin = wp.vec3(upper_bound, upper_bound, upper_bound)
-    return a0, a1, a2, lower, upper, lower - margin, upper + margin
-
-
-@wp.func
-def update_nearest_face_pair(
-    a0: wp.vec3,
-    a1: wp.vec3,
-    a2: wp.vec3,
-    lower: wp.vec3,
-    upper: wp.vec3,
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    target_lower: wp.array[wp.vec3],
-    target_upper: wp.array[wp.vec3],
-    candidate: wp.int32,
-    best: wp.float32,
-    witness: wp.int32,
-    global_best_sq: wp.array[wp.float32],
-) -> tuple[wp.float32, wp.int32]:
-    # One candidate, tested and folded into the walker's running best: the new ``(best, witness)``,
-    # and the publication into ``global_best_sq`` that lets every other walker prune against it.
-    #
-    # This is the *decision rule*, not just the arithmetic, and that is why it is named. The two
-    # kernels below wrote it out identically -- the prune limit is ``wp.min(local, global)``, the
-    # update is strictly ``<`` so the lowest-index candidate wins a tie, and the publication is
-    # relaxed by ``_GLOBAL_BEST_RELAX`` for the reason this module's header documents. A copy of a
-    # three-part rule like that is a copy that drifts, and the module header's argument for the
-    # relaxation is a claim only a shared function can keep true for both walkers.
-    distance_sq = face_pair_distance_sq(
-        a0,
-        a1,
-        a2,
-        lower,
-        upper,
-        target_vertices,
-        target_faces,
-        target_lower,
-        target_upper,
-        candidate,
-        wp.min(best, global_best_sq[BEST_SQ_SLOT]),
-    )
-    if distance_sq < best:
-        publish_best_sq(global_best_sq, distance_sq)
-        return distance_sq, candidate
-    return best, witness
-
-
 # Relative slack on the seeded ``max_dist`` of the sampled closest-point queries below. The seed is
 # a corner-to-corner distance, so the sample point it was measured from has its own closest point
 # *within* it -- but at the boundary, and ``mesh_query_point_no_sign`` reports distances a few
@@ -972,713 +935,194 @@ def sampled_corner_distance_min(
     query_vertices: wp.array[wp.vec3],
     query_faces: wp.array[wp.int32],
     query_stride: wp.int32,
-    n_samples: wp.int32,
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
     out_bounds: wp.array[wp.float32],
-    out_lower: wp.array[wp.vec3],
-    out_upper: wp.array[wp.vec3],
 ) -> None:
-    # The smallest distance from a sample point of the query surface to the target -- the upper
-    # bound the broad phase is grown by, into ``out_bounds[UPPER_BOUND_SLOT]`` -- and the same
-    # distance published into the walk's prune limit (``publish_best_sq``), so the walk starts
-    # from it with no host round trip. ``max_dist`` is ``sampled_corner_gap_sq``'s seed, so a point
-    # farther than it is a miss that stops near the top of the BVH and returns ``max_dist``, which
-    # is still a valid upper bound; and the seed's own query point is a sample here too, so the
-    # minimum never rests on a miss.
+    # The smallest distance from a sample point of the query surface to the target, published as the
+    # limit the pair walk starts from (``publish_best_sq``) with no host round trip. ``max_dist`` is
+    # ``sampled_corner_gap_sq``'s seed, so a point farther than it is a miss that stops near the top
+    # of the BVH; the seed's own query point is a sample here too, and the first thread publishes
+    # the seed, a distance between two surface points like the rest.
     #
-    # The read before the atomics (``atomic_min_unless_below``) keeps the single-slot contention to
-    # the points that can improve it; ``atomic_min`` is exact, so the minimum is the one a reduction
-    # would return.
-    #
-    # The ``n_samples`` leading threads are the samples; the trailing ``len(out_lower)`` write the
-    # target's per-face boxes the walk prunes with (``triangles.face_aabb_bounds``), which depend
-    # on nothing here and so take no launch of their own.
-    t = wp.int32(wp.tid())
-    if t >= n_samples:
-        kernel_triangles.write_face_aabb(
-            target_vertices, target_faces, t - n_samples, out_lower, out_upper
-        )
-        return
-    p = sampled_corner(query_vertices, query_faces, query_stride, t)
-    _closest, distance, _face = closest_point_query(
-        target_mesh, p, wp.sqrt(out_bounds[SEED_SQ_SLOT]) * _SEED_RELAX
-    )
-    if atomic_min_unless_below(out_bounds, UPPER_BOUND_SLOT, distance):
-        publish_best_sq(out_bounds, distance * distance)
+    # The query names a face and the distance to it is formed again in ``float64``: the query's own
+    # is a few 1e-5 off, and a limit below the answer prunes the pair that achieves it.
+    k = wp.int32(wp.tid())
+    seed_sq = out_bounds[SEED_SQ_SLOT]
+    if k == 0:
+        publish_best_sq(out_bounds, seed_sq)
+    p = sampled_corner(query_vertices, query_faces, query_stride, k)
+    query = wp.mesh_query_point_no_sign(target_mesh, p, wp.sqrt(seed_sq) * _SEED_RELAX)
+    if query.result:
+        offset = face_offset_d(target_mesh, query.face, wp.vec3d(p))
+        publish_best_sq(out_bounds, wp.float32(wp.length_sq(offset)))
 
 
-# Why the straggler walk below is not ``wp.tile_bvh_query_aabb`` (Warp 1.20,
-# ``warp/native/tile_bvh.h``), which it used to be: that builtin can drop primitives and read past
-# its own shared memory. Warp 1.20's fix of the tiled walk (GH-2181) bounds its node stack, not
-# this result buffer: a 511-face leaf met by one query still faults (CUDA error 700) on the CUDA
-# LBVH, as on 1.19. A traversal round hands each of the ``block_dim`` lanes at most one node
-# and appends every primitive of each leaf it meets to a shared buffer of ``5 * block_dim`` entries,
-# starting with fewer than ``block_dim`` left over. The count is an unconditional ``atomicAdd``,
-# only the *write* is guarded, and the round ends with each lane reading
-# ``buffer[count - block_dim + lane]``. That stays inside the buffer only while every leaf holds at
-# most four primitives -- the default leaf size, but not a bound: every Warp BVH builder turns a
-# node near depth ``BVH_QUERY_STACK_SIZE`` (32) into a leaf whatever its size -- at depth 32 in
-# ``bvh.cu::mark_packed_leaf_nodes``, at depth 31 in ``bvh.cpp`` and ``bvh_cubql.cu``. The
-# bunnies have no such leaf, ``dragon`` and ``happy_buddha`` a few dozen, and ``lucy`` 0.9 M,
-# holding up to 28 faces each and a quarter of its faces; a round meeting enough of them overran
-# the buffer, the primitives the guarded write skipped were lost, and the read past the buffer
-# faulted (CUDA error 700, an out-of-bounds ``__shared__`` read *inside* the builtin, where no
-# check on the index it returns can reach). A lucy pair 1.01 extents apart hit it.
-#
-# So the builtin walks only a query that meets no leaf of more than ``TILE_WALK_LEAF_MAX``
-# primitives (``meets_overfull_leaf``, over the node bitset ``mark_overfull_leaves`` builds once per
-# call) -- every query on a BVH without such leaves -- in ``face_to_mesh_distance_tiled``. Any other
-# query goes to ``face_to_mesh_distance_tiled_overfull``, whose ``block_walk_nearest_face_pair``
-# walks the tree itself with Warp's cooperative ``wp.tile_stack`` for the node stack -- whose push
-# reports a dropped value instead of losing it -- and lets each lane enumerate the primitives of the
-# leaf it holds on its own, so there is no result buffer to overrun at any leaf size. It is the
-# slower of the two where both are safe (each round pays the stack's barriers, and a lane's leaf
-# tests are not spread over the block), and as fast on ``lucy``, whose stragglers it takes. Two
-# kernels rather than one with both walks, because the builtin's kernel ran measurably slower with
-# the other walk compiled into it, even untaken.
-
-# The most primitives a leaf may hold for ``wp.tile_bvh_query_aabb`` to walk a query meeting it: a
-# round then ends with at most ``block_dim - 1 + 4 * block_dim`` results, inside its buffer.
-TILE_WALK_LEAF_MAX = 4
-
-# The walk's node stack, in entries for the whole block. A round pops at most one node per lane and
-# pushes at most two, and no internal node sits below depth 31, so at the 32-lane block
-# ``proximity._QUERY_TILE_WIDTH`` sets the stack holds about ``32 * 33`` entries at most; a push
-# past the capacity anyway sends the query to the serial walk rather than losing a subtree.
-BLOCK_WALK_STACK = 2048
-
-# Reads of a ``wp.Bvh``'s nodes, which no Warp builtin exposes (``warp/native/bvh.h``): a node's box
-# corner (``side`` 0 lower, 1 upper), its two packed indices (a leaf's range ``[first, second)`` in
-# ``primitive_indices``, an internal node's two children), its leaf bit, the primitive at a
-# position of ``primitive_indices``, the root node, a node's parent (-1 at the root) and the count
-# of nodes the builder initialised. The layout is Warp's: re-probe these at every Warp upgrade.
-#
-# That count is not ``max_nodes``, the ``2n - 1`` capacity every builder allocates. The device LBVH
-# builds all of them and never writes ``num_nodes``: ``wp_bvh_create_device`` copies an
-# uninitialised stack ``wp::BVH`` (``bvh.cu``), so the field is whatever the native stack held --
-# usually zero, but a stale value once sent the bitset pass past the end of ``node_lowers`` (CUDA
-# error 700 in ``ball_pivoting``, after other calls had left the stack dirty). The count is
-# therefore chosen on CUDA by ``constructor_type``, which every device builder writes, never by
-# ``num_nodes`` alone. The host builder (``bvh.cpp``) writes ``num_nodes`` but not
-# ``constructor_type``, so the CPU branch reads the count; the
-# top-down SAH / median builder (``bvh.cpp``: every CPU ``wp.Mesh``, and a CUDA one built with
-# ``bvh_constructor="sah"``, whose nodes are copied over) builds a prefix, counts it in
-# ``num_nodes`` and leaves the rest as uninitialised ``wp_alloc_host`` memory (657 of 1999 nodes
-# measured); cuBQL sets both to its node count. Read past the prefix, a garbage parent index sent
-# ``flag_overfull_leaf``'s climb into an ``atomic_or`` far outside the bitset, which corrupted the
-# CPU heap under ``wp.config.enable_cpu_blocks`` (the only CPU setting that runs the bitset pass).
-_BVH_NODE_BOUND = """
-const wp::BVH& bvh = *(const wp::BVH*)bvh_id;
-const wp::BVHPackedNodeHalf* half = side == 0 ? bvh.node_lowers : bvh.node_uppers;
-const wp::BVHPackedNodeHalf n = wp::bvh_load_node(half, node);
-return wp::vec3(n.x, n.y, n.z);
-"""
-_BVH_NODE_INDEX = """
-const wp::BVH& bvh = *(const wp::BVH*)bvh_id;
-const wp::BVHPackedNodeHalf* half = side == 0 ? bvh.node_lowers : bvh.node_uppers;
-const wp::BVHPackedNodeHalf n = wp::bvh_load_node(half, node);
-return (int)n.i;
-"""
-_BVH_NODE_IS_LEAF = "return (int)wp::bvh_load_node(((wp::BVH*)bvh_id)->node_lowers, node).b;"
-_BVH_PRIMITIVE = "return ((wp::BVH*)bvh_id)->primitive_indices[position];"
-_BVH_ROOT = "return *((wp::BVH*)bvh_id)->root;"
-_BVH_NODE_PARENT = "return ((wp::BVH*)bvh_id)->node_parents[node];"
-_BVH_NODE_COUNT = """
-const wp::BVH& bvh = *(const wp::BVH*)bvh_id;
-#if defined(__CUDA_ARCH__)
-if (bvh.constructor_type == BVH_CONSTRUCTOR_LBVH)
-    return bvh.max_nodes;
-#endif
-if (bvh.num_nodes <= 0)
-    return bvh.max_nodes;
-return bvh.num_nodes < bvh.max_nodes ? bvh.num_nodes : bvh.max_nodes;
+# The squared gap between the box ``[lower, upper]`` and node ``node``'s, a lower bound on the
+# distance between anything the two hold: zero where they overlap.
+_BVH_GAP = """
+const wp::BVHPackedNodeHalf lo = wp::bvh_load_node((const wp::BVHPackedNodeHalf*)lowers, node);
+const wp::BVHPackedNodeHalf hi = wp::bvh_load_node((const wp::BVHPackedNodeHalf*)uppers, node);
+const float x = wp::max(wp::max(lo.x - upper[0], lower[0] - hi.x), 0.f);
+const float y = wp::max(wp::max(lo.y - upper[1], lower[1] - hi.y), 0.f);
+const float z = wp::max(wp::max(lo.z - upper[2], lower[2] - hi.z), 0.f);
 """
 
 
-@wp.func_native(_BVH_NODE_BOUND)
-def bvh_node_bound(bvh_id: wp.uint64, node: wp.int32, side: wp.int32) -> wp.vec3: ...
+@wp.func_native(_BVH_GAP + "return x * x + y * y + z * z;")
+def bvh_node_gap_sq(
+    lowers: wp.uint64, uppers: wp.uint64, node: wp.int32, lower: wp.vec3, upper: wp.vec3
+) -> wp.float32: ...
 
 
-@wp.func_native(_BVH_NODE_INDEX)
-def bvh_node_index(bvh_id: wp.uint64, node: wp.int32, side: wp.int32) -> wp.int32: ...
-
-
-@wp.func_native(_BVH_NODE_IS_LEAF)
-def bvh_node_is_leaf(bvh_id: wp.uint64, node: wp.int32) -> wp.int32: ...
-
-
-@wp.func_native(_BVH_PRIMITIVE)
-def bvh_primitive(bvh_id: wp.uint64, position: wp.int32) -> wp.int32: ...
-
-
-@wp.func_native(_BVH_ROOT)
-def bvh_root(bvh_id: wp.uint64) -> wp.int32: ...
-
-
-@wp.func_native(_BVH_NODE_PARENT)
-def bvh_node_parent(bvh_id: wp.uint64, node: wp.int32) -> wp.int32: ...
-
-
-@wp.func_native(_BVH_NODE_COUNT)
-def bvh_node_count(bvh_id: wp.uint64) -> wp.int32: ...
-
-
-@wp.func
-def node_flagged(flags: wp.array[wp.int32], node: wp.int32) -> wp.bool:
-    # Bit ``node`` of a node bitset, 32 nodes to an ``int32`` word.
-    return (flags[node >> 5] & (wp.int32(1) << (node & 31))) != 0
-
-
-@wp.func
-def flag_overfull_leaf(bvh: wp.uint64, node: wp.int32, out_flags: wp.array[wp.int32]) -> None:
-    # Set ``node`` and each of its ancestors in the node bitset ``out_flags`` when ``node`` is a
-    # reachable leaf holding more than ``TILE_WALK_LEAF_MAX`` primitives, the leaves
-    # ``wp.tile_bvh_query_aabb`` overruns its result buffer on. A leaf whose parent is a leaf is one
-    # the LBVH builder muted below a packed leaf, which no walk reaches. The climb stops at the
-    # first node another thread has already flagged, so each ancestor is set about once. Shared by
-    # ``mark_overfull_leaves`` (a mesh's BVH) and ``ball_pivoting.mark_overfull_point_leaves`` (a
-    # point BVH).
-    #
-    # ``bvh_node_count`` is the count of nodes the builder initialised, not the ``2n - 1``
-    # capacity: a top-down (CPU, or ``"sah"``) tree leaves the nodes past its prefix as garbage.
-    # Both callers launch only where blocks run more than one lane (``prefers_tiled_reduction``),
-    # the only place the tile walk this guards can overrun.
-    if node >= bvh_node_count(bvh) or bvh_node_is_leaf(bvh, node) == 0:
-        return
-    if bvh_node_index(bvh, node, 1) - bvh_node_index(bvh, node, 0) <= TILE_WALK_LEAF_MAX:
-        return
-    parent = bvh_node_parent(bvh, node)
-    if parent >= 0 and bvh_node_is_leaf(bvh, parent) != 0:
-        return
-    while node >= 0:
-        bit = wp.int32(1) << (node & 31)
-        if (wp.atomic_or(out_flags, node >> 5, bit) & bit) != 0:
-            return
-        node = bvh_node_parent(bvh, node)
-
-
-@wp.kernel
-def mark_overfull_leaves(target_mesh: wp.uint64, out_flags: wp.array[wp.int32]) -> None:
-    # ``flag_overfull_leaf`` over the mesh's BVH into the zeroed node bitset ``out_flags``, so
-    # ``meets_overfull_leaf`` walks only toward such leaves. ``dim`` is at least the node count;
-    # nodes past it return.
-    flag_overfull_leaf(wp.mesh_get_bvh(target_mesh), wp.int32(wp.tid()), out_flags)
-
-
-# Entries in ``meets_overfull_leaf``'s depth-first stack: a pop pushes two children, so it holds at
-# most one entry per level plus one, and no internal node sits below depth 31.
-_OVERFULL_STACK = 64
-_OverfullStack = wp.types.vector(length=_OVERFULL_STACK, dtype=wp.int32)
-
-# Flagged nodes ``meets_overfull_leaf`` visits before it gives up and answers "meets". Where
-# overfull leaves are few the walk toward them is short; where they are dense (``lucy``) a query
-# that meets none can still visit many, and the cooperative walk it is then sent to costs there
-# about what the builtin does.
-_OVERFULL_VISITS = 64
-
-
-@wp.func
-def meets_overfull_leaf(
-    bvh: wp.uint64, flags: wp.array[wp.int32], lower: wp.vec3, upper: wp.vec3
-) -> wp.bool:
-    # Whether the box ``[lower, upper]`` may meet a leaf ``mark_overfull_leaves`` flagged, the
-    # condition under which ``wp.tile_bvh_query_aabb`` on that box can overrun. A depth-first walk
-    # of the flagged nodes only, testing boxes as the builtin does (``aabbs_meet``). Every way it
-    # can be wrong is toward "meets", which only sends a safe query to the cooperative walk: a leaf
-    # whose box the query meets though none of its primitives' boxes do, the visit budget
-    # (``_OVERFULL_VISITS``) and a full stack, which the tree's depth rules out.
-    root = bvh_root(bvh)
-    if not node_flagged(flags, root):
-        return False
-    stack = _OverfullStack()
-    stack[0] = root
-    top = wp.int32(1)
-    visits = wp.int32(0)
-    while top > 0:
-        visits += 1
-        if visits > _OVERFULL_VISITS:
-            return True
-        top -= 1
-        node = stack[top]
-        if not node_flagged(flags, node):
-            continue
-        if not aabbs_meet(bvh_node_bound(bvh, node, 0), bvh_node_bound(bvh, node, 1), lower, upper):
-            continue
-        if bvh_node_is_leaf(bvh, node) != 0:
-            return True
-        if top + 2 > _OVERFULL_STACK:
-            return True
-        stack[top] = bvh_node_index(bvh, node, 0)
-        stack[top + 1] = bvh_node_index(bvh, node, 1)
-        top += 2
-    return False
-
-
-@wp.kernel
-def face_to_mesh_distance(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    target_lower: wp.array[wp.vec3],
-    target_upper: wp.array[wp.vec3],
-    target_mesh: wp.uint64,
-    overfull: wp.array[wp.int32],
-    candidate_cap: wp.int32,
-    global_best_sq: wp.array[wp.float32],
-    out_distance_sq: wp.array[wp.float32],
-    out_witness: wp.array[wp.int32],
-    counter: wp.array[wp.int32],
-    overflow: wp.array[wp.int32],
-) -> None:
-    # One thread per face of the query mesh: expand its own AABB by the upper bound
-    # (``global_best_sq[UPPER_BOUND_SLOT]``, the same buffer's third slot) and test every
-    # target face whose AABB it then meets. That bound is what makes the broad phase sound -- the
-    # true minimum is at most the bound, so the pair achieving it has AABBs within that
-    # distance and cannot be missed.
-    #
-    # Two prunes stand between a candidate and the fifteen-case leaf test, both inside
-    # ``face_pair_distance_sq``'s ``limit``, and both matter because for *well-separated* meshes the
-    # bound is roughly the answer, so every face's grown box meets a large part of the other mesh.
-    # The first is local and exact: this thread's own best. The second reads a **global** running
-    # minimum other threads have published -- which makes the amount of work nondeterministic but
-    # not the answer, since it only ever skips pairs that cannot beat a distance already achieved.
-    #
-    # **``candidate_cap`` is what makes this the first of two passes.** The traversal is wildly
-    # unbalanced: the overwhelming majority of query faces have no candidate at all, and a fraction
-    # of a percent carry half of the candidate tests. So a thread that is still going after
-    # ``candidate_cap`` candidates stops, appends its face to ``overflow``, and lets
-    # ``face_to_mesh_distance_tiled`` or ``face_to_mesh_distance_tiled_overfull`` re-walk it with a
-    # whole block. Pass a cap of ``INT32_MAX`` to disable the split and settle every face here,
-    # which is what the CPU device does -- ``wp.launch_tiled`` runs one lane per block there -- and
-    # then ``overfull`` is never read. ``wp.mesh_get_bvh`` (Warp 1.17) hands back
-    # the ``wp.Mesh``'s *own* BVH over its faces, so the caller builds no second structure.
-    target_bvh = wp.mesh_get_bvh(target_mesh)
-    f = wp.int32(wp.tid())
-    a0, a1, a2, lower, upper, grown_lower, grown_upper = query_face_broad_phase(
-        query_vertices, query_faces, f, global_best_sq[UPPER_BOUND_SLOT]
-    )
-
-    best = FLOAT32_INF_CONSTANT
-    witness = wp.int32(-1)
-    seen = wp.int32(0)
-    overflowed = wp.bool(False)
-    query = wp.bvh_query_aabb(target_bvh, grown_lower, grown_upper)
-    candidate = wp.int32(0)
-    while wp.bvh_query_next(query, candidate):
-        seen += 1
-        if seen > candidate_cap:
-            overflowed = wp.bool(True)
-            break
-        best, witness = update_nearest_face_pair(
-            a0,
-            a1,
-            a2,
-            lower,
-            upper,
-            target_vertices,
-            target_faces,
-            target_lower,
-            target_upper,
-            candidate,
-            best,
-            witness,
-            global_best_sq,
-        )
-    out_distance_sq[f] = best
-    out_witness[f] = witness
-    if overflowed:
-        # The face is *not* settled: whatever it wrote above is a partial answer over the first
-        # ``candidate_cap`` candidates, and the tiled pass overwrites both entries. Publishing it
-        # anyway is what keeps the global minimum tight while that pass runs.
-        #
-        # Which tiled pass re-walks it is decided here, by whether its box may meet a leaf
-        # ``wp.tile_bvh_query_aabb`` could overrun on: ``overflow`` holds the builtin's list from
-        # its front (``counter[0]`` long) and the cooperative walk's from its back (``counter[2]``
-        # long), which together never outgrow it.
-        if meets_overfull_leaf(target_bvh, overfull, grown_lower, grown_upper):
-            overflow[query_faces.shape[0] // 3 - 1 - wp.atomic_add(counter, 2, 1)] = f
-        else:
-            overflow[wp.atomic_add(counter, 0, 1)] = f
-
-
-@wp.func
-def block_walk_nearest_face_pair(
-    a0: wp.vec3,
-    a1: wp.vec3,
-    a2: wp.vec3,
+# ``bvh_ball_child`` with that gap in place of the ball: the node's two indices, encoded as there,
+# or a negative second entry where the gap is ``limit_sq`` or more.
+@wp.func_native(
+    _BVH_GAP
+    + """
+if (x * x + y * y + z * z >= limit_sq)
+    return wp::vec2i(0, -1);
+if (lo.b)
+    return wp::vec2i(-1 - (int)lo.i, (int)hi.i);
+return wp::vec2i((int)lo.i, (int)hi.i);
+"""
+)
+def bvh_gap_child(
+    lowers: wp.uint64,
+    uppers: wp.uint64,
+    node: wp.int32,
     lower: wp.vec3,
     upper: wp.vec3,
-    grown_lower: wp.vec3,
-    grown_upper: wp.vec3,
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    target_lower: wp.array[wp.vec3],
-    target_upper: wp.array[wp.vec3],
-    target_bvh: wp.uint64,
-    n_target_faces: wp.int32,
-    stack: wp.tile_stack(capacity=BLOCK_WALK_STACK, dtype=wp.int32),
-    lane: wp.int32,
-    global_best_sq: wp.array[wp.float32],
-) -> tuple[wp.float32, wp.int32, wp.int32]:
-    # The block's cooperative walk of every target face whose box meets ``[grown_lower,
-    # grown_upper]``, folded into each lane's ``(best, witness)``; block-collective. Each round pops
-    # up to one node per lane; a lane holding an internal node the box meets pushes its two
-    # children, and a lane holding a leaf tests its primitives itself -- each against its own box
-    # when the leaf holds several, as Warp's walks do, since a one-face leaf's box is the face's.
-    # The third value is nonzero on a lane whose push the full stack dropped, in which case the
-    # candidate set is incomplete and the caller re-walks the box. ``stack`` arrives empty and is
-    # left empty, so one stack serves every straggler a block claims.
-    wp.tile_stack_push(stack, bvh_root(target_bvh), lane == 0)
-    best = FLOAT32_INF_CONSTANT
-    witness = wp.int32(-1)
-    dropped = wp.int32(0)
-    while wp.tile_stack_count(stack) > 0:
-        node, slot = wp.tile_stack_pop(stack)
-        branch = wp.bool(False)
-        first = wp.int32(-1)
-        second = wp.int32(-1)
-        if slot >= 0:
-            if aabbs_meet(
-                bvh_node_bound(target_bvh, node, 0),
-                bvh_node_bound(target_bvh, node, 1),
-                grown_lower,
-                grown_upper,
-            ):
-                first = bvh_node_index(target_bvh, node, 0)
-                second = bvh_node_index(target_bvh, node, 1)
-                if bvh_node_is_leaf(target_bvh, node) == 0:
-                    branch = wp.bool(True)
-                else:
-                    single = second - first == 1
-                    for position in range(first, second):
-                        candidate = bvh_primitive(target_bvh, position)
-                        # Range-checked before anything indexed by it is read.
-                        if candidate >= 0 and candidate < n_target_faces:
-                            if single or aabbs_meet(
-                                target_lower[candidate],
-                                target_upper[candidate],
-                                grown_lower,
-                                grown_upper,
-                            ):
-                                best, witness = update_nearest_face_pair(
-                                    a0,
-                                    a1,
-                                    a2,
-                                    lower,
-                                    upper,
-                                    target_vertices,
-                                    target_faces,
-                                    target_lower,
-                                    target_upper,
-                                    candidate,
-                                    best,
-                                    witness,
-                                    global_best_sq,
-                                )
-        if wp.tile_stack_push(stack, first, branch) < 0 and branch:
-            dropped = wp.int32(1)
-        if wp.tile_stack_push(stack, second, branch) < 0 and branch:
-            dropped = wp.int32(1)
-    return best, witness, dropped
+    limit_sq: wp.float32,
+) -> wp.vec2i: ...
 
 
-@wp.func
-def straggler_slab(
-    grown_lower: wp.vec3, grown_upper: wp.vec3, lane: wp.int32, lanes: wp.int32
-) -> tuple[wp.vec3, wp.vec3]:
-    # Lane ``lane``'s share of a straggler's query box: the box cut into ``lanes`` equal slabs
-    # across its longest axis. The slabs cover the box, so a target face whose AABB meets the box
-    # meets at least one slab, and the union of the lanes' serial walks is the box's own candidate
-    # set; a face straddling a cut is tested by both lanes, which only repeats a test. Each cut is
-    # padded outward by a relative ``1e-5`` of the axis extent so that adjacent slabs overlap
-    # whatever rounding the two inlined copies of a cut get. The outer faces are the box's own.
-    extent = grown_upper - grown_lower
-    axis = wp.int32(0)
-    if extent[1] > extent[axis]:
-        axis = wp.int32(1)
-    if extent[2] > extent[axis]:
-        axis = wp.int32(2)
-    span = extent[axis]
-    pad = span * wp.float32(1e-5)
-    slab_lower = grown_lower
-    slab_upper = grown_upper
-    if lane > 0:
-        slab_lower[axis] = grown_lower[axis] + span * (wp.float32(lane) / wp.float32(lanes)) - pad
-    if lane + 1 < lanes:
-        slab_upper[axis] = (
-            grown_lower[axis] + span * (wp.float32(lane + 1) / wp.float32(lanes)) + pad
-        )
-    return slab_lower, slab_upper
+# The primitive at ``slot`` of a leaf, or -1 where its own box is ``limit_sq`` or more away.
+@wp.func_native("""
+const int primitive = wp::bvh_load_int((const int*)primitives, slot);
+const wp::vec3 lo = ((const wp::vec3*)item_lowers)[primitive];
+const wp::vec3 hi = ((const wp::vec3*)item_uppers)[primitive];
+const float x = wp::max(wp::max(lo[0] - upper[0], lower[0] - hi[0]), 0.f);
+const float y = wp::max(wp::max(lo[1] - upper[1], lower[1] - hi[1]), 0.f);
+const float z = wp::max(wp::max(lo[2] - upper[2], lower[2] - hi[2]), 0.f);
+return x * x + y * y + z * z >= limit_sq ? -1 : primitive;
+""")
+def bvh_gap_primitive(
+    primitives: wp.uint64,
+    item_lowers: wp.uint64,
+    item_uppers: wp.uint64,
+    slot: wp.int32,
+    lower: wp.vec3,
+    upper: wp.vec3,
+    limit_sq: wp.float32,
+) -> wp.int32: ...
 
 
-@wp.func
-def publish_straggler(
-    best: wp.float32,
-    witness: wp.int32,
-    f: wp.int32,
-    out_distance_sq: wp.array[wp.float32],
-    out_witness: wp.array[wp.int32],
-):
-    # Straggler ``f``'s answer over the block's per-lane ``(best, witness)``, kept only where it
-    # beats the thread pass's; block-collective. Shared by both tiled passes.
-    #
-    # The witness must not depend on which lane happened to see it, which is what
-    # ``block_argmin``'s second stage is for. When no lane found a candidate every lane still holds
-    # ``(inf, -1)``, so it returns -1 and no fixup is needed here.
-    block_best, block_witness = block_argmin(best, witness)
-    # **``<``, not an overwrite, and that is a correctness fix rather than a tidy-up.** What the
-    # grid pass left in ``out_distance_sq[f]`` is a *partial* answer -- the best over its first
-    # ``candidate_cap`` candidates -- but it is a real distance between two real triangles, so the
-    # smaller of the two is always the better answer and never a wrong one.
-    #
-    # Overwriting loses it, and loses it in exactly the case that matters.
-    # ``face_pair_distance_sq`` skips a candidate whose box gap is ``>=`` its limit, and the limit
-    # here is the *running global minimum* -- which, by the time this pass runs, is frequently the
-    # answer itself, published by this very face in the grid pass. Its re-walk then prunes every
-    # candidate including the pair that achieved it, comes back ``inf``, and overwrites the right
-    # answer with it: two close parallel sheets returned ``inf`` on CUDA at every size where every
-    # face overflows the cap, while the cpu device, which runs no second pass at all, returned the
-    # right distance. This is the identical bound-is-the-answer trap the ``global_best_sq`` seeding
-    # in the wrapper documents, one level down: there the fix is a relative bump on the seed, here
-    # it is keeping what the first pass already found.
-    if block_best < out_distance_sq[f]:
-        out_distance_sq[f] = block_best
-        out_witness[f] = block_witness
-
-
-@wp.func
-def settle_straggler_face(
+@wp.kernel
+def nearest_face_pairs(
     query_vertices: wp.array[wp.vec3],
     query_faces: wp.array[wp.int32],
     target_vertices: wp.array[wp.vec3],
     target_faces: wp.array[wp.int32],
-    target_lower: wp.array[wp.vec3],
-    target_upper: wp.array[wp.vec3],
-    target_bvh: wp.uint64,
-    n_target_faces: wp.int32,
-    f: wp.int32,
-    global_best_sq: wp.array[wp.float32],
+    target_mesh: wp.uint64,
+    lanes: wp.int32,
+    bounds: wp.array[wp.float32],
     out_distance_sq: wp.array[wp.float32],
     out_witness: wp.array[wp.int32],
-):
-    # One straggler face ``f`` re-walked by the whole block with ``wp.tile_bvh_query_aabb``, one
-    # candidate per lane per step; block-collective, so every lane must call it with the same
-    # ``f``. Only for a box ``meets_overfull_leaf`` cleared, where the builtin cannot overrun.
-    a0, a1, a2, lower, upper, grown_lower, grown_upper = query_face_broad_phase(
-        query_vertices, query_faces, f, global_best_sq[UPPER_BOUND_SLOT]
-    )
-    best = FLOAT32_INF_CONSTANT
+) -> None:
+    # The target face nearest each query face and their exact squared distance, where that beats
+    # every distance known so far; ``inf`` and -1 for a face pruned whole, as all but a few are. The
+    # smallest entry is the meshes' distance.
+    #
+    # One walk of the target's tree a face, near child first, that leaves a subtree once the gap
+    # between its box and the face's reaches the limit: the smaller of this face's best and the
+    # least distance any thread has published (``shared_limit``, read again at every candidate; at
+    # every node it cost 1.05-1.25x). Reading a stale limit only costs work, so the answer does not
+    # depend on the arrival order; the gap is a lower bound, and the published limit is loose by
+    # ``_GLOBAL_BEST_RELAX`` so that faces tied for the minimum all report it. A candidate goes
+    # through ``triangles_farther_than`` in ``float32`` before the ``float64`` distance.
+    #
+    # ``nearest_offset_within``'s loop, with a box in place of the ball and the near child on top:
+    # the stack's registers keep the two from sharing it as a ``@wp.func``.
+    #
+    # This replaced a walk of every face whose box meets the query's grown by the limit, capped at
+    # 64 candidates a thread, with a block a straggler for the rest (2026-12-28, CUDA, new/old):
+    # overlapping copies 0.22-0.46x, nested ones 0.09-0.6x (``lucy`` at 1.0001 3430 -> 500 ms),
+    # apart 0.2-0.95x, a large triangle against ``lucy`` 4250 -> 29 ms. Stopping the faces above
+    # one that touches is 0.09-0.7x of that on overlapping copies, a warp a face 0.65-0.87x on
+    # overlapping queries of 1 000-20 000 faces and 1.0-1.1x on short walks. The filter is worth
+    # up to 5.7x of it on copies apart, the near child first up to 8x on few query faces, whose
+    # samples bound little.
+    f = walk_item(wp.int32(wp.tid()), lanes)
+    if f < 0:
+        return
+    a0, a1, a2 = kernel_triangles.face_vertices(query_vertices, query_faces, f)
+    lower, upper = triangle_aabb(a0, a1, a2)
+    bvh = wp.mesh_get_bvh(target_mesh)
+    lowers = bvh_ball_array(bvh, 0)
+    uppers = bvh_ball_array(bvh, 1)
+    primitives = bvh_ball_array(bvh, 2)
+    item_lowers = bvh_ball_array(bvh, 3)
+    item_uppers = bvh_ball_array(bvh, 4)
+    firsts = BallWalkStack()
+    seconds = BallWalkStack()
+    best = FLOAT32_INF_CONSTANT + wp.float32(0.0)
     witness = wp.int32(-1)
-    query = wp.tile_bvh_query_aabb(target_bvh, grown_lower, grown_upper)
-    while wp.tile_query_valid(query):
-        # A lane with no candidate this step gets -1; the tile is block-wide, so it cannot simply
-        # leave the loop. Range-checked before anything indexed by it is read.
-        candidate = wp.untile(wp.tile_bvh_query_next(query))
-        if candidate >= 0 and candidate < n_target_faces:
-            best, witness = update_nearest_face_pair(
-                a0,
-                a1,
-                a2,
-                lower,
-                upper,
-                target_vertices,
-                target_faces,
-                target_lower,
-                target_upper,
-                candidate,
-                best,
-                witness,
-                global_best_sq,
-            )
-    publish_straggler(best, witness, f, out_distance_sq, out_witness)
-
-
-@wp.func
-def settle_straggler_face_overfull(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    target_lower: wp.array[wp.vec3],
-    target_upper: wp.array[wp.vec3],
-    target_bvh: wp.uint64,
-    n_target_faces: wp.int32,
-    stack: wp.tile_stack(capacity=BLOCK_WALK_STACK, dtype=wp.int32),
-    f: wp.int32,
-    lane: wp.int32,
-    global_best_sq: wp.array[wp.float32],
-    out_distance_sq: wp.array[wp.float32],
-    out_witness: wp.array[wp.int32],
-):
-    # ``settle_straggler_face`` for a box that may meet an overfull leaf: the cooperative walk
-    # (``block_walk_nearest_face_pair``), and should its stack drop a node, which the block learns
-    # together (``block_max``), each lane also walks its own slab of the box (``straggler_slab``)
-    # with the serial ``wp.bvh_query_aabb``, which drops nothing -- the minimum over both walks is
-    # then the minimum over the box.
-    a0, a1, a2, lower, upper, grown_lower, grown_upper = query_face_broad_phase(
-        query_vertices, query_faces, f, global_best_sq[UPPER_BOUND_SLOT]
-    )
-    best, witness, dropped = block_walk_nearest_face_pair(
-        a0,
-        a1,
-        a2,
-        lower,
-        upper,
-        grown_lower,
-        grown_upper,
-        target_vertices,
-        target_faces,
-        target_lower,
-        target_upper,
-        target_bvh,
-        n_target_faces,
-        stack,
-        lane,
-        global_best_sq,
-    )
-    if block_max(dropped) > 0:
-        slab_lower, slab_upper = straggler_slab(grown_lower, grown_upper, lane, wp.block_dim())
-        query = wp.bvh_query_aabb(target_bvh, slab_lower, slab_upper)
-        candidate = wp.int32(0)
-        while wp.bvh_query_next(query, candidate):
-            if candidate >= 0 and candidate < n_target_faces:
-                best, witness = update_nearest_face_pair(
-                    a0,
-                    a1,
-                    a2,
-                    lower,
-                    upper,
-                    target_vertices,
-                    target_faces,
-                    target_lower,
-                    target_upper,
-                    candidate,
-                    best,
-                    witness,
-                    global_best_sq,
+    limit = shared_limit(bounds, f)
+    count = wp.int32(0)
+    root = bvh_gap_child(lowers, uppers, bvh_root(bvh), lower, upper, limit)
+    if root[1] >= 0:
+        firsts[0] = root[0]
+        seconds[0] = root[1]
+        count = wp.int32(1)
+    cursor = wp.int32(0)
+    end = wp.int32(0)
+    while True:
+        face = wp.int32(-1)
+        while face < 0 and (cursor < end or count > 0):
+            if cursor < end:
+                face = bvh_gap_primitive(
+                    primitives, item_lowers, item_uppers, cursor, lower, upper, limit
                 )
-    publish_straggler(best, witness, f, out_distance_sq, out_witness)
-
-
-@wp.func
-def claim_straggler(
-    counter: wp.array[wp.int32], out_claim: wp.array[wp.int32], list_slot: wp.int32, lane: wp.int32
-) -> wp.int32:
-    # The next unclaimed position of a straggler list, on every lane, or -1 once none is left:
-    # ``counter[list_slot]`` is the list's length, ``out_claim[list_slot + 1]`` (zeroed) its next
-    # unclaimed position. Lane 0 claims and ``block_max`` hands the claim to every lane, so it is
-    # block-uniform and the walk that follows stays collective.
-    claimed = wp.int32(-1)
-    if lane == 0:
-        claimed = wp.atomic_add(out_claim, list_slot + 1, 1)
-    slot = block_max(claimed)
-    return wp.where(slot < counter[list_slot], slot, wp.int32(-1))
-
-
-@wp.kernel(enable_backward=False)
-def face_to_mesh_distance_tiled(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    target_lower: wp.array[wp.vec3],
-    target_upper: wp.array[wp.vec3],
-    target_mesh: wp.uint64,
-    counter: wp.array[wp.int32],
-    overflow: wp.array[wp.int32],
-    global_best_sq: wp.array[wp.float32],
-    out_distance_sq: wp.array[wp.float32],
-    out_witness: wp.array[wp.int32],
-    out_claim: wp.array[wp.int32],
-) -> None:
-    # **One block per straggler face**, re-walking the query the thread pass gave up on with
-    # ``wp.tile_bvh_query_aabb``, which hands one candidate per lane per step. Same candidate set,
-    # same ``face_pair_distance_sq`` test; only the walk's *depth* changes, from one thread's
-    # thousands of sequential steps to that over the block width. This kernel takes the front list
-    # of ``overflow`` (``counter[0]`` long), the stragglers whose box meets no overfull leaf;
-    # ``face_to_mesh_distance_tiled_overfull`` takes the rest and differs only in the walk.
-    #
-    # Each lane keeps its own running best, so a lane cannot prune against its siblings' minima and
-    # slightly more candidates reach the leaf test. The answer is unchanged: the minimum over the
-    # block is the minimum of the per-lane minima, and the global atomic is still read every step.
-    # ``wp.mesh_get_bvh`` (Warp 1.17) hands back the ``wp.Mesh``'s *own* BVH over its faces, so the
-    # caller builds no second structure -- see the wrapper for the measured share.
-    #
-    # **Persistent blocks fetching work** (``claim_straggler``), so the straggler count is never
-    # read back to size the launch -- ``counter`` and ``out_claim`` are the same buffer passed
-    # twice, read in slot 0 and claimed in slot 1. A dynamic claim keeps the load balance a block
-    # per straggler had, where a fixed stride would not (straggler costs vary by orders of
-    # magnitude).
-    target_bvh = wp.mesh_get_bvh(target_mesh)
-    _block, lane = wp.tid()
-    n_target_faces = target_faces.shape[0] // 3
-    while True:
-        slot = claim_straggler(counter, out_claim, 0, lane)
-        if slot < 0:
+                cursor += 1
+            else:
+                count -= 1
+                first = firsts[count]
+                second = seconds[count]
+                if first < 0:
+                    cursor = -1 - first
+                    end = second
+                else:
+                    nearer_first = bvh_node_gap_sq(
+                        lowers, uppers, first, lower, upper
+                    ) < bvh_node_gap_sq(lowers, uppers, second, lower, upper)
+                    far = bvh_gap_child(
+                        lowers, uppers, wp.where(nearer_first, second, first), lower, upper, limit
+                    )
+                    near = bvh_gap_child(
+                        lowers, uppers, wp.where(nearer_first, first, second), lower, upper, limit
+                    )
+                    if far[1] >= 0:
+                        firsts[count] = far[0]
+                        seconds[count] = far[1]
+                        count += 1
+                    if near[1] >= 0:
+                        firsts[count] = near[0]
+                        seconds[count] = near[1]
+                        count += 1
+        if face < 0:
             break
-        settle_straggler_face(
-            query_vertices,
-            query_faces,
-            target_vertices,
-            target_faces,
-            target_lower,
-            target_upper,
-            target_bvh,
-            n_target_faces,
-            overflow[slot],
-            global_best_sq,
-            out_distance_sq,
-            out_witness,
-        )
-
-
-@wp.kernel(enable_backward=False)
-def face_to_mesh_distance_tiled_overfull(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    target_lower: wp.array[wp.vec3],
-    target_upper: wp.array[wp.vec3],
-    target_mesh: wp.uint64,
-    counter: wp.array[wp.int32],
-    overflow: wp.array[wp.int32],
-    global_best_sq: wp.array[wp.float32],
-    out_distance_sq: wp.array[wp.float32],
-    out_witness: wp.array[wp.int32],
-    out_claim: wp.array[wp.int32],
-) -> None:
-    # ``face_to_mesh_distance_tiled`` for the back list of ``overflow`` (``counter[2]`` long,
-    # claimed in slot 3), the stragglers whose box may meet a leaf the builtin could overrun on,
-    # walked by ``settle_straggler_face_overfull``. One node stack serves every straggler a block
-    # claims.
-    target_bvh = wp.mesh_get_bvh(target_mesh)
-    _block, lane = wp.tid()
-    n_target_faces = target_faces.shape[0] // 3
-    n_query_faces = query_faces.shape[0] // 3
-    stack = wp.tile_stack(capacity=BLOCK_WALK_STACK, dtype=wp.int32)
-    while True:
-        slot = claim_straggler(counter, out_claim, 2, lane)
-        if slot < 0:
-            break
-        settle_straggler_face_overfull(
-            query_vertices,
-            query_faces,
-            target_vertices,
-            target_faces,
-            target_lower,
-            target_upper,
-            target_bvh,
-            n_target_faces,
-            stack,
-            overflow[n_query_faces - 1 - slot],
-            lane,
-            global_best_sq,
-            out_distance_sq,
-            out_witness,
-        )
+        b0, b1, b2 = kernel_triangles.face_vertices(target_vertices, target_faces, face)
+        if not triangles_farther_than(a0, a1, a2, b0, b1, b2, limit):
+            distance_sq = triangle_triangle_distance_sq(a0, a1, a2, b0, b1, b2)
+            if distance_sq < best:
+                best = distance_sq
+                witness = face
+                if distance_sq == 0.0:
+                    publish_crossing(bounds, f)
+                else:
+                    publish_best_sq(bounds, distance_sq)
+        limit = wp.min(best, shared_limit(bounds, f))
+    out_distance_sq[f] = best
+    out_witness[f] = witness
 
 
 @wp.func

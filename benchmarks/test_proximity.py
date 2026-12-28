@@ -842,32 +842,10 @@ def test_mesh_to_mesh_distance(bench_case: BenchCase, offset: float) -> None:
     near-zero-gap candidates no bound can prune. And the two prunes inside the kernel are what make
     the numbers reportable at all: without them the same rows are an order of magnitude dearer.
 
-    **The largest mesh is not flat and the reason is a different function.** Per stage it is almost
-    entirely the *bound*; inside that bound the ``wp.Mesh`` build is linear and the **queries** are
-    the cliff, once the BVH stops fitting in cache. So the superlinearity belongs to
-    ``closest_point_on_mesh``, is a memory-hierarchy effect rather than an algorithm defect, and is
-    *not* what a BVH-versus-BVH rewrite of this function would fix.
-
-    **The stage split inverts with size, which is where any future work has to be aimed.** The query
-    dominates exactly where the gap is -- the small-mesh rows, the only ones meshlib is not capped
-    out of -- and on the large ones the bound is most of the call. So a cheaper bound (a subsampled
-    vertex query is still sound: the minimum over any *subset* of A's vertices is still an upper
-    bound) only moves rows that contribute no gap, and a faster query only moves the small ones.
-
-    **The query half is a load-balancing problem rather than the pruning problem it reads as.**
-    Counted on a scan mesh: a tiny fraction of the broad phase's candidates survive the box prune,
-    so the leaf test is not the cost -- but the overwhelming majority of query faces return no
-    candidate at all, a fraction of a percent carry half the traversal, and the busiest face walks
-    thousands alone. The walk runs as a capped thread pass plus a warp per straggler
-    (``proximity._QUERY_CANDIDATE_CAP``), worth several-fold end to end with the distance and
-    ``face_a`` identical. Two levers declined on the way: ``block_dim`` (256, the default, wins at
-    every value from 32) and tightening the query margin -- the vertex bound *is* the answer to full
-    precision on all four rows, so the query only confirms a distance the bound already found.
-
-    A BVH-pair wavefront remains the one change that would also delete the bound phase, and it is
-    **larger than it looks**: Warp exposes ``bvh_query_aabb`` / ``bvh_query_ray`` and no
-    node-by-node traversal, so a pair descent means building our own hierarchy rather than reusing
-    ``wp.Bvh``.
+    **The query is one walk of B's tree a face of A**, near boxes first, against a limit every
+    thread shares: a fraction of a percent of the faces carry half the traversal, so what pays is a
+    limit that falls early, a ``float32`` certificate ahead of the exact distance, and two meshes
+    past a million faces cut to what lies near each other's box before the tree is built.
     """
     if bench_case.kind == "manifold3d":
         # ``min_gap``: a box pass over both meshes' faces within the search length, then the

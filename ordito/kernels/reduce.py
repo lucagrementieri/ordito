@@ -158,8 +158,8 @@ def block_argmin(value: Any, index: wp.int32) -> tuple[Any, wp.int32]:
     # the whole reason this is one function rather than three: a block reduction hands back a value
     # and not the lane that held it, so recovering the index is a second reduction with a tie-break
     # -- a *decision rule*, which diverges silently where duplicated arithmetic only reads badly.
-    # Four sites need it: the hole-filling DP's apex choice, ball pivoting's pivot search,
-    # ``proximity``'s straggler faces and ``bounds``' oriented-box candidate sweep.
+    # Three sites need it: the hole-filling DP's apex choice, ball pivoting's pivot search and
+    # ``bounds``' oriented-box candidate sweep.
     #
     # No ``wp.ref``, so unlike ``update_argmin`` this imposes no ``enable_backward=False`` on its
     # callers. Correct on the CPU device too, where ``wp.launch_tiled`` runs one lane per block and
@@ -1281,6 +1281,10 @@ return *p;
 
 @wp.func_native(_load_coherent_1d("int", 0))
 def load_coherent_int(values: wp.array[wp.int32], index: wp.int32) -> wp.int32: ...
+
+
+@wp.func_native(_load_coherent_1d("float", 0))
+def load_coherent_float(values: wp.array[wp.float32], index: wp.int32) -> wp.float32: ...
 
 
 @wp.func_native(_load_coherent_1d("float", 3))

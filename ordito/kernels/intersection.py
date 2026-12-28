@@ -16,13 +16,7 @@ from ordito.kernels.array import (
     map_probe_single,
 )
 from ordito.kernels.halfedge import halfedge_endpoints
-from ordito.kernels.predicates import (
-    aabbs_meet,
-    point_plane_dot,
-    triangle_aabb,
-    triangles_intersect,
-    vec3_equal,
-)
+from ordito.kernels.predicates import point_plane_dot, triangles_intersect, vec3_equal
 from ordito.kernels.reduce import block_sum
 from ordito.kernels.remesh import write_split_children
 
@@ -430,64 +424,6 @@ def mark_crossing(
         else:
             out_mask_query[query_face] = True
             out_mask_target[target_face] = True
-
-
-@wp.kernel
-def flag_faces_in_overlap(
-    vertices_a: wp.array[wp.vec3],
-    faces_a: wp.array[wp.int32],
-    vertices_b: wp.array[wp.vec3],
-    faces_b: wp.array[wp.int32],
-    lower: wp.vec3,
-    upper: wp.vec3,
-    out_flags: wp.array[wp.int32],
-) -> None:
-    # 1 for every face whose box meets the intersection of the two meshes' boxes (``lower``,
-    # ``upper``), mesh a's faces first, then mesh b's (``faces_b`` is ``None`` when only a's are
-    # asked for). A crossing pair's boxes share a
-    # point of both meshes' boxes, so no pair of the broad phase is lost, and the comparisons are
-    # the walk's own (``predicates.aabbs_meet``) over the corners it compares: no margin is needed.
-    t = wp.int32(wp.tid())
-    n_a = faces_a.shape[0] // 3
-    if t < n_a:
-        a, b, c = kernel_triangles.face_vertices(vertices_a, faces_a, t)
-        face_lower, face_upper = triangle_aabb(a, b, c)
-        out_flags[t] = wp.int32(aabbs_meet(face_lower, face_upper, lower, upper))
-    else:
-        a, b, c = kernel_triangles.face_vertices(vertices_b, faces_b, t - n_a)
-        face_lower, face_upper = triangle_aabb(a, b, c)
-        out_flags[t] = wp.int32(aabbs_meet(face_lower, face_upper, lower, upper))
-
-
-@wp.kernel
-def compact_overlap_faces(
-    faces: wp.array[wp.int32],
-    inclusive: wp.array[wp.int32],
-    first: wp.int32,
-    out_faces: wp.array[wp.int32],
-    out_face_index: wp.array[wp.int32],
-) -> None:
-    # One mesh's faces ``flag_faces_in_overlap`` flagged, in index order, and the face each row
-    # came from. ``inclusive`` is both meshes' flags scanned in place, this mesh's from ``first``.
-    f = wp.int32(wp.tid())
-    start, count = kernel_array.scanned_count(inclusive, first + f)
-    if count != 0:
-        base = wp.int32(0)
-        if first > 0:
-            base = inclusive[first - 1]
-        a, b, c = kernel_triangles.corner_triple(faces, f)
-        kernel_triangles.write_corner_triple(out_faces, start - base, a, b, c)
-        out_face_index[start - base] = f
-
-
-@wp.kernel
-def mark_overlap_faces(
-    mask: wp.array[wp.bool], face_index: wp.array[wp.int32], out_mask: wp.array[wp.bool]
-) -> None:
-    # A mask over ``compact_overlap_faces``' rows, marked on the faces they came from.
-    k = wp.int32(wp.tid())
-    if mask[k]:
-        out_mask[face_index[k]] = True
 
 
 @wp.kernel

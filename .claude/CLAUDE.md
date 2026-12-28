@@ -787,8 +787,8 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 - On CPU `wp.block_dim()` reads 1. `wp.config.enable_cpu_blocks` runs every lane but is 1.5-340x slower: a test oracle (`--cpu-blocks`), not a production path.
 - Probe a lane-constructed tile (`wp.tile(x)` from per-lane values), not `tile_load`, or you will delete a correctness branch.
 - Warp has no grid-wide barrier, no per-cell `HashGrid` entry point and no builtin node-by-node BVH traversal; node reads take `wp.func_native` over `wp::BVH` (`kernels/proximity.py`; re-probe the layout at each upgrade).
-- `wp.tile_bvh_query_aabb` overruns its shared result buffer on leaves holding more than 4 primitives (every builder makes a depth-limit node a leaf whatever its size), dropping primitives and faulting inside the builtin. Walk with it only a query that meets no such leaf (`kernels/proximity.flag_overfull_leaf`); the rest take a walk that cannot drop. Still bound-check every candidate.
-- BVH `max_nodes` is a capacity and `num_nodes` is stale on a CUDA LBVH; read the count through `kernels/proximity.bvh_node_count`, never either field alone.
+- `wp.tile_bvh_query_aabb` overruns its shared result buffer on leaves holding more than 4 primitives (every builder makes a depth-limit node a leaf whatever its size), dropping primitives and faulting inside the builtin. No `ordito/` kernel uses it: a walk of the nodes cannot drop.
+- BVH `max_nodes` is a capacity and `num_nodes` is stale on a CUDA LBVH; never trust either field alone (`constructor_type` tells which holds; §12.2 of the reference file).
 - A multi-launch `capture_while` body replays differently on CPU.
 
 ### 12.3 Numerics, casts and `wp.ref`
@@ -981,6 +981,12 @@ the helper or site named before building anything similar.
   (`kernels/visibility.seed_support_spheres_by_tree`, the pass 276 -> 9.6 ms on `lucy`): bound
   each box, give up after `n_vertices / 1024` nodes (a flat side ties them all) and hand those
   queries to the exhaustive pass; a vertex no face names is outside the tree. Size-gated.
+- **A closest pair over two meshes is one box-gap walk a query face, near child first**, against a
+  limit all threads share, behind a `float32` certificate (`kernels/proximity.nearest_face_pairs`,
+  0.01-0.9x), the meshes first cropped to each other's box past a million faces
+  (`_common.crop_to_overlap`).
+- **A limit other blocks lower is read from L2** (`reduce.load_coherent_float`): a plain load keeps
+  the SM's stale L1 line, and a walk that never saw the limit fall took up to 94x.
 - An exact maximum over a box query prunes the candidates that cannot raise it (`kernels/polyline.ec_tree_ear_cost`).
 - **Tree searches take scattered queries in Hilbert order** (`_common.search_order`, `kernels/array.ordered_item`) from 2^18 queries (2^16 when the sampled test finds them scrambled); answers unchanged. A closest-face launch of 2^22 queries is also seeded with every 64th query's face (`_common.closest_face_seeds`, 0.80x on `lucy`; a loss on smaller ones). Rays take it only when their origins sit on the surface; declined in `ray`.
 - A CPU skip in front of a few atomics commits a selected zero instead (select, never multiply by a 0/1 weight).

@@ -467,8 +467,7 @@ _WARP_VERSION_ALLOWLIST: dict[tuple[str, str], str] = {
     # iteration (GH-2046: ``range(5, 4, 3)`` gave a gradient of 1 at index 5 on 1.18 and none
     # on 1.19, and ``reversed(range(...))`` likewise), so ``kernels.metrics`` now records it
     # as history. The top-down host BVH builder now cuts leaves at depth 31 rather than 32
-    # (GH-1991; cuBQL already did, the CUDA LBVH still cuts at 32), and
-    # ``kernels.proximity``'s straggler-walk comment now says so.
+    # (GH-1991; cuBQL already did, the CUDA LBVH still cuts at 32).
     # ---------------------------------------------------------------------------------------
     ("_common", "1.18"): (
         "deliberate history: the version that shipped the experimental, off-by-default "
@@ -991,18 +990,6 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``slot_sources`` is in place: a replacement reads its fan face's source and writes its own.
     ("repair", "emit_degree3_replacement"): frozenset({"cursor", "slot_sources"}),
     ("repair", "emit_straighten_faces"): frozenset({"cursor"}),
-    # ``counter`` and ``overflow`` are the work list the capped first pass hands the tiled second
-    # one -- scratch, not the answer.
-    #
-    # ``global_best_sq`` -- the running minimum the two passes publish into and prune against -- is
-    # the same exemption class and is deliberately **not** listed: both kernels now reach it only
-    # through ``update_nearest_face_pair``, and this check resolves store targets syntactically, so
-    # a buffer written inside a shared ``@wp.func`` is outside its view entirely. An entry for it
-    # would be reported as matching nothing. That is the documented tension
-    # between this check and the "extract the shared run" rule, resolved the way it prescribes:
-    # the extraction wins and the parameter goes on being scratch, unenforced. Do not re-add the
-    # entry -- if the write ever comes back into a kernel body, add it again then.
-    ("proximity", "face_to_mesh_distance"): frozenset({"counter", "overflow"}),
     # The winding tree's merge tickets: each parent's arrival count, cleared by its second arrival,
     # so the zeroed cursors ``fill_cap_edges`` takes next can be lent for them.
     ("proximity", "winding_tree_nodes"): frozenset({"tickets"}),

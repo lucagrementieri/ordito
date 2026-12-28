@@ -1118,6 +1118,115 @@ def search_order(
     return space_filling_order(queries)
 
 
+# Largest share of the faces that ``crop_to_overlap`` crops to.
+CROP_SHARE = 0.75
+
+
+def crop_to_overlap(
+    query_vertices: wp.array[wp.vec3],
+    query_faces: wp.array[wp.int32],
+    target_vertices: wp.array[wp.vec3],
+    target_faces: wp.array[wp.int32],
+    *,
+    margin: float = 0.0,
+    target_share: float = CROP_SHARE,
+) -> (
+    tuple[
+        tuple[wp.array[wp.int32], wp.array[wp.int32] | None],
+        tuple[wp.array[wp.int32], wp.array[wp.int32] | None],
+    ]
+    | None
+):
+    """
+    Return each mesh's faces within ``margin`` of the other's box, or ``None`` if one has none.
+
+    Every pair of faces whose boxes come within ``margin`` of each other along each axis is kept.
+    Each mesh comes back as ``(faces, face_index)``: the kept faces over the same vertices, in
+    index order, and the input face each one is. A mesh that keeps more than its share
+    (``CROP_SHARE``, ``target_share`` for the target) is returned whole, its index ``None``; a
+    caller holding the target's tree passes the share below which a tree over the kept faces is the
+    better one, 0 to leave the target alone.
+    """
+    # Only a call on two large meshes comes here, so the module is not every importer's.
+    from ordito.kernels import triangles as kernel_triangles
+
+    device = query_vertices.device
+    n_query = query_faces.size // 3
+    whole = (query_faces, None), (target_faces, None)
+    corners = _launch.full(12, math.inf, dtype=wp.float32, device=device)
+    _launch.launch(
+        kernel_reduce.minmax_vec3_pair_chunked,
+        dim=kernel_reduce.chunks_1d(query_vertices.size)
+        + kernel_reduce.chunks_1d(target_vertices.size),
+        inputs=[query_vertices, target_vertices, 1],
+        outputs=[corners],
+        device=device,
+    )
+    # Host readback: the boxes, which say whether a pass over the faces can drop any. The upper
+    # corners are stored negated.
+    boxes = np.array(read_values(corners, 0, 12), dtype=np.float64).reshape(2, 2, 3)
+    lower, upper = boxes[:, 0], -boxes[:, 1]
+    # The other mesh's box, grown, the margin rounded outwards to ``float32``.
+    test_lower, test_upper = lower[::-1], upper[::-1]
+    if margin > 0.0:
+        test_lower = np.nextafter((test_lower - margin).astype(np.float32), -np.inf)
+        test_upper = np.nextafter((test_upper + margin).astype(np.float32), np.inf)
+    overlap = np.minimum(upper, test_upper) - np.maximum(lower, test_lower)
+    if (overlap < 0.0).any():
+        return None
+    extents = upper - lower
+    shares = np.divide(overlap, extents, out=np.ones((2, 3)), where=extents > 0.0).prod(axis=1)
+    crop_target = target_share > 0.0
+    n_target = target_faces.size // 3 if crop_target else 0
+    # Not worth a pass over the faces where, spread evenly over the boxes, most would stay.
+    if shares[0] * n_query + shares[1] * n_target > CROP_SHARE * (n_query + n_target):
+        return whole
+    boxes_wp = [wp.vec3(*corner) for corner in (*test_lower.tolist(), *test_upper.tolist())]
+    flags = _launch.empty(n_query + n_target, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_triangles.flag_faces_near_box,
+        dim=n_query + n_target,
+        inputs=[
+            query_vertices,
+            query_faces,
+            boxes_wp[0],
+            boxes_wp[2],
+            target_vertices,
+            target_faces if crop_target else None,
+            boxes_wp[1],
+            boxes_wp[3],
+        ],
+        outputs=[flags],
+        device=device,
+    )
+    # Host readbacks: the kept counts, which size the cropped face lists.
+    n_kept = scan_count(flags)
+    n_kept_query = int(read_scalar(flags, index=n_query - 1)) if crop_target else n_kept
+    if n_kept_query == 0 or (crop_target and n_kept == n_kept_query):
+        return None
+
+    def cropped(
+        faces: wp.array[wp.int32], first: int, kept: int, share: float
+    ) -> tuple[wp.array[wp.int32], wp.array[wp.int32] | None]:
+        if kept > share * (faces.size // 3):
+            return faces, None
+        kept_faces = _launch.empty(3 * kept, dtype=wp.int32, device=device)
+        face_index = _launch.empty(kept, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_triangles.compact_flagged_faces,
+            dim=faces.size // 3,
+            inputs=[faces, flags, first],
+            outputs=[kept_faces, face_index],
+            device=device,
+        )
+        return kept_faces, face_index
+
+    query = cropped(query_faces, 0, n_kept_query, CROP_SHARE)
+    if not crop_target:
+        return query, (target_faces, None)
+    return query, cropped(target_faces, n_query, n_kept - n_kept_query, target_share)
+
+
 # Queries from which a closest-face launch on CUDA is worth seeding (``closest_face_seeds``); the
 # ratios are at ``kernels/proximity.CLOSEST_FACE_SEED_STRIDE``. Never on the CPU, where it is at
 # par.

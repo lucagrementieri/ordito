@@ -23,6 +23,7 @@ from vtkmodules.vtkFiltersGeneral import vtkClipClosedSurface
 from vtkmodules.vtkFiltersModeling import vtkCollisionDetectionFilter
 
 import ordito as od
+from ordito import _common
 from ordito.constants import TOLERANCE_MERGE
 from ordito.kernels import graph as kernel_graph
 from tests.comparisons import (
@@ -1394,7 +1395,7 @@ def test_mesh_collision_pairs_of_cropped_meshes_match(
     whole = answers()
     assert len(whole[0]) > 0  # non-vacuity: the two meshes cross
     kept: list[tuple[int, int] | None] = []
-    crop_to_overlap = od.intersection._crop_to_overlap  # pyright: ignore[reportPrivateUsage]
+    crop_to_overlap = _common.crop_to_overlap
 
     def recorded(*args: Any, **kwargs: Any) -> Any:
         crop = crop_to_overlap(*args, **kwargs)
@@ -1402,7 +1403,7 @@ def test_mesh_collision_pairs_of_cropped_meshes_match(
         return crop
 
     monkeypatch.setattr(od.intersection, "_CROP_FROM_FACES", 0)
-    monkeypatch.setattr(od.intersection, "_crop_to_overlap", recorded)
+    monkeypatch.setattr(od.intersection, "crop_to_overlap", recorded)
     for cropped_np, whole_np in zip(answers(), whole, strict=True):
         assert np.array_equal(cropped_np, whole_np)
     n_query = max(first.indices.size, second.indices.size) // 3

@@ -32,9 +32,10 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    CROP_SHARE,
+    crop_to_overlap,
     read_array,
     read_scalar,
-    read_values,
     require_nonempty_mesh,
     require_same_device,
     scan_count,
@@ -44,7 +45,6 @@ from ordito.kernels import graph as kernel_graph
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import intersection as kernel_intersections
 from ordito.kernels import points as kernel_points
-from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import remesh as kernel_remesh
 from ordito.kernels import triangles as kernel_triangles
 
@@ -69,10 +69,8 @@ _CAP_PLANAR_TOLERANCE = 1e-5
 _MAX_CANDIDATE_SLOTS = 2**31 - 1
 
 # Faces in the two meshes together from which the broad phase first drops those outside the overlap
-# of the meshes' boxes, and the largest share of a mesh (of its box, then of its faces) the crop
-# is worth.
+# of the meshes' boxes.
 _CROP_FROM_FACES = 1 << 20
-_CROP_MAX_SHARE = 0.75
 
 
 def segments_with_plane(
@@ -1305,7 +1303,7 @@ def collision_masks(
     )  # fmt: skip
     for mask, index, whole in cropped:
         _launch.launch(
-            kernel_intersections.mark_overlap_faces,
+            kernel_triangles.mark_mapped_faces,
             dim=index.size,
             inputs=[mask, index],
             outputs=[whole],
@@ -1372,9 +1370,9 @@ def _candidate_face_pairs(
     BVH, and built otherwise.
 
     Two large meshes that overlap in part are first cropped to the faces in the overlap of their
-    boxes (``_crop_to_overlap``): ``query_faces`` / ``target_faces`` then list those faces alone and
-    ``query_index`` / ``target_index`` say which of the caller's faces they are, ``None`` for a mesh
-    left whole.
+    boxes (``_common.crop_to_overlap``): ``query_faces`` / ``target_faces`` then list those faces
+    alone and ``query_index`` / ``target_index`` say which of the caller's faces they are, ``None``
+    for a mesh left whole.
 
     Raises
     ------
@@ -1402,12 +1400,12 @@ def _candidate_face_pairs(
 
     query_index = target_index = None
     if n_faces_a + n_faces_b >= _CROP_FROM_FACES:
-        crop = _crop_to_overlap(
+        crop = crop_to_overlap(
             query_vertices,
             query_faces,
             target_vertices,
             target_faces,
-            crop_target=target_mesh is None,
+            target_share=CROP_SHARE if target_mesh is None else 0.0,
         )
         if crop is None:
             return None
@@ -1446,91 +1444,6 @@ def _candidate_face_pairs(
         query_index,
         target_index,
     )
-
-
-def _crop_to_overlap(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    *,
-    crop_target: bool,
-) -> (
-    tuple[
-        tuple[wp.array[wp.int32], wp.array[wp.int32] | None],
-        tuple[wp.array[wp.int32], wp.array[wp.int32] | None],
-    ]
-    | None
-):
-    """
-    Return each mesh's faces in the overlap of the two meshes' boxes, or ``None`` if it has none.
-
-    Each mesh comes back as ``(faces, face_index)``, the kept faces over the same vertices and the
-    input face each one is; a mesh that keeps most of its faces is returned whole, its index
-    ``None``, as is the target without ``crop_target`` (its tree is already built).
-    """
-    device = query_vertices.device
-    n_query = query_faces.size // 3
-    n_target = target_faces.size // 3 if crop_target else 0
-    corners = _launch.full(12, math.inf, dtype=wp.float32, device=device)
-    _launch.launch(
-        kernel_reduce.minmax_vec3_pair_chunked,
-        dim=kernel_reduce.chunks_1d(query_vertices.size)
-        + kernel_reduce.chunks_1d(target_vertices.size),
-        inputs=[query_vertices, target_vertices, 1],
-        outputs=[corners],
-        device=device,
-    )
-    # Host readback: the boxes, which say whether a pass over the faces can drop any. The upper
-    # corners are stored negated.
-    boxes = np.array(read_values(corners, 0, 12), dtype=np.float32).reshape(2, 2, 3)
-    lower, upper = boxes[:, 0].max(axis=0), -boxes[:, 1].max(axis=0)
-    if (lower > upper).any():
-        return None
-    extents = -boxes[:, 1] - boxes[:, 0]
-    shares = np.divide(upper - lower, extents, out=np.ones((2, 3)), where=extents > 0).prod(axis=1)
-    whole = (query_faces, None), (target_faces, None)
-    if shares[: 2 if crop_target else 1].min() > _CROP_MAX_SHARE:
-        return whole
-    flags = _launch.empty(n_query + n_target, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_intersections.flag_faces_in_overlap,
-        dim=n_query + n_target,
-        inputs=[
-            query_vertices,
-            query_faces,
-            target_vertices,
-            target_faces if crop_target else None,
-            wp.vec3(*lower.tolist()),
-            wp.vec3(*upper.tolist()),
-        ],
-        outputs=[flags],
-        device=device,
-    )
-    # Host readbacks: the kept counts, which size the cropped face lists.
-    n_kept = scan_count(flags)
-    n_kept_query = int(read_scalar(flags, index=n_query - 1)) if crop_target else n_kept
-    if n_kept_query == 0 or (crop_target and n_kept == n_kept_query):
-        return None
-    sides: list[tuple[wp.array[wp.int32], wp.array[wp.int32] | None]] = []
-    for faces, first, n_faces, kept in (
-        (query_faces, 0, n_query, n_kept_query),
-        (target_faces, n_query, n_target, n_kept - n_kept_query),
-    ):
-        if n_faces == 0 or kept > _CROP_MAX_SHARE * n_faces:
-            sides.append((faces, None))
-            continue
-        kept_faces = _launch.empty(3 * kept, dtype=wp.int32, device=device)
-        face_index = _launch.empty(kept, dtype=wp.int32, device=device)
-        _launch.launch(
-            kernel_intersections.compact_overlap_faces,
-            dim=n_faces,
-            inputs=[faces, flags, first],
-            outputs=[kept_faces, face_index],
-            device=device,
-        )
-        sides.append((kept_faces, face_index))
-    return sides[0], sides[1]
 
 
 def face_box_candidates(

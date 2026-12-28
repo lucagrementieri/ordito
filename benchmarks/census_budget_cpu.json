@@ -6346,14 +6346,14 @@
  "benchmarks/test_proximity.py::test_mesh_to_mesh_distance[sphere_small-ordito-cpu-far]": {
   "counts": {
    "launch": 4,
-   "alloc": 6,
+   "alloc": 4,
    "readback": 1
   }
  },
  "benchmarks/test_proximity.py::test_mesh_to_mesh_distance[sphere_small-ordito-cpu-near]": {
   "counts": {
    "launch": 4,
-   "alloc": 6,
+   "alloc": 4,
    "readback": 1
   }
  },

@@ -12,10 +12,12 @@ from ordito.kernels.array import (
     OverloadTable,
     binary_search_sorted_contains,
     pack_edge_key,
+    scanned_count,
     to_vec3d,
 )
 from ordito.kernels.halfedge import halfedge_next, halfedge_prev
 from ordito.kernels.predicates import (
+    aabbs_meet,
     segment_coordinate,
     side_lengths,
     stable_normalize,
@@ -1341,3 +1343,62 @@ def face_aabb_bounds(
 ) -> None:
     f = wp.int32(wp.tid())
     write_face_aabb(vertices, faces, f, out_lower, out_upper)
+
+
+@wp.kernel
+def flag_faces_near_box(
+    vertices_a: wp.array[wp.vec3],
+    faces_a: wp.array[wp.int32],
+    lower_a: wp.vec3,
+    upper_a: wp.vec3,
+    vertices_b: wp.array[wp.vec3],
+    faces_b: wp.array[wp.int32],
+    lower_b: wp.vec3,
+    upper_b: wp.vec3,
+    out_flags: wp.array[wp.int32],
+) -> None:
+    # 1 for every face whose box meets its mesh's test box, mesh a's faces first, then mesh b's
+    # (``faces_b`` is ``None`` when only a's are asked for). The comparisons are a tree walk's own
+    # (``predicates.aabbs_meet``) over the corners it compares, so with the other mesh's box as the
+    # test box no pair of faces whose boxes meet is lost.
+    t = wp.int32(wp.tid())
+    n_a = faces_a.shape[0] // 3
+    if t < n_a:
+        a, b, c = face_vertices(vertices_a, faces_a, t)
+        lower, upper = triangle_aabb(a, b, c)
+        out_flags[t] = wp.int32(aabbs_meet(lower, upper, lower_a, upper_a))
+    else:
+        a, b, c = face_vertices(vertices_b, faces_b, t - n_a)
+        lower, upper = triangle_aabb(a, b, c)
+        out_flags[t] = wp.int32(aabbs_meet(lower, upper, lower_b, upper_b))
+
+
+@wp.kernel
+def compact_flagged_faces(
+    faces: wp.array[wp.int32],
+    inclusive: wp.array[wp.int32],
+    first: wp.int32,
+    out_faces: wp.array[wp.int32],
+    out_face_index: wp.array[wp.int32],
+) -> None:
+    # One mesh's faces ``flag_faces_near_box`` flagged, in index order, and the face each row came
+    # from. ``inclusive`` is both meshes' flags scanned in place, this mesh's from ``first``.
+    f = wp.int32(wp.tid())
+    start, count = scanned_count(inclusive, first + f)
+    if count != 0:
+        base = wp.int32(0)
+        if first > 0:
+            base = inclusive[first - 1]
+        a, b, c = corner_triple(faces, f)
+        write_corner_triple(out_faces, start - base, a, b, c)
+        out_face_index[start - base] = f
+
+
+@wp.kernel
+def mark_mapped_faces(
+    mask: wp.array[wp.bool], face_index: wp.array[wp.int32], out_mask: wp.array[wp.bool]
+) -> None:
+    # A mask over ``compact_flagged_faces``' rows, marked on the faces they came from.
+    k = wp.int32(wp.tid())
+    if mask[k]:
+        out_mask[face_index[k]] = True

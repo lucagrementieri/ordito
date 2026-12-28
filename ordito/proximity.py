@@ -39,21 +39,22 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    CROP_SHARE,
     closest_face_seeds,
+    crop_to_overlap,
     offsets_buffer,
-    prefers_tiled_reduction,
+    read_scalar,
     read_values,
     require_nonempty_mesh,
     require_same_device,
     scan_count,
     search_order,
 )
-from ordito.constants import INT32_MAX, INT64_MAX, TILE_1D
+from ordito.constants import INT64_MAX, TILE_1D
 from ordito.kernels import array as kernel_array
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels import reduce as kernel_reduce
-from ordito.kernels import triangles as kernel_triangles
 
 # Elements per thread for the two *per-query* lane-free reductions here (solid-angle sum, packed
 # support argmax). Unlike a global reduction, these have one accumulator per query, so the query
@@ -81,21 +82,6 @@ _EDGE_INITIAL_RADIUS_SCALE = 0.01
 # including the zero-gap pair that achieves the answer.
 _MIN_POSITIVE_FLOAT32 = 1.1754943508222875e-38
 
-# Broad-phase candidates a single thread walks in
-# [`mesh_to_mesh_distance`][ordito.proximity.mesh_to_mesh_distance]'s first pass before handing its
-# face to the block-cooperative second one.
-#
-# The split exists because that traversal is badly unbalanced: the vast majority of query faces
-# return no candidate at all, a small fraction carry most of the cost, and the busiest single face
-# can walk a BVH sequentially for far longer than typical, so the launch's wall time is set by a
-# handful of threads while the rest of the machine idles.
-#
-# 64 is chosen to sit well above the typical floor and far below the tail, so only a small fraction
-# of faces overflow into the second launch. The value is not sharp -- it trades first-pass work
-# against second-pass launches, and both ends are cheap -- but do not raise it far: the point of the
-# cap is that a thread stops *before* it becomes the launch's critical path.
-_QUERY_CANDIDATE_CAP = 64
-
 # Query points to draw from mesh A when deriving ``mesh_to_mesh_distance``'s own upper bound: the
 # first corner of every ``n_faces_a // _BOUND_SAMPLE_TARGET``-th face. The bound only has to be an
 # upper bound -- it seeds the broad phase's prune limit and nothing else -- so a *subsample* of A's
@@ -108,13 +94,6 @@ _QUERY_CANDIDATE_CAP = 64
 # RNG, and a pathological face ordering can only make the bound looser, never wrong.
 _BOUND_SAMPLE_TARGET = 16_384
 
-# ...but never sparser than one face in this many. Once the queries are capped (next constant) a
-# sample point far from B costs next to nothing, and what a sparse sample costs instead is a looser
-# bound -- roughly the sample spacing -- which grows every face's query box in the walk. On the
-# largest scan mesh the count alone left a stride of ~1 700 faces and the walk paid ~1.6x for it;
-# on the meshes where the count already gives a stride under this, the sample is unchanged.
-_BOUND_SAMPLE_MAX_STRIDE = 128
-
 # Points per side of the brute-force corner sample that caps those bound queries' ``max_dist``.
 # Its only job is to be *some* surface-to-surface distance not far above the answer: an unbounded
 # closest-point query from a point far from B walks most of B's BVH, and on the largest scan mesh
@@ -123,15 +102,15 @@ _BOUND_SAMPLE_MAX_STRIDE = 128
 # percent of the answer.
 _SEED_SAMPLE_TARGET = 1024
 
-# Block width for that second pass: one warp per straggler face. Wider blocks did not help, and the
-# second pass's node stacks (its own, ``kernels.proximity.BLOCK_WALK_STACK``, and
-# ``wp.tile_bvh_query_aabb``'s) are sized for it.
-_QUERY_TILE_WIDTH = 32
-kernel_array.declare_block_dims(kernel_proximity.__name__, (_QUERY_TILE_WIDTH,))
+# Faces in the two meshes together from which ``mesh_to_mesh_distance`` first drops those too far
+# from the other mesh's box to matter: with B's tree built inside the call, and with one handed in,
+# which leaves the crop only the walk to save. New/old on CUDA, 2026-12-28: at 1.3 M faces 0.93-1.3x
+# and 2.6x with a tree, at 2.2 M 0.45-0.83x and 2.16x, under 200 k 1.1-3.2x.
+_CROP_FROM_FACES = 1 << 20
+_CROP_FROM_FACES_WITH_TREE = 1 << 23
 
-# Persistent blocks per multiprocessor for that second pass, which claims stragglers from a device
-# counter instead of launching one block per straggler sized by a readback.
-_STRAGGLER_BLOCKS_PER_SM = 16
+# The share of B's faces up to which a tree over the kept ones replaces the caller's.
+_CROP_SHARE_WITH_TREE = 1.0 / 16.0
 
 # Ray-origin offset *below* the surface along the inward normal, as a fraction of the query AABB
 # diagonal: without it the cone's own starting triangle is the nearest hit for every ray.
@@ -527,14 +506,13 @@ def mesh_to_mesh_distance(
 
     Two phases. An upper bound comes first -- the smallest distance from a *sample* of points on
     ``A``'s faces to ``B``, which is a real distance between the surfaces and therefore an upper
-    bound on their minimum. Then every face of ``A`` queries a BVH over ``B``'s faces with its own
-    bounding box grown by that bound, and each candidate pair gets the exact triangle-triangle
-    distance. The bound is what makes the broad phase sound rather than heuristic: the true minimum
-    is at most the bound, so the pair achieving it has boxes within that distance and cannot be
-    culled -- and that argument needs an upper bound rather than a *tight* one, which is why
-    sampling is sound and why supplying your own coarse ``upper_bound`` is too. The returned
-    distance is exact either way; a looser bound only leaves more candidates for the narrow phase to
-    reject.
+    bound on their minimum. Then every face of ``A`` walks a BVH over ``B``'s faces, leaving every
+    box farther than the smallest distance found so far, and the faces it reaches get the exact
+    triangle-triangle distance. The bound is what makes the walk sound rather than heuristic: the
+    true minimum is at most the bound, so the pair achieving it has boxes within that distance and
+    cannot be culled -- and that argument needs an upper bound rather than a *tight* one, which is
+    why sampling is sound and why supplying your own coarse ``upper_bound`` is too. The returned
+    distance is exact either way; a looser bound only leaves more pairs to reject.
 
     Parameters
     ----------
@@ -620,176 +598,105 @@ def mesh_to_mesh_distance(
     if n_faces_a == 0 or n_faces_b == 0:
         return math.inf, -1, -1
 
-    # One structure over B, shared by both phases. It is bound to a name for the whole call because
-    # the kernels read its BVH by id through ``wp.mesh_get_bvh``, and a collected ``wp.Mesh`` would
-    # leave them a dangling id.
+    index_a = index_b = None
+    crop_from = _CROP_FROM_FACES if mesh_b is None else _CROP_FROM_FACES_WITH_TREE
+    if n_faces_a + n_faces_b >= crop_from:
+        # Only faces within the bound of the other mesh's box can achieve the answer, so two large
+        # meshes are cut down to those before a tree is built or a face walked. The corner samples
+        # give the bound when the caller has none; the readback sizes nothing, it is the margin.
+        margin = upper_bound
+        if margin is None:
+            bounds = _launch.full(2, math.inf, dtype=wp.float32, device=device)
+            _launch_corner_gap(
+                vertices_a,
+                faces_a,
+                max(1, n_faces_a // _SEED_SAMPLE_TARGET),
+                vertices_b,
+                faces_b,
+                max(1, n_faces_b // _SEED_SAMPLE_TARGET),
+                bounds,
+            )
+            margin = math.sqrt(float(read_scalar(bounds, index=int(kernel_proximity.SEED_SQ_SLOT))))
+        crop = crop_to_overlap(
+            vertices_a,
+            faces_a,
+            vertices_b,
+            faces_b,
+            margin=margin * (1.0 + 1e-4),
+            target_share=CROP_SHARE if mesh_b is None else _CROP_SHARE_WITH_TREE,
+        )
+        # ``None`` is a caller's bound below the answer: the walk's to report.
+        if crop is not None:
+            (faces_a, index_a), (faces_b, index_b) = crop
+            n_faces_a = faces_a.size // 3
+            n_faces_b = faces_b.size // 3
+            if index_b is not None:
+                mesh_b = None
+
+    # One tree over B for both phases, bound to a name for the whole call: the kernels take its id.
     if mesh_b is None:
         require_nonempty_mesh(faces_b, "mesh_to_mesh_distance")
         mesh_b = wp.Mesh(points=vertices_b, indices=faces_b)
 
-    # The per-face AABBs stay: the kernel's box-gap prune reads them, so they are not merely the
-    # input to a build. There is no second acceleration structure built over them -- the kernels
-    # read the ``wp.Mesh`` built above's own BVH directly with ``wp.mesh_get_bvh``.
-    lower, upper = _launch.carve(wp.vec3, [n_faces_b, n_faces_b], device)
-    # The walk's three running scalars in one buffer (``kernels.proximity.*_SLOT``): the published
-    # prune limit, the corner seed and the upper bound that grows every face's query box.
+    # The walk's limit and the seed that caps the sampled queries (``kernels.proximity.*_SLOT``).
     if upper_bound is None:
         # The smallest distance from a *sample* of A's surface to B is a real distance between the
-        # surfaces, so it bounds the answer from above; it is what lets the broad phase cull at
-        # all. A subsample because a minimum over a subset is still an upper bound and this query
-        # can otherwise dominate the call on a large mesh -- see ``_BOUND_SAMPLE_TARGET``; face
-        # corners rather than vertices, because a vertex no face references is not a point of A's
-        # surface and would bound nothing. The bound and the prune limit it seeds are written on
-        # the device, so the walk below is issued behind them with no readback.
-        sample_stride = min(max(1, n_faces_a // _BOUND_SAMPLE_TARGET), _BOUND_SAMPLE_MAX_STRIDE)
+        # surfaces, so it bounds the answer from above. A subsample because a minimum over a subset
+        # is still an upper bound and this query can otherwise dominate the call on a large mesh --
+        # see ``_BOUND_SAMPLE_TARGET``; face corners rather than vertices, because a vertex no face
+        # references is not a point of A's surface and would bound nothing. The limit is written on
+        # the device, so the walk below is issued behind it with no readback.
+        sample_stride = max(1, n_faces_a // _BOUND_SAMPLE_TARGET)
         n_samples = (n_faces_a + sample_stride - 1) // sample_stride
         # Unbounded, a closest-point query from a point far from B walks most of B's BVH. So the
         # queries are capped by a cheap, loose upper bound first -- the closest pair between two
         # small corner samples, brute force -- and a point farther than it is a miss that stops at
         # the top of the tree. See ``_SEED_SAMPLE_TARGET``.
-        seed_step = max(1, n_samples // _SEED_SAMPLE_TARGET)
-        target_stride = max(1, n_faces_b // _SEED_SAMPLE_TARGET)
-        bounds = _launch.full(3, math.inf, dtype=wp.float32, device=device)
-        _launch.launch(
-            kernel_proximity.sampled_corner_gap_sq,
-            dim=(kernel_proximity.SEED_SLICES, (n_samples + seed_step - 1) // seed_step),
-            inputs=[
-                vertices_a,
-                faces_a,
-                sample_stride * seed_step,
-                vertices_b,
-                faces_b,
-                target_stride,
-                (n_faces_b + target_stride - 1) // target_stride,
-                bounds,
-            ],
-            device=device,
+        bounds = _launch.full(2, math.inf, dtype=wp.float32, device=device)
+        _launch_corner_gap(
+            vertices_a,
+            faces_a,
+            sample_stride * max(1, n_samples // _SEED_SAMPLE_TARGET),
+            vertices_b,
+            faces_b,
+            max(1, n_faces_b // _SEED_SAMPLE_TARGET),
+            bounds,
         )
-        # The same launch writes ``lower`` / ``upper``, B's per-face boxes, from trailing threads.
         _launch.launch(
             kernel_proximity.sampled_corner_distance_min,
-            dim=n_samples + n_faces_b,
-            inputs=[mesh_b.id, vertices_a, faces_a, sample_stride, n_samples, vertices_b, faces_b],
-            outputs=[bounds, lower, upper],
+            dim=n_samples,
+            inputs=[mesh_b.id, vertices_a, faces_a, sample_stride],
+            outputs=[bounds],
             device=device,
         )
     else:
-        # Seeded at the caller's bound, so every thread prunes against it from its first candidate
-        # instead of waiting for some other thread to publish one.
-        #
-        # Seeded at *exactly* ``upper_bound ** 2`` this is wrong: the prune skips a candidate whose
-        # box gap is ``>=`` the limit, so when the bound *is* the answer -- two spheres whose
-        # closest points are vertices -- the very pair achieving it is skipped and the result comes
-        # back ``inf``. The relative bump is what keeps that pair, and it is a relative ``1e-4``
-        # rather than an ulp because a bound from ``mesh_query_point_no_sign`` is itself accurate
-        # to a few times 1e-5; the margin clears that by several times and weakens the prune by
-        # nothing measurable. ``max`` covers touching meshes, where the bound is ``0`` and any
-        # positive limit keeps the exactly-zero-gap pair. The sampled bound above is published
-        # into the limit by the identical rule, on the device (``publish_best_sq``).
+        # Seeded at *exactly* ``upper_bound ** 2`` this is wrong: the walk skips a box whose gap is
+        # ``>=`` the limit, so when the bound *is* the answer -- two spheres whose closest points
+        # are vertices -- the very pair achieving it is skipped and the result comes back ``inf``.
+        # The relative bump is what keeps that pair, ``1e-4`` rather than an ulp because a bound
+        # from ``mesh_query_point_no_sign`` is itself accurate to a few times 1e-5. ``max`` covers
+        # touching meshes, where the bound is ``0`` and any positive limit keeps the
+        # exactly-zero-gap pair. The sampled bound above is published into the limit by the same
+        # rule, on the device (``publish_best_sq``).
         bounds = _launch.array(
             np.array(
-                [
-                    max(upper_bound * upper_bound * (1.0 + 1e-4), _MIN_POSITIVE_FLOAT32),
-                    math.inf,
-                    upper_bound,
-                ],
+                [max(upper_bound * upper_bound * (1.0 + 1e-4), _MIN_POSITIVE_FLOAT32), math.inf],
                 dtype=np.float32,
             ),
             dtype=wp.float32,
             device=device,
         )
 
-        # The per-face boxes, which the sampled bound's launch writes in the other branch.
-        _launch.launch(
-            kernel_triangles.face_aabb_bounds,
-            dim=n_faces_b,
-            inputs=[vertices_b, faces_b, lower, upper],
-            device=device,
-        )
-
     distance_sq = _launch.empty(n_faces_a, dtype=wp.float32, device=device)
-    # The broad phase is wildly unbalanced -- most query faces return no candidate at all, while a
-    # few carry most of the traversal -- so the walk runs in two passes on CUDA: a thread per face,
-    # capped, then a *block* per face that exceeded the cap. See ``_QUERY_CANDIDATE_CAP``. On the
-    # cpu device ``wp.launch_tiled`` runs one lane per block, so the second pass would be a serial
-    # re-walk; there the cap is disabled and the first pass settles every face instead.
-    tiled = prefers_tiled_reduction(device)
-    candidate_cap = _QUERY_CANDIDATE_CAP if tiled else INT32_MAX
-    witness, overflow = _launch.carve(wp.int32, [n_faces_a, n_faces_a if tiled else 1], device)
-    # ``counter[0]`` and ``counter[2]`` count the faces the thread pass appends to the two ends of
-    # ``overflow``; ``counter[1]`` and ``counter[3]`` are the two tiled passes' work claims.
-    #
-    # On CUDA the same zeroed allocation also holds, after those four, B's BVH leaves
-    # ``wp.tile_bvh_query_aabb`` must not be walked into (``kernels.proximity.TILE_WALK_LEAF_MAX``)
-    # as a node bitset: the thread pass sends a straggler whose box may meet one to the second tiled
-    # pass. A binary tree over ``n_faces_b`` leaves has fewer than ``2 * n_faces_b`` nodes. The
-    # bitset is never read on the cpu device, where no face overflows, so ``counter`` stands in.
-    n_nodes = 2 * n_faces_b if tiled else 0
-    counter = _launch.zeros(4 + (n_nodes + 31) // 32, dtype=wp.int32, device=device)
-    overfull = counter
-    if tiled:
-        overfull = counter[4:]
-        counter = counter[:4]
-        _launch.launch(
-            kernel_proximity.mark_overfull_leaves,
-            dim=n_nodes,
-            inputs=[mesh_b.id, overfull],
-            device=device,
-        )
+    witness = _launch.empty(n_faces_a, dtype=wp.int32, device=device)
+    lanes = _launch.walk_lanes(n_faces_a, device, _launch.WALK_THREADS_NARROW)
     _launch.launch(
-        kernel_proximity.face_to_mesh_distance,
-        dim=n_faces_a,
-        inputs=[
-            vertices_a,
-            faces_a,
-            vertices_b,
-            faces_b,
-            lower,
-            upper,
-            mesh_b.id,
-            overfull,
-            wp.int32(candidate_cap),
-            bounds,
-            distance_sq,
-            witness,
-            counter,
-            overflow,
-        ],
+        kernel_proximity.nearest_face_pairs,
+        dim=n_faces_a * lanes,
+        inputs=[vertices_a, faces_a, vertices_b, faces_b, mesh_b.id, lanes, bounds],
+        outputs=[distance_sq, witness],
         device=device,
     )
-    if tiled:
-        # Persistent blocks that claim stragglers until the counts the thread pass left on the
-        # device run out, so no count is read back to size a launch. The cpu device reports no
-        # multiprocessors, so without the floor of one SM the launch would have no block and every
-        # straggler would keep the thread pass's partial answer; its blocks run one after another,
-        # so one SM's worth claims the whole list.
-        sm_count = max(1, wp.get_device(device).sm_count)
-        straggler_blocks = min(n_faces_a, _STRAGGLER_BLOCKS_PER_SM * sm_count)
-        for kernel in (
-            kernel_proximity.face_to_mesh_distance_tiled,
-            kernel_proximity.face_to_mesh_distance_tiled_overfull,
-        ):
-            _launch.launch_tiled(
-                kernel,
-                dim=straggler_blocks,
-                inputs=[
-                    vertices_a,
-                    faces_a,
-                    vertices_b,
-                    faces_b,
-                    lower,
-                    upper,
-                    mesh_b.id,
-                    counter,
-                    overflow,
-                    bounds,
-                    distance_sq,
-                    witness,
-                    counter,
-                ],
-                device=device,
-                block_dim=_QUERY_TILE_WIDTH,
-            )
     # One launch reduces the packed ``(distance_sq, face_a)`` key -- low half the winning face, high
     # half its squared distance's own float32 bits -- and writes that face's witness beside it, so
     # all three answers come back in one readback.
@@ -806,7 +713,41 @@ def mesh_to_mesh_distance(
     # third is the reduction's ticket).
     key, face_b = (int(value) for value in read_values(result, 0, 2))
     best_distance_sq = np.array([key >> 32], dtype=np.uint32).view(np.float32)[0]
-    return math.sqrt(float(best_distance_sq)), key & 0xFFFFFFFF, face_b
+    face_a = key & 0xFFFFFFFF
+    # Host readbacks: the winning faces' own indices, where the meshes were cropped.
+    if index_a is not None:
+        face_a = int(read_scalar(index_a, index=face_a))
+    if index_b is not None and face_b >= 0:
+        face_b = int(read_scalar(index_b, index=face_b))
+    return math.sqrt(float(best_distance_sq)), face_a, face_b
+
+
+def _launch_corner_gap(
+    vertices_a: wp.array[wp.vec3],
+    faces_a: wp.array[wp.int32],
+    stride_a: int,
+    vertices_b: wp.array[wp.vec3],
+    faces_b: wp.array[wp.int32],
+    stride_b: int,
+    bounds: wp.array[wp.float32],
+) -> None:
+    """Fold the smallest squared distance between two strided corner samples into ``bounds``."""
+    n_faces_a, n_faces_b = faces_a.size // 3, faces_b.size // 3
+    _launch.launch(
+        kernel_proximity.sampled_corner_gap_sq,
+        dim=(kernel_proximity.SEED_SLICES, (n_faces_a + stride_a - 1) // stride_a),
+        inputs=[
+            vertices_a,
+            faces_a,
+            stride_a,
+            vertices_b,
+            faces_b,
+            stride_b,
+            (n_faces_b + stride_b - 1) // stride_b,
+            bounds,
+        ],
+        device=faces_a.device,
+    )
 
 
 def normals_at_closest_faces(

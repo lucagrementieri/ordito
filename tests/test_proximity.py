@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import igl
 import manifold3d as m3
@@ -28,9 +28,10 @@ from scipy.spatial import Delaunay
 
 import ordito as od
 import ordito.typing as odt
-from ordito import _common, _launch
+from ordito import _common
 from ordito.constants import TOLERANCE_MERGE
 from ordito.kernels import proximity as kernel_proximity
+from ordito.kernels.predicates import triangle_triangle_distance_sq, triangles_farther_than
 from tests.conversions import (
     mesh_igl,
     meshlib_scalars_to_numpy,
@@ -801,7 +802,7 @@ def test_mesh_to_mesh_distance_face_a_tie_break_is_the_lowest_index(device: str)
     from the mesh's own faces (which ones touch the closest vertex) and asserts the returned
     ``face_a`` is its minimum, rather than merely asserting it is *some* valid tied face.
 
-    The broad phase publishes a running minimum across query-face threads via ``wp.atomic_min``
+    The walk publishes a running minimum across query-face threads via ``wp.atomic_min``
     so sibling threads can prune against it. Publishing the *exact* value would let a thread
     whose own tied candidate has a box gap equal to that value be pruned by the ``>=`` test
     before it reaches the leaf test -- and which of several tied threads loses that race would
@@ -970,103 +971,55 @@ def test_mesh_to_mesh_distance_matches_manifold3d(device: str, offset: float) ->
     assert math.isclose(distance, gap_m3, rel_tol=0.0, abs_tol=1e-6)
 
 
-def test_mesh_to_mesh_distance_tiled_pass_agrees_with_the_capped_one(
-    device: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.parametrize("offset", [0.0, 100.0], ids=["origin", "off_origin"])
+def test_triangles_farther_than_never_overstates(device: str, offset: float) -> None:
     """
-    Ordito against ordito: the block-cooperative second pass against the thread pass alone.
+    Not a library comparison: the filter is a proof, held against the exact distance it stands for.
 
-    ``mesh_to_mesh_distance`` splits its broad phase in two on CUDA -- a thread per query face,
-    capped at ``_QUERY_CANDIDATE_CAP`` candidates, then a whole block per face that exceeded the
-    cap -- because the traversal is a long tail on a flat floor (98 % of faces return no candidate,
-    0.5 % carry half the work). The oracle for the *value* is
-    ``test_mesh_to_mesh_distance_matches_meshlib_across_regimes`` above, which compares against
-    MeshLib; what this pins is that routing a face through the tiled walk instead of the serial one
-    does not change the answer.
-
-    The cap is driven to ``1`` so that every face with any candidate at all overflows, which is the
-    configuration that exercises the tiled kernel hardest; the reference run raises it past any
-    possible candidate count so the tiled pass never launches. On the cpu device the split is
-    disabled outright (``wp.launch_tiled`` runs one lane per block there) and both runs take the
-    same path, which makes this a no-op rather than a skip -- except under ``--cpu-blocks``, which
-    runs the split there too and is held to the same non-vacuity check (the cpu device reports no
-    multiprocessors, and the straggler launch once sized itself to zero blocks from that).
-
-    The witness ``face_b`` is deliberately **not** compared: the two walks tie-break differently and
-    the ties are real, which the function's own note measures.
+    ``triangles_farther_than`` skips the ``float64`` distance of ``mesh_to_mesh_distance``'s
+    candidates, so claiming a pair farther apart than it is loses the answer. Random pairs with
+    triangle sizes from 1e-3 to 1, gaps from 1e-5 of that to a hundred times it and one in three
+    triangles a needle, near the origin and far from it: no pair is certified past its own exact
+    distance, or past anything a rounding under it. Non-vacuity: at half the distance most of the
+    disjoint pairs are, which a filter that always answered "no" would fail.
     """
-    sphere_tm = tm.creation.icosphere(subdivisions=3, radius=1.0)
-    shifted_tm = tm.creation.icosphere(subdivisions=3, radius=1.0)
-    shifted_tm.apply_translation([2.05, 0.3, 0.0])
-    a_vertices_wp, a_faces_wp = _upload(sphere_tm, device)
-    b_vertices_wp, b_faces_wp = _upload(shifted_tm, device)
-    tiled_launches = []
-    tiled_kernel = kernel_proximity.face_to_mesh_distance_tiled
+    rng = np.random.default_rng(0)
+    n = 20_000
+    size = 10.0 ** rng.uniform(-3.0, 0.0, size=(n, 1, 1))
+    triangles = rng.normal(size=(n, 6, 3))
+    triangles[::3, 1] = triangles[::3, 0] + 1e-3 * triangles[::3, 1]
+    gap = 10.0 ** rng.uniform(-5.0, 2.0, size=(n, 1)) + rng.uniform(0.0, 3.0, size=(n, 1))
+    direction = rng.normal(size=(n, 3))
+    direction /= np.linalg.norm(direction, axis=1, keepdims=True)
+    triangles[:, 3:] += (gap * direction)[:, None, :]
+    corners_np = (triangles * size + offset).astype(np.float32)
+    corners = [wp.array(corners_np[:, k], dtype=wp.vec3, device=device) for k in range(6)]
+    distance_sq = wp.empty(n, dtype=wp.float32, device=device)
+    wp.map(triangle_triangle_distance_sq, *corners, out=distance_sq)
+    distance_sq_np = distance_sq.numpy()
 
-    def counting(real_launch_tiled: Callable[..., object]):
-        def counting_launch_tiled(*args: object, **kwargs: object):
-            # Keyed on the kernel, not on the call: ``od.reduce.min`` derives this function's
-            # upper bound through a tiled launch of its own, so counting every ``launch_tiled``
-            # would make the non-vacuity assertion below pass with the split disabled --
-            # measured, it did.
-            if kwargs.get("kernel", args[0] if args else None) is tiled_kernel:
-                tiled_launches.append(kwargs.get("dim", None))
-            return real_launch_tiled(*args, **kwargs)
+    def certified_at(scale_sq: float) -> np.ndarray:
+        limit = wp.array(distance_sq_np * scale_sq, dtype=wp.float32, device=device)
+        certified = wp.empty(n, dtype=wp.bool, device=device)
+        wp.map(triangles_farther_than, *corners, limit, out=certified)
+        return certified.numpy()
 
-        return counting_launch_tiled
-
-    # The wrapper launches through ``ordito._launch``, whose CPU path falls back to
-    # ``wp.launch_tiled``; wrap both, the cached one only when it is reached directly.
-    with monkeypatch.context() as patch:
-        patch.setattr(od.proximity, "_QUERY_CANDIDATE_CAP", 1)
-        patch.setattr(_launch, "launch_tiled", counting(_launch.launch_tiled))
-        patch.setattr(wp, "launch_tiled", counting(wp.launch_tiled))
-        split = od.proximity.mesh_to_mesh_distance(
-            a_vertices_wp, a_faces_wp, b_vertices_wp, b_faces_wp
-        )
-    with monkeypatch.context() as patch:
-        patch.setattr(od.proximity, "_QUERY_CANDIDATE_CAP", 1 << 30)
-        whole = od.proximity.mesh_to_mesh_distance(
-            a_vertices_wp, a_faces_wp, b_vertices_wp, b_faces_wp
-        )
-
-    if wp.get_device(device).is_cuda or wp.config.enable_cpu_blocks:
-        # Non-vacuity: without this the test passes when the tiled pass never runs at all.
-        assert tiled_launches, "a cap of 1 must reach the tiled pass at all"
-        assert tiled_launches[0], "the tiled pass must be handed a non-empty overflow list"
-    assert np.isclose(split[0], whole[0], rtol=1e-6, atol=1e-9)
-    assert split[1] == whole[1]
-    assert split[0] > 0.0
+    apart_np = distance_sq_np > 0.0
+    assert 0.3 < apart_np.mean() < 1.0
+    assert not certified_at(1.0).any()
+    assert not certified_at(1.0 - 1e-7).any()
+    assert certified_at(0.25)[apart_np].mean() > 0.9
 
 
 @pytest.mark.parametrize("side", [8, 16, 32])
-def test_mesh_to_mesh_distance_when_every_face_overflows_the_cap(device: str, side: int) -> None:
+def test_mesh_to_mesh_distance_between_parallel_sheets(device: str, side: int) -> None:
     """
     Not a library comparison: the answer is exact by construction, and it used to be ``inf``.
 
     Two flat unit sheets, one lifted 0.3 in ``z``, so every closest pair is exactly 0.300000 and no
-    reference is needed to know it. What the fixture is *for* is the second pass: a query face's
-    box grown by the 0.3 bound covers a large disc of the other sheet, so from ``side = 16``
-    (512 faces) **every** face overflows ``_QUERY_CANDIDATE_CAP`` and every face is re-walked --
-    the configuration the scan meshes never reach, where only 0.02-0.5 % of faces overflow.
-
-    What it pins is the second pass's **publish rule**: it must keep the better of its own answer
-    and the grid pass's, not overwrite. Its prune drops a candidate whose box gap is ``>=`` the
-    running global minimum, and that minimum is by then the answer itself -- published by this very
-    face moments earlier -- so an overwriting re-walk prunes the winning pair, returns ``inf``, and
-    replaces 0.3 with it. The cpu device runs no second pass at all (the cap is disabled there), so
-    it answered correctly throughout and is the arm that named the bug.
-
-    Parametrized across the transition on purpose. Mutation-probed: restoring the overwrite fails
-    ``side = 16`` and ``32`` and **passes** ``side = 8``, which overflows nothing -- so a regression
-    here reads as a size-dependent failure, and a fixture that stopped saturating the pass would
-    stop testing anything.
-
-    It does **not** cover the other defect this pair of sheets was found alongside --
-    ``wp.tile_bvh_query_aabb`` overrunning its shared result buffer -- since a regular grid's BVH
-    has no leaf of more than four faces;
-    [`test_mesh_to_mesh_distance_on_a_bvh_leaf_past_the_tile_walk_buffer`][tests.test_proximity.test_mesh_to_mesh_distance_on_a_bvh_leaf_past_the_tile_walk_buffer]
-    does.
+    reference is needed to know it. Every face of one achieves the minimum, so every one races to
+    publish the limit the others prune against: a limit published exactly, or a sampled bound a
+    rounding under the answer, prunes the winning pairs and leaves ``inf``.
     """
     positions = np.linspace(0.0, 1.0, side + 1)
     grid_x, grid_y = np.meshgrid(positions, positions, indexing="ij")
@@ -1098,26 +1051,17 @@ def test_mesh_to_mesh_distance_when_every_face_overflows_the_cap(device: str, si
     assert face_b >= 0
 
 
-def test_mesh_to_mesh_distance_on_a_bvh_leaf_past_the_tile_walk_buffer(
-    device: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_mesh_to_mesh_distance_on_a_deep_bvh_with_a_crowded_leaf(device: str) -> None:
     """
     Not a library comparison: the answer is a point-to-plane distance, exact by construction.
 
-    Mesh B is built so that its BVH holds one leaf of 511 faces, which ``wp.tile_bvh_query_aabb``
-    cannot walk (``kernels.proximity.TILE_WALK_LEAF_MAX``): every Warp BVH builder makes a node at
-    depth 32 a leaf whatever its size, and these faces' centres put a row of 512 tiny triangles
-    in one Morton cell (one key) at the end of a 30-step chain -- one triangle in each cell whose
-    index has a single bit set, plus one in the far corner cell to fix the normalisation -- so the
-    row's node sits at that depth. Mesh A is one large triangle tilted over the row, so its query
-    box meets all 512 (it overflows the thread pass's cap) and the closest pair is unique: the
-    row's last triangle, which is last in the leaf too.
-
-    Before the fix this faulted with CUDA error 700 (the builtin's round appended 511 indices to a
-    160-entry shared buffer and read past it), and a smaller overrun would have dropped the faces
-    past the buffer -- the winner among them. The cpu device runs no tiled pass, so it pins the
-    value on its own; on CUDA the routing to the cooperative walk is asserted as well, so the test
-    cannot pass by the straggler going elsewhere.
+    Mesh B is built so that its BVH is as deep as one gets and holds one leaf of 511 faces: every
+    Warp BVH builder makes a node at depth 32 a leaf whatever its size, and these faces' centres put
+    a row of 512 tiny triangles in one Morton cell (one key) at the end of a 30-step chain -- one
+    triangle in each cell whose index has a single bit set, plus one in the far corner cell to fix
+    the normalisation -- so the row's node sits at that depth. The walk's 32-entry stack has to hold
+    a branch a level, and its leaf loop every face of the row. Mesh A is one large triangle tilted
+    over the row, so the closest pair is unique: the row's last triangle, last in the leaf too.
     """
     chain = [(np.eye(3)[axis] * 2**bit + 0.5) for bit in range(10) for axis in range(3)] + [
         np.full(3, 1023.5)
@@ -1137,20 +1081,6 @@ def test_mesh_to_mesh_distance_on_a_bvh_leaf_past_the_tile_walk_buffer(
     winner = len(chain) + int(np.argmin(gaps_np)) // 3
     assert winner == len(chain) + len(row) - 1
 
-    overfull_counters: list[wp.array[wp.int32]] = []
-    overfull_kernel = kernel_proximity.face_to_mesh_distance_tiled_overfull
-
-    def capturing(real_launch_tiled: Callable[..., object]):
-        def capturing_launch_tiled(*args: object, **kwargs: object):
-            if kwargs.get("kernel", args[0] if args else None) is overfull_kernel:
-                inputs = cast("list[object]", kwargs["inputs"])
-                overfull_counters.append(cast("wp.array[wp.int32]", inputs[7]))
-            return real_launch_tiled(*args, **kwargs)
-
-        return capturing_launch_tiled
-
-    monkeypatch.setattr(_launch, "launch_tiled", capturing(_launch.launch_tiled))
-    monkeypatch.setattr(wp, "launch_tiled", capturing(wp.launch_tiled))
     tilted_vertices_wp, tilted_faces_wp = numpy_to_warp(
         tilted_np, np.arange(3, dtype=np.int32), device
     )
@@ -1158,13 +1088,52 @@ def test_mesh_to_mesh_distance_on_a_bvh_leaf_past_the_tile_walk_buffer(
     distance, face_a, face_b = od.proximity.mesh_to_mesh_distance(
         tilted_vertices_wp, tilted_faces_wp, vertices_wp, faces_wp
     )
-    if wp.get_device(device).is_cuda:
-        # The single query face went to the cooperative walk's list (``counter[2]``).
-        assert overfull_counters, "the overfull pass must launch on CUDA"
-        assert overfull_counters[0].numpy()[2] == 1
     assert np.isclose(distance, gaps_np.min(), rtol=1e-5, atol=0.0)
     assert face_a == 0
     assert face_b == winner
+
+
+@pytest.mark.parametrize("prebuilt", [False, True], ids=["arrays", "prebuilt"])
+@pytest.mark.parametrize("shift", [0.7, 1.3], ids=["crossing", "apart"])
+def test_mesh_to_mesh_distance_of_cropped_meshes_matches(
+    device: str, shift: float, prebuilt: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: cropping two large meshes to their overlap leaves the answer alone.
+
+    The library comparisons run below the size at which the faces far from the other mesh's box are
+    dropped, so here that size is lowered to zero. The kept faces are renumbered, so ``face_a`` is
+    what a lost index map would change. Where the meshes cross, ``face_a`` is also held against the
+    lowest face [`collision_masks`][ordito.intersection.collision_masks] flags.
+    """
+    first_tm = tm.creation.icosphere(subdivisions=4, radius=1.0)
+    first_tm.apply_transform(tm.transformations.rotation_matrix(0.3, [1.0, 2.0, 3.0]))
+    second_tm = first_tm.copy()
+    second_tm.apply_transform(tm.transformations.rotation_matrix(0.5, [3.0, 1.0, 2.0]))
+    second_tm.apply_translation([2.0 * shift, 0.0, 0.0])
+    arrays = (*_upload(first_tm, device), *_upload(second_tm, device))
+    mesh_b = wp.Mesh(points=arrays[2], indices=arrays[3]) if prebuilt else None
+    whole = od.proximity.mesh_to_mesh_distance(*arrays, mesh_b=mesh_b)
+    assert (whole[0] == 0.0) == (shift < 1.0)
+    if shift < 1.0:
+        mask_a, _mask_b = od.intersection.collision_masks(*arrays)
+        assert whole[1] == int(np.flatnonzero(mask_a.numpy())[0]) > 0
+
+    kept: list[int] = []
+    crop_to_overlap = _common.crop_to_overlap
+
+    def recorded(*args: Any, **kwargs: Any) -> Any:
+        crop = crop_to_overlap(*args, **kwargs)
+        assert crop is not None
+        kept.append(crop[0][0].size // 3)
+        return crop
+
+    monkeypatch.setattr(od.proximity, "_CROP_FROM_FACES", 0)
+    monkeypatch.setattr(od.proximity, "_CROP_FROM_FACES_WITH_TREE", 0)
+    monkeypatch.setattr(od.proximity, "crop_to_overlap", recorded)
+    cropped = od.proximity.mesh_to_mesh_distance(*arrays, mesh_b=mesh_b)
+    assert cropped[:2] == whole[:2]
+    assert kept[0] < 0.75 * len(first_tm.faces)
 
 
 def test_mesh_to_mesh_distance_upper_bound_and_edge_cases(device: str) -> None:
