@@ -424,18 +424,21 @@ EIGSH_GUARD_DIVISOR = 4
 # its first nonzero one), so the fraction keeps the factor's condition number near its inverse,
 # well inside ``float64``, while the move stays far below any wanted eigenvalue.
 _EIGSH_SHIFT = 1e-10
-# A new search direction is dropped when projecting out the current block leaves less than this
-# fraction of its squared ``M``-norm: it was already in the block's span.
-_EIGSH_DROP = 1e-16
-# The orthonormalization drops the directions whose scaled Gram eigenvalue falls below this
-# fraction of the largest (Stathopoulos and Wu's SVQB), and repeats once, projection included, when
-# the kept part's condition number exceeds ``_EIGSH_REORTHOGONALIZE``.
-_EIGSH_RANK = 1e-12
-_EIGSH_REORTHOGONALIZE = 1e4
-# A Gram product splits its rows into chunks so that the launch holds about this many threads, a
-# chunk never shorter than ``_EIGSH_GRAM_MIN_ROWS`` rows.
-_EIGSH_GRAM_THREADS = 1 << 17
-_EIGSH_GRAM_MIN_ROWS = 256
+# The projected eigenproblem's basis is scaled to a unit ``M``-Gram diagonal and orthonormalized on
+# the host by a Cholesky factor whose squared pivots must all exceed ``_EIGSH_CHOLESKY_PIVOT``.
+# Where one does not, the directions beside the block are first replaced by orthonormal
+# combinations, dropping those with under ``_EIGSH_COMPLEMENT_RANK`` of a unit vector's square left,
+# and the Gram is formed again (Stathopoulos and Wu's SVQB, whose drop by ``_EIGSH_RANK`` of the
+# largest eigenvalue is still the last resort). Without that second pass 50 pairs of a 40 k-vertex
+# icosphere stalled at a residual of 1e-5, its null mode taking the Gram's rounding.
+_EIGSH_CHOLESKY_PIVOT = 1e-6
+_EIGSH_COMPLEMENT_RANK = 1e-12
+_EIGSH_RANK = 1e-10
+# A dense product splits its ``n`` rows into chunks so that the launch holds about this many
+# threads, and into at most ``2 sqrt(n)``: one thread adds a sum's chunks up, at about a quarter of
+# what a chunk's row costs. Swept over 2**12 to 2**16 and one to four times ``sqrt(n)`` on 18 k to
+# 164 k rows, 1 to 20 pairs.
+_EIGSH_GRAM_THREADS = 1 << 15
 # Seeds of the start block and of the probe each eigenvector's sign is fixed against.
 _EIGSH_SEED = 20261126
 
@@ -7906,13 +7909,13 @@ def eigsh(
     -----
     The iteration is LOBPCG (Knyazev 2001) preconditioned by the exact shift-invert operator
     ``(A - tau M)^-1``, factored once by [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] with
-    ``tau`` a hair beyond ``sigma``. Each iteration solves for the whole block at once, makes the
-    new directions ``M``-orthonormal against the block and each other (two Gram-Schmidt passes,
-    then Stathopoulos and Wu's SVQB, which drops the directions the block already spans), and takes
-    the Rayleigh-Ritz pairs of ``A`` and ``M`` over that subspace. The factor only steers the
-    search, so the pairs are exact to ``tol`` whatever the factor's rounding. The dense products
-    over ``n`` run on the device in a fixed order; the small projected eigenproblems run on the
-    host.
+    ``tau`` a hair beyond ``sigma``. Each iteration solves for the residuals of the pairs that
+    have not met ``tol`` yet, projects the block out of the answers, and takes the Rayleigh-Ritz
+    pairs of ``A`` and ``M`` over the block, these new directions and the previous update. Where
+    the three are close to dependent the directions are made ``M``-orthonormal first (Stathopoulos
+    and Wu's SVQB, which drops those the block already spans). The factor only steers the search, so
+    the pairs are exact to ``tol`` whatever the factor's rounding. The dense products over ``n`` run
+    on the device in a fixed order; the small projected eigenproblems run on the host.
 
     Examples
     --------
@@ -8016,17 +8019,25 @@ class _BlockEigensolver:
     """
     LOBPCG over a block of ``p`` vectors, preconditioned by a shift-invert factorization.
 
-    ``basis`` holds the search subspace ``[X; D]``: the block ``X`` in rows ``[0, p)``, then the
-    new directions -- the preconditioned residuals ``T R`` in ``[p, 2p)``, the previous update
-    ``P`` in ``[2p, 3p)`` -- until they are orthonormalized into ``[p, p + q)``. ``aux`` holds
-    ``M X`` and then the next ``X``; ``scratch`` every other intermediate block. The block is kept
-    ``M``-orthonormal, its vectors Ritz vectors in order of distance from ``sigma``, so the ``k``
-    wanted pairs are its first ``k`` rows.
+    ``basis`` holds the search subspace: the block ``X`` in rows ``[0, p)``, the preconditioned
+    residuals ``W = T R`` of the pairs not converged yet from row ``p``, and the previous update
+    ``P`` from row ``2p``, of which those pairs' vectors take part. ``images`` holds ``A`` times
+    each in the same rows, until the next ``X`` and ``P`` are written over them and the two buffers
+    change places. The pencil's two Gram matrices over the whole subspace are formed in one pass
+    and its Ritz problem solved on the host, so nothing is orthonormalized on the device; the
+    block's vectors are Ritz vectors in order of distance from ``sigma``, so the ``k`` wanted pairs
+    are its first ``k`` rows.
 
     The preconditioner is applied to the residual ``R = A X - M X Theta``, never to ``X``: the two
     span the same space with ``X`` beside them, but ``T`` multiplies an eigenvector at the shift by
     the inverse of the shift's tiny distance from it, so ``T X`` buries every other direction under
     that one's rounding, where a residual has almost no component along a converged eigenvector.
+
+    Declined (2026-12-28): a block Krylov basis kept whole, 8 vectors a step and one Ritz problem
+    at the end. It needs 16 steps of 8 solves on a graded mesh against 14 of up to 28 here, but in
+    a NumPy prototype it stalled at a residual of 1e-6 once a direction the null mode dominates
+    was dropped, and did not converge in 60 steps on an icosphere, whose eigenvalues repeat more
+    often than a small block holds.
     """
 
     def __init__(
@@ -8044,276 +8055,383 @@ class _BlockEigensolver:
         self._factor = factor
         self._k = k
         self._sigma = sigma
-        self._p = min(n, k + max(EIGSH_GUARD_MIN, k // EIGSH_GUARD_DIVISOR))
-        self._previous = 0
-        self._basis: odt.ArrayNd = odt.empty_2d((3 * self._p, n), wp.float64, device=device)
-        self._scratch: odt.ArrayNd = odt.empty_2d((3 * self._p, n), wp.float64, device=device)
-        self._aux: odt.ArrayNd = odt.empty_2d((self._p, n), wp.float64, device=device)
-        self._probe: odt.ArrayNd = odt.empty_2d((1, n), wp.float64, device=device)
+        self._p = p = min(n, k + max(EIGSH_GUARD_MIN, k // EIGSH_GUARD_DIVISOR))
+        self._basis: odt.ArrayNd = odt.empty_2d((3 * p, n), wp.float64, device=device)
+        self._images: odt.ArrayNd = odt.empty_2d((3 * p, n), wp.float64, device=device)
+        self._has_update = False
         _launch.launch(
             kernel_linalg.random_block,
-            dim=(1, n),
-            inputs=[wp.int32(_EIGSH_SEED + 1)],
-            outputs=[self._probe],
+            dim=(p, n),
+            inputs=[wp.int32(_EIGSH_SEED)],
+            outputs=[self._basis],
             device=device,
         )
-        self._values = self._start()
-
-    def _start(self) -> npt.NDArray[np.float64]:
-        """Fill the block with the Ritz vectors of a random subspace; their Ritz values."""
-        p = self._p
-        block = _rows(self._basis, 0, p)
-        _launch.launch(
-            kernel_linalg.random_block,
-            dim=block.shape,
-            inputs=[wp.int32(_EIGSH_SEED)],
-            outputs=[block],
-            device=block.device,
-        )
-        _diagonal_block_product(self._mass, block, self._aux)
-        # Read back: the orthonormalizing combination is an eigendecomposition on the host.
-        gram = read_array(_block_gram(block, self._aux))
-        combination, _ = _svqb(gram, np.diag(gram))
-        if combination.shape[1] < self._k:
+        block = np.arange(p, dtype=np.int32)
+        self._apply_matrix(block)
+        self._values = self._rayleigh_ritz(block, np.zeros(0, dtype=np.int32))
+        if self._p < k:
             raise RuntimeError("eigsh: the random start block is rank deficient")
-        self._p = p = combination.shape[1]
-        _block_combination(block, combination, _rows(self._scratch, 0, p))
-        wp.copy(_rows(self._basis, 0, p), _rows(self._scratch, 0, p))
-        return self._rayleigh_ritz(p)
 
     def iterate(self, tol: float, maxiter: int) -> bool:
         """Run LOBPCG steps until the ``k`` wanted pairs pass ``tol``; whether they did."""
         for _ in range(maxiter):
-            if self._residuals_pass(tol):
+            active = self._unconverged(tol)
+            if active.size == 0:
                 return True
-            # Precondition the residuals and orthonormalize them and ``P`` against the block,
-            # leaving the search subspace in ``basis[: p + previous]``, ``previous`` its new
-            # directions.
-            p = self._p
-            self._factor.solve(
-                _rows(self._scratch, 2 * p, 3 * p), _rows(self._basis, p, 2 * p), refine=False
-            )
-            self._previous = self._orthonormalize_directions(p + self._previous)
-            self._values = self._rayleigh_ritz(self._p + self._previous)
-        return self._residuals_pass(tol)
+            directions = self._new_directions(active)
+            self._apply_matrix(directions)
+            block = np.arange(self._p, dtype=np.int32)
+            self._values = self._rayleigh_ritz(block, directions)
+        return self._unconverged(tol).size == 0
 
-    def _residuals_pass(self, tol: float) -> bool:
+    def _unconverged(self, tol: float) -> npt.NDArray[np.int32]:
         """
-        Form ``M X`` (into ``aux``) and the residuals ``R`` (into ``scratch[2p : 3p]``).
+        Form ``A X`` and list the block's pairs whose residual does not pass ``tol``.
 
-        Returns whether the ``k`` wanted ones pass ``tol``, measured against the largest
+        Empty once the ``k`` wanted ones do. Each is measured against the largest
         ``||A x|| + |theta| ||M x||`` of the whole block: the guard vectors past the wanted ones
         keep that scale the operator's own when every wanted eigenvalue is zero (one constant mode
         a component), where the wanted pairs' own scale is rounding.
         """
-        p, k = self._p, self._k
-        block = _rows(self._basis, 0, p)
-        stacked = _rows(self._scratch, 0, 3 * p)
-        _csr_block_product(self._matrix, block, _rows(self._scratch, 0, p))
-        _diagonal_block_product(self._mass, block, _rows(self._scratch, p, 2 * p))
-        wp.copy(self._aux, _rows(self._scratch, p, 2 * p))
-        residual = np.vstack([np.eye(p), -np.diag(self._values)])
-        _block_combination(
-            _rows(self._scratch, 0, 2 * p), residual, _rows(self._scratch, 2 * p, 3 * p)
+        p = self._p
+        device = self._mass.device
+        self._apply_matrix(np.arange(p, dtype=np.int32))
+        rows_per_chunk, chunks = _gram_chunks(self._mass.size, p)
+        partials = odt.empty_2d((chunks, p), wp.vec3d, device=device)
+        _launch.launch(
+            kernel_linalg.ritz_residual_norm_partials,
+            dim=(chunks, p),
+            inputs=[*self._ritz_pairs(), wp.int32(rows_per_chunk)],
+            outputs=[partials],
+            device=device,
+        )
+        norms = _launch.empty(p, dtype=wp.vec3d, device=device)
+        _launch.launch(
+            kernel_linalg.sum_norm_chunks, dim=p, inputs=[partials], outputs=[norms], device=device
         )
         # Read back: the stopping test is a host decision.
-        norms = read_array(_block_gram(stacked, stacked, diagonal=True))[:, 0]
-        norms = np.sqrt(np.maximum(norms, 0.0))
-        image, weighted, error = norms[:p], norms[p : 2 * p], norms[2 * p : 2 * p + k]
+        image, weighted, error = np.sqrt(read_array(norms)).T
         scale = float(np.max(image + np.abs(self._values) * weighted))
-        return bool(np.all(error <= tol * scale))
+        # Spelled as the negation of "passes", so a ``NaN`` residual counts as unconverged.
+        unconverged = ~(error <= tol * scale)
+        if not unconverged[: self._k].any():
+            return np.zeros(0, dtype=np.int32)
+        return np.flatnonzero(unconverged).astype(np.int32)
 
-    def _orthonormalize_directions(self, count: int) -> int:
-        """
-        Make ``basis[p : p + count]`` ``M``-orthonormal against the block and itself, in place.
+    def _ritz_pairs(self) -> list[object]:
+        """Return ``A X``, ``X``, the mass and the Ritz values, the residual kernels' inputs."""
+        values = _launch.array(self._values, dtype=wp.float64, device=self._mass.device)
+        return [self._images, self._basis, self._mass, values]
 
-        Returns how many directions are kept, rows ``[p, p + kept)``.
+    def _new_directions(self, active: npt.NDArray[np.int32]) -> npt.NDArray[np.int32]:
         """
-        p = self._p
-        block = _rows(self._basis, 0, p)
-        directions = _rows(self._basis, p, p + count)
-        scratch = _rows(self._scratch, 0, count)
-        _diagonal_block_product(self._mass, directions, scratch)
-        norms = _block_gram(directions, scratch, diagonal=True)
-        for attempt in range(2):
-            for _ in range(2):
-                weights = _block_gram(self._aux, directions)
-                # ``scratch = directions - weights^T block``.
-                _launch.launch(
-                    kernel_linalg.subtract_block_projection,
-                    dim=scratch.shape,
-                    inputs=[directions, block, weights],
-                    outputs=[scratch],
-                    device=scratch.device,
-                )
-                wp.copy(directions, scratch)
-            _diagonal_block_product(self._mass, directions, scratch)
-            # Read back: SVQB's eigendecomposition runs on the host, as does the test of how much
-            # of each direction survived the projection.
-            gram = read_array(_block_gram(directions, scratch))
-            before = read_array(norms)[:, 0] if attempt == 0 else np.ones(count)
-            combination, condition = _svqb(gram, before)
-            count = combination.shape[1]
-            if count == 0:
-                return 0
-            _block_combination(directions, combination, _rows(self._scratch, 0, count))
-            directions = _rows(self._basis, p, p + count)
-            scratch = _rows(self._scratch, 0, count)
-            wp.copy(directions, scratch)
-            if condition <= _EIGSH_REORTHOGONALIZE:
-                break
-            # The second pass projects against the block again: ``M X`` is ``aux`` still.
-        return count
+        Precondition the ``active`` pairs' residuals and project the block out of them.
 
-    def _rayleigh_ritz(self, m: int) -> npt.NDArray[np.float64]:
+        Returns the basis rows the search subspace adds to the block: these, and the same pairs'
+        previous updates.
         """
-        Replace the block by the ``p`` Ritz vectors of ``basis[:m]`` nearest ``sigma``.
+        p, count = self._p, active.size
+        n = self._mass.size
+        device = self._mass.device
+        residuals = odt.as_dense(self._images[p : p + count])
+        _launch.launch(
+            kernel_linalg.ritz_residuals,
+            dim=(count, n),
+            inputs=[*self._ritz_pairs(), _launch.array(active, dtype=wp.int32, device=device)],
+            outputs=[residuals],
+            device=device,
+        )
+        # Solved at the block's full width, the spare columns stale: one width is one recorded solve
+        # to replay, where a width of its own each round launched every level again.
+        self._factor.solve(
+            odt.as_dense(self._images[p : 2 * p]),
+            odt.as_dense(self._basis[p : 2 * p]),
+            refine=False,
+        )
+        block_rows, _ = _tiled_rows(np.arange(p, dtype=np.int32), device)
+        rows = np.arange(p, p + count, dtype=np.int32)
+        weights = _weighted_gram(self._basis, block_rows, self._basis, rows, self._mass)
+        _launch.launch(
+            kernel_linalg.subtract_block_projection,
+            dim=(int(weights.shape[1]), n),
+            inputs=[block_rows, weights, wp.int32(p), wp.int32(count), self._basis],
+            device=device,
+        )
+        return np.concatenate([rows, 2 * p + active]) if self._has_update else rows
 
-        ``P``, the part of the update outside the old block, goes to ``basis[2p : 3p]``. Returns
-        the Ritz values, in order of distance from ``sigma``.
+    def _apply_matrix(self, rows: npt.NDArray[np.int32]) -> None:
+        """Write ``A`` times the listed basis rows into the same rows of ``images``."""
+        _launch.launch(
+            kernel_linalg.csr_block_product,
+            dim=(rows.size, self._mass.size),
+            inputs=[
+                self._matrix.offsets,
+                self._matrix.columns,
+                self._matrix.values,
+                self._basis,
+                _launch.array(rows, dtype=wp.int32, device=self._mass.device),
+            ],
+            outputs=[self._images],
+            device=self._mass.device,
+        )
+
+    def _rayleigh_ritz(
+        self, block: npt.NDArray[np.int32], directions: npt.NDArray[np.int32]
+    ) -> npt.NDArray[np.float64]:
         """
-        p = self._p
-        subspace = _rows(self._basis, 0, m)
-        products = _rows(self._scratch, 0, m)
-        _csr_block_product(self._matrix, subspace, products)
-        # Read back: the projected eigenproblem is solved on the host.
-        projected = read_array(_block_gram(subspace, products))
-        values, vectors = np.linalg.eigh(0.5 * (projected + projected.T))
-        nearest = np.argsort(np.abs(values - self._sigma), kind="stable")[:p]
-        values, vectors = values[nearest], vectors[:, nearest]
-        _block_combination(subspace, vectors, self._aux)
-        self._previous = 0
-        if m > p:
-            _block_combination(_rows(self._basis, p, m), vectors[p:], _rows(self._scratch, 0, p))
-            wp.copy(_rows(self._basis, 2 * p, 3 * p), _rows(self._scratch, 0, p))
-            self._previous = p
-        wp.copy(_rows(self._basis, 0, p), self._aux)
+        Replace the block by the ``p`` Ritz vectors nearest ``sigma`` of the span of basis rows.
+
+        The part of each outside the old ``block``, its update, goes to rows ``[2p, 3p)``. Returns
+        the Ritz values, in order of distance from ``sigma``. Fewer than ``p`` independent rows
+        shrink the block.
+        """
+        stiffness, weight, rows, slots = self._pencil(block, directions)
+        if directions.size > 0 and _unit_cholesky(weight) is None:
+            # Directions the subspace nearly holds already: through this Gram alone the Ritz
+            # vectors would take its rounding, magnified, and converged pairs would lose their
+            # digits. They are made orthonormal first, and the Gram formed again.
+            combination = _orthonormal_complement(weight, block.size)
+            out = odt.as_dense(self._images[self._p :])
+            self._combine(rows, slots, combination, rows.size // 4, -1, out)
+            _launch.copy(odt.as_dense(self._basis[self._p :]), out)
+            directions = np.arange(self._p, self._p + combination.shape[1], dtype=np.int32)
+            self._apply_matrix(directions)
+            stiffness, weight, rows, slots = self._pencil(block, directions)
+        values, combination = _ritz_pairs_nearest(stiffness, weight, self._sigma, self._p)
+        self._p = p = values.size
+        self._combine(rows, slots, combination, -(-block.size // 4), 2 * p, self._images)
+        self._has_update = directions.size > 0
+        self._basis, self._images = self._images, self._basis
         return values
 
+    def _pencil(
+        self, block: npt.NDArray[np.int32], directions: npt.NDArray[np.int32]
+    ) -> tuple[
+        npt.NDArray[np.float64], npt.NDArray[np.float64], wp.array[wp.int32], npt.NDArray[np.int64]
+    ]:
+        """
+        Return ``S A S^T`` and ``S M S^T`` for the listed basis rows ``S``.
+
+        With them, the rows as the tiled kernels take them, the block's tiles ahead of the
+        directions', and each row's slot among those.
+        """
+        device = self._mass.device
+        padded_block, block_slots = _padded(block)
+        padded_directions, direction_slots = _padded(directions)
+        slots = np.concatenate([block_slots, padded_block.size + direction_slots])
+        padded = np.concatenate([padded_block, padded_directions])
+        rows = _launch.array(padded, dtype=wp.int32, device=device)
+        tiles = padded.size // 4
+        pairs = tiles * (tiles + 1) // 2
+        rows_per_chunk, chunks = _gram_chunks(self._mass.size, pairs)
+        partials = odt.empty_3d((chunks, 2, pairs), wp.mat44d, device=device)
+        _launch.launch(
+            kernel_linalg.pencil_gram_partials,
+            dim=(chunks, pairs),
+            inputs=[self._basis, self._images, self._mass, rows, wp.int32(rows_per_chunk)],
+            outputs=[partials],
+            device=device,
+        )
+        # Read back: the projected eigenproblem is solved on the host.
+        grams = read_array(_sum_chunks(partials))
+        j, i = np.tril_indices(tiles)
+        full = np.zeros((2, tiles, tiles, 4, 4))
+        full[:, j, i] = grams.transpose(0, 1, 3, 2)
+        full[:, i, j] = grams
+        full = full.transpose(0, 1, 3, 2, 4).reshape(2, padded.size, padded.size)
+        full = full[:, slots[:, None], slots]
+        full = 0.5 * (full + full.transpose(0, 2, 1))
+        return full[0], full[1], rows, slots
+
+    def _combine(
+        self,
+        rows: wp.array[wp.int32],
+        slots: npt.NDArray[np.int64],
+        combination: npt.NDArray[np.float64],
+        block_tiles: int,
+        update_row: int,
+        out: odt.ArrayNd,
+    ) -> None:
+        """Write ``combination^T S`` to ``out``, for a host matrix over the ``_pencil`` rows."""
+        count = combination.shape[1]
+        tiles = -(-count // 4)
+        padded = np.zeros((rows.size, 4 * tiles))
+        padded[slots, :count] = combination
+        table = padded.reshape(rows.size // 4, 4, tiles, 4).transpose(0, 2, 1, 3)
+        device = out.device
+        _launch.launch(
+            kernel_linalg.ritz_vectors,
+            dim=(tiles, self._mass.size),
+            inputs=[
+                self._basis,
+                rows,
+                wp.array(np.ascontiguousarray(table), dtype=wp.mat44d, device=device),
+                wp.int32(block_tiles),
+                wp.int32(count),
+                wp.int32(update_row),
+            ],
+            outputs=[out],
+            device=device,
+        )
+
     def eigenpairs(self) -> tuple[wp.array[wp.float64], odt.Array2dFloat64]:
-        """Return the wanted pairs in ascending order, each vector's sign set by the probe."""
-        k = self._k
-        block = _rows(self._basis, 0, k)
-        device = block.device
-        values = self._values[:k]
-        # Read back: the order and the signs are a permutation the host forms.
-        signs = np.where(read_array(_block_gram(block, self._probe))[:, 0] < 0.0, -1.0, 1.0)
+        """
+        Return the wanted pairs in ascending order, each vector's sign set by a random probe.
+
+        A last Ritz problem over the block alone leaves them ``M``-orthonormal to rounding; it reads
+        the ``A X`` that ``iterate``'s closing test left in ``images``.
+        """
+        n = self._mass.size
+        device = self._mass.device
+        block = np.arange(self._p, dtype=np.int32)
+        stiffness, weight, rows, slots = self._pencil(block, np.zeros(0, dtype=np.int32))
+        values, combination = _ritz_pairs_nearest(stiffness, weight, self._sigma, self._k)
+        probe = odt.empty_2d((1, n), wp.float64, device=device)
+        _launch.launch(
+            kernel_linalg.random_block,
+            dim=(1, n),
+            inputs=[wp.int32(_EIGSH_SEED + 1)],
+            outputs=[probe],
+            device=device,
+        )
+        # Read back: the signs are the host's to put in the combination.
+        dots = _weighted_gram(self._basis, rows, probe, np.zeros(1, dtype=np.int32), None)
+        along = read_array(dots)[:, 0, :, 0].reshape(-1)[slots]
+        combination *= np.where(along @ combination < 0.0, -1.0, 1.0)
         order = np.argsort(values, kind="stable")
-        permutation = np.zeros((k, k))
-        permutation[order, np.arange(k)] = signs[order]
-        vectors = odt.empty_2d((k, int(block.shape[1])), wp.float64, device=device)
-        _block_combination(block, permutation, vectors)
+        vectors = odt.empty_2d((order.size, n), wp.float64, device=device)
+        self._combine(rows, slots, combination[:, order], rows.size // 4, -1, vectors)
         return wp.array(values[order], dtype=wp.float64, device=device), vectors
 
 
-def _svqb(
-    gram: npt.NDArray[np.float64], before: npt.NDArray[np.float64]
-) -> tuple[npt.NDArray[np.float64], float]:
+def _ritz_pairs_nearest(
+    stiffness: npt.NDArray[np.float64], weight: npt.NDArray[np.float64], sigma: float, count: int
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """
-    Return the combination making vectors of ``M``-Gram ``gram`` orthonormal, and its condition.
+    Solve the projected pencil for its ``count`` eigenpairs nearest ``sigma``, nearest first.
 
-    Stathopoulos and Wu's SVQB: scale the Gram to a unit diagonal, keep the eigenvectors whose
-    eigenvalue is at least ``_EIGSH_RANK`` of the largest, and scale each by its inverse square
-    root. A vector whose squared norm fell below ``_EIGSH_DROP`` of ``before`` (its norm ahead of a
-    projection) takes no part: what is left of it is rounding.
+    The vectors are columns, ``weight``-orthonormal; fewer come back where the basis has fewer
+    independent vectors.
     """
-    count = gram.shape[0]
-    gram = 0.5 * (gram + gram.T)
+    orthonormal = _unit_cholesky(weight)
+    if orthonormal is None:
+        kept, scale = _unit_scale(weight)
+        spread, directions = np.linalg.eigh(weight[np.ix_(kept, kept)] * np.outer(scale, scale))
+        rank = spread > _EIGSH_RANK * spread[-1]
+        orthonormal = np.zeros((weight.shape[0], int(np.count_nonzero(rank))))
+        orthonormal[kept] = scale[:, None] * (directions[:, rank] / np.sqrt(spread[rank]))
+    projected = orthonormal.T @ stiffness @ orthonormal
+    values, vectors = np.linalg.eigh(0.5 * (projected + projected.T))
+    nearest = np.argsort(np.abs(values - sigma), kind="stable")[:count]
+    return values[nearest], orthonormal @ vectors[:, nearest]
+
+
+def _unit_scale(
+    gram: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64]]:
+    """Return the vectors of a Gram matrix with a length, and one over it for each."""
     diagonal = np.diag(gram)
-    kept = np.flatnonzero(diagonal > _EIGSH_DROP * before)
-    if kept.size == 0:
-        return np.zeros((count, 0)), 1.0
-    scale = 1.0 / np.sqrt(diagonal[kept])
-    values, vectors = np.linalg.eigh(gram[np.ix_(kept, kept)] * np.outer(scale, scale))
-    rank = values > _EIGSH_RANK * values[-1]
-    values, vectors = values[rank], vectors[:, rank]
-    combination = np.zeros((count, values.size))
-    combination[kept] = scale[:, None] * vectors / np.sqrt(values)
-    return combination, float(values[-1] / values[0])
+    kept = np.flatnonzero(diagonal > 0.0)
+    return kept, 1.0 / np.sqrt(diagonal[kept])
 
 
-def _block_gram(
-    left: odt.ArrayNd, right: odt.ArrayNd, *, diagonal: bool = False
-) -> odt.Array2dFloat64:
+def _unit_cholesky(gram: npt.NDArray[np.float64]) -> npt.NDArray[np.float64] | None:
     """
-    ``left right^T`` of two ``(rows, n)`` blocks, or with ``diagonal`` its diagonal as a column.
+    Return the combinations, as columns, that make a Gram matrix's vectors orthonormal.
 
-    Summed over chunks of rows sized by ``_EIGSH_GRAM_THREADS``, then over the chunks in order.
+    ``None`` where they are too close to dependent for a Cholesky factor to do it accurately.
     """
-    rows = int(left.shape[0])
-    columns = 1 if diagonal else int(right.shape[0])
+    kept, scale = _unit_scale(gram)
+    if kept.size < gram.shape[0]:
+        return None
+    try:
+        lower = np.linalg.cholesky(gram * np.outer(scale, scale))
+    except np.linalg.LinAlgError:
+        return None
+    if float(np.min(np.diag(lower))) ** 2 <= _EIGSH_CHOLESKY_PIVOT:
+        return None
+    return scale[:, None] * np.linalg.inv(lower).T
+
+
+def _orthonormal_complement(gram: npt.NDArray[np.float64], n_block: int) -> npt.NDArray[np.float64]:
+    """
+    Return combinations, as columns, orthonormal and orthogonal to the first ``n_block`` vectors.
+
+    Through the Gram matrix alone, so accurate to ``eps / _EIGSH_COMPLEMENT_RANK`` at worst: a
+    basis close enough to orthonormal for the next Gram's Cholesky factor to finish.
+    """
+    kept, scale = _unit_scale(gram)
+    unit = gram[np.ix_(kept, kept)] * np.outer(scale, scale)
+    split = int(np.searchsorted(kept, n_block))
+    across = np.linalg.solve(unit[:split, :split], unit[:split, split:])
+    remainder = unit[split:, split:] - unit[split:, :split] @ across
+    spread, vectors = np.linalg.eigh(0.5 * (remainder + remainder.T))
+    rank = spread > _EIGSH_COMPLEMENT_RANK
+    vectors = vectors[:, rank] / np.sqrt(spread[rank])
+    combination = np.zeros((gram.shape[0], vectors.shape[1]))
+    combination[kept[:split]] = -scale[:split, None] * (across @ vectors)
+    combination[kept[split:]] = scale[split:, None] * vectors
+    return combination
+
+
+def _padded(rows: npt.NDArray[np.int32]) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int64]]:
+    """Pad a row list to whole tiles of four with its first row, and each row's slot in it."""
+    return np.append(rows, np.repeat(rows[:1], -rows.size % 4)), np.arange(rows.size)
+
+
+def _tiled_rows(
+    rows: npt.NDArray[np.int32], device: wp.DeviceLike
+) -> tuple[wp.array[wp.int32], int]:
+    """Upload a row list padded to whole tiles of four; with it, the tile count."""
+    padded, _ = _padded(rows)
+    return _launch.array(padded, dtype=wp.int32, device=device), padded.size // 4
+
+
+def _gram_chunks(n: int, pairs: int) -> tuple[int, int]:
+    """Rows a chunk, and chunks, of a dense product over ``n`` rows with ``pairs`` sums a chunk."""
+    chunks = max(1, min(-(-_EIGSH_GRAM_THREADS // pairs), 2 * math.isqrt(n)))
+    rows_per_chunk = -(-n // chunks)
+    return rows_per_chunk, -(-n // rows_per_chunk)
+
+
+def _weighted_gram(
+    left: odt.ArrayNd,
+    left_rows: wp.array[wp.int32],
+    right: odt.ArrayNd,
+    right_rows: npt.NDArray[np.int32],
+    mass: wp.array[wp.float64] | None,
+) -> odt.ArrayNd:
+    """Return ``L M R^T`` of listed rows of two blocks, in tiles; ``M`` defaults to the identity."""
     n = int(left.shape[1])
     device = left.device
-    chunks = max(1, min(-(-_EIGSH_GRAM_THREADS // (rows * columns)), -(-n // _EIGSH_GRAM_MIN_ROWS)))
-    rows_per_chunk = -(-n // chunks)
-    chunks = -(-n // rows_per_chunk)
-    partials = odt.empty_3d((chunks, rows, columns), wp.float64, device=device)
-    if diagonal:
-        kernel, dim = kernel_linalg.block_row_dot_partials, (chunks, rows)
-    else:
-        kernel, dim = kernel_linalg.block_gram_partials, (chunks, rows, columns)
+    if mass is None:
+        mass = _launch.full(n, 1.0, dtype=wp.float64, device=device)
+    rows, right_tiles = _tiled_rows(right_rows, device)
+    left_tiles = left_rows.size // 4
+    rows_per_chunk, chunks = _gram_chunks(n, left_tiles * right_tiles)
+    partials = odt.empty_3d((chunks, left_tiles, right_tiles), wp.mat44d, device=device)
     _launch.launch(
-        kernel,
-        dim=dim,
-        inputs=[left, right, wp.int32(rows_per_chunk)],
+        kernel_linalg.weighted_gram_partials,
+        dim=(chunks, left_tiles, right_tiles),
+        inputs=[left, left_rows, right, rows, mass, wp.int32(rows_per_chunk)],
         outputs=[partials],
         device=device,
     )
-    gram = odt.empty_2d((rows, columns), wp.float64, device=device)
+    return _sum_chunks(partials)
+
+
+def _sum_chunks(partials: odt.ArrayNd) -> odt.ArrayNd:
+    """Sum a dense product's chunk partials, in chunk order."""
+    _, rows, columns = partials.shape
+    gram = odt.empty_2d((rows, columns), wp.mat44d, device=partials.device)
     _launch.launch(
-        kernel_linalg.block_gram_finish,
+        kernel_linalg.sum_gram_chunks,
         dim=(rows, columns),
         inputs=[partials],
         outputs=[gram],
-        device=device,
+        device=partials.device,
     )
     return gram
-
-
-def _block_combination(
-    sources: odt.ArrayNd, coefficients: npt.NDArray[np.float64], out: odt.ArrayNd
-) -> None:
-    """``out = coefficients^T sources``, for a host ``(sources' rows, out's rows)`` matrix."""
-    device = out.device
-    table = wp.array(np.ascontiguousarray(coefficients), dtype=wp.float64, device=device)
-    _launch.launch(
-        kernel_linalg.block_combination,
-        dim=out.shape,
-        inputs=[sources, table],
-        outputs=[out],
-        device=device,
-    )
-
-
-def _csr_block_product(
-    matrix: odt.BsrMatrix[wp.float64], block: odt.ArrayNd, out: odt.ArrayNd
-) -> None:
-    """``out = A block``, each vector of the block multiplied by a scalar CSR operator."""
-    _launch.launch(
-        kernel_linalg.csr_block_product,
-        dim=out.shape,
-        inputs=[matrix.offsets, matrix.columns, matrix.values, block],
-        outputs=[out],
-        device=out.device,
-    )
-
-
-def _diagonal_block_product(
-    diagonal: wp.array[wp.float64], block: odt.ArrayNd, out: odt.ArrayNd
-) -> None:
-    """``out = diag(diagonal) block``."""
-    _launch.launch(
-        kernel_linalg.diagonal_block_product,
-        dim=out.shape,
-        inputs=[diagonal, block],
-        outputs=[out],
-        device=out.device,
-    )
-
-
-def _rows(block: odt.ArrayNd, start: int, stop: int) -> odt.ArrayNd:
-    """Rows ``[start, stop)`` of a block: a dense view, as a first-axis slice always is."""
-    return odt.as_dense(block[start:stop])
 
 
 def _warn_if_not_converged(result: tuple[int, float, float], iteration_cap: int, name: str) -> None:

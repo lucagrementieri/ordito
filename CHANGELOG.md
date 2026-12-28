@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `linalg.eigsh` and `spectral.laplacian_eigenpairs` take a fifth to nine tenths of the time on a
+  CUDA device from twenty pairs up, most where many pairs of a large mesh are asked for,
+  and about a fifth on the CPU. The eigenpairs move within `tol`; a single pair costs a few milliseconds more.
 - `boolean.split_by_plane` and `boolean.trim_by_plane` take nine tenths of the time on a CUDA
   device on small meshes, with the same answers.
 - `smoothing.smooth_region_boundary(method="meshlib")` takes a seventh to two thirds of the time on

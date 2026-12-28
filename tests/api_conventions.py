@@ -862,6 +862,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``bound`` is a Chebyshev fit's Gershgorin maximum, consumed: left at ``-inf`` as the seed a
     # pooled state's next refresh commits into.
     ("linalg", "chebyshev_steps"): frozenset({"bound"}),
+    # The eigensolver's block and its new directions share one buffer: the block is projected out of
+    # the directions' own rows.
+    ("linalg", "subtract_block_projection"): frozenset({"basis"}),
     # ``area_sums`` is ``filter_implicit_fairing``'s per-pass accumulator: read for the mass, then
     # re-zeroed in place for the next pass's face pass.
     ("smoothing", "fairing_system_rows"): frozenset({"area_sums"}),

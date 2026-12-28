@@ -3704,6 +3704,28 @@ def test_eigsh_rejects_invalid_arguments(saddle_graded: tuple[tm.Trimesh, wp.Mes
         od.linalg.eigsh(laplacian_wp, 3, mass_wp, maxiter=0)
 
 
+def test_eigsh_converges_on_repeated_eigenvalues_at_a_tight_tolerance(
+    icosphere: tuple[tm.Trimesh, wp.Mesh],
+) -> None:
+    """
+    Class A against ``scipy.sparse.linalg.eigsh``: a sphere's repeated eigenvalues, no warning.
+
+    Once most pairs have converged the search directions are nearly spanned by the block. Taken
+    through one Gram matrix, their rounding lands in the pairs already found: with the second
+    orthonormalization of ``_BlockEigensolver._rayleigh_ritz`` removed this call runs out of
+    iterations and warns.
+    """
+    _, mesh_wp = icosphere
+    laplacian_wp, mass_wp, laplacian_sp, mass_np = _mesh_pencil(mesh_wp)
+    values_sp = spla.eigsh(
+        laplacian_sp, 10, sp.diags(mass_np), sigma=-1e-6, return_eigenvectors=False
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        values_wp, _ = od.linalg.eigsh(laplacian_wp, 10, mass_wp, tol=1e-11)
+    assert np.allclose(values_wp.numpy(), np.sort(values_sp), rtol=1e-8, atol=1e-8)
+
+
 def test_eigsh_refuses_a_shift_inside_the_spectrum(
     saddle_graded: tuple[tm.Trimesh, wp.Mesh],
 ) -> None:

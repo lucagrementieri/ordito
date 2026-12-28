@@ -4429,24 +4429,24 @@
  },
  "benchmarks/test_linalg.py::test_eigsh[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 810,
-   "alloc": 448,
-   "memset": 16,
-   "d2d": 129,
-   "h2d": 75,
-   "d2h": 79,
+   "launch": 506,
+   "alloc": 310,
+   "memset": 17,
+   "d2d": 41,
+   "h2d": 141,
+   "d2h": 39,
    "scan": 18,
    "sort": 18
   }
  },
  "benchmarks/test_linalg.py::test_eigsh[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 799,
-   "alloc": 424,
-   "memset": 16,
-   "d2d": 120,
-   "h2d": 72,
-   "d2h": 76,
+   "launch": 517,
+   "alloc": 298,
+   "memset": 17,
+   "d2d": 39,
+   "h2d": 135,
+   "d2h": 37,
    "scan": 18,
    "sort": 18
   }
@@ -9181,24 +9181,24 @@
  },
  "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 818,
-   "alloc": 455,
-   "memset": 18,
-   "d2d": 129,
-   "h2d": 75,
-   "d2h": 79,
+   "launch": 514,
+   "alloc": 317,
+   "memset": 19,
+   "d2d": 41,
+   "h2d": 141,
+   "d2h": 39,
    "scan": 19,
    "sort": 19
   }
  },
  "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 807,
-   "alloc": 431,
-   "memset": 18,
-   "d2d": 120,
-   "h2d": 72,
-   "d2h": 76,
+   "launch": 525,
+   "alloc": 305,
+   "memset": 19,
+   "d2d": 39,
+   "h2d": 135,
+   "d2h": 37,
    "scan": 19,
    "sort": 19
   }

@@ -1684,127 +1684,232 @@ def csr_block_product(
     columns: wp.array[wp.int32],
     values: wp.array[wp.float64],
     block: wp.array2d[wp.float64],
+    rows: wp.array[wp.int32],
     out_product: wp.array2d[wp.float64],
 ) -> None:
-    # One entry of ``A X`` for a block ``X`` of vectors: each row of ``A`` against one vector.
-    column, row = wp.tid()
+    # ``A X`` for the listed vectors of a block ``X``, each into its own row: a thread an entry,
+    # each row of ``A`` against one vector.
+    k, row = wp.tid()
+    column = rows[k]
     total = wp.float64(0.0)
     for e in range(offsets[row], offsets[row + 1]):
         total += values[e] * block[column, columns[e]]
     out_product[column, row] = total
 
 
-@wp.kernel
-def diagonal_block_product(
-    diagonal: wp.array[wp.float64],
+@wp.func
+def ritz_residual(
+    images: wp.array2d[wp.float64],
     block: wp.array2d[wp.float64],
-    out_product: wp.array2d[wp.float64],
+    mass: wp.array[wp.float64],
+    ritz_value: wp.float64,
+    column: wp.int32,
+    row: wp.int32,
+) -> wp.vec3d:
+    # Entry ``row`` of ``A x``, ``M x`` and ``A x - theta M x`` for one Ritz pair, ``images``
+    # holding ``A X``.
+    image = images[column, row]
+    weighted = mass[row] * block[column, row]
+    return wp.vec3d(image, weighted, image - ritz_value * weighted)
+
+
+@wp.kernel
+def ritz_residual_norm_partials(
+    images: wp.array2d[wp.float64],
+    block: wp.array2d[wp.float64],
+    mass: wp.array[wp.float64],
+    ritz_values: wp.array[wp.float64],
+    rows_per_chunk: wp.int32,
+    out_partials: wp.array2d[wp.vec3d],
 ) -> None:
-    # ``diag(d) X``: the lumped mass broadcast along every vector of a block, which ``wp.map``
-    # cannot express (it maps arrays of one shape).
-    column, row = wp.tid()
-    out_product[column, row] = diagonal[row] * block[column, row]
+    # One chunk of rows' share of each Ritz pair's squared ``||A x||``, ``||M x||`` and residual
+    # norm (``sum_chunks`` adds the chunks).
+    chunk, column = wp.tid()
+    start = chunk * rows_per_chunk
+    total = wp.vec3d()
+    for row in range(start, wp.min(start + rows_per_chunk, images.shape[1])):
+        entry = ritz_residual(images, block, mass, ritz_values[column], column, row)
+        total += wp.cw_mul(entry, entry)
+    out_partials[chunk, column] = total
+
+
+@wp.kernel
+def ritz_residuals(
+    images: wp.array2d[wp.float64],
+    block: wp.array2d[wp.float64],
+    mass: wp.array[wp.float64],
+    ritz_values: wp.array[wp.float64],
+    active: wp.array[wp.int32],
+    out_residuals: wp.array2d[wp.float64],
+) -> None:
+    # The residuals of the listed Ritz pairs, end to end.
+    k, row = wp.tid()
+    column = active[k]
+    out_residuals[k, row] = ritz_residual(images, block, mass, ritz_values[column], column, row)[2]
 
 
 @wp.func
-def chunk_dot(
-    left: wp.array2d[wp.float64],
-    i: wp.int32,
-    right: wp.array2d[wp.float64],
-    j: wp.int32,
-    chunk: wp.int32,
+def block_entries(
+    block: wp.array2d[wp.float64], rows: wp.array[wp.int32], tile: wp.int32, r: wp.int32
+) -> wp.vec4d:
+    # Entry ``r`` of the four vectors of a block that ``rows`` lists from ``4 tile``. The dense
+    # products of the eigensolver go by such tiles: four vectors against four take eight loads for
+    # sixteen products, where a thread a pair loads two for one.
+    first = 4 * tile
+    return wp.vec4d(
+        block[rows[first], r],
+        block[rows[first + 1], r],
+        block[rows[first + 2], r],
+        block[rows[first + 3], r],
+    )
+
+
+@wp.kernel
+def pencil_gram_partials(
+    basis: wp.array2d[wp.float64],
+    images: wp.array2d[wp.float64],
+    mass: wp.array[wp.float64],
+    rows: wp.array[wp.int32],
     rows_per_chunk: wp.int32,
-) -> wp.float64:
-    # ``left[i] . right[j]`` over one chunk of rows, in row order: the term a Gram matrix and a
-    # paired dot both sum, so the two forms round alike.
+    out_partials: wp.array3d[wp.mat44d],
+) -> None:
+    # One chunk of rows' share of ``S A S^T`` and ``S M S^T`` over the vectors ``S`` that ``rows``
+    # lists, ``images`` holding ``A S``: a thread a pair of tiles ``i <= j``, numbered by columns of
+    # the upper triangle, the lower one its mirror.
+    chunk, pair = wp.tid()
+    j = wp.int32(wp.sqrt(wp.float32(2 * pair) + 0.25) - 0.5)
+    if (j + 1) * (j + 2) // 2 <= pair:
+        j += 1
+    elif j * (j + 1) // 2 > pair:
+        j -= 1
+    i = pair - j * (j + 1) // 2
     start = chunk * rows_per_chunk
-    stop = wp.min(start + rows_per_chunk, left.shape[1])
-    total = wp.float64(0.0)
-    for r in range(start, stop):
-        total += left[i, r] * right[j, r]
-    return total
+    stiffness = wp.mat44d()
+    weight = wp.mat44d()
+    for r in range(start, wp.min(start + rows_per_chunk, basis.shape[1])):
+        left = block_entries(basis, rows, i, r)
+        stiffness += wp.outer(left, block_entries(images, rows, j, r))
+        weight += wp.outer(left, mass[r] * block_entries(basis, rows, j, r))
+    out_partials[chunk, 0, pair] = stiffness
+    out_partials[chunk, 1, pair] = weight
 
 
 @wp.kernel
-def block_gram_partials(
+def weighted_gram_partials(
     left: wp.array2d[wp.float64],
+    left_rows: wp.array[wp.int32],
     right: wp.array2d[wp.float64],
+    right_rows: wp.array[wp.int32],
+    mass: wp.array[wp.float64],
     rows_per_chunk: wp.int32,
-    out_partials: wp.array3d[wp.float64],
+    out_partials: wp.array3d[wp.mat44d],
 ) -> None:
-    # One chunk's share of ``left right^T``; ``block_gram_finish`` sums the chunks in order. A chunk
-    # is many rows so that the partials stay a few times the Gram's own size.
+    # One chunk of rows' share of ``L M R^T`` over the listed vectors, a thread a pair of tiles.
     chunk, i, j = wp.tid()
-    out_partials[chunk, i, j] = chunk_dot(left, i, right, j, chunk, rows_per_chunk)
+    start = chunk * rows_per_chunk
+    total = wp.mat44d()
+    for r in range(start, wp.min(start + rows_per_chunk, left.shape[1])):
+        weighted = mass[r] * block_entries(right, right_rows, j, r)
+        total += wp.outer(block_entries(left, left_rows, i, r), weighted)
+    out_partials[chunk, i, j] = total
 
 
 @wp.kernel
-def block_row_dot_partials(
-    left: wp.array2d[wp.float64],
-    right: wp.array2d[wp.float64],
-    rows_per_chunk: wp.int32,
-    out_partials: wp.array3d[wp.float64],
-) -> None:
-    # ``block_gram_partials`` for the diagonal alone (``left[i] . right[i]``), into column 0.
-    chunk, i = wp.tid()
-    out_partials[chunk, i, 0] = chunk_dot(left, i, right, i, chunk, rows_per_chunk)
-
-
-@wp.kernel
-def block_gram_finish(partials: wp.array3d[wp.float64], out_gram: wp.array2d[wp.float64]) -> None:
-    # Sum one Gram entry's chunk partials in chunk order: a fixed order, so the result is
-    # reproducible whatever the launch's scheduling. Declined (2026-12-01): this sum in the last
-    # block of the partials' launch (a ticket, one zeroed buffer for Gram, ticket and partials),
-    # bit-identical, a launch and an allocation fewer a call: full Grams 1.02-1.61x (20-40 rows,
-    # 20 k-330 k entries a row; the one block folds every entry's chunks, a serial tail), diagonals
-    # 0.66-1.37x, and a ``laplacian_eigenpairs`` call's ~125 Gram launches are under 0.5 % of it.
+def sum_gram_chunks(partials: wp.array3d[wp.mat44d], out_gram: wp.array2d[wp.mat44d]) -> None:
+    # Sum each tile's chunk partials in chunk order: a fixed order, so the result is reproducible
+    # whatever the launch's scheduling. Declined (2026-12-01): this sum in the last block of the
+    # partials' launch, 1.02-1.61x on full Grams (the one block folds every entry's chunks).
     i, j = wp.tid()
-    total = wp.float64(0.0)
+    total = wp.mat44d()
     for chunk in range(partials.shape[0]):
         total += partials[chunk, i, j]
     out_gram[i, j] = total
 
 
+@wp.kernel
+def sum_norm_chunks(partials: wp.array2d[wp.vec3d], out_norms: wp.array[wp.vec3d]) -> None:
+    # ``sum_gram_chunks`` for the residual norms.
+    column = wp.int32(wp.tid())
+    total = wp.vec3d()
+    for chunk in range(partials.shape[0]):
+        total += partials[chunk, column]
+    out_norms[column] = total
+
+
 @wp.func
-def block_combination_entry(
+def combined_entries(
     sources: wp.array2d[wp.float64],
-    coefficients: wp.array2d[wp.float64],
-    column: wp.int32,
-    row: wp.int32,
-) -> wp.float64:
-    # Entry ``row`` of ``sum_s coefficients[s, column] * sources[s]``: one output vector of a block
-    # times a small dense matrix, over the coefficients' rows (``sources`` may hold more vectors).
-    total = wp.float64(0.0)
-    for s in range(coefficients.shape[0]):
-        total += sources[s, row] * coefficients[s, column]
+    rows: wp.array[wp.int32],
+    coefficients: wp.array2d[wp.mat44d],
+    first: wp.int32,
+    last: wp.int32,
+    tile: wp.int32,
+    r: wp.int32,
+) -> wp.vec4d:
+    # Entry ``r`` of four combinations ``sum_s coefficients[s, tile]^T sources[s]`` over the source
+    # tiles ``[first, last)``.
+    total = wp.vec4d()
+    for s in range(first, last):
+        total += block_entries(sources, rows, s, r) @ coefficients[s, tile]
     return total
 
 
-@wp.kernel
-def block_combination(
-    sources: wp.array2d[wp.float64],
-    coefficients: wp.array2d[wp.float64],
+@wp.func
+def write_tile(
+    values: wp.vec4d,
+    first_row: wp.int32,
+    count: wp.int32,
+    tile: wp.int32,
+    r: wp.int32,
     out_block: wp.array2d[wp.float64],
 ) -> None:
-    # ``coefficients^T sources``: every Rayleigh-Ritz update, orthonormalization and residual of the
-    # eigensolver is a block times a small dense matrix the host formed.
-    column, row = wp.tid()
-    out_block[column, row] = block_combination_entry(sources, coefficients, column, row)
+    # Four vectors' entry ``r``, those of the tile below ``count``, into the rows from
+    # ``first_row``.
+    for c in range(4):
+        column = 4 * tile + c
+        if column < count:
+            out_block[first_row + column, r] = values[c]
+
+
+@wp.kernel
+def ritz_vectors(
+    basis: wp.array2d[wp.float64],
+    rows: wp.array[wp.int32],
+    coefficients: wp.array2d[wp.mat44d],
+    n_block_tiles: wp.int32,
+    count: wp.int32,
+    direction_row: wp.int32,
+    out_block: wp.array2d[wp.float64],
+) -> None:
+    # The Ritz vectors ``coefficients^T S`` into the first ``count`` rows, and the part of each
+    # outside the old block -- its first ``n_block_tiles`` source tiles -- into the rows from
+    # ``direction_row``, unless that is negative.
+    tile, r = wp.tid()
+    direction = combined_entries(
+        basis, rows, coefficients, n_block_tiles, coefficients.shape[0], tile, r
+    )
+    if direction_row >= 0:
+        write_tile(direction, direction_row, count, tile, r, out_block)
+    vector = direction + combined_entries(basis, rows, coefficients, 0, n_block_tiles, tile, r)
+    write_tile(vector, 0, count, tile, r, out_block)
 
 
 @wp.kernel
 def subtract_block_projection(
-    block: wp.array2d[wp.float64],
+    block_rows: wp.array[wp.int32],
+    weights: wp.array2d[wp.mat44d],
+    first_row: wp.int32,
+    count: wp.int32,
     basis: wp.array2d[wp.float64],
-    weights: wp.array2d[wp.float64],
-    out_block: wp.array2d[wp.float64],
 ) -> None:
-    # ``block - weights^T basis``: one Gram-Schmidt pass against a basis, with the weights
-    # ``basis^T B block`` left on the device by ``block_gram_*``. ``block_combination`` with the
-    # host-formed coefficients ``[-weights; I]`` would read them back first.
-    column, row = wp.tid()
-    projection = block_combination_entry(basis, weights, column, row)
-    out_block[column, row] = block[column, row] - projection
+    # ``D - (X M D^T)^T X`` in place, for the ``count`` directions ``D`` from ``first_row``: one
+    # Gram-Schmidt pass against the block ``X``, its weights ``weighted_gram_partials``' sums.
+    tile, r = wp.tid()
+    projection = combined_entries(basis, block_rows, weights, 0, weights.shape[0], tile, r)
+    for c in range(4):
+        column = 4 * tile + c
+        if column < count:
+            basis[first_row + column, r] = basis[first_row + column, r] - projection[c]
 
 
 def _register_overloads() -> None:
