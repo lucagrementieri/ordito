@@ -10,6 +10,8 @@ from ordito.kernels.array import (
     OverloadTable,
     append_slot,
     bit_rank,
+    lattice_brick_node,
+    lattice_holds,
     lattice_position,
     nth_bit_position,
     point_curve_code,
@@ -17,6 +19,7 @@ from ordito.kernels.array import (
     splitmix64_finalize,
     store_counted_ballot_bit,
     unravel_index,
+    walk_item,
 )
 from ordito.kernels.halfedge import halfedge_endpoints, mate_halfedge
 from ordito.kernels.normals import accumulated_row_normal
@@ -929,6 +932,7 @@ def capped_distance(
     lower: wp.vec3,
     step: wp.vec3,
     cap: wp.float32,
+    lanes: wp.int32,
     out_distance: wp.array3d[wp.float32],
 ) -> None:
     # Unsigned distance to the closest point, or ``cap`` when none is closer: under the cap the
@@ -936,14 +940,21 @@ def capped_distance(
     #
     # Every lattice kernel of the winding band forms its node's position from ``(lower, step)``
     # (``array.lattice_position``, the arithmetic ``voxels.grid_points`` stores) rather than
-    # reading a stored ``(nx, ny, nz)`` position grid, which would be twelve bytes a node.
-    i, j, k = wp.tid()
-    p = lattice_position(lower, step, i, j, k)
+    # reading a stored ``(nx, ny, nz)`` position grid, which would be twelve bytes a node. The
+    # nodes come by bricks (``array.lattice_brick_node``), as each searches the tree.
+    bi, bj, bk, lane = wp.tid()
+    slot = walk_item(lane, lanes)
+    if slot < 0:
+        return
+    node = lattice_brick_node(bi, bj, bk, slot)
+    if not lattice_holds(out_distance, node):
+        return
+    p = lattice_position(lower, step, node[0], node[1], node[2])
     query = wp.mesh_query_point_no_sign(mesh, p, cap)
     d = cap
     if query.result:
         d = wp.length(p - wp.mesh_eval_position(mesh, query.face, query.u, query.v))
-    out_distance[i, j, k] = d
+    out_distance[node[0], node[1], node[2]] = d
 
 
 @wp.func

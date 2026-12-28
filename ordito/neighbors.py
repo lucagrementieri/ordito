@@ -55,6 +55,7 @@ from ordito._common import (
     require_same_device,
     scan_count,
     search_order,
+    search_order_and_spread,
     space_filling_order,
     tiled_ball_walk,
 )
@@ -1617,9 +1618,9 @@ def query_nearest(
         # The distances are the radius search's to the bit. One point a leaf when the call builds
         # the tree; a caller's tree is searched with whatever leaves it has.
         # The order is chosen before the tree is built, so the read it may take waits on no build.
-        order = search_order(queries)
+        order, spread = search_order_and_spread(queries, points.size)
         tree = resolved if resolved is not None else bvh_from_points(points, leaf_size=1)
-        lanes = _launch.walk_lanes(m, device)
+        lanes = _launch.walk_lanes(m, device, tree_items=spread)
         _launch.launch(
             kernel_neighbors.query_nearest_via_bvh,
             dim=m * lanes,
@@ -2469,13 +2470,14 @@ def mutual_nearest(
         # searches launched apart are each too few threads to fill the device. The leading rows
         # serve as ``a``'s answer as they stand, the kernels reading only their own index.
         # The orders are chosen before the trees are built, as ``metrics``' pairs choose them.
-        order_a, order_b = search_order(a), search_order(b)
+        order_a, spread_a = search_order_and_spread(a, b.size)
+        order_b, spread_b = search_order_and_spread(b, n_a)
         tree_a = bvh_from_points(a, leaf_size=1)
         tree_b = bvh_from_points(b, leaf_size=1)
         n_rows = n_a + b.size
         nearest_in_b = _launch.empty(n_rows, dtype=wp.int32, device=device)
         distances = _launch.empty(n_rows, dtype=wp.float32, device=device)
-        lanes = _launch.walk_lanes(n_rows, device)
+        lanes = _launch.walk_lanes(n_rows, device, tree_items=min(spread_a, spread_b))
         _launch.launch(
             kernel_neighbors.nearest_points_both_ways,
             dim=n_rows * lanes,

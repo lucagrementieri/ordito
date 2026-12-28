@@ -42,6 +42,7 @@ from ordito._common import (
     CROP_SHARE,
     closest_face_seeds,
     crop_to_overlap,
+    lattice_signed_distance,
     offsets_buffer,
     read_scalar,
     read_values,
@@ -49,9 +50,9 @@ from ordito._common import (
     require_same_device,
     scan_count,
     search_order,
+    search_order_and_spread,
 )
 from ordito.constants import INT64_MAX, TILE_1D
-from ordito.kernels import array as kernel_array
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels import reduce as kernel_reduce
@@ -273,7 +274,7 @@ def closest_point_on_mesh(
         return out_closest, out_distance, out_face
 
     # The order is chosen before the mesh is built, so the read it may take waits on no build.
-    order = search_order(points)
+    order, spread = search_order_and_spread(points, n_faces)
     if mesh is None:
         require_nonempty_mesh(faces, "closest_point_on_mesh")
         # The mesh aliases the caller's buffers and is discarded here, so it needs no copy.
@@ -286,7 +287,7 @@ def closest_point_on_mesh(
     out_distance = _launch.empty(m, dtype=wp.float32, device=device)
     out_face = _launch.empty(m, dtype=wp.int32, device=device)
     out_weights = _launch.empty(m, dtype=wp.vec3, device=device) if return_barycentric else None
-    lanes = _launch.walk_lanes(m, device)
+    lanes = _launch.walk_lanes(m, device, tree_items=spread)
     _launch.launch(
         kernel_proximity.closest_point_on_mesh,
         dim=m * lanes,
@@ -829,9 +830,11 @@ def normals_at_closest_faces(
 
     if max_dist is None:
         max_dist = math.inf
-    order = search_order(points, sampled_on_cuda=kernel_proximity.SAMPLED_ORDER_ON_CUDA)
+    order, spread = search_order_and_spread(
+        points, mesh.indices.size // 3, sampled_on_cuda=kernel_proximity.SAMPLED_ORDER_ON_CUDA
+    )
     out_normals = _launch.empty(m, dtype=wp.vec3, device=device)
-    lanes = _launch.walk_lanes(m, device)
+    lanes = _launch.walk_lanes(m, device, tree_items=spread)
     if face_normals is None:
         # No table: the hit face's normal is formed in the query's thread, the same value the
         # per-face table would hold.
@@ -1035,12 +1038,12 @@ def signed_distance_on_mesh(
     if n_faces == 0:
         return _launch.full(m, float("inf"), dtype=wp.float32, device=device)
     # The order is chosen before the mesh is built, so the read it may take waits on no build.
-    order = search_order(points)
+    order, spread = search_order_and_spread(points, n_faces)
     mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
     if max_dist is None:
         max_dist = math.inf
     out_distance = _launch.empty(m, dtype=wp.float32, device=device)
-    lanes = _launch.walk_lanes(m, device)
+    lanes = _launch.walk_lanes(m, device, tree_items=spread)
     if sign_mode == "winding":
         _launch.launch(
             kernel_proximity.signed_distance_on_mesh_winding,
@@ -1227,19 +1230,7 @@ def signed_distance_grid(
     if sign_mode not in ("parity", "winding"):
         raise ValueError(f"sign_mode must be 'parity' or 'winding', got {sign_mode!r}")
     mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
-    device = vertices.device
-    # Node 0 and the node spacing of the lattice, as ``voxels.grid_points`` derives them.
-    lower, step = kernel_array.lattice_lower_and_step(shape, box)
-    field = odt.empty_3d(shape, wp.float32, device=device)
-    # ``signed_distance_on_mesh``'s defaults: no cutoff, and its sampling parameters.
-    kernel, parameters = kernel_proximity.signed_distance_lattice_kernel(sign_mode)
-    _launch.launch(
-        kernel,
-        dim=shape,
-        inputs=[mesh.id, lower, step, wp.float32(math.inf), *parameters, field],
-        device=device,
-    )
-    return field, box
+    return lattice_signed_distance(mesh, shape, box, sign_mode), box
 
 
 def signed_distance_lattice(

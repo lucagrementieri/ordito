@@ -47,7 +47,7 @@ from ordito._common import (
     read_array,
     read_values,
     require_same_device,
-    search_order,
+    search_order_and_spread,
     slice_count,
 )
 from ordito.config import is_deterministic
@@ -1357,13 +1357,14 @@ def _nearest_both_ways(
     """
     device = x.device
     # The orders are chosen before the trees are built, so the reads they may take wait on no build.
-    order_x, order_y = search_order(x), search_order(y)
+    order_x, spread_x = search_order_and_spread(x, y.size)
+    order_y, spread_y = search_order_and_spread(y, x.size)
     tree_x = od.neighbors.bvh_from_points(x, leaf_size=1)
     tree_y = od.neighbors.bvh_from_points(y, leaf_size=1)
     n_rows = x.size + y.size
     indices = odt.empty_1d(n_rows, wp.int32, device=device)
     distances = odt.empty_1d(n_rows, wp.float32, device=device)
-    lanes = _launch.walk_lanes(n_rows, device)
+    lanes = _launch.walk_lanes(n_rows, device, tree_items=min(spread_x, spread_y))
     _launch.launch(
         kernel_neighbors.nearest_points_both_ways,
         dim=n_rows * lanes,
@@ -1502,8 +1503,11 @@ def _closest_both_ways(
     device = vertices_a.device
     # The orders are chosen before the meshes are built, so the reads they may take wait on no
     # build.
-    order_a = search_order(vertices_a)
-    order_b = None if single_directional else search_order(vertices_b)
+    order_a, spread = search_order_and_spread(vertices_a, faces_b.size // 3)
+    order_b = None
+    if not single_directional:
+        order_b, spread_b = search_order_and_spread(vertices_b, faces_a.size // 3)
+        spread = min(spread, spread_b)
     if mesh_b is None:
         mesh_b = wp.Mesh(points=vertices_b, indices=faces_b)
     n_rows = vertices_a.size
@@ -1520,7 +1524,7 @@ def _closest_both_ways(
     )
     distances = odt.empty_1d(n_rows, wp.float32, device=device)
     faces = odt.empty_1d(n_rows, wp.int32, device=device)
-    lanes = _launch.walk_lanes(n_rows, device)
+    lanes = _launch.walk_lanes(n_rows, device, tree_items=spread)
     _launch.launch(
         kernel_proximity.closest_faces_both_ways,
         dim=n_rows * lanes,
@@ -1570,14 +1574,15 @@ def _closest_and_nearest(
     device = points.device
     # The orders are chosen before the mesh and tree are built, so the reads they may take wait on
     # no build.
-    order_points, order_vertices = search_order(points), search_order(vertices)
+    order_points, spread_points = search_order_and_spread(points, faces.size // 3)
+    order_vertices, spread_vertices = search_order_and_spread(vertices, points.size)
     if mesh is None:
         mesh = wp.Mesh(points=vertices, indices=faces)
     tree = od.neighbors.bvh_from_points(points, leaf_size=1)
     n_rows = points.size + vertices.size
     distances = odt.empty_1d(n_rows, wp.float32, device=device)
     indices = odt.empty_1d(n_rows, wp.int32, device=device)
-    lanes = _launch.walk_lanes(n_rows, device)
+    lanes = _launch.walk_lanes(n_rows, device, tree_items=min(spread_points, spread_vertices))
     _launch.launch(
         kernel_proximity.closest_faces_and_nearest_points,
         dim=n_rows * lanes,

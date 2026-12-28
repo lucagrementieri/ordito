@@ -1741,21 +1741,42 @@ WALK_THREADS_NARROW = 5 << 14
 WALK_THREADS_WIDE_ROW = 5 << 13
 
 
-def walk_lanes(m: int, device: wp.DeviceLike, threads: int = WALK_THREADS) -> int:
+# Past ``LARGE_TREE_ITEMS`` faces or points a tree outgrows the L2 cache, and a launch of scattered
+# searches wants fewer of them resident: the budget is then a thread per ``ITEMS_PER_THREAD``, from
+# ``MIN_WALKS`` walks (fewer take the ordinary budget) and up to 16 lanes (32 gained nothing).
+# ``lucy`` (28 M faces, 14 M points), 2026-12-28, against the ordinary budget: the closest face
+# 0.85x at 140 000 queries, 0.61-0.71x at 250 000-1 M, 0.85-0.89x at 2 M; its normal 0.41-0.85x,
+# the signed distance 0.68-0.93x, the nearest point 0.43-1.02x. Queries in a scan's order lose
+# 1.15-1.65x, hence ``_common.search_order_and_spread``. Declined for the walks that collect or
+# count (balls, boxes, k-NN rows), the ray heads and the tangent spheres, which all lose.
+LARGE_TREE_ITEMS = 1 << 23
+LARGE_TREE_ITEMS_PER_THREAD = 5
+LARGE_TREE_MIN_WALKS = 1 << 17
+LARGE_TREE_LANES = 16
+
+
+def walk_lanes(
+    m: int, device: wp.DeviceLike, threads: int = WALK_THREADS, *, tree_items: int = 0
+) -> int:
     """
     Threads an item for a serial per-item walk launched over ``m`` items: a power of two up to 32.
 
     The kernel maps its thread to the item with ``kernels/array.walk_item``: the first thread of
     each group works and the rest return. Few long walks of different lengths then each own a
     warp instead of running one after the other in a shared one; the groups shrink as ``m`` fills
-    the device, keeping the launch within ``threads`` threads. One on the CPU device, which runs a
-    launch's threads one after another.
+    the device, keeping the launch within ``threads`` threads. ``tree_items`` is what the walked
+    tree holds, whose size raises the budget (``LARGE_TREE_ITEMS``). One on the CPU device, which
+    runs a launch's threads one after another.
     """
     if not wp.get_device(device).is_cuda:
         return 1
     lanes = 1
     while lanes < 32 and 2 * lanes * m <= threads:
         lanes *= 2
+    if tree_items >= LARGE_TREE_ITEMS and m >= LARGE_TREE_MIN_WALKS:
+        threads = tree_items // LARGE_TREE_ITEMS_PER_THREAD
+        while lanes < LARGE_TREE_LANES and 2 * lanes * m <= threads:
+            lanes *= 2
     return lanes
 
 

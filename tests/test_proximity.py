@@ -28,8 +28,9 @@ from scipy.spatial import Delaunay
 
 import ordito as od
 import ordito.typing as odt
-from ordito import _common
+from ordito import _common, _launch
 from ordito.constants import TOLERANCE_MERGE
+from ordito.kernels import array as kernel_array
 from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels.predicates import triangle_triangle_distance_sq, triangles_farther_than
 from tests.conversions import (
@@ -229,6 +230,46 @@ def test_query_mesh_aabb_with_offsets_guards_empty_and_miss(device: str) -> None
     assert (candidates_wp.size, offsets_wp.list()) == (0, [0, 0, 0])
     candidates_wp, offsets_wp = od.proximity.query_mesh_aabb_with_offsets(mesh, near_wp, far_wp)
     assert (candidates_wp.list(), offsets_wp.list()) == ([0, 0], [0, 1, 2])
+
+
+def test_large_tree_searches_match_the_ordinary_ones(
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: the lanes and the order of a large tree's searches change no answer.
+
+    Past ``_launch.LARGE_TREE_ITEMS`` items scattered nearest searches take a Hilbert order and
+    more threads each (CUDA). With the gates dropped every search below must return what it returns
+    with them, bit for bit; a wrong lane mapping leaves rows unwritten.
+    """
+    _mesh_tm, mesh_wp = sphere_irregular
+    vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    points_wp = points_to_warp(_random_queries_np(), mesh_wp.device)
+
+    def answers() -> list[np.ndarray]:
+        closest = od.proximity.closest_point_on_mesh(vertices_wp, faces_wp, points_wp)
+        nearest = od.neighbors.query_nearest(vertices_wp, points_wp, k=1, backend="bvh")
+        return [
+            *(array.numpy() for array in closest),
+            *(array.numpy() for array in nearest),
+            od.proximity.normals_at_closest_faces(mesh_wp, points_wp).numpy(),
+            od.proximity.signed_distance_on_mesh(vertices_wp, faces_wp, points_wp).numpy(),
+            *(array.numpy() for array in od.neighbors.mutual_nearest(vertices_wp, points_wp)),
+            np.asarray(float(od.metrics.chamfer_points_to_points(vertices_wp, points_wp))),
+            np.asarray(float(od.metrics.chamfer_points_to_mesh(points_wp, vertices_wp, faces_wp))),
+        ]
+
+    ordinary = answers()
+    order, spread = _common.search_order_and_spread(points_wp, 1 << 24)
+    assert (order, spread) == (None, 0)
+    monkeypatch.setattr(_launch, "LARGE_TREE_ITEMS", 1)
+    monkeypatch.setattr(_launch, "LARGE_TREE_ITEMS_PER_THREAD", 1e-6)
+    monkeypatch.setattr(_launch, "LARGE_TREE_MIN_WALKS", 1)
+    monkeypatch.setattr(_common, "SEARCH_ORDER_LONG_FRACTION", 0.0)
+    order, spread = _common.search_order_and_spread(points_wp, 1 << 24)
+    assert (order is not None, spread > 0) == (wp.get_device(mesh_wp.device).is_cuda,) * 2
+    for ordinary_np, large_np in zip(ordinary, answers(), strict=True):
+        assert np.array_equal(ordinary_np, large_np)
 
 
 @pytest.mark.parametrize("mesh_name", ["sphere_irregular", "saddle_graded"])
@@ -2063,11 +2104,14 @@ def test_signed_distance_grid_guards_and_conventions(
 
 
 # Each spacing and each sign mode once: the full cross product only repeats the node arithmetic.
+@pytest.mark.parametrize("seeded", [False, True])
 @pytest.mark.parametrize(("voxel_size", "sign_mode"), [(None, "parity"), (0.1, "winding")])
 def test_signed_distance_grid_equals_sampled_lattice(
     sign_mode: Literal["parity", "winding"],
     voxel_size: float | None,
+    seeded: bool,
     sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     Ordito against ordito: the field is bit for bit the per-point query at the stored lattice.
@@ -2076,13 +2120,20 @@ def test_signed_distance_grid_equals_sampled_lattice(
     and takes the vertex box once for both the default spacing and the default bounds. The
     reference route is the stored one: ``resolve_voxel_grid``'s spacing, ``grid_points`` over the
     returned box, and ``signed_distance_on_mesh`` at those points. Exact equality pins the node
-    arithmetic and the default parameters, with samples on both sides of the surface.
+    arithmetic and the default parameters, with samples on both sides of the surface. ``seeded``
+    drops the gates below which no cell seeds bound the searches (CUDA only). The lattice is no
+    whole number of the bricks it is launched by, so a node the padding swallowed would differ.
     """
+    if seeded:
+        monkeypatch.setattr(_common, "_LATTICE_SEED_MIN_NODES_CUDA", 0)
+        monkeypatch.setattr(_common, "_LATTICE_SEED_MIN_FACES", 0)
     mesh_tm, mesh_wp = sphere_irregular
     vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
     field_wp, (lower, upper) = od.proximity.signed_distance_grid(
         vertices_wp, faces_wp, voxel_size, sign_mode=sign_mode
     )
+    bricks = zip(field_wp.shape, kernel_array.LATTICE_BRICK, strict=True)
+    assert any(n % brick != 0 for n, brick in bricks)
     spacing, _origin = od.voxels.resolve_voxel_grid(vertices_wp, voxel_size)
     mesh_lower_np = np.asarray(mesh_tm.vertices).min(axis=0)
     assert np.allclose(odt.vec3_floats(lower), mesh_lower_np - 2 * spacing, atol=1e-6)

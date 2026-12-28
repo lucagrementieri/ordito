@@ -1118,6 +1118,30 @@ def search_order(
     return space_filling_order(queries)
 
 
+def search_order_and_spread(
+    queries: wp.array[wp.vec3], tree_items: int, *, sampled_on_cuda: bool = True
+) -> tuple[wp.array[wp.int32] | None, int]:
+    """
+    Return [`search_order`][ordito._common.search_order]'s order and ``tree_items`` or 0.
+
+    For a nearest search of a tree over ``tree_items`` items. Scattered queries of a large tree
+    repay an order from fewer queries than elsewhere, and more lanes a walk with it: the second
+    value is the ``tree_items`` to hand ``_launch.walk_lanes``, 0 where the queries are few, the
+    tree small or the queries in a scan's own order, whose neighbours do well sharing a warp.
+    """
+    if (
+        tree_items < _launch.LARGE_TREE_ITEMS
+        or queries.size < _launch.LARGE_TREE_MIN_WALKS
+        or not wp.get_device(queries.device).is_cuda
+    ):
+        return search_order(queries, sampled_on_cuda=sampled_on_cuda), 0
+    if is_scattered(queries):
+        return space_filling_order(queries), tree_items
+    if queries.size >= SEARCH_ORDER_ALWAYS_QUERIES_CUDA:
+        return space_filling_order(queries), 0
+    return None, 0
+
+
 # Largest share of the faces that ``crop_to_overlap`` crops to.
 CROP_SHARE = 0.75
 
@@ -1279,6 +1303,69 @@ def closest_face_seeds(
         device=device,
     )
     return seeds
+
+
+# Threads of a launch of closest-face walks from the nodes of a lattice, more than elsewhere
+# (``_launch.WALK_THREADS``): its far nodes walk long. Ray parity takes a wider budget still while
+# the nodes are few (2026-12-28, at 45 000-69 000 nodes, 32 lanes against 8: 0.68x on
+# ``sphere_small``, 0.90x on ``bunny``, 0.73x on ``lucy``, 1.03x on ``dragon``); the winding sign
+# loses there on ``dragon``, 1.15x.
+_LATTICE_WALK_THREADS = 1 << 20
+_LATTICE_WALK_THREADS_FEW_NODES = 5 << 19
+
+# Nodes and faces from which one search a ``LATTICE_SEED_STRIDE``-cubed cell first pays on CUDA,
+# over none (2026-12-28): ``dragon`` 0.88x at 366 000 nodes, 0.95x at 2.6 M, 0.86x at 8.6 M,
+# ``lucy`` 0.88x at 293 000 and 0.69x past 2 M, but 1.0-1.2x at 50 000 nodes, and 1.04-1.2x on
+# ``bunny`` and ``sphere_small`` past 460 000.
+_LATTICE_SEED_MIN_NODES_CUDA = 1 << 18
+_LATTICE_SEED_MIN_FACES = 1 << 19
+
+
+def lattice_signed_distance(
+    mesh: wp.Mesh, shape: tuple[int, int, int], bounds: tuple[wp.vec3, wp.vec3], sign_mode: str
+) -> odt.Array3dFloat32:
+    """
+    Return the signed distance to ``mesh`` at every node of the lattice spanning ``bounds``.
+
+    [`signed_distance_on_mesh`][ordito.proximity.signed_distance_on_mesh]'s value at the nodes
+    [`grid_points`][ordito.voxels.grid_points] stores, at its default sampling parameters.
+    """
+    # Imported on first use, so importing ``_common`` builds no proximity kernels.
+    from ordito.kernels import proximity as kernel_proximity
+
+    device = mesh.device
+    n_faces = mesh.indices.size // 3
+    n_nodes = shape[0] * shape[1] * shape[2]
+    lower, step = kernel_array.lattice_lower_and_step(shape, bounds)
+    seed_shape = (0, 0, 0)
+    if (
+        wp.get_device(device).is_cuda
+        and n_nodes >= _LATTICE_SEED_MIN_NODES_CUDA
+        and n_faces >= _LATTICE_SEED_MIN_FACES
+    ):
+        stride = kernel_proximity.LATTICE_SEED_STRIDE
+        seed_shape = (-(-shape[0] // stride), -(-shape[1] // stride), -(-shape[2] // stride))
+    seeds = odt.empty_3d(seed_shape, wp.int32, device=device)
+    if seeds.size > 0:
+        lanes = _launch.walk_lanes(seeds.size, device, _LATTICE_WALK_THREADS, tree_items=n_faces)
+        _launch.launch(
+            kernel_proximity.closest_face_lattice_seeds,
+            dim=(seed_shape[0], seed_shape[1], seed_shape[2] * lanes),
+            inputs=[mesh.id, lower, step, wp.vec3i(*shape), wp.int32(lanes)],
+            outputs=[seeds],
+            device=device,
+        )
+    field = odt.empty_3d(shape, wp.float32, device=device)
+    few = sign_mode == "parity" and n_nodes < _launch.LARGE_TREE_MIN_WALKS
+    threads = _LATTICE_WALK_THREADS_FEW_NODES if few else _LATTICE_WALK_THREADS
+    lanes = _launch.walk_lanes(n_nodes, device, threads, tree_items=n_faces)
+    _launch.launch(
+        kernel_proximity.signed_distance_lattice_kernel(sign_mode),
+        dim=kernel_array.lattice_brick_dims(shape, lanes),
+        inputs=[mesh.id, lower, step, seeds, wp.int32(lanes), field],
+        device=device,
+    )
+    return field
 
 
 def is_scattered(points: wp.array[wp.vec3]) -> bool:

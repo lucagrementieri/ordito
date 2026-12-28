@@ -48,6 +48,7 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    lattice_signed_distance,
     offsets_buffer,
     read_array,
     read_scalar,
@@ -73,7 +74,6 @@ from ordito.kernels import array as kernel_array
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import levelset as kernel_levelset
 from ordito.kernels import normals as kernel_normals
-from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels.algorithms import dual_marching_cubes as kernel_dmc
 from ordito.kernels.algorithms import marching_cubes_33 as kernel_mc33
@@ -155,6 +155,9 @@ _EXACT_WINDING_WORK = 1 << 32
 # ``offset_mesh`` cell, 3.2 M nodes by a 4 270-edge rim, about 0.8 of the bound; a triangle soup
 # (three chain edges a face) passes it at about 1 400 faces on a lattice of 4 M nodes.
 _MAX_CONE_WORK = 1 << 34
+
+# Threads of the capped closest-face launch while its nodes are few (``_cone_field``).
+_CAPPED_THREADS_FEW_NODES = 1 << 19
 
 # Boundary components from which the winding lattice bounds them in Hilbert-ordered groups of
 # ``kernels/levelset.CONE_GROUP_SIZE`` before walking them one by one (``_cone_groups``): below it a
@@ -1035,16 +1038,7 @@ def signed_distance_level_set(
         support_winding_number=field is None and sign_mode == "winding",
     )
     if field is None:
-        # ``signed_distance_on_mesh`` at every node, each formed in its thread rather than stored.
-        lower_node, step = kernel_array.lattice_lower_and_step(shape, (lower, upper))
-        field = odt.empty_3d(shape, wp.float32, device=vertices.device)
-        kernel, parameters = kernel_proximity.signed_distance_lattice_kernel(sign_mode)
-        _launch.launch(
-            kernel,
-            dim=shape,
-            inputs=[mesh.id, lower_node, step, wp.float32(math.inf), *parameters, field],
-            device=vertices.device,
-        )
+        field = lattice_signed_distance(mesh, shape, (lower, upper), sign_mode)
     if not precise:
         return od.levelset.marching_cubes(field, iso, bounds=bounds, edge_margin=edge_margin)
     # ``field`` in ``float64``, exact at every node an edge crossing ``iso`` can end at. A node is
@@ -1126,10 +1120,18 @@ def _winding_band_field(
         for t in range(2)
     )
     zeroed = _launch.zeros(3 * n_nodes + 2, dtype=wp.int32, device=device)
+    # Few nodes take a warp's lanes each (``dragon`` and ``lucy`` at 64 cells a diagonal, eight
+    # against one: 0.72-0.91x); from 300 000 nodes they lose, but for two on a large tree (0.82x).
+    threads = _launch.WALK_THREADS
+    if n_nodes < _launch.LARGE_TREE_MIN_WALKS:
+        threads = _CAPPED_THREADS_FEW_NODES
+    elif n_faces >= _launch.LARGE_TREE_ITEMS:
+        threads = 2 * n_nodes
+    lanes = _launch.walk_lanes(n_nodes, device, threads, tree_items=n_faces)
     _launch.launch(
         kernel_levelset.capped_distance,
-        dim=shape,
-        inputs=[mesh.id, lower, step, wp.float32(cap), distance],
+        dim=kernel_array.lattice_brick_dims(shape, lanes),
+        inputs=[mesh.id, lower, step, wp.float32(cap), wp.int32(lanes), distance],
         device=device,
     )
 

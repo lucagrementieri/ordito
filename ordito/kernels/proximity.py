@@ -8,6 +8,8 @@ from ordito.kernels.array import (
     atomic_min_packed_box,
     atomic_min_unless_below,
     declare_block_dims,
+    lattice_brick_node,
+    lattice_holds,
     lattice_position,
     lift_vec2,
     morton_frame,
@@ -203,15 +205,10 @@ _SEED_SLACK_COORDINATE = wp.float32(4.8e-7)
 
 
 @wp.func
-def seed_bound(
-    mesh_id: wp.uint64, seeds: wp.array[wp.int32], slot: wp.int32, p: wp.vec3
-) -> wp.float32:
-    # An upper bound on ``p``'s distance to the mesh: its distance to a point of the seed face,
-    # with slack; infinite when there is no seed. Any point of the face bounds the answer, so the
-    # nearest one is only approximated: the plane's barycentric projection, clamped into the face.
-    if seeds.shape[0] == 0:
-        return wp.float32(wp.inf)
-    face = seeds[slot]
+def face_bound(mesh_id: wp.uint64, face: wp.int32, p: wp.vec3) -> wp.float32:
+    # An upper bound on ``p``'s distance to the mesh: its distance to a point of ``face``, with
+    # slack; infinite for a negative face. Any point of the face bounds the answer, so the nearest
+    # one is only approximated: the plane's barycentric projection, clamped into the face.
     if face < 0:
         return wp.float32(wp.inf)
     a = wp.mesh_get_point(mesh_id, 3 * face)
@@ -228,6 +225,16 @@ def seed_bound(
     w = wp.clamp((d_bb * d_c - d_bc * d_b) / determinant, 0.0, 1.0)
     offset = ap - (ab * v + ac * w) / wp.max(v + w, 1.0)
     return wp.length(offset) * _SEED_SLACK + wp.max(wp.abs(p)) * _SEED_SLACK_COORDINATE
+
+
+@wp.func
+def seed_bound(
+    mesh_id: wp.uint64, seeds: wp.array[wp.int32], slot: wp.int32, p: wp.vec3
+) -> wp.float32:
+    # ``face_bound`` of the seed face at ``slot``, infinite when there are no seeds.
+    if seeds.shape[0] == 0:
+        return wp.float32(wp.inf)
+    return face_bound(mesh_id, seeds[slot], p)
 
 
 @wp.func
@@ -1303,23 +1310,94 @@ def signed_distance_on_mesh(
     )
 
 
+# The lattice kernels' sampling parameters, ``signed_distance_on_mesh``'s defaults, so a lattice
+# field equals that function at the stored nodes.
+PARITY_SAMPLES = wp.int32(5)
+PARITY_PERTURBATION = wp.float32(0.1)
+WINDING_ACCURACY = wp.float32(2.0)
+WINDING_THRESHOLD = wp.float32(0.5)
+
+# Nodes along each axis of the lattice cells ``closest_face_lattice_seeds`` answers one node of.
+LATTICE_SEED_STRIDE = 4
+
+
+@wp.kernel
+def closest_face_lattice_seeds(
+    mesh_id: wp.uint64,
+    lower: wp.vec3,
+    step: wp.vec3,
+    shape: wp.vec3i,
+    lanes: wp.int32,
+    out_face: wp.array3d[wp.int32],
+) -> None:
+    # The closest face of the middle node of each ``LATTICE_SEED_STRIDE``-cubed cell of a lattice:
+    # what ``lattice_seed_bound`` bounds the cell's other nodes by.
+    a, b, lane = wp.tid()
+    c = walk_item(lane, lanes)
+    if c < 0:
+        return
+    half = LATTICE_SEED_STRIDE // 2
+    p = lattice_position(
+        lower,
+        step,
+        wp.min(a * LATTICE_SEED_STRIDE + half, shape[0] - 1),
+        wp.min(b * LATTICE_SEED_STRIDE + half, shape[1] - 1),
+        wp.min(c * LATTICE_SEED_STRIDE + half, shape[2] - 1),
+    )
+    _closest, _distance, face = closest_point_query(mesh_id, p, FLOAT32_INF_CONSTANT)
+    out_face[a, b, c] = face
+
+
+@wp.func
+def lattice_seed_bound(
+    mesh_id: wp.uint64, seeds: wp.array3d[wp.int32], node: wp.vec3i, p: wp.vec3
+) -> wp.float32:
+    # ``seed_bound`` of a lattice node ``p`` by its cell's seed face; infinite without seeds.
+    if seeds.shape[0] == 0:
+        return FLOAT32_INF_CONSTANT
+    return face_bound(
+        mesh_id,
+        seeds[
+            node[0] // LATTICE_SEED_STRIDE,
+            node[1] // LATTICE_SEED_STRIDE,
+            node[2] // LATTICE_SEED_STRIDE,
+        ],
+        p,
+    )
+
+
 @wp.kernel
 def signed_distance_on_lattice(
     mesh_id: wp.uint64,
     lower: wp.vec3,
     step: wp.vec3,
-    max_dist: wp.float32,
-    n_sample: wp.int32,
-    perturbation_scale: wp.float32,
+    seeds: wp.array3d[wp.int32],
+    lanes: wp.int32,
     out_distance: wp.array3d[wp.float32],
 ) -> None:
     # ``signed_distance_on_mesh`` with each query point formed in the thread from its lattice node,
     # by the ``lattice_position`` that ``voxels.lattice_points`` stores, so no position buffer is
-    # materialised and the value is the stored node's.
-    i, j, k = wp.tid()
-    out_distance[i, j, k] = signed_distance_parity(
-        mesh_id, lattice_position(lower, step, i, j, k), max_dist, n_sample, perturbation_scale
-    )
+    # materialised and the value is the stored node's. The nodes come by bricks
+    # (``lattice_brick_node``), each search bounded by its cell's seed where there are ``seeds``;
+    # a node whose bound missed asks again without one. The vote's parameters are constants, so its
+    # directions fold (as arguments they cost 1.1-1.2x).
+    bi, bj, bk, lane = wp.tid()
+    slot = walk_item(lane, lanes)
+    if slot < 0:
+        return
+    node = lattice_brick_node(bi, bj, bk, slot)
+    if not lattice_holds(out_distance, node):
+        return
+    p = lattice_position(lower, step, node[0], node[1], node[2])
+    bound = lattice_seed_bound(mesh_id, seeds, node, p)
+    # The loop runs once, and a second time on a missed bound.
+    distance = bound
+    searching = wp.bool(True)
+    while searching:
+        distance = signed_distance_parity(mesh_id, p, bound, PARITY_SAMPLES, PARITY_PERTURBATION)
+        searching = distance == bound and bound < FLOAT32_INF_CONSTANT
+        bound = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+    out_distance[node[0], node[1], node[2]] = distance
 
 
 @wp.func
@@ -1367,16 +1445,28 @@ def signed_distance_on_lattice_winding(
     mesh_id: wp.uint64,
     lower: wp.vec3,
     step: wp.vec3,
-    max_dist: wp.float32,
-    accuracy: wp.float32,
-    winding_threshold: wp.float32,
+    seeds: wp.array3d[wp.int32],
+    lanes: wp.int32,
     out_distance: wp.array3d[wp.float32],
 ) -> None:
     # ``signed_distance_on_lattice`` with the winding head.
-    i, j, k = wp.tid()
-    out_distance[i, j, k] = signed_distance_winding(
-        mesh_id, lattice_position(lower, step, i, j, k), max_dist, accuracy, winding_threshold
-    )
+    bi, bj, bk, lane = wp.tid()
+    slot = walk_item(lane, lanes)
+    if slot < 0:
+        return
+    node = lattice_brick_node(bi, bj, bk, slot)
+    if not lattice_holds(out_distance, node):
+        return
+    p = lattice_position(lower, step, node[0], node[1], node[2])
+    bound = lattice_seed_bound(mesh_id, seeds, node, p)
+    # The loop runs once, and a second time on a missed bound.
+    distance = bound
+    searching = wp.bool(True)
+    while searching:
+        distance = signed_distance_winding(mesh_id, p, bound, WINDING_ACCURACY, WINDING_THRESHOLD)
+        searching = distance == bound and bound < FLOAT32_INF_CONSTANT
+        bound = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+    out_distance[node[0], node[1], node[2]] = distance
 
 
 # Barycentric weight at or below which a closest point is taken to lie on the face's edge or
@@ -1488,18 +1578,11 @@ def signed_distance_on_mesh_pseudonormal(
     out_distance[i] = distance
 
 
-def signed_distance_lattice_kernel(sign_mode: str) -> tuple[wp.Kernel, list[object]]:
-    """
-    Return the lattice kernel of ``sign_mode`` and the sampling parameters it takes.
-
-    ``signed_distance_on_mesh``'s defaults (``n_sample = 5``, ``perturbation_scale = 0.1`` for
-    parity; ``accuracy = 2``, ``winding_threshold = 0.5`` for winding), so a lattice field equals
-    that function at the stored nodes. Shared by ``proximity.signed_distance_grid`` and
-    ``levelset.signed_distance_level_set``'s dense field.
-    """
-    if sign_mode == "winding":
-        return signed_distance_on_lattice_winding, [wp.float32(2.0), wp.float32(0.5)]
-    return signed_distance_on_lattice, [wp.int32(5), wp.float32(0.1)]
+def signed_distance_lattice_kernel(sign_mode: str) -> wp.Kernel:
+    """Return the lattice kernel of ``sign_mode`` (``"parity"`` or ``"winding"``)."""
+    return (
+        signed_distance_on_lattice_winding if sign_mode == "winding" else signed_distance_on_lattice
+    )
 
 
 @wp.func

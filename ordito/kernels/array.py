@@ -3070,6 +3070,37 @@ def lattice_position(lower: Any, step: Any, i: wp.int32, j: wp.int32, k: wp.int3
     return lower + wp.cw_mul(step, type(step)(type(x)(i), type(x)(j), type(x)(k)))
 
 
+# A dense lattice whose nodes each search a tree is launched brick by brick, ``(bricks along x, y,
+# z, LATTICE_BRICK_NODES)``: a block takes one brick of nodes and a warp a 2 x 4 x 4 corner of it,
+# so the lanes walk one part of the tree where a launch over the nodes gives a warp a line of 32.
+# The lattice's far sides are padded to whole bricks. ``proximity.signed_distance_grid`` on CUDA,
+# 2026-12-28: 0.47-0.80x a launch over the nodes past 2 M of them, 0.91-1.06x at 300 k.
+LATTICE_BRICK = (4, 8, 8)
+LATTICE_BRICK_NODES = 256
+
+
+@wp.func
+def lattice_brick_node(bi: wp.int32, bj: wp.int32, bk: wp.int32, slot: wp.int32) -> wp.vec3i:
+    # The lattice node at ``slot`` of brick ``(bi, bj, bk)``, past the lattice in the padding.
+    return wp.vec3i(
+        4 * bi + ((slot >> 4) & 1) + 2 * ((slot >> 7) & 1),
+        8 * bj + ((slot >> 2) & 3) + 4 * ((slot >> 6) & 1),
+        8 * bk + (slot & 3) + 4 * ((slot >> 5) & 1),
+    )
+
+
+@wp.func
+def lattice_holds(lattice: wp.array3d[wp.float32], node: wp.vec3i) -> wp.bool:
+    # Whether ``node`` is a node of ``lattice`` rather than a brick's padding past its far sides.
+    return node[0] < lattice.shape[0] and node[1] < lattice.shape[1] and node[2] < lattice.shape[2]
+
+
+def lattice_brick_dims(shape: tuple[int, int, int], lanes: int = 1) -> tuple[int, int, int, int]:
+    """Return the ``dim`` of a launch over a lattice by bricks, ``lanes`` threads a node."""
+    bricks = [-(-n // b) for n, b in zip(shape, LATTICE_BRICK, strict=True)]
+    return bricks[0], bricks[1], bricks[2], LATTICE_BRICK_NODES * lanes
+
+
 def lattice_lower_and_step(
     dims: tuple[int, int, int], bounds: tuple[wp.vec3, wp.vec3] | None
 ) -> tuple[wp.vec3, wp.vec3]:

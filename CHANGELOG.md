@@ -22,9 +22,14 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `proximity.signed_distance_grid`, `levelset.signed_distance_level_set` and `levelset.offset_mesh`
+  sample their lattice in two fifths to nine tenths of the time on a CUDA device, with the same field.
+- Closest-point, closest-normal, signed-distance and nearest-neighbour queries take half to nine
+  tenths of the time on a CUDA device for a few hundred thousand to two million scattered queries of
+  a mesh past eight million faces, with the same answers.
 - `proximity.mesh_to_mesh_distance` takes a fiftieth to nine tenths of the time it took on a
-  CUDA device, least of it where the meshes overlap or one has a few large triangles, and two thirds or
-  so on the CPU, with the same distance and `face_a`.
+  CUDA device, least of it where the meshes overlap or one has a few large triangles, and two
+  thirds or so on the CPU, with the same distance and `face_a`.
 - `intersection.mesh_with_mesh`, `mesh_collision_pairs` and `collision_masks` look only at the faces
   in the overlap of the two meshes' boxes from a million faces in all. Two 14 M-vertex scans that
   barely touch take a hundredth of the time they took on a CUDA device, two that overlap by half

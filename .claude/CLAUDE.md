@@ -912,6 +912,13 @@ the helper or site named before building anything similar.
 - **Few serial queries take a warp each** (`_launch.walk_lanes`; every closest-point, ray, ball,
   box, k-NN and tangent-sphere launch): 0.2-0.6x at 2 000 queries, 0.35-0.8x at 10 000, par past
   the thread budget, answers unchanged. A `wp.map` over a walk cannot spread: make it a kernel.
+  Nearest searches of a tree past ~8 M items want still fewer walks resident
+  (`_common.search_order_and_spread`, 0.41-0.93x on `lucy`), but only scattered ones; collecting
+  walks and rays lose.
+- **A lattice whose nodes each search a tree is launched by bricks** of `4 x 8 x 8` nodes a block
+  (`kernels/array.lattice_brick_node`, 0.35-0.9x), its searches past 256 k nodes and 512 k faces
+  bounded by one a `4**3` cell (`_common.lattice_signed_distance`). An own `float32` closest-face
+  walk was at par to 1.3x slower than `wp.mesh_query_point_no_sign`: do not re-propose it.
 - **Cooperative BVH walks** pay only with few concurrent queries; do not re-run the tree-wide sweep.
 - A search that tests many balls inside one neighbourhood gathers its points once into the block's
   shared memory and tests there, where a grid walk a ball was most of it
