@@ -1262,10 +1262,8 @@ def screened_poisson(
     recovered by solving the screened-Poisson system ``(L_N + point_weight * W) x = -div V``
     matrix-free with a multigrid-preconditioned conjugate gradient, and the iso-surface is
     extracted with [`levelset.marching_cubes`][ordito.levelset.marching_cubes] at the iso-value
-    given by the average of ``x`` over the input points. A **cascadic** coarse-to-fine schedule
-    solves the system from ``full_depth`` up to ``depth``, prolonging each level's solution as the
-    next level's initial guess (mirroring PoissonRecon's multigrid hierarchy); ``method`` describes
-    the adaptive backend's variant of the schedule, and ``method="octree"`` instead reproduces
+    given by the average of ``x`` over the input points. ``method="adaptive"`` solves the same
+    system near the surface alone, coarse to fine, and ``method="octree"`` instead reproduces
     PoissonRecon's own system and solver, the surface ``open3d`` returns.
 
     ``normals`` are **required** and must be globally consistently oriented (all pointing outward or
@@ -1285,9 +1283,10 @@ def screened_poisson(
         ``10`` raises. This is the single biggest lever on both cost and quality — see Notes before
         lowering it.
     full_depth
-        Coarsest depth of the cascade (``3 <= full_depth <= depth``). The dense backend solves the
-        system at every depth from ``full_depth`` to ``depth``; the adaptive one solves its dense
-        base at ``max(full_depth, depth - 2)`` and a band level at every depth above it.
+        Depth down to which the lattice is kept whole (``3 <= full_depth <= depth``). The adaptive
+        backend solves its dense base at ``max(full_depth, depth - 2)`` and a band level at every
+        depth above it; the octree one keeps every node up to it. The dense backend solves the
+        whole lattice at ``depth`` and does not read it.
     scale
         Ratio between the reconstruction cube's side and the point cloud's largest bounding-box
         extent (``>= 1``, so the cube always contains the cloud); ``1.1`` pads the cloud by 10 %.
@@ -1297,15 +1296,15 @@ def screened_poisson(
         ``None`` is ``4`` for ``"dense"`` and ``"adaptive"``, and ``2`` for ``"octree"``, which
         multiplies it by the samples' mean area weight as PoissonRecon does.
     solver_iterations
-        Maximum conjugate-gradient iterations per dense level (every level of the dense backend,
-        the adaptive backend's dense base). The default leaves room: the multigrid-preconditioned
+        Maximum conjugate-gradient iterations of a dense solve (the dense backend's, the adaptive
+        backend's dense base's). The default leaves room: the multigrid-preconditioned
         solve reaches the default tolerance in a dozen or so at any depth. The adaptive backend's
         band levels instead run a fixed, smaller number of Jacobi-preconditioned rounds, capped by
         this value: each only corrects its coarser level's solution near the surface. ``None`` is
         ``100``, and for ``"octree"`` ``8``: the Gauss-Seidel sweeps of each depth.
     solver_tolerance
         Relative residual tolerance for the conjugate-gradient solves (not read by ``"octree"``).
-        A dense level that stops at ``solver_iterations`` above it warns; an adaptive band level
+        A dense solve that stops at ``solver_iterations`` above it warns; an adaptive band level
         stops at it or at its fixed round count and never warns. The system is solved in
         ``float32``, whose rounding bounds the relative residual either backend can actually reach
         at a few ``1e-6`` -- a tolerance below that is never met and only spends the whole
@@ -1362,8 +1361,8 @@ def screened_poisson(
     Warns
     -----
     UserWarning
-        When a dense level's conjugate-gradient solve (any level of the dense backend, the adaptive
-        backend's dense base) stops at ``solver_iterations`` with its residual still above
+        When a dense conjugate-gradient solve (the dense backend's, the adaptive backend's dense
+        base's) stops at ``solver_iterations`` with its residual still above
         ``solver_tolerance``: the surface is then extracted from an unconverged field. The
         adaptive backend's band levels are not checked (see ``solver_iterations``).
     UserWarning
@@ -1443,7 +1442,6 @@ def screened_poisson(
     if solver_iterations is None:
         solver_iterations = 8 if method == "octree" else 100
 
-    device = points.device
     n = points.size
     if n < 3:
         raise ValueError(f"screened_poisson requires at least 3 points, got {n}.")
@@ -1484,22 +1482,20 @@ def screened_poisson(
             confidence=confidence,
         )
     else:
-        solution, res = _poisson_dense_solve(
+        res = (1 << depth) + 1
+        inv_cell = float(res - 1) / cube_size
+        solution = _poisson_dense_solve(
             points,
             normals,
             cube_lower,
-            cube_size,
-            depth,
-            full_depth,
+            inv_cell,
+            res,
             screen,
             confidence,
             solver_iterations,
             solver_tolerance,
-            device,
         )
-        iso = _field_iso_value(
-            solution, res, cube_lower, float(res - 1) / cube_size, points, normals, confidence
-        )
+        iso = _field_iso_value(solution, res, cube_lower, inv_cell, points, normals, confidence)
         vertices, faces = od.levelset.marching_cubes(
             odt.as_array3d(solution.reshape((res, res, res)), wp.float32),
             iso,
@@ -2744,112 +2740,29 @@ def _poisson_dense_solve(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     cube_lower: wp.vec3,
-    cube_size: float,
-    depth: int,
-    full_depth: int,
-    screen: float,
-    confidence: bool,
-    solver_iterations: int,
-    solver_tolerance: float,
-    device: wp.DeviceLike,
-) -> tuple[wp.array[wp.float32], int]:
-    """Run the cascadic dense solve, returning the finest solution buffer and its resolution."""
-    prev_solution: wp.array[wp.float32] | None = None
-    prev_res = 0
-    # Every level's iteration count, read back once after the whole cascade rather than after each
-    # level: a read between levels would stall the host until that level's solve drained, where
-    # without it the next level's splat, setup and graph recording are issued while it runs.
-    levels = range(full_depth, depth + 1)
-    counts = _launch.empty(len(levels), dtype=wp.int32, device=device)
-    level_results: list[tuple[int, wp.array[wp.float64]]] = []
-    for k, level in enumerate(levels):
-        res = (1 << level) + 1
-        inv_cell = float(res - 1) / cube_size
-        n_nodes = res * res * res
-        if prev_solution is None:
-            initial = _launch.zeros(n_nodes, dtype=wp.float32, device=device)
-        else:
-            initial = _launch.empty(n_nodes, dtype=wp.float32, device=device)
-            _launch.launch(
-                kernel_reconstruction.prolong_grid,
-                dim=(res, res, res),
-                inputs=[prev_solution, prev_res, res, initial],
-                device=device,
-            )
-        residual_tolerance = _poisson_solve_level(
-            points,
-            normals,
-            cube_lower,
-            inv_cell,
-            res,
-            screen,
-            confidence,
-            initial,
-            solver_iterations,
-            solver_tolerance,
-            odt.as_dense(counts[k : k + 1]),
-            device,
-        )
-        level_results.append((res, residual_tolerance))
-        prev_solution = initial
-        prev_res = res
-
-    assert prev_solution is not None
-    # One read of the counts, and one more only for a level that used its whole budget: a level
-    # that stops at ``solver_iterations`` above its tolerance says so, as ``linalg.solve_spd`` does.
-    for iterations, (res, residual_tolerance) in zip(
-        read_array(counts), level_results, strict=True
-    ):
-        _warn_if_unconverged(res, int(iterations), residual_tolerance, solver_iterations)
-    return prev_solution, prev_res
-
-
-def _warn_if_unconverged(
-    res: int, iterations: int, residual_tolerance: wp.array[wp.float64], solver_iterations: int
-) -> None:
-    """
-    Warn when a ``res**3`` level's solve used its whole budget and ended above its tolerance.
-
-    ``residual_tolerance`` is ``_solve_screened_poisson``'s device pair (squared threshold, squared
-    residual), read only for a level that hit the cap -- as ``linalg.solve_spd`` reports.
-    """
-    if iterations < solver_iterations:
-        return
-    tolerance_sq, residual_sq = read_array(residual_tolerance)
-    residual, tolerance = math.sqrt(float(residual_sq)), math.sqrt(float(tolerance_sq))
-    if residual > tolerance:
-        warnings.warn(
-            f"screened_poisson: the {res}^3 level's conjugate gradient hit its "
-            f"{solver_iterations}-iteration cap with residual norm {residual:.3e} against "
-            f"tolerance {tolerance:.3e}; raise solver_iterations or solver_tolerance.",
-            stacklevel=4,
-        )
-
-
-def _poisson_solve_level(
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    cube_lower: wp.vec3,
     inv_cell: float,
     res: int,
     screen: float,
     confidence: bool,
-    initial: wp.array[wp.float32],
     solver_iterations: int,
     solver_tolerance: float,
-    iterations: wp.array[wp.int32],
-    device: wp.DeviceLike,
-) -> wp.array[wp.float64]:
+) -> wp.array[wp.float32]:
     """
-    Solve one cascade level ``(L_N + screen * W) x = -div V`` matrix-free from ``initial``.
+    Solve ``(L_N + screen * W) x = -div V`` matrix-free on the ``res**3`` node grid, from zero.
 
-    Splats the oriented normals into the vector field ``V`` and density weight ``W`` on a
-    ``res**3`` node grid, normalizes ``V``, builds the negative-divergence right-hand side, and runs
+    Splats the oriented normals into the vector field ``V`` and density weight ``W`` on the grid,
+    normalizes ``V``, builds the negative-divergence right-hand side, and runs
     ``_solve_screened_poisson``'s multigrid-preconditioned conjugate gradient with the screened
-    Laplacian applied matrix-free. ``initial`` is the warm start and is solved in place;
-    ``iterations`` receives the round count, and the returned device pair is the squared threshold
-    and squared residual (``_solve_screened_poisson``) -- nothing is read back here.
+    Laplacian applied matrix-free.
+
+    **No cascade.** Solving every depth from ``full_depth`` up, each from the prolonged solution
+    below, is what this did. The multigrid preconditioner had made it pointless: the finest solve
+    took the same rounds, or one more, from zero (depth 8: ``lucy`` 24 against 25, ``dragon`` 18
+    against 20, ``bunny`` 13 against 14), also when the coarser systems were the finest one's own
+    restrictions, so the coarser solves -- and a splat of every sample at each depth -- bought
+    nothing. The adaptive backend's levels do need theirs: they are its boundary values.
     """
+    device = points.device
     n_nodes = res * res * res
     # The splat's four accumulators borrow the solve's allocation: the weights lead it, ahead of
     # the conjugate gradient's vectors, and the vector field ``V`` rides in ``r``, ``u`` and ``p``,
@@ -2902,20 +2815,47 @@ def _poisson_solve_level(
         outputs=[rhs, smoother],
         device=device,
     )
-
-    return _solve_screened_poisson(
+    solution = _launch.zeros(n_nodes, dtype=wp.float32, device=device)
+    rounds = _launch.empty(1, dtype=wp.int32, device=device)
+    residual_tolerance = _solve_screened_poisson(
         weights,
         screen,
         res,
         rhs,
         smoother,
-        initial,
+        solution,
         solver_iterations,
         solver_tolerance,
-        iterations,
+        rounds,
         device,
         work,
     )
+    # One read of the round count, and one more only when it used its whole budget: a solve that
+    # stops at ``solver_iterations`` above its tolerance says so, as ``linalg.solve_spd`` does.
+    _warn_if_unconverged(res, int(read_scalar(rounds)), residual_tolerance, solver_iterations)
+    return solution
+
+
+def _warn_if_unconverged(
+    res: int, iterations: int, residual_tolerance: wp.array[wp.float64], solver_iterations: int
+) -> None:
+    """
+    Warn when a ``res**3`` level's solve used its whole budget and ended above its tolerance.
+
+    ``residual_tolerance`` is ``_solve_screened_poisson``'s device pair (squared threshold, squared
+    residual), read only for a level that hit the cap -- as ``linalg.solve_spd`` reports.
+    """
+    if iterations < solver_iterations:
+        return
+    tolerance_sq, residual_sq = read_array(residual_tolerance)
+    residual, tolerance = math.sqrt(float(residual_sq)), math.sqrt(float(tolerance_sq))
+    if residual > tolerance:
+        warnings.warn(
+            f"screened_poisson: the {res}^3 level's conjugate gradient hit its "
+            f"{solver_iterations}-iteration cap with residual norm {residual:.3e} against "
+            f"tolerance {tolerance:.3e}; raise solver_iterations or solver_tolerance.",
+            stacklevel=4,
+        )
 
 
 def _poisson_workspace(

@@ -65,7 +65,10 @@ from ordito.kernels.reduce import (
     store_sum_and_count,
     sync_block,
     term_sum_1d,
+    warp_lane_leads,
+    warp_lanes_sum_float32,
     warp_min_at_lead,
+    warp_peer_lanes,
 )
 
 wp.set_module_options({"enable_backward": False})
@@ -2669,20 +2672,38 @@ def splat_normals(
     # ``res**3`` grid when ``brick_map`` is empty, a band's storage otherwise (``lattice_node``;
     # every corner a sample reaches is in the band, ``poisson_band.mark_sample_bricks``). The
     # deterministic setting's form on CUDA is ``splat_corner_keys`` and ``sum_splat_chunks``.
+    #
+    # The lanes of a warp whose samples share a cell (``warp_peer_lanes``) sum their eight corners'
+    # terms in registers and commit them once: a scan lists its samples in spatial runs, and a
+    # dense cloud puts many in a cell, so each corner is an address hot across the launch. Keyed on
+    # the cell, one match serves all 32 terms, which is what lets it pay where a match a term did
+    # not (the octree's splats). Device time new/old: lucy 0.09x at depth 5, 0.30x at 7, 0.47x at 9,
+    # dragon and happy_buddha 0.43-0.92x, bunny at par.
     s = wp.int32(wp.tid())
     base, next_corner, fractions, n, weight = splat_sample(
         points, normals, cube_lower, inv_cell, res, confidence, s
     )
+    lanes = warp_peer_lanes(poisson_grid_index(base[0], base[1], base[2], res))
+    commits = lanes == 0 or warp_lane_leads(lanes) != 0
     for di in range(2):
         for dj in range(2):
             for dk in range(2):
                 w = trilinear_weight(fractions, di, dj, dk) * weight
-                corner = trilinear_corner(base, next_corner, wp.vec3i(di, dj, dk))
-                idx = lattice_node(brick_map, nbk, res, corner[0], corner[1], corner[2])
-                wp.atomic_add(out_vx, idx, w * n[0])
-                wp.atomic_add(out_vy, idx, w * n[1])
-                wp.atomic_add(out_vz, idx, w * n[2])
-                wp.atomic_add(out_w, idx, w)
+                x = w * n[0]
+                y = w * n[1]
+                z = w * n[2]
+                if lanes != 0:
+                    x = warp_lanes_sum_float32(lanes, x)
+                    y = warp_lanes_sum_float32(lanes, y)
+                    z = warp_lanes_sum_float32(lanes, z)
+                    w = warp_lanes_sum_float32(lanes, w)
+                if commits:
+                    corner = trilinear_corner(base, next_corner, wp.vec3i(di, dj, dk))
+                    idx = lattice_node(brick_map, nbk, res, corner[0], corner[1], corner[2])
+                    wp.atomic_add(out_vx, idx, x)
+                    wp.atomic_add(out_vy, idx, y)
+                    wp.atomic_add(out_vz, idx, z)
+                    wp.atomic_add(out_w, idx, w)
 
 
 @wp.kernel(enable_backward=False)
@@ -3142,8 +3163,7 @@ def poisson_level_setup(
     # The two per-node passes a solve level needs, in one launch: the right-hand side and the
     # V-cycle's damped-Jacobi scaling on this grid (``screened_laplacian_scaled_inverse_diagonal``).
     # They are independent -- neither reads the other -- and both already read ``weights`` at this
-    # node, so fusing removes a launch over the whole ``res**3`` grid and shares the node index. A
-    # level is solved once per octree depth, so this launch pair ran several times per call.
+    # node, so fusing removes a launch over the whole ``res**3`` grid and shares the node index.
     i, j, k = wp.tid()
     centre = poisson_grid_index(i, j, k, res)
     # The empty brick map: a dense grid.
@@ -3161,20 +3181,11 @@ def poisson_prolong_node(
 ) -> wp.float32:
     # ``(P coarse)`` at fine node ``(i, j, k)``, trilinear factor-2 prolongation:
     # ``res_f - 1 == 2 * (res_c - 1)``, so fine node ``i`` sits at coarse coordinate ``i / 2``.
-    # Shared by the cascade's warm start (``prolong_grid``) and the V-cycle's coarse-grid
-    # correction (``poisson_mg_prolong_add``), whose restriction is its exact adjoint.
+    # The V-cycle's coarse-grid correction (``poisson_mg_prolong_add``), whose restriction is its
+    # exact adjoint.
     return poisson_sample_grid(
         coarse, res_c, wp.float32(i) * 0.5, wp.float32(j) * 0.5, wp.float32(k) * 0.5
     )
-
-
-@wp.kernel(enable_backward=False)
-def prolong_grid(
-    coarse: wp.array[wp.float32], res_c: wp.int32, res_f: wp.int32, out_fine: wp.array[wp.float32]
-) -> None:
-    # The cascade's warm start: the coarser level's solution prolonged onto this level's grid.
-    i, j, k = wp.tid()
-    out_fine[poisson_grid_index(i, j, k, res_f)] = poisson_prolong_node(coarse, res_c, i, j, k)
 
 
 # ---------------------------------------------------------------------------

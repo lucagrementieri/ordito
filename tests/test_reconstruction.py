@@ -1292,9 +1292,9 @@ def test_poisson_dense_solve_converges_in_few_iterations(device: str) -> None:
     Not a library comparison: no reference exposes its Poisson solver's iteration count.
 
     The dense grid's conjugate gradient is preconditioned by a geometric V-cycle, whose point is an
-    iteration count that does not grow with the resolution: every level of the cascade must reach
-    the default tolerance inside 30 iterations, which Jacobi -- 100 to 800 per level on this kind of
-    input -- does not. A level that runs out warns, so promoting the warning to an error is the
+    iteration count that does not grow with the resolution: the solve must reach the default
+    tolerance inside 30 iterations, which Jacobi -- 100 to 800 on this kind of input -- does not. A
+    solve that runs out warns, so promoting the warning to an error is the
     assertion. The second call is the converse: a budget of two iterations cannot converge, and
     has to say so rather than return a surface from an unconverged field silently. The converged
     surface must also be outward oriented, which a positive enclosed volume shows.
