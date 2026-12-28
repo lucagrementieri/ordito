@@ -3133,6 +3133,7 @@
  },
  "benchmarks/test_holes.py::test_bridge_edges_smooth_meshlib[saddle_small-ordito-cuda]": {
   "counts": {
+   "launch": 1,
    "alloc": 5,
    "h2d": 3,
    "d2h": 2
@@ -3388,20 +3389,20 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[rim_short-ordito-cuda]": {
   "counts": {
-   "launch": 1528,
-   "alloc": 61,
-   "memset": 12,
-   "h2d": 31,
-   "d2h": 10
+   "launch": 1031,
+   "alloc": 25,
+   "memset": 4,
+   "h2d": 15,
+   "d2h": 6
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 520,
-   "alloc": 33,
-   "memset": 6,
-   "h2d": 17,
-   "d2h": 6
+   "launch": 272,
+   "alloc": 15,
+   "memset": 2,
+   "h2d": 9,
+   "d2h": 4
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cuda-derived]": {
@@ -3522,21 +3523,21 @@
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 505,
-   "alloc": 64,
-   "memset": 12,
-   "h2d": 31,
-   "d2h": 11,
+   "launch": 296,
+   "alloc": 28,
+   "memset": 4,
+   "h2d": 15,
+   "d2h": 7,
    "h2h": 2
   }
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 197,
-   "alloc": 36,
-   "memset": 6,
-   "h2d": 17,
-   "d2h": 7,
+   "launch": 93,
+   "alloc": 18,
+   "memset": 2,
+   "h2d": 9,
+   "d2h": 5,
    "h2h": 2
   }
  },
@@ -3595,11 +3596,11 @@
  },
  "benchmarks/test_holes.py::test_stitch_smooth_meshlib[rim_short-ordito-cuda]": {
   "counts": {
-   "launch": 270,
-   "alloc": 39,
-   "memset": 10,
-   "h2d": 11,
-   "d2h": 10,
+   "launch": 23,
+   "alloc": 21,
+   "memset": 6,
+   "h2d": 3,
+   "d2h": 8,
    "h2h": 6,
    "scan": 4,
    "sort": 2
@@ -9138,7 +9139,7 @@
  },
  "benchmarks/test_smoothing.py::test_smooth_region_boundary_meshlib[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
+   "launch": 14,
    "alloc": 7,
    "h2d": 2,
    "d2h": 3,

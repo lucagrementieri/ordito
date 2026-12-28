@@ -2861,6 +2861,7 @@
  },
  "benchmarks/test_holes.py::test_bridge_edges_smooth_meshlib[saddle_small-ordito-cpu]": {
   "counts": {
+   "launch": 1,
    "alloc": 3,
    "h2h": 3,
    "readback": 2
@@ -3080,22 +3081,18 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[rim_short-ordito-cpu]": {
   "counts": {
-   "launch": 296,
-   "alloc": 161,
-   "h2h": 33,
-   "readback": 38,
-   "scan": 52,
-   "sort": 52
+   "launch": 15,
+   "alloc": 21,
+   "h2h": 17,
+   "readback": 6
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 148,
-   "alloc": 82,
-   "h2h": 18,
-   "readback": 20,
-   "scan": 26,
-   "sort": 26
+   "launch": 8,
+   "alloc": 12,
+   "h2h": 10,
+   "readback": 4
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cpu-derived]": {
@@ -3197,22 +3194,18 @@
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 255,
-   "alloc": 155,
-   "h2h": 35,
-   "readback": 39,
-   "scan": 40,
-   "sort": 40
+   "launch": 18,
+   "alloc": 23,
+   "h2h": 19,
+   "readback": 7
   }
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 127,
-   "alloc": 80,
-   "h2h": 20,
-   "readback": 21,
-   "scan": 20,
-   "sort": 20
+   "launch": 9,
+   "alloc": 14,
+   "h2h": 12,
+   "readback": 5
   }
  },
  "benchmarks/test_holes.py::test_stitch[rim_short-ordito-cpu]": {
@@ -3264,12 +3257,12 @@
  },
  "benchmarks/test_holes.py::test_stitch_smooth_meshlib[rim_short-ordito-cpu]": {
   "counts": {
-   "launch": 160,
-   "alloc": 87,
-   "h2h": 17,
-   "readback": 24,
-   "scan": 28,
-   "sort": 28
+   "launch": 19,
+   "alloc": 17,
+   "h2h": 9,
+   "readback": 8,
+   "scan": 2,
+   "sort": 2
   }
  },
  "benchmarks/test_homology.py::test_homology_generators[handles_1-ordito-cpu]": {
@@ -8280,7 +8273,7 @@
  },
  "benchmarks/test_smoothing.py::test_smooth_region_boundary_meshlib[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 5,
+   "launch": 14,
    "alloc": 4,
    "h2h": 4,
    "readback": 3

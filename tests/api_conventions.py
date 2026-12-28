@@ -701,13 +701,21 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # positions, region flags, split queue and split log, bundled in ``mesh``.
     ("holes", "serial_subdivide"): frozenset({"mesh"}),
     ("holes", "serial_delete_faces"): frozenset({"mesh"}),
+    # The chords' end codes, each chord's first replaced by the half-edge made for it, which later
+    # chords' codes read; the band system's solution, its right-hand side on entry, and scratch.
+    ("holes", "serial_add_chords"): frozenset({"chords"}),
+    ("holes", "serial_band_order"): frozenset({"offsets", "columns"}),
+    ("holes", "serial_band_solve"): frozenset({"band", "solution"}),
+    # The half-edge records a triangle list is linked into, face by face or by corners, and the
+    # scratch of each.
+    ("algorithms.mesh_builder", "link_triangles"): frozenset({"waiting"}),
+    ("algorithms.mesh_builder", "build_by_corners"): frozenset(
+        {"t", "starts", "ring", "twin", "corner_edge", "fan_next"}
+    ),
     # Its hole DP's tables, in ``dp``: each diagonal's launch reads the shorter diagonals' cells
     # and writes its own, so they are both input and output across the launches.
     # Its band search's state and queue, rewritten as the search runs, bundled in ``q``.
     ("holes", "serial_band_search"): frozenset({"q"}),
-    # The dense smoothing solve factors its matrix in place, a launch a panel.
-    ("holes", "serial_dense_panel"): frozenset({"matrix"}),
-    ("holes", "serial_dense_update"): frozenset({"matrix"}),
     ("cholesky", "factor_panel_tiled"): frozenset({"fronts", "scratch", "status"}),
     ("cholesky", "update_panel_entries"): frozenset({"fronts", "blocks"}),
     ("cholesky", "update_panel_tiles"): frozenset({"fronts", "blocks"}),

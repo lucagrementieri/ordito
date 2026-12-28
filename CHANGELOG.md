@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- The `method="meshlib"` options of `holes.fill_smooth`, `refill_region`, `stitch_smooth`,
+  `bridge_edges_smooth` and `smoothing.smooth_region_boundary` take a sixth to four fifths of the
+  time they took. The meshes are unchanged.
 - Queries of up to about 50 000 points, rays or boxes on a CUDA device take a fifth to nine tenths
   of the time they took: closest points and signed distances, `thickness` and `max_tangent_sphere`,
   `ray.first_hits`, `intersects_location` and `contains_points`, `query_nearest` and the ball and

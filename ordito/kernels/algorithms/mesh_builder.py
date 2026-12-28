@@ -20,6 +20,11 @@ through ``hole_next``, the single hole edge leaving each clean vertex, for which
 are renumbered with the region's.
 
 The records are ``kernels/halfedge.HalfEdges``, edited through that module's splice functions.
+
+The same linking rule builds the host half-edge structure of ``ordito._serial_mesh``, whose edge ids
+the ``method="meshlib"`` options break their ties by: ``link_triangles`` adds a triangle list face
+by face, and ``build_by_corners`` numbers a large manifold list by its corners instead. Both run in
+one thread on the CPU device.
 """
 
 import warp as wp
@@ -70,11 +75,47 @@ def only_left_hole(t: HalfEdges, a: wp.int32) -> wp.int32:
 
 
 @wp.func
-def add_face(t: HalfEdges, f: wp.int32, vs: wp.vec3i) -> wp.int32:
+def open_edge(t: HalfEdges, o: wp.int32, d: wp.int32) -> wp.int32:
+    # The first half-edge from ``o`` to ``d`` in the ring of ``o`` that has no left face, else -1.
+    # Both ends' rings are walked in step: every edge joining them is in each, so where the ring of
+    # ``d`` closes first it answers, unless several edges join the two (their order around ``o``
+    # decides then). A fan's hub thus costs its rim vertices' rings, not its own.
+    e0 = t.edge_per_vertex[o]
+    h0 = t.edge_per_vertex[d]
+    if e0 < 0 or h0 < 0:
+        return -1
+    e = e0
+    h = h0
+    joining = wp.int32(0)
+    found = wp.int32(-1)
+    far = wp.bool(True)
+    while True:
+        if t.org[edge_twin(e)] == d and t.left[e] < 0:
+            return e
+        e = t.next[e]
+        if e == e0:
+            return -1
+        if far:
+            if t.org[edge_twin(h)] == o:
+                joining += 1
+                found = edge_twin(h)
+            h = t.next[h]
+            if h == h0:
+                if joining == 0:
+                    return -1
+                if joining == 1:
+                    return wp.where(t.left[found] < 0, found, -1)
+                far = False
+    return -1
+
+
+@wp.func
+def add_face(t: HalfEdges, f: wp.int32, vs: wp.vec3i, refuse_repeats: wp.bool) -> wp.int32:
     # Add one triangle, its checks in this order: a repeated
-    # vertex or a directed edge that already has a left face fails, two existing edges at a vertex
-    # that are not consecutive in its ring fail, a vertex that shares no edge with the face and has
-    # not exactly one gap defers.
+    # vertex fails, two existing edges at a vertex that are not consecutive in its ring fail, a
+    # vertex that shares no edge with the face and has not exactly one gap defers. A directed edge
+    # that already has a left face fails first under ``refuse_repeats``; without it the edge counts
+    # as absent, as in the triangle-list builder of the reference.
     if vs[0] == vs[1] or vs[0] == vs[2] or vs[1] == vs[2]:
         return ADD_FAIL
     simple = wp.vec3i(0, 0, 0)
@@ -85,11 +126,15 @@ def add_face(t: HalfEdges, f: wp.int32, vs: wp.vec3i) -> wp.int32:
         if t.edge_per_vertex[vs[i]] < 0:
             simple[i] = 1
         else:
-            ei = find_edge(t, vs[i], vs[i1])
+            ei = wp.int32(-1)
+            if refuse_repeats:
+                ei = find_edge(t, vs[i], vs[i1])
+                if ei >= 0 and t.left[ei] >= 0:
+                    return ADD_FAIL
+            else:
+                ei = open_edge(t, vs[i], vs[i1])
             e[i] = ei
             if ei >= 0:
-                if t.left[ei] >= 0:
-                    return ADD_FAIL
                 simple[i] = 1
                 simple[i1] = 1
     for i in range(3):
@@ -141,7 +186,7 @@ def add_pending_faces(
         kept = wp.int32(0)
         for k in range(n_active):
             face = active[first_face + k]
-            result = add_face(t, face, wp.vec3i(tris[face, 0], tris[face, 1], tris[face, 2]))
+            result = add_face(t, face, wp.vec3i(tris[face, 0], tris[face, 1], tris[face, 2]), True)
             if result == ADD_TRY_LATER:
                 active[first_face + kept] = face
                 kept += 1
@@ -495,3 +540,193 @@ def renew_candidate_group(
         first_edge,
     )
     out_counts[group] = add_pending_faces(t, tris, out_state, active, first_face, end_face)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def link_triangles(t: HalfEdges, tris: wp.array2d[wp.int32], waiting: wp.array[wp.int32]) -> None:
+    """
+    Link the triangles listed in ``waiting``, pass after pass until a pass places none.
+
+    A triangle whose placement is ambiguous waits for the next pass, and a degenerate or
+    non-manifold one is dropped; ``waiting`` is scratch. One launch of one thread: each placement
+    reads the rings the earlier ones left.
+    """
+    n_active = waiting.shape[0]
+    while True:
+        added = wp.int32(0)
+        kept = wp.int32(0)
+        for k in range(n_active):
+            f = waiting[k]
+            vs = wp.vec3i(tris[f, 0], tris[f, 1], tris[f, 2])
+            result = ADD_FAIL + wp.int32(0)
+            if wp.min(vs) >= 0:
+                result = add_face(t, f, vs, False)
+            if result == ADD_TRY_LATER:
+                waiting[kept] = f
+                kept += 1
+            elif result == ADD_SUCCESS:
+                added += 1
+        n_active = kept
+        if added == 0:
+            break
+
+
+@wp.func
+def next_corner(c: wp.int32) -> wp.int32:
+    return wp.where(c % 3 == 2, c - 2, c + 1)
+
+
+@wp.func
+def prev_corner(c: wp.int32) -> wp.int32:
+    return wp.where(c % 3 == 0, c + 2, c - 1)
+
+
+@wp.func
+def corner_twin(
+    corner_vertex: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
+    ring: wp.array[wp.int32],
+    c: wp.int32,
+) -> wp.int32:
+    # The corner whose half-edge runs back along the one leaving ``c`` for the next corner, -1 for
+    # none, -2 when two corners' half-edges run either way. Either end's corners hold every
+    # triangle on the edge, so the end with fewer answers.
+    v = corner_vertex[c]
+    n = corner_vertex[next_corner(c)]
+    at_v = starts[v + 1] - starts[v] <= starts[n + 1] - starts[n]
+    end = wp.where(at_v, v, n)
+    other = wp.where(at_v, n, v)
+    twin = wp.int32(-1)
+    for k in range(starts[end], starts[end + 1]):
+        leaving = ring[k]
+        entering = prev_corner(leaving)
+        same = wp.where(at_v, leaving, entering)
+        back = wp.where(at_v, entering, leaving)
+        if corner_vertex[wp.where(at_v, next_corner(leaving), entering)] == other and same != c:
+            return -2
+        if corner_vertex[wp.where(at_v, entering, next_corner(leaving))] == other:
+            if twin >= 0:
+                return -2
+            twin = back
+    return twin
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def build_by_corners(
+    t: HalfEdges,
+    corner_vertex: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
+    ring: wp.array[wp.int32],
+    twin: wp.array[wp.int32],
+    corner_edge: wp.array[wp.int32],
+    fan_next: wp.array[wp.int32],
+) -> None:
+    """
+    Write a manifold triangle list's records, numbered by its corners, in one thread.
+
+    A corner's half-edge runs from its vertex to the next corner's. An edge belongs to the lower of
+    its two corners, edges are numbered in corner order, and a vertex's stored edge leaves its
+    lowest corner. ``t.count`` takes the half-edge count, or -1 when the list is not manifold: an
+    edge used twice the same way, or a vertex that is neither one closed fan nor one or two open
+    ones. A triangle repeating a vertex or naming a negative one is skipped. The remaining
+    arguments are scratch: ``starts`` zeroed, of two entries more than there are vertices.
+    """
+    n_corners = corner_vertex.shape[0]
+    n_vertices = starts.shape[0] - 2
+    t.count[0] = -1
+    # Every vertex's corners in corner order, counted one slot ahead so the fill leaves the starts.
+    for f in range(n_corners // 3):
+        a = corner_vertex[3 * f]
+        b = corner_vertex[3 * f + 1]
+        c = corner_vertex[3 * f + 2]
+        skipped = a == b or b == c or a == c or a < 0 or b < 0 or c < 0
+        for side in range(3):
+            corner = 3 * f + side
+            twin[corner] = wp.where(skipped, -3, -1)
+            if not skipped:
+                starts[corner_vertex[corner] + 2] += 1
+    for v in range(n_vertices):
+        starts[v + 2] += starts[v + 1]
+    for corner in range(n_corners):
+        if twin[corner] != -3:
+            slot = starts[corner_vertex[corner] + 1]
+            ring[slot] = corner
+            starts[corner_vertex[corner] + 1] = slot + 1
+    n_half = wp.int32(0)
+    # Each edge is paired from the lower of its corners, which numbers it.
+    for corner in range(n_corners):
+        if twin[corner] == -3:
+            corner_edge[corner] = -1
+        elif twin[corner] == -1:
+            back = corner_twin(corner_vertex, starts, ring, corner)
+            if back == -2:
+                return
+            corner_edge[corner] = n_half
+            if back >= 0:
+                twin[corner] = back
+                twin[back] = corner
+                corner_edge[back] = n_half + 1
+            n_half += 2
+    # The corner after ``c`` around its vertex is the twin of ``c``'s previous corner; an open fan
+    # starts at a corner whose own half-edge has no twin. ``fan_next`` takes, at each open fan's
+    # last corner, the first of the vertex's next fan.
+    for v in range(n_vertices):
+        begin = starts[v]
+        size = starts[v + 1] - begin
+        if size == 0:
+            continue
+        n_fans = wp.int32(0)
+        first = wp.int32(-1)
+        last = wp.int32(-1)
+        reached = wp.int32(0)
+        for k in range(begin, begin + size):
+            corner = ring[k]
+            if twin[corner] >= 0:
+                continue
+            n_fans += 1
+            if n_fans > 2:
+                return
+            if first < 0:
+                first = corner
+            else:
+                fan_next[last] = corner
+            i = corner
+            reached += 1
+            while twin[prev_corner(i)] >= 0 and reached <= size:
+                i = twin[prev_corner(i)]
+                reached += 1
+            last = i
+        if n_fans > 0:
+            fan_next[last] = first
+        else:
+            i = ring[begin]
+            while reached <= size:
+                i = twin[prev_corner(i)]
+                reached += 1
+                if i == ring[begin]:
+                    break
+        if reached != size:
+            return
+    for v in range(n_vertices):
+        t.edge_per_vertex[v] = -1
+        if starts[v + 1] > starts[v]:
+            t.edge_per_vertex[v] = corner_edge[ring[starts[v]]]
+    for f in range(n_corners // 3):
+        t.edge_per_face[f] = corner_edge[3 * f]
+    for corner in range(n_corners):
+        e = corner_edge[corner]
+        if e < 0:
+            continue
+        t.org[e] = corner_vertex[corner]
+        t.left[e] = corner // 3
+        entering = prev_corner(corner)
+        h = corner_edge[entering] ^ 1
+        t.next[e] = h
+        t.prev[h] = e
+        if twin[entering] < 0:
+            t.org[h] = corner_vertex[corner]
+            t.left[h] = -1
+            s = corner_edge[fan_next[corner]]
+            t.next[h] = s
+            t.prev[s] = h
+    t.count[0] = n_half

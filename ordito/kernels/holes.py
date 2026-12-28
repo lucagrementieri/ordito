@@ -49,7 +49,6 @@ from ordito.kernels.reduce import (
     last_ticket,
     load_coherent_float_2d,
     load_coherent_int_2d,
-    load_coherent_vec3d,
     load_volatile_int,
     take_ticket,
     thread_fence,
@@ -3641,174 +3640,252 @@ def serial_fill_dp_in_turn(dp: FillDp, step_offsets: wp.array[wp.int32]) -> None
             serial_fill_dp_cell(dp, i, start, count, k + 2)
 
 
-# A dense Cholesky solve of ``method="meshlib"``'s smoothing systems on CUDA
-# (``ordito._serial_mesh._solve_spd``, up to ``_DENSE_DEVICE_SOLVE_MAX`` unknowns): the summed
-# entries scattered into a zeroed matrix padded with the identity to whole tiles, a right-looking
-# blocked factorization (a launch a panel for its diagonal tile and the panel under it, one for
-# the trailing update), then both substitutions in one launch, a warp a row panel, each waiting on
-# device flags for the panels it reads. Each panel's diagonal factor is also inverted, so a
-# substitution step is a product, and each solved panel is stored transposed in the upper
-# triangle, which nothing else reads, so both substitutions read the factor along rows.
-# 2026-11-15, against the sparse factorization at 1 000 unknowns: 0.5-0.6x a solve (its analysis
-# alone was ~4 ms); the float32 answers equal on every system compared, the float64 ones within
-# the systems' conditioning (2e-13), which a refinement round does not reduce. Measured shapes:
-# one block substituting serially with 32-wide tiles cost 4 ms (one SM's float64 rate); a
-# dataflow factorization, a block a tile, cost more than a launch a panel (its last diagonal tile
-# runs every product before it on one SM); 64-wide tiles exceed shared memory.
+# The faces of a planned fill or band, linked in one thread (``ordito._serial_mesh.execute_fill``
+# and ``stitch_holes``).
 
-SERIAL_DENSE_TILE = 16
-SERIAL_DENSE_BLOCK = 64
-SERIAL_DENSE_SOLVE_BLOCK = 32
+
+@wp.func
+def serial_new_face(t: HalfEdges, e: wp.int32) -> None:
+    """Append a face and make it the left of ``e``'s ring; ``t.count[2]`` counts the faces."""
+    f = t.count[2]
+    t.count[2] = f + 1
+    t.edge_per_face[f] = -1
+    set_left(t, e, f)
+
+
+@wp.func
+def chord_end(chords: wp.array2d[wp.int32], code: wp.int32) -> wp.int32:
+    # A chord's end code: a half-edge, or ``-(2 i + 1)`` / ``-(2 i + 2)`` for chord ``i``'s own.
+    if code >= 0:
+        return code
+    c = -(code + 1)
+    return chords[c // 2, 0] ^ (c & 1)
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def serial_dense_scatter(
+def serial_add_chords(t: HalfEdges, chords: wp.array2d[wp.int32]) -> None:
+    """
+    Link each chord between its two ends in turn, then a face on every side with none.
+
+    ``chords`` holds each chord's two end codes, the first replaced by its half-edge. ``t`` has room
+    for them all.
+    """
+    for i in range(chords.shape[0]):
+        a = chord_end(chords, chords[i, 0])
+        b = chord_end(chords, chords[i, 1])
+        e = make_edge(t)
+        splice(t, a, e)
+        splice(t, b, e ^ 1)
+        chords[i, 0] = e
+    for i in range(chords.shape[0]):
+        for side in range(2):
+            e = chords[i, 0] ^ side
+            if t.left[e] < 0:
+                serial_new_face(t, e)
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def serial_closest_pair(
+    points: wp.array[wp.vec3],
+    a_vert: wp.array[wp.int32],
+    b_vert: wp.array[wp.int32],
+    out_pair: wp.array[wp.int32],
+    out_distance_sq: wp.array[wp.float64],
+) -> None:
+    """Find the closest two rim positions, the first in ``(a, b)`` order of any that tie."""
+    best = wp.float64(1.7976931348623157e308) + wp.float64(0.0)
+    best_a = wp.int32(0)
+    best_b = wp.int32(0)
+    for i in range(a_vert.shape[0]):
+        p = wp.vec3d(points[a_vert[i]])
+        for j in range(b_vert.shape[0]):
+            r = p - wp.vec3d(points[b_vert[j]])
+            d = ordered_dot(r, r)
+            if d < best:
+                best = d
+                best_a = i
+                best_b = j
+    out_pair[0] = best_a
+    out_pair[1] = best_b
+    out_distance_sq[0] = best
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def serial_add_strip(
+    t: HalfEdges,
+    a_map: wp.array[wp.int32],
+    b_first: wp.int32,
+    prev_a: wp.array2d[wp.int32],
+    prev_b: wp.array2d[wp.int32],
+) -> None:
+    """
+    Link the band of a finished search from its last state back to its first, a face a step.
+
+    ``a_map`` holds the first rim's half-edges from the one the band starts at, ``b_first`` the
+    second rim's. ``t`` has room for an edge and a face a step.
+    """
+    na = prev_a.shape[0] - 1
+    e1 = make_edge(t)
+    splice(t, a_map[0], e1)
+    splice(t, b_first, e1 ^ 1)
+    last_a = na + wp.int32(0)
+    x = na + wp.int32(0)
+    y = prev_a.shape[1] - 1 + wp.int32(0)
+    while prev_a[x, y] != -1 and prev_b[x, y] != -1:
+        nx = prev_a[x, y]
+        ny = prev_b[x, y]
+        if prev_a[nx, ny] == -1 or prev_b[nx, ny] == -1:
+            break
+        x = nx
+        y = ny
+        e2 = make_edge(t)
+        sp = a_map[x % na]
+        opposite = t.prev[e1 ^ 1]
+        if x == last_a:
+            sp = e1
+            opposite = t.prev[opposite ^ 1]
+        splice(t, sp, e2)
+        splice(t, opposite, e2 ^ 1)
+        serial_new_face(t, e1)
+        last_a = x
+        e1 = e2
+    serial_new_face(t, e1)
+
+
+# The host solve of ``method="meshlib"``'s smoothing systems (``ordito._serial_mesh._solve_spd``),
+# in one thread: a rim band or a patch of a surface numbered breadth first from its far end is a
+# narrow band (half-widths of 5 for the rim smoothing's systems, 45-110 for a patch of 1 000
+# vertices), so a band factorization of ``n b^2 / 2`` updates is all it needs.
+
+_BAND_SUBTRACT = """
+double* __restrict__ d = band.data + dst;
+const double* __restrict__ s = band.data + src;
+for (int k = 0; k < count; ++k)
+    d[k] -= scale * s[k];
+"""
+
+
+@wp.func_native(_BAND_SUBTRACT)
+def band_subtract(
+    band: wp.array[wp.float64], dst: wp.int32, src: wp.int32, count: wp.int32, scale: wp.float64
+) -> None:
+    # ``band[dst + k] -= scale * band[src + k]`` over disjoint contiguous spans, vectorized.
+    ...
+
+
+@wp.func
+def serial_breadth_first(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    start: wp.int32,
+    first: wp.int32,
+    stamp: wp.int32,
+    seen: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+) -> wp.int32:
+    # Write the component of ``start`` into ``order`` from slot ``first`` in breadth-first order,
+    # stamping ``seen``; the end of what it wrote.
+    order[first] = start
+    seen[start] = stamp
+    head = first + wp.int32(0)
+    tail = first + 1
+    while head < tail:
+        row = order[head]
+        head += 1
+        for k in range(offsets[row], offsets[row + 1]):
+            col = columns[k]
+            if seen[col] != stamp:
+                seen[col] = stamp
+                order[tail] = col
+                tail += 1
+    return tail
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def serial_band_order(
+    rows: wp.array[wp.int32],
+    cols: wp.array[wp.int32],
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    seen: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    out_position: wp.array[wp.int32],
+    out_half_width: wp.array[wp.int32],
+) -> None:
+    """
+    Find a band numbering of a symmetric system: breadth first, each component from its far end.
+
+    ``rows`` / ``cols`` are its entries, repeats allowed. ``out_half_width`` takes the band's
+    half-width in that numbering. ``offsets`` (zeroed, two past the unknowns), ``columns``, ``seen``
+    (zeroed) and ``order`` are scratch.
+    """
+    n = out_position.shape[0]
+    for k in range(rows.shape[0]):
+        offsets[rows[k] + 2] += 1
+    for row in range(n):
+        offsets[row + 2] += offsets[row + 1]
+    for k in range(rows.shape[0]):
+        slot = offsets[rows[k] + 1]
+        columns[slot] = cols[k]
+        offsets[rows[k] + 1] = slot + 1
+    first = wp.int32(0)
+    for row in range(n):
+        if seen[row] != 0:
+            continue
+        # The last vertex a search reaches is at one end of the component: two searches settle it.
+        end = serial_breadth_first(offsets, columns, row, first, 1, seen, order)
+        end = serial_breadth_first(offsets, columns, order[end - 1], first, 2, seen, order)
+        first = serial_breadth_first(offsets, columns, order[end - 1], first, 3, seen, order)
+    for slot in range(n):
+        out_position[order[slot]] = slot
+    width = wp.int32(0)
+    for k in range(rows.shape[0]):
+        width = wp.max(width, out_position[cols[k]] - out_position[rows[k]])
+    out_half_width[0] = width
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def serial_band_solve(
     rows: wp.array[wp.int32],
     cols: wp.array[wp.int32],
     values: wp.array[wp.float64],
-    n: wp.int32,
-    out_matrix: wp.array2d[wp.float64],
+    position: wp.array[wp.int32],
+    half_width: wp.int32,
+    band: wp.array[wp.float64],
+    solution: wp.array[wp.float64],
 ) -> None:
-    """Write each summed entry, and a unit diagonal past ``n`` to fill the last tile."""
-    t = wp.int32(wp.tid())
-    if t < rows.shape[0]:
-        out_matrix[rows[t], cols[t]] = values[t]
-    else:
-        d = n + t - rows.shape[0]
-        if d < out_matrix.shape[0]:
-            out_matrix[d, d] = wp.float64(1.0)
+    """
+    Solve a symmetric positive definite band system in place, ``U^T D U`` without pivoting.
 
-
-@wp.kernel(enable_backward=False, module="unique")
-def serial_dense_panel(
-    matrix: wp.array2d[wp.float64], k0: wp.int32, out_inverse: wp.array2d[wp.float64]
-) -> None:
-    """Factor the diagonal tile at ``k0`` (block 0) and solve the panel's tile ``b`` under it."""
-    b, _ = wp.tid()
-    t = SERIAL_DENSE_TILE
-    factor = wp.tile_cholesky(
-        wp.tile_load(matrix, shape=(SERIAL_DENSE_TILE, SERIAL_DENSE_TILE), offset=(k0, k0))
-    )
-    if b == 0:
-        identity = wp.tile_diag_add(
-            wp.tile_zeros(shape=(SERIAL_DENSE_TILE, SERIAL_DENSE_TILE), dtype=wp.float64),
-            wp.tile_ones(shape=(SERIAL_DENSE_TILE,), dtype=wp.float64),
-        )
-        inverted = wp.tile_lower_solve(factor, identity)
-        wp.tile_store(out_inverse, inverted, offset=(k0, 0))
-        wp.tile_store(out_inverse, wp.tile_transpose(inverted), offset=(k0, t))
-        wp.tile_store(matrix, factor, offset=(k0, k0))
-    else:
-        i0 = k0 + b * t
-        solved = wp.tile_lower_solve(
-            factor,
-            wp.tile_transpose(
-                wp.tile_load(matrix, shape=(SERIAL_DENSE_TILE, SERIAL_DENSE_TILE), offset=(i0, k0))
-            ),
-        )
-        wp.tile_store(matrix, wp.tile_transpose(solved), offset=(i0, k0))
-        wp.tile_store(matrix, solved, offset=(k0, i0))
-
-
-@wp.kernel(enable_backward=False, module="unique")
-def serial_dense_update(matrix: wp.array2d[wp.float64], k0: wp.int32) -> None:
-    """Subtract the panel at ``k0``'s product from trailing lower tile ``(p, q)``, ``q <= p``."""
-    pair, _ = wp.tid()
-    t = SERIAL_DENSE_TILE
-    p = wp.int32((wp.sqrt(wp.float64(8 * pair + 1)) - wp.float64(1.0)) / wp.float64(2.0))
-    while (p + 1) * (p + 2) // 2 <= pair:
-        p += 1
-    while p * (p + 1) // 2 > pair:
-        p -= 1
-    q = pair - p * (p + 1) // 2
-    i0 = k0 + (p + 1) * t
-    j0 = k0 + (q + 1) * t
-    tile = wp.tile_load(matrix, shape=(SERIAL_DENSE_TILE, SERIAL_DENSE_TILE), offset=(i0, j0))
-    wp.tile_matmul(
-        wp.tile_load(matrix, shape=(SERIAL_DENSE_TILE, SERIAL_DENSE_TILE), offset=(i0, k0)),
-        wp.tile_transpose(
-            wp.tile_load(matrix, shape=(SERIAL_DENSE_TILE, SERIAL_DENSE_TILE), offset=(j0, k0))
-        ),
-        tile,
-        alpha=wp.float64(-1.0),
-    )
-    wp.tile_store(matrix, tile, offset=(i0, j0))
-
-
-@wp.func
-def serial_dense_wait(flags: wp.array[wp.int32], index: wp.int32, lane: wp.int32):
-    # Until the block solving panel ``index`` has raised its flag, behind its fence.
-    if lane == 0:
-        while load_volatile_int(flags, index) == 0:
-            pass
-        thread_fence()
-    block_barrier()
-
-
-@wp.func
-def serial_dense_finish(
-    inverse: wp.array2d[wp.float64],
-    staged: wp.array[wp.vec3d],
-    out_x: wp.array[wp.vec3d],
-    flags: wp.array[wp.int32],
-    flag: wp.int32,
-    column: wp.int32,
-    p0: wp.int32,
-    lane: wp.int32,
-    s: wp.vec3d,
-):
-    # Multiply the panel's reduced right-hand side by its diagonal tile's inverse (``column`` 0)
-    # or that inverse's transpose (``column`` the tile width), publish it and raise ``flag``.
-    t = SERIAL_DENSE_TILE
-    if lane < t:
-        staged[p0 + lane] = s
-    block_barrier()
-    if lane < t:
-        x = wp.vec3d()
-        for c in range(t):
-            x += inverse[p0 + c, column + lane] * staged[p0 + c]
-        out_x[p0 + lane] = x
-    block_barrier()
-    if lane == 0:
-        thread_fence()
-        flags[flag] = 1
-
-
-@wp.kernel(enable_backward=False, module="unique")
-def serial_dense_solve(
-    matrix: wp.array2d[wp.float64],
-    inverse: wp.array2d[wp.float64],
-    rhs: wp.array[wp.vec3d],
-    flags: wp.array[wp.int32],
-    staged: wp.array[wp.vec3d],
-    forward: wp.array[wp.vec3d],
-    out_x: wp.array[wp.vec3d],
-) -> None:
-    """Solve ``L L^T x = rhs`` by row panel, a block each, panels waiting on the ones they read."""
-    p, lane = wp.tid()
-    t = SERIAL_DENSE_TILE
-    m = matrix.shape[0] // t
-    p0 = p * t
-    # Forward: L y = rhs, reading L's panel q above this one through its transposed copy.
-    s = wp.vec3d()
-    if lane < t:
-        s = rhs[p0 + lane]
-    for q in range(p):
-        serial_dense_wait(flags, q, lane)
-        if lane < t:
-            for c in range(t):
-                s -= matrix[q * t + c, p0 + lane] * load_coherent_vec3d(forward, q * t + c)
-    serial_dense_finish(inverse, staged, forward, flags, p, t, p0, lane, s)
-    # Backward: L^T x = y, from the last panel up.
-    if lane < t:
-        s = forward[p0 + lane]
-    for back in range(m - 1 - p):
-        q = m - 1 - back
-        serial_dense_wait(flags, m + q, lane)
-        if lane < t:
-            for c in range(t):
-                s -= matrix[q * t + c, p0 + lane] * load_coherent_vec3d(out_x, q * t + c)
-    serial_dense_finish(inverse, staged, out_x, flags, m + p, 0, p0, lane, s)
+    ``band`` (zeroed) holds the upper band by rows, ``half_width + 1`` slots each from the
+    diagonal; ``solution`` holds the right-hand sides on entry, a row of ``k`` columns an unknown in
+    band order.
+    """
+    n = position.shape[0]
+    n_columns = solution.shape[0] // n
+    stride = half_width + 1
+    for k in range(rows.shape[0]):
+        i = position[rows[k]]
+        j = position[cols[k]]
+        if j >= i:
+            band[i * stride + j - i] += values[k]
+    for i in range(n):
+        pivot = band[i * stride]
+        for step in range(1, wp.min(stride, n - i)):
+            entry = band[i * stride + step]
+            if entry == wp.float64(0.0):
+                continue
+            scale = entry / pivot
+            band_subtract(band, (i + step) * stride, i * stride + step, stride - step, scale)
+            band_subtract(solution, (i + step) * n_columns, i * n_columns, n_columns, scale)
+    for back in range(n):
+        i = n - 1 - back
+        for step in range(1, wp.min(stride, n - i)):
+            entry = band[i * stride + step]
+            if entry != wp.float64(0.0):
+                band_subtract(solution, i * n_columns, (i + step) * n_columns, n_columns, entry)
+        for c in range(n_columns):
+            solution[i * n_columns + c] = solution[i * n_columns + c] / band[i * stride]
 
 
 # The band search of ``method="meshlib"``'s stitch, natively: ``ordito._serial_mesh._band_search``
@@ -3819,6 +3896,7 @@ def serial_dense_solve(
 SERIAL_BAND_COMPLEX = 0
 SERIAL_BAND_EDGE_LENGTH = 1
 SERIAL_BAND_VERTICAL = 2
+BAND_FROM_START = 2
 
 
 @wp.struct
@@ -3838,8 +3916,10 @@ class BandSearch:
     weight: wp.array2d[wp.float64]
     prev_a: wp.array2d[wp.int32]
     prev_b: wp.array2d[wp.int32]
+    # A queued snapshot is its weight and its state: ``(a, b)`` in row-major order, times 4, plus
+    # the step it came by (0 along A, 1 along B, 2 for the start).
     heap_w: wp.array[wp.float64]
-    heap_s: wp.array2d[wp.int32]
+    heap_s: wp.array[wp.int32]
     # status[0]: queued snapshots; status[1]: 1 once the queue overflowed its capacity.
     status: wp.array[wp.int32]
 
@@ -3882,31 +3962,25 @@ def band_edge(q: BandSearch, a: wp.int32, b: wp.int32, lft: wp.int32, rgt: wp.in
 
 
 @wp.func
-def band_heap_set(q: BandSearch, i: wp.int32, w: wp.float64, s: wp.vec4i):
+def band_heap_set(q: BandSearch, i: wp.int32, w: wp.float64, s: wp.int32):
     q.heap_w[i] = w
-    for k in range(4):
-        q.heap_s[i, k] = s[k]
+    q.heap_s[i] = s
 
 
 @wp.func
-def band_heap_get(q: BandSearch, i: wp.int32) -> wp.vec4i:
-    return wp.vec4i(q.heap_s[i, 0], q.heap_s[i, 1], q.heap_s[i, 2], q.heap_s[i, 3])
-
-
-@wp.func
-def band_sift_up(q: BandSearch, hole: wp.int32, w: wp.float64, s: wp.vec4i):
+def band_sift_up(q: BandSearch, hole: wp.int32, w: wp.float64, s: wp.int32):
     """Move ``(w, s)`` up from slot ``hole`` while its parent is heavier (the library's sift)."""
     h = hole
     parent = (h - 1) // 2
     while h > 0 and q.heap_w[parent] > w:
-        band_heap_set(q, h, q.heap_w[parent], band_heap_get(q, parent))
+        band_heap_set(q, h, q.heap_w[parent], q.heap_s[parent])
         h = parent
         parent = (h - 1) // 2
     band_heap_set(q, h, w, s)
 
 
 @wp.func
-def band_push(q: BandSearch, w: wp.float64, s: wp.vec4i):
+def band_push(q: BandSearch, w: wp.float64, s: wp.int32):
     n = q.status[0]
     if n >= q.heap_w.shape[0]:
         q.status[1] = 1
@@ -3920,8 +3994,8 @@ def band_pop(q: BandSearch):
     """Remove the lightest snapshot into slot ``status[0]``, as the library's pop_heap does."""
     last = q.status[0] - 1
     value_w = q.heap_w[last]
-    value_s = band_heap_get(q, last)
-    band_heap_set(q, last, q.heap_w[0], band_heap_get(q, 0))
+    value_s = q.heap_s[last]
+    band_heap_set(q, last, q.heap_w[0], q.heap_s[0])
     length = last
     hole = wp.int32(0)
     second = wp.int32(0)
@@ -3929,11 +4003,11 @@ def band_pop(q: BandSearch):
         second = 2 * (second + 1)
         if q.heap_w[second] > q.heap_w[second - 1]:
             second -= 1
-        band_heap_set(q, hole, q.heap_w[second], band_heap_get(q, second))
+        band_heap_set(q, hole, q.heap_w[second], q.heap_s[second])
         hole = second
     if (length & 1) == 0 and second == (length - 2) // 2:
         second = 2 * (second + 1)
-        band_heap_set(q, hole, q.heap_w[second - 1], band_heap_get(q, second - 1))
+        band_heap_set(q, hole, q.heap_w[second - 1], q.heap_s[second - 1])
         hole = second - 1
     band_sift_up(q, hole, value_w, value_s)
     q.status[0] = last
@@ -3945,23 +4019,16 @@ def serial_band_search(q: BandSearch, start: wp.float64) -> None:
     na = q.weight.shape[0] - 1
     nb = q.weight.shape[1] - 1
     q.weight[0, 0] = start
-    band_push(q, start, wp.vec4i(0, 0, -1, -1))
+    band_push(q, start, BAND_FROM_START)
     while q.status[0] > 0 and q.status[1] == 0:
         band_pop(q)
         top = q.status[0]
         w = q.heap_w[top]
-        a = q.heap_s[top, 0]
-        b = q.heap_s[top, 1]
-        pa = q.heap_s[top, 2]
-        pb = q.heap_s[top, 3]
+        a = (q.heap_s[top] // 4) // (nb + 1)
+        b = (q.heap_s[top] // 4) % (nb + 1)
         if a == na and b == nb:
             break
-        came = wp.int32(-1)
-        if pa != -1 and pb != -1:
-            if pa % na != a % na:
-                came = 0
-            elif pb % nb != b % nb:
-                came = 1
+        came = q.heap_s[top] % 4
         for k in range(2):
             xa = a + 1 - k
             xb = b + k
@@ -3972,7 +4039,7 @@ def serial_band_search(q: BandSearch, start: wp.float64) -> None:
                 c = wp.where(k == 0, q.a_vert[(a + 1) % na], q.b_vert[(b + 1) % nb])
                 total = w + band_triangle(q, a0, b0, c)
                 if q.metric == SERIAL_BAND_COMPLEX:
-                    if came >= 0:
+                    if came != BAND_FROM_START:
                         back = wp.where(
                             came == 0, q.a_vert[(a - 1 + na) % na], q.b_vert[(b - 1 + nb) % nb]
                         )
@@ -4002,7 +4069,7 @@ def serial_band_search(q: BandSearch, start: wp.float64) -> None:
                         j = wp.where(spin_a == 1, 0, 1)
                         total = total + q.close_term[k, j]
                         q.weight[xa, xb] = total
-                    band_push(q, total, wp.vec4i(xa, xb, a, b))
+                    band_push(q, total, 4 * (xa * (nb + 1) + xb) + k)
 
 
 def _declare_block_dims() -> None:
@@ -4011,9 +4078,6 @@ def _declare_block_dims() -> None:
         __name__,
         (HOLE_DP_BLOCK, HOLE_DP_BLOCK_LONG, STITCH_DP_TILE, ROW_ARGMIN_BLOCK, CLOSEST_PAIR_BLOCK),
     )
-    for kernel in (serial_dense_panel, serial_dense_update):
-        declare_block_dims(kernel, (SERIAL_DENSE_BLOCK,))
-    declare_block_dims(serial_dense_solve, (SERIAL_DENSE_SOLVE_BLOCK,))
 
 
 _declare_block_dims()
