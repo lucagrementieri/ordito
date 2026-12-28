@@ -2,6 +2,11 @@ import warp as wp
 
 from ordito.constants import FLOAT32_INF_CONSTANT, TILE_1D, TOLERANCE_MERGE_CONSTANT, TWO_PI
 from ordito.kernels import triangles as kernel_triangles
+from ordito.kernels.algorithms.packed_tree import (
+    packed_tree_closest,
+    packed_tree_closest_alone,
+    packed_tree_face,
+)
 from ordito.kernels.array import (
     CURVE_HILBERT,
     RegisterBlockedTable,
@@ -129,8 +134,82 @@ def shared_limit(global_best_sq: wp.array[wp.float32], f: wp.int32) -> wp.float3
 
 
 @wp.func
+def closest_face_by(
+    walk: wp.Function, mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
+) -> tuple[wp.int32, wp.float32, wp.float32]:
+    # ``closest_face`` with the walk of ``tree`` given.
+    if tree:
+        nearest = walk(tree, p, max_dist)
+        if nearest[0] < 0.0:
+            return wp.int32(-1), wp.float32(0.0), wp.float32(0.0)
+        u = wp.float32(1.0) - nearest[1] - nearest[2]
+        return packed_tree_face(nearest), u, nearest[1]
+    query = wp.mesh_query_point_no_sign(mesh_id, p, max_dist)
+    if query.result:
+        return query.face, query.u, query.v
+    return wp.int32(-1), wp.float32(0.0), wp.float32(0.0)
+
+
+@wp.func
+def closest_face(
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
+) -> tuple[wp.int32, wp.float32, wp.float32]:
+    # The face closest to ``p`` within ``max_dist`` and its closest point's first two corner
+    # weights (``mesh_eval_position``'s ``u`` and ``v``); face ``-1`` for a miss.
+    #
+    # Over ``tree``, the copy of the mesh's BVH ``_common.point_tree`` lays out for many queries, or
+    # Warp's own walk where a caller passes ``None``: one answer either way, to the face named among
+    # equally near ones. The choice is warp-uniform and free here, both walks in one kernel taking
+    # the registers of the wider and the time of the one that runs; a ray's two are not
+    # (``kernels/ray.py``).
+    #
+    # What a caller computes from the answer may still round an ulp apart between the two: the
+    # compiler can copy it into both arms and fuse its products differently
+    # (``signed_distance_on_mesh_pseudonormal`` does, in 2-4 % of distances).
+    face, u, v = closest_face_by(packed_tree_closest, mesh_id, tree, p, max_dist)
+    return face, u, v
+
+
+@wp.func
+def closest_face_alone(
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
+) -> wp.int32:
+    # ``closest_face``'s face, by ``packed_tree_closest_alone``.
+    face, _u, _v = closest_face_by(packed_tree_closest_alone, mesh_id, tree, p, max_dist)
+    return face
+
+
+# What a lane without a query of its own asks ``closest_face`` for: a point near nothing, so that it
+# is in the call to help with the other lanes' walks (``packed_tree_closest``).
+# A function, since a vector constant cannot hold an infinity.
+@wp.func
+def no_point() -> wp.vec3:
+    return wp.vec3(wp.inf, wp.inf, wp.inf)
+
+
+@wp.func
+def walk_row(order: wp.array[wp.int32], item: wp.int32) -> wp.int32:
+    # ``ordered_item`` of a walk's item (``walk_item``), an idle lane's ``-1`` as it is.
+    if item < 0:
+        return item
+    return ordered_item(order, item)
+
+
+@wp.func
+def query_point(
+    points: wp.array[wp.vec3], order: wp.array[wp.int32], item: wp.int32
+) -> tuple[wp.vec3, wp.int32]:
+    # The point searched for by walk ``item`` (``walk_item``) and its row, in ``order`` (index order
+    # for ``None``); ``no_point`` and ``-1`` for an idle lane.
+    row = walk_row(order, item)
+    if row < 0:
+        return no_point(), row
+    return points[row], row
+
+
+@wp.func
 def closest_point_query_barycentric(
-    mesh_id: wp.uint64, p: wp.vec3, max_dist: wp.float32
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
 ) -> tuple[wp.vec3, wp.float32, wp.int32, wp.vec3]:
     # One point's closest point on the mesh, its distance, the face carrying it and the point's
     # weights on that face's three corners in order (``mesh_eval_position``'s
@@ -140,27 +219,26 @@ def closest_point_query_barycentric(
     # Named rather than left inline in the kernel below because ``registration``'s ICP loop fuses
     # this query with the passes that consume its answer, and a cross-reference in prose is a
     # claim only a shared function can keep true.
-    query = wp.mesh_query_point_no_sign(mesh_id, p, max_dist)
-    if query.result:
-        closest = wp.mesh_eval_position(mesh_id, query.face, query.u, query.v)
-        weights = wp.vec3(query.u, query.v, wp.float32(1.0) - query.u - query.v)
-        return closest, wp.length(p - closest), query.face, weights
+    face, u, v = closest_face(mesh_id, tree, p, max_dist)
+    if face >= 0:
+        closest = wp.mesh_eval_position(mesh_id, face, u, v)
+        return closest, wp.length(p - closest), face, wp.vec3(u, v, wp.float32(1.0) - u - v)
     return p, max_dist, wp.int32(-1), wp.vec3(0.0, 0.0, 0.0)
 
 
 @wp.func
 def closest_point_query(
-    mesh_id: wp.uint64, p: wp.vec3, max_dist: wp.float32
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
 ) -> tuple[wp.vec3, wp.float32, wp.int32]:
     # ``closest_point_query_barycentric`` without the weights, for the callers that read only
     # the point, its distance and its face.
-    closest, distance, face, _weights = closest_point_query_barycentric(mesh_id, p, max_dist)
+    closest, distance, face, _weights = closest_point_query_barycentric(mesh_id, tree, p, max_dist)
     return closest, distance, face
 
 
 @wp.func
 def closest_point_query_within_barycentric(
-    mesh_id: wp.uint64, p: wp.vec3, bound: wp.float32, max_dist: wp.float32
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3, bound: wp.float32, max_dist: wp.float32
 ) -> tuple[wp.vec3, wp.float32, wp.int32, wp.vec3]:
     # ``closest_point_query_barycentric`` at ``max_dist``, asked first within ``bound``: the
     # caller's estimate of the distance (a surface point known to be that near, with slack for a
@@ -173,19 +251,21 @@ def closest_point_query_within_barycentric(
     face = wp.int32(-1)
     weights = wp.vec3(0.0, 0.0, 0.0)
     if bound < max_dist:
-        closest, distance, face, weights = closest_point_query_barycentric(mesh_id, p, bound)
+        closest, distance, face, weights = closest_point_query_barycentric(mesh_id, tree, p, bound)
     if face < 0:
-        closest, distance, face, weights = closest_point_query_barycentric(mesh_id, p, max_dist)
+        closest, distance, face, weights = closest_point_query_barycentric(
+            mesh_id, tree, p, max_dist
+        )
     return closest, distance, face, weights
 
 
 @wp.func
 def closest_point_query_within(
-    mesh_id: wp.uint64, p: wp.vec3, bound: wp.float32, max_dist: wp.float32
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3, bound: wp.float32, max_dist: wp.float32
 ) -> tuple[wp.vec3, wp.float32, wp.int32]:
     # ``closest_point_query_within_barycentric`` without the weights.
     closest, distance, face, _weights = closest_point_query_within_barycentric(
-        mesh_id, p, bound, max_dist
+        mesh_id, tree, p, bound, max_dist
     )
     return closest, distance, face
 
@@ -493,6 +573,7 @@ SAMPLED_ORDER_ON_CUDA = False
 @wp.kernel
 def closest_point_on_mesh(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     max_dist: wp.float32,
     order: wp.array[wp.int32],
@@ -507,14 +588,15 @@ def closest_point_on_mesh(
     # within the bound of its run's seed (``closest_face_seeds``) when ``seeds`` has any.
     # ``out_barycentric`` is written only when it holds a row per point (``None`` otherwise).
     tid = walk_item(wp.int32(wp.tid()), lanes)
+    p, i = query_point(points, order, tid)
+    bound = wp.float32(wp.inf)
+    if tid >= 0:
+        bound = seed_bound(mesh_id, seeds, tid // CLOSEST_FACE_SEED_STRIDE, p)
+    closest, distance, face, weights = closest_point_query_within_barycentric(
+        mesh_id, tree, p, bound, max_dist
+    )
     if tid < 0:
         return
-    i = ordered_item(order, tid)
-    p = points[i]
-    bound = seed_bound(mesh_id, seeds, tid // CLOSEST_FACE_SEED_STRIDE, p)
-    closest, distance, face, weights = closest_point_query_within_barycentric(
-        mesh_id, p, bound, max_dist
-    )
     out_closest[i] = closest
     out_distance[i] = distance
     out_face[i] = face
@@ -747,22 +829,24 @@ def closest_point_in_runs(
 @wp.func
 def pair_query(
     first_mesh: wp.uint64,
+    first_tree: wp.array[wp.vec4],
     first_points: wp.array[wp.vec3],
     second_mesh: wp.uint64,
+    second_tree: wp.array[wp.vec4],
     second_points: wp.array[wp.vec3],
     first_order: wp.array[wp.int32],
     second_order: wp.array[wp.int32],
     item: wp.int32,
-) -> tuple[wp.uint64, wp.vec3, wp.int32]:
-    # Item ``item`` of a pair's concatenated queries, as ``(mesh, point, row)``: an item below
+) -> tuple[wp.uint64, wp.array[wp.vec4], wp.vec3, wp.int32]:
+    # Item ``item`` of a pair's concatenated queries, as ``(mesh, tree, point, row)``: an item below
     # ``first_points``' length queries ``first_mesh`` and the rest query ``second_mesh``, each side
-    # in its ``_common.search_order`` (index order for ``None``).
+    # in its ``_common.search_order`` (index order for ``None``) and over its ``closest_face`` tree.
     n_first = first_points.shape[0]
     if item < n_first:
         row = ordered_item(first_order, item)
-        return first_mesh, first_points[row], row
+        return first_mesh, first_tree, first_points[row], row
     i = ordered_item(second_order, item - n_first)
-    return second_mesh, second_points[i], n_first + i
+    return second_mesh, second_tree, second_points[i], n_first + i
 
 
 @wp.func
@@ -778,8 +862,10 @@ def seed_slot(n_first: wp.int32, item: wp.int32) -> wp.int32:
 @wp.kernel
 def closest_face_seeds(
     first_mesh: wp.uint64,
+    first_tree: wp.array[wp.vec4],
     first_points: wp.array[wp.vec3],
     second_mesh: wp.uint64,
+    second_tree: wp.array[wp.vec4],
     second_points: wp.array[wp.vec3],
     first_order: wp.array[wp.int32],
     second_order: wp.array[wp.int32],
@@ -795,18 +881,21 @@ def closest_face_seeds(
     item = tid * CLOSEST_FACE_SEED_STRIDE
     if tid >= first_seeds:
         item = n_first + (tid - first_seeds) * CLOSEST_FACE_SEED_STRIDE
-    mesh_id, p, _row = pair_query(
-        first_mesh, first_points, second_mesh, second_points, first_order, second_order, item
-    )
-    _closest, _distance, face = closest_point_query(mesh_id, p, max_dist)
+    mesh_id, tree, p, _row = pair_query(
+        first_mesh, first_tree, first_points, second_mesh, second_tree, second_points, first_order,
+        second_order, item,
+    )  # fmt: skip
+    face, _u, _v = closest_face(mesh_id, tree, p, max_dist)
     out_face[tid] = face
 
 
 @wp.kernel
 def closest_faces_both_ways(
     first_mesh: wp.uint64,
+    first_tree: wp.array[wp.vec4],
     first_points: wp.array[wp.vec3],
     second_mesh: wp.uint64,
+    second_tree: wp.array[wp.vec4],
     second_points: wp.array[wp.vec3],
     first_order: wp.array[wp.int32],
     second_order: wp.array[wp.int32],
@@ -829,14 +918,24 @@ def closest_faces_both_ways(
     # paying for the order); 32- or 64-lane blocks for the few thousand queries of a small pair,
     # 0.85-0.88x on sphere_small but 0.99-1.18x from bunny_decimated up, a size gate and a second
     # module build for the smallest meshes alone.
-    tid = walk_item(wp.int32(wp.tid()), lanes)
-    if tid < 0:
-        return
-    mesh_id, p, row = pair_query(
-        first_mesh, first_points, second_mesh, second_points, first_order, second_order, tid
+    # An idle lane takes the side of its group's query, whose walk it may help with.
+    thread = wp.int32(wp.tid())
+    idle = walk_item(thread, lanes) < 0
+    tid = thread // lanes
+    mesh_id, tree, p, row = pair_query(
+        first_mesh, first_tree, first_points, second_mesh, second_tree, second_points, first_order,
+        second_order, tid,
+    )  # fmt: skip
+    bound = wp.float32(wp.inf)
+    if idle:
+        p = no_point()
+    else:
+        bound = seed_bound(mesh_id, seeds, seed_slot(first_points.shape[0], tid), p)
+    _closest, distance, face = closest_point_query_within(
+        mesh_id, tree, p, bound, wp.float32(wp.inf)
     )
-    bound = seed_bound(mesh_id, seeds, seed_slot(first_points.shape[0], tid), p)
-    _closest, distance, face = closest_point_query_within(mesh_id, p, bound, wp.float32(wp.inf))
+    if idle:
+        return
     out_distance[row] = distance
     out_face[row] = face
 
@@ -844,6 +943,7 @@ def closest_faces_both_ways(
 @wp.kernel
 def closest_faces_and_nearest_points(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     points_tree: wp.uint64,
     vertices: wp.array[wp.vec3],
@@ -860,16 +960,20 @@ def closest_faces_and_nearest_points(
     # ``points_tree`` (built over ``points``) for a vertex and write the nearest point. The two
     # searches are those kernels' own; this one differs only in pairing one of each. Each side's
     # rows are taken in its ``_common.search_order`` (index order for ``None``).
-    tid = walk_item(wp.int32(wp.tid()), lanes)
-    if tid < 0:
-        return
+    thread = wp.int32(wp.tid())
+    idle = walk_item(thread, lanes) < 0
+    tid = thread // lanes
     n_points = points.shape[0]
+    if idle and tid >= n_points:
+        return
     index = wp.int32(-1)
     distance = wp.float32(0.0)
     row = wp.int32(0)
     if tid < n_points:
-        row = ordered_item(points_order, tid)
-        _closest, distance, index = closest_point_query(mesh_id, points[row], wp.float32(wp.inf))
+        p, row = query_point(points, points_order, wp.where(idle, -1, tid))
+        _closest, distance, index = closest_point_query(mesh_id, tree, p, wp.float32(wp.inf))
+        if idle:
+            return
     else:
         i = ordered_item(vertices_order, tid - n_points)
         index, distance = bvh_nearest_point(points_tree, points, vertices[i], wp.float32(wp.inf))
@@ -1360,19 +1464,22 @@ def nearest_face_pairs(
 
 
 @wp.func
-def closest_face_or_first(mesh_id: wp.uint64, p: wp.vec3, max_dist: wp.float32) -> wp.int32:
+def closest_face_or_first(
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
+) -> wp.int32:
     # The face closest to ``p``, or face 0 on a miss -- the wrapper's documented convention, which
     # also keeps a table read in range. Shared by the two ``normals_at_closest_faces*`` kernels.
     #
     # Only the face index is wanted, so this stops at the query -- no ``mesh_eval_position`` and no
     # distance.
-    query = wp.mesh_query_point_no_sign(mesh_id, p, max_dist)
-    return wp.where(query.result, query.face, wp.int32(0))
+    face, _u, _v = closest_face(mesh_id, tree, p, max_dist)
+    return wp.max(face, wp.int32(0))
 
 
 @wp.kernel
 def normals_at_closest_faces(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     max_dist: wp.float32,
     face_normals: wp.array[wp.vec3],
@@ -1385,15 +1492,16 @@ def normals_at_closest_faces(
     # Thread ``t`` answers point ``order[t]`` (``_common.search_order``), as in every point query
     # here.
     item = walk_item(wp.int32(wp.tid()), lanes)
-    if item < 0:
-        return
-    i = ordered_item(order, item)
-    out_normals[i] = face_normals[closest_face_or_first(mesh_id, points[i], max_dist)]
+    p, i = query_point(points, order, item)
+    face = closest_face_or_first(mesh_id, tree, p, max_dist)
+    if i >= 0:
+        out_normals[i] = face_normals[face]
 
 
 @wp.func
 def closest_face_normal(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     p: wp.vec3,
     max_dist: wp.float32,
     vertices: wp.array[wp.vec3],
@@ -1403,7 +1511,7 @@ def closest_face_normal(
     # same ``face_normals_and_area`` the per-face table is built with, so the value is the table's
     # entry. Shared by ``normals_at_closest_faces_computed`` and
     # ``visibility.tangent_sphere_setup``.
-    face = closest_face_or_first(mesh_id, p, max_dist)
+    face = closest_face_or_first(mesh_id, tree, p, max_dist)
     normal, _area = kernel_triangles.face_normals_and_area(vertices, faces, face)
     return normal
 
@@ -1411,6 +1519,7 @@ def closest_face_normal(
 @wp.kernel
 def normals_at_closest_faces_computed(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     max_dist: wp.float32,
     vertices: wp.array[wp.vec3],
@@ -1423,10 +1532,10 @@ def normals_at_closest_faces_computed(
     # (``closest_face_normal``). The two kernels differ only in where the normal comes from: a
     # whole-mesh table costs a launch and two face-sized buffers the queries read a few entries of.
     item = walk_item(wp.int32(wp.tid()), lanes)
-    if item < 0:
-        return
-    i = ordered_item(order, item)
-    out_normals[i] = closest_face_normal(mesh_id, points[i], max_dist, vertices, faces)
+    p, i = query_point(points, order, item)
+    normal = closest_face_normal(mesh_id, tree, p, max_dist, vertices, faces)
+    if i >= 0:
+        out_normals[i] = normal
 
 
 @wp.func
@@ -1648,6 +1757,7 @@ def inside_parity_vote_in_runs(
 @wp.func
 def signed_distance_parity(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     p: wp.vec3,
     max_dist: wp.float32,
     n_sample: wp.int32,
@@ -1658,11 +1768,11 @@ def signed_distance_parity(
     # which differ only in where ``p`` comes from. ``mesh_query_point_sign_parity`` searches the
     # closest face exactly as ``mesh_query_point_no_sign`` does and then votes on every hit; the
     # vote decides nothing on a miss or inside the band, and stops once its majority is decided.
-    query = wp.mesh_query_point_no_sign(mesh_id, p, max_dist)
+    face, u, v = closest_face(mesh_id, tree, p, max_dist)
     distance = signed_distance_from_query(
-        mesh_id, p, query.result, query.face, query.u, query.v, wp.float32(1.0), max_dist
+        mesh_id, p, face >= 0, face, u, v, wp.float32(1.0), max_dist
     )
-    if query.result:
+    if face >= 0:
         if distance > TOLERANCE_MERGE_CONSTANT:
             if inside_parity_vote(mesh_id, p, n_sample, perturbation_scale):
                 return -distance
@@ -1672,6 +1782,7 @@ def signed_distance_parity(
 @wp.kernel
 def signed_distance_on_mesh(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     max_dist: wp.float32,
     n_sample: wp.int32,
@@ -1681,12 +1792,10 @@ def signed_distance_on_mesh(
     out_distance: wp.array[wp.float32],
 ) -> None:
     item = walk_item(wp.int32(wp.tid()), lanes)
-    if item < 0:
-        return
-    i = ordered_item(order, item)
-    out_distance[i] = signed_distance_parity(
-        mesh_id, points[i], max_dist, n_sample, perturbation_scale
-    )
+    p, i = query_point(points, order, item)
+    distance = signed_distance_parity(mesh_id, tree, p, max_dist, n_sample, perturbation_scale)
+    if i >= 0:
+        out_distance[i] = distance
 
 
 @wp.kernel(enable_backward=False)
@@ -1735,6 +1844,7 @@ LATTICE_SEED_STRIDE = 4
 @wp.kernel
 def closest_face_lattice_seeds(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     lower: wp.vec3,
     step: wp.vec3,
     shape: wp.vec3i,
@@ -1745,18 +1855,19 @@ def closest_face_lattice_seeds(
     # what ``lattice_seed_bound`` bounds the cell's other nodes by.
     a, b, lane = wp.tid()
     c = walk_item(lane, lanes)
-    if c < 0:
-        return
     half = LATTICE_SEED_STRIDE // 2
-    p = lattice_position(
-        lower,
-        step,
-        wp.min(a * LATTICE_SEED_STRIDE + half, shape[0] - 1),
-        wp.min(b * LATTICE_SEED_STRIDE + half, shape[1] - 1),
-        wp.min(c * LATTICE_SEED_STRIDE + half, shape[2] - 1),
-    )
-    _closest, _distance, face = closest_point_query(mesh_id, p, FLOAT32_INF_CONSTANT)
-    out_face[a, b, c] = face
+    p = no_point()
+    if c >= 0:
+        p = lattice_position(
+            lower,
+            step,
+            wp.min(a * LATTICE_SEED_STRIDE + half, shape[0] - 1),
+            wp.min(b * LATTICE_SEED_STRIDE + half, shape[1] - 1),
+            wp.min(c * LATTICE_SEED_STRIDE + half, shape[2] - 1),
+        )
+    face, _u, _v = closest_face(mesh_id, tree, p, FLOAT32_INF_CONSTANT)
+    if c >= 0:
+        out_face[a, b, c] = face
 
 
 @wp.func
@@ -1777,9 +1888,29 @@ def lattice_seed_bound(
     )
 
 
+@wp.func
+def lattice_walk_point(
+    i: wp.int32,
+    j: wp.int32,
+    k: wp.int32,
+    slot: wp.int32,
+    lower: wp.vec3,
+    step: wp.vec3,
+    field: wp.array3d[wp.float32],
+) -> tuple[wp.vec3, wp.vec3i, wp.bool]:
+    # The position of node ``slot`` of brick ``(i, j, k)``, the node, and whether ``field`` holds
+    # it: ``no_point`` where it does not, and for an idle lane (a negative ``slot``).
+    if slot >= 0:
+        node = lattice_brick_node(i, j, k, slot)
+        if lattice_holds(field, node):
+            return lattice_position(lower, step, node[0], node[1], node[2]), node, True
+    return no_point(), wp.vec3i(0, 0, 0), False
+
+
 @wp.kernel
 def signed_distance_on_lattice(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     lower: wp.vec3,
     step: wp.vec3,
     seeds: wp.array3d[wp.int32],
@@ -1793,22 +1924,23 @@ def signed_distance_on_lattice(
     # a node whose bound missed asks again without one. The vote's parameters are constants, so its
     # directions fold (as arguments they cost 1.1-1.2x).
     bi, bj, bk, lane = wp.tid()
-    slot = walk_item(lane, lanes)
-    if slot < 0:
-        return
-    node = lattice_brick_node(bi, bj, bk, slot)
-    if not lattice_holds(out_distance, node):
-        return
-    p = lattice_position(lower, step, node[0], node[1], node[2])
-    bound = lattice_seed_bound(mesh_id, seeds, node, p)
+    p, node, holds = lattice_walk_point(
+        bi, bj, bk, walk_item(lane, lanes), lower, step, out_distance
+    )
+    bound = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+    if holds:
+        bound = lattice_seed_bound(mesh_id, seeds, node, p)
     # The loop runs once, and a second time on a missed bound.
     distance = bound
     searching = wp.bool(True)
     while searching:
-        distance = signed_distance_parity(mesh_id, p, bound, PARITY_SAMPLES, PARITY_PERTURBATION)
+        distance = signed_distance_parity(
+            mesh_id, tree, p, bound, PARITY_SAMPLES, PARITY_PERTURBATION
+        )
         searching = distance == bound and bound < FLOAT32_INF_CONSTANT
         bound = FLOAT32_INF_CONSTANT + wp.float32(0.0)
-    out_distance[node[0], node[1], node[2]] = distance
+    if holds:
+        out_distance[node[0], node[1], node[2]] = distance
 
 
 @wp.func
@@ -1854,13 +1986,14 @@ def signed_distance_on_mesh_winding(
 @wp.kernel
 def signed_distance_on_lattice_winding(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     lower: wp.vec3,
     step: wp.vec3,
     seeds: wp.array3d[wp.int32],
     lanes: wp.int32,
     out_distance: wp.array3d[wp.float32],
 ) -> None:
-    # ``signed_distance_on_lattice`` with the winding head.
+    # ``signed_distance_on_lattice`` with the winding head, which reads no ``tree``.
     bi, bj, bk, lane = wp.tid()
     slot = walk_item(lane, lanes)
     if slot < 0:
@@ -1974,6 +2107,7 @@ def closest_feature_pseudonormal(mesh_id: wp.uint64, face: wp.int32, weights: wp
 @wp.kernel
 def signed_distance_on_mesh_pseudonormal(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     max_dist: wp.float32,
     order: wp.array[wp.int32],
@@ -1985,19 +2119,18 @@ def signed_distance_on_mesh_pseudonormal(
     # feature's pseudonormal (``closest_feature_pseudonormal``). libigl's rule: a zero dot product
     # is outside.
     item = walk_item(wp.int32(wp.tid()), lanes)
-    if item < 0:
+    p, i = query_point(points, order, item)
+    face, u, v = closest_face(mesh_id, tree, p, max_dist)
+    if i < 0:
         return
-    i = ordered_item(order, item)
-    p = points[i]
-    query = wp.mesh_query_point_no_sign(mesh_id, p, max_dist)
     distance = signed_distance_from_query(
-        mesh_id, p, query.result, query.face, query.u, query.v, wp.float32(1.0), max_dist
+        mesh_id, p, face >= 0, face, u, v, wp.float32(1.0), max_dist
     )
-    if query.result:
+    if face >= 0:
         if distance > TOLERANCE_MERGE_CONSTANT:
-            closest = wp.mesh_eval_position(mesh_id, query.face, query.u, query.v)
-            weights = wp.vec3(query.u, query.v, wp.float32(1.0) - query.u - query.v)
-            normal = closest_feature_pseudonormal(mesh_id, query.face, weights)
+            closest = wp.mesh_eval_position(mesh_id, face, u, v)
+            weights = wp.vec3(u, v, wp.float32(1.0) - u - v)
+            normal = closest_feature_pseudonormal(mesh_id, face, weights)
             if wp.dot(p - closest, normal) < wp.float32(0.0):
                 distance = -distance
     out_distance[i] = distance
@@ -2764,6 +2897,7 @@ def lift_vec2_and_bound(
 @wp.kernel
 def face_containing_point_2d(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     vertices: wp.array[wp.vec2],
     faces: wp.array[wp.int32],
     points: wp.array[wp.vec2],
@@ -2800,11 +2934,10 @@ def face_containing_point_2d(
     out_face[tid] = wp.int32(-1)
     extent = wp.vec3(-corners[3] - corners[0], -corners[4] - corners[1], -corners[5] - corners[2])
     search_radius = search_scale * wp.length(extent)
-    query = wp.mesh_query_point_no_sign(mesh_id, lift_vec2(p, wp.float32(0.0)), search_radius)
-    if not query.result:
+    face, _u, _v = closest_face(mesh_id, tree, lift_vec2(p, wp.float32(0.0)), search_radius)
+    if face < 0:
         return
 
-    face = query.face
     c0, c1, c2 = kernel_triangles.face_vertices(vertices, faces, face)
     barycentric = barycentric_2d(c0, c1, c2, p)
     if wp.min(barycentric[0], wp.min(barycentric[1], barycentric[2])) >= -barycentric_epsilon:

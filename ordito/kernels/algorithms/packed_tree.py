@@ -10,7 +10,8 @@ it, in one launch:
 - **a node** is four ``wp.vec4`` holding both children's boxes and references (Aila & Laine 2009),
   so a step reads 64 consecutive bytes and descends into the nearer child without loading it;
 - **a leaf's faces** are three ``wp.vec4`` each, consecutive in the leaf's order, the first
-  carrying the face's index in its fourth component and the second a flag on the leaf's last face.
+  carrying the face's index in its fourth component, the second a flag on the leaf's last face and
+  the third one on the slivers a closest-point query passes over.
 
 ``packed_tree_hits`` and ``packed_tree_nearest`` walk it. The box test is padded and the triangle
 test is Warp's (``wp::intersect_ray_tri_woop``, watertight), its shear formed once a ray, so the
@@ -50,28 +51,35 @@ TREELET_LEAF = 3
 TREELET_THREADS = 1 << 16
 TREELET_BLOCK = 128
 
-# What both build snippets read. The boxes are grown by an ulp and by 1e-9 of the mesh's extent: a
-# ray running along a face of a box it starts on (a direction with a zero, from a vertex) otherwise
-# leaves that slab at distance zero, short of what the box holds.
+# What both build snippets read. ``padded`` boxes, a ray's, are grown by an ulp and by 1e-9 of the
+# mesh's extent: a ray running along a face of a box it starts on (a direction with a zero, from a
+# vertex) otherwise leaves that slab at distance zero, short of what the box holds. A closest-point
+# walk takes the boxes as they are, whose distances decide the order it meets equally near faces in.
 _BUILD_HEAD = """
 const wp::Mesh& mesh = *(const wp::Mesh*)mesh_id;
 const wp::BVH& bvh = mesh.bvh;
 const auto lower_of = [&](int k) { return wp::bvh_load_node(bvh.node_lowers, k); };
 const auto upper_of = [&](int k) { return wp::bvh_load_node(bvh.node_uppers, k); };
 const auto bits = [](int k) { return wp::cast<float, int>(k); };
+const int faces_at = 4 * mesh.num_tris;
 const int root = *bvh.root;
 const wp::BVHPackedNodeHalf root_lower = lower_of(root), root_upper = upper_of(root);
 const float margin = 1.0e-9f
     * wp::max(root_upper.x - root_lower.x,
               wp::max(root_upper.y - root_lower.y, root_upper.z - root_lower.z));
-const auto below = [&](float x) { return x - (wp::abs(x) * 1.2e-7f + margin); };
-const auto above = [&](float x) { return x + (wp::abs(x) * 1.2e-7f + margin); };
+const auto below = [&](float x) { return padded ? x - (wp::abs(x) * 1.2e-7f + margin) : x; };
+const auto above = [&](float x) { return padded ? x + (wp::abs(x) * 1.2e-7f + margin) : x; };
 const auto write_face = [&](int slot, int face, bool last) {
-    const float tags[3] = { bits(face), bits(last), 0.0f };
-    for (int c = 0; c < 3; ++c) {
-        const wp::vec3 p = mesh.points.data[mesh.indices.data[3 * face + c]];
-        out_faces.data[3 * slot + c] = wp::vec4(p[0], p[1], p[2], tags[c]);
-    }
+    wp::vec3 p[3];
+    for (int c = 0; c < 3; ++c)
+        p[c] = mesh.points.data[mesh.indices.data[3 * face + c]];
+    const wp::vec3 ab = p[1] - p[0], ac = p[2] - p[0], bc = p[2] - p[1];
+    const bool sliver
+        = wp::length(wp::cross(ab, ac)) / (wp::dot(ab, ab) + wp::dot(ac, ac) + wp::dot(bc, bc))
+        < 1.0e-6f;
+    const float tags[3] = { bits(face), bits(last), bits(sliver) };
+    for (int c = 0; c < 3; ++c)
+        out_tree.data[faces_at + 3 * slot + c] = wp::vec4(p[c][0], p[c][1], p[c][2], tags[c]);
 };
 """
 
@@ -83,12 +91,12 @@ const auto write_face = [&](int slot, int face, bool last) {
 #     (a.lower.z, a.upper.z, b.lower.z, b.upper.z)
 #     (a's reference, b's reference, -, -)
 #
-# a reference being a node's row, or ``~first`` for the leaf whose faces start at ``first``. Row 0
-# holds the root's reference: no node is numbered 0, since a node takes the first primitive of its
-# right child's range, which no other node of a tree over consecutive ranges shares. cuBQL's
-# breadth-first layout has no such ranges but keeps siblings side by side from slot 2 on (slot 1 is
-# never written), so there a node takes half its left child's index. Either way ``n_faces`` rows
-# hold the tree.
+# a reference being a node's row, or ``~at`` for the leaf whose faces start at the buffer's element
+# ``at``: the faces follow the node rows. Row 0 holds the root's reference: no node is numbered 0,
+# since a node takes the first primitive of its right child's range, which no other node of a tree
+# over consecutive ranges shares. cuBQL's breadth-first layout has no such ranges but keeps siblings
+# side by side from slot 2 on (slot 1 is never written), so there a node takes half its left child's
+# index. Either way ``n_faces`` rows hold the tree.
 #
 # With ``treelet_faces`` positive, a subtree of so many faces or fewer (more than one) is not
 # written but listed in ``treelets`` as ``(first, count)``, its root's row being ``first + 1``;
@@ -134,10 +142,10 @@ const auto refer = [&](int k) {
     const int first = lower_of(k).i, end = upper_of(k).i;
     for (int slot = first; slot < end; ++slot)
         write_face(slot, bvh.primitive_indices[slot], slot + 1 == end);
-    return ~first;
+    return ~(faces_at + 3 * first);
 };
 if (i == 0)
-    out_nodes.data[0] = wp::vec4(bits(refer(root)), 0.0f, 0.0f, 0.0f);
+    out_tree.data[0] = wp::vec4(bits(refer(root)), 0.0f, 0.0f, 0.0f);
 // A linear tree fills every node and leaves ``num_nodes`` unset; a top-down one fills a prefix.
 const int count = linear ? bvh.max_nodes : wp::min(bvh.num_nodes, bvh.max_nodes);
 if (i >= count || (paired && i == 1))
@@ -147,7 +155,7 @@ if (lower.b || (small > 0 && count_of(i) <= small))
     return;
 const int a = (int)lower.i, b = (int)upper_of(i).i;
 const wp::BVHPackedNodeHalf a0 = lower_of(a), a1 = upper_of(a), b0 = lower_of(b), b1 = upper_of(b);
-wp::vec4* row = out_nodes.data + 4 * row_of(i);
+wp::vec4* row = out_tree.data + 4 * row_of(i);
 row[0] = wp::vec4(below(a0.x), above(a1.x), below(a0.y), above(a1.y));
 row[1] = wp::vec4(below(b0.x), above(b1.x), below(b0.y), above(b1.y));
 row[2] = wp::vec4(below(a0.z), above(a1.z), below(b0.z), above(b1.z));
@@ -160,27 +168,27 @@ row[3] = wp::vec4(bits(refer(a)), bits(refer(b)), 0.0f, 0.0f);
 def write_packed_tree_node(
     mesh_id: wp.uint64,
     i: wp.int32,
+    padded: wp.bool,
     treelet_faces: wp.int32,
     treelets: wp.array[wp.vec2i],
     treelet_counts: wp.array[wp.int32],
-    out_nodes: wp.array[wp.vec4],
-    out_faces: wp.array[wp.vec4],
+    out_tree: wp.array[wp.vec4],
 ) -> None: ...
 
 
 @wp.kernel
 def build_packed_tree(
     mesh_id: wp.uint64,
+    padded: wp.bool,
     treelet_faces: wp.int32,
     treelets: wp.array[wp.vec2i],
     treelet_counts: wp.array[wp.int32],
-    out_nodes: wp.array[wp.vec4],
-    out_faces: wp.array[wp.vec4],
+    out_tree: wp.array[wp.vec4],
 ) -> None:
     # The mesh's tree in the layout above, a thread a node of Warp's (``2 * n_faces`` at most, one
     # more than a binary tree has for cuBQL's unused slot).
     write_packed_tree_node(
-        mesh_id, wp.int32(wp.tid()), treelet_faces, treelets, treelet_counts, out_nodes, out_faces
+        mesh_id, wp.int32(wp.tid()), padded, treelet_faces, treelets, treelet_counts, out_tree
     )
 
 
@@ -280,14 +288,14 @@ while (true) {
         for (int s = bound[c]; s < bound[c + 1]; ++s)
             grow(child[c], box[order[0][s]]);
         const bool leaf = bound[c + 1] - bound[c] <= LEAF;
-        ref[c] = leaf ? ~(first + bound[c]) : first + child_at[c];
+        ref[c] = leaf ? ~(faces_at + 3 * (first + bound[c])) : first + child_at[c];
         for (int s = bound[c]; leaf && s < bound[c + 1]; ++s)
             write_face(
                 first + s, bvh.primitive_indices[first + order[0][s]], s + 1 == bound[c + 1]
             );
     }
     const float *a = child[0], *b = child[1];
-    wp::vec4* row = out_nodes.data + 4 * (first + at);
+    wp::vec4* row = out_tree.data + 4 * (first + at);
     row[0] = wp::vec4(below(a[0]), above(a[3]), below(a[1]), above(a[4]));
     row[1] = wp::vec4(below(b[0]), above(b[3]), below(b[1]), above(b[4]));
     row[2] = wp::vec4(below(a[2]), above(a[5]), below(b[2]), above(b[5]));
@@ -324,18 +332,18 @@ def rebuild_treelet(
     mesh_id: wp.uint64,
     first: wp.int32,
     count: wp.int32,
-    out_nodes: wp.array[wp.vec4],
-    out_faces: wp.array[wp.vec4],
+    padded: wp.bool,
+    out_tree: wp.array[wp.vec4],
 ) -> None: ...
 
 
 @wp.kernel
 def rebuild_treelets(
     mesh_id: wp.uint64,
+    padded: wp.bool,
     treelets: wp.array[wp.vec2i],
     treelet_counts: wp.array[wp.int32],
-    out_nodes: wp.array[wp.vec4],
-    out_faces: wp.array[wp.vec4],
+    out_tree: wp.array[wp.vec4],
 ) -> None:
     # Every treelet ``build_packed_tree`` listed (``treelet_counts[0]`` of them), a thread taking
     # the next off the list (``[1]``) until none is left. Each writes only its own rows, so the
@@ -344,7 +352,7 @@ def rebuild_treelets(
     taken = wp.atomic_add(treelet_counts, 1, 1)
     while taken < total:
         treelet = treelets[taken]
-        rebuild_treelet(mesh_id, treelet[0], treelet[1], out_nodes, out_faces)
+        rebuild_treelet(mesh_id, treelet[0], treelet[1], padded, out_tree)
         taken = wp.atomic_add(treelet_counts, 1, 1)
 
 
@@ -385,10 +393,10 @@ const float sy = direction[ky] / direction[kz];
 const float sz = 1.0f / direction[kz];
 int stack[BVH_QUERY_STACK_SIZE];
 int held = 0;
-int node = reference(load(nodes.data).x);
+int node = reference(load(tree.data).x);
 while (true) {{
     while (node >= 0) {{
-        const wp::vec4* at = nodes.data + 4 * node;
+        const wp::vec4* at = tree.data + 4 * node;
         const auto a = load(at), b = load(at + 1), z = load(at + 2), child = load(at + 3);
         const float ax0 = (a.x - ox) * rx, ax1 = (a.y - ox) * rx;
         const float ay0 = (a.z - oy) * ry, ay1 = (a.w - oy) * ry;
@@ -426,7 +434,7 @@ while (true) {{
         }}
     }}
     // ``wp::intersect_ray_tri_woop`` for each of the leaf's faces.
-    for (const wp::vec4* at = faces.data + 3 * (~node);; at += 3) {{
+    for (const wp::vec4* at = tree.data + ~node;; at += 3) {{
         const auto a = load(at), b = load(at + 1), c = load(at + 2);
         const float ax = a.x - ox, ay = a.y - oy, az = a.z - oz;
         const float bx = b.x - ox, by = b.y - oy, bz = b.z - oz;
@@ -468,11 +476,7 @@ while (true) {{
 # Whether the ray hits a face nearer than ``max_t``: ``wp.mesh_query_ray_anyhit``.
 @wp.func_native(_WALK.format(start="", found="return true;", result="false"))
 def packed_tree_hits(
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
-    origin: wp.vec3,
-    direction: wp.vec3,
-    max_t: wp.float32,
+    tree: wp.array[wp.vec4], origin: wp.vec3, direction: wp.vec3, max_t: wp.float32
 ) -> wp.bool: ...
 
 
@@ -486,17 +490,298 @@ def packed_tree_hits(
     )
 )
 def packed_tree_nearest(
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
-    origin: wp.vec3,
-    direction: wp.vec3,
-    max_t: wp.float32,
+    tree: wp.array[wp.vec4], origin: wp.vec3, direction: wp.vec3, max_t: wp.float32
 ) -> wp.vec4: ...
 
 
 @wp.func
 def packed_tree_face(hit: wp.vec4) -> wp.int32:
     return wp.cast(hit[3], wp.int32)
+
+
+# The nearest face to ``p`` within ``max_dist``, exclusive: ``wp.mesh_query_point_no_sign``'s, down
+# to the face named among several equally near. The children are visited in its order (the right one
+# first where both are as near), kept and dropped by its comparisons, and slivers passed over by its
+# test. ``(distance squared, v, w, face)``, the first negative when there is none, the face as
+# ``packed_tree_face`` reads it, and Warp's ``u`` being ``1 - v - w``. A point that is not finite is
+# near nothing.
+#
+# A step knows both children's distances, so a node is loaded once, and only if it is still near
+# enough when its turn comes.
+#
+# **Shared walks.** The longest walk of a launch is tens of times the common one (26 412 nodes
+# against 3 008 at the 99.9th percentile of queries uniform in ``sphere_med``'s box, those at its
+# centre seeing every face as near), and a launch lasts as long as it. So on CUDA a warp down to
+# ``SHARE_LANES`` walking lanes, asked every ``SHARE_ROUND`` leaves, takes the walks left one at a
+# time, all together: the subtrees on that query's stack are dealt out, each lane walks its own, and
+# after every node the lanes pool the distance reached and those with nothing left take the subtree
+# of another's that waits longest. A lane with no query of its own helps by asking for a point that
+# is not finite.
+#
+# A subtree carries its place in the order the serial walk would reach it in (its rank on the stack,
+# then a bit a level, 0 for the child visited first), and of two faces as near the one in the
+# earlier place is kept, so the answer is the serial walk's still. Boxes are kept a rounding past
+# the limit for that: the serial walk reaches the first of two equal faces before it has the second
+# to prune by.
+#
+# 2026-12-28, RTX 5090, ``closest_point_on_mesh`` over a mesh already built, against Warp's walk, at
+# 500, 2 000, 10 000, 64 k and 256 k queries. Uniform in the box: ``sphere_small`` 0.36, 0.24, 0.21,
+# 0.19, 0.55x, ``bunny`` 0.26, 0.20, 0.26, 0.39, 0.54x, ``sphere_med`` 0.18, 0.14, 0.16, 0.17,
+# 0.39x, ``dragon`` 0.27, 0.35, 0.32, 0.43, 0.56x, ``lucy`` 0.55, 0.41, 0.41, 0.54, 0.25x. A
+# hundredth of the extent off the surface: 0.63-1.1x up to 10 000 and 0.65-0.86x past it on the
+# first four, ``lucy`` 1.13, 1.73, 1.02, 0.86, 0.52x (the layout itself is 3.5 ms there). Not
+# shared, the same walk is at 0.6-1.3x (box); from a million queries near the surface it is 6-13 %
+# ahead of the shared one, and at 1 M in ``lucy``'s box the shared one 0.46x of it.
+#
+# Pooling after 2, 4 and 8 nodes is 1.0-1.2x, 1.05-1.3x and 1.1-1.6x of after each; sharing from 4
+# lanes up to 1.9x, from 16 up to 1.17x; rounds of 4, 8 and 16 leaves within 1.0-1.2x of each other.
+# The loop's form counts too: with one pop after the leaf (``_CLOSEST_ALONE``) the tangent spheres
+# of ``sphere_med`` take 0.7x, and those of ``lucy`` 0.8x, of a pop wherever a walk needs one.
+SHARE_ROUND = 16
+SHARE_LANES = 8
+
+_CLOSEST_HEAD = """
+#if defined(__CUDA_ARCH__)
+const auto load = [](const wp::vec4* at) { return __ldg((const float4*)at); };
+const auto greater = [](float a, float b) { return fmaxf(a, b); };
+#else
+struct Row { float x, y, z, w; };
+const auto load = [](const wp::vec4* at) { return *(const Row*)at; };
+const auto greater = [](float a, float b) { return a > b ? a : b; };
+#endif
+const auto reference = [](float x) { return wp::cast<int, float>(x); };
+const auto outside = [&](float lower, float upper, float x) {
+    return greater(greater(lower - x, x - upper), 0.0f);
+};
+constexpr int DONE = (int)0x80000000;  // neither a node nor a leaf
+struct Children {
+    float a_sq, b_sq;
+    int a, b;
+};
+const auto children_of = [&](int node, const wp::vec3& q) {
+    const wp::vec4* at = tree.data + 4 * node;
+    const auto a = load(at), b = load(at + 1), z = load(at + 2), child = load(at + 3);
+    const float ax = outside(a.x, a.y, q[0]), ay = outside(a.z, a.w, q[1]);
+    const float bx = outside(b.x, b.y, q[0]), by = outside(b.z, b.w, q[1]);
+    const float az = outside(z.x, z.y, q[2]), bz = outside(z.z, z.w, q[2]);
+    return Children { ax * ax + ay * ay + az * az, bx * bx + by * by + bz * bz,
+                      reference(child.x), reference(child.y) };
+};
+// Hands each face of a leaf to ``take(distance_sq, v, w, face)``.
+const auto test_leaf = [&](int leaf, const wp::vec3& q, auto take) {
+    for (const wp::vec4* at = tree.data + ~leaf;; at += 3) {
+        const auto a = load(at), b = load(at + 1), c = load(at + 2);
+        if (reference(c.w) == 0) {
+            const wp::vec3 q0(a.x, a.y, a.z), q1(b.x, b.y, b.z), q2(c.x, c.y, c.z);
+            const wp::vec2 weights = wp::closest_point_to_triangle(q0, q1, q2, q);
+            const float u = weights[0], v = weights[1], w = 1.0f - u - v;
+            take(wp::length_sq(u * q0 + v * q1 + w * q2 - q), v, w, a.w);
+        }
+        if (reference(b.w) != 0)
+            return;
+    }
+};
+float best = max_dist * max_dist;
+wp::vec4 nearest(-1.0f, 0.0f, 0.0f, 0.0f);
+int stack[BVH_QUERY_STACK_SIZE];
+float stack_sq[BVH_QUERY_STACK_SIZE];
+int held = 0;
+int node = wp::isfinite(wp::dot(p, p)) ? reference(load(tree.data).x) : DONE;
+const auto next_held = [&]() {
+    while (held > 0) {
+        --held;
+        if (!(stack_sq[held] > best))
+            return stack[held];
+    }
+    return DONE;
+};
+// Tests the leaf ``node``.
+const auto test_it = [&]() {
+    test_leaf(node, p, [&](float distance_sq, float v, float w, float face) {
+        if (distance_sq < best) {
+            best = distance_sq;
+            nearest = wp::vec4(distance_sq, v, w, face);
+        }
+    });
+};
+// The child to go on to from the node ``node``, or ``DONE`` where neither is near.
+const auto open_it = [&]() {
+    const Children child = children_of(node, p);
+    const bool into_a = child.a_sq < best, into_b = child.b_sq < best;
+    if (into_a && into_b) {
+        const bool a_first = child.a_sq < child.b_sq;
+        stack_sq[held] = a_first ? child.b_sq : child.a_sq;
+        stack[held++] = a_first ? child.b : child.a;
+        return a_first ? child.a : child.b;
+    }
+    return into_a ? child.a : into_b ? child.b : DONE;
+};
+"""
+
+_CLOSEST_SHARED = """
+// A kernel over two meshes has lanes walking either tree.
+const unsigned lanes = __match_any_sync(__activemask(), (unsigned long long)tree.data);
+const int n_lanes = __popc(lanes);
+const int lane = threadIdx.x & 31;
+const auto rank_in = [&](unsigned mask) { return __popc(mask & ((1u << lane) - 1u)); };
+unsigned walking;
+do {
+    for (int turn = 0; turn < SHARE_ROUND && node != DONE; ++turn) {
+        while (node >= 0)
+            node = open_it();
+        if (node != DONE)
+            test_it();
+        node = next_held();
+    }
+    walking = __ballot_sync(lanes, node != DONE);
+} while (__popc(walking) > SHARE_LANES);
+while (walking) {
+    const int owner = __ffs(walking) - 1;
+    walking &= walking - 1u;
+    const bool mine = lane == owner;
+    const auto from_owner = [&](auto value) { return __shfl_sync(lanes, value, owner); };
+    const wp::vec3 q(from_owner(p[0]), from_owner(p[1]), from_owner(p[2]));
+    float limit = from_owner(best);
+    // The nearest face this lane has found and its place: the owner's own comes before all.
+    wp::vec4 found = nearest;
+    float found_sq = mine ? limit : FLT_MAX;
+    unsigned long long found_place = 0ull;
+    // The subtrees it is to walk, ``low`` the one waiting longest. A place's low six bits are
+    // the bit its next level takes.
+    constexpr int ROOM = BVH_QUERY_STACK_SIZE + 8;
+    int work[ROOM];
+    float work_sq[ROOM];
+    unsigned long long work_place[ROOM];
+    int low = 0, high = 0;
+    for (int entry = from_owner(held); entry >= 0; --entry) {
+        const int dealt
+            = from_owner(mine ? (entry == 0 ? node : stack[held - entry]) : 0);
+        const float dealt_sq
+            = from_owner(mine && entry > 0 ? stack_sq[held - entry] : 0.0f);
+        if (entry % n_lanes == rank_in(lanes)) {
+            work[high] = dealt;
+            work_sq[high] = dealt_sq;
+            work_place[high++] = (unsigned long long)(entry + 1) << 58 | 57ull;
+        }
+    }
+    const auto near = [&](float distance_sq) { return distance_sq <= limit * 1.000001f; };
+    int at = DONE;
+    unsigned long long place = 0ull;
+    while (true) {
+        while (at == DONE && high > low) {
+            --high;
+            if (near(work_sq[high])) {
+                at = work[high];
+                place = work_place[high];
+            }
+        }
+        if (at != DONE && at < 0) {
+            const unsigned long long here = place >> 6;
+            test_leaf(at, q, [&](float distance_sq, float v, float w, float face) {
+                if (distance_sq < limit
+                    || (distance_sq == limit && (found_sq > limit || here < found_place))) {
+                    limit = found_sq = distance_sq;
+                    found_place = here;
+                    found = wp::vec4(distance_sq, v, w, face);
+                }
+            });
+            at = DONE;
+        } else if (at != DONE) {
+            const Children child = children_of(at, q);
+            const bool into_a = near(child.a_sq), into_b = near(child.b_sq);
+            const bool a_first = child.a_sq < child.b_sq;
+            const int bit = (int)(place & 63ull);
+            const unsigned long long first = bit > 6 ? place - 1ull : place;
+            const unsigned long long second = bit > 6 ? first | 1ull << bit : place;
+            if (into_a && into_b) {
+                work_sq[high] = a_first ? child.b_sq : child.a_sq;
+                work[high] = a_first ? child.b : child.a;
+                work_place[high++] = second;
+            }
+            at = DONE;
+            if (into_a || into_b) {
+                const bool to_a = into_a && (a_first || !into_b);
+                at = to_a ? child.a : child.b;
+                place = to_a == a_first ? first : second;
+            }
+        }
+        // Distances are not negative, so they compare as their bits.
+        limit = wp::cast<float, unsigned>(
+            __reduce_min_sync(lanes, wp::cast<unsigned, float>(limit))
+        );
+        const bool idle = at == DONE && high == low;
+        const unsigned idlers = __ballot_sync(lanes, idle);
+        if (idlers == lanes)
+            break;
+        const bool spares = high - low > (at == DONE ? 1 : 0);
+        const unsigned givers = __ballot_sync(lanes, spares);
+        const int pairs = wp::min(__popc(idlers), __popc(givers));
+        if (pairs == 0)
+            continue;
+        const bool paired = (idle || spares) && rank_in(idle ? idlers : givers) < pairs;
+        const bool gets = idle && paired;
+        const int giver = gets ? (int)__fns(givers, 0u, rank_in(idlers) + 1) : lane;
+        const int given = __shfl_sync(lanes, spares ? work[low] : DONE, giver);
+        const float given_sq = __shfl_sync(lanes, spares ? work_sq[low] : 0.0f, giver);
+        const unsigned long long given_place
+            = __shfl_sync(lanes, spares ? work_place[low] : 0ull, giver);
+        if (gets) {
+            low = high = 0;
+            if (near(given_sq)) {
+                at = given;
+                place = given_place;
+            }
+        } else if (paired) {
+            ++low;
+        }
+    }
+    // The face at the pooled distance in the earliest place, its two halves compared in turn.
+    bool leads = found_sq == limit;
+    for (int shift = 32; shift >= 0; shift -= 32) {
+        const unsigned half = leads ? (unsigned)(found_place >> shift) : ~0u;
+        const unsigned least = __reduce_min_sync(lanes, half);  // every lane's to call
+        leads = leads && half == least;
+    }
+    const int winner = __ffs(__ballot_sync(lanes, leads)) - 1;
+    for (int k = 0; k < 4; ++k) {
+        const float value = __shfl_sync(lanes, found[k], winner);
+        if (mine)
+            nearest[k] = value;
+    }
+}
+return nearest;
+""".replace("SHARE_ROUND", str(SHARE_ROUND)).replace("SHARE_LANES", str(SHARE_LANES))
+
+_CLOSEST_ALONE = """
+// One pop, after the leaf: a lane whose node has no near child waits there for the others' leaves.
+while (node != DONE) {
+    while (node >= 0)
+        node = open_it();
+    if (node != DONE)
+        test_it();
+    node = next_held();
+}
+return nearest;
+"""
+
+
+@wp.func_native(
+    snippet=_CLOSEST_HEAD
+    + "#if defined(__CUDA_ARCH__)"
+    + _CLOSEST_SHARED
+    + "#else"
+    + _CLOSEST_ALONE
+    + "#endif\n"
+)
+def packed_tree_closest(tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32) -> wp.vec4: ...
+
+
+# The same where no lane helps another, for a loop of searches a thread: the wider kernel costs it
+# more than the sharing saves (``visibility.shrink_tangent_sphere``).
+@wp.func_native(_CLOSEST_HEAD + _CLOSEST_ALONE)
+def packed_tree_closest_alone(
+    tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
+) -> wp.vec4: ...
 
 
 def _declare_block_dims() -> None:

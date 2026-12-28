@@ -22,8 +22,8 @@ from ordito.kernels.proximity import (
     bvh_node_is_leaf,
     bvh_primitive,
     bvh_root,
+    closest_face_alone,
     closest_face_normal,
-    closest_point_query_within,
     face_offset_d,
 )
 from ordito.kernels.ray import longest_ray_distance, nearest_hit, nearest_hit_packed_tree
@@ -126,6 +126,7 @@ def bundle_setup(
 @wp.kernel
 def tangent_sphere_setup(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     mesh_points: wp.array[wp.vec3],
     mesh_faces: wp.array[wp.int32],
     points: wp.array[wp.vec3],
@@ -147,7 +148,7 @@ def tangent_sphere_setup(
     else:
         i = t - chunks
         out_normals[i] = closest_face_normal(
-            mesh_id, points[i], wp.float32(FLOAT32_INF_CONSTANT), mesh_points, mesh_faces
+            mesh_id, tree, points[i], wp.float32(FLOAT32_INF_CONSTANT), mesh_points, mesh_faces
         )
 
 
@@ -194,15 +195,14 @@ def bundle_ray(
 
 # How much of a ray's weight its hit blocks, one of these four bound to each bundle kernel: by
 # measure (binary or attenuated) and by the tree the ray walks (Warp's, through ``mesh_id``, or the
-# one ``kernels/algorithms/packed_tree.py`` lays out, through ``nodes`` and ``faces``; the other's
-# arguments are unread). Both queries behind a branch in one body lost 0.90x.
+# one ``kernels/algorithms/packed_tree.py`` lays out, through ``tree``; the other's
+# arguments are unread). Both queries behind a branch in one body took 1.16-1.28x.
 
 
 @wp.func
 def any_hit_share(
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
@@ -218,21 +218,19 @@ def any_hit_share(
 @wp.func
 def any_hit_share_packed_tree(
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
     tau: wp.float32,
 ) -> wp.float32:
-    return wp.where(packed_tree_hits(nodes, faces, origin, direction, max_t), 1.0, 0.0)
+    return wp.where(packed_tree_hits(tree, origin, direction, max_t), 1.0, 0.0)
 
 
 @wp.func
 def attenuated_hit_share(
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
@@ -251,14 +249,13 @@ def attenuated_hit_share(
 @wp.func
 def attenuated_hit_share_packed_tree(
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
     tau: wp.float32,
 ) -> wp.float32:
-    hit = packed_tree_nearest(nodes, faces, origin, direction, max_t)
+    hit = packed_tree_nearest(tree, origin, direction, max_t)
     share = wp.float32(0.0)
     if hit[0] >= 0.0:
         share = wp.exp(-tau * hit[0])
@@ -271,8 +268,7 @@ def blocked_fraction(
     i: wp.int32,
     t: wp.int32,
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     directions: wp.array[wp.vec3],
@@ -295,7 +291,7 @@ def blocked_fraction(
     for r in range(t, directions.shape[0], wp.block_dim()):
         direction, weight = bundle_ray(directions, r, weight_mode, axis, basis_x, basis_y)
         total_weight += weight
-        total_blocked += weight * share(mesh_id, nodes, faces, origin, direction, max_t, tau)
+        total_blocked += weight * share(mesh_id, tree, origin, direction, max_t, tau)
     block = block_sum(wp.vec2(total_weight, total_blocked))
     if t == 0:
         out_occlusion[i] = wp.where(block[0] <= 0.0, wp.float32(0.0), block[1] / block[0])
@@ -306,8 +302,7 @@ def _bundle_kernel(name: str, share: wp.Function) -> wp.Kernel:
 
     def bundle(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         points: wp.array[wp.vec3],
         normals: wp.array[wp.vec3],
         directions: wp.array[wp.vec3],
@@ -320,7 +315,7 @@ def _bundle_kernel(name: str, share: wp.Function) -> wp.Kernel:
     ) -> None:
         i, t = wp.tid()
         blocked_fraction(
-            share, i, t, mesh_id, nodes, faces, points, normals, directions, tau, weight_mode,
+            share, i, t, mesh_id, tree, points, normals, directions, tau, weight_mode,
             corners, caller_max_t, offset_scale, out_occlusion,
         )  # fmt: skip
 
@@ -346,8 +341,7 @@ def trimmed_exit_mean(
     c: wp.int32,
     t: wp.int32,
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     directions: wp.array[wp.vec3],
@@ -394,12 +388,7 @@ def trimmed_exit_mean(
         # How far the inward ray travels before leaving the volume, ``inf`` when it never does; the
         # ray started ``offset`` inside the surface, which the distance adds back.
         travelled = cast_ray(
-            mesh_id,
-            nodes,
-            faces,
-            origin,
-            bundle_direction(directions[r], axis, basis_x, basis_y),
-            max_t,
+            mesh_id, tree, origin, bundle_direction(directions[r], axis, basis_x, basis_y), max_t
         )[0]
         distance = wp.float32(wp.inf)
         if travelled >= 0.0:
@@ -445,8 +434,7 @@ def _shape_diameter_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
 
     def bundle(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         points: wp.array[wp.vec3],
         normals: wp.array[wp.vec3],
         directions: wp.array[wp.vec3],
@@ -460,7 +448,7 @@ def _shape_diameter_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
     ) -> None:
         c, t = wp.tid()
         trimmed_exit_mean(
-            cast_ray, c, t, mesh_id, nodes, faces, points, normals, directions, corners,
+            cast_ray, c, t, mesh_id, tree, points, normals, directions, corners,
             caller_max_t, offset_scale, trim, first, scratch, out_diameter,
         )  # fmt: skip
 
@@ -486,8 +474,7 @@ def _longest_ray_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
 
     def cast_rays(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         points: wp.array[wp.vec3],
         normals: wp.array[wp.vec3],
         inward: wp.bool,
@@ -504,7 +491,7 @@ def _longest_ray_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
         normal = normals[i]
         direction = wp.where(inward, -normal, normal)
         out_thickness[i] = longest_ray_distance(
-            cast_ray, mesh_id, nodes, faces, points[i], direction, max_t, planar_tol
+            cast_ray, mesh_id, tree, points[i], direction, max_t, planar_tol
         )
 
     return wp.kernel(cast_rays, name=name)
@@ -558,6 +545,7 @@ def tangent_sphere_limits(
 @wp.func
 def shrink_tangent_sphere(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     p: wp.vec3,
     normal: wp.vec3,
     radius: wp.float32,
@@ -591,12 +579,21 @@ def shrink_tangent_sphere(
         # ``proximity.closest_point_query``'s.
         #
         # ``p`` lies on the surface, so the centre's closest point is within ``r`` of it: the query
-        # is asked within that first (``closest_point_query_within``), and again at ``max_t`` on a
-        # miss (``p`` off the surface, or only sliver faces near it, which Warp skips).
-        # Byte-identical, CUDA 0.87-0.91x a call on bunny and dragon, 0.96-0.99x on spheres whose
-        # centre sees every face within the radius; CPU 0.92-1.00x.
+        # is asked within that first (as ``closest_point_query_within`` does), and again at
+        # ``max_t`` on a miss (``p`` off the surface, or only sliver faces near it, which Warp
+        # skips). Byte-identical, CUDA 0.87-0.91x a call on bunny and dragon, 0.96-0.99x on spheres
+        # whose centre sees every face within the radius; CPU 0.92-1.00x.
         bound = r * wp.float32(1.001) + wp.float32(1e-5) * (max_t + wp.length(p))
-        _nearest, distance, face = closest_point_query_within(mesh_id, c, bound, max_t)
+        #
+        # Each lane walks alone. Declined (2026-12-28): lanes helping one another
+        # (``packed_tree_closest``), those done with their sphere kept in the loop for it: at 2 000
+        # points 1.15-1.2x a ``thickness`` call, on ``sphere_med`` 1.43x at 10 000 (132 -> 189 ms)
+        # and par at every vertex; elsewhere 0.87-0.93x at 10 000 and 0.73-0.94x past it.
+        face = wp.int32(-1)
+        if bound < max_t:
+            face = closest_face_alone(mesh_id, tree, c, bound)
+        if face < 0:
+            face = closest_face_alone(mesh_id, tree, c, max_t)
         # Warp's query picks the face; everything after is ``float64``. The point Warp places on
         # the face is up to ~2e-5 off, above the tolerance the gap is tested against, and the
         # tangent radius divides by a dot product that cancels as the sphere closes in, so
@@ -607,7 +604,7 @@ def shrink_tangent_sphere(
         normal_d = to_vec3d(normal)
         center_d = point_d + normal_d * wp.float64(r)
         touch = center_d
-        gap = wp.abs(wp.float64(distance) - wp.length(center_d - point_d))
+        gap = wp.abs(wp.float64(max_t) - wp.length(center_d - point_d))
         if face >= 0:
             offset = face_offset_d(mesh_id, face, center_d)
             touch = center_d - offset
@@ -640,8 +637,7 @@ def _seed_tangent_spheres_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
 
     def seed(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         points: wp.array[wp.vec3],
         normals: wp.array[wp.vec3],
         sign: wp.float32,
@@ -667,7 +663,7 @@ def _seed_tangent_spheres_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
         # sign costs no rounding.
         direction = sign * wp.normalize(normals[i])
         distance = longest_ray_distance(
-            cast_ray, mesh_id, nodes, faces, point, direction, max_t, planar_tol
+            cast_ray, mesh_id, tree, point, direction, max_t, planar_tol
         )
         # A finite longest-ray hit seeds the sphere directly; an escaped ray (inf distance) is
         # deferred to the support-point passes, which seed it from the vertex cloud's support point.
@@ -696,6 +692,7 @@ seed_tangent_spheres_packed_tree = _seed_tangent_spheres_kernel(
 @wp.kernel
 def shrink_tangent_spheres(
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
     corners: wp.array[wp.float32],
@@ -720,7 +717,15 @@ def shrink_tangent_spheres(
     if not_converged[i]:
         max_t, convergence_threshold = tangent_sphere_limits(corners, threshold)
         radius, center = shrink_tangent_sphere(
-            mesh_id, points[i], normals[i], radius, center, max_t, convergence_threshold, max_iter
+            mesh_id,
+            tree,
+            points[i],
+            normals[i],
+            radius,
+            center,
+            max_t,
+            convergence_threshold,
+            max_iter,
         )
         centers[i] = center
     radii[i] = radius * radius_scale

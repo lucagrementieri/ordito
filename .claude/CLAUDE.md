@@ -927,8 +927,7 @@ the helper or site named before building anything similar.
   (`kernels/holes.serial_fill_dp_rows`, 0.41-0.83x a call), while the cells are short of threads.
 - **A lattice whose nodes each search a tree is launched by bricks** of `4 x 8 x 8` nodes a block
   (`kernels/array.lattice_brick_node`, 0.35-0.9x), its searches past 256 k nodes and 512 k faces
-  bounded by one a `4**3` cell (`_common.lattice_signed_distance`). An own `float32` closest-face
-  walk was at par to 1.3x slower than `wp.mesh_query_point_no_sign`: do not re-propose it.
+  bounded by one a `4**3` cell (`_common.lattice_signed_distance`).
 - **Cooperative BVH walks** pay only with few concurrent queries; do not re-run the tree-wide sweep.
 - A search that tests many balls inside one neighbourhood gathers its points once into the block's
   shared memory and tests there, where a grid walk a ball was most of it
@@ -959,11 +958,20 @@ the helper or site named before building anything similar.
   patch, `float32` inside against a `float64` residual (`kernels/algorithms/patch_relaxation.py`; the
   heat diffusions, 0.31-0.89x); a row already settled enters its patch's right-hand side as zero, and
   a trial solve sorts out the operators whose patches are too ill-conditioned (factor those at once).
-- **Many walks of one tree take a copy of it laid out for them** (`_common.packed_tree`,
+- **Many walks of one tree take a copy of it laid out for them** (`_common.ray_tree`,
   `kernels/algorithms/packed_tree.py`): both children's boxes in the node, the leaves' positions in
   tree order, small subtrees rebuilt by surface area when the rays pay for it. The ray bundles
   0.27-0.87x with the same values. A new ray kernel binds `kernels/ray.nearest_hit` / `any_hit` and
-  their `_packed_tree` forms, gated by `_common.repays_packed_tree`.
+  their `_packed_tree` forms, gated by `_common.ray_tree`.
+- **The last lanes walking in a warp have their walks shared by all of it**
+  (`packed_tree_closest`: subtrees dealt out, the reached distance pooled after every node, a place
+  key keeping the serial walk's tie order): closest-point calls over a held mesh 0.14-0.9x from 256
+  points. A lane with no item must reach the same call, asking for `proximity.no_point()`, never
+  return early. New closest-point kernels bind `kernels/proximity.closest_face` with
+  `_common.point_tree`. Every lane must reach each collective: `a && f == __reduce_min_sync(...)`
+  skips it.
+- **A tree walk pops in one place, after its leaf**, not wherever a node has no near child: 0.7-0.8x
+  of the tangent spheres (`kernels/algorithms/packed_tree.py`, `_CLOSEST_ALONE`).
 - **A costly walk that few of a launch's items take is launched over those items**, by an index they
   already have (a vertex's least halfedge) before a compaction (`kernels/remesh.distribute_tangents`,
   a halfedge -> a vertex: 7.9 -> 1.5 ms).

@@ -8,7 +8,7 @@ Mesh AABB queries against a brute-force reference; closest-on-mesh tests compare
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import igl
@@ -435,10 +435,221 @@ def test_closest_point_on_mesh_seeded_is_the_unseeded_answer(
     plain = answer()
     assert (plain[2] < 0).any() == (max_dist is not None)
     monkeypatch.setattr(_common, "CLOSEST_FACE_SEED_MIN_QUERIES_CUDA", 0)
-    seeds_wp = _common.closest_face_seeds((mesh_wp, points_wp, None))
+    seeds_wp = _common.closest_face_seeds((mesh_wp, None, points_wp, None))
     assert (seeds_wp is not None) == wp.get_device(device).is_cuda
     for seeded, expected in zip(answer(), plain, strict=True):
         assert np.array_equal(seeded, expected)
+
+
+@pytest.mark.parametrize("builder", [None, "sah", "median", "cubql"])
+@pytest.mark.parametrize(
+    "mesh_name", ["sphere_irregular", "saddle_graded", "unit_box", "sphere_round"]
+)
+def test_point_tree_answers_as_warps_walk(
+    request: pytest.FixtureRequest,
+    mesh_name: str,
+    builder: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Ordito against ordito: ``pack_tree``'s closest-point walk is ``wp.mesh_query_point_no_sign``'s.
+
+    Bit for bit, the face named among equally near ones included, which queries on the vertices, on
+    edge midpoints and at the centre of a box put to the test: a walk visiting the children in any
+    other order names other faces there. Those about the centre of a sphere have every face nearly
+    as near, the long walks the lanes of a warp share. Sliver faces, which Warp passes over, are
+    added to every mesh, and the queries end in some that are not points at all. ``point_tree`` is
+    forced both ways, so the walk runs on the CPU device too; the library comparisons carry the
+    oracles.
+    """
+    _mesh_tm, fixture_wp = request.getfixturevalue(mesh_name)
+    device = fixture_wp.device
+    if builder == "cubql" and (device.is_cpu or not wp.is_cubql_available()):
+        builder = None  # the CPU device has no cuBQL builder and takes its default
+    rng = np.random.default_rng(31)
+    points_np = fixture_wp.points.numpy()
+    faces_np = fixture_wp.indices.numpy().reshape(-1, 3)
+    lower, extent = points_np.min(axis=0), np.ptp(points_np, axis=0)
+    # Slivers: a face folded onto its first edge, floating near the surface.
+    slivers_np = points_np[faces_np[:8]] + 0.05 * extent
+    slivers_np[:, 2] = 0.5 * (slivers_np[:, 0] + slivers_np[:, 1])
+    vertices_wp, faces_wp = numpy_to_warp(
+        np.concatenate([points_np, slivers_np.reshape(-1, 3)]),
+        np.concatenate([faces_np, np.arange(24).reshape(-1, 3) + len(points_np)]),
+        device,
+    )
+    mesh_wp = wp.Mesh(points=vertices_wp, indices=faces_wp, bvh_constructor=builder)
+    queries_np = np.concatenate(
+        [
+            lower + extent * rng.uniform(-0.3, 1.3, size=(3000, 3)),
+            lower + extent * rng.normal(0.5, 1e-3, size=(600, 3)),
+            points_np[rng.integers(0, len(points_np), 1000)],
+            points_np[faces_np[rng.integers(0, len(faces_np), 1000), :2]].mean(axis=1),
+            slivers_np[:, 2],
+            [lower + 0.5 * extent, [np.nan] * 3, [np.inf, 0.0, 0.0]],
+        ]
+    )
+    trees = [None, _common.pack_tree(mesh_wp, padded=False, rebuilt=False)]
+    reach = 0.1 * float(extent.max())
+    # Every query, and few far ones, where most lanes of a warp have none and help with the others'.
+    few = np.r_[: len(queries_np) : 12, -3:0]
+    for max_dist, chosen in ((None, slice(None)), (reach, slice(None)), (None, few)):
+        queries_wp = points_to_warp(queries_np[chosen], device)
+        answers: list[list[np.ndarray]] = []
+        for used in trees:
+            monkeypatch.setattr(od.proximity, "point_tree", lambda *_, used=used: used)
+            found = od.proximity.closest_point_on_mesh(
+                vertices_wp,
+                faces_wp,
+                queries_wp,
+                max_dist=max_dist,
+                mesh=mesh_wp,
+                return_barycentric=True,
+            )
+            answers.append([field.numpy() for field in found])
+        for plain_np, packed_np in zip(*answers, strict=True):
+            assert np.array_equal(plain_np, packed_np, equal_nan=True)
+        hit = answers[0][2] >= 0
+        assert hit[:-2].all() if max_dist is None else 0.05 < hit.mean() < 0.95
+        assert np.unique(answers[0][2]).size > 5  # non-vacuity: the answer varies
+
+
+def test_point_tree_walks_shared_in_a_warp_over_two_meshes(
+    torus_irregular: tuple[tm.Trimesh, wp.Mesh],
+) -> None:
+    """
+    Ordito against ordito: lanes that search two meshes help only with walks of their own mesh.
+
+    Queries at the middle of the torus, whose walks are the long ones a warp shares, half of each
+    warp's of the mesh and half of a turned and stretched copy, whose faces keep their numbers but
+    not their places.
+    """
+    _mesh_tm, mesh_wp = torus_irregular
+    device = mesh_wp.device
+    points_np = mesh_wp.points.numpy()
+    middle = 0.5 * (points_np.min(axis=0) + points_np.max(axis=0))
+    scale = np.ptp(points_np, axis=0).max()
+    moved_wp = points_to_warp(2.0 * middle - points_np[:, [1, 2, 0]] * [1.0, 0.5, 2.0], device)
+    meshes = [mesh_wp, wp.Mesh(points=moved_wp, indices=mesh_wp.indices)]
+    trees = [_common.pack_tree(mesh, padded=False, rebuilt=False) for mesh in meshes]
+    rng = np.random.default_rng(41)
+    queries_wp = points_to_warp(middle + rng.normal(scale=0.3 * scale, size=(16, 3)), device)
+    faces_wp = warp_empty(32, wp.int32, device)
+    sides = [(mesh.id, tree, queries_wp) for mesh, tree in zip(meshes, trees, strict=True)]
+    wp.launch(
+        kernel_proximity.closest_faces_both_ways,
+        dim=32,
+        inputs=[*sides[0], *sides[1], None, None, None, 1],
+        outputs=[warp_empty(32, wp.float32, device), faces_wp],
+        device=device,
+    )
+    expected = [
+        od.proximity.closest_point_on_mesh(mesh.points, mesh.indices, queries_wp, mesh=mesh)[2]
+        for mesh in meshes
+    ]
+    assert np.array_equal(faces_wp.numpy(), np.concatenate([f.numpy() for f in expected]))
+    assert not np.array_equal(expected[0].numpy(), expected[1].numpy())
+
+
+@pytest.mark.parametrize(
+    ("module", "measure"),
+    [
+        ("metrics", "mesh_to_mesh"),
+        ("metrics", "cloud_to_mesh"),
+        ("proximity", "normals"),
+        ("proximity", "parity"),
+        ("proximity", "pseudonormal"),
+        ("_common", "lattice"),
+        ("levelset", "offset"),
+        ("interpolation", "transfer"),
+        ("visibility", "thickness"),
+        ("registration", "icp"),
+        ("registration", "icp_point_to_plane"),
+    ],
+)
+def test_searches_over_the_point_tree_match_warps_walk(
+    torus_irregular: tuple[tm.Trimesh, wp.Mesh],
+    module: str,
+    measure: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Ordito against ordito: every caller of ``point_tree`` answers the same with it and without.
+
+    To rounding, with the tree forced both ways (the compiler may fuse what a kernel computes after
+    the search differently for the two): what is under test is that each wrapper lays out the tree
+    of the mesh it searches and that each kernel reads it, not the searches themselves, whose
+    library comparisons are beside each function's own tests.
+    """
+    _mesh_tm, mesh_wp = torus_irregular
+    device = mesh_wp.device
+    vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    rng = np.random.default_rng(37)
+    extent = float(np.ptp(vertices_wp.numpy(), axis=0).max())
+    moved_np = vertices_wp.numpy() + rng.normal(scale=0.03 * extent, size=(vertices_wp.size, 3))
+    moved_wp = points_to_warp(moved_np, device)
+
+    def measured() -> Sequence[Any]:
+        if measure == "mesh_to_mesh":
+            other_wp = wp.Mesh(points=moved_wp, indices=faces_wp)
+            return list(
+                od.metrics.chamfer_mesh_to_mesh(
+                    vertices_wp,
+                    faces_wp,
+                    moved_wp,
+                    faces_wp,
+                    point_reduction=None,
+                    mesh_a=mesh_wp,
+                    mesh_b=other_wp,
+                )
+            )
+        if measure == "cloud_to_mesh":
+            return list(
+                od.metrics.chamfer_points_to_mesh(
+                    moved_wp, vertices_wp, faces_wp, point_reduction=None, mesh=mesh_wp
+                )
+            )
+        if measure == "normals":
+            return [od.proximity.normals_at_closest_faces(mesh_wp, moved_wp)]
+        if measure in ("parity", "pseudonormal"):
+            return [
+                od.proximity.signed_distance_on_mesh(
+                    vertices_wp, faces_wp, moved_wp, sign_mode=measure, mesh=mesh_wp
+                )
+            ]
+        if measure == "lattice":
+            bounds = (wp.vec3(*moved_np.min(axis=0).tolist()), wp.vec3(*moved_np.max(axis=0)))
+            field = _common.lattice_signed_distance(mesh_wp, (17, 18, 19), bounds, "parity")
+            return [field]
+        if measure == "offset":
+            return list(od.levelset.offset_mesh(vertices_wp, faces_wp, 0.02 * extent))
+        if measure == "transfer":
+            return list(
+                od.interpolation.transfer_onto_vertices(
+                    vertices_wp, faces_wp, vertices_wp, moved_wp
+                )
+            )
+        if measure == "thickness":
+            return list(od.visibility.max_tangent_sphere(mesh_wp, vertices_wp))
+        register = getattr(od.registration, measure)
+        return list(register(moved_wp, vertices_wp, faces_wp, max_iterations=4)[:2])
+
+    owner = _common if module == "_common" else getattr(od, module)
+    built: list[int] = []
+
+    def forced(mesh: wp.Mesh, n_queries: int, _repeats: int = 1) -> wp.array[wp.vec4]:
+        built.append(n_queries)
+        return _common.pack_tree(mesh, padded=False, rebuilt=False)
+
+    monkeypatch.setattr(owner, "point_tree", lambda *_: None)
+    plain = [field.numpy() for field in measured()]
+    monkeypatch.setattr(owner, "point_tree", forced)
+    packed = [field.numpy() for field in measured()]
+    assert built
+    assert min(built) > 0
+    for plain_np, packed_np in zip(plain, packed, strict=True):
+        assert np.ptp(plain_np[np.isfinite(plain_np)]) > 1e-3  # non-vacuity: the answer varies
+        assert np.allclose(plain_np, packed_np, rtol=1e-6, atol=1e-6, equal_nan=True)
 
 
 @pytest.mark.parametrize("max_dist", [None, 0.2])
@@ -527,7 +738,7 @@ def test_closest_face_seeds_are_each_runs_first_answer(
     stride = kernel_proximity.CLOSEST_FACE_SEED_STRIDE
     assert mesh_a.points.size % stride != 0
     expected: list[NDArray[np.int32]] = []
-    sides: list[tuple[wp.Mesh, wp.array[wp.vec3], wp.array[wp.int32] | None]] = []
+    sides: list[_common.SearchSide] = []
     for mesh, queries in ((mesh_b, mesh_a.points), (mesh_a, mesh_b.points)):
         faces_wp = od.proximity.closest_point_on_mesh(
             mesh.points, mesh.indices, queries, mesh=mesh
@@ -535,7 +746,7 @@ def test_closest_face_seeds_are_each_runs_first_answer(
         order = _common.space_filling_order(queries) if ordered else None
         first = np.arange(0, queries.size, stride)
         expected.append(faces_wp.numpy()[first if order is None else order.numpy()[first]])
-        sides.append((mesh, queries, order))
+        sides.append((mesh, None, queries, order))
     seeds_wp = _common.closest_face_seeds(sides[0], sides[1])
     assert seeds_wp is not None
     assert np.array_equal(seeds_wp.numpy(), np.concatenate(expected))

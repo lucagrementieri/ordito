@@ -1329,24 +1329,27 @@ def _set_overlap_lattice(pair: Any, region: np.ndarray, margin: float, n_faces: 
 CLOSEST_FACE_SEED_MIN_QUERIES_CUDA = 1 << 22
 
 
+# One mesh searched: it, its ``point_tree``, the queries and their ``search_order``.
+SearchSide = tuple[wp.Mesh, wp.array[wp.vec4] | None, wp.array[wp.vec3], wp.array[wp.int32] | None]
+
+
 def closest_face_seeds(
-    first: tuple[wp.Mesh, wp.array[wp.vec3], wp.array[wp.int32] | None],
-    second: tuple[wp.Mesh, wp.array[wp.vec3], wp.array[wp.int32] | None] | None = None,
-    max_dist: float = math.inf,
+    first: SearchSide, second: SearchSide | None = None, max_dist: float = math.inf
 ) -> wp.array[wp.int32] | None:
     """
     Return the closest faces a large closest-face launch bounds its queries by, or ``None``.
 
-    Each side is ``(mesh, queries, order)``, ``order`` from
+    Each side is ``(mesh, tree, queries, order)``, ``tree`` from
+    [`point_tree`][ordito._common.point_tree] and ``order`` from
     [`search_order`][ordito._common.search_order]. Consecutive queries in that order are close, so
     the closest face of one is a tight bound on the distance of the others, which the search then
     prunes with from its first node. The kernels taking the result
     (``kernels/proximity.closest_point_on_mesh``, ``closest_faces_both_ways``) answer the same
     without it. ``None`` below the gate, where the searches are too short to repay a launch.
     """
-    mesh, points, order = first
+    mesh, tree, points, order = first
     device = points.device
-    second_mesh, second_points, second_order = first if second is None else second
+    second_mesh, second_tree, second_points, second_order = first if second is None else second
     n_second = 0 if second is None else second_points.size
     if (
         not wp.get_device(device).is_cuda
@@ -1364,8 +1367,10 @@ def closest_face_seeds(
         dim=n_seeds,
         inputs=[
             mesh.id,
+            tree,
             points,
             second_mesh.id,
+            second_tree,
             second_points,
             order,
             second_order,
@@ -1400,60 +1405,89 @@ _FACE_RUNS_PARITY_QUERIES = 1 << 13
 _FACE_RUNS_PARITY_FACES_PER_QUERY = 96
 
 
-# Rays from which a CUDA call lays the mesh's tree out for them (``repays_packed_tree``).
-_PACKED_TREE_MIN_RAYS = 1 << 16
-_PACKED_TREE_FACES_PER_RAY = 2
+# Rays from which a CUDA call lays the mesh's tree out for them (``ray_tree``): these, and one to so
+# many faces, since the build costs by the face.
+_RAY_TREE_MIN_RAYS = 1 << 16
+_RAY_TREE_FACES_PER_RAY = 2
 # Rays from which that layout also rebuilds its smallest subtrees.
 _TREELET_MIN_RAYS = 10_000_000
 _TREELET_RAYS_PER_FACE = 3
+# ``point_tree``'s own two, in queries: a closest-point search is longer than a ray's, and the lanes
+# of a warp share its walk (``kernels/algorithms/packed_tree.packed_tree_closest`` has the prices).
+#
+# 2026-12-28, RTX 5090, at 16, 64, 128 and 256 queries over a mesh already built, with the layout /
+# without: uniform in the box, ``sphere_small`` to ``dragon``, 0.27-0.66x, 0.23-0.70x, 0.20-0.44x
+# and 0.18-0.35x, ``lucy`` 1.21, 0.71, 0.51 and 0.47x; near the surface 1.16-1.40x, 0.92-1.15x,
+# 0.96-1.13x and 0.88-1.13x (0.01 ms), ``lucy`` 3-4 ms more. Other calls: a lattice of 24**3 to
+# 160**3 nodes 0.2-0.66x, ``max_tangent_sphere`` at every vertex 0.52-0.58x, ten ICP rounds from 2
+# 000 points 0.45-0.95x, two meshes against each other 0.55-0.75x.
+_POINT_TREE_MIN_QUERIES = 1 << 8
+_POINT_TREE_FACES_PER_QUERY = 1 << 16
 
 
-def repays_packed_tree(mesh: wp.Mesh, n_rays: int) -> bool:
+def ray_tree(mesh: wp.Mesh, n_rays: int) -> wp.array[wp.vec4] | None:
     """
-    Whether tracing ``n_rays`` rays pays for [`packed_tree`][ordito._common.packed_tree]'s layout.
+    Lay ``mesh``'s BVH out for ``n_rays`` rays, or return ``None`` where that does not pay.
 
-    CUDA only: the CPU walks Warp's own tree as fast. A kernel over that tree takes ``None`` for
-    the layout's two arrays.
+    CUDA only: the CPU walks Warp's own tree as fast. A kernel over Warp's tree takes the ``None``.
     """
     n_faces = mesh.indices.size // 3
-    return wp.get_device(mesh.device).is_cuda and n_rays >= max(
-        _PACKED_TREE_MIN_RAYS, n_faces // _PACKED_TREE_FACES_PER_RAY
-    )
+    few = max(_RAY_TREE_MIN_RAYS, n_faces // _RAY_TREE_FACES_PER_RAY)
+    if n_rays < few or not wp.get_device(mesh.device).is_cuda:
+        return None
+    rebuilt = n_rays >= _TREELET_MIN_RAYS + _TREELET_RAYS_PER_FACE * n_faces
+    return pack_tree(mesh, padded=True, rebuilt=rebuilt)
 
 
-def packed_tree(mesh: wp.Mesh, n_rays: int) -> tuple[wp.array[wp.vec4], wp.array[wp.vec4]]:
+def point_tree(mesh: wp.Mesh, n_queries: int, repeats: int = 1) -> wp.array[wp.vec4] | None:
     """
-    Lay ``mesh``'s BVH out for ``n_rays`` rays: its nodes and its faces in the tree's order.
+    [`ray_tree`][ordito._common.ray_tree] for ``repeats`` launches of ``n_queries`` searches.
 
-    One launch over the tree the mesh holds, whichever builder made it, and from
-    ``_TREELET_MIN_RAYS`` rays a second that rebuilds its smallest subtrees; see
-    ``kernels/algorithms/packed_tree.py`` for the layout and the walks that take it. It holds a copy
-    of the positions the mesh had, so it lives for one call.
+    Each is a closest-point search, whose long walks the lanes of a warp share.
+
+    The answers are those of ``wp.mesh_query_point_no_sign``, the face named among equally near ones
+    included, so its small subtrees stay as they are.
+    """
+    n_faces = mesh.indices.size // 3
+    few = max(_POINT_TREE_MIN_QUERIES, n_faces // _POINT_TREE_FACES_PER_QUERY)
+    if n_queries * repeats < few or not wp.get_device(mesh.device).is_cuda:
+        return None
+    return pack_tree(mesh, padded=False, rebuilt=False)
+
+
+def pack_tree(mesh: wp.Mesh, *, padded: bool, rebuilt: bool) -> wp.array[wp.vec4]:
+    """
+    Copy ``mesh``'s BVH and its faces in the tree's order into one buffer laid out for walks.
+
+    One launch over the tree the mesh holds, whichever builder made it, and with ``rebuilt`` a
+    second that builds its smallest subtrees again; ``padded`` is for rays. See
+    ``kernels/algorithms/packed_tree.py`` for the layout and the walks that take it. It holds a
+    copy of the positions the mesh had, so it lives for one call.
     """
     device = mesh.device
     n_faces = mesh.indices.size // 3
-    nodes = _launch.empty(kernel_packed_tree.NODE_ROWS * n_faces, dtype=wp.vec4, device=device)
-    faces = _launch.empty(kernel_packed_tree.FACE_ROWS * n_faces, dtype=wp.vec4, device=device)
-    rebuilt = n_rays >= _TREELET_MIN_RAYS + _TREELET_RAYS_PER_FACE * n_faces
-    treelets = _launch.empty(n_faces // 2 if rebuilt else 0, dtype=wp.vec2i, device=device)
-    counts = _launch.zeros(2 if rebuilt else 0, dtype=wp.int32, device=device)
+    rows = kernel_packed_tree.NODE_ROWS + kernel_packed_tree.FACE_ROWS
+    tree = _launch.empty(rows * n_faces, dtype=wp.vec4, device=device)
+    treelets = _launch.empty(n_faces // 2, dtype=wp.vec2i, device=device) if rebuilt else None
+    counts = _launch.zeros(2, dtype=wp.int32, device=device) if rebuilt else None
+    treelet_faces = kernel_packed_tree.TREELET_FACES if rebuilt else 0
     _launch.launch(
         kernel_packed_tree.build_packed_tree,
         dim=2 * n_faces,
-        inputs=[mesh.id, kernel_packed_tree.TREELET_FACES if rebuilt else 0, treelets, counts],
-        outputs=[nodes, faces],
+        inputs=[mesh.id, padded, treelet_faces, treelets, counts],
+        outputs=[tree],
         device=device,
     )
     if rebuilt:
         _launch.launch(
             kernel_packed_tree.rebuild_treelets,
             dim=min(n_faces // 2, kernel_packed_tree.TREELET_THREADS),
-            inputs=[mesh.id, treelets, counts],
-            outputs=[nodes, faces],
+            inputs=[mesh.id, padded, treelets, counts],
+            outputs=[tree],
             block_dim=kernel_packed_tree.TREELET_BLOCK,
             device=device,
         )
-    return nodes, faces
+    return tree
 
 
 def searches_face_runs(
@@ -1596,12 +1630,13 @@ def lattice_signed_distance(
         stride = kernel_proximity.LATTICE_SEED_STRIDE
         seed_shape = (-(-shape[0] // stride), -(-shape[1] // stride), -(-shape[2] // stride))
     seeds = odt.empty_3d(seed_shape, wp.int32, device=device)
+    tree = None if sign_mode == "winding" else point_tree(mesh, n_nodes)
     if seeds.size > 0:
         lanes = _launch.walk_lanes(seeds.size, device, _LATTICE_WALK_THREADS, tree_items=n_faces)
         _launch.launch(
             kernel_proximity.closest_face_lattice_seeds,
             dim=(seed_shape[0], seed_shape[1], seed_shape[2] * lanes),
-            inputs=[mesh.id, lower, step, wp.vec3i(*shape), wp.int32(lanes)],
+            inputs=[mesh.id, tree, lower, step, wp.vec3i(*shape), wp.int32(lanes)],
             outputs=[seeds],
             device=device,
         )
@@ -1612,7 +1647,7 @@ def lattice_signed_distance(
     _launch.launch(
         kernel_proximity.signed_distance_lattice_kernel(sign_mode),
         dim=kernel_array.lattice_brick_dims(shape, lanes),
-        inputs=[mesh.id, lower, step, seeds, wp.int32(lanes), field],
+        inputs=[mesh.id, tree, lower, step, seeds, wp.int32(lanes), field],
         device=device,
     )
     return field

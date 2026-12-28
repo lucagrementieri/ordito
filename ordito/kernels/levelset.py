@@ -10,8 +10,6 @@ from ordito.kernels.array import (
     OverloadTable,
     append_slot,
     bit_rank,
-    lattice_brick_node,
-    lattice_holds,
     lattice_position,
     nth_bit_position,
     point_curve_code,
@@ -23,7 +21,12 @@ from ordito.kernels.array import (
 )
 from ordito.kernels.halfedge import halfedge_endpoints, mate_halfedge
 from ordito.kernels.normals import accumulated_row_normal
-from ordito.kernels.proximity import closest_offset_d, closest_point_query_within
+from ordito.kernels.proximity import (
+    closest_offset_d,
+    closest_point_query,
+    closest_point_query_within,
+    lattice_walk_point,
+)
 from ordito.kernels.reduce import GroupSumPass, block_max
 from ordito.kernels.triangles import corner_triple, face_vertices
 
@@ -929,6 +932,7 @@ def warp_winding_sign(
 @wp.kernel
 def capped_distance(
     mesh: wp.uint64,
+    tree: wp.array[wp.vec4],
     lower: wp.vec3,
     step: wp.vec3,
     cap: wp.float32,
@@ -943,18 +947,12 @@ def capped_distance(
     # reading a stored ``(nx, ny, nz)`` position grid, which would be twelve bytes a node. The
     # nodes come by bricks (``array.lattice_brick_node``), as each searches the tree.
     bi, bj, bk, lane = wp.tid()
-    slot = walk_item(lane, lanes)
-    if slot < 0:
-        return
-    node = lattice_brick_node(bi, bj, bk, slot)
-    if not lattice_holds(out_distance, node):
-        return
-    p = lattice_position(lower, step, node[0], node[1], node[2])
-    query = wp.mesh_query_point_no_sign(mesh, p, cap)
-    d = cap
-    if query.result:
-        d = wp.length(p - wp.mesh_eval_position(mesh, query.face, query.u, query.v))
-    out_distance[node[0], node[1], node[2]] = d
+    p, node, holds = lattice_walk_point(
+        bi, bj, bk, walk_item(lane, lanes), lower, step, out_distance
+    )
+    _closest, d, _face = closest_point_query(mesh, tree, p, cap)
+    if holds:
+        out_distance[node[0], node[1], node[2]] = d
 
 
 @wp.func
@@ -1023,6 +1021,7 @@ def resolve_crossing_endpoints(
 @wp.kernel
 def float64_band_field(
     mesh: wp.uint64,
+    tree: wp.array[wp.vec4],
     field: wp.array3d[wp.float32],
     iso: wp.float64,
     doubt: wp.float64,
@@ -1076,7 +1075,7 @@ def float64_band_field(
             wp.abs(value) + wp.length(query_point)
         )
         _closest, _distance, face = closest_point_query_within(
-            mesh, query_point, reach, FLOAT32_INF_CONSTANT
+            mesh, tree, query_point, reach, FLOAT32_INF_CONSTANT
         )
         if face >= 0:
             distance = wp.length(closest_offset_d(mesh, face, p))

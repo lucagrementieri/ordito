@@ -11,7 +11,7 @@ import warp as wp
 from meshlib import mrmeshpy as mm
 
 import ordito as od
-from ordito._common import packed_tree
+from ordito._common import pack_tree
 from tests.conversions import (
     float32_trimesh,
     numpy_to_meshlib_point_vector,
@@ -53,10 +53,9 @@ def _assert_packed_tree_casts_as_warp(
     rays = points_to_warp(origins_np, device), points_to_warp(directions_np, device)
 
     answers: list[tuple[np.ndarray, ...]] = []
-    n_rays = 10**10 if rebuild else 1
-    monkeypatch.setattr(od.ray, "packed_tree", lambda mesh, _n: packed_tree(mesh, n_rays))
-    for traced in (False, True):
-        monkeypatch.setattr(od.ray, "repays_packed_tree", lambda *_, traced=traced: traced)
+    tree = pack_tree(mesh_wp, padded=True, rebuilt=rebuild)
+    for used in (None, tree):
+        monkeypatch.setattr(od.ray, "ray_tree", lambda *_, used=used: used)
         _locations, distances, faces, weights = od.ray.first_hits(mesh_wp, *rays, max_t=max_t)
         hits = od.ray.intersects_any(mesh_wp, *rays, max_t=max_t)
         answers.append((distances.numpy(), faces.numpy(), weights.numpy(), hits.numpy()))
@@ -112,7 +111,7 @@ def test_packed_tree_casts_as_warp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    Ordito against ordito: ``packed_tree``'s walks return ``wp.mesh_query_ray``'s hits.
+    Ordito against ordito: ``pack_tree``'s walks return ``wp.mesh_query_ray``'s hits.
 
     Through ``first_hits`` and ``intersects_any``, over the tree of every builder Warp has, whose
     node numberings differ, as it is and with its small subtrees rebuilt, and again after

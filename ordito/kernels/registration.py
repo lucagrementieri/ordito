@@ -15,10 +15,17 @@ from ordito.kernels.array import (
     declare_block_dims,
     float_from_ordered_bits,
     ordered_item,
+    walk_item,
 )
 from ordito.kernels.neighbors import bvh_nearest_point
 from ordito.kernels.predicates import normalize_or_zero
-from ordito.kernels.proximity import closest_offset_d, closest_point_query, nearest_offset_within
+from ordito.kernels.proximity import (
+    closest_offset_d,
+    closest_point_query,
+    nearest_offset_within,
+    no_point,
+    walk_row,
+)
 from ordito.kernels.reduce import (
     ITEMS_PER_BLOCK_1D,
     SELECT_PREFIX,
@@ -807,6 +814,7 @@ def target_unit_normal(normals: wp.array[wp.vec3], index: wp.int32) -> wp.vec3:
 @wp.func
 def icp_match(
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     cloud: wp.bool,
     q: wp.vec3,
@@ -816,12 +824,12 @@ def icp_match(
     # index (``-1`` for a miss). ``cloud`` selects the target, warp-uniformly, and with it what
     # ``index_id`` is: a point-cloud target's point ``wp.Bvh`` answers the nearest vertex
     # (unbounded, so it always hits), whose position is the match; a mesh target's ``wp.Mesh`` the
-    # closest point on the surface within ``query_max``, whose index is the face. The one target
-    # dispatch both ICP loops share.
+    # closest point on the surface within ``query_max``, whose index is the face, over ``tree``
+    # where there is one (``proximity.closest_face``). The one target dispatch both ICP loops share.
     if cloud:
         index, distance = bvh_nearest_point(index_id, target_points, q, FLOAT32_INF_CONSTANT)
         return target_points[wp.max(index, wp.int32(0))], distance, index
-    return closest_point_query(index_id, q, query_max)
+    return closest_point_query(index_id, tree, q, query_max)
 
 
 # Both ICP loops' correspondence searches take a large source in ``_common.search_order``'s Hilbert
@@ -844,6 +852,7 @@ ORDER_MIN_CLOUD_TARGET_CPU = 1 << 14
 def point_to_plane_correspondence_at(
     item: wp.int32,
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     points: wp.array[wp.vec3],
     step: wp.array[wp.mat44],
@@ -866,9 +875,18 @@ def point_to_plane_correspondence_at(
     # The step is ``apply_transform_mat44``'s own ``transform_point_mat44`` on the same operands,
     # so ``out_points`` holds the bits that kernel wrote when it ran as its own launch at the tail
     # of the previous iteration; the loop now applies the last step once after it exits instead.
-    q = transform_point_mat44(points[item], step[0])
-    out_points[item] = q
-    closest, distance, index = icp_match(index_id, target_points, cloud, q, query_max)
+    #
+    # A negative ``item`` is an idle lane, which only helps with the others' searches
+    # (``proximity.closest_face``).
+    q = no_point()
+    if item >= 0:
+        q = transform_point_mat44(points[item], step[0])
+        out_points[item] = q
+    elif cloud:
+        return
+    closest, distance, index = icp_match(index_id, tree, target_points, cloud, q, query_max)
+    if item < 0:
+        return
     out_closest[item] = closest
     out_distance[item] = distance
     out_index[item] = index
@@ -877,22 +895,24 @@ def point_to_plane_correspondence_at(
 @wp.kernel
 def point_to_plane_correspondence_pass(
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     points: wp.array[wp.vec3],
     step: wp.array[wp.mat44],
     cloud: wp.bool,
     query_max: wp.float32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_points: wp.array[wp.vec3],
     out_closest: wp.array[wp.vec3],
     out_distance: wp.array[wp.float32],
     out_index: wp.array[wp.int32],
 ) -> None:
-    # ``point_to_plane_correspondence_at`` at this thread's point (``ordered_item``).
-    tid = wp.int32(wp.tid())
+    # ``point_to_plane_correspondence_at`` at this thread's point (``walk_item``, in ``order``).
     point_to_plane_correspondence_at(
-        ordered_item(order, tid),
+        walk_row(order, walk_item(wp.int32(wp.tid()), lanes)),
         index_id,
+        tree,
         target_points,
         points,
         step,
@@ -909,6 +929,7 @@ def point_to_plane_correspondence_pass(
 def point_to_point_correspondence_at(
     item: wp.int32,
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     source: wp.array[wp.vec3],
     total: wp.array[wp.mat44],
@@ -925,8 +946,16 @@ def point_to_point_correspondence_at(
     #
     # The move is ``transform_point_mat44`` on the operands the host loop's fit applied when it
     # published the points this search then read, so the query sees the same bits.
-    q = transform_point_mat44(source[item], total[0])
-    closest, distance, index = icp_match(index_id, target_points, cloud, q, query_max)
+    #
+    # A negative ``item`` is an idle lane, as in ``point_to_plane_correspondence_at``.
+    q = no_point()
+    if item >= 0:
+        q = transform_point_mat44(source[item], total[0])
+    elif cloud:
+        return
+    closest, distance, index = icp_match(index_id, tree, target_points, cloud, q, query_max)
+    if item < 0:
+        return
     out_closest[item] = closest
     if out_weights.shape[0] > 0:
         # 1 for a valid, in-range hit, 0 otherwise: ``residual_valid``'s rule, called rather than
@@ -939,6 +968,7 @@ def point_to_point_correspondence_at(
 @wp.kernel
 def point_to_point_correspondence_pass(
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     source: wp.array[wp.vec3],
     total: wp.array[wp.mat44],
@@ -946,14 +976,15 @@ def point_to_point_correspondence_pass(
     query_max: wp.float32,
     max_distance: wp.float32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_closest: wp.array[wp.vec3],
     out_weights: wp.array[wp.float32],
 ) -> None:
-    # ``point_to_point_correspondence_at`` at this thread's point (``ordered_item``).
-    tid = wp.int32(wp.tid())
+    # ``point_to_point_correspondence_at`` at this thread's point (``walk_item``, in ``order``).
     point_to_point_correspondence_at(
-        ordered_item(order, tid),
+        walk_row(order, walk_item(wp.int32(wp.tid()), lanes)),
         index_id,
+        tree,
         target_points,
         source,
         total,
@@ -969,6 +1000,7 @@ def point_to_point_correspondence_pass(
 def point_to_point_round_serial(
     n_blocks: wp.int32,
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     source: wp.array[wp.vec3],
     cloud: wp.bool,
@@ -995,8 +1027,8 @@ def point_to_point_round_serial(
     # ``accumulate_procrustes_moments``, ``fit_transform_and_accumulate_cost``.
     for tid in range(source.shape[0]):
         point_to_point_correspondence_at(
-            ordered_item(order, tid), index_id, target_points, source, total, cloud, query_max,
-            max_distance, closest, weights,
+            ordered_item(order, tid), index_id, tree, target_points, source, total, cloud,
+            query_max, max_distance, closest, weights,
         )  # fmt: skip
     for chunk in range(n_blocks):
         accumulate_procrustes_moments_block(
@@ -1014,6 +1046,7 @@ def icp_point_to_point_serial(
     loop: wp.int32,
     n_blocks: wp.int32,
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     source: wp.array[wp.vec3],
     cloud: wp.bool,
@@ -1042,16 +1075,16 @@ def icp_point_to_point_serial(
     # ``weights``, ``acc``, ``fitted``, ``total``, ``state`` and ``ticket`` are the loop's state,
     # rewritten in place every round.
     point_to_point_round_serial(
-        n_blocks, index_id, target_points, source, cloud, query_max, max_distance, order,
+        n_blocks, index_id, tree, target_points, source, cloud, query_max, max_distance, order,
         use_reflection, use_translation, use_scale, stride, threshold, max_iterations, no_points,
         closest, weights, acc, fitted, total, state, ticket,
     )  # fmt: skip
     if loop != 0:
         while state[LOOP_CONDITION] != 0:
             point_to_point_round_serial(
-                n_blocks, index_id, target_points, source, cloud, query_max, max_distance, order,
-                use_reflection, use_translation, use_scale, stride, threshold, max_iterations,
-                no_points, closest, weights, acc, fitted, total, state, ticket,
+                n_blocks, index_id, tree, target_points, source, cloud, query_max, max_distance,
+                order, use_reflection, use_translation, use_scale, stride, threshold,
+                max_iterations, no_points, closest, weights, acc, fitted, total, state, ticket,
             )  # fmt: skip
 
 
@@ -1080,7 +1113,11 @@ vec6d = wp.types.vector(length=6, dtype=wp.float64)
 
 @wp.func
 def landmark_match(
-    index_id: wp.uint64, target_points: wp.array[wp.vec3], cloud: wp.bool, p: wp.vec3d
+    index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    target_points: wp.array[wp.vec3],
+    cloud: wp.bool,
+    p: wp.vec3d,
 ) -> wp.vec3d:
     # ``p``'s match on the target in ``float64``: the nearest target point, or the exact closest
     # point on the surface. ``icp_match``'s ``float32`` mesh query is not exact (its face can be
@@ -1088,7 +1125,7 @@ def landmark_match(
     # face moved a converging saddle by 1e-3 where VTK's exact locator did not, so its face only
     # seeds ``closest_offset_d``'s exact search.
     closest, _distance, index = icp_match(
-        index_id, target_points, cloud, wp.vec3(p), FLOAT32_INF_CONSTANT
+        index_id, tree, target_points, cloud, wp.vec3(p), FLOAT32_INF_CONSTANT
     )
     if cloud or index < 0:
         return wp.vec3d(closest)
@@ -1098,6 +1135,7 @@ def landmark_match(
 @wp.func
 def landmark_rematch(
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     cloud: wp.bool,
     p: wp.vec3d,
@@ -1117,7 +1155,7 @@ def landmark_rematch(
         )
         if wp.length_sq(offset) < FLOAT64_INF_CONSTANT:
             return p - offset
-    return landmark_match(index_id, target_points, cloud, p)
+    return landmark_match(index_id, tree, target_points, cloud, p)
 
 
 @wp.func
@@ -1196,6 +1234,7 @@ LANDMARK_ICP_BLOCK_DIM = 128
 @wp.kernel(enable_backward=False, module="unique")
 def landmark_icp(
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     cloud: wp.bool,
     source: wp.array[wp.vec3],
@@ -1234,9 +1273,9 @@ def landmark_icp(
             p = linear * wp.vec3d(source[k * landmark_step]) + shift
             q = wp.vec3d()
             if iteration == 0:
-                q = landmark_match(index_id, target_points, cloud, p)
+                q = landmark_match(index_id, tree, target_points, cloud, p)
             else:
-                q = landmark_rematch(index_id, target_points, cloud, p, closest[k])
+                q = landmark_rematch(index_id, tree, target_points, cloud, p, closest[k])
             closest[k] = q
             sums += vec6d(p[0], p[1], p[2], q[0], q[1], q[2])
             k += wp.block_dim()
@@ -1830,6 +1869,7 @@ def accumulate_point_to_plane(
 def icp_point_to_plane_rounds_serial(
     n_blocks: wp.int32,
     index_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_points: wp.array[wp.vec3],
     cloud: wp.bool,
     query_max: wp.float32,
@@ -1861,8 +1901,8 @@ def icp_point_to_plane_rounds_serial(
     while state[LOOP_CONDITION] != 0:
         for tid in range(current.shape[0]):
             point_to_plane_correspondence_at(
-                ordered_item(order, tid), index_id, target_points, current, step, cloud, query_max,
-                current, closest, distance, triangle_id,
+                ordered_item(order, tid), index_id, tree, target_points, current, step, cloud,
+                query_max, current, closest, distance, triangle_id,
             )  # fmt: skip
         for block in range(n_blocks):
             accumulate_point_to_plane_block(

@@ -7,14 +7,7 @@ import math
 import warp as wp
 
 from ordito import _launch
-from ordito._common import (
-    offsets_buffer,
-    packed_tree,
-    read_scalar,
-    repays_packed_tree,
-    require_same_device,
-    scan_count,
-)
+from ordito._common import offsets_buffer, ray_tree, read_scalar, require_same_device, scan_count
 from ordito._solid import FLOAT32_EPSILON, positions_box, solid_from_mesh
 from ordito.config import is_deterministic
 from ordito.constants import TOLERANCE_PLANAR
@@ -521,14 +514,14 @@ def _cast_rays(
     """Launch a ray kernel, a ray an item: over Warp's tree or, the second, over the packed tree."""
     n = ray_origins.size
     device = ray_origins.device
-    traced = repays_packed_tree(mesh, n)
+    tree = ray_tree(mesh, n)
     lanes = _launch.walk_lanes(n, device, threads)
     _launch.launch(
-        kernels[traced],
+        kernels[tree is not None],
         dim=n * lanes,
         inputs=[
             wp.uint64(mesh.id),
-            *(packed_tree(mesh, n) if traced else (None, None)),
+            tree,
             ray_origins,
             ray_directions,
             wp.float32(max_t),

@@ -22,6 +22,15 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `proximity.closest_point_on_mesh`, `signed_distance_on_mesh` and `normals_at_closest_faces` over a
+  given `mesh=` take a seventh to nine tenths of the time on a CUDA device from a few hundred
+  points, with the same answers, down to the face named among several equally near. So do
+  `signed_distance_grid`, `signed_distance_level_set` and `levelset.offset_mesh` (a fifth to nine
+  tenths), `visibility.max_tangent_sphere` and `thickness(method="max_sphere")` (half to three
+  quarters), `registration.icp` and `icp_point_to_plane` against a mesh, the mesh metrics and
+  `interpolation.transfer_onto_vertices` (half to nine tenths). They copy the mesh's BVH for the
+  call: 112 bytes a face of device memory while it runs. `sign_mode="pseudonormal"` distances may
+  differ in the last bit.
 - `visibility.shape_diameter`, `ambient_occlusion` and `volumetric_obscurance` take a quarter to
   nine tenths of the time on a CUDA device, with the same values. They copy the mesh's BVH into a
   layout of their own for the call: 112 to 120 bytes a face of device memory while it runs.

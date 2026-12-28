@@ -44,6 +44,7 @@ from ordito import _launch
 from ordito._common import (
     closest_face_seeds,
     closest_faces_in_runs,
+    point_tree,
     prefers_tiled_reduction,
     read_array,
     read_values,
@@ -1541,14 +1542,15 @@ def _closest_both_ways(
     if mesh_b is None:
         mesh_b = wp.Mesh(points=vertices_b, indices=faces_b)
     # A directed call launches over ``vertices_a`` alone, so the second pair is never read.
-    second_mesh, second_points = mesh_b, vertices_b
+    tree_b = point_tree(mesh_b, n_a)
+    second_mesh, second_tree, second_points = mesh_b, tree_b, vertices_b
     if not single_directional:
         if mesh_a is None:
             mesh_a = wp.Mesh(points=vertices_a, indices=faces_a)
-        second_mesh, second_points = mesh_a, vertices_b
-    first = (mesh_b, vertices_a, order_a)
+        second_mesh, second_tree = mesh_a, point_tree(mesh_a, n_rows - n_a)
+    first = (mesh_b, tree_b, vertices_a, order_a)
     seeds = closest_face_seeds(
-        first, None if single_directional else (second_mesh, second_points, order_b)
+        first, None if single_directional else (second_mesh, second_tree, second_points, order_b)
     )
     lanes = _launch.walk_lanes(n_rows, device, tree_items=spread)
     _launch.launch(
@@ -1556,8 +1558,10 @@ def _closest_both_ways(
         dim=n_rows * lanes,
         inputs=[
             mesh_b.id,
+            tree_b,
             vertices_a,
             second_mesh.id,
+            second_tree,
             second_points,
             order_a,
             order_b,
@@ -1630,7 +1634,16 @@ def _closest_and_nearest(
     _launch.launch(
         kernel_proximity.closest_faces_and_nearest_points,
         dim=n_rows * lanes,
-        inputs=[mesh.id, points, tree.id, vertices, order_points, order_vertices, wp.int32(lanes)],
+        inputs=[
+            mesh.id,
+            point_tree(mesh, n),
+            points,
+            tree.id,
+            vertices,
+            order_points,
+            order_vertices,
+            wp.int32(lanes),
+        ],
         outputs=[distances, indices],
         device=device,
     )

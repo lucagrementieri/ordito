@@ -2010,6 +2010,7 @@ def test_correspondence_pass_matches_query_nearest(device: str, ordered: bool) -
     order_wp = wp.array(rng.permutation(200).astype(np.int32), dtype=wp.int32, device=device)
     if not ordered:
         order_wp = warp_empty(0, wp.int32, device)
+    lanes = 4 if ordered else 1  # threads a query, the first of which answers it
 
     def search(
         step_np: np.ndarray,
@@ -2023,8 +2024,18 @@ def test_correspondence_pass_matches_query_nearest(device: str, ordered: bool) -
         )
         wp.launch(
             kernel_registration.point_to_plane_correspondence_pass,
-            dim=200,
-            inputs=[target_tree.id, target_wp, queries_wp, step_wp, True, 0.0, order_wp],
+            dim=200 * lanes,
+            inputs=[
+                target_tree.id,
+                None,
+                target_wp,
+                queries_wp,
+                step_wp,
+                True,
+                0.0,
+                order_wp,
+                lanes,
+            ],
             outputs=list(outputs),
             device=device,
         )

@@ -42,9 +42,9 @@ import warp as wp
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
-    packed_tree,
+    point_tree,
+    ray_tree,
     read_scalar,
-    repays_packed_tree,
     require_same_device,
     scan_count,
     search_order,
@@ -65,6 +65,10 @@ from ordito.proximity import (
 # and large enough to clear float32 error on the starting triangle. The inward bundles offset
 # *below* the surface by the same fraction, for the same reason.
 _SURFACE_OFFSET = 1e-4
+
+# What a tangent sphere's shrink counts for against ``point_tree``'s gate: a few searches, long ones
+# from its first centres.
+_SHRINK_SEARCHES = 12
 
 # Vertex tests of the exhaustive support-point pass (escaped rays times mesh vertices) from which
 # ``_tangent_spheres`` first walks the mesh's tree (``seed_support_spheres_by_tree``), and the
@@ -323,17 +327,15 @@ def _occlusion_bundle(
     # this wins over a thread per point, and why the width is 64.
     # Binary occlusion asks only whether each ray is blocked (an any-hit trace); obscurance needs
     # the nearest hit's distance.
-    traced = repays_packed_tree(mesh, m * n_rays)
-    head = [mesh.id, *(packed_tree(mesh, m * n_rays) if traced else (None, None)), points, normals]
+    tree = ray_tree(mesh, m * n_rays)
+    head = [mesh.id, tree, points, normals]
     trace = [directions, wp.float32(tau), _WEIGHT_MODES[weight], *limits, out_occlusion]
     if tau > 0.0:
-        kernel = (
-            kernel_visibility.obscurance_packed_tree if traced else kernel_visibility.obscurance
-        )
+        kernels = (kernel_visibility.obscurance, kernel_visibility.obscurance_packed_tree)
     else:
-        kernel = kernel_visibility.occlusion_packed_tree if traced else kernel_visibility.occlusion
+        kernels = (kernel_visibility.occlusion, kernel_visibility.occlusion_packed_tree)
     _launch.launch_tiled(
-        kernel,
+        kernels[tree is not None],
         dim=(m,),
         inputs=[*head, *trace],
         block_dim=kernel_visibility.BUNDLE_BLOCK,
@@ -477,18 +479,16 @@ def shape_diameter(
     chunk = min(m, max(1, _SHAPE_DIAMETER_SCRATCH // n_rays))
     scratch = odt.empty_2d((chunk, n_rays), wp.float32, device=device)
     out_diameter = _launch.empty(m, dtype=wp.float32, device=device)
-    traced = repays_packed_tree(mesh, m * n_rays)
-    nodes, faces = packed_tree(mesh, m * n_rays) if traced else (None, None)
+    tree = ray_tree(mesh, m * n_rays)
     for first in range(0, m, chunk):
         _launch.launch_tiled(
-            kernel_visibility.shape_diameter_packed_tree
-            if traced
-            else kernel_visibility.shape_diameter,
+            kernel_visibility.shape_diameter
+            if tree is None
+            else kernel_visibility.shape_diameter_packed_tree,
             dim=(min(chunk, m - first),),
             inputs=[
                 mesh.id,
-                nodes,
-                faces,
+                tree,
                 points,
                 normals,
                 directions,
@@ -598,15 +598,15 @@ def thickness(
     out_thickness = _launch.empty(points.size, dtype=wp.float32, device=points.device)
     if points.size > 0:
         lanes = _launch.walk_lanes(points.size, points.device)
-        traced = repays_packed_tree(mesh, points.size)
+        tree = ray_tree(mesh, points.size)
         _launch.launch(
-            kernel_visibility.longest_ray_along_normals_packed_tree
-            if traced
-            else kernel_visibility.longest_ray_along_normals,
+            kernel_visibility.longest_ray_along_normals
+            if tree is None
+            else kernel_visibility.longest_ray_along_normals_packed_tree,
             dim=points.size * lanes,
             inputs=[
                 wp.uint64(mesh.id),
-                *(packed_tree(mesh, points.size) if traced else (None, None)),
+                tree,
                 points,
                 normals,
                 not exterior,
@@ -756,12 +756,14 @@ def _tangent_spheres(
         ray_dirs, computed_normals = _launch.carve(wp.vec3, [m, m], device)
     else:
         ray_dirs = _launch.empty(m, dtype=wp.vec3, device=device)
+    # Each sphere asks for a closest point a few times over.
+    nearest_tree = point_tree(mesh, m, _SHRINK_SEARCHES)
     _launch.launch(
         kernel_visibility.tangent_sphere_setup,
         dim=kernel_reduce.chunks_1d(mesh.points.size)
         + kernel_reduce.chunks_1d(m)
         + (0 if computed_normals is None else m),
-        inputs=[wp.uint64(mesh.id), mesh.points, mesh.indices, points],
+        inputs=[wp.uint64(mesh.id), nearest_tree, mesh.points, mesh.indices, points],
         outputs=[corners, computed_normals],
         device=device,
     )
@@ -786,15 +788,15 @@ def _tangent_spheres(
     # order, which changes no answer.
     order = search_order(points)
     lanes = _launch.walk_lanes(m, device, _launch.WALK_THREADS_NARROW)
-    traced = repays_packed_tree(mesh, m)
+    tree = ray_tree(mesh, m)
     _launch.launch(
-        kernel_visibility.seed_tangent_spheres_packed_tree
-        if traced
-        else kernel_visibility.seed_tangent_spheres,
+        kernel_visibility.seed_tangent_spheres
+        if tree is None
+        else kernel_visibility.seed_tangent_spheres_packed_tree,
         dim=m * lanes,
         inputs=[
             wp.uint64(mesh.id),
-            *(packed_tree(mesh, m) if traced else (None, None)),
+            tree,
             points,
             normals,
             wp.float32(-1.0 if inwards else 1.0),
@@ -882,6 +884,7 @@ def _tangent_spheres(
         dim=m * lanes,
         inputs=[
             wp.uint64(mesh.id),
+            nearest_tree,
             points,
             ray_dirs,
             *limits,

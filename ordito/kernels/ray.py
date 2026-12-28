@@ -14,7 +14,7 @@ wp.set_module_options({"enable_backward": False})
 # A ray's nearest hit ``(t, u, v, face)``, ``t`` negative when there is none and the face as the
 # bits of the last component (``packed_tree.packed_tree_face``), and whether it hits at all: each
 # over Warp's tree, through ``mesh_id``, and over the one ``kernels/algorithms/packed_tree.py`` lays
-# out, through ``nodes`` and ``faces``; the other's arguments are unread. Every kernel below is
+# out, through ``tree``; the other's arguments are unread. Every kernel below is
 # built for both (a ``_packed_tree`` name beside the plain one): both walks behind a branch in one
 # body would cost it the registers of the two.
 
@@ -22,8 +22,7 @@ wp.set_module_options({"enable_backward": False})
 @wp.func
 def nearest_hit(
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
@@ -38,20 +37,18 @@ def nearest_hit(
 @wp.func
 def nearest_hit_packed_tree(
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
 ) -> wp.vec4:
-    return packed_tree_nearest(nodes, faces, origin, direction, max_t)
+    return packed_tree_nearest(tree, origin, direction, max_t)
 
 
 @wp.func
 def any_hit(
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
@@ -62,21 +59,19 @@ def any_hit(
 @wp.func
 def any_hit_packed_tree(
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
 ) -> wp.bool:
-    return packed_tree_hits(nodes, faces, origin, direction, max_t)
+    return packed_tree_hits(tree, origin, direction, max_t)
 
 
 @wp.func
 def first_hit_record(
     cast_ray: wp.Function,
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
@@ -104,14 +99,14 @@ def first_hit_record(
     distance = wp.float32(wp.inf)
     face = wp.int32(-1)
     weights = wp.vec3(0.0, 0.0, 0.0)
-    hit = cast_ray(mesh_id, nodes, faces, origin, unit_direction, max_t)
+    hit = cast_ray(mesh_id, tree, origin, unit_direction, max_t)
     if hit[0] >= 0.0:
         location = origin + unit_direction * hit[0]
         distance = hit[0]
         face = packed_tree_face(hit)
         weights = wp.vec3(hit[1], hit[2], wp.float32(1.0) - hit[1] - hit[2])
     if both_ways:
-        hit = cast_ray(mesh_id, nodes, faces, origin, -unit_direction, max_t)
+        hit = cast_ray(mesh_id, tree, origin, -unit_direction, max_t)
         if hit[0] >= 0.0 and hit[0] < wp.abs(distance):
             location = origin - unit_direction * hit[0]
             distance = -hit[0]
@@ -124,8 +119,7 @@ def first_hit_record(
 def longest_ray_distance(
     cast_ray: wp.Function,
     mesh_id: wp.uint64,
-    nodes: wp.array[wp.vec4],
-    faces: wp.array[wp.vec4],
+    tree: wp.array[wp.vec4],
     origin: wp.vec3,
     direction: wp.vec3,
     max_t: wp.float32,
@@ -146,7 +140,7 @@ def longest_ray_distance(
         remaining = max_t - t_offset
         if remaining <= wp.float32(0.0):
             break
-        t = cast_ray(mesh_id, nodes, faces, cur_origin, unit_direction, remaining)[0]
+        t = cast_ray(mesh_id, tree, cur_origin, unit_direction, remaining)[0]
         if t < 0.0:
             break
         dist = t_offset + t
@@ -164,8 +158,7 @@ def _first_hits_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
 
     def cast_rays(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         ray_origins: wp.array[wp.vec3],
         ray_directions: wp.array[wp.vec3],
         max_t: wp.float32,
@@ -180,7 +173,7 @@ def _first_hits_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
         if i < 0:
             return
         location, distance, face, weights = first_hit_record(
-            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, both_ways
+            cast_ray, mesh_id, tree, ray_origins[i], ray_directions[i], max_t, both_ways
         )
         out_locations[i] = location
         out_distances[i] = distance
@@ -199,8 +192,7 @@ def _first_faces_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
 
     def cast_rays(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         ray_origins: wp.array[wp.vec3],
         ray_directions: wp.array[wp.vec3],
         max_t: wp.float32,
@@ -211,7 +203,7 @@ def _first_faces_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
         if i < 0:
             return
         _location, _distance, face, _weights = first_hit_record(
-            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, False
+            cast_ray, mesh_id, tree, ray_origins[i], ray_directions[i], max_t, False
         )
         out_faces[i] = face
 
@@ -229,8 +221,7 @@ def _first_hit_append_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
 
     def cast_rays(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         ray_origins: wp.array[wp.vec3],
         ray_directions: wp.array[wp.vec3],
         max_t: wp.float32,
@@ -244,7 +235,7 @@ def _first_hit_append_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
         if i < 0:
             return
         location, _distance, face, _weights = first_hit_record(
-            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, False
+            cast_ray, mesh_id, tree, ray_origins[i], ray_directions[i], max_t, False
         )
         if face >= 0:
             slot = append_slot(out_count, 0)
@@ -268,8 +259,7 @@ def _first_hit_flags_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
 
     def cast_rays(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         ray_origins: wp.array[wp.vec3],
         ray_directions: wp.array[wp.vec3],
         max_t: wp.float32,
@@ -282,7 +272,7 @@ def _first_hit_flags_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
         if i < 0:
             return
         location, _distance, face, _weights = first_hit_record(
-            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, False
+            cast_ray, mesh_id, tree, ray_origins[i], ray_directions[i], max_t, False
         )
         out_faces[i] = face
         out_locations[i] = location
@@ -321,8 +311,7 @@ def _any_hits_kernel(name: str, hits: wp.Function) -> wp.Kernel:
 
     def cast_rays(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         ray_origins: wp.array[wp.vec3],
         ray_directions: wp.array[wp.vec3],
         max_t: wp.float32,
@@ -333,7 +322,7 @@ def _any_hits_kernel(name: str, hits: wp.Function) -> wp.Kernel:
         if i < 0:
             return
         direction = wp.normalize(ray_directions[i])
-        out_hits[i] = hits(mesh_id, nodes, faces, ray_origins[i], direction, max_t)
+        out_hits[i] = hits(mesh_id, tree, ray_origins[i], direction, max_t)
 
     return wp.kernel(cast_rays, name=name)
 
@@ -347,8 +336,7 @@ def _longest_rays_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
 
     def cast_rays(
         mesh_id: wp.uint64,
-        nodes: wp.array[wp.vec4],
-        faces: wp.array[wp.vec4],
+        tree: wp.array[wp.vec4],
         ray_origins: wp.array[wp.vec3],
         ray_directions: wp.array[wp.vec3],
         max_t: wp.float32,
@@ -360,7 +348,7 @@ def _longest_rays_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
         if i < 0:
             return
         out_distances[i] = longest_ray_distance(
-            cast_ray, mesh_id, nodes, faces, ray_origins[i], ray_directions[i], max_t, planar_tol
+            cast_ray, mesh_id, tree, ray_origins[i], ray_directions[i], max_t, planar_tol
         )
 
     return wp.kernel(cast_rays, name=name)

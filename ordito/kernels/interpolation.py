@@ -7,13 +7,13 @@ from ordito.kernels.array import (
     declare_map_signatures,
     divide_if_positive,
     map_probe,
-    ordered_item,
     trilinear_cell,
     trilinear_corner,
     trilinear_weight,
+    walk_item,
 )
 from ordito.kernels.neighbors import ball_cell_box, ball_cell_probe, in_ball
-from ordito.kernels.proximity import closest_point_query
+from ordito.kernels.proximity import closest_point_query, query_point
 from ordito.kernels.reduce import GroupSumPass, group_sum_value, peer_counted_add
 from ordito.kernels.triangles import face_vertices, point_barycentric
 
@@ -87,9 +87,11 @@ def transfer_onto_vertices(
     source_faces: wp.array[wp.int32],
     source_values: wp.array[Any],
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     target_vertices: wp.array[wp.vec3],
     max_dist: wp.float32,
     order: wp.array[wp.int32],
+    lanes: wp.int32,
     out_values: wp.array[Any],
     out_distance: wp.array[wp.float32],
 ) -> None:
@@ -111,8 +113,10 @@ def transfer_onto_vertices(
     #
     # Thread ``t`` answers target vertex ``order[t]`` (``_common.search_order``, the order
     # ``proximity.closest_point_on_mesh`` takes; index order for ``None``).
-    i = ordered_item(order, wp.int32(wp.tid()))
-    closest, distance, f = closest_point_query(mesh_id, target_vertices[i], max_dist)
+    p, i = query_point(target_vertices, order, walk_item(wp.int32(wp.tid()), lanes))
+    closest, distance, f = closest_point_query(mesh_id, tree, p, max_dist)
+    if i < 0:
+        return
     if f < 0:
         out_distance[i] = wp.float32(wp.INF)
         return
@@ -889,9 +893,11 @@ def _register_overloads() -> None:
                 wp.array[wp.int32],
                 wp.array[d],
                 wp.uint64,
+                wp.array[wp.vec4],
                 wp.array[wp.vec3],
                 wp.float32,
                 wp.array[wp.int32],
+                wp.int32,
                 wp.array[d],
                 wp.array[wp.float32],
             ]

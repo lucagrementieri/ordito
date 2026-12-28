@@ -50,6 +50,7 @@ from ordito import _launch
 from ordito._common import (
     lattice_signed_distance,
     offsets_buffer,
+    point_tree,
     read_array,
     read_scalar,
     read_values,
@@ -1056,6 +1057,8 @@ def signed_distance_level_set(
         dim=shape,
         inputs=[
             mesh.id,
+            # Only the nodes about ``iso`` search.
+            point_tree(mesh, field.size // 16),
             field,
             wp.float64(iso),
             wp.float64(doubt),
@@ -1131,7 +1134,16 @@ def _winding_band_field(
     _launch.launch(
         kernel_levelset.capped_distance,
         dim=kernel_array.lattice_brick_dims(shape, lanes),
-        inputs=[mesh.id, lower, step, wp.float32(cap), wp.int32(lanes), distance],
+        inputs=[
+            mesh.id,
+            # Most nodes are past the cap and stop near the root.
+            point_tree(mesh, n_nodes // 8),
+            lower,
+            step,
+            wp.float32(cap),
+            wp.int32(lanes),
+            distance,
+        ],
         device=device,
     )
 

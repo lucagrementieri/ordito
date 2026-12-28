@@ -13,6 +13,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     launch_radix_select,
+    point_tree,
     radix_select_scratch,
     read_scalar,
     read_values,
@@ -650,6 +651,7 @@ def icp(
     )
     search_index = mesh if mesh is not None else cloud_tree
     assert search_index is not None
+    tree = None if mesh is None else point_tree(mesh, n, max_iterations)
     if method == "pyvista":
         # VTK's landmarks: every ``n // 100``-th point while ``n > 100``, so between 100 and 199 of
         # them, few enough for the whole loop to run as one block: one launch and one readback.
@@ -662,6 +664,7 @@ def icp(
             dim=1,
             inputs=[
                 search_index.id,
+                tree,
                 target_vertices,
                 isinstance(search_index, wp.Bvh),
                 a,
@@ -707,8 +710,10 @@ def icp(
     ticket = _launch.view(state_and_ticket, words, words + 1)
 
     order = _icp_order(a, target_vertices, mesh is not None)
+    lanes = _launch.walk_lanes(n, device)
     search_inputs = [
         search_index.id,
+        tree,
         target_vertices,
         a,
         total,
@@ -716,6 +721,7 @@ def icp(
         wp.float32(query_max),
         wp.float32(max_distance if max_distance is not None else 0.0),
         order,
+        wp.int32(lanes),
         closest,
         weights,
     ]
@@ -750,6 +756,7 @@ def icp(
                 int(max_iterations > 1),
                 blocks,
                 search_index.id,
+                tree,
                 target_vertices,
                 a,
                 mesh is None,
@@ -780,7 +787,7 @@ def icp(
     def iterate() -> None:
         _launch.launch(
             kernel_registration.point_to_point_correspondence_pass,
-            dim=n,
+            dim=n * lanes,
             inputs=search_inputs,
             device=device,
         )
@@ -1122,7 +1129,9 @@ def icp_point_to_plane(
     assert normal_table is not None
     search_index = mesh if mesh is not None else cloud_tree
     assert search_index is not None
-    search_target = [search_index.id, target_vertices]
+    tree = None if mesh is None else point_tree(mesh, n, max_iterations)
+    lanes = _launch.walk_lanes(n, device)
+    search_target = [search_index.id, tree, target_vertices]
     search_options = [
         mesh is None,
         wp.float32(query_max),
@@ -1134,8 +1143,8 @@ def icp_point_to_plane(
         source, source_step = (current, step) if stepped else (a, total)
         _launch.launch(
             kernel_registration.point_to_plane_correspondence_pass,
-            dim=n,
-            inputs=[*search_target, source, source_step, *search_options],
+            dim=n * lanes,
+            inputs=[*search_target, source, source_step, *search_options, wp.int32(lanes)],
             outputs=search_outputs,
             device=device,
         )

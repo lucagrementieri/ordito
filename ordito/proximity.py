@@ -46,6 +46,7 @@ from ordito._common import (
     face_runs,
     lattice_signed_distance,
     offsets_buffer,
+    point_tree,
     read_scalar,
     read_values,
     require_nonempty_mesh,
@@ -305,13 +306,15 @@ def closest_point_on_mesh(
     if max_dist is None:
         max_dist = math.inf
 
-    seeds = closest_face_seeds((mesh, points, order), max_dist=max_dist)
+    tree = point_tree(mesh, m)
+    seeds = closest_face_seeds((mesh, tree, points, order), max_dist=max_dist)
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
     _launch.launch(
         kernel_proximity.closest_point_on_mesh,
         dim=m * lanes,
         inputs=[
             mesh.id,
+            tree,
             points,
             wp.float32(max_dist),
             order,
@@ -854,6 +857,7 @@ def normals_at_closest_faces(
     order, spread = search_order_and_spread(
         points, mesh.indices.size // 3, sampled_on_cuda=kernel_proximity.SAMPLED_ORDER_ON_CUDA
     )
+    tree = point_tree(mesh, m)
     out_normals = _launch.empty(m, dtype=wp.vec3, device=device)
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
     if face_normals is None:
@@ -864,6 +868,7 @@ def normals_at_closest_faces(
             dim=m * lanes,
             inputs=[
                 mesh.id,
+                tree,
                 points,
                 wp.float32(max_dist),
                 mesh.points,
@@ -880,6 +885,7 @@ def normals_at_closest_faces(
         dim=m * lanes,
         inputs=[
             mesh.id,
+            tree,
             points,
             wp.float32(max_dist),
             face_normals,
@@ -1090,11 +1096,20 @@ def signed_distance_on_mesh(
             device=device,
         )
         return out_distance
+    tree = point_tree(mesh, m)
     if sign_mode == "pseudonormal":
         _launch.launch(
             kernel_proximity.signed_distance_on_mesh_pseudonormal,
             dim=m * lanes,
-            inputs=[mesh.id, points, wp.float32(max_dist), order, wp.int32(lanes), out_distance],
+            inputs=[
+                mesh.id,
+                tree,
+                points,
+                wp.float32(max_dist),
+                order,
+                wp.int32(lanes),
+                out_distance,
+            ],
             device=device,
         )
         return out_distance
@@ -1103,6 +1118,7 @@ def signed_distance_on_mesh(
         dim=m * lanes,
         inputs=[
             mesh.id,
+            tree,
             points,
             wp.float32(max_dist),
             wp.int32(n_sample),
@@ -1848,6 +1864,7 @@ def containing_faces_2d(
         dim=m,
         inputs=[
             mesh.id,
+            point_tree(mesh, m),
             vertices,
             faces,
             points,
