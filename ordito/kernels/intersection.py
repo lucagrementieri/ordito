@@ -575,6 +575,13 @@ def mark_crossing_slot_masks(
     )  # fmt: skip
 
 
+# Threads ``mark_overflow_tail``'s launches may take (``_launch.walk_lanes``): far past the walks
+# the device holds, since the thread of a face that does not overflow reads its count and returns.
+# A 164 k-face mesh with 10 408 overflowing faces: 11.8 ms at one lane, 4.3 / 2.6 / 1.8 / 1.4 at
+# 4 / 8 / 16 / 32; one with none pays 15 us for 32 lanes over 82 k faces (2026-12-28).
+OVERFLOW_WALK_THREADS = 1 << 22
+
+
 @wp.func
 def mark_overflow_tail(
     mesh_id: wp.uint64,
@@ -588,11 +595,16 @@ def mark_overflow_tail(
     out_mask_query: wp.array[wp.bool],
     out_mask_target: wp.array[wp.bool],
     q: wp.int32,
+    lane: wp.int32,
+    lanes: wp.int32,
 ) -> None:
     # The candidates query face ``q``'s block could not hold (``counts[q] > max_hits``): the face
     # walks its box again, skips the ``max_hits`` the block holds (the same traversal order) and
     # marks the rest inline. Every other face returns at once, so a table that held every candidate
-    # costs one launch and no host read; a face that overflows is rare enough to test serially.
+    # costs one launch and no host read. The ``float64`` tests are the cost, not the walk, so a
+    # face's ``lanes`` threads (a power of two) all walk, each holds every ``lanes``-th candidate,
+    # and they test together once each has one: tested where it was met, a candidate would keep the
+    # others waiting.
     if counts[q] <= max_hits:
         return
     v0, v1, v2 = kernel_triangles.face_vertices(query_vertices, query_faces, q)
@@ -600,13 +612,20 @@ def mark_overflow_tail(
     query = wp.mesh_query_aabb(mesh_id, lower, upper)
     t = wp.int32(0)
     c = wp.int32(0)
-    while wp.mesh_query_next(query, t):
-        if c >= max_hits:
+    held = wp.int32(-1)
+    walking = wp.bool(True)
+    while walking:
+        walking = wp.mesh_query_next(query, t)
+        if walking:
+            if c >= max_hits and (c & (lanes - 1)) == lane:
+                held = t
+            c = c + 1
+        if held >= 0 and (not walking or (c & (lanes - 1)) == 0):
             mark_crossing(
-                query_vertices, query_faces, target_vertices, target_faces, q, t, flag_only,
+                query_vertices, query_faces, target_vertices, target_faces, q, held, flag_only,
                 out_mask_query, out_mask_target,
             )  # fmt: skip
-        c = c + 1
+            held = -1
 
 
 @wp.kernel
@@ -618,16 +637,18 @@ def mark_overflow_crossings(
     target_faces: wp.array[wp.int32],
     counts: wp.array[wp.int32],
     max_hits: wp.int32,
+    lanes: wp.int32,
     flag_only: wp.bool,
     out_mask_query: wp.array[wp.bool],
     out_mask_target: wp.array[wp.bool],
 ) -> None:
     # The overflow tail of every query face (``mark_overflow_tail``). Differs from
     # ``mark_overflow_crossings_flag_any`` only in raising no "any face marked" word.
-    q = wp.int32(wp.tid())
+    i = wp.int32(wp.tid())
+    q = i // lanes
     mark_overflow_tail(
         mesh_id, query_vertices, query_faces, target_vertices, target_faces, counts, max_hits,
-        flag_only, out_mask_query, out_mask_target, q,
+        flag_only, out_mask_query, out_mask_target, q, i - q * lanes, lanes,
     )  # fmt: skip
 
 
@@ -640,6 +661,7 @@ def mark_overflow_crossings_flag_any(
     target_faces: wp.array[wp.int32],
     counts: wp.array[wp.int32],
     max_hits: wp.int32,
+    lanes: wp.int32,
     stamp: wp.int32,
     out_mask: wp.array[wp.bool],
     out_state: wp.array[wp.int32],
@@ -651,10 +673,11 @@ def mark_overflow_crossings_flag_any(
     # by the previous launch, and a face this launch marks is marked by a thread that marks its own
     # query face too and reads it back after its walk, so every marked mask raises the word. The
     # store is the same ``stamp`` from every thread, so its order is irrelevant.
-    q = wp.int32(wp.tid())
+    i = wp.int32(wp.tid())
+    q = i // lanes
     mark_overflow_tail(
         mesh_id, query_vertices, query_faces, target_vertices, target_faces, counts, max_hits,
-        False, out_mask, out_mask, q,
+        False, out_mask, out_mask, q, i - q * lanes, lanes,
     )  # fmt: skip
     if out_mask[q]:
         out_state[0] = stamp

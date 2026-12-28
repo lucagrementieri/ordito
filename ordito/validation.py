@@ -717,20 +717,21 @@ def _mark_self_intersections(
         inputs=[*inputs, targets, counts, stride, flag_only, out_marks, out_marks],
         device=vertices.device,
     )
+    lanes = _launch.walk_lanes(n_faces, vertices.device, kernel_intersections.OVERFLOW_WALK_THREADS)
     if any_marked is not None:
         stamp, state = any_marked
         _launch.launch(
             kernel_intersections.mark_overflow_crossings_flag_any,
-            dim=n_faces,
-            inputs=[mesh.id, *inputs, counts, stride, stamp],
+            dim=n_faces * lanes,
+            inputs=[mesh.id, *inputs, counts, stride, lanes, stamp],
             outputs=[out_marks, state],
             device=vertices.device,
         )
         return
     _launch.launch(
         kernel_intersections.mark_overflow_crossings,
-        dim=n_faces,
-        inputs=[mesh.id, *inputs, counts, stride, flag_only, out_marks, out_marks],
+        dim=n_faces * lanes,
+        inputs=[mesh.id, *inputs, counts, stride, lanes, flag_only, out_marks, out_marks],
         device=vertices.device,
     )
 

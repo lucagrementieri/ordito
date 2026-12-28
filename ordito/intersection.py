@@ -1294,11 +1294,13 @@ def collision_masks(
         inputs=[*_narrow_phase_inputs(candidates), *marks],
         device=device,
     )
+    n_query = candidates.counts.size
+    lanes = _launch.walk_lanes(n_query, device, kernel_intersections.OVERFLOW_WALK_THREADS)
     _launch.launch(
         kernel_intersections.mark_overflow_crossings,
-        dim=candidates.counts.size,
+        dim=n_query * lanes,
         inputs=[candidates.target_mesh.id, *_narrow_phase_inputs(candidates, skip_targets=True),
-                *marks],
+                lanes, *marks],
         device=device,
     )  # fmt: skip
     for mask, index, whole in cropped:

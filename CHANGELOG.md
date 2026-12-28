@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `repair.fix_self_intersections(method="local")` takes two thirds to nine tenths of the time on a
+  CUDA device, with the same mesh.
 - `proximity.signed_distance_grid`, `levelset.signed_distance_level_set` and `levelset.offset_mesh`
   sample their lattice in two fifths to nine tenths of the time on a CUDA device, with the same field.
 - Closest-point, closest-normal, signed-distance and nearest-neighbour queries take half to nine

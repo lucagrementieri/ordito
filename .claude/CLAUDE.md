@@ -915,6 +915,9 @@ the helper or site named before building anything similar.
   Nearest searches of a tree past ~8 M items want still fewer walks resident
   (`_common.search_order_and_spread`, 0.41-0.93x on `lucy`), but only scattered ones; collecting
   walks and rays lose.
+- **A warp sharing one walk holds a candidate a lane and tests them together** once each lane has one
+  (`kernels/intersection.mark_overflow_tail`, 0.12-0.35x); tested at the hit, the lockstep walk
+  serializes them again.
 - **A DP cell with few dependent-load candidates takes a warp, a lane a candidate**
   (`kernels/holes.serial_fill_dp_diagonal`, 0.41-0.83x a call), while a diagonal is short of threads.
 - **A lattice whose nodes each search a tree is launched by bricks** of `4 x 8 x 8` nodes a block
