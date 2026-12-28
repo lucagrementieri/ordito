@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `boolean.split_by_plane` and `boolean.trim_by_plane` take nine tenths of the time on a CUDA
+  device on small meshes, with the same answers.
 - `smoothing.smooth_region_boundary(method="meshlib")` takes a seventh to two thirds of the time on
   a CUDA device, with the same mesh to the bit.
 - `ray.contains_points` and `Trimesh.contains_points` take a third to four fifths of the time on a

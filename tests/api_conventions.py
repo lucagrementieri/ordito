@@ -656,6 +656,7 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("boolean", "write_result_halfedges"): frozenset(
         {"slot_halfedge", "sorted_sides", "sorted_diagonals"}
     ),
+    ("boolean", "place_heavy_halfedges"): frozenset({"slot_halfedge"}),
     ("algorithms.solid_topology", "split_pinched_fans"): frozenset({"m"}),
     # The piece of a mesh ``remove_degenerates`` works on: the vertices' ``depth`` grows a level a
     # launch, and the ``piece`` cut out so far gets its closing triangles.

@@ -459,22 +459,22 @@
  },
  "benchmarks/test_boolean.py::test_split_by_plane[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 131,
-   "alloc": 211,
-   "h2h": 18,
-   "readback": 36,
+   "launch": 121,
+   "alloc": 193,
+   "h2h": 15,
+   "readback": 32,
    "scan": 19,
-   "sort": 16
+   "sort": 13
   }
  },
  "benchmarks/test_boolean.py::test_trim_by_plane[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 91,
-   "alloc": 142,
-   "h2h": 12,
-   "readback": 23,
+   "launch": 81,
+   "alloc": 124,
+   "h2h": 9,
+   "readback": 19,
    "scan": 11,
-   "sort": 12
+   "sort": 9
   }
  },
  "benchmarks/test_boolean.py::test_union[sphere_small-ordito-cpu]": {

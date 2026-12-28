@@ -195,6 +195,54 @@ def test_boolean_of_large_meshes_matches_manifold3d(
 @pytest.mark.parity("boolean_union", "manifold3d")
 @pytest.mark.parity("boolean_intersection", "manifold3d")
 @pytest.mark.parity("boolean_difference", "manifold3d")
+@pytest.mark.parametrize(("name", "operation"), OPERATIONS, ids=_OPERATION_IDS)
+def test_boolean_with_many_heavy_faces_matches_manifold3d(
+    device: str, name: str, operation: Operation
+) -> None:
+    """
+    Slabs with a ball bulging out of each make more many-sided faces than one listing holds.
+
+    Class A, as ``test_boolean_matches_manifold3d``. Each ball's crossing is a round loop on the
+    two triangles of its slab's top and on the two of its bottom, so 24 slabs leave far more faces
+    of ``_HEAVY_FACE_SIDES`` sides than ``_HEAVY_FACE_LIST``.
+    """
+    grid = [(0.5 * i, 0.5 * j) for i in range(6) for j in range(4)]
+    ball_tm = tm.creation.icosphere(subdivisions=3, radius=0.2)
+    slab_tm = tm.creation.box((0.45, 0.45, 0.13))
+    n = len(grid)
+
+    def tiled(piece_tm: tm.Trimesh, tilt: float) -> tm.Trimesh:
+        """Repeat a piece at the grid's nodes, raised by ``tilt`` along x."""
+        shifts = np.array([(x, y, tilt * x) for x, y in grid])
+        vertices = piece_tm.vertices[None] + shifts[:, None]
+        faces = piece_tm.faces[None] + len(piece_tm.vertices) * np.arange(n)[:, None, None]
+        return float32_trimesh(
+            tm.Trimesh(vertices.reshape(-1, 3), faces.reshape(-1, 3), process=False)
+        )
+
+    a_tm, b_tm = tiled(slab_tm, 0.0), tiled(ball_tm, 0.01)
+    listed: list[int] = []
+    heavy_faces = od_boolean._heavy_faces  # pyright: ignore[reportPrivateUsage]
+    with pytest.MonkeyPatch.context() as patch:
+
+        def record(*args: Any) -> list[tuple[int, int, int, int, int]]:
+            faces = heavy_faces(*args)
+            listed.append(len(faces))
+            return faces
+
+        patch.setattr(od_boolean, "_heavy_faces", record)
+        result_wp = operation(
+            *numpy_to_warp(a_tm.vertices, a_tm.faces, device),
+            *numpy_to_warp(b_tm.vertices, b_tm.faces, device),
+        )
+    assert listed[0] > 16
+    result_m3 = _m3_operation(name, trimesh_to_manifold3d(a_tm), trimesh_to_manifold3d(b_tm))
+    assert_same_as_manifold3d(result_wp, result_m3)
+
+
+@pytest.mark.parity("boolean_union", "manifold3d")
+@pytest.mark.parity("boolean_intersection", "manifold3d")
+@pytest.mark.parity("boolean_difference", "manifold3d")
 @pytest.mark.parametrize("case", list(_DEGENERATE_CASES))
 @pytest.mark.parametrize(("name", "operation"), OPERATIONS, ids=_OPERATION_IDS)
 def test_boolean_degenerate_contacts_match_manifold3d(
@@ -542,6 +590,36 @@ def test_plane_cuts_match_manifold3d(
     assert_same_as_manifold3d(below_wp, below_m3)
     kept_wp = od.boolean.trim_by_plane(*mesh_wp, normal, offset, cleanup="full")
     assert_same_as_manifold3d(kept_wp, trimmed_m3)
+
+
+def test_plane_cutter_is_the_built_cube(device: str) -> None:
+    """
+    The constants of the plane cuts' cube are the solid the general builder makes of its corners.
+
+    Ordito against ordito: ``test_plane_cuts_match_manifold3d`` compares the cuts themselves; this
+    pins the stored normals, signed zeros and last places included, to the code they came from.
+    """
+    positions = od_boolean._CUBE_POSITIONS  # pyright: ignore[reportPrivateUsage]
+    faces = od_boolean._CUBE_FACES  # pyright: ignore[reportPrivateUsage]
+    face_normals = od_boolean._CUBE_FACE_NORMALS  # pyright: ignore[reportPrivateUsage]
+    vertex_normals = od_boolean._CUBE_VERTEX_NORMALS  # pyright: ignore[reportPrivateUsage]
+    built = od_solid.solid_from_positions(
+        wp.array(np.array(positions), dtype=wp.vec3d, device=device),
+        wp.array(np.array(faces, dtype=np.int32), dtype=wp.int32, device=device),
+        0,
+        od_solid.RELATIVE_PRECISION,
+        od_solid.RELATIVE_PRECISION,
+        (-1.0, -1.0, -1.0),
+        (1.0, 1.0, 1.0),
+        "cube",
+        sort_first=True,
+    )
+    assert built.positions.numpy().tobytes() == np.array(positions).tobytes()
+    assert built.face_normals.numpy().tobytes() == np.array(face_normals).tobytes()
+    assert built.vertex_normals.numpy().tobytes() == np.array(vertex_normals).tobytes()
+    np.testing.assert_array_equal(built.faces.numpy(), faces)
+    np.testing.assert_array_equal(built.face_coplanar.numpy(), np.arange(12))
+    np.testing.assert_array_equal(built.face_mesh.numpy(), np.zeros(12))
 
 
 def test_cuts_of_an_empty_mesh_are_empty(device: str) -> None:

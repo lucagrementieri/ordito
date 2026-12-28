@@ -31,6 +31,7 @@ import warp as wp
 
 from ordito.kernels import polyline as kernel_polyline
 from ordito.kernels.algorithms.connected_components import ecl_hook_pair, ecl_prehook_pair
+from ordito.kernels.array import binary_search_index
 from ordito.kernels.halfedge import halfedge_next, next3
 from ordito.kernels.predicates import TieOperand, project, tie_edge_face, tie_vertex_face
 
@@ -1069,6 +1070,24 @@ def assemble_loops_sorted(
     return n_loops
 
 
+@wp.func
+def result_face_normal(
+    fnormal_p: wp.array[wp.vec3d],
+    fnormal_q: wp.array[wp.vec3d],
+    n_faces_p: wp.int32,
+    invert_q: wp.int32,
+    f: wp.int32,
+) -> wp.vec3d:
+    # The normal of result face ``f``, P's faces then Q's: its source face's, turned round for a Q
+    # the operation inverts.
+    if f < n_faces_p:
+        return fnormal_p[f]
+    normal = fnormal_q[f - n_faces_p]
+    if invert_q != 0:
+        normal = wp.vec3d() - normal
+    return normal
+
+
 @wp.kernel
 def triangulate_faces(
     face_offsets: wp.array[wp.int32],
@@ -1102,13 +1121,7 @@ def triangulate_faces(
     if n == 0:
         out_counts[f] = 0
         return
-    normal = wp.vec3d()
-    if f < n_faces_p:
-        normal = fnormal_p[f]
-    else:
-        normal = fnormal_q[f - n_faces_p]
-        if invert_q != 0:
-            normal = wp.vec3d() - normal
+    normal = result_face_normal(fnormal_p, fnormal_q, n_faces_p, invert_q, f)
     base = tri_offsets[f]
     cap = tri_offsets[f + 1] - base
     n_loops = wp.int32(0)
@@ -1247,6 +1260,118 @@ def list_heavy_faces(
             out_list[k + 4] = tri_offsets[f + 1]
 
 
+@wp.func
+def result_face_id(
+    ids_p: wp.array[wp.int32], ids_q: wp.array[wp.int32], n_faces_p: wp.int32, f: wp.int32
+) -> wp.int32:
+    # A per-face id (mesh, coplanar group) of result face ``f``, P's faces then Q's.
+    if f < n_faces_p:
+        return ids_p[f]
+    return ids_q[f - n_faces_p]
+
+
+@wp.kernel
+def pack_heavy_sides(
+    side_offsets: wp.array[wp.int32],
+    heavy_faces: wp.array[wp.int32],
+    heavy_firsts: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    positions: wp.array[wp.vec3d],
+    fnormal_p: wp.array[wp.vec3d],
+    fnormal_q: wp.array[wp.vec3d],
+    n_faces_p: wp.int32,
+    invert_q: wp.int32,
+    out_starts: wp.array[wp.int32],
+    out_ends: wp.array[wp.int32],
+    out_positions: wp.array[wp.vec3d],
+    out_normals: wp.array[wp.vec3d],
+) -> None:
+    # What the heavy faces' serial passes read, gathered for one trip to the CPU: a thread a side
+    # of the listed faces, whose sides lie end to end from ``side_offsets``, and each face's normal
+    # by the thread of its first side.
+    i = wp.int32(wp.tid())
+    slot = binary_search_index(side_offsets, i) - 1
+    local = i - side_offsets[slot]
+    s = heavy_firsts[slot] + local
+    out_starts[i] = starts[s]
+    out_ends[i] = ends[s]
+    out_positions[i] = positions[starts[s]]
+    if local == 0:
+        out_normals[slot] = result_face_normal(
+            fnormal_p, fnormal_q, n_faces_p, invert_q, heavy_faces[slot]
+        )
+
+
+@wp.kernel
+def place_heavy_counts(
+    heavy_faces: wp.array[wp.int32], counts: wp.array[wp.int32], out_counts: wp.array[wp.int32]
+) -> None:
+    # The triangle counts the CPU found, at their faces.
+    slot = wp.int32(wp.tid())
+    out_counts[heavy_faces[slot]] = counts[slot]
+
+
+@wp.func
+def shifted_halfedge(h: wp.int32, shift: wp.int32) -> wp.int32:
+    # A halfedge id moved by ``shift``; the negative marks stay.
+    return wp.where(h < 0, h, h + shift)
+
+
+@wp.kernel
+def place_heavy_halfedges(
+    side_offsets: wp.array[wp.int32],
+    heavy_faces: wp.array[wp.int32],
+    heavy_firsts: wp.array[wp.int32],
+    heavy_offsets: wp.array[wp.int32],
+    heavy_starts: wp.array[wp.int32],
+    heavy_pairs: wp.array[wp.int32],
+    heavy_slots: wp.array[wp.int32],
+    n_halfedges: wp.int32,
+    count_offsets: wp.array[wp.int32],
+    fnormal_p: wp.array[wp.vec3d],
+    fnormal_q: wp.array[wp.vec3d],
+    coplanar_p: wp.array[wp.int32],
+    coplanar_q: wp.array[wp.int32],
+    mesh_p: wp.array[wp.int32],
+    mesh_q: wp.array[wp.int32],
+    n_faces_p: wp.int32,
+    invert_q: wp.int32,
+    slot_halfedge: wp.array[wp.int32],
+    out_start: wp.array[wp.int32],
+    out_pair: wp.array[wp.int32],
+    out_tri_mesh: wp.array[wp.int32],
+    out_tri_coplanar: wp.array[wp.int32],
+    out_tri_normal: wp.array[wp.vec3d],
+) -> None:
+    # The halfedges ``write_result_halfedges`` wrote on the CPU for the heavy faces alone, moved to
+    # those faces' triangles in the result: a thread a halfedge, then a thread a polygon side.
+    # ``heavy_offsets`` holds the faces' triangle offsets among themselves, which every halfedge id
+    # is counted from until it is moved here.
+    i = wp.int32(wp.tid())
+    if i < n_halfedges:
+        t = i // 3
+        slot = binary_search_index(heavy_offsets, t) - 1
+        f = heavy_faces[slot]
+        shift = count_offsets[f] - heavy_offsets[slot]
+        h = i + 3 * shift
+        out_start[h] = heavy_starts[i]
+        out_pair[h] = shifted_halfedge(heavy_pairs[i], 3 * shift)
+        if i == 3 * t:
+            out_tri_mesh[t + shift] = result_face_id(mesh_p, mesh_q, n_faces_p, f)
+            out_tri_coplanar[t + shift] = result_face_id(coplanar_p, coplanar_q, n_faces_p, f)
+            out_tri_normal[t + shift] = result_face_normal(
+                fnormal_p, fnormal_q, n_faces_p, invert_q, f
+            )
+    else:
+        side = i - n_halfedges
+        slot = binary_search_index(side_offsets, side) - 1
+        shift = count_offsets[heavy_faces[slot]] - heavy_offsets[slot]
+        slot_halfedge[heavy_firsts[slot] + side - side_offsets[slot]] = shifted_halfedge(
+            heavy_slots[side], 3 * shift
+        )
+
+
 @wp.kernel
 def write_result_halfedges(
     tri_offsets: wp.array[wp.int32],
@@ -1290,19 +1415,9 @@ def write_result_halfedges(
     n = face_offsets[f + 1] - first
     if (n >= heavy_sides) != (heavy_pass != 0):
         return
-    mesh = wp.int32(0)
-    coplanar = wp.int32(0)
-    normal = wp.vec3d()
-    if f < n_faces_p:
-        mesh = mesh_p[f]
-        coplanar = coplanar_p[f]
-        normal = fnormal_p[f]
-    else:
-        mesh = mesh_q[f - n_faces_p]
-        coplanar = coplanar_q[f - n_faces_p]
-        normal = fnormal_q[f - n_faces_p]
-        if invert_q != 0:
-            normal = wp.vec3d() - normal
+    mesh = result_face_id(mesh_p, mesh_q, n_faces_p, f)
+    coplanar = result_face_id(coplanar_p, coplanar_q, n_faces_p, f)
+    normal = result_face_normal(fnormal_p, fnormal_q, n_faces_p, invert_q, f)
     # A pass given sorted scratch (the heavy one) finds each match by binary search
     # (``SIDE_KEYS``, ``TRIANGLE_KEYS``); the light pass scans the face's few sides. Both take the
     # first remaining match in index order.

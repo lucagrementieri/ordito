@@ -488,28 +488,28 @@
  },
  "benchmarks/test_boolean.py::test_split_by_plane[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 139,
-   "alloc": 272,
-   "memset": 49,
+   "launch": 133,
+   "alloc": 232,
+   "memset": 45,
    "d2d": 4,
-   "h2d": 58,
-   "d2h": 88,
-   "h2h": 2,
-   "scan": 23,
-   "sort": 12
+   "h2d": 27,
+   "d2h": 48,
+   "h2h": 4,
+   "scan": 22,
+   "sort": 10
   }
  },
  "benchmarks/test_boolean.py::test_trim_by_plane[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 99,
-   "alloc": 175,
-   "memset": 36,
+   "launch": 90,
+   "alloc": 144,
+   "memset": 32,
    "d2d": 2,
-   "h2d": 32,
-   "d2h": 49,
-   "h2h": 1,
-   "scan": 15,
-   "sort": 8
+   "h2d": 15,
+   "d2h": 27,
+   "h2h": 2,
+   "scan": 14,
+   "sort": 6
   }
  },
  "benchmarks/test_boolean.py::test_union[sphere_small-ordito-cuda]": {

@@ -44,9 +44,10 @@ import heapq
 import math
 import struct
 from collections.abc import Sequence
-from typing import Literal, NamedTuple, cast
+from typing import Literal, NamedTuple
 
 import numpy as np
+import numpy.typing as npt
 import warp as wp
 from warp._src.codegen import StructInstance
 
@@ -73,7 +74,6 @@ from ordito._solid import (
     remove_degenerates,
     simplify_topology,
     solid_from_mesh,
-    solid_from_positions,
     sorted_solid,
 )
 from ordito.halfedge import halfedge_twins
@@ -99,8 +99,7 @@ _MAX_UNION_SIZE = 1000
 _HEAVY_FACE_SIDES = 32
 
 
-# Up to this many heavy faces travel to the CPU entry by entry, each with its own small copies;
-# more take the whole arrays (``_launch_heavy_faces``).
+# The heavy faces the first listing has room for; more are listed again, with room for all.
 _HEAVY_FACE_LIST = 16
 
 
@@ -496,7 +495,7 @@ def split_by_plane(
         whole = mesh_from_solid(solid, device)
         nothing = mesh_from_solid(empty_solid(device), device)
         return (whole, nothing) if side > 0 else (nothing, whole)
-    halfspace = _halfspace_solid(solid, normal, origin_offset, 0)
+    halfspace = _halfspace_solid(solid, normal, origin_offset)
     above, below = _solid_split(solid, halfspace, cleanup=cleanup)
     return mesh_from_solid(above, device), mesh_from_solid(below, device)
 
@@ -572,7 +571,7 @@ def trim_by_plane(
         return mesh_from_solid(empty_solid(device), device)
     if side > 0:
         return mesh_from_solid(solid, device)
-    halfspace = _halfspace_solid(solid, normal, origin_offset, 0)
+    halfspace = _halfspace_solid(solid, normal, origin_offset)
     kept = _solid_boolean(solid, halfspace, "intersection", cleanup=cleanup)
     return mesh_from_solid(kept, device)
 
@@ -1376,47 +1375,26 @@ def _result(
     count_offsets, counts = offsets_buffer(n_faces, device)
     state, triangles = _ear_clip_state(max(n_capacity, 1), device)
     scratch = max(n_sides, 1)
-    # The result faces of ``_HEAVY_FACE_SIDES`` or more polygon sides, each listed as ``(face,
-    # first side, side end, first triangle slot, slot end)``; no list past ``_HEAVY_FACE_LIST``.
-    found = _launch.zeros(1 + 5 * _HEAVY_FACE_LIST, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_boolean.list_heavy_faces,
-        dim=n_faces,
-        inputs=[face_offsets, tri_offsets, _HEAVY_FACE_SIDES, _HEAVY_FACE_LIST],
-        outputs=[found],
-        device=device,
-    )
-    # Host readback: whether a face is big enough to go to the CPU, and which ranges travel.
-    values = [int(x) for x in read_values(found, 0, 1 + 5 * _HEAVY_FACE_LIST)]
-    heavy = values[0]
-    heavy_faces: list[tuple[int, int, int, int, int]] | None = None
-    if heavy <= _HEAVY_FACE_LIST:
-        heavy_faces = [
-            (values[k], values[k + 1], values[k + 2], values[k + 3], values[k + 4])
-            for k in range(1, 1 + 5 * heavy, 5)
-        ]
+    # The result faces of ``_HEAVY_FACE_SIDES`` or more polygon sides, whose serial passes run on
+    # the CPU.
+    heavy = _heavy_faces(face_offsets, tri_offsets, n_faces)
+    # The heavy passes' face list on the CPU device; the other passes run a thread a face.
     on_cpu = wp.get_device(device).is_cpu
-    # The heavy passes' face list on the CPU device (all of it when the list overflowed); the
-    # other passes run a thread a face.
     unlisted = _launch.empty(0, dtype=wp.int32, device=device)
     listed = unlisted
-    if heavy > 0 and on_cpu and heavy_faces is not None:
-        listed = _launch.array([face[0] for face in heavy_faces], dtype=wp.int32, device=device)
-    heavy_dim = n_faces if heavy_faces is None else len(heavy_faces)
+    if heavy and on_cpu:
+        listed = _launch.array([face[0] for face in heavy], dtype=wp.int32, device=device)
+    normals: list[object] = [p.solid.face_normals, q.solid.face_normals, n_fp, 1 if invert_q else 0]
+    sides_inputs: list[object] = [starts, ends, positions, *normals]
     triangulate_inputs: list[object] = [
         face_offsets,
         tri_offsets,
-        starts,
-        ends,
-        positions,
-        p.solid.face_normals,
-        q.solid.face_normals,
-        n_fp,
-        1 if invert_q else 0,
+        *sides_inputs,
         epsilon,
         _HEAVY_FACE_SIDES,
     ]
     scratch_arrays = [_launch.empty(scratch, dtype=wp.int32, device=device) for _ in range(3)]
+    packed = None if on_cpu or not heavy else _pack_heavy_faces(heavy, sides_inputs, device)
     _launch.launch(
         kernel_boolean.triangulate_faces,
         dim=n_faces,
@@ -1424,28 +1402,16 @@ def _result(
         outputs=[counts],
         device=device,
     )
-    held: _HeavyHost | None = None
-    if heavy > 0 and on_cpu:
+    held: _HeavyHalfedges | None = None
+    if packed is not None:
+        held = _triangulate_heavy_on_host(packed, n_result_vertices, epsilon, counts)
+    elif heavy:
         _launch.launch(
             kernel_boolean.triangulate_faces,
-            dim=heavy_dim,
+            dim=len(heavy),
             inputs=[*triangulate_inputs, 1, listed, *scratch_arrays, state],
             outputs=[counts],
             device=device,
-        )
-    elif heavy > 0 and heavy_faces is not None:
-        held = _triangulate_heavy_on_host(
-            heavy_faces, triangulate_inputs, scratch, n_capacity, counts, triangles
-        )
-    elif heavy > 0:
-        host_state, host_triangles = _ear_clip_state(max(n_capacity, 1), "cpu")
-        _launch_heavy_faces(
-            kernel_boolean.triangulate_faces,
-            n_faces,
-            [*triangulate_inputs, 1, unlisted, *scratch_arrays],
-            [(triangles, host_triangles)],
-            host_state,
-            [counts],
         )
     n_triangles = scan_count(counts)
     if n_triangles == 0:
@@ -1463,13 +1429,7 @@ def _result(
     else:
         q_face_mesh = _offset_faces(q.solid.face_mesh, p.solid.max_mesh + 1)
         max_mesh = p.solid.max_mesh + 1 + q.solid.max_mesh
-    write_inputs: list[object] = [
-        tri_offsets,
-        count_offsets,
-        triangles,
-        face_offsets,
-        starts,
-        ends,
+    references: list[object] = [
         p.solid.face_normals,
         q.solid.face_normals,
         p.solid.face_coplanar,
@@ -1478,6 +1438,15 @@ def _result(
         q_face_mesh,
         n_fp,
         1 if invert_q else 0,
+    ]
+    write_inputs: list[object] = [
+        tri_offsets,
+        count_offsets,
+        triangles,
+        face_offsets,
+        starts,
+        ends,
+        *references,
         _HEAVY_FACE_SIDES,
     ]
     write_outputs: list[object] = [
@@ -1494,10 +1463,29 @@ def _result(
         outputs=write_outputs,
         device=device,
     )
-    if heavy > 0 and on_cpu:
+    if held is not None:
+        n_heavy_halfedges = held.starts.size
+        _launch.launch(
+            kernel_boolean.place_heavy_halfedges,
+            dim=n_heavy_halfedges + held.slots.size,
+            inputs=[
+                *held.table,
+                held.offsets,
+                held.starts,
+                held.pairs,
+                held.slots,
+                n_heavy_halfedges,
+                count_offsets,
+                *references,
+                slot_halfedge,
+            ],
+            outputs=write_outputs,
+            device=device,
+        )
+    elif heavy:
         _launch.launch(
             kernel_boolean.write_result_halfedges,
-            dim=heavy_dim,
+            dim=len(heavy),
             inputs=[
                 *write_inputs,
                 1,
@@ -1508,34 +1496,6 @@ def _result(
             ],
             outputs=write_outputs,
             device=device,
-        )
-    elif held is not None:
-        _write_heavy_on_host(
-            held, write_inputs, slot_halfedge, n_capacity, n_triangles, write_outputs
-        )
-    elif heavy > 0:
-        # Only the written prefixes travel: the result's halfedges and triangles so far.
-        n_written = 3 * n_triangles
-        _launch_heavy_faces(
-            kernel_boolean.write_result_halfedges,
-            n_faces,
-            [
-                *write_inputs,
-                1,
-                unlisted,
-                scratch_arrays[0],
-                _sorted_diagonals(n_capacity, device),
-                slot_halfedge,
-            ],
-            [],
-            None,
-            [
-                _launch.view(mesh.start, 0, n_written),
-                _launch.view(mesh.pair, 0, n_written),
-                _launch.view(mesh.tri_mesh, 0, n_triangles),
-                _launch.view(mesh.tri_coplanar, 0, n_triangles),
-                _launch.view(mesh.tri_normal, 0, n_triangles),
-            ],
         )
     _launch.launch(
         kernel_boolean.pair_polygon_halfedges,
@@ -1822,155 +1782,220 @@ def _ear_clip_state(
     return state, state.tris
 
 
-class _HeavyHost(NamedTuple):
-    """The host copies the heavy faces' triangulation left, for their halfedge pass."""
+# A heavy face's index, side range and triangle range (``list_heavy_faces``).
+_HeavyFace = tuple[int, int, int, int, int]
 
-    faces: list[tuple[int, int, int, int, int]]
-    listed: wp.array[wp.int32]
-    inputs: list[object]
-    triangles: wp.array[wp.vec3i]
-    scratch: wp.array[wp.int32]
+
+def _heavy_faces(
+    face_offsets: wp.array[wp.int32], tri_offsets: wp.array[wp.int32], n_faces: int
+) -> list[_HeavyFace]:
+    """List the result faces of ``_HEAVY_FACE_SIDES`` or more polygon sides, in any order."""
+    room = _HEAVY_FACE_LIST
+    while True:
+        found = _launch.zeros(1 + 5 * room, dtype=wp.int32, device=face_offsets.device)
+        _launch.launch(
+            kernel_boolean.list_heavy_faces,
+            dim=n_faces,
+            inputs=[face_offsets, tri_offsets, _HEAVY_FACE_SIDES, room],
+            outputs=[found],
+            device=face_offsets.device,
+        )
+        # Host readback: whether a face is big enough to go to the CPU, and which ranges travel.
+        values = [int(x) for x in read_values(found, 0, 1 + 5 * room)]
+        if values[0] <= room:
+            return [
+                (values[k], values[k + 1], values[k + 2], values[k + 3], values[k + 4])
+                for k in range(1, 1 + 5 * values[0], 5)
+            ]
+        room = values[0]
+
+
+class _PackedFaces(NamedTuple):
+    """The heavy faces' polygon sides end to end, on the device they came from until read."""
+
+    # The sides' offsets a face, the faces and their first sides, on the device.
+    table: list[wp.array[wp.int32]]
+    side_offsets: npt.NDArray[np.int32]
+    tri_offsets: npt.NDArray[np.int32]
+    # Every side's start position, every face's normal, then the sides' starts and ends.
+    buffer: wp.array[wp.vec3d]
+
+
+def _pack_heavy_faces(  # cuda only
+    faces: list[_HeavyFace], inputs: list[object], device: wp.DeviceLike
+) -> _PackedFaces:
+    """Gather what the heavy faces' serial passes read into one buffer, in one launch."""
+    m = len(faces)
+    rows = np.array(faces, dtype=np.int32)
+    side_offsets = np.zeros(m + 1, dtype=np.int32)
+    np.cumsum(rows[:, 2] - rows[:, 1], out=side_offsets[1:])
+    tri_offsets = np.zeros(m + 1, dtype=np.int32)
+    np.cumsum(rows[:, 4] - rows[:, 3], out=tri_offsets[1:])
+    n_sides = int(side_offsets[m])
+    uploaded = _launch.array(
+        np.concatenate([side_offsets, rows[:, 0], rows[:, 1]]), dtype=wp.int32, device=device
+    )
+    table = [
+        _launch.view(uploaded, 0, m + 1),
+        _launch.view(uploaded, m + 1, 2 * m + 1),
+        _launch.view(uploaded, 2 * m + 1, 3 * m + 1),
+    ]
+    # Two ``int32`` a side in the ``vec3d`` rows past the positions and normals.
+    buffer = _launch.empty(n_sides + m + (n_sides + 2) // 3, dtype=wp.vec3d, device=device)
+    _launch.launch(
+        kernel_boolean.pack_heavy_sides,
+        dim=n_sides,
+        inputs=[*table, *inputs],
+        outputs=_packed_views(buffer, n_sides, m),
+        device=device,
+    )
+    return _PackedFaces(table, side_offsets, tri_offsets, buffer)
+
+
+def _packed_views(  # cuda only
+    buffer: wp.array[wp.vec3d], n_sides: int, m: int
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.vec3d], wp.array[wp.vec3d]]:
+    """Cut ``buffer`` into the sides' starts, ends and start positions, and the faces' normals."""
+    ints = 24 * (n_sides + m)
+    return (
+        _launch.alias(buffer, wp.int32, ints, n_sides),
+        _launch.alias(buffer, wp.int32, ints + 4 * n_sides, n_sides),
+        _launch.view(buffer, 0, n_sides),
+        _launch.view(buffer, n_sides, n_sides + m),
+    )
+
+
+class _HeavyHalfedges(NamedTuple):
+    """The heavy faces' halfedges as the CPU wrote them, numbered among themselves."""
+
+    table: list[wp.array[wp.int32]]
+    offsets: wp.array[wp.int32]
+    slots: wp.array[wp.int32]
+    starts: wp.array[wp.int32]
+    pairs: wp.array[wp.int32]
 
 
 def _triangulate_heavy_on_host(  # cuda only
-    faces: list[tuple[int, int, int, int, int]],
-    inputs: list[object],
-    scratch: int,
-    n_capacity: int,
-    counts: wp.array[wp.int32],
-    triangles: wp.array[wp.vec3i],
-) -> _HeavyHost:
+    packed: _PackedFaces, n_result_vertices: int, epsilon: float, counts: wp.array[wp.int32]
+) -> _HeavyHalfedges:
     """
-    Triangulate the listed heavy faces on the CPU, moving only what they read and write.
+    Triangulate the packed heavy faces and pair their halfedges on the CPU.
 
     A face of many polygon sides is one long serial walk (the ear clipper), which one CPU thread
-    runs far faster than one GPU thread. Host arrays as large as the device's take only the
-    listed faces' entries (and every position, which their sides name); their counts and
-    triangles go back.
+    runs far faster than one GPU thread. Both passes take the packed faces as a result of their
+    own: their sides travel in one copy, and their halfedges back in another, for
+    ``place_heavy_halfedges`` to move among the result's. The faces' triangle counts are written
+    into ``counts``.
     """
     host = wp.get_device("cpu")
-    face_offsets, tri_offsets, starts, ends, positions, normals_p, normals_q = (
-        cast(odt.ArrayNd, value) for value in inputs[:7]
+    device = counts.device
+    m = packed.side_offsets.shape[0] - 1
+    n_sides = int(packed.side_offsets[m])
+    n_capacity = int(packed.tri_offsets[m])
+    starts, ends, side_positions, normals = _packed_views(
+        _launch.clone(packed.buffer, device=host), n_sides, m
     )
-    n_fp = cast(int, inputs[7])
-    h_face_offsets = _launch.empty(face_offsets.size, dtype=wp.int32, device=host)
-    h_tri_offsets = _launch.empty(tri_offsets.size, dtype=wp.int32, device=host)
-    h_starts = _launch.empty(starts.size, dtype=wp.int32, device=host)
-    h_ends = _launch.empty(ends.size, dtype=wp.int32, device=host)
-    h_normals_p = _launch.empty(normals_p.size, dtype=wp.vec3d, device=host)
-    h_normals_q = _launch.empty(normals_q.size, dtype=wp.vec3d, device=host)
-    for f, first, end, _, _ in faces:
-        _copy_range(h_face_offsets, face_offsets, f, 2)
-        _copy_range(h_tri_offsets, tri_offsets, f, 2)
-        _copy_range(h_starts, starts, first, end - first)
-        _copy_range(h_ends, ends, first, end - first)
-        if f < n_fp:
-            _copy_range(h_normals_p, normals_p, f, 1)
-        else:
-            _copy_range(h_normals_q, normals_q, f - n_fp, 1)
-    host_inputs: list[object] = [
-        h_face_offsets,
-        h_tri_offsets,
-        h_starts,
-        h_ends,
-        _launch.clone(positions, device=host),
-        h_normals_p,
-        h_normals_q,
-        *inputs[7:],
-    ]
-    listed = _launch.array([face[0] for face in faces], dtype=wp.int32, device=host)
-    state, h_triangles = _ear_clip_state(max(n_capacity, 1), host)
-    h_counts = _launch.empty(counts.size, dtype=wp.int32, device=host)
-    host_scratch = [_launch.empty(scratch, dtype=wp.int32, device=host) for _ in range(3)]
+    # The sides keep the result's vertex ids, whose order the passes read, so the positions sit at
+    # them in an array nothing else of is touched.
+    positions = _launch.empty(n_result_vertices, dtype=wp.vec3d, device=host)
+    # Host arrays, viewed in place.
+    read_array(positions)[read_array(starts)] = read_array(side_positions)
+    face_offsets = _launch.array(packed.side_offsets, dtype=wp.int32, device=host)
+    tri_offsets = _launch.array(packed.tri_offsets, dtype=wp.int32, device=host)
+    unlisted = _launch.empty(0, dtype=wp.int32, device=host)
+    scratch = [_launch.empty(n_sides, dtype=wp.int32, device=host) for _ in range(3)]
+    state, triangles = _ear_clip_state(n_capacity, host)
+    host_counts = _launch.empty(m, dtype=wp.int32, device=host)
+    # Every packed face as P's: the pack turned Q's normals already.
     _launch.launch(
         kernel_boolean.triangulate_faces,
-        dim=len(faces),
-        inputs=[*host_inputs, 1, listed, *host_scratch, state],
-        outputs=[h_counts],
+        dim=m,
+        inputs=[
+            face_offsets,
+            tri_offsets,
+            starts,
+            ends,
+            positions,
+            normals,
+            normals,
+            m,
+            0,
+            epsilon,
+            _HEAVY_FACE_SIDES,
+            1,
+            unlisted,
+            *scratch,
+            state,
+        ],
+        outputs=[host_counts],
         device=host,
     )
-    for f, _, _, base, _ in faces:
-        _copy_range(counts, h_counts, f, 1)
-        # Host read: the face's triangle count, on the CPU.
-        _copy_range(triangles, h_triangles, base, int(read_values(h_counts, f, 1)[0]))
-    return _HeavyHost(faces, listed, host_inputs, h_triangles, host_scratch[0])
+    # A host array, viewed in place.
+    counts_np = read_array(host_counts)
+    n_triangles = int(counts_np.sum())
+    # One buffer goes back: the faces' triangle offsets and counts, the sides' halfedges, and the
+    # halfedges' starts and pairs.
+    sizes = (m + 1, m, n_sides, 3 * n_triangles, 3 * n_triangles)
+    bounds = [0, *np.cumsum(sizes).tolist()]
+    result = _launch.full(bounds[-1], -1, dtype=wp.int32, device=host)
 
+    def parts(buffer: wp.array[wp.int32]) -> list[wp.array[wp.int32]]:
+        return [
+            _launch.alias(buffer, wp.int32, 4 * first, size)
+            for first, size in zip(bounds, sizes, strict=False)
+        ]
 
-def _write_heavy_on_host(  # cuda only
-    held: _HeavyHost,
-    inputs: list[object],
-    slot_halfedge: wp.array[wp.int32],
-    n_capacity: int,
-    n_triangles: int,
-    outputs: list[object],
-) -> None:
-    """
-    Write the listed heavy faces' halfedges on the CPU, from their triangulation's host copies.
-
-    Only their entries travel: the counts' offsets, references and polygon slots in, and the
-    halfedges and triangles they write out.
-    """
-    host = wp.get_device("cpu")
-    count_offsets = cast(odt.ArrayNd, inputs[1])
-    coplanar_p, coplanar_q, mesh_p, mesh_q = (cast(odt.ArrayNd, value) for value in inputs[8:12])
-    n_fp = cast(int, inputs[12])
-    h_face_offsets, h_tri_offsets, h_starts, h_ends, _, h_normals_p, h_normals_q = held.inputs[:7]
-    h_count_offsets = _launch.empty(count_offsets.size, dtype=wp.int32, device=host)
-    h_references = [
-        _launch.empty(array.size, dtype=wp.int32, device=host)
-        for array in (coplanar_p, coplanar_q, mesh_p, mesh_q)
-    ]
-    h_slots = _launch.empty(slot_halfedge.size, dtype=wp.int32, device=host)
-    for f, first, end, _, _ in held.faces:
-        _copy_range(h_count_offsets, count_offsets, f, 2)
-        if f < n_fp:
-            _copy_range(h_references[0], coplanar_p, f, 1)
-            _copy_range(h_references[2], mesh_p, f, 1)
-        else:
-            _copy_range(h_references[1], coplanar_q, f - n_fp, 1)
-            _copy_range(h_references[3], mesh_q, f - n_fp, 1)
-        _copy_range(h_slots, slot_halfedge, first, end - first)
-    start, pair, tri_mesh, tri_coplanar, tri_normal = (
-        cast(odt.ArrayNd, value) for value in outputs
-    )
-    h_outputs = [
-        _launch.empty(3 * n_triangles, dtype=wp.int32, device=host),
-        _launch.empty(3 * n_triangles, dtype=wp.int32, device=host),
-        _launch.empty(n_triangles, dtype=wp.int32, device=host),
-        _launch.empty(n_triangles, dtype=wp.int32, device=host),
-        _launch.empty(n_triangles, dtype=wp.vec3d, device=host),
-    ]
+    offsets, sent_counts, slots, out_starts, out_pairs = parts(result)
+    # Host arrays, viewed in place.
+    offsets_np = read_array(offsets)
+    offsets_np[0] = 0
+    np.cumsum(counts_np, out=offsets_np[1:])
+    read_array(sent_counts)[:] = counts_np
+    # The references are the device's to write (``place_heavy_halfedges``).
+    ids = _launch.zeros(max(m, n_triangles), dtype=wp.int32, device=host)
     _launch.launch(
         kernel_boolean.write_result_halfedges,
-        dim=len(held.faces),
+        dim=m,
         inputs=[
-            h_tri_offsets,
-            h_count_offsets,
-            held.triangles,
-            h_face_offsets,
-            h_starts,
-            h_ends,
-            h_normals_p,
-            h_normals_q,
-            *h_references,
-            *inputs[12:],
+            tri_offsets,
+            offsets,
+            triangles,
+            face_offsets,
+            starts,
+            ends,
+            normals,
+            normals,
+            ids,
+            ids,
+            ids,
+            ids,
+            m,
+            0,
+            _HEAVY_FACE_SIDES,
             1,
-            held.listed,
-            held.scratch,
+            unlisted,
+            scratch[0],
             _sorted_diagonals(n_capacity, host),
-            h_slots,
+            slots,
         ],
-        outputs=h_outputs,
+        outputs=[
+            out_starts,
+            out_pairs,
+            ids,
+            ids,
+            _launch.empty(max(n_triangles, 1), dtype=wp.vec3d, device=host),
+        ],
         device=host,
     )
-    for f, first, end, _, _ in held.faces:
-        # Host read: the face's triangle range, on the CPU.
-        dst, stop = (int(x) for x in read_values(h_count_offsets, f, 2))
-        _copy_range(start, h_outputs[0], 3 * dst, 3 * (stop - dst))
-        _copy_range(pair, h_outputs[1], 3 * dst, 3 * (stop - dst))
-        for array, h_array in zip((tri_mesh, tri_coplanar, tri_normal), h_outputs[2:], strict=True):
-            _copy_range(array, h_array, dst, stop - dst)
-        _copy_range(slot_halfedge, h_slots, first, end - first)
+    offsets, sent_counts, slots, out_starts, out_pairs = parts(_launch.clone(result, device=device))
+    _launch.launch(
+        kernel_boolean.place_heavy_counts,
+        dim=m,
+        inputs=[packed.table[1], sent_counts],
+        outputs=[counts],
+        device=device,
+    )
+    return _HeavyHalfedges(packed.table, offsets, slots, out_starts, out_pairs)
 
 
 def _sorted_diagonals(n_capacity: int, device: wp.DeviceLike) -> wp.array[wp.int32]:
@@ -1982,49 +2007,35 @@ def _sorted_diagonals(n_capacity: int, device: wp.DeviceLike) -> wp.array[wp.int
     return _launch.empty(3 * max(n_capacity, 1), dtype=wp.int32, device=device)
 
 
-def _copy_range(dest: odt.ArrayNd, src: odt.ArrayNd, start: int, count: int) -> None:
-    """Copy ``src[start:start + count]`` into the same entries of ``dest``."""
-    if count > 0:
-        _launch.copy(dest, src, dest_offset=start, src_offset=start, count=count)
-
-
-def _launch_heavy_faces(  # cuda only
-    kernel: odt.Kernel,
-    n_faces: int,
-    inputs: list[object],
-    paired: list[tuple[odt.ArrayNd, odt.ArrayNd]],
-    struct: StructInstance | None,
-    outputs: list[object],
-) -> None:
-    """
-    Run a per-face kernel's heavy pass on the CPU, over the arrays the CUDA pass left.
-
-    A face of many polygon sides is one long serial walk (the ear clipper), which one CPU thread
-    runs far faster than one GPU thread. Every array goes to the host and back whole: the heavy
-    pass writes only its faces' ranges, so the rest come back as they were. ``struct`` (the ear
-    clipper's scratch, allocated on the host) follows the inputs, and ``paired`` gives the device
-    array each of its host fields copies back to.
-    """
-    host = wp.get_device("cpu")
-    moved: list[tuple[odt.ArrayNd, odt.ArrayNd]] = []
-
-    def to_host(value: object) -> object:
-        if isinstance(value, wp.array):
-            copy = _launch.clone(value, device=host)
-            moved.append((value, copy))
-            return copy
-        return value
-
-    for device_array, host_array in paired:
-        _launch.copy(host_array, device_array)
-        moved.append((device_array, host_array))
-    host_inputs = [to_host(value) for value in inputs]
-    if struct is not None:
-        host_inputs.append(struct)
-    host_outputs = [to_host(value) for value in outputs]
-    _launch.launch(kernel, dim=n_faces, inputs=host_inputs, outputs=host_outputs, device=host)
-    for array, copy in moved:
-        _launch.copy(array, copy)
+# ``Manifold::Cube(vec3(2.0), true)`` as Manifold leaves it: the vertices and faces in its order,
+# and the normals its construction gives them, the vertices' by their last place too
+# (``solid_from_positions(..., sort_first=True)`` builds the same solid).
+_CUBE_POSITIONS = [(x, y, z) for x in (-1.0, 1.0) for y in (-1.0, 1.0) for z in (-1.0, 1.0)]
+_CUBE_FACES = [
+    *(1, 0, 4, 2, 4, 0, 1, 3, 0, 3, 1, 5, 3, 2, 0, 3, 7, 2),
+    *(5, 4, 6, 5, 1, 4, 6, 4, 2, 7, 6, 2, 7, 3, 5, 7, 5, 6),
+]
+_CUBE_FACE_NORMALS = [
+    (0.0, -1.0, 0.0),
+    (0.0, 0.0, -1.0),
+    (-1.0, 0.0, 0.0),
+    (0.0, 0.0, 1.0),
+    (-1.0, 0.0, -0.0),
+    (-0.0, 1.0, 0.0),
+    (1.0, 0.0, 0.0),
+    (-0.0, -1.0, -0.0),
+    (-0.0, -0.0, -1.0),
+    (0.0, 1.0, 0.0),
+    (0.0, 0.0, 1.0),
+    (1.0, 0.0, 0.0),
+]
+_CUBE_NORMAL = 0.5773502691896258
+_CUBE_NORMAL_BELOW = math.nextafter(_CUBE_NORMAL, 0.0)
+_CUBE_VERTEX_NORMALS = [
+    (x * length, y * length, z * length)
+    for x, y, z in _CUBE_POSITIONS
+    for length in (_CUBE_NORMAL if x == y else _CUBE_NORMAL_BELOW,)
+]
 
 
 # An affine transform as Manifold's ``mat3x4``: four columns of three rows.
@@ -2049,9 +2060,7 @@ _PI_LO = 1.2246467991473531772e-16
 _K_PI = 3.14159265358979323846264338327950288
 
 
-def _halfspace_solid(
-    solid: Solid, normal: Sequence[float], origin_offset: float, mesh_id: int
-) -> Solid:
+def _halfspace_solid(solid: Solid, normal: Sequence[float], origin_offset: float) -> Solid:
     """
     Manifold's ``Halfspace``: a cube past the plane covering ``solid``'s box, as a solid.
 
@@ -2067,28 +2076,6 @@ def _halfspace_solid(
     device = solid.positions.device
     n = _unit_normal(normal)
     offset = float(origin_offset)
-    # ``Manifold::Cube(vec3(2.0), true)``: Manifold's cube, its vertices and faces in its order.
-    corners = [
-        (0.0, 0.0, 0.0),
-        (0.0, 0.0, 1.0),
-        (0.0, 1.0, 0.0),
-        (0.0, 1.0, 1.0),
-        (1.0, 0.0, 0.0),
-        (1.0, 0.0, 1.0),
-        (1.0, 1.0, 0.0),
-        (1.0, 1.0, 1.0),
-    ]
-    triangles = [1, 0, 4, 2, 4, 0, 1, 3, 0, 3, 1, 5, 3, 2, 0, 3, 7, 2]
-    triangles += [5, 4, 6, 5, 1, 4, 6, 4, 2, 7, 6, 2, 7, 3, 5, 7, 5, 6]
-    positions_np = np.array([[2.0 * c - 1.0 for c in corner] for corner in corners])
-    positions = _launch.array(positions_np, dtype=wp.vec3d, device=device)
-    faces = _launch.array(np.array(triangles, dtype=np.int32), dtype=wp.int32, device=device)
-    # ``CalculateBBox`` on a box of scale one.
-    epsilon = RELATIVE_PRECISION
-    box = ((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0))
-    cube = solid_from_positions(
-        positions, faces, mesh_id, epsilon, epsilon, *box, "cube", sort_first=True
-    )
     lower, upper = solid.lower, solid.upper
     center = tuple(0.5 * (upper[i] + lower[i]) for i in range(3))
     size_box = tuple(upper[i] - lower[i] for i in range(3))
@@ -2103,7 +2090,7 @@ def _halfspace_solid(
     transform = _compose_affine(scaling, transform)
     transform = _compose_affine(_translation(offset, 0.0, 0.0), transform)
     transform = _compose_affine(_rotation(0.0, y_deg, z_deg), transform)
-    return _transformed_solid(cube, transform)
+    return _transformed_cube(transform, device)
 
 
 def _unit_normal(normal: Sequence[float]) -> tuple[float, float, float]:
@@ -2425,15 +2412,10 @@ def _mat3_mul(a: _Affine, b: _Affine) -> _Affine:
     return tuple(_mat_vec(a, column) for column in b)
 
 
-def _transformed_solid(solid: Solid, transform: _Affine) -> Solid:
-    """``Impl::Transform``: positions and normals moved, the order and references kept."""
-    device = solid.positions.device
-    # Host readback: a cutter of eight vertices is transformed in ``float64`` on the host, in
-    # Manifold's operation order.
-    positions = read_array(solid.positions)
-    face_normals = read_array(solid.face_normals)
-    vertex_normals = read_array(solid.vertex_normals)
-    moved = np.array([_mat_vec(transform, (*p, 1.0)) for p in positions.tolist()])
+def _transformed_cube(transform: _Affine, device: wp.DeviceLike) -> Solid:
+    """``Impl::Transform`` of Manifold's cube: positions and normals moved, the order kept."""
+    # On the host, in ``float64`` and Manifold's operation order.
+    moved = np.array([_mat_vec(transform, (*p, 1.0)) for p in _CUBE_POSITIONS])
     # ``NormalTransform``: ``inverse(transpose(mat3(m)))``, by the adjugate.
     a = tuple(tuple(transform[r][c] for r in range(3)) for c in range(3))
     xx, xy, xz = a[0]
@@ -2448,24 +2430,29 @@ def _transformed_solid(solid: Solid, transform: _Affine) -> Solid:
     normal_transform = tuple(
         (c[0] / determinant, c[1] / determinant, c[2] / determinant) for c in adjugate
     )
-    faces_n = np.array([_transform_normal(normal_transform, v) for v in face_normals.tolist()])
-    verts_n = np.array([_transform_normal(normal_transform, v) for v in vertex_normals.tolist()])
+    faces_n = np.array([_transform_normal(normal_transform, v) for v in _CUBE_FACE_NORMALS])
+    verts_n = np.array([_transform_normal(normal_transform, v) for v in _CUBE_VERTEX_NORMALS])
     lower = (float(moved[:, 0].min()), float(moved[:, 1].min()), float(moved[:, 2].min()))
     upper = (float(moved[:, 0].max()), float(moved[:, 1].max()), float(moved[:, 2].max()))
     # ``CalculateBBox``: the moved box's scale sets ``epsilon``, the relative precision kept.
     epsilon = RELATIVE_PRECISION * box_scale(lower, upper)
+    n_vertices, n_faces = len(_CUBE_POSITIONS), len(_CUBE_FACES) // 3
+    vectors = _launch.array(np.vstack([moved, verts_n, faces_n]), dtype=wp.vec3d, device=device)
+    # The faces, then each face its own coplanar group, then the mesh id 0.
+    ids = _launch.array(
+        [*_CUBE_FACES, *range(n_faces), *([0] * n_faces)], dtype=wp.int32, device=device
+    )
     return Solid(
-        _launch.array(moved, dtype=wp.vec3d, device=device),
-        solid.faces,
-        _launch.array(faces_n, dtype=wp.vec3d, device=device),
-        _launch.array(verts_n, dtype=wp.vec3d, device=device),
-        solid.face_mesh,
-        solid.face_coplanar,
+        _launch.view(vectors, 0, n_vertices),
+        _launch.view(ids, 0, 3 * n_faces),
+        _launch.view(vectors, 2 * n_vertices, 2 * n_vertices + n_faces),
+        _launch.view(vectors, n_vertices, 2 * n_vertices),
+        _launch.view(ids, 4 * n_faces, 5 * n_faces),
+        _launch.view(ids, 3 * n_faces, 4 * n_faces),
         epsilon,
         epsilon,
         lower,
         upper,
-        max_mesh=solid.max_mesh,
     )
 
 
