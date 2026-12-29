@@ -48,19 +48,15 @@ the sample-scale dimples the fine system has (``bunny_decimated`` depth 9: 0.92x
 import warp as wp
 
 from ordito.constants import TILE_1D
-from ordito.kernels.algorithms.conjugate_gradient import (
-    cg_coefficients_column,
-    cg_publish_round_dots,
-    cg_round_terms,
-    cg_update_block,
-    cg_widen,
-)
+from ordito.kernels.algorithms.conjugate_gradient import cg_threshold
 from ordito.kernels.array import (
     LOOP_CONDITION,
+    LOOP_ROUND,
     declare_block_dims,
     ravel_index,
     trilinear_cell,
     unravel_cube,
+    unravel_index,
 )
 from ordito.kernels.levelset import (
     MC_CORNERS,
@@ -68,13 +64,24 @@ from ordito.kernels.levelset import (
     mc_case_final,
     mc_edge_vertex,
     mc_node_emits,
+    mc_side,
     mc_triangle_edge,
     mc_values_cross,
 )
 from ordito.kernels.reconstruction import (
+    BRICK_NODES,
     BRICK_SHIFT,
+    POISSON_CG_ALPHA,
+    POISSON_CG_BETA,
+    POISSON_CG_GAMMA,
+    POISSON_CG_HEAD,
+    POISSON_CG_RESIDUAL,
+    POISSON_CG_THRESHOLD,
+    POISSON_CG_TICKET,
     band_node,
     normalized_divergence,
+    poisson_cell_node,
+    poisson_cell_range,
     poisson_grid_index,
     poisson_lerp_corners,
     poisson_neighbor_degree,
@@ -83,7 +90,14 @@ from ordito.kernels.reconstruction import (
     screened_laplacian_row,
     screened_row_value,
 )
-from ordito.kernels.reduce import NVRTC12_STRUCT_TERM_OPTIONS, block_sum, term_sum_1d
+from ordito.kernels.reduce import (
+    NVRTC12_STRUCT_TERM_OPTIONS,
+    block_sum,
+    fold_block_values,
+    last_ticket,
+    stage_block_value,
+    term_sum_1d,
+)
 
 wp.set_module_options({"enable_backward": False})
 
@@ -637,12 +651,10 @@ def band_level_setup(
     b: wp.array[wp.float32],
     x: wp.array[wp.float32],
     out_rhs: wp.array[wp.float32],
-    out_inv_diag: wp.array[wp.float32],
     out_missing: wp.array[wp.int32],
 ) -> None:
     # The band solve's right-hand side ``b + lap * sum ghosts`` (every out-of-band neighbour's
-    # Dirichlet value moved onto it), its start ``x`` and the Jacobi inverse diagonal
-    # ``1 / (lap * deg + screen * W)`` (``screened_laplacian_diagonal``).
+    # Dirichlet value moved onto it) and its start ``x``.
     # The start is the prolonged coarse solution when ``previous`` is empty (the cascade);
     # otherwise ``x`` is corrected in place by the prolonged change of the coarse solution since
     # ``previous`` (an FAS cycle's coarse-grid correction).
@@ -653,7 +665,6 @@ def band_level_setup(
     if not node_live(g, res):
         out_rhs[n] = 0.0
         x[n] = 0.0
-        out_inv_diag[n] = 0.0
         return
     i = g[0]
     j = g[1]
@@ -667,7 +678,6 @@ def band_level_setup(
         x[n] = start[0]
     else:
         x[n] = x[n] + (start[0] - band_prolong(coarse_map, previous, nbk_c, res_c, i, j, k)[0])
-    out_inv_diag[n] = 1.0 / screened_laplacian_diagonal(lap, weights[n], screen, res, i, j, k)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -821,178 +831,421 @@ def fas_rhs(
     out_rhs[n] = scale * value
 
 
+# A band level's Jacobi-preconditioned conjugate gradient (``reconstruction._solve_band_level``)
+# keeps three vectors, ``x``, ``p`` and ``u = D^-1 r``: ``r`` is ``D u``, and the diagonal is formed
+# where it is used, from the node's degree and weight. A round then moves eight streams of the band
+# where the shared ``cg_matvec_dots`` / ``cg_update`` pair moved sixteen (0.45x at depth 10, both
+# bound by the bytes). Its scalars are laid out as the dense solve's (``POISSON_CG_*``), the blocks'
+# shares three sums a block: ``||b||^2``, ``gamma = r.u`` and ``r.r`` in the first launch, ``u.Au``
+# in the direction's, ``r.r`` and ``gamma`` in the step's.
+_vec8 = wp.types.vector(length=8, dtype=wp.float32)
+
+# Cells of ``2**3`` nodes a brick holds, a thread each: a cell shares most of its neighbours, 4
+# reads a node against 7 (``kernels/reconstruction.poisson_cell_node``).
+BRICK_CELLS = 64
+
+
 @wp.kernel
-def band_cg_initial(
-    n: wp.int32,
-    span: wp.int32,
+def band_brick_neighbors(
     brick_coords: wp.array[wp.vec3i],
     brick_map: wp.array[wp.int32],
     nbk: wp.int32,
-    res: wp.int32,
-    lap: wp.float32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    rhs: wp.array[wp.float32],
-    x: wp.array[wp.float32],
-    inv_diag: wp.array[wp.float32],
-    out_r: wp.array[wp.float32],
-    out_u: wp.array[wp.float32],
-    out_p: wp.array[wp.float32],
-    out_s: wp.array[wp.float32],
-    out_partials: wp.array3d[wp.float64],
+    out_neighbors: wp.array[wp.int32],
 ) -> None:
-    # ``kernels/reconstruction.poisson_cg_initial`` on a band level, with Jacobi in place of the
-    # V-cycle: ``r = b - A x``, ``u = D^-1 r``, ``p = s = 0`` and the first stage of ``||b||^2``,
-    # over one column padded to whole blocks of ``span``; the pad is zero. Lanes stride by
-    # ``wp.block_dim()``.
-    blk, t = wp.tid()
-    acc = wp.float64(0.0)
-    for kk in range(t, span, wp.block_dim()):
-        local = blk * span + kk
-        bv = wp.float64(0.0)
-        r = wp.float32(0.0)
-        u = wp.float32(0.0)
-        if local < n:
-            bv = wp.float64(rhs[local])
-            r = rhs[local] - band_row(
-                brick_coords, brick_map, nbk, res, lap, weights, screen, x, local
-            )
-            u = inv_diag[local] * r
-        out_r[local] = r
-        out_u[local] = u
-        out_p[local] = wp.float32(0.0)
-        out_s[local] = wp.float32(0.0)
-        acc += bv * bv
-    total = block_sum(acc)
-    if t == 0:
-        out_partials[0, 0, blk] = total
+    # Each stored brick's six neighbours' slots, ``-1`` off the band or the lattice, in the order
+    # ``-x, +x, -y, +y, -z, +z``.
+    slot = wp.int32(wp.tid())
+    brick = brick_coords[slot]
+    for side in range(6):
+        axis = side >> 1
+        other = brick
+        other[axis] = brick[axis] + 2 * (side & 1) - 1
+        found = wp.int32(-1)
+        if other[axis] >= 0 and other[axis] < nbk:
+            found = brick_map[ravel_index(other[0], other[1], other[2], nbk, nbk)]
+        out_neighbors[6 * slot + side] = found
 
 
 @wp.func
-def band_cg_matvec_dots_block(
-    blk: wp.int32,
-    t: wp.int32,
-    n: wp.int32,
-    span: wp.int32,
-    brick_coords: wp.array[wp.vec3i],
-    brick_map: wp.array[wp.int32],
-    nbk: wp.int32,
-    res: wp.int32,
-    lap: wp.float32,
-    weights: wp.array[wp.float32],
-    screen: wp.float32,
-    r: wp.array[wp.float32],
-    u: wp.array[wp.float32],
-    gamma_new: wp.array[wp.float64],
-    alpha_new: wp.array[wp.float64],
-    w: wp.array[wp.float32],
-    partials: wp.array3d[wp.float64],
-    gamma_old: wp.array[wp.float64],
-    alpha_old: wp.array[wp.float64],
-    state: wp.array[wp.int32],
-) -> None:
-    # Block ``blk`` of ``band_cg_matvec_dots``, lane ``t``. Block-collective.
-    acc = wp.vec3(0.0, 0.0, 0.0)
-    for kk in range(t, span, wp.block_dim()):
-        local = blk * span + kk
-        wl = wp.float32(0.0)
-        if local < n:
-            wl = band_row(brick_coords, brick_map, nbk, res, lap, weights, screen, u, local)
-        w[local] = wl
-        acc += cg_round_terms(r[local], u[local], wl)
-    total = cg_widen(block_sum(acc))
-    cg_publish_round_dots(
-        total, 0, blk, t, gamma_new, alpha_new, partials, gamma_old, alpha_old, state
+def band_face_start(
+    neighbors: wp.array[wp.int32],
+    brick: wp.int32,
+    side: wp.int32,
+    crosses: wp.bool,
+    inside: wp.int32,
+    local: wp.int32,
+) -> wp.int32:
+    # Storage index of the first node of a cell's outer face: ``inside`` within the brick, the local
+    # index ``local`` of the neighbour brick when the face ``crosses`` into it, ``-1`` off the band.
+    if not crosses:
+        return inside
+    slot = neighbors[6 * brick + side]
+    return wp.where(slot >= 0, slot * BRICK_NODES + local, -1)
+
+
+@wp.func
+def band_face_value(
+    x: wp.array[wp.float32], start: wp.int32, step: wp.int32, own: wp.int32
+) -> wp.float32:
+    # ``x`` at an outer face's node, zero off the band; read branch-free, at ``own`` for a missing
+    # one, so that a cell's loads issue together.
+    value = x[wp.where(start >= 0, start + step, own)]
+    return wp.where(start >= 0, value, 0.0)
+
+
+@wp.func
+def band_cell_sums(
+    neighbors: wp.array[wp.int32],
+    x: wp.array[wp.float32],
+    brick: wp.int32,
+    ci: wp.int32,
+    cj: wp.int32,
+    ck: wp.int32,
+):
+    # ``x`` at a cell's eight nodes (``cube_corner_offset``'s order), and each one's neighbours'
+    # sum with every out-of-band neighbour at zero. An overhanging slot holds zero, so the lattice's
+    # own walls need no test here.
+    start = brick * BRICK_NODES
+    ni = 128 * ci
+    nj = 16 * cj
+    nk = 2 * ck
+    own = start + ni + nj + nk
+    x000 = x[own]
+    x001 = x[own + 1]
+    x010 = x[own + 8]
+    x011 = x[own + 9]
+    x100 = x[own + 64]
+    x101 = x[own + 65]
+    x110 = x[own + 72]
+    x111 = x[own + 73]
+    il = band_face_start(neighbors, brick, 0, ci == 0, own - 64, 448 + nj + nk)
+    ih = band_face_start(neighbors, brick, 1, ci == 3, own + 128, nj + nk)
+    jl = band_face_start(neighbors, brick, 2, cj == 0, own - 8, ni + 56 + nk)
+    jh = band_face_start(neighbors, brick, 3, cj == 3, own + 16, ni + nk)
+    kl = band_face_start(neighbors, brick, 4, ck == 0, own - 1, ni + nj + 7)
+    kh = band_face_start(neighbors, brick, 5, ck == 3, own + 2, ni + nj)
+    sums = _vec8(
+        x100 + x010 + x001
+        + band_face_value(x, il, 0, own) + band_face_value(x, jl, 0, own)
+        + band_face_value(x, kl, 0, own),
+        x101 + x011 + x000
+        + band_face_value(x, il, 1, own) + band_face_value(x, jl, 1, own)
+        + band_face_value(x, kh, 0, own),
+        x110 + x000 + x011
+        + band_face_value(x, il, 8, own) + band_face_value(x, jh, 0, own)
+        + band_face_value(x, kl, 8, own),
+        x111 + x001 + x010
+        + band_face_value(x, il, 9, own) + band_face_value(x, jh, 1, own)
+        + band_face_value(x, kh, 8, own),
+        x000 + x110 + x101
+        + band_face_value(x, ih, 0, own) + band_face_value(x, jl, 64, own)
+        + band_face_value(x, kl, 64, own),
+        x001 + x111 + x100
+        + band_face_value(x, ih, 1, own) + band_face_value(x, jl, 65, own)
+        + band_face_value(x, kh, 64, own),
+        x010 + x100 + x111
+        + band_face_value(x, ih, 8, own) + band_face_value(x, jh, 64, own)
+        + band_face_value(x, kl, 72, own),
+        x011 + x101 + x110
+        + band_face_value(x, ih, 9, own) + band_face_value(x, jh, 65, own)
+        + band_face_value(x, kh, 72, own),
+    )  # fmt: skip
+    return own, _vec8(x000, x001, x010, x011, x100, x101, x110, x111), sums
+
+
+@wp.func
+def band_corner_step(corner: wp.int32) -> wp.int32:
+    # A cell's ``corner``-th node past its first, in storage.
+    return 64 * (corner >> 2) + 8 * ((corner >> 1) & 1) + (corner & 1)
+
+
+@wp.func
+def band_cell_weighted(marks: wp.array[wp.int32], cell: wp.int32) -> wp.bool:
+    # Whether a node of the band's ``cell`` has a nonzero weight (``embed_band_data``'s bits).
+    return ((marks[cell >> 5] >> (cell & 31)) & 1) != 0
+
+
+@wp.func
+def band_cg_stage(
+    blk: wp.int32, t: wp.int32, blocks: wp.int32, local: wp.vec3, dots: wp.array[wp.float64]
+) -> wp.int32:
+    # ``poisson_cg_stage`` for three sums a block; non-zero, in every lane, for the last block.
+    total = block_sum(local)
+    if t == 0:
+        dots[POISSON_CG_HEAD + blocks + blk] = wp.float64(total[1])
+        dots[POISSON_CG_HEAD + 2 * blocks + blk] = wp.float64(total[2])
+    return stage_block_value(
+        t, wp.float64(total[0]), dots, POISSON_CG_HEAD + blk, POISSON_CG_TICKET, blocks, last_ticket
     )
 
 
+@wp.func
+def band_cg_total(
+    t: wp.int32, blocks: wp.int32, term: wp.int32, dots: wp.array[wp.float64]
+) -> wp.float64:
+    # The last block's sum of every block's ``term``-th share.
+    return fold_block_values(t, dots, POISSON_CG_HEAD + term * blocks, 1, blocks, wp.float64(0.0))
+
+
+@wp.func
+def band_cg_node(
+    brick: wp.vec3i, ci: wp.int32, cj: wp.int32, ck: wp.int32, corner: wp.int32
+) -> wp.vec3i:
+    # Lattice node of a cell's ``corner``-th slot.
+    return poisson_cell_node(4 * brick + wp.vec3i(ci, cj, ck), corner)
+
+
 @wp.kernel
-def band_cg_matvec_dots(
-    n: wp.int32,
-    span: wp.int32,
+def band_cg_initial(
+    blocks: wp.int32,
+    cells: wp.int32,
+    maxiter: wp.int32,
+    tol_sq: wp.float64,
     brick_coords: wp.array[wp.vec3i],
-    brick_map: wp.array[wp.int32],
-    nbk: wp.int32,
+    neighbors: wp.array[wp.int32],
+    marks: wp.array[wp.int32],
     res: wp.int32,
     lap: wp.float32,
     weights: wp.array[wp.float32],
     screen: wp.float32,
-    r: wp.array[wp.float32],
+    x: wp.array[wp.float32],
     u: wp.array[wp.float32],
-    gamma_new: wp.array[wp.float64],
-    alpha_new: wp.array[wp.float64],
-    out_w: wp.array[wp.float32],
-    out_partials: wp.array3d[wp.float64],
-    out_gamma_old: wp.array[wp.float64],
-    out_alpha_old: wp.array[wp.float64],
+    out_dots: wp.array[wp.float64],
     out_state: wp.array[wp.int32],
 ) -> None:
-    # ``conjugate_gradient.cg_matvec_dots`` on a band level: ``w = A u`` with the band row, the
-    # round's three dots (``cg_round_terms``) and the shared tail (``cg_publish_round_dots``).
+    # ``u = D^-1 (b - A x)`` over ``b``, which arrives in ``u``, and the recurrence's seeds: the
+    # threshold, ``gamma`` with a ``beta`` of zero, and the loop state, whose condition is the first
+    # residual's test.
     blk, t = wp.tid()
-    band_cg_matvec_dots_block(
-        blk, t, n, span, brick_coords, brick_map, nbk, res, lap, weights, screen, r, u,
-        gamma_new, alpha_new, out_w, out_partials, out_gamma_old, out_alpha_old, out_state,
+    walk = poisson_cell_range(blk, t, blocks, cells)
+    acc = wp.vec3(0.0, 0.0, 0.0)
+    for c in range(walk[0], walk[1], walk[2]):
+        slot = c // BRICK_CELLS
+        ci, cj, ck = unravel_index(c % BRICK_CELLS, 4, 4)
+        brick = brick_coords[slot]
+        own, values, sums = band_cell_sums(neighbors, x, slot, ci, cj, ck)
+        weighted = band_cell_weighted(marks, c)
+        for corner in range(8):
+            g = band_cg_node(brick, ci, cj, ck, corner)
+            if node_live(g, res):
+                n = own + band_corner_step(corner)
+                weight = wp.float32(0.0)
+                if weighted:
+                    weight = weights[n]
+                deg = poisson_neighbor_degree(g[0], g[1], g[2], res)
+                b = u[n]
+                r = b - screened_row_value(lap, deg, sums[corner], screen, weight, values[corner])
+                scaled = r / screened_laplacian_diagonal(lap, weight, screen, res, g[0], g[1], g[2])
+                u[n] = scaled
+                acc += wp.vec3(b * b, r * scaled, r * r)
+    if band_cg_stage(blk, t, blocks, acc, out_dots) != 0:
+        b_sq = band_cg_total(t, blocks, 0, out_dots)
+        gamma = band_cg_total(t, blocks, 1, out_dots)
+        residual = band_cg_total(t, blocks, 2, out_dots)
+        if t == 0:
+            threshold = cg_threshold(tol_sq, wp.float64(0.0), b_sq)
+            out_dots[POISSON_CG_TICKET] = wp.float64(0.0)
+            out_dots[POISSON_CG_THRESHOLD] = threshold
+            out_dots[POISSON_CG_RESIDUAL] = residual
+            out_dots[POISSON_CG_GAMMA] = gamma
+            out_dots[POISSON_CG_ALPHA] = wp.float64(1.0)
+            out_dots[POISSON_CG_BETA] = wp.float64(0.0)
+            out_state[LOOP_ROUND] = 0
+            out_state[LOOP_CONDITION] = wp.where(residual > threshold and maxiter > 0, 1, 0)
+
+
+@wp.func
+def band_cg_direction_block(
+    blk: wp.int32,
+    t: wp.int32,
+    blocks: wp.int32,
+    cells: wp.int32,
+    brick_coords: wp.array[wp.vec3i],
+    neighbors: wp.array[wp.int32],
+    marks: wp.array[wp.int32],
+    res: wp.int32,
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    u: wp.array[wp.float32],
+    p: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
+) -> None:
+    # Block ``blk`` of ``band_cg_direction``, lane ``t``. Block-collective.
+    beta = wp.float32(dots[POISSON_CG_BETA])
+    walk = poisson_cell_range(blk, t, blocks, cells)
+    acc = wp.float32(0.0)
+    for c in range(walk[0], walk[1], walk[2]):
+        slot = c // BRICK_CELLS
+        ci, cj, ck = unravel_index(c % BRICK_CELLS, 4, 4)
+        brick = brick_coords[slot]
+        own, values, sums = band_cell_sums(neighbors, u, slot, ci, cj, ck)
+        weighted = band_cell_weighted(marks, c)
+        for corner in range(8):
+            g = band_cg_node(brick, ci, cj, ck, corner)
+            n = own + band_corner_step(corner)
+            value = values[corner]
+            if node_live(g, res):
+                weight = wp.float32(0.0)
+                if weighted:
+                    weight = weights[n]
+                deg = poisson_neighbor_degree(g[0], g[1], g[2], res)
+                acc += value * screened_row_value(lap, deg, sums[corner], screen, weight, value)
+            # ``p`` holds nothing before the first round, whose ``beta`` is zero.
+            p[n] = wp.where(beta != 0.0, value + beta * p[n], value)
+    if band_cg_stage(blk, t, blocks, wp.vec3(acc, 0.0, 0.0), dots) != 0:
+        delta = band_cg_total(t, blocks, 0, dots)
+        if t == 0:
+            gamma = dots[POISSON_CG_GAMMA]
+            curvature = delta - dots[POISSON_CG_BETA] * gamma / dots[POISSON_CG_ALPHA]
+            dots[POISSON_CG_TICKET] = wp.float64(0.0)
+            # At the round-off floor no step is taken (``cg_step_scalars``).
+            dots[POISSON_CG_ALPHA] = wp.where(
+                curvature != wp.float64(0.0), gamma / curvature, wp.float64(0.0)
+            )
+
+
+@wp.kernel
+def band_cg_direction(
+    blocks: wp.int32,
+    cells: wp.int32,
+    brick_coords: wp.array[wp.vec3i],
+    neighbors: wp.array[wp.int32],
+    marks: wp.array[wp.int32],
+    res: wp.int32,
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    u: wp.array[wp.float32],
+    p: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
+) -> None:
+    # A round's first half on a band level, ``kernels/reconstruction.poisson_cg_direction``'s with
+    # the band's cells: ``p = u + beta p``, and ``alpha`` from ``u.Au``.
+    blk, t = wp.tid()
+    band_cg_direction_block(
+        blk, t, blocks, cells, brick_coords, neighbors, marks, res, lap, weights, screen, u, p, dots
+    )
+
+
+@wp.func
+def band_cg_step_block(
+    blk: wp.int32,
+    t: wp.int32,
+    blocks: wp.int32,
+    cells: wp.int32,
+    maxiter: wp.int32,
+    brick_coords: wp.array[wp.vec3i],
+    neighbors: wp.array[wp.int32],
+    marks: wp.array[wp.int32],
+    res: wp.int32,
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    p: wp.array[wp.float32],
+    x: wp.array[wp.float32],
+    u: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
+    state: wp.array[wp.int32],
+) -> None:
+    # Block ``blk`` of ``band_cg_step``, lane ``t``. Block-collective.
+    alpha = wp.float32(dots[POISSON_CG_ALPHA])
+    walk = poisson_cell_range(blk, t, blocks, cells)
+    acc = wp.vec3(0.0, 0.0, 0.0)
+    for c in range(walk[0], walk[1], walk[2]):
+        slot = c // BRICK_CELLS
+        ci, cj, ck = unravel_index(c % BRICK_CELLS, 4, 4)
+        brick = brick_coords[slot]
+        own, values, sums = band_cell_sums(neighbors, p, slot, ci, cj, ck)
+        weighted = band_cell_weighted(marks, c)
+        for corner in range(8):
+            g = band_cg_node(brick, ci, cj, ck, corner)
+            if node_live(g, res):
+                n = own + band_corner_step(corner)
+                weight = wp.float32(0.0)
+                if weighted:
+                    weight = weights[n]
+                deg = poisson_neighbor_degree(g[0], g[1], g[2], res)
+                row = screened_row_value(lap, deg, sums[corner], screen, weight, values[corner])
+                diagonal = screened_laplacian_diagonal(lap, weight, screen, res, g[0], g[1], g[2])
+                x[n] += alpha * values[corner]
+                scaled = u[n] - alpha * row / diagonal
+                u[n] = scaled
+                r = diagonal * scaled
+                acc += wp.vec3(r * r, r * scaled, 0.0)
+    if band_cg_stage(blk, t, blocks, acc, dots) != 0:
+        residual = band_cg_total(t, blocks, 0, dots)
+        gamma = band_cg_total(t, blocks, 1, dots)
+        if t == 0:
+            dots[POISSON_CG_TICKET] = wp.float64(0.0)
+            dots[POISSON_CG_RESIDUAL] = residual
+            dots[POISSON_CG_BETA] = gamma / dots[POISSON_CG_GAMMA]
+            dots[POISSON_CG_GAMMA] = gamma
+            rounds = state[LOOP_ROUND] + 1
+            state[LOOP_ROUND] = rounds
+            stepped = dots[POISSON_CG_ALPHA] != wp.float64(0.0)
+            # A NaN residual fails the test and stops the loop, as ``cg_step_scalars`` has it.
+            going = stepped and rounds < maxiter and residual > dots[POISSON_CG_THRESHOLD]
+            state[LOOP_CONDITION] = wp.where(going, 1, 0)
+
+
+@wp.kernel
+def band_cg_step(
+    blocks: wp.int32,
+    cells: wp.int32,
+    maxiter: wp.int32,
+    brick_coords: wp.array[wp.vec3i],
+    neighbors: wp.array[wp.int32],
+    marks: wp.array[wp.int32],
+    res: wp.int32,
+    lap: wp.float32,
+    weights: wp.array[wp.float32],
+    screen: wp.float32,
+    p: wp.array[wp.float32],
+    x: wp.array[wp.float32],
+    u: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
+    state: wp.array[wp.int32],
+) -> None:
+    # A round's second half: ``x += alpha p``, ``u -= alpha D^-1 A p`` with ``A p`` formed where it
+    # is used, and the next round's ``beta`` with the residual's test.
+    blk, t = wp.tid()
+    band_cg_step_block(
+        blk, t, blocks, cells, maxiter, brick_coords, neighbors, marks, res, lap, weights, screen,
+        p, x, u, dots, state,
     )  # fmt: skip
 
 
 @wp.kernel
 def band_cg_rounds_serial(
-    n: wp.int32,
-    span: wp.int32,
-    stride: wp.int32,
-    update_span: wp.int32,
+    blocks: wp.int32,
+    cells: wp.int32,
     maxiter: wp.int32,
-    fold: wp.int32,
-    n_blocks: wp.int32,
     brick_coords: wp.array[wp.vec3i],
-    brick_map: wp.array[wp.int32],
-    nbk: wp.int32,
+    neighbors: wp.array[wp.int32],
+    marks: wp.array[wp.int32],
     res: wp.int32,
     lap: wp.float32,
     weights: wp.array[wp.float32],
     screen: wp.float32,
-    atol_sq: wp.array[wp.float64],
-    inv_diag: wp.array[wp.float32],
-    r: wp.array[wp.float32],
-    u: wp.array[wp.float32],
     p: wp.array[wp.float32],
-    s: wp.array[wp.float32],
-    gamma_old: wp.array[wp.float64],
-    alpha_old: wp.array[wp.float64],
-    gamma_new: wp.array[wp.float64],
-    alpha_new: wp.array[wp.float64],
+    x: wp.array[wp.float32],
+    u: wp.array[wp.float32],
+    dots: wp.array[wp.float64],
     state: wp.array[wp.int32],
-    out_w: wp.array[wp.float32],
-    out_partials: wp.array3d[wp.float64],
-    out_coefficients: wp.array2d[wp.float64],
-    out_x: wp.array[wp.float32],
-    out_dots: wp.array2d[wp.float64],
-    out_iterations: wp.array[wp.int32],
 ) -> None:
-    # Every round of ``reconstruction._solve_band_level`` on the CPU device, in one launch of one
-    # one-lane block: while the loop state's condition holds, ``band_cg_matvec_dots``' blocks,
-    # then (unfolded) ``cg_coefficients``' one column, then ``cg_update``'s blocks under Jacobi,
-    # each in its launch's order. That device runs a launch's blocks one after another and
-    # ``wp.capture_while`` there tests the same condition word before each round, so this is the
-    # launched loop to the bit (``conjugate_gradient.cg_round_serial``'s argument, for the whole
-    # loop). The band operator is the only difference from that kernel.
+    # Every round on the CPU device in one launch of one one-lane block, the launched loop to the
+    # bit (``kernels/reconstruction.poisson_cg_rounds_serial``'s argument).
     while state[LOOP_CONDITION] != 0:
-        for blk in range(n_blocks):
-            band_cg_matvec_dots_block(
-                blk, 0, n, span, brick_coords, brick_map, nbk, res, lap, weights, screen, r, u,
-                gamma_new, alpha_new, out_w, out_partials, gamma_old, alpha_old, state,
+        for blk in range(blocks):
+            band_cg_direction_block(
+                blk, 0, blocks, cells, brick_coords, neighbors, marks, res, lap, weights, screen,
+                u, p, dots,
             )  # fmt: skip
-        if fold == 0:
-            cg_coefficients_column(
-                0, 0, 1, maxiter, n_blocks, out_partials, gamma_old, alpha_old, atol_sq, state,
-                out_coefficients, gamma_new, alpha_new, out_dots, out_iterations,
-            )  # fmt: skip
-        for blk in range(stride // update_span):
-            cg_update_block(
-                0, blk, 0, stride, update_span, n, 1, maxiter, fold, n_blocks, 1, out_partials,
-                out_coefficients, gamma_old, alpha_old, atol_sq, inv_diag, out_w, p, s, r, u,
-                state, out_x, u, gamma_new, alpha_new, out_dots, out_iterations,
+        for blk in range(blocks):
+            band_cg_step_block(
+                blk, 0, blocks, cells, maxiter, brick_coords, neighbors, marks, res, lap, weights,
+                screen, p, x, u, dots, state,
             )  # fmt: skip
 
 
@@ -1127,7 +1380,6 @@ def composite_edge_crosses(
 
 @wp.func
 def composite_cell(
-    extract_map: wp.array[wp.int32],
     nbk: wp.int32,
     brick_map: wp.array[wp.int32],
     x: wp.array[wp.float32],
@@ -1139,13 +1391,10 @@ def composite_cell(
     iso: wp.float32,
     table: wp.array[wp.int32],
     g: wp.vec3i,
-) -> wp.vec3i:
-    # ``(first table slot, triangle count, skipped)`` of the cell whose lower node is ``g``. A cell
-    # owns triangles only when every node owning one of its edges -- each corner but the far one --
-    # is in the extraction band, since an edge's vertex slot belongs to its owner; a crossing cell
-    # that fails that is reported as ``skipped`` (the caller counts it: a hole).
+) -> wp.vec2i:
+    # ``(first table slot, triangle count)`` of the cell whose lower node is ``g``.
     if g[0] + 1 >= res or g[1] + 1 >= res or g[2] + 1 >= res:
-        return wp.vec3i(0, 0, 0)
+        return wp.vec2i(0, 0)
     code = wp.int32(0)
     for c in range(8):
         value = composite_value(
@@ -1163,23 +1412,88 @@ def composite_cell(
         code = mc_case_corner(code, value, iso, wp.static(1 << c))
     code = mc_case_final(code)
     start = table[code]
-    count = (table[code + 1] - start) // 3
-    if count == 0:
-        return wp.vec3i(0, 0, 0)
+    return wp.vec2i(start, (table[code + 1] - start) // 3)
+
+
+@wp.func
+def composite_cell_owned(extract_map: wp.array[wp.int32], nbk: wp.int32, g: wp.vec3i) -> wp.bool:
+    # Whether every node owning one of a cell's edges -- each corner but the far one -- is in the
+    # extraction band: an edge's vertex slot belongs to its owner.
     for c in range(8):
         # Corner 6 is ``(1, 1, 1)``, the one corner that owns none of the cell's edges.
-        if c != 6 and (
-            band_node(
-                extract_map,
-                nbk,
-                g[0] + wp.static(MC_CORNERS[c][0]),
-                g[1] + wp.static(MC_CORNERS[c][1]),
-                g[2] + wp.static(MC_CORNERS[c][2]),
-            )
-            < 0
-        ):
-            return wp.vec3i(0, 0, 1)
-    return wp.vec3i(start, count, 0)
+        if c != 6:
+            i = (g[0] + wp.static(MC_CORNERS[c][0])) >> BRICK_SHIFT
+            j = (g[1] + wp.static(MC_CORNERS[c][1])) >> BRICK_SHIFT
+            k = (g[2] + wp.static(MC_CORNERS[c][2])) >> BRICK_SHIFT
+            if extract_map[ravel_index(i, j, k, nbk, nbk)] == -1:
+                return False
+    return True
+
+
+@wp.kernel
+def band_mark_crossed_bricks(
+    extract_coords: wp.array[wp.vec3i],
+    nbk: wp.int32,
+    brick_map: wp.array[wp.int32],
+    x: wp.array[wp.float32],
+    coarse_map: wp.array[wp.int32],
+    coarse: wp.array[wp.float32],
+    nbk_c: wp.int32,
+    res_c: wp.int32,
+    res: wp.int32,
+    iso: wp.float32,
+    out_flags: wp.array[wp.int32],
+) -> None:
+    # Flags (zeroed by the caller) the extraction bricks holding a crossing edge or cell: the ones
+    # whose nodes, with the layer past each upper face, do not all lie on their first node's side. A
+    # thread a cell of ``2**3`` nodes, one past an upper face taking that layer too.
+    slot, ci, cj, ck = wp.tid()
+    brick = extract_coords[slot]
+    base = wp.vec3i(brick[0] << BRICK_SHIFT, brick[1] << BRICK_SHIFT, brick[2] << BRICK_SHIFT)
+    side = mc_side(
+        composite_value(
+            brick_map, nbk, x, coarse_map, coarse, nbk_c, res_c, base[0], base[1], base[2]
+        ),
+        iso,
+    )
+    crossed = wp.bool(False)
+    for di in range(wp.where(ci == 3, 3, 2)):
+        for dj in range(wp.where(cj == 3, 3, 2)):
+            for dk in range(wp.where(ck == 3, 3, 2)):
+                g = base + wp.vec3i(2 * ci + di, 2 * cj + dj, 2 * ck + dk)
+                if node_live(g, res):
+                    value = composite_value(
+                        brick_map, nbk, x, coarse_map, coarse, nbk_c, res_c, g[0], g[1], g[2]
+                    )
+                    if mc_side(value, iso) != side:
+                        crossed = True
+    # The first brick is always kept: the counts' launch also carries the diagnostics.
+    if crossed or slot == 0:
+        out_flags[slot] = 1
+
+
+@wp.kernel
+def band_compact_crossed_bricks(
+    ranks: wp.array[wp.int32],
+    extract_coords: wp.array[wp.vec3i],
+    nbk: wp.int32,
+    out_extract_map: wp.array[wp.int32],
+    out_coords: wp.array[wp.vec3i],
+) -> None:
+    # The crossed bricks (their flags scanned inclusively in place) in the extraction band's order,
+    # and its map rewritten to their slots, ``-2`` for a brick of the band nothing crosses.
+    slot = wp.int32(wp.tid())
+    rank = ranks[slot]
+    previous = wp.int32(0)
+    if slot > 0:
+        previous = ranks[slot - 1]
+    brick = extract_coords[slot]
+    target = ravel_index(brick[0], brick[1], brick[2], nbk, nbk)
+    if rank == previous:
+        out_extract_map[target] = -2
+        return
+    out_extract_map[target] = rank - 1
+    out_coords[rank - 1] = brick
 
 
 @wp.kernel
@@ -1200,8 +1514,9 @@ def band_marching_cubes_counts(
     out_counts: wp.array[wp.vec2i],
     out_diagnostics: wp.array[wp.vec2i],
 ) -> None:
-    # ``kernels/levelset.marching_cubes_counts`` over the extraction band's nodes on the composite
-    # field: each node's crossing edges and its cell's triangles, into one ``vec2i``.
+    # ``kernels/levelset.marching_cubes_counts`` over the nodes of the extraction band's crossed
+    # bricks (``extract_coords``) on the composite field: each node's crossing edges and its cell's
+    # triangles, into one ``vec2i``.
     # ``out_diagnostics[0]`` (zeroed by the caller, the slot after the scanned counts) receives
     # ``(missing, skipped)``: the band builds' ``missing[0]``, copied by node 0, and the crossing
     # cells this band could not own, so the caller reads both with the scan's totals.
@@ -1217,12 +1532,12 @@ def band_marching_cubes_counts(
         vertices += composite_edge_crosses(
             brick_map, nbk, x, coarse_map, coarse, nbk_c, res_c, res, iso, g[0], g[1], g[2], axis
         )
-    cell = composite_cell(
-        extract_map, nbk, brick_map, x, coarse_map, coarse, nbk_c, res_c, res, iso, table, g
-    )
-    if cell[2] != 0:
+    cell = composite_cell(nbk, brick_map, x, coarse_map, coarse, nbk_c, res_c, res, iso, table, g)
+    triangles = cell[1]
+    if triangles != 0 and not composite_cell_owned(extract_map, nbk, g):
+        triangles = 0
         wp.atomic_add(out_diagnostics, 0, wp.vec2i(0, 1))
-    out_counts[n] = wp.vec2i(vertices, cell[1])
+    out_counts[n] = wp.vec2i(vertices, triangles)
 
 
 @wp.kernel
@@ -1246,9 +1561,10 @@ def band_marching_cubes_emit(
     out_vertices: wp.array[wp.vec3],
     out_faces: wp.array[wp.int32],
 ) -> None:
-    # ``kernels/levelset.marching_cubes_emit`` over the extraction band: the same vertex arithmetic
+    # ``kernels/levelset.marching_cubes_emit`` over the crossed bricks: the same vertex arithmetic
     # (``mc_edge_vertex``) and face numbering, with an edge's vertex found through its owner node's
-    # extraction-band slot.
+    # crossed-brick slot. A node's triangle count is its scanned one, zero for a cell the counts
+    # pass could not own.
     n = wp.int32(wp.tid())
     if not mc_node_emits(offsets, n):
         return
@@ -1279,11 +1595,11 @@ def band_marching_cubes_emit(
                 lower, delta, g[0], g[1], g[2], axis, here, there, iso, margin
             )
             slot += 1
-    cell = composite_cell(
-        extract_map, nbk, brick_map, x, coarse_map, coarse, nbk_c, res_c, res, iso, table, g
-    )
-    first_face = ends[1] - cell[1]
-    for tri in range(cell[1]):
+    first_face = wp.int32(0)
+    if n > 0:
+        first_face = offsets[n - 1][1]
+    cell = composite_cell(nbk, brick_map, x, coarse_map, coarse, nbk_c, res_c, res, iso, table, g)
+    for tri in range(ends[1] - first_face):
         for s in range(3):
             edge = mc_triangle_edge(table, cell[0] + 3 * tri + s)
             oi = g[0] + edge[0]
@@ -1327,17 +1643,26 @@ def embed_band_data(
     nbk: wp.int32,
     out_b: wp.array[wp.float32],
     out_weights: wp.array[wp.float32],
+    out_marks: wp.array[wp.int32],
 ) -> None:
     # A level's data from the band it was first built on into a band containing it (the final
     # band adds the bricks the coarse surface crosses, where the data is zero): ``out_*`` are zeroed
-    # by the caller and every source node lands on its own target slot.
+    # by the caller and every source node lands on its own target slot. ``out_marks`` has a bit a
+    # cell of ``2**3`` nodes, set where one of them has a weight (``band_cell_weighted``).
     n = wp.int32(wp.tid())
     g = band_coordinates(brick_coords, n)
     if not node_live(g, res):
         return
     idx = band_node(target_map, nbk, g[0], g[1], g[2])
     out_b[idx] = b[n]
-    out_weights[idx] = weights[n]
+    weight = weights[n]
+    out_weights[idx] = weight
+    if weight != 0.0:
+        local = idx % BRICK_NODES
+        cell = BRICK_CELLS * (idx // BRICK_NODES) + ravel_index(
+            local >> 7, (local >> 4) & 3, (local >> 1) & 3, 4, 4
+        )
+        wp.atomic_or(out_marks, cell >> 5, 1 << (cell & 31))
 
 
 def _declare_block_dims() -> None:

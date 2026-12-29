@@ -6602,10 +6602,10 @@
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cpu-adaptive-7]": {
   "counts": {
    "launch": 59,
-   "alloc": 50,
+   "alloc": 54,
    "h2h": 7,
-   "readback": 8,
-   "scan": 7,
+   "readback": 9,
+   "scan": 8,
    "sort": 1
   }
  },

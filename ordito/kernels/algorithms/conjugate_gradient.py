@@ -79,20 +79,11 @@ wp.set_module_options({"enable_backward": False})
 # A host-side launch shape only: no kernel reads it.
 CG_TILE = 256
 
-# Tiles a round's block spans once a column is too long to fold (see ``cg_layout``): the target
-# block count a long column is launched at. Every block pays one block-wide reduction and one
-# partial, so a column of millions of entries at one tile a block spends more on those than on its
-# own streams -- measured on a 17-million-node Poisson grid, where 66 000 one-tile blocks ran the
-# mat-vec with its dots at several times its memory traffic. The block count is the fold width,
-# not the lane count. The default, and the screened-Poisson bands' (``float32`` vectors, a
-# matrix-free stencil). The ``float64`` CSR solves take ``CG_CSR_TARGET_BLOCKS``.
-CG_TARGET_BLOCKS = 2048
-
-# ``CG_TARGET_BLOCKS`` for the CSR solves (``linalg._BatchedCg``), counted over all of a launch's
-# columns: a column gets ``n_columns`` times fewer. Each block ends in a block-wide ``float64``
-# reduction of the round's three dots, and that, not the mat-vec, set the round's cost at one tile
-# a block: on the Crouzeix-Raviart vector heat system (245 760 rows, 960 tiles) ``cg_matvec_dots``
-# took 2.4x the bare mat-vec, and two tiles a block made the whole round 0.61x. Sweeping rounds
+# Blocks a launch of a long solve runs, over all of its columns (see ``cg_layout``): a column gets
+# ``n_columns`` times fewer. Each block ends in a block-wide ``float64`` reduction of the round's
+# three dots, and that, not the mat-vec, set the round's cost at one tile a block: on the
+# Crouzeix-Raviart vector heat system (245 760 rows, 960 tiles) ``cg_matvec_dots`` took 2.4x the
+# bare mat-vec, and two tiles a block made the whole round 0.61x. Sweeping rounds
 # over powers of two of tiles a block (RTX 5090, 170 SMs), the fastest layout was the one nearest
 # 512 blocks in total at every size from 82 k to 1.3 M rows, at one column and at three (three
 # columns of 655 k rows: 161 blocks a column 0.70x the 321 a per-column target gives). Whole calls:
@@ -102,7 +93,7 @@ CG_CSR_TARGET_BLOCKS = 512
 
 
 def cg_layout(
-    n: int, fold_max_blocks: int, target_blocks: int = CG_TARGET_BLOCKS
+    n: int, fold_max_blocks: int, target_blocks: int = CG_CSR_TARGET_BLOCKS
 ) -> tuple[int, int, bool]:
     """
     Lay one column of ``n`` entries out as ``(span, blocks, fold)``.
@@ -358,13 +349,12 @@ def cg_publish_round_dots(
     out_alpha_old: wp.array[wp.float64],
     out_state: wp.array[wp.int32],
 ) -> None:
-    # The tail every round's mat-vec launch shares, whatever applies the operator -- the CSR one
-    # below and ``kernels/algorithms/poisson_band.band_cg_matvec_dots``' matrix-free stencil: lane 0
-    # publishes the block's ``(r.u, w.u, r.r)`` partials, block ``(c, 0)`` carries column ``c``'s
-    # ``gamma`` and ``alpha`` from the slots the previous ``cg_update`` wrote into the ones the next
-    # reads -- ``cg_update`` cannot write its own inputs, since every block of it reads them -- and
-    # block ``(0, 0)`` advances the round count, which ``cg_update`` reads to test the cap. Nothing
-    # in the launch reads what those writes touch.
+    # The tail of every round's mat-vec launch: lane 0 publishes the block's ``(r.u, w.u, r.r)``
+    # partials, block ``(c, 0)`` carries column ``c``'s ``gamma`` and ``alpha`` from the slots the
+    # previous ``cg_update`` wrote into the ones the next reads -- ``cg_update`` cannot write its
+    # own inputs, since every block of it reads them -- and block ``(0, 0)`` advances the round
+    # count, which ``cg_update`` reads to test the cap. Nothing in the launch reads what those
+    # writes touch.
     if t == 0:
         out_partials[0, c, blk] = total[0]
         out_partials[1, c, blk] = total[1]

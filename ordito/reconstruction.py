@@ -51,6 +51,7 @@ from ordito._common import (
     read_values,
     require_same_device,
     run_device_loop,
+    scan_count,
     scoped_capture,
 )
 from ordito.config import is_deterministic
@@ -3361,16 +3362,29 @@ def _screened_poisson_band(
         # The data, weights and solution in one allocation; the solution's zeros are overwritten by
         # its first start.
         b, w, x = _launch.carve(wp.float32, [band.n_nodes] * 3, device, zeroed=True)
+        n_bricks = band.n_nodes // int(kernel_reconstruction.BRICK_NODES)
+        marks, neighbors = _launch.carve(
+            wp.int32, [2 * n_bricks, 6 * n_bricks], device, zeroed=True
+        )
         # The sample band's data has no reader past its embedding: dropping it frees the finest
         # splat's storage before the finest level's solve, rather than after the extraction.
         _launch.launch(
             kernel_poisson_band.embed_band_data,
             dim=source.n_nodes,
             inputs=[source.brick_coords, source.res, *data.pop(level), band.brick_map, band.nbk],
-            outputs=[b, w],
+            outputs=[b, w, marks],
             device=device,
         )
-        states[level] = _BandState(band, float(1 << (depth - level)), b, w, b, x, None)
+        _launch.launch(
+            kernel_poisson_band.band_brick_neighbors,
+            dim=n_bricks,
+            inputs=[band.brick_coords, band.brick_map, band.nbk],
+            outputs=[neighbors],
+            device=device,
+        )
+        states[level] = _BandState(
+            band, float(1 << (depth - level)), b, w, neighbors, marks, b, x, None
+        )
         rounds = _BAND_ROUNDS_FINEST if level == depth else _BAND_ROUNDS
         _band_level_solve(
             states[level],
@@ -3531,15 +3545,35 @@ def _screened_poisson_band(
         wp.float32(iso),
     ]
     table = _marching_cubes_table(wp.get_device(device).alias)
+    # The extraction band holds a brick around the finest one, and few of its bricks are crossed:
+    # only those get counts. Their number sizes the counts, so it is read.
+    n_extract = extract.n_nodes // int(kernel_reconstruction.BRICK_NODES)
+    crossed = _launch.zeros(n_extract, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_poisson_band.band_mark_crossed_bricks,
+        dim=(n_extract, 4, 4, 4),
+        inputs=[extract.brick_coords, extract.nbk, *composite],
+        outputs=[crossed],
+        device=device,
+    )
+    n_crossed = scan_count(crossed)
+    crossed_coords = _launch.empty(n_crossed, dtype=wp.vec3i, device=device)
+    _launch.launch(
+        kernel_poisson_band.band_compact_crossed_bricks,
+        dim=n_extract,
+        inputs=[crossed, extract.brick_coords, extract.nbk],
+        outputs=[extract.brick_map, crossed_coords],
+        device=device,
+    )
     # The per-node counts, then one slot the counts kernel accumulates ``(missing, skipped)`` into
     # (zeroed for it), so the scan's totals and the diagnostics come back in one read.
-    extract_nodes = extract.n_nodes
+    extract_nodes = n_crossed * int(kernel_reconstruction.BRICK_NODES)
     counts_and_diagnostics = _launch.zeros(extract_nodes + 1, dtype=wp.vec2i, device=device)
     counts = odt.as_dense(counts_and_diagnostics[:extract_nodes])
     _launch.launch(
         kernel_poisson_band.band_marching_cubes_counts,
         dim=extract_nodes,
-        inputs=[extract.brick_coords, extract.brick_map, extract.nbk, *composite, table, missing],
+        inputs=[crossed_coords, extract.brick_map, extract.nbk, *composite, table, missing],
         outputs=[counts, odt.as_dense(counts_and_diagnostics[extract_nodes:])],
         device=device,
     )
@@ -3559,9 +3593,9 @@ def _screened_poisson_band(
         spacing = cube_size / float(res_f - 1)
         _launch.launch(
             kernel_poisson_band.band_marching_cubes_emit,
-            dim=extract.n_nodes,
+            dim=extract_nodes,
             inputs=[
-                extract.brick_coords,
+                crossed_coords,
                 extract.brick_map,
                 extract.nbk,
                 *composite,
@@ -3612,15 +3646,19 @@ class _BandState(NamedTuple):
     """
     One band level's system and solution through the cascade and the FAS cycle.
 
-    ``data`` is the level's restricted data, ``rhs`` the right-hand side it solves before the ghost
-    fold (``data`` itself until an FAS cycle tau-corrects it), ``x`` its solution and ``previous``
-    the injected start of its last FAS coarse solve (``None`` on the finest level).
+    ``data`` is the level's restricted data, ``neighbors`` each brick's six neighbours' slots,
+    ``marks`` a bit a cell of ``2**3`` nodes that holds a weight, ``rhs`` the right-hand side it
+    solves before the ghost fold (``data`` itself until an FAS cycle tau-corrects it), ``x`` its
+    solution and ``previous`` the injected start of its last FAS coarse solve (``None`` on the
+    finest level).
     """
 
     band: _BandLevel
     lap: float
     data: wp.array[wp.float32]
     weights: wp.array[wp.float32]
+    neighbors: wp.array[wp.int32]
+    marks: wp.array[wp.int32]
     rhs: wp.array[wp.float32]
     x: wp.array[wp.float32]
     previous: wp.array[wp.float32] | None
@@ -3669,15 +3707,14 @@ def _band_level_solve(
     corrected by the prolonged change of the coarse one since ``previous``.
     """
     band = state.band
-    work = _band_workspace(band.n_nodes, device)
-    inv_diag = work.extra[0]
-    # The folded right-hand side rides in ``w``: the solve's initial launch is its one reader, and
-    # nothing writes ``w`` before the first round's mat-vec.
-    rhs = _launch.view(work.vectors[2], 0, band.n_nodes)
+    n = band.n_nodes
+    # The folded right-hand side rides in ``u``, which the solve's first launch turns into the
+    # scaled residual in place.
+    u, p = _launch.carve(wp.float32, [n] * 2, device)
     coarse_map, coarse_x, nbk_c, res_c = _band_coarse_args(coarse, base_x, res_b)
     _launch.launch(
         kernel_poisson_band.band_level_setup,
-        dim=band.n_nodes,
+        dim=n,
         inputs=[
             *_band_level_args(state, screen),
             coarse_map,
@@ -3688,18 +3725,10 @@ def _band_level_solve(
             state.rhs,
             state.x,
         ],
-        outputs=[rhs, inv_diag, missing],
+        outputs=[u, missing],
         device=device,
     )
-    _solve_band_level(
-        band, state.lap, state.weights, screen, rhs, state.x, inv_diag, rounds, tol, device, work
-    )
-
-
-def _band_workspace(n: int, device: wp.DeviceLike) -> _CgWorkspace:
-    """``_solve_band_level``'s workspace for ``n`` band nodes, its ``extra[0]`` the Jacobi scale."""
-    span, blocks, _fold = kernel_cg.cg_layout(n, od.linalg.CG_FOLD_MAX_BLOCKS)
-    return _cg_workspace(blocks * span, blocks, [n], 1, device)
+    _solve_band_level(state, screen, u, p, rounds, tol, device)
 
 
 def _band_hierarchy_flags(
@@ -3972,88 +4001,56 @@ def _restrict_band(
 
 
 def _solve_band_level(
-    band: _BandLevel,
-    lap: float,
-    weights: wp.array[wp.float32],
+    state: _BandState,
     screen: float,
-    rhs: wp.array[wp.float32],
-    solution: wp.array[wp.float32],
-    inv_diag: wp.array[wp.float32],
+    u: wp.array[wp.float32],
+    p: wp.array[wp.float32],
     maxiter: int,
     tol: float,
     device: wp.DeviceLike,
-    work: _CgWorkspace,
 ) -> None:
     """
-    Jacobi-preconditioned conjugate gradient on one band level, from ``solution`` in place.
+    Jacobi-preconditioned conjugate gradient on one band level, from ``state.x`` in place.
 
-    ``_solve_screened_poisson``'s Chronopoulos-Gear round with the band's row in place of the dense
-    stencil and Jacobi in place of the V-cycle: the shared ``cg_seed`` / ``cg_coefficients`` /
-    ``cg_update`` kernels, one recorded device loop, nothing read back. ``work`` is
-    ``_band_workspace``'s.
+    ``_solve_screened_poisson``'s round with the band's row in place of the dense stencil and Jacobi
+    in place of the V-cycle, one recorded device loop, nothing read back. ``u`` arrives holding the
+    right-hand side and ``p`` unwritten.
     """
-    n = band.n_nodes
+    band = state.band
     tile = int(kernel_cg.CG_TILE)
-    span, blocks, fold = kernel_cg.cg_layout(n, od.linalg.CG_FOLD_MAX_BLOCKS)
-    stride = blocks * span
-    r, u, w, p, s = work.vectors
-    partials, atol_sq, dots, coefficients = (
-        work.partials,
-        work.atol_sq,
-        work.dots,
-        work.coefficients,
+    cells = band.n_nodes // 8
+    blocks = min(-(-cells // tile), _POISSON_CG_MAX_BLOCKS)
+    level = [
+        band.brick_coords,
+        state.neighbors,
+        state.marks,
+        band.res,
+        wp.float32(state.lap),
+        state.weights,
+        wp.float32(screen),
+    ]
+    dots, loop = _launch.carve_typed(
+        (
+            (wp.float64, kernel_reconstruction.POISSON_CG_HEAD + 3 * blocks),
+            (wp.int32, kernel_array.LOOP_STATE_SIZE),
+        ),
+        device,
+        zeroed=True,
     )
-    gamma_old, alpha_old, gamma_new, alpha_new = work.recurrence
-    state = work.state
-    iterations = work.counts
-    assert iterations is not None
-    level = [band.brick_coords, band.brick_map, band.nbk, band.res, wp.float32(lap), weights]
-    screen_f = wp.float32(screen)
     _launch.launch_tiled(
         kernel_poisson_band.band_cg_initial,
         dim=(blocks,),
-        inputs=[n, span, *level, screen_f, rhs, solution, inv_diag],
-        outputs=[r, u, p, s, partials],
+        inputs=[blocks, cells, maxiter, wp.float64(tol * tol), *level, state.x, u],
+        outputs=[dots, loop],
         block_dim=tile,
         device=device,
     )
-    _launch.launch_tiled(
-        kernel_cg.cg_seed,
-        dim=(1,),
-        inputs=[wp.float64(tol * tol), wp.float64(0.0), blocks, partials],
-        outputs=[atol_sq, gamma_new, alpha_new, iterations, state],
-        block_dim=tile,
-        device=device,
-    )
+    step = [blocks, cells, maxiter, *level, p, state.x, u, dots, loop]
     if wp.get_device(device).is_cpu:
-        # The CPU device runs a launch's blocks one after another: every round in one launch,
-        # block by block in the launches' order (``band_cg_rounds_serial``).
         _launch.launch_tiled(
             kernel_poisson_band.band_cg_rounds_serial,
             dim=[1],
-            inputs=[
-                n,
-                span,
-                stride,
-                tile,
-                maxiter,
-                1 if fold else 0,
-                blocks,
-                *level,
-                screen_f,
-                atol_sq,
-                inv_diag,
-                r,
-                u,
-                p,
-                s,
-                gamma_old,
-                alpha_old,
-                gamma_new,
-                alpha_new,
-                state,
-            ],
-            outputs=[w, partials, coefficients, solution, dots, iterations],
+            inputs=step,
             block_dim=1,
             device=device,
         )
@@ -4061,118 +4058,22 @@ def _solve_band_level(
 
     def round_() -> None:
         _launch.launch_tiled(
-            kernel_poisson_band.band_cg_matvec_dots,
+            kernel_poisson_band.band_cg_direction,
             dim=(blocks,),
-            inputs=[n, span, *level, screen_f, r, u, gamma_new, alpha_new],
-            outputs=[w, partials, gamma_old, alpha_old, state],
+            inputs=[blocks, cells, *level, u, p, dots],
             block_dim=tile,
             device=device,
         )
-        if not fold:
-            _launch.launch_tiled(
-                kernel_cg.cg_coefficients,
-                dim=(1,),
-                inputs=[1, maxiter, blocks, partials, gamma_old, alpha_old, atol_sq, state],
-                outputs=[coefficients, gamma_new, alpha_new, dots, iterations],
-                block_dim=tile,
-                device=device,
-            )
         _launch.launch_tiled(
-            kernel_cg.CG_UPDATE[wp.float32],
-            dim=(1, stride // tile),
-            inputs=[
-                stride,
-                tile,
-                n,
-                1,
-                maxiter,
-                1 if fold else 0,
-                blocks,
-                1,
-                partials,
-                coefficients,
-                gamma_old,
-                alpha_old,
-                atol_sq,
-                inv_diag,
-                w,
-                p,
-                s,
-                r,
-                u,
-                state,
-            ],
-            outputs=[solution, u, gamma_new, alpha_new, dots, iterations],
+            kernel_poisson_band.band_cg_step,
+            dim=(blocks,),
+            inputs=step,
             block_dim=tile,
             device=device,
         )
 
     # Two rounds a replayed body lost, as ``_solve_screened_poisson``'s did (its note).
-    run_device_loop(device, odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]), round_)
-
-
-def _cg_workspace(
-    stride: int, blocks: int, extra: list[int], counts: int, device: wp.DeviceLike
-) -> _CgWorkspace:
-    """
-    One conjugate-gradient solve's buffers in two allocations.
-
-    The five ``float32`` vectors of ``stride`` entries, then a view per ``extra`` width (a
-    preconditioner's vectors, or the caller's own tables of the solve's lifetime); and, cut from
-    one smaller allocation, the ``(3, 1, blocks)`` dot partials and the ten per-solve scalars in
-    ``float64`` and the loop state and ``counts`` more ``int32`` slots. The small one is apart
-    because the caller keeps the residual pair past the solve, which must not hold the vectors.
-    Every entry is written before it is read, by the solve's initial launch or the seed.
-    """
-    head, *tables = _launch.carve(wp.float32, [5 * stride, *extra], device)
-    r, u, p, s, w = (_launch.view(head, k * stride, (k + 1) * stride) for k in range(5))
-    reals, ints = _launch.carve_typed(
-        ((wp.float64, 3 * blocks + 10), (wp.int32, kernel_array.LOOP_STATE_SIZE + counts)), device
-    )
-    scalars = _launch.view(reals, 3 * blocks, 3 * blocks + 10)
-    return _CgWorkspace(
-        [r, u, w, p, s],
-        tables,
-        head,
-        stride,
-        _launch.view(reals, 0, 3 * blocks).reshape((3, 1, blocks)),
-        _launch.view(scalars, 0, 1),
-        odt.as_array2d(_launch.view(scalars, 1, 3).reshape((2, 1)), wp.float64),
-        odt.as_array2d(_launch.view(scalars, 3, 6).reshape((3, 1)), wp.float64),
-        [_launch.view(scalars, row, row + 1) for row in range(6, 10)],
-        _launch.view(scalars, 0, 2),
-        _launch.view(ints, 0, kernel_array.LOOP_STATE_SIZE),
-        _launch.view(ints, kernel_array.LOOP_STATE_SIZE, ints.size) if counts > 0 else None,
-    )
-
-
-class _CgWorkspace(NamedTuple):
-    """``_cg_workspace``'s views."""
-
-    vectors: list[wp.array[wp.float32]]
-    """``r, u, w, p, s``."""
-    extra: list[wp.array[wp.float32]]
-    """One view per requested width."""
-    head: wp.array[wp.float32]
-    """The leading vectors and the five, ``stride`` apart."""
-    stride: int
-    """Each vector's footprint in ``head``."""
-    partials: wp.array[wp.float64]
-    """``(3, 1, blocks)`` per-block dot partials."""
-    atol_sq: wp.array[wp.float64]
-    """``(1,)`` squared threshold."""
-    dots: odt.Array2dFloat64
-    """``(2, 1)`` ``(r.r, gamma)``."""
-    coefficients: odt.Array2dFloat64
-    """``(3, 1)`` step coefficients."""
-    recurrence: list[wp.array[wp.float64]]
-    """``gamma_old, alpha_old, gamma_new, alpha_new``, each ``(1,)``."""
-    residual_pair: wp.array[wp.float64]
-    """``(2,)`` squared threshold and squared residual, the pair the caller tests."""
-    state: wp.array[wp.int32]
-    """``(kernel_array.LOOP_STATE_SIZE,)`` device loop state."""
-    counts: wp.array[wp.int32] | None
-    """The requested ``int32`` slots, ``None`` for none."""
+    run_device_loop(device, odt.as_dense(loop[kernel_array.LOOP_CONDITION_VIEW]), round_)
 
 
 @functools.cache

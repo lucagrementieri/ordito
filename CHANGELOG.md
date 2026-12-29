@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `reconstruction.screened_poisson(method="adaptive")` takes 0.55 to 0.8 of the time on a CUDA device
+  at depths 9 and 10, and three quarters of the memory. The surface agrees with the previous one to a
+  few ten-thousandths of a cell.
 - `polyline.triangulate_polygon` and the triangulation of one polyline or cap take 0.4 to 0.8 of the
   time on a CUDA device for a non-convex loop of 100 to 65 000 points, and a quarter to a half for a
   very long one whose corners are nearly flat.

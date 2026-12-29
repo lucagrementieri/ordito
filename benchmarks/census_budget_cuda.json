@@ -7284,12 +7284,12 @@
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cuda-adaptive-7]": {
   "counts": {
-   "launch": 80,
-   "alloc": 50,
-   "memset": 16,
+   "launch": 76,
+   "alloc": 54,
+   "memset": 23,
    "d2d": 7,
-   "d2h": 8,
-   "scan": 7,
+   "d2h": 9,
+   "scan": 8,
    "sort": 1
   }
  },

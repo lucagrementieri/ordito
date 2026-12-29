@@ -26,12 +26,15 @@ import trimesh as tm
 import warp as wp
 from meshlib import mrmeshnumpy as mn
 from meshlib import mrmeshpy as mm
+from scipy.sparse import csr_matrix
+from scipy.sparse.linalg import spsolve
 from scipy.spatial import ConvexHull, cKDTree
 
 import ordito as od
 import ordito.typing as odt
 from ordito.kernels import reconstruction as kernel_reconstruction
 from ordito.kernels.algorithms import ball_pivoting as kernel_bpa
+from ordito.kernels.algorithms import poisson_band as kernel_poisson_band
 from tests.comparisons import (
     assert_nearest_bijection,
     assert_unordered_rows_equal,
@@ -1945,6 +1948,80 @@ def test_poisson_adaptive_matches_dense(request: pytest.FixtureRequest, mesh_nam
     # on CUDA, so the mean bound bites on both.
     assert mean_distance < 0.008 * cell
     assert max_distance < 0.25 * cell
+
+
+@pytest.mark.parametrize("bricks", ["all", "some"])
+def test_poisson_band_level_solve_matches_scipy(device: str, bricks: str) -> None:
+    """
+    Class A, against ``scipy.sparse.linalg.spsolve``: a band level's conjugate gradient, converged.
+
+    A ``17**3`` lattice, whose last bricks hold one layer of nodes, stored in all of its bricks or
+    in two thirds of them, weights on a tenth of the nodes and random data. The matrix is assembled
+    here from the lattice's edges alone: the degree counts every neighbour on the lattice, and the
+    ones off the band are dropped, being zero.
+    """
+    rng = np.random.default_rng(5)
+    res, lap, screen = 17, 2.0, 4.0
+    flags_np = np.ones(27, np.int32)
+    if bricks == "some":
+        flags_np[rng.permutation(27)[:9]] = 0
+    flags_wp = wp.array(flags_np, dtype=wp.int32, device=device)
+    (band,), _ = od.reconstruction._compact_bands([(flags_wp, res)], device)  # pyright: ignore[reportPrivateUsage]
+
+    local_np = np.stack(np.unravel_index(np.arange(512), (8, 8, 8)), axis=1)
+    nodes_np = (8 * band.brick_coords.numpy()[:, None, :] + local_np[None]).reshape(-1, 3)
+    live_np = (nodes_np < res).all(axis=1)
+    storage_np = np.full((res + 2,) * 3, -1)
+    storage_np[tuple(nodes_np[live_np].T + 1)] = np.flatnonzero(live_np)
+    n = nodes_np.shape[0]
+    weights_np = np.where(live_np & (rng.random(n) < 0.1), rng.random(n), 0.0).astype(np.float32)
+    rhs_np = np.where(live_np, rng.standard_normal(n), 0.0).astype(np.float32)
+
+    degree_np = np.zeros(n)
+    rows, columns = [], []
+    for offset in np.concatenate([np.eye(3, dtype=int), -np.eye(3, dtype=int)]):
+        others_np = nodes_np + offset
+        inside_np = live_np & (others_np >= 0).all(axis=1) & (others_np < res).all(axis=1)
+        degree_np += inside_np
+        found_np = np.where(inside_np, storage_np[tuple(np.minimum(others_np, res).T + 1)], -1)
+        rows.append(np.flatnonzero(found_np >= 0))
+        columns.append(found_np[found_np >= 0])
+    row_np, column_np = np.concatenate(rows), np.concatenate(columns)
+    diagonal_np = np.where(live_np, lap * degree_np + screen * weights_np, 1.0)
+    matrix = csr_matrix((np.full(row_np.size, -lap), (row_np, column_np)), shape=(n, n))
+    matrix.setdiag(diagonal_np)
+    solution_np = spsolve(matrix.tocsc(), rhs_np)
+
+    neighbors = wp.zeros(6 * (n // 512), dtype=wp.int32, device=device)
+    wp.launch(
+        kernel_poisson_band.band_brick_neighbors,
+        dim=n // 512,
+        inputs=[band.brick_coords, band.brick_map, band.nbk],
+        outputs=[neighbors],
+        device=device,
+    )
+    marks = wp.zeros(2 * (n // 512), dtype=wp.int32, device=device)
+    data, weights = (wp.zeros(n, dtype=wp.float32, device=device) for _ in range(2))
+    source = [wp.array(a, dtype=wp.float32, device=device) for a in (rhs_np, weights_np)]
+    wp.launch(
+        kernel_poisson_band.embed_band_data,
+        dim=n,
+        inputs=[band.brick_coords, res, *source, band.brick_map, band.nbk],
+        outputs=[data, weights, marks],
+        device=device,
+    )
+    x = wp.zeros(n, dtype=wp.float32, device=device)
+    state = od.reconstruction._BandState(  # pyright: ignore[reportPrivateUsage]
+        band, lap, data, weights, neighbors, marks, data, x, None
+    )
+    direction = wp.empty(n, dtype=wp.float32, device=device)
+    od.reconstruction._solve_band_level(  # pyright: ignore[reportPrivateUsage]
+        state, screen, wp.clone(data), direction, 500, 1e-7, device
+    )
+
+    assert (weights_np > 0.0).sum() > 100
+    assert np.ptp(solution_np) > 1.0
+    assert np.allclose(x.numpy(), solution_np, rtol=1e-5, atol=1e-5)
 
 
 def test_poisson_band_fas_cycle_tracks_the_dense_solution(

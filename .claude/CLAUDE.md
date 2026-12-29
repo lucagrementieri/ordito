@@ -1037,6 +1037,8 @@ the helper or site named before building anything similar.
 
 - Count the streams a round reads and writes: a conjugate gradient that forms `A p` where it is used
   and takes `p.Ap` from `u.Au` moves 8 vectors where the two-launch form moves 12.
+- Under Jacobi the residual is redundant: keep `u = D^-1 r`, form `D` and `A p` where they are used
+  (`kernels/algorithms/poisson_band.band_cg_step`, 16 -> 8 streams, 0.45x the rounds).
 - A stencil runs a thread a `2**3`-node cell, and a tiled one's blocks take turns over the grid
   (`kernels/reconstruction.poisson_cell_range`), not a contiguous run a block: the resident blocks
   then share their neighbour planes in L2.

@@ -956,6 +956,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("reconstruction", "lexicographic_triangulation"): frozenset({"hull"}),
     # in-place: a band level's solution, started or corrected by its coarse level's change.
     ("algorithms.poisson_band", "band_level_setup"): frozenset({"x"}),
+    # in-place: the right-hand side, scaled to the first residual in the vector that carries it.
+    ("algorithms.poisson_band", "band_cg_initial"): frozenset({"u"}),
     # The Chebyshev iteration a squared preconditioner wraps each V-cycle in carries its search
     # direction and its iterate from step to step, updated in place
     # (``linalg._SquaredMultigridApply``).
