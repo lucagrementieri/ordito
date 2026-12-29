@@ -1121,6 +1121,25 @@ def search_order(
     return space_filling_order(queries)
 
 
+# Queries from which a ball walk of a hash grid takes a warp's balls together
+# (``kernels/neighbors.warp_ball_box``) on CUDA, whose Hilbert order costs 0.12 ms of device time
+# and a sort's launches however few there are.
+WARP_BALL_MIN_QUERIES = 1 << 16
+
+
+def warp_ball_order(queries: wp.array[wp.vec3]) -> wp.array[wp.int32] | None:
+    """
+    Return the order in which a warp's balls are walked together, or ``None`` for a walk a query.
+
+    For the kernels built on ``kernels/neighbors.warp_ball_box``, CUDA only, launched over
+    ``_launch.whole_blocks`` of ``WARP_BALL_BLOCK_DIM``. They need neighbouring queries in a warp:
+    in a cloud's own order they gain nothing.
+    """
+    if queries.size < WARP_BALL_MIN_QUERIES or not wp.get_device(queries.device).is_cuda:
+        return None
+    return space_filling_order(queries)
+
+
 def search_order_and_spread(
     queries: wp.array[wp.vec3], tree_items: int, *, sampled_on_cuda: bool = True
 ) -> tuple[wp.array[wp.int32] | None, int]:

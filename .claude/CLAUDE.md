@@ -816,7 +816,7 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 - Backward passes dominate cold compile (§2.6). Only host readbacks block graph capture.
 - A tile `shape=` must be a plain integer; wrap typed constants in `int()` on the host.
 - A launch's `block_dim` is a compile-time parameter of its module: a second width rebuilds the whole module, so a kernel launched at its own width lives in its own module (§2.10).
-- **NVRTC 12.9 (`+cu12` Warp) miscompiles some `@wp.struct` kernel parameters for sm_120** (CUDA error 700). CI runs `cu13` and cannot see it. The two Poisson iso-value term sums take `kernels/reduce.NVRTC12_STRUCT_TERM_OPTIONS`; after touching a struct-parameter kernel, run the PTX scan described in the reference file.
+- **NVRTC 12.9 (`+cu12` Warp) miscompiles some `@wp.struct` kernel parameters for sm_120** (CUDA error 700). CI runs `cu13` and cannot see it. The `cu13` toolkit does the same more rarely, set off by an unrelated `@wp.func` in the module (`neighbors.warp_gather_box`): scan the cubins, not the PTX. The two Poisson iso-value term sums take `kernels/reduce.NVRTC12_STRUCT_TERM_OPTIONS`; after touching a struct-parameter kernel, run the PTX scan described in the reference file.
 - **MathDx objects live in a cache no toolkit keys**: a kernel linking `tile_cholesky` / `tile_lower_solve` / `tile_matmul` lives in a module of its own and loads through `_common.load_mathdx_kernel`.
 - A cold CPU build of all kernel modules is ~200 s on 1.19 (vectorization); `cpu_compiler_flags` is per module and changes the hash.
 - `ordito.precompile` builds ahead of time with no GPU (`wp.compile_aot_module`), one module default `block_dim` at a time; details in the reference file.
@@ -913,6 +913,10 @@ the helper or site named before building anything similar.
   it there in lockstep** (`kernels/neighbors.shared_nearest_kernel` over `warp_gather_box`; the k-NN
   0.35-0.7x from 17 neighbours): marks a bit a point, then every lane inserts its own next mark. It
   needs about as many queries as points, in the search order; what does not fit goes to the walk.
+- **A fold over the balls of many queries streams a warp's common box through a 64-point shared
+  buffer** (`kernels/neighbors.warp_ball_box`, order and gate `_common.warp_ball_order`; 0.05-0.9x,
+  bit-identical): every new hash-grid ball fold takes it beside its one-query walk. Its loop is
+  lockstep, so sum in integers, not `float64` (`kernels/points.plane_offset`).
 - **A latency-bound kernel at 129-170 registers launches in 128-thread blocks** (three fit an SM
   against one of 256; the 32-48-slot k-NN rows, 0.79x); read `wp.get_cuda_kernel_properties`. A
   k-NN query pays for its row bucket, not its `k` (`kernels/neighbors.KNN_ROW_BUCKETS`).

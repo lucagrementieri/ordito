@@ -15,7 +15,7 @@ from trimesh.visual.color import face_to_vertex_color, vertex_to_face_color
 
 import ordito as od
 import ordito.typing as odt
-from tests.comparisons import sparse_allclose
+from tests.comparisons import by_warps_and_by_walks, sparse_allclose
 from tests.conftest import MESHES
 from tests.conversions import (
     bsr_to_csr,
@@ -1122,6 +1122,35 @@ def test_interpolate_from_points_few_query_walk_matches_one_thread_walk(
     assert np.array_equal(first_np, again_np)
     assert np.allclose(first_np[:-1], one_np[:-1], rtol=1e-6, atol=1e-6)
     assert np.isclose(first_np[-1], values_np[0]) or np.isclose(first_np[-1], values_np[-1])
+
+
+@pytest.mark.parametrize(
+    ("dtype", "width"), [(wp.float32, 1), (wp.vec2, 2), (wp.vec3, 3), (wp.vec4, 4)]
+)
+def test_interpolate_from_points_by_warps(
+    device: str, dtype: type, width: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: the means over a warp's balls together are the walks' exactly.
+
+    The walk is the PyVista comparison's above, at query counts too small for the warps. The
+    queries sit on sources (some doubled), near them and out of reach.
+    """
+    rng = np.random.default_rng(23)
+    sources_np = rng.random((4_000, 3)).astype(np.float32)
+    sources_np[100:120] = sources_np[:20]
+    queries_np = np.concatenate(
+        [sources_np[:3_000], rng.random((5_005, 3)).astype(np.float32) * 1.5]
+    )
+    values_np = rng.normal(size=(4_000, width)).astype(np.float32)
+    values = wp.array(values_np[:, 0] if width == 1 else values_np, dtype=dtype, device=device)
+    sources, queries = points_to_warp(sources_np, device), points_to_warp(queries_np, device)
+    by_warps_np, by_walks_np = by_warps_and_by_walks(
+        monkeypatch,
+        lambda: od.interpolation.interpolate_from_points(sources, values, queries, 0.12),
+    )
+    assert np.array_equal(by_warps_np, by_walks_np)
+    assert np.ptp(by_walks_np) > 1.0
 
 
 @pytest.mark.parity("interpolate_from_points", "pyvista")

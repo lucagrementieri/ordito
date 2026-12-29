@@ -88,6 +88,7 @@ from ordito._common import (
     run_device_loop,
     slice_count,
     tiled_ball_walk,
+    warp_ball_order,
 )
 from ordito.config import is_deterministic
 from ordito.constants import TILE_1D, TOLERANCE_ZERO
@@ -2233,6 +2234,17 @@ def radius_outlier_mask(
             block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
         )
         return out_mask
+    order = warp_ball_order(points)
+    if order is not None:
+        _launch.launch(
+            kernel_points.radius_outlier_flags_together,
+            dim=_launch.whole_blocks(n, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+            inputs=[points, grid.id, wp.float32(radius), wp.int32(min_neighbors), order],
+            outputs=[out_mask],
+            device=device,
+            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
+        )
+        return out_mask
     _launch.launch(
         kernel_points.radius_outlier_flags,
         dim=n,
@@ -2336,12 +2348,22 @@ def cluster_outlier_mask(
     # hook's row carry already takes a hub's edges at its root.
     parents = od.array.arange(n, device=device)
     rows = odt.as_array2d(points.view(wp.float32), wp.float32)
-    _launch.launch(
-        kernel_clustering.BALL_GRAPH_HOOK[wp.float32],
-        dim=n,
-        inputs=[rows, points, accelerator.id, radius, radius, 0, None, parents],
-        device=device,
-    )
+    order = warp_ball_order(points)
+    if order is not None:
+        _launch.launch(
+            kernel_clustering.BALL_GRAPH_HOOK_TOGETHER[wp.float32],
+            dim=_launch.whole_blocks(n, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+            inputs=[rows, points, accelerator.id, radius, radius, 0, None, order, parents],
+            device=device,
+            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
+        )
+    else:
+        _launch.launch(
+            kernel_clustering.BALL_GRAPH_HOOK[wp.float32],
+            dim=n,
+            inputs=[rows, points, accelerator.id, radius, radius, 0, None, parents],
+            device=device,
+        )
     labels = _launch.empty(n, dtype=wp.int32, device=device)
     sizes = _launch.zeros(n, dtype=wp.int32, device=device)
     _launch.launch(
@@ -2448,6 +2470,24 @@ def plane_outlier_mask(
         return _launch.zeros(0, dtype=wp.bool, device=device)
     accelerator = od.neighbors.hashgrid_from_points(points, radius) if grid is None else grid
     out_mask = _launch.empty(n, dtype=wp.bool, device=device)
+    order = warp_ball_order(points)
+    if order is not None:
+        _launch.launch(
+            kernel_points.plane_outlier_flags_together,
+            dim=_launch.whole_blocks(n, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+            inputs=[
+                points,
+                accelerator.id,
+                wp.float32(radius),
+                wp.float32(height),
+                wp.int32(method == "meshlib"),
+                order,
+            ],
+            outputs=[out_mask],
+            device=device,
+            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
+        )
+        return out_mask
     _launch.launch(
         kernel_points.plane_outlier_flags,
         dim=n,
@@ -2566,6 +2606,17 @@ def normal_outlier_mask(
             outputs=[out_mask],
             device=device,
             block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
+        )
+        return out_mask
+    order = warp_ball_order(points)
+    if order is not None:
+        _launch.launch(
+            kernel_points.normal_outlier_flags_together,
+            dim=_launch.whole_blocks(n, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+            inputs=[points, normals, grid.id, wp.float32(radius), wp.float32(max_angle), order],
+            outputs=[out_mask],
+            device=device,
+            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
         )
         return out_mask
     _launch.launch(

@@ -15,7 +15,7 @@ from meshlib import mrmeshnumpy as mn
 
 import ordito as od
 import ordito.typing as odt
-from tests.comparisons import assert_nonconstant
+from tests.comparisons import assert_nonconstant, by_warps_and_by_walks
 from tests.conftest import (
     MESHES,
     ROUND_FRAME_ROTATION,
@@ -783,6 +783,26 @@ def test_discrete_gaussian_curvature_few_query_walk_matches_one_thread_walk(
     ).numpy()
     assert np.ptp(one_np) > 1e-3
     assert np.array_equal(few_np, one_np)
+
+
+def test_discrete_gaussian_curvature_by_warps(
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: the measure of a warp's balls together is the walk's exactly.
+
+    The walk is the trimesh comparison's above, at query counts too small for the warps.
+    """
+    _, mesh_wp = sphere_irregular
+    face_angles = od.triangles.face_angles(mesh_wp.points, mesh_wp.indices)
+    by_warps_np, by_walks_np = by_warps_and_by_walks(
+        monkeypatch,
+        lambda: od.curvature.discrete_gaussian_curvature(
+            mesh_wp.points, mesh_wp.points, mesh_wp.indices, face_angles, 0.3
+        ),
+    )
+    assert np.array_equal(by_warps_np, by_walks_np)
+    assert_nonconstant(by_walks_np, tol=1e-1)
 
 
 def test_discrete_gaussian_curvature_edge_cases(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:

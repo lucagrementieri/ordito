@@ -36,11 +36,16 @@ from ordito.kernels.array import (
 from ordito.kernels.grouping import hash_slot_words3, next_slot
 from ordito.kernels.neighbors import (
     ACCEL_HASHGRID,
+    WARP_BALL_BLOCK_DIM,
     ball_cell_box,
     ball_cell_probe,
     ball_count_in_cells,
     ball_count_in_radius,
     in_ball,
+    shared_ball_point,
+    warp_ball_box,
+    warp_ball_fill,
+    warp_ball_item,
 )
 from ordito.kernels.predicates import plane_basis, point_plane_dot, triangle_normal
 from ordito.kernels.reduce import (
@@ -60,6 +65,7 @@ from ordito.kernels.reduce import (
     store_block_total_divided,
     store_sum_and_count,
     sum_strided_rows,
+    sync_block,
     warp_ballot,
     warp_broadcast,
     warp_broadcast_float,
@@ -1938,6 +1944,36 @@ def radius_outlier_flags_tiled(
         out_mask[i] = total[0] <= min_neighbors
 
 
+@wp.kernel(enable_backward=False, module="unique")
+def radius_outlier_flags_together(
+    points: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    min_neighbors: wp.int32,
+    order: wp.array[wp.int32],
+    out_mask: wp.array[wp.bool],
+) -> None:
+    # ``radius_outlier_flags``, the balls of a warp's points together (``neighbors.warp_ball_box``):
+    # the same count, so the same mask.
+    lane, asks, i = warp_ball_item(wp.int32(wp.tid()), points.shape[0], order)
+    q = points[i]
+    box = warp_ball_box(grid_id, q, radius, asks)
+    count = wp.int32(0)
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
+            for t in range(held):
+                p, _ = shared_ball_point(t)
+                count += wp.where(in_ball(p - q, radius), 1, 0)
+            sync_block()
+    elif asks:
+        count = ball_count_in_radius(points, ACCEL_HASHGRID, grid_id, q, radius)
+    if asks:
+        out_mask[i] = count <= min_neighbors
+
+
 @wp.kernel
 def small_component_flags(
     labels: wp.array[wp.int32],
@@ -2010,6 +2046,92 @@ def smallest_eigenvector_closed_form(m: wp.mat33d) -> wp.vec3d:
     return result
 
 
+# Steps a ball's radius is cut into for the plane test's moments. An offset is at most this many
+# steps an axis, a product of two 40 bits, so an ``int64`` sum holds eight million points exactly;
+# a step, a millionth of the radius, is far below the rounding of the positions themselves.
+PLANE_OFFSET_STEPS = wp.float32(1048576.0)
+
+
+@wp.func
+def plane_offset(offset: wp.vec3, scale: wp.float32) -> wp.vec3l:
+    # A neighbour's offset from the ball's centre in whole steps.
+    return wp.vec3l(
+        wp.int64(wp.int32(wp.round(offset[0] * scale))),
+        wp.int64(wp.int32(wp.round(offset[1] * scale))),
+        wp.int64(wp.int32(wp.round(offset[2] * scale))),
+    )
+
+
+@wp.func
+def add_plane_offset(
+    offset: wp.vec3, scale: wp.float32, first: wp.vec3l, squares: wp.vec3l, products: wp.vec3l
+) -> tuple[wp.vec3l, wp.vec3l, wp.vec3l]:
+    # ``plane_outlier_distance``'s sums with one neighbour's offset added.
+    o = plane_offset(offset, scale)
+    return (
+        first + o,
+        squares + wp.cw_mul(o, o),
+        products + wp.vec3l(o[0] * o[1], o[0] * o[2], o[1] * o[2]),
+    )
+
+
+@wp.func
+def plane_outlier_distance(
+    q: wp.vec3,
+    count: wp.int32,
+    first: wp.vec3l,
+    squares: wp.vec3l,
+    products: wp.vec3l,
+    scale: wp.float32,
+) -> wp.float32:
+    # Signed distance of ``q`` to the least-squares plane of ``count`` points from the sums of
+    # their ``plane_offset``s from ``q``, of the squares and of the products ``xy``, ``xz``,
+    # ``yz``; ``0`` with fewer than three. The plane is the centred covariance's
+    # smallest-eigenvalue eigenvector through the centroid (``smallest_eigenvector_closed_form``),
+    # narrowed to ``float32`` with its offset before the distance is formed, as the reference
+    # forms it.
+    distance = wp.float32(0.0)
+    if count >= 3:
+        step = wp.float64(1.0) / wp.float64(scale)
+        weight = wp.float64(1.0) / wp.float64(count)
+        mean = weight * step * wp.vec3d(first)
+        area = weight * step * step
+        xx = area * wp.float64(squares[0]) - mean[0] * mean[0]
+        yy = area * wp.float64(squares[1]) - mean[1] * mean[1]
+        zz = area * wp.float64(squares[2]) - mean[2] * mean[2]
+        xy = area * wp.float64(products[0]) - mean[0] * mean[1]
+        xz = area * wp.float64(products[1]) - mean[0] * mean[2]
+        yz = area * wp.float64(products[2]) - mean[1] * mean[2]
+        normal = smallest_eigenvector_closed_form(wp.mat33d(xx, xy, xz, xy, yy, yz, xz, yz, zz))
+        offset = wp.float32(wp.dot(normal, wp.vec3d(q) + mean))
+        distance = wp.dot(wp.vec3(normal), q) - offset
+    return distance
+
+
+@wp.func
+def ball_plane_moments(
+    points: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    i: wp.int32,
+    radius: wp.float32,
+    scale: wp.float32,
+) -> tuple[wp.int32, wp.vec3l, wp.vec3l, wp.vec3l]:
+    # ``plane_outlier_distance``'s count and sums over the other points in point ``i``'s ball.
+    q = points[i]
+    count = wp.int32(0)
+    first = wp.vec3l()
+    squares = wp.vec3l()
+    products = wp.vec3l()
+    query = wp.hash_grid_query(grid_id, q, radius)
+    j = wp.int32(0)
+    while wp.hash_grid_query_next(query, j):
+        offset = points[j] - q
+        if j != i and in_ball(offset, radius):
+            count += 1
+            first, squares, products = add_plane_offset(offset, scale, first, squares, products)
+    return count, first, squares, products
+
+
 @wp.kernel
 def plane_outlier_flags(
     points: wp.array[wp.vec3],
@@ -2020,32 +2142,54 @@ def plane_outlier_flags(
     out_mask: wp.array[wp.bool],
 ) -> None:
     # A point is a plane outlier when its signed distance to the least-squares plane of the
-    # *other* points in its ball exceeds ``height`` (its magnitude does, unless ``one_sided``);
-    # the distance is ``0`` with fewer than three of them. The moments are summed in ``float64``
-    # and the plane is the centred covariance's smallest-eigenvalue eigenvector through the centroid
-    # (``smallest_eigenvector_closed_form``), narrowed to ``float32`` with its offset before the
-    # distance is formed, as the reference forms it.
+    # *other* points in its ball (``plane_outlier_distance``) exceeds ``height`` (its magnitude
+    # does, unless ``one_sided``).
     i = wp.int32(wp.tid())
-    q = points[i]
-    count = wp.int32(0)
-    first = wp.vec3d()
-    second = wp.mat33d()
-    query = wp.hash_grid_query(grid_id, q, radius)
-    j = wp.int32(0)
-    while wp.hash_grid_query_next(query, j):
-        if j != i and in_ball(points[j] - q, radius):
-            p = wp.vec3d(points[j])
-            count += 1
-            first += p
-            second += wp.outer(p, p)
-    distance = wp.float32(0.0)
-    if count >= 3:
-        weight = wp.float64(1.0) / wp.float64(count)
-        centroid = weight * first
-        normal = smallest_eigenvector_closed_form(second - weight * wp.outer(first, first))
-        offset = wp.float32(wp.dot(normal, centroid))
-        distance = wp.dot(wp.vec3(normal), q) - offset
+    scale = PLANE_OFFSET_STEPS / radius
+    count, first, squares, products = ball_plane_moments(points, grid_id, i, radius, scale)
+    distance = plane_outlier_distance(points[i], count, first, squares, products, scale)
     out_mask[i] = wp.where(one_sided != 0, distance, wp.abs(distance)) > height
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def plane_outlier_flags_together(
+    points: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    height: wp.float32,
+    one_sided: wp.int32,
+    order: wp.array[wp.int32],
+    out_mask: wp.array[wp.bool],
+) -> None:
+    # ``plane_outlier_flags``, the balls of a warp's points together
+    # (``neighbors.warp_ball_box``): the same integer sums, so the same mask.
+    lane, asks, i = warp_ball_item(wp.int32(wp.tid()), points.shape[0], order)
+    q = points[i]
+    scale = PLANE_OFFSET_STEPS / radius
+    box = warp_ball_box(grid_id, q, radius, asks)
+    count = wp.int32(0)
+    first = wp.vec3l()
+    squares = wp.vec3l()
+    products = wp.vec3l()
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
+            for t in range(held):
+                p, j = shared_ball_point(t)
+                offset = p - q
+                if j != i and in_ball(offset, radius):
+                    count += 1
+                    first, squares, products = add_plane_offset(
+                        offset, scale, first, squares, products
+                    )
+            sync_block()
+    elif asks:
+        count, first, squares, products = ball_plane_moments(points, grid_id, i, radius, scale)
+    if asks:
+        distance = plane_outlier_distance(q, count, first, squares, products, scale)
+        out_mask[i] = wp.where(one_sided != 0, distance, wp.abs(distance)) > height
 
 
 @wp.func
@@ -2060,6 +2204,25 @@ def normal_outlier_angle(normal: wp.vec3, total: wp.vec3) -> wp.float32:
     return angle
 
 
+@wp.func
+def ball_normal_sum(
+    points: wp.array[wp.vec3],
+    normals: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    i: wp.int32,
+    radius: wp.float32,
+) -> wp.vec3:
+    # The sum of the normals of the other points in point ``i``'s ball.
+    q = points[i]
+    total = wp.vec3()
+    query = wp.hash_grid_query(grid_id, q, radius)
+    j = wp.int32(0)
+    while wp.hash_grid_query_next(query, j):
+        if j != i and in_ball(points[j] - q, radius):
+            total += normals[j]
+    return total
+
+
 @wp.kernel
 def normal_outlier_flags(
     points: wp.array[wp.vec3],
@@ -2071,16 +2234,43 @@ def normal_outlier_flags(
 ) -> None:
     # A point is a normal outlier when ``normal_outlier_angle`` of its normal against the *other*
     # points' normals in its ball exceeds ``max_angle``. ``normal_outlier_flags_tiled`` is the same
-    # test with the ball's cells walked by a block's lanes, for few points.
+    # test with the ball's cells walked by a block's lanes, for few points, and
+    # ``normal_outlier_flags_together`` with a warp's balls gathered at once, for many.
     i = wp.int32(wp.tid())
-    q = points[i]
-    total = wp.vec3()
-    query = wp.hash_grid_query(grid_id, q, radius)
-    j = wp.int32(0)
-    while wp.hash_grid_query_next(query, j):
-        if j != i and in_ball(points[j] - q, radius):
-            total += normals[j]
+    total = ball_normal_sum(points, normals, grid_id, i, radius)
     out_mask[i] = normal_outlier_angle(normals[i], total) > max_angle
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def normal_outlier_flags_together(
+    points: wp.array[wp.vec3],
+    normals: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    max_angle: wp.float32,
+    order: wp.array[wp.int32],
+    out_mask: wp.array[wp.bool],
+) -> None:
+    # ``normal_outlier_flags``, the balls of a warp's points together
+    # (``neighbors.warp_ball_box``): the same normals in the same order, so the same mask.
+    lane, asks, i = warp_ball_item(wp.int32(wp.tid()), points.shape[0], order)
+    q = points[i]
+    box = warp_ball_box(grid_id, q, radius, asks)
+    total = wp.vec3()
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
+            for t in range(held):
+                p, j = shared_ball_point(t)
+                if j != i and in_ball(p - q, radius):
+                    total += normals[j]
+            sync_block()
+    elif asks:
+        total = ball_normal_sum(points, normals, grid_id, i, radius)
+    if asks:
+        out_mask[i] = normal_outlier_angle(normals[i], total) > max_angle
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -2802,6 +2992,12 @@ _declare_map_kernels()
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(__name__, (TILE_1D, FARTHEST_BLOCK_MID, FARTHEST_BLOCK_LARGE))
+    for kernel in (
+        radius_outlier_flags_together,
+        plane_outlier_flags_together,
+        normal_outlier_flags_together,
+    ):
+        declare_block_dims(kernel, (WARP_BALL_BLOCK_DIM,))
 
 
 _declare_block_dims()

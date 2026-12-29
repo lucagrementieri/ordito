@@ -24,6 +24,7 @@ from ordito.kernels.reduce import (
     thread_fence,
     warp_ballot,
     warp_broadcast,
+    warp_broadcast_vec3,
     warp_inclusive_sum,
     warp_lane_rank,
     warp_min_vec3,
@@ -576,6 +577,13 @@ def warp_grid_point(
 
 
 @wp.func
+def box_holds_near(lower: wp.vec3, upper: wp.vec3, reach_sq: wp.float32, p: wp.vec3) -> wp.bool:
+    # Whether ``p`` lies within the squared distance ``reach_sq`` of the box ``lower`` .. ``upper``.
+    gap = wp.max(wp.max(lower - p, p - upper), wp.vec3(0.0))
+    return wp.length_sq(gap) <= reach_sq
+
+
+@wp.func
 def warp_gather_box(
     lane: wp.int32,
     grid_id: wp.uint64,
@@ -593,6 +601,10 @@ def warp_gather_box(
     # each, for a warp that reads a neighbourhood once and tests it in shared memory. Returns how
     # many there are, or, once they pass ``capacity``, some count past it with only the slots below
     # ``capacity`` stored. Every lane of a one-warp block calls it, and may read the store after it.
+    # ``warp_ball_fill`` is the gather a buffer at a time, for a fold that keeps no point. The two
+    # write the step out rather than share a ``@wp.func`` of it: with one, the kernels of
+    # ``ball_pivoting`` that take a ``@wp.struct`` are compiled to read it at a wrong address (CUDA
+    # error 700), though their own code does not change.
     cells = counts[0] * counts[1] * counts[2]
     held = wp.int32(0)
     base = wp.int32(0)
@@ -606,8 +618,7 @@ def warp_gather_box(
             p = wp.vec3(0.0)
             if j >= 0:
                 p = points[j]
-                gap = wp.max(wp.max(lower - p, p - upper), wp.vec3(0.0))
-                near = wp.length_sq(gap) <= reach_sq
+                near = box_holds_near(lower, upper, reach_sq, p)
             lanes = warp_ballot(-1, wp.int32(near))
             slot = held + warp_lane_rank(lanes)
             if near and slot < capacity:
@@ -617,6 +628,159 @@ def warp_gather_box(
         base += wp.block_dim()
     sync_block()
     return held
+
+
+# The balls of a warp's queries, answered from one walk of the grid. A query's own walk reads the
+# bounds of its 27 cells and then every point of them through the grid's index, dependent loads all,
+# and its neighbours in the warp read nearly the same ones. So the 32 queries of a warp, neighbours
+# in a search order, walk the cells around their common box once: the points within the radius of
+# the box fill a small buffer in shared memory (``warp_ball_fill``), every lane tests every point
+# of it in lockstep, and the buffer is filled again until the box is walked. Nothing is kept, so
+# no neighbourhood is too large, and the points a query accepts are its own walk's exactly
+# (``in_ball``), in its order too: the box is walked x fastest as each query's own cells are, so
+# a ``float32`` sum is the walk's to the bit (unless the cells are so fine that the box wraps the
+# grid). A warp whose queries lie far apart for their radius
+# (``WARP_BALL_SPREAD``) takes the walks.
+#
+# A fold launches at ``WARP_BALL_BLOCK_DIM`` threads a block over whole warps, in a module of its
+# own, and reads:
+#
+#     lane, asks, tid = warp_ball_item(wp.int32(wp.tid()), queries.shape[0], order)
+#     box = warp_ball_box(grid_id, q, radius, asks)
+#     if box.together:
+#         base, head = wp.int32(0), wp.int32(0)
+#         while base < box.cells:
+#             held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
+#             for t in range(held):  # each point ``shared_ball_point(t)``
+#                 ...
+#             sync_block()
+#     else:
+#         ...the query's own walk
+#
+# CUDA self queries, the count's launch, a walk a query -> together, less the order (0.12 ms, 1.1
+# on ``lucy``): ``lucy`` at 1.5 / 3 / 8 point spacings 11.9 -> 3.2, 17.2 -> 3.0 and 52 -> 6.9 ms,
+# ``dragon`` 0.42 -> 0.18, 0.64 -> 0.17 and 1.96 -> 0.46, a 1 M uniform cube 1.46 -> 0.23, 7.9 ->
+# 0.51 and 129 -> 3.7. In the cloud's own order it is par with the walks. Buffers of 128 and 256
+# points were up to 1.2x slower, 512 up to 1.8x: fewer blocks fit an SM.
+WARP_BALL_BLOCK_DIM = 32
+WARP_BALL_POINTS = 64
+# Largest side of a warp's box, in radii. At 5 ``lucy`` took 6.0 ms at 1.5 spacings against 3.2;
+# at 12 one query to 64 points of the cube lost 0.14-0.3 ms to the walks, at 10 up to 0.2, at 6
+# nothing.
+WARP_BALL_SPREAD = wp.float32(10.0)
+
+
+@wp.struct
+class WarpBallBox:
+    """The grid cells around a warp's queries (``warp_ball_box``)."""
+
+    together: wp.bool
+    lower: wp.vec3
+    upper: wp.vec3
+    reach_sq: wp.float32
+    first: wp.vec3i
+    counts: wp.vec3i
+    cells: wp.int32
+
+
+@wp.func_native(f"""
+#if defined(__CUDA_ARCH__)
+__shared__ float held[{WARP_BALL_POINTS} * 4];
+if (op == 0) {{
+    held[4 * at] = p[0];
+    held[4 * at + 1] = p[1];
+    held[4 * at + 2] = p[2];
+    held[4 * at + 3] = __int_as_float(j);
+    return wp::vec4();
+}}
+return wp::vec4(held[4 * at], held[4 * at + 1], held[4 * at + 2], held[4 * at + 3]);
+#endif
+return wp::vec4();
+""")
+def shared_ball_buffer(op: wp.int32, at: wp.int32, j: wp.int32, p: wp.vec3) -> wp.vec4: ...
+
+
+@wp.func
+def shared_ball_store(at: wp.int32, j: wp.int32, p: wp.vec3) -> None:
+    shared_ball_buffer(0, at, j, p)
+
+
+@wp.func
+def shared_ball_point(at: wp.int32) -> tuple[wp.vec3, wp.int32]:
+    # The position and the index of the buffer's point ``at``.
+    point = shared_ball_buffer(1, at, 0, wp.vec3(0.0))
+    return wp.vec3(point[0], point[1], point[2]), wp.cast(point[3], wp.int32)
+
+
+@wp.func
+def warp_ball_item(
+    thread: wp.int32, m: wp.int32, order: wp.array[wp.int32]
+) -> tuple[wp.int32, wp.bool, wp.int32]:
+    # The thread's lane, whether it has a query of the ``m`` (the lanes past the last only help
+    # gather) and which, the last one where it has none.
+    asks = thread < m
+    return thread % WARP_BALL_BLOCK_DIM, asks, ordered_item(order, wp.min(thread, m - 1))
+
+
+@wp.func
+def warp_ball_box(grid_id: wp.uint64, q: wp.vec3, radius: wp.float32, asks: wp.bool) -> WarpBallBox:
+    # The cells within ``radius`` of the box of the warp's queries ``q``, over the lanes that ask.
+    # ``together`` is false for a warp to be walked a query a lane (a box too wide, or not finite).
+    box = WarpBallBox()
+    box.lower = warp_min_vec3(q, asks)
+    box.upper = -warp_min_vec3(-q, asks)
+    side = wp.max(box.upper - box.lower)
+    box.together = side >= 0.0 and side <= WARP_BALL_SPREAD * radius
+    # A hair past the radius, so that no rounding drops a point at it.
+    reach = radius * wp.float32(1.00001)
+    box.reach_sq = reach * reach
+    x = hash_grid_span_axis(grid_id, box.lower[0] - reach, box.upper[0] + reach, 0)
+    y = hash_grid_span_axis(grid_id, box.lower[1] - reach, box.upper[1] + reach, 1)
+    z = hash_grid_span_axis(grid_id, box.lower[2] - reach, box.upper[2] + reach, 2)
+    box.first = wp.vec3i(x[0], y[0], z[0])
+    box.counts = wp.vec3i(x[1], y[1], z[1])
+    box.cells = x[1] * y[1] * z[1]
+    return box
+
+
+@wp.func
+def warp_ball_fill(
+    lane: wp.int32,
+    grid_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    box: WarpBallBox,
+    first_cell: wp.int32,
+    first_candidate: wp.int32,
+) -> tuple[wp.int32, wp.int32, wp.int32]:
+    # Fill the shared buffer with the next points of ``box``, from where the last fill stopped
+    # (``0, 0`` at first), and return how many it holds and where this one did: the first cell of
+    # its chunk, ``box.cells`` or more once all are read, and the next candidate in it. Every lane
+    # calls it, and may read the buffer after it.
+    base = wp.int32(first_cell)
+    head = wp.int32(first_candidate)
+    held = wp.int32(0)
+    room = WARP_BALL_POINTS - wp.block_dim()
+    while base < box.cells and held <= room:
+        span = hash_grid_box_span(grid_id, box.first, box.counts, base + lane)
+        through, total = warp_grid_chunk(span)
+        while head < total and held <= room:
+            j = warp_grid_point(grid_id, span, through, total, head + lane)
+            near = wp.bool(False)
+            p = wp.vec3(0.0)
+            if j >= 0:
+                p = points[j]
+                near = box_holds_near(box.lower, box.upper, box.reach_sq, p)
+            lanes = warp_ballot(-1, wp.int32(near))
+            slot = held + warp_lane_rank(lanes)
+            if near and slot < WARP_BALL_POINTS:
+                shared_ball_store(slot, j, p)
+            held += popcount32(wp.uint32(lanes))
+            head += wp.block_dim()
+        if head >= total:
+            base += wp.block_dim()
+            head = 0
+    sync_block()
+    return held, base, head
 
 
 @wp.func
@@ -782,17 +946,55 @@ BALL_TERM_OFFSET = wp.int32(1)
 
 @wp.func
 def ball_term(
+    offset: wp.vec3, j: wp.int32, term: wp.int32, values: wp.array[wp.float32], direction: wp.vec3
+) -> wp.float32:
+    # Neighbour ``j``'s contribution to ``query_ball_sum`` (``BALL_TERM_*``), ``offset`` from the
+    # query.
+    if term == BALL_TERM_VALUES:
+        return values[j]
+    return wp.dot(offset, direction)
+
+
+@wp.func
+def ball_sum_in_radius(
     points: wp.array[wp.vec3],
+    accel: wp.int32,
+    accel_id: wp.uint64,
     q: wp.vec3,
-    j: wp.int32,
+    radius: wp.float32,
     term: wp.int32,
     values: wp.array[wp.float32],
     direction: wp.vec3,
-) -> wp.float32:
-    # Neighbour ``j``'s contribution to ``query_ball_sum`` (``BALL_TERM_*``).
-    if term == BALL_TERM_VALUES:
-        return values[j]
-    return wp.dot(points[j] - q, direction)
+) -> tuple[wp.float32, wp.int32]:
+    # ``ball_count_in_radius``'s walk, summing ``ball_term`` over the neighbours it counts, so the
+    # count is ``query_ball_count``'s exactly and no pair is stored. It differs from that walk only
+    # in carrying the sum, which the BVH branch takes from the sphere walk itself (no narrow
+    # phase, for the reasons written there).
+    total = wp.float32(0.0)
+    c = wp.int32(0)
+    j = wp.int32(0)
+    if accel == ACCEL_HASHGRID:
+        query = wp.hash_grid_query(accel_id, q, radius)
+        while wp.hash_grid_query_next(query, j):
+            offset = points[j] - q
+            if in_ball(offset, radius):
+                total += ball_term(offset, j, term, values, direction)
+                c = c + 1
+    else:
+        query_sphere = wp.bvh_query_sphere(accel_id, q, radius)
+        while wp.bvh_query_next(query_sphere, j):
+            total += ball_term(points[j] - q, j, term, values, direction)
+            c = c + 1
+    return total, c
+
+
+@wp.func
+def ball_term_direction(term: wp.int32, directions: wp.array[wp.vec3], tid: wp.int32) -> wp.vec3:
+    # Query ``tid``'s direction, read only by the term that has one.
+    direction = wp.vec3()
+    if term == BALL_TERM_OFFSET:
+        direction = directions[tid]
+    return direction
 
 
 @wp.kernel
@@ -808,32 +1010,93 @@ def query_ball_sum(
     out_sums: wp.array[wp.float32],
     out_neighbor_counts: wp.array[wp.int32],
 ) -> None:
-    # ``ball_count_in_radius``'s walk, summing ``ball_term`` over the neighbours it counts, so the
-    # count is ``query_ball_count``'s exactly and no pair is stored. It differs from that walk only
-    # in carrying the sum, which the BVH branch takes from the sphere walk itself (no narrow
-    # phase, for the reasons written there). A thread a query adds in the walk's order, so a sum
-    # repeats bit for bit over one accelerator; the two backends add in different orders.
+    # A thread a query adds in the walk's order, so a sum repeats bit for bit over one accelerator;
+    # the two backends add in different orders.
     tid = wp.int32(wp.tid())
-    q = queries[tid]
-    direction = wp.vec3()
-    if term == BALL_TERM_OFFSET:
-        direction = directions[tid]
-    total = wp.float32(0.0)
-    c = wp.int32(0)
-    j = wp.int32(0)
-    if accel == ACCEL_HASHGRID:
-        query = wp.hash_grid_query(accel_id, q, radius)
-        while wp.hash_grid_query_next(query, j):
-            if in_ball(points[j] - q, radius):
-                total += ball_term(points, q, j, term, values, direction)
-                c = c + 1
-    else:
-        query_sphere = wp.bvh_query_sphere(accel_id, q, radius)
-        while wp.bvh_query_next(query_sphere, j):
-            total += ball_term(points, q, j, term, values, direction)
-            c = c + 1
+    total, c = ball_sum_in_radius(
+        points,
+        accel,
+        accel_id,
+        queries[tid],
+        radius,
+        term,
+        values,
+        ball_term_direction(term, directions, tid),
+    )
     out_sums[tid] = total
     out_neighbor_counts[tid] = c
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def query_ball_count_together(
+    points: wp.array[wp.vec3],
+    queries: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    order: wp.array[wp.int32],
+    out_neighbor_counts: wp.array[wp.int32],
+) -> None:
+    # ``query_ball_count`` over a hash grid, the balls of a warp's queries together
+    # (``warp_ball_box``); the counts are the one-query walk's exactly.
+    lane, asks, tid = warp_ball_item(wp.int32(wp.tid()), queries.shape[0], order)
+    q = queries[tid]
+    box = warp_ball_box(grid_id, q, radius, asks)
+    c = wp.int32(0)
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
+            for t in range(held):
+                p, _ = shared_ball_point(t)
+                c += wp.where(in_ball(p - q, radius), 1, 0)
+            sync_block()
+    elif asks:
+        c = ball_count_in_radius(points, ACCEL_HASHGRID, grid_id, q, radius)
+    if asks:
+        out_neighbor_counts[tid] = c
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def query_ball_sum_together(
+    points: wp.array[wp.vec3],
+    queries: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    term: wp.int32,
+    values: wp.array[wp.float32],
+    directions: wp.array[wp.vec3],
+    order: wp.array[wp.int32],
+    out_sums: wp.array[wp.float32],
+    out_neighbor_counts: wp.array[wp.int32],
+) -> None:
+    # ``query_ball_sum`` over a hash grid, the balls of a warp's queries together
+    # (``warp_ball_box``): the same neighbours in the same order.
+    lane, asks, tid = warp_ball_item(wp.int32(wp.tid()), queries.shape[0], order)
+    q = queries[tid]
+    direction = ball_term_direction(term, directions, tid)
+    box = warp_ball_box(grid_id, q, radius, asks)
+    total = wp.float32(0.0)
+    c = wp.int32(0)
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
+            for t in range(held):
+                p, j = shared_ball_point(t)
+                offset = p - q
+                if in_ball(offset, radius):
+                    total += ball_term(offset, j, term, values, direction)
+                    c += 1
+            sync_block()
+    elif asks:
+        total, c = ball_sum_in_radius(
+            points, ACCEL_HASHGRID, grid_id, q, radius, term, values, direction
+        )
+    if asks:
+        out_sums[tid] = total
+        out_neighbor_counts[tid] = c
 
 
 @wp.func
@@ -892,6 +1155,51 @@ def query_ball_neighbors(
     ball_collect(
         points, accel, accel_id, queries[tid], radius, offsets[tid], out_indices, out_distances
     )
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def query_ball_neighbors_together(
+    points: wp.array[wp.vec3],
+    queries: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    offsets: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    out_indices: wp.array[wp.int32],
+    out_distances: wp.array[wp.float32],
+) -> None:
+    # ``query_ball_neighbors`` over a hash grid, the balls of a warp's queries together
+    # (``warp_ball_box``): the same rows.
+    lane, asks, tid = warp_ball_item(wp.int32(wp.tid()), queries.shape[0], order)
+    q = queries[tid]
+    slot = wp.where(asks, offsets[tid], -1)
+    box = warp_ball_box(grid_id, q, radius, asks)
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
+            for owner in range(WARP_BALL_BLOCK_DIM):
+                # The warp writes one query's row at a time: its lanes' stores then share a cache
+                # line, where a lane writing its own row a neighbour a step takes one each.
+                center = warp_broadcast_vec3(-1, q, owner)
+                start = warp_broadcast(-1, slot, owner)
+                if start < 0:
+                    continue
+                for t in range(lane, WARP_BALL_POINTS, WARP_BALL_BLOCK_DIM):
+                    p, j = shared_ball_point(t)
+                    offset = p - center
+                    lanes = warp_ballot(-1, wp.int32(t < held and in_ball(offset, radius)))
+                    if (lanes >> lane) & 1 != 0:
+                        rank = start + warp_lane_rank(lanes)
+                        out_indices[rank] = j
+                        out_distances[rank] = wp.length(offset)
+                    start += popcount32(wp.uint32(lanes))
+                if lane == owner:
+                    slot = start
+            sync_block()
+    elif asks:
+        ball_collect(points, ACCEL_HASHGRID, grid_id, q, radius, slot, out_indices, out_distances)
 
 
 @wp.func
@@ -2882,6 +3190,12 @@ def _declare_block_dims() -> None:
     for kernel in _SHARED_NEAREST_ROW_KERNELS.values():
         declare_block_dims(kernel, (SHARED_NEAREST_BLOCK_DIM,))
     declare_block_dims(query_ball_count_tiled, (TILED_BALL_WALK_BLOCK_DIM,))
+    for kernel in (
+        query_ball_count_together,
+        query_ball_sum_together,
+        query_ball_neighbors_together,
+    ):
+        declare_block_dims(kernel, (WARP_BALL_BLOCK_DIM,))
     declare_block_dims(query_geodesic_ball_collect_patches, (kernel_bfs.PATCH_SOURCES,))
     declare_block_dims(query_certified_balls, (kernel_bfs.CERTIFIED_SOURCES,))
     declare_block_dims(query_nearest_via_bvh, (DESCENT_WIDE_BLOCK_DIM,))

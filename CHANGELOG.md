@@ -22,6 +22,14 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- Ball queries over a hash grid take a twentieth to nine tenths of the time on a CUDA device from
+  65 536 queries, least where the balls hold the most points, with the same answers:
+  `neighbors.query_ball_count`, `query_ball_sum`, `query_ball` and `query_ball_with_offsets`, and
+  over them `points.radius_outlier_mask`, `cluster_outlier_mask` and `normal_outlier_mask`,
+  `clustering.dbscan`, `curvature.discrete_gaussian_curvature` and
+  `interpolation.interpolate_from_points` within a radius.
+- `points.plane_outlier_mask` takes a seventh to four fifths of the time on a CUDA device. A point
+  at the threshold may be flagged otherwise than before, by rounding.
 - `neighbors.query_nearest` takes a third to nine tenths of the time on a CUDA device for more than
   a dozen neighbours of tens of thousands of points, least for the most neighbours, with the same
   distances; so do the point-cloud functions over such a table (`points.point_covariances`,

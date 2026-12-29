@@ -30,7 +30,7 @@ import ordito.points as od
 import ordito.repair as od_repair
 import ordito.typing as odt
 from ordito.kernels import points as kernel_points
-from tests.comparisons import assert_same_up_to_sign, lexsort_rows
+from tests.comparisons import assert_same_up_to_sign, by_warps_and_by_walks, lexsort_rows
 from tests.conftest import CLOSED_MESHES, MESHES
 from tests.conversions import (
     meshlib_bitset_to_numpy,
@@ -2018,6 +2018,40 @@ def test_normal_outlier_mask_matches_meshlib(device: str, min_angle: float) -> N
     grid_wp = od_neighbors.hashgrid_from_points(points_wp, 0.1)
     gridded_wp = od.normal_outlier_mask(points_wp, normals_wp, 0.1, min_angle, grid=grid_wp)
     assert np.array_equal(gridded_wp.numpy(), outlier_ml)
+
+
+@pytest.mark.parametrize("function", ["radius", "cluster", "plane", "normal"])
+@pytest.mark.parametrize("radius", [0.02, 0.06])
+def test_ball_outlier_masks_by_warps(
+    device: str, function: str, radius: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: the masks read off a warp's balls together are the walks' exactly.
+
+    The walks are the MeshLib and Open3D comparisons' above, whose clouds are too small for the
+    warps. The cloud is a noisy cylinder with a dense clump, a sparse half and strays, so balls
+    hold from one point to hundreds; every mask flags some points and spares some.
+    """
+    rng = np.random.default_rng(5)
+    n = 9_001
+    angle = rng.uniform(0.0, 2.0 * np.pi, n)
+    height = np.where(rng.random(n) < 0.8, rng.uniform(0.0, 0.7, n), rng.uniform(0.7, 4.0, n))
+    normals_np = np.stack([np.cos(angle), np.sin(angle), np.zeros(n)], axis=1)
+    points_np = 0.4 * normals_np + np.stack([np.zeros(n), np.zeros(n), height], axis=1)
+    points_np[:600] = rng.normal([0.4, 0.0, 0.3], 0.01, size=(600, 3))
+    points_np += rng.normal(scale=0.004, size=points_np.shape)
+    normals_np += rng.normal(scale=0.3, size=normals_np.shape)
+    points = points_to_warp(points_np.astype(np.float32), device)
+    normals = points_to_warp(normals_np.astype(np.float32), device)
+    calls: dict[str, Callable[[], wp.array[wp.bool]]] = {
+        "radius": lambda: od.radius_outlier_mask(points, radius, 6),
+        "cluster": lambda: od.cluster_outlier_mask(points, radius, 2),
+        "plane": lambda: od.plane_outlier_mask(points, radius, 0.003),
+        "normal": lambda: od.normal_outlier_mask(points, normals, radius, 0.5),
+    }
+    by_warps_np, by_walks_np = by_warps_and_by_walks(monkeypatch, calls[function])
+    assert np.array_equal(by_warps_np, by_walks_np)
+    assert 0 < by_walks_np.sum() < n
 
 
 @pytest.mark.parametrize(

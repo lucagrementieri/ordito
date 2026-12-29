@@ -4,6 +4,7 @@ import warp as wp
 
 from ordito.kernels.array import (
     OverloadTable,
+    declare_block_dims,
     declare_map_signatures,
     divide_if_positive,
     map_probe,
@@ -12,9 +13,18 @@ from ordito.kernels.array import (
     trilinear_weight,
     walk_item,
 )
-from ordito.kernels.neighbors import ball_cell_box, ball_cell_probe, in_ball
+from ordito.kernels.neighbors import (
+    WARP_BALL_BLOCK_DIM,
+    ball_cell_box,
+    ball_cell_probe,
+    in_ball,
+    shared_ball_point,
+    warp_ball_box,
+    warp_ball_fill,
+    warp_ball_item,
+)
 from ordito.kernels.proximity import closest_point_query, query_point
-from ordito.kernels.reduce import GroupSumPass, group_sum_value, peer_counted_add
+from ordito.kernels.reduce import GroupSumPass, group_sum_value, peer_counted_add, sync_block
 from ordito.kernels.triangles import face_vertices, point_barycentric
 
 wp.set_module_options({"enable_backward": False})
@@ -658,6 +668,32 @@ def interpolate_from_points_nearest(
     write_gaussian_mean(source_values, q, accumulated, total, coincident, out_values)
 
 
+@wp.func
+def ball_gaussian_sums(
+    source_points: wp.array[wp.vec3],
+    source_values: wp.array[Any],
+    p: wp.vec3,
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    inverse_scale: wp.float32,
+    zero: Any,
+) -> tuple[Any, wp.float32, wp.int32]:
+    # ``accumulate_gaussian_neighbor`` over every source in the ball about ``p``, from ``zero``, a
+    # zero of the field's own dtype.
+    accumulated = zero
+    total = wp.float32(0.0)
+    coincident = wp.int32(-1)
+    j = wp.int32(0)
+    query = wp.hash_grid_query(grid_id, p, radius)
+    while wp.hash_grid_query_next(query, j):
+        offset = source_points[j] - p
+        if in_ball(offset, radius):
+            accumulated, total, coincident = accumulate_gaussian_neighbor(
+                source_values, j, wp.length(offset), inverse_scale, accumulated, total, coincident
+            )
+    return accumulated, total, coincident
+
+
 @wp.kernel
 def interpolate_from_points_in_ball(
     source_points: wp.array[wp.vec3],
@@ -674,21 +710,67 @@ def interpolate_from_points_in_ball(
     # neighbours, in exactly the order, that CSR would have listed -- with no count pass, scan,
     # readback or two neighbour-sized buffers in between. What still differs is the body: the
     # collect writes each neighbour out, this folds it in. ``interpolate_from_points_in_ball_tiled``
-    # is the same mean with the ball's cells walked by a block's lanes, for few queries.
+    # is the same mean with the ball's cells walked by a block's lanes, for few queries, and
+    # ``interpolate_from_points_in_ball_together`` with a warp's balls gathered at once, for many.
     q = wp.int32(wp.tid())
-    p = query_points[q]
+    accumulated, total, coincident = ball_gaussian_sums(
+        source_points,
+        source_values,
+        query_points[q],
+        grid_id,
+        radius,
+        inverse_scale,
+        source_values[0] * wp.float32(0.0),
+    )
+    write_gaussian_mean(source_values, q, accumulated, total, coincident, out_values)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def interpolate_from_points_in_ball_together(
+    source_points: wp.array[wp.vec3],
+    source_values: wp.array[Any],
+    query_points: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    inverse_scale: wp.float32,
+    order: wp.array[wp.int32],
+    out_values: wp.array[Any],
+) -> None:
+    # ``interpolate_from_points_in_ball``, the balls of a warp's queries together
+    # (``neighbors.warp_ball_box``): the same sources in the same order.
+    lane, asks, i = warp_ball_item(wp.int32(wp.tid()), query_points.shape[0], order)
+    q = query_points[i]
+    box = warp_ball_box(grid_id, q, radius, asks)
+    # A zero of the field's own dtype, which a generic kernel cannot spell any other way.
+    zero = source_values[0] * wp.float32(0.0)
     accumulated = source_values[0] * wp.float32(0.0)
     total = wp.float32(0.0)
     coincident = wp.int32(-1)
-    j = wp.int32(0)
-    query = wp.hash_grid_query(grid_id, p, radius)
-    while wp.hash_grid_query_next(query, j):
-        offset = source_points[j] - p
-        if in_ball(offset, radius):
-            accumulated, total, coincident = accumulate_gaussian_neighbor(
-                source_values, j, wp.length(offset), inverse_scale, accumulated, total, coincident
-            )
-    write_gaussian_mean(source_values, q, accumulated, total, coincident, out_values)
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, source_points, box, base, head)
+            for t in range(held):
+                p, j = shared_ball_point(t)
+                offset = p - q
+                if in_ball(offset, radius):
+                    accumulated, total, coincident = accumulate_gaussian_neighbor(
+                        source_values,
+                        j,
+                        wp.length(offset),
+                        inverse_scale,
+                        accumulated,
+                        total,
+                        coincident,
+                    )
+            sync_block()
+    elif asks:
+        accumulated, total, coincident = ball_gaussian_sums(
+            source_points, source_values, q, grid_id, radius, inverse_scale, zero
+        )
+    if asks:
+        write_gaussian_mean(source_values, i, accumulated, total, coincident, out_values)
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -836,6 +918,7 @@ TRANSFER_ONTO_VERTICES: OverloadTable
 INTERPOLATE_FROM_POINTS_NEAREST: OverloadTable
 INTERPOLATE_FROM_POINTS_IN_BALL: OverloadTable
 INTERPOLATE_FROM_POINTS_IN_BALL_TILED: OverloadTable
+INTERPOLATE_FROM_POINTS_IN_BALL_TOGETHER: OverloadTable
 
 
 def _register_overloads() -> None:
@@ -843,6 +926,7 @@ def _register_overloads() -> None:
     global APPLY_TRANSFER_OPERATOR, GATHER_OR_ZERO, INTERPOLATE_BARYCENTRIC, SAMPLE_GRID_TRILINEAR
     global TRANSFER_ONTO_VERTICES, INTERPOLATE_FROM_POINTS_NEAREST, INTERPOLATE_FROM_POINTS_IN_BALL
     global INTERPOLATE_FROM_POINTS_IN_BALL_TILED, AVERAGE_ONTO_FACES, VECTOR_MEANS_OF_SUMS
+    global INTERPOLATE_FROM_POINTS_IN_BALL_TOGETHER
     AVERAGE_ONTO_FACES = OverloadTable(
         average_onto_faces,
         {d: [wp.array[wp.int32], wp.array[d], wp.array[d]] for d in FIELD_DTYPES},
@@ -951,9 +1035,33 @@ def _register_overloads() -> None:
             for d in FIELD_DTYPES
         },
     )
+    INTERPOLATE_FROM_POINTS_IN_BALL_TOGETHER = OverloadTable(
+        interpolate_from_points_in_ball_together,
+        {
+            d: [
+                wp.array[wp.vec3],
+                wp.array[d],
+                wp.array[wp.vec3],
+                wp.uint64,
+                wp.float32,
+                wp.float32,
+                wp.array[wp.int32],
+                wp.array[d],
+            ]
+            for d in FIELD_DTYPES
+        },
+    )
 
 
 _register_overloads()
+
+
+def _declare_block_dims() -> None:
+    """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
+    declare_block_dims(interpolate_from_points_in_ball_together, (WARP_BALL_BLOCK_DIM,))
+
+
+_declare_block_dims()
 
 
 def _declare_map_kernels() -> None:

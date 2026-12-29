@@ -44,7 +44,14 @@ from ordito.kernels.array import (
     binary_search_index_left,
     declare_block_dims,
 )
-from ordito.kernels.neighbors import in_ball
+from ordito.kernels.neighbors import (
+    WARP_BALL_BLOCK_DIM,
+    in_ball,
+    shared_ball_point,
+    warp_ball_box,
+    warp_ball_fill,
+    warp_ball_item,
+)
 from ordito.kernels.predicates import float_inf
 from ordito.kernels.reduce import (
     GroupSumPass,
@@ -54,7 +61,9 @@ from ordito.kernels.reduce import (
     copy_slot,
     group_sum_adding_pass,
     peer_counted_add,
+    sync_block,
     take_read_group_sum,
+    warp_ballot,
     warp_min,
 )
 from ordito.kernels.scatter import ARRIVAL_POOL_PEERS, scatter_add
@@ -1452,7 +1461,7 @@ def project_points(rows: wp.array2d[wp.Float], out_positions: wp.array[wp.vec3])
 @wp.func
 def ball_neighbor(
     rows: wp.array2d[wp.Float],
-    positions: wp.array[wp.vec3],
+    offset: wp.vec3,
     i: wp.int32,
     j: wp.int32,
     grid_radius: wp.float32,
@@ -1461,12 +1470,36 @@ def ball_neighbor(
 ) -> wp.bool:
     # DBSCAN's neighbour test, the one spelling every walk applies to a grid candidate: where the
     # grid holds the points exactly (``exact_rows == 0``: a ``wp.vec3`` cloud, ``(n, 3)``
-    # ``float32`` rows) the hash-grid walks' ``in_ball`` on the positions, else the squared
+    # ``float32`` rows) the hash-grid walks' ``in_ball`` on their ``offset``, else the squared
     # distance of the rows in their own dimension and dtype, the positions only having found the
     # candidate. Uniform over a launch.
     if exact_rows == 0:
-        return in_ball(positions[j] - positions[i], grid_radius)
+        return in_ball(offset, grid_radius)
     return row_square_distance(rows, i, rows, j) <= radius * radius
+
+
+@wp.func
+def ball_count_to(
+    rows: wp.array2d[wp.Float],
+    positions: wp.array[wp.vec3],
+    i: wp.int32,
+    grid_id: wp.uint64,
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
+    limit: wp.int32,
+) -> wp.int32:
+    # Point ``i``'s neighbours, itself counted, up to ``limit``.
+    count = wp.int32(0)
+    j = wp.int32(0)
+    query = wp.hash_grid_query(grid_id, positions[i], grid_radius)
+    while wp.hash_grid_query_next(query, j):
+        offset = positions[j] - positions[i]
+        if ball_neighbor(rows, offset, i, j, grid_radius, radius, exact_rows):
+            count += 1
+            if count >= limit:
+                break
+    return count
 
 
 @wp.kernel
@@ -1484,15 +1517,48 @@ def ball_core_flags(
     # counted (Open3D's ``ClusterDBSCAN`` counts its radius search, which holds it). The walk
     # leaves at the ``min_points``-th neighbour: the flag is decided.
     i = wp.int32(wp.tid())
-    count = wp.int32(0)
-    j = wp.int32(0)
-    query = wp.hash_grid_query(grid_id, positions[i], grid_radius)
-    while wp.hash_grid_query_next(query, j):
-        if ball_neighbor(rows, positions, i, j, grid_radius, radius, exact_rows):
-            count += 1
-            if count >= min_points:
-                break
+    count = ball_count_to(rows, positions, i, grid_id, grid_radius, radius, exact_rows, min_points)
     out_core[i] = count >= min_points
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def ball_core_flags_together(
+    rows: wp.array2d[wp.Float],
+    positions: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
+    min_points: wp.int32,
+    order: wp.array[wp.int32],
+    out_core: wp.array[wp.bool],
+) -> None:
+    # ``ball_core_flags``, the balls of a warp's points together (``neighbors.warp_ball_box``),
+    # until each lane has its ``min_points``. Launch, a walk a point -> together, at 1.5 / 3 point
+    # spacings and ten points: ``lucy`` 6.6 -> 3.1 and 4.4 -> 2.4 ms, ``dragon`` 0.28 -> 0.18 and
+    # 0.22 -> 0.15, a 1 M uniform cube 1.3 -> 0.23 and 2.3 -> 0.37.
+    lane, asks, i = warp_ball_item(wp.int32(wp.tid()), positions.shape[0], order)
+    q = positions[i]
+    box = warp_ball_box(grid_id, q, grid_radius, asks)
+    count = wp.int32(0)
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, positions, box, base, head)
+            for t in range(held):
+                p, j = shared_ball_point(t)
+                if ball_neighbor(rows, p - q, i, j, grid_radius, radius, exact_rows):
+                    count += 1
+            sync_block()
+            if warp_ballot(-1, wp.int32(asks and count < min_points)) == 0:
+                break
+    elif asks:
+        count = ball_count_to(
+            rows, positions, i, grid_id, grid_radius, radius, exact_rows, min_points
+        )
+    if asks:
+        out_core[i] = count >= min_points
 
 
 @wp.func
@@ -1502,6 +1568,50 @@ def is_core(core: wp.array[wp.bool], i: wp.int32) -> wp.bool:
     if core.shape[0] == 0:
         return True
     return core[i]
+
+
+@wp.func
+def hook_ball_neighbor(
+    rows: wp.array2d[wp.Float],
+    offset: wp.vec3,
+    i: wp.int32,
+    j: wp.int32,
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
+    core: wp.array[wp.bool],
+    parents: wp.array[wp.int32],
+    rep: wp.int32,
+) -> wp.int32:
+    # Hook the edge from core point ``i`` to the grid's candidate ``j`` where ``i`` owns it, and
+    # return ``i``'s representative after it (``rep`` before).
+    if j < i and ball_neighbor(rows, offset, i, j, grid_radius, radius, exact_rows):
+        if is_core(core, j):
+            return ecl_hook_edge(parents, rep, j)
+    return rep
+
+
+@wp.func
+def hook_ball(
+    rows: wp.array2d[wp.Float],
+    positions: wp.array[wp.vec3],
+    i: wp.int32,
+    grid_id: wp.uint64,
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
+    core: wp.array[wp.bool],
+    parents: wp.array[wp.int32],
+) -> None:
+    # Every edge core point ``i`` owns, hooked in the grid's order.
+    q = positions[i]
+    rep = find_representative(parents, i)
+    j = wp.int32(0)
+    query = wp.hash_grid_query(grid_id, q, grid_radius)
+    while wp.hash_grid_query_next(query, j):
+        rep = hook_ball_neighbor(
+            rows, positions[j] - q, i, j, grid_radius, radius, exact_rows, core, parents, rep
+        )
 
 
 @wp.kernel
@@ -1528,16 +1638,45 @@ def ball_graph_hook(
     # components, ``cluster_labels``); a null ``core`` hooks every edge (``cluster_outlier_mask``).
     # The test is warp-uniform for a null ``core``, which is all the two callers differ by.
     i = wp.int32(wp.tid())
-    if not is_core(core, i):
-        return
+    if is_core(core, i):
+        hook_ball(rows, positions, i, grid_id, grid_radius, radius, exact_rows, core, parents)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def ball_graph_hook_together(
+    rows: wp.array2d[wp.Float],
+    positions: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
+    core: wp.array[wp.bool],
+    order: wp.array[wp.int32],
+    parents: wp.array[wp.int32],
+) -> None:
+    # ``ball_graph_hook``, the balls of a warp's points together (``neighbors.warp_ball_box``): the
+    # same edges, and so the same roots. Launch, a walk a point -> together, at 1.5 / 3 point
+    # spacings: ``lucy`` 14.9 -> 9.5 and 18.9 -> 11.3 ms, ``dragon`` 0.55 -> 0.39 and 0.72 -> 0.49,
+    # a 1 M uniform cube 1.35 -> 0.72 and 5.9 -> 1.5.
+    lane, asks, i = warp_ball_item(wp.int32(wp.tid()), positions.shape[0], order)
+    q = positions[i]
+    asks = asks and is_core(core, i)
+    box = warp_ball_box(grid_id, q, grid_radius, asks)
     rep = find_representative(parents, i)
-    j = wp.int32(0)
-    query = wp.hash_grid_query(grid_id, positions[i], grid_radius)
-    while wp.hash_grid_query_next(query, j):
-        if j < i:
-            if ball_neighbor(rows, positions, i, j, grid_radius, radius, exact_rows):
-                if is_core(core, j):
-                    rep = ecl_hook_edge(parents, rep, j)
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, positions, box, base, head)
+            for t in range(held):
+                p, j = shared_ball_point(t)
+                if asks:
+                    rep = hook_ball_neighbor(
+                        rows, p - q, i, j, grid_radius, radius, exact_rows, core, parents, rep
+                    )
+            sync_block()
+    elif asks:
+        hook_ball(rows, positions, i, grid_id, grid_radius, radius, exact_rows, core, parents)
 
 
 @wp.kernel
@@ -1585,7 +1724,9 @@ def dbscan_labels(
     query = wp.hash_grid_query(grid_id, positions[i], grid_radius)
     while wp.hash_grid_query_next(query, j):
         if core[j]:
-            if ball_neighbor(rows, positions, i, j, grid_radius, radius, exact_rows):
+            if ball_neighbor(
+                rows, positions[j] - positions[i], i, j, grid_radius, radius, exact_rows
+            ):
                 best = wp.min(best, roots[j])
     label = wp.int32(-1)
     if best < INT32_MAX_CONSTANT:
@@ -1602,6 +1743,7 @@ def _register_overloads() -> None:
     global ASSIGN_BATCH, ASSIGN_BATCH_LANES, UPDATE_CENTROIDS, SPLIT_CENTROIDS
     global SEED_CELLS, NEAREST_CELLS, CELL_MEANS, PROBE_CELLS, SCAN_CELLS, SCATTER_BATCH
     global CLOSING_CENTROIDS, PROJECT_POINTS, BALL_CORE_FLAGS, BALL_GRAPH_HOOK, DBSCAN_LABELS
+    global BALL_CORE_FLAGS_TOGETHER, BALL_GRAPH_HOOK_TOGETHER
     i32, f64 = wp.int32, wp.float64
     a1, a2 = wp.array, wp.array2d
     INITIAL_ROWS = OverloadTable(initial_rows, {d: [a2[d], i32, i32, a2[d]] for d in _DTYPES})
@@ -1701,6 +1843,14 @@ def _register_overloads() -> None:
     BALL_CORE_FLAGS = OverloadTable(
         ball_core_flags, {d: [a2[d], a1[wp.vec3], *walk, d, i32, i32, a1[wp.bool]] for d in _DTYPES}
     )
+    BALL_CORE_FLAGS_TOGETHER = OverloadTable(
+        ball_core_flags_together,
+        {d: [a2[d], a1[wp.vec3], *walk, d, i32, i32, a1[i32], a1[wp.bool]] for d in _DTYPES},
+    )
+    BALL_GRAPH_HOOK_TOGETHER = OverloadTable(
+        ball_graph_hook_together,
+        {d: [a2[d], a1[wp.vec3], *walk, d, i32, a1[wp.bool], a1[i32], a1[i32]] for d in _DTYPES},
+    )
     BALL_GRAPH_HOOK = OverloadTable(
         ball_graph_hook,
         {d: [a2[d], a1[wp.vec3], *walk, d, i32, a1[wp.bool], a1[i32]] for d in _DTYPES},
@@ -1723,6 +1873,8 @@ _register_overloads()
 def _declare_block_dims() -> None:
     """Declare the launch widths of this module's tiled kernels (precompile)."""
     declare_block_dims(revival_candidates, (REVIVAL_LANES,))
+    for kernel in (ball_core_flags_together, ball_graph_hook_together):
+        declare_block_dims(kernel, (WARP_BALL_BLOCK_DIM,))
     for width, kernel in ASSIGN_LANE_KERNELS.items():
         declare_block_dims(kernel, (width,))
     declare_block_dims(plusplus_block, (PLUSPLUS_BLOCK_SMALL, PLUSPLUS_BLOCK_LARGE))

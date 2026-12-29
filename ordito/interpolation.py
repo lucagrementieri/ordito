@@ -47,6 +47,7 @@ from ordito._common import (
     scan_count_checked,
     search_order,
     tiled_ball_walk,
+    warp_ball_order,
 )
 from ordito.config import is_deterministic
 from ordito.kernels import array as kernel_array
@@ -1787,6 +1788,25 @@ def interpolate_from_points(
                 outputs=[out_values],
                 device=device,
                 block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
+            )
+            return out_values
+        order = warp_ball_order(query_points)
+        if order is not None:
+            _launch.launch(
+                kernel_interpolation.INTERPOLATE_FROM_POINTS_IN_BALL_TOGETHER[source_values.dtype],
+                dim=_launch.whole_blocks(n_query, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+                inputs=[
+                    source_points,
+                    source_values,
+                    query_points,
+                    grid.id,
+                    wp.float32(radius),
+                    inverse_scale,
+                    order,
+                ],
+                outputs=[out_values],
+                device=device,
+                block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
             )
             return out_values
         _launch.launch(

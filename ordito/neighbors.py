@@ -58,6 +58,7 @@ from ordito._common import (
     search_order_and_spread,
     space_filling_order,
     tiled_ball_walk,
+    warp_ball_order,
 )
 from ordito.constants import INT64_MAX, TILE_1D
 from ordito.kernels import array as kernel_array
@@ -857,6 +858,10 @@ def query_ball_count(
                 block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
             )
             return neighbor_counts
+        order = warp_ball_order(queries)
+        if order is not None:
+            _count_balls_together(points, queries, r, accelerator, order, neighbor_counts)
+            return neighbor_counts
         accel_selector = kernel_neighbors.ACCEL_HASHGRID
     else:
         if accelerator is None:
@@ -879,6 +884,25 @@ def query_ball_count(
         device=device,
     )
     return neighbor_counts
+
+
+def _count_balls_together(
+    points: wp.array[wp.vec3],
+    queries: wp.array[wp.vec3],
+    r: float,
+    grid: wp.HashGrid | wp.Bvh,
+    order: wp.array[wp.int32],
+    out_counts: wp.array[wp.int32],
+) -> None:  # cuda only
+    """Count each query's ball over ``grid``, a warp's balls together, in ``warp_ball_order``."""
+    _launch.launch(
+        kernel_neighbors.query_ball_count_together,
+        dim=_launch.whole_blocks(queries.size, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+        inputs=[points, queries, grid.id, wp.float32(r), order],
+        outputs=[out_counts],
+        device=points.device,
+        block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
+    )
 
 
 def query_ball_sum(
@@ -1027,6 +1051,26 @@ def query_ball_sum(
         assert directions is not None
         term = kernel_neighbors.BALL_TERM_OFFSET
         values_in, directions_in = _launch.empty(0, dtype=wp.float32, device=device), directions
+    order = warp_ball_order(queries) if kind == "hashgrid" else None
+    if order is not None:
+        _launch.launch(
+            kernel_neighbors.query_ball_sum_together,
+            dim=_launch.whole_blocks(m, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+            inputs=[
+                points,
+                queries,
+                accelerator.id,
+                wp.float32(r),
+                term,
+                values_in,
+                directions_in,
+                order,
+            ],
+            outputs=[sums, counts],
+            device=device,
+            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
+        )
+        return sums, counts
     _launch.launch(
         kernel_neighbors.query_ball_sum,
         dim=m,
@@ -1227,20 +1271,24 @@ def _ball_with_offsets(
     # wants below.
     offsets, neighbor_counts = offsets_buffer(m, device)
     lanes = _launch.walk_lanes(m, device)
-    _launch.launch(
-        kernel_neighbors.query_ball_count,
-        dim=m * lanes,
-        inputs=[
-            points,
-            queries,
-            accel,
-            accelerator.id,
-            wp.float32(r),
-            wp.int32(lanes),
-            neighbor_counts,
-        ],
-        device=device,
-    )
+    order = warp_ball_order(queries) if accel == kernel_neighbors.ACCEL_HASHGRID else None
+    if order is not None:
+        _count_balls_together(points, queries, r, accelerator, order, neighbor_counts)
+    else:
+        _launch.launch(
+            kernel_neighbors.query_ball_count,
+            dim=m * lanes,
+            inputs=[
+                points,
+                queries,
+                accel,
+                accelerator.id,
+                wp.float32(r),
+                wp.int32(lanes),
+                neighbor_counts,
+            ],
+            device=device,
+        )
     _launch.array_scan(neighbor_counts, out_array=neighbor_counts, inclusive=True)
     bounds = None
     if host_offsets:
@@ -1261,22 +1309,32 @@ def _ball_with_offsets(
     flat_len = total_neighbors * (2 if return_sorted else 1)
     neighbor_indices_flat = _launch.empty(flat_len, dtype=wp.int32, device=device)
     neighbor_distances_flat = _launch.empty(flat_len, dtype=wp.float32, device=device)
-    _launch.launch(
-        kernel_neighbors.query_ball_neighbors,
-        dim=m * lanes,
-        inputs=[
-            points,
-            queries,
-            accel,
-            accelerator.id,
-            wp.float32(r),
-            offsets,
-            wp.int32(lanes),
-            neighbor_indices_flat,
-            neighbor_distances_flat,
-        ],
-        device=device,
-    )
+    if order is not None:
+        _launch.launch(
+            kernel_neighbors.query_ball_neighbors_together,
+            dim=_launch.whole_blocks(m, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+            inputs=[points, queries, accelerator.id, wp.float32(r), offsets, order],
+            outputs=[neighbor_indices_flat, neighbor_distances_flat],
+            device=device,
+            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
+        )
+    else:
+        _launch.launch(
+            kernel_neighbors.query_ball_neighbors,
+            dim=m * lanes,
+            inputs=[
+                points,
+                queries,
+                accel,
+                accelerator.id,
+                wp.float32(r),
+                offsets,
+                wp.int32(lanes),
+                neighbor_indices_flat,
+                neighbor_distances_flat,
+            ],
+            device=device,
+        )
 
     if not return_sorted:
         # Sized exactly, so the buffers are the answer as they stand.
@@ -1770,7 +1828,7 @@ def query_nearest(
         block = kernel_neighbors.SHARED_NEAREST_BLOCK_DIM
         _launch.launch(
             kernel_neighbors.shared_nearest_kernel(k),
-            dim=-(-m // block) * block,
+            dim=_launch.whole_blocks(m, block),
             inputs=[
                 *search,
                 grid.id,

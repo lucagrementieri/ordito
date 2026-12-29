@@ -46,7 +46,13 @@ import warp as wp
 
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import ball_grid_cell_width, read_scalar, require_same_device, run_device_loop
+from ordito._common import (
+    ball_grid_cell_width,
+    read_scalar,
+    require_same_device,
+    run_device_loop,
+    warp_ball_order,
+)
 from ordito.array import arange
 from ordito.config import is_deterministic
 from ordito.kernels import array as kernel_array
@@ -704,24 +710,45 @@ def dbscan(
     # Every point is core at ``min_points == 1`` (a ball holds its own center), so the count walk
     # and every core test are skipped there through a null ``core``.
     core = None
+    block = kernel_neighbors.WARP_BALL_BLOCK_DIM
+    order = warp_ball_order(positions)
     if min_points > 1:
         core = _launch.empty(n, dtype=wp.bool, device=device)
-        _launch.launch(
-            kernel_clustering.BALL_CORE_FLAGS[rows.dtype],
-            dim=n,
-            inputs=[*walk, min_points],
-            outputs=[core],
-            device=device,
-        )
+        if order is not None:
+            _launch.launch(
+                kernel_clustering.BALL_CORE_FLAGS_TOGETHER[rows.dtype],
+                dim=_launch.whole_blocks(n, block),
+                inputs=[*walk, min_points, order],
+                outputs=[core],
+                device=device,
+                block_dim=block,
+            )
+        else:
+            _launch.launch(
+                kernel_clustering.BALL_CORE_FLAGS[rows.dtype],
+                dim=n,
+                inputs=[*walk, min_points],
+                outputs=[core],
+                device=device,
+            )
     # The core points' radius graph hooked in the walk that finds it, as
     # ``points.cluster_outlier_mask`` does over every point.
     parents = arange(n, device=device)
-    _launch.launch(
-        kernel_clustering.BALL_GRAPH_HOOK[rows.dtype],
-        dim=n,
-        inputs=[*walk, core, parents],
-        device=device,
-    )
+    if order is not None:
+        _launch.launch(
+            kernel_clustering.BALL_GRAPH_HOOK_TOGETHER[rows.dtype],
+            dim=_launch.whole_blocks(n, block),
+            inputs=[*walk, core, order, parents],
+            device=device,
+            block_dim=block,
+        )
+    else:
+        _launch.launch(
+            kernel_clustering.BALL_GRAPH_HOOK[rows.dtype],
+            dim=n,
+            inputs=[*walk, core, parents],
+            device=device,
+        )
     roots = _launch.empty(n, dtype=wp.int32, device=device)
     ranks = _launch.empty(n, dtype=wp.int32, device=device)
     _launch.launch(

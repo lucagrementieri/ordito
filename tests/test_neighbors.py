@@ -1725,6 +1725,89 @@ def test_query_nearest_samples_its_start_radius(
             assert bvh_indices_wp.shape == indices_wp.shape
 
 
+@pytest.mark.parametrize("cell_scale", [0.4, 1.0, 2.5])
+def test_query_ball_by_warps(
+    device: str, cell_scale: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Class A, against ``backend="bvh"``: the balls a CUDA warp answers together are the same balls.
+
+    ``_common.WARP_BALL_MIN_QUERIES`` gates the ``*_together`` kernels and is lowered here. Counts
+    and rows (as sets) are exact, the distances bitwise and the sums at tolerance, over cells finer
+    and coarser than the radius, clouds whose balls hold from one point to a thousand (many times
+    the warp's buffer), queries off the cloud and too far apart to be taken together, a query count
+    that is no multiple of the warp's, a NaN query and a zero radius.
+    """
+    rng = np.random.default_rng(41)
+    n = 6_011
+    graded_np = rng.normal(size=(n, 3))
+    graded_np /= np.linalg.norm(graded_np, axis=1, keepdims=True)
+    graded_np[:, :2] *= (0.1 + np.abs(graded_np[:, 2:])) ** 2
+    stacked_np = np.vstack([rng.random((n, 3)), np.full((1000, 3), 0.5)])
+    near_np = graded_np + rng.normal(scale=0.05, size=graded_np.shape)
+    near_np[77] = np.nan
+    launched: list[str] = []
+
+    def recording(real_launch: Callable[..., object]):
+        def recording_launch(*args: object, **kwargs: object):
+            kernel = kwargs.get("kernel", args[0] if args else None)
+            launched.append(cast("wp.Kernel", kernel).key)
+            return real_launch(*args, **kwargs)
+
+        return recording_launch
+
+    monkeypatch.setattr(od._common, "WARP_BALL_MIN_QUERIES", 1)
+    monkeypatch.setattr(_launch, "launch", recording(_launch.launch))
+    counts_seen: list[int] = []
+    for points_np, queries_np, radii in (
+        (graded_np, graded_np, (0.0, 0.02, 0.2)),
+        (stacked_np, stacked_np, (0.05, 0.15)),
+        (graded_np, near_np, (0.1,)),
+        (graded_np, 3.0 * graded_np[::7], (0.1, 2.5)),
+    ):
+        points_wp = points_to_warp(points_np.astype(np.float32), device)
+        queries_wp = points_to_warp(queries_np.astype(np.float32), device)
+        # A NaN query has no neighbor on the grid; the BVH's sphere test accepts every point.
+        bvh_queries_np = np.where(np.isnan(queries_np), 1e6, queries_np).astype(np.float32)
+        bvh_queries_wp = points_to_warp(bvh_queries_np, device)
+        directions_np = rng.normal(size=queries_np.shape).astype(np.float32)
+        directions_wp = points_to_warp(directions_np, device)
+        for radius in radii:
+            grid = od.neighbors.hashgrid_from_points(points_wp, max(radius, 0.02) * cell_scale)
+            counts_np = od.neighbors.query_ball_count(
+                points_wp, queries_wp, radius, accelerator=grid
+            ).numpy()
+            indices, distances, offsets = od.neighbors.query_ball_with_offsets(
+                points_wp, queries_wp, radius, accelerator=grid
+            )
+            sums, sum_counts = od.neighbors.query_ball_sum(
+                points_wp, queries_wp, radius, directions=directions_wp, accelerator=grid
+            )
+            bvh_indices, bvh_distances, bvh_offsets = od.neighbors.query_ball_with_offsets(
+                points_wp, bvh_queries_wp, radius, backend="bvh"
+            )
+            bvh_sums, _ = od.neighbors.query_ball_sum(
+                points_wp, bvh_queries_wp, radius, directions=directions_wp, backend="bvh"
+            )
+            offsets_np = offsets.numpy()
+            assert np.array_equal(offsets_np, bvh_offsets.numpy())
+            assert np.array_equal(counts_np, np.diff(offsets_np))
+            assert np.array_equal(sum_counts.numpy(), counts_np)
+            # The rounding of a float32 sum follows its terms, not their cancelled total.
+            scale = max(1.0, radius * int(counts_np.max()))
+            assert np.allclose(sums.numpy(), bvh_sums.numpy(), rtol=1e-5, atol=1e-5 * scale)
+            rows_np = np.repeat(np.arange(len(queries_np)), counts_np)
+            order = np.lexsort((indices.numpy(), rows_np))
+            bvh_order = np.lexsort((bvh_indices.numpy(), rows_np))
+            assert np.array_equal(indices.numpy()[order], bvh_indices.numpy()[bvh_order])
+            assert np.array_equal(distances.numpy()[order], bvh_distances.numpy()[bvh_order])
+            counts_seen += [int(counts_np.min()), int(counts_np.max())]
+    assert min(counts_seen) == 0
+    assert max(counts_seen) > 1000
+    for name in ("query_ball_count", "query_ball_sum", "query_ball_neighbors"):
+        assert (f"{name}_together" in launched) == wp.get_device(device).is_cuda
+
+
 @pytest.mark.parametrize("sampled", [False, True])
 @pytest.mark.parametrize("k", [2, 9, 16, 30, 33, 64])
 def test_query_nearest_by_shared_neighborhoods(

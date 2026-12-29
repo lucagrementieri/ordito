@@ -16,7 +16,7 @@ import ordito.clustering as od
 import ordito.spectral as od_spectral
 import ordito.typing as odt
 from ordito.kernels import clustering as kernel_clustering
-from tests.comparisons import same_partition
+from tests.comparisons import by_warps_and_by_walks, same_partition
 from tests.conftest import MESHES, bounds_checked
 from tests.conversions import points_to_open3d, points_to_warp, warp_empty
 
@@ -890,6 +890,26 @@ def test_dbscan_takes_rows_of_three_floats(device: str) -> None:
         labels_rows, od.dbscan(points_to_warp(points_np, device), 0.06, 4).numpy()
     )
     assert np.unique(labels_rows).size > 2
+
+
+@pytest.mark.parametrize("dimension", [3, 5])
+@pytest.mark.parametrize("min_points", [1, 8])
+def test_dbscan_by_warps(
+    device: str, dimension: int, min_points: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: the labels from a warp's balls together are the walks' exactly.
+
+    The walk is the Open3D comparisons' above, whose clouds are too small for the warps.
+    """
+    rows_np = _mixture(7_003, dimension, seed=9).astype(np.float32)
+    rows = odt.as_array2d(wp.array(rows_np, dtype=wp.float32, device=device), wp.float32)
+    radius = 0.12 if dimension == 3 else 0.35
+    by_warps_np, by_walks_np = by_warps_and_by_walks(
+        monkeypatch, lambda: od.dbscan(rows, radius, min_points=min_points)
+    )
+    assert np.array_equal(by_warps_np, by_walks_np)
+    assert np.unique(by_walks_np).shape[0] > 3
 
 
 def test_dbscan_border_point_takes_the_first_cluster(device: str) -> None:

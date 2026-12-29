@@ -31,8 +31,11 @@ The classes of comparison, and the bar each has to clear (see below):
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import manifold3d as m3
 import numpy as np
+import pytest
 import scipy.sparse as sp
 import trimesh as tm
 import warp as wp
@@ -40,7 +43,29 @@ from scipy.spatial import cKDTree
 
 import ordito as od
 import ordito.typing as odt
+from ordito.kernels import interpolation as kernel_interpolation
+from ordito.kernels import neighbors as kernel_neighbors
 from tests.conversions import bsr_to_csr
+
+
+def by_warps_and_by_walks(
+    monkeypatch: pytest.MonkeyPatch, call: Callable[[], odt.ArrayNd]
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Return ``call()`` with its balls answered by CUDA warps together, and by a walk a query.
+
+    For the folds over a hash grid's balls (``kernels/neighbors.warp_ball_box``), which choose by
+    the number of queries: the first call lowers that gate to one query, the second closes it and
+    the few-query blocks'. Both read the neighbours in one order, so the answers agree to the bit.
+    The CPU device walks both times.
+    """
+    monkeypatch.setattr(kernel_neighbors, "TILED_BALL_WALK_MAX_QUERIES", 0)
+    monkeypatch.setattr(kernel_interpolation, "INTERPOLATE_TILED_MAX_QUERIES", 0)
+    answers: list[np.ndarray] = []
+    for gate in (1, 2**31):
+        monkeypatch.setattr(od._common, "WARP_BALL_MIN_QUERIES", gate)
+        answers.append(call().numpy())
+    return answers[0], answers[1]
 
 
 def lexsort_rows(rows_np: np.ndarray) -> np.ndarray:

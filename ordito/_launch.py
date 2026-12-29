@@ -1782,6 +1782,11 @@ def walk_lanes(
     return lanes
 
 
+def whole_blocks(m: int, block_dim: int) -> int:
+    """Threads for a launch over ``m`` items whose blocks work together: ``m`` in whole blocks."""
+    return -(-m // block_dim) * block_dim
+
+
 def view(src: ArrayT, start: int, stop: int) -> ArrayT:
     """
     ``src[start:stop]`` of a contiguous 1-D array, stamped without ``wp.array.__getitem__``.

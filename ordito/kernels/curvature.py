@@ -7,11 +7,16 @@ from ordito.kernels.array import declare_block_dims, declare_map_signatures, map
 from ordito.kernels.halfedge import halfedge_destination, halfedge_prev
 from ordito.kernels.linalg import solve_normal_equations
 from ordito.kernels.neighbors import (
+    WARP_BALL_BLOCK_DIM,
     ball_cell_box,
     ball_cell_probe,
     ball_sub_box,
     ball_sub_box_index,
     in_ball,
+    shared_ball_point,
+    warp_ball_box,
+    warp_ball_fill,
+    warp_ball_item,
 )
 from ordito.kernels.normals import gathered_angle_weighted_normal
 from ordito.kernels.predicates import (
@@ -20,6 +25,7 @@ from ordito.kernels.predicates import (
     reference_tangent,
     segment_aabb,
 )
+from ordito.kernels.reduce import sync_block
 from ordito.kernels.scatter import peer_summed_add_corner_triple
 from ordito.kernels.triangles import (
     face_corner_angles,
@@ -948,6 +954,24 @@ def scatter_corner_angles(
 # 16 k queries (0.64-0.98x); this path supersedes it.
 
 
+@wp.func
+def ball_defect_sum(
+    vertices: wp.array[wp.vec3],
+    angle_sum: wp.array[wp.float64],
+    p: wp.vec3,
+    grid_id: wp.uint64,
+    radius: wp.float32,
+) -> wp.float64:
+    # The angle defects of the vertices in the ball about ``p``, summed in the hash grid's order.
+    total = wp.float64(0.0)
+    v = wp.int32(0)
+    query = wp.hash_grid_query(grid_id, p, radius)
+    while wp.hash_grid_query_next(query, v):
+        if in_ball(vertices[v] - p, radius):
+            total = total + angle_defect(angle_sum[v])
+    return total
+
+
 @wp.kernel
 def ball_angle_defect_sum(
     vertices: wp.array[wp.vec3],
@@ -969,14 +993,39 @@ def ball_angle_defect_sum(
     # close to it, so in ``float32`` each carries an absolute error of a few ulp of 2 pi, and a
     # ball of hundreds of vertices added those up -- 7.4e-5 off trimesh at 375 vertices.
     q = wp.int32(wp.tid())
-    p = points[q]
+    out_curvature[q] = wp.float32(ball_defect_sum(vertices, angle_sum, points[q], grid_id, radius))
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def ball_angle_defect_sum_together(
+    vertices: wp.array[wp.vec3],
+    angle_sum: wp.array[wp.float64],
+    points: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    order: wp.array[wp.int32],
+    out_curvature: wp.array[wp.float32],
+) -> None:
+    # ``ball_angle_defect_sum`` for many queries, the balls of a warp's together
+    # (``neighbors.warp_ball_box``): the same vertices in the same order.
+    lane, asks, i = warp_ball_item(wp.int32(wp.tid()), points.shape[0], order)
+    q = points[i]
+    box = warp_ball_box(grid_id, q, radius, asks)
     total = wp.float64(0.0)
-    v = wp.int32(0)
-    query = wp.hash_grid_query(grid_id, p, radius)
-    while wp.hash_grid_query_next(query, v):
-        if in_ball(vertices[v] - p, radius):
-            total = total + angle_defect(angle_sum[v])
-    out_curvature[q] = wp.float32(total)
+    if box.together:
+        base = wp.int32(0)
+        head = wp.int32(0)
+        while base < box.cells:
+            held, base, head = warp_ball_fill(lane, grid_id, vertices, box, base, head)
+            for t in range(held):
+                p, v = shared_ball_point(t)
+                if in_ball(p - q, radius):
+                    total = total + angle_defect(angle_sum[v])
+            sync_block()
+    elif asks:
+        total = ball_defect_sum(vertices, angle_sum, q, grid_id, radius)
+    if asks:
+        out_curvature[i] = wp.float32(total)
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -1785,6 +1834,7 @@ _declare_map_kernels()
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(ball_mean_curvature_tiled, (MEAN_CURVATURE_TILED_BLOCK_DIM,))
+    declare_block_dims(ball_angle_defect_sum_together, (WARP_BALL_BLOCK_DIM,))
 
 
 _declare_block_dims()
