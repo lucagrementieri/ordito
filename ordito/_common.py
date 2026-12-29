@@ -38,6 +38,7 @@ from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels.algorithms import box_runs as kernel_box_runs
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
 from ordito.kernels.algorithms import packed_tree as kernel_packed_tree
+from ordito.kernels.algorithms import wide_tree as kernel_wide_tree
 
 T = TypeVar("T")
 
@@ -1654,9 +1655,19 @@ _FACE_RUNS_GATES: dict[str | None, tuple[int, int, int]] = {
 # many faces, since the build costs by the face.
 _RAY_TREE_MIN_RAYS = 1 << 16
 _RAY_TREE_FACES_PER_RAY = 2
-# Rays from which that layout also rebuilds its smallest subtrees.
-_TREELET_MIN_RAYS = 10_000_000
-_TREELET_RAYS_PER_FACE = 3
+# Rays from which the layout with eight children a node pays for its build (``widen_tree``): a
+# bundle's, these or so many to a face, and single casts', these and so many to a face.
+#
+# 2026-12-29, RTX 5090, the wide layout, its build included / the packed one. Bundles of 16 to 1 024
+# rays from every vertex: ``bunny`` at 9, 18 and 37 M rays 1.03-1.11, 0.90-0.96 and 0.81-0.90x,
+# ``dragon`` at 7, 14 and 28 M 0.82-0.96, 0.71-0.92 and 0.68-0.88x, ``lucy`` at 56, 112 and 224 M
+# 0.78-0.89, 0.62-0.82 and 0.53-0.77x. Casts: from the surface 0.72-0.88x at 32 to 64 M, ``lucy``
+# 1.06x at 64 M and 0.77x at 128 M; from random points of the box, whose rays mostly miss, 1.0-1.1x
+# at 32 M, 0.97-0.99x at 64 M, ``lucy`` 2.1-2.5x at 32 M.
+_WIDE_TREE_MIN_BUNDLED_RAYS = 10_000_000
+_WIDE_TREE_BUNDLED_RAYS_PER_FACE = 2
+_WIDE_TREE_MIN_RAYS = 32_000_000
+_WIDE_TREE_RAYS_PER_FACE = 3
 # ``point_tree``'s own two, in queries: a closest-point search is longer than a ray's, and the lanes
 # of a warp share its walk (``kernels/algorithms/packed_tree.packed_tree_closest`` has the prices).
 #
@@ -1678,34 +1689,46 @@ _VOTE_TREE_MIN_POINTS = 1 << 8
 _VOTE_TREE_FACES_PER_POINT = 128
 
 
-def ray_tree(mesh: wp.Mesh, n_rays: int) -> wp.array[wp.vec4] | None:
+def ray_tree(
+    mesh: wp.Mesh, n_rays: int, *, bundled: bool = False
+) -> tuple[wp.array[wp.vec4] | None, int]:
     """
-    Lay ``mesh``'s BVH out for ``n_rays`` rays, or return ``None`` where that does not pay.
+    Lay ``mesh``'s BVH out for ``n_rays`` rays: ``(tree, layout)``.
 
-    CUDA only: the CPU walks Warp's own tree as fast. A kernel over Warp's tree takes the ``None``.
+    ``layout`` picks the kernel among the three ``kernels/ray.by_tree`` builds: 0 with no tree,
+    where none pays and for the CPU, which walks Warp's own as fast; 1 for
+    [`pack_tree`][ordito._common.pack_tree]'s; 2 for [`widen_tree`][ordito._common.widen_tree]'s,
+    from so many rays that they pay for its build, fewer when ``bundled``: many from each origin.
     """
     n_faces = mesh.indices.size // 3
     few = max(_RAY_TREE_MIN_RAYS, n_faces // _RAY_TREE_FACES_PER_RAY)
     if n_rays < few or not wp.get_device(mesh.device).is_cuda:
-        return None
-    rebuilt = n_rays >= _TREELET_MIN_RAYS + _TREELET_RAYS_PER_FACE * n_faces
-    return pack_tree(mesh, padded=True, rebuilt=rebuilt)
+        return None, 0
+    if bundled:
+        many = max(_WIDE_TREE_MIN_BUNDLED_RAYS, _WIDE_TREE_BUNDLED_RAYS_PER_FACE * n_faces)
+    else:
+        many = _WIDE_TREE_MIN_RAYS + _WIDE_TREE_RAYS_PER_FACE * n_faces
+    if n_rays >= many:
+        tree = widen_tree(mesh)
+        if tree is not None:
+            return tree, 2
+    return pack_tree(mesh, padded=True), 1
 
 
 def point_tree(mesh: wp.Mesh, n_queries: int, repeats: int = 1) -> wp.array[wp.vec4] | None:
     """
-    [`ray_tree`][ordito._common.ray_tree] for ``repeats`` launches of ``n_queries`` searches.
+    [`pack_tree`][ordito._common.pack_tree] for ``repeats`` launches of ``n_queries`` searches.
 
     Each is a closest-point search, whose long walks the lanes of a warp share.
 
     The answers are those of ``wp.mesh_query_point_no_sign``, the face named among equally near ones
-    included, so its small subtrees stay as they are.
+    included.
     """
     n_faces = mesh.indices.size // 3
     few = max(_POINT_TREE_MIN_QUERIES, n_faces // _POINT_TREE_FACES_PER_QUERY)
     if n_queries * repeats < few or not wp.get_device(mesh.device).is_cuda:
         return None
-    return pack_tree(mesh, padded=False, rebuilt=False)
+    return pack_tree(mesh, padded=False)
 
 
 def searched_mesh(
@@ -1776,15 +1799,14 @@ def vote_tree(mesh: wp.Mesh, n_points: int) -> wp.array[wp.vec4] | None:
     few = max(_VOTE_TREE_MIN_POINTS, n_faces // _VOTE_TREE_FACES_PER_POINT)
     if n_points < few or not wp.get_device(mesh.device).is_cuda:
         return None
-    return pack_tree(mesh, padded=False, rebuilt=False)
+    return pack_tree(mesh, padded=False)
 
 
-def pack_tree(mesh: wp.Mesh, *, padded: bool, rebuilt: bool) -> wp.array[wp.vec4]:
+def pack_tree(mesh: wp.Mesh, *, padded: bool) -> wp.array[wp.vec4]:
     """
     Copy ``mesh``'s BVH and its faces in the tree's order into one buffer laid out for walks.
 
-    One launch over the tree the mesh holds, whichever builder made it, and with ``rebuilt`` a
-    second that builds its smallest subtrees again; ``padded`` is for rays. See
+    One launch over the tree the mesh holds, whichever builder made it; ``padded`` is for rays. See
     ``kernels/algorithms/packed_tree.py`` for the layout and the walks that take it. It holds a
     copy of the positions the mesh had, so it lives for one call.
     """
@@ -1792,26 +1814,68 @@ def pack_tree(mesh: wp.Mesh, *, padded: bool, rebuilt: bool) -> wp.array[wp.vec4
     n_faces = mesh.indices.size // 3
     rows = kernel_packed_tree.NODE_ROWS + kernel_packed_tree.FACE_ROWS
     tree = _launch.empty(rows * n_faces, dtype=wp.vec4, device=device)
-    treelets = _launch.empty(n_faces // 2, dtype=wp.vec2i, device=device) if rebuilt else None
-    counts = _launch.zeros(2, dtype=wp.int32, device=device) if rebuilt else None
-    treelet_faces = kernel_packed_tree.TREELET_FACES if rebuilt else 0
     _launch.launch(
         kernel_packed_tree.build_packed_tree,
         dim=2 * n_faces,
-        inputs=[mesh.id, padded, treelet_faces, treelets, counts],
+        inputs=[mesh.id, padded],
         outputs=[tree],
         device=device,
     )
-    if rebuilt:
-        _launch.launch(
-            kernel_packed_tree.rebuild_treelets,
-            dim=min(n_faces // 2, kernel_packed_tree.TREELET_THREADS),
-            inputs=[mesh.id, padded, treelets, counts],
-            outputs=[tree],
-            block_dim=kernel_packed_tree.TREELET_BLOCK,
-            device=device,
-        )
     return tree
+
+
+def widen_tree(mesh: wp.Mesh) -> wp.array[wp.vec4] | None:  # cuda only
+    """
+    Lay ``mesh``'s BVH out with eight children a node, its small subtrees built again.
+
+    See ``kernels/algorithms/wide_tree.py``. ``None`` where it cannot: a cuBQL tree, a mesh whose
+    extent is not finite or whose boxes coincide by the dozen.
+    """
+    device = mesh.device
+    n_faces = mesh.indices.size // 3
+    if n_faces < 2:
+        return None
+    tree = _launch.empty(kernel_packed_tree.NODE_ROWS * n_faces, dtype=wp.vec4, device=device)
+    parents = _launch.empty(n_faces, dtype=wp.int32, device=device)
+    treelets = _launch.empty(n_faces // 2, dtype=wp.vec2i, device=device)
+    counts = _launch.zeros(kernel_wide_tree.COUNTS, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_wide_tree.list_treelets,
+        dim=2 * n_faces,
+        inputs=[mesh.id, parents, treelets, counts],
+        outputs=[tree],
+        device=device,
+    )
+    arrived = _launch.zeros(n_faces, dtype=wp.int32, device=device)
+    costs = _launch.empty(7 * n_faces, dtype=wp.float32, device=device)
+    _launch.launch(
+        kernel_wide_tree.solve_treelets,
+        dim=min(n_faces // 2, kernel_wide_tree.TREELET_THREADS),
+        inputs=[mesh.id, treelets, parents, counts, arrived, costs, tree],
+        block_dim=kernel_wide_tree.BUILD_BLOCK,
+        device=device,
+    )
+    # Their readers are done, and the wide nodes take as much again.
+    del parents, treelets, arrived, costs
+    capacity = n_faces // _FACES_PER_WIDE_NODE + 1
+    todo = _launch.zeros(capacity, dtype=wp.int32, device=device)
+    rows = kernel_wide_tree.FACES_AT + kernel_packed_tree.FACE_ROWS * n_faces
+    wide = _launch.empty(rows + kernel_wide_tree.NODE_ROWS * capacity, dtype=wp.vec4, device=device)
+    _launch.launch(
+        kernel_wide_tree.emit_wide_nodes,
+        dim=min(capacity, kernel_wide_tree.EMIT_THREADS),
+        inputs=[mesh.id, tree, counts, todo],
+        outputs=[wide],
+        block_dim=kernel_wide_tree.BUILD_BLOCK,
+        device=device,
+    )
+    # Read back: whether the tree was written decides which one the caller's rays walk.
+    failed = int(read_scalar(counts, kernel_wide_tree.FAILED))
+    return None if failed else wide
+
+
+# Faces to a wide node there is room for: they come to 9-10 on the scan meshes.
+_FACES_PER_WIDE_NODE = 5
 
 
 def searches_face_runs(

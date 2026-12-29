@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import warp as wp
 
 from ordito.kernels.algorithms.packed_tree import (
@@ -5,6 +7,7 @@ from ordito.kernels.algorithms.packed_tree import (
     packed_tree_hits,
     packed_tree_nearest,
 )
+from ordito.kernels.algorithms.wide_tree import wide_tree_hits, wide_tree_nearest
 from ordito.kernels.array import append_slot, walk_item
 from ordito.kernels.predicates import TieOperand, tie_edge_face
 
@@ -13,10 +16,11 @@ wp.set_module_options({"enable_backward": False})
 
 # A ray's nearest hit ``(t, u, v, face)``, ``t`` negative when there is none and the face as the
 # bits of the last component (``packed_tree.packed_tree_face``), and whether it hits at all: each
-# over Warp's tree, through ``mesh_id``, and over the one ``kernels/algorithms/packed_tree.py`` lays
-# out, through ``tree``; the other's arguments are unread. Every kernel below is
-# built for both (a ``_packed_tree`` name beside the plain one): both walks behind a branch in one
-# body would cost it the registers of the two.
+# over Warp's tree, through ``mesh_id``, and, through ``tree``, over the two layouts
+# ``kernels/algorithms/packed_tree.py`` and ``wide_tree.py`` write; the other's arguments are
+# unread. Every kernel below is built for the three (``by_tree``) and launched by the layout
+# ``_common.ray_tree`` returns: the walks behind a branch in one body would cost it the registers of
+# them all.
 
 
 @wp.func
@@ -46,6 +50,17 @@ def nearest_hit_packed_tree(
 
 
 @wp.func
+def nearest_hit_wide_tree(
+    mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+) -> wp.vec4:
+    return wide_tree_nearest(tree, origin, direction, max_t)
+
+
+@wp.func
 def any_hit(
     mesh_id: wp.uint64,
     tree: wp.array[wp.vec4],
@@ -65,6 +80,29 @@ def any_hit_packed_tree(
     max_t: wp.float32,
 ) -> wp.bool:
     return packed_tree_hits(tree, origin, direction, max_t)
+
+
+@wp.func
+def any_hit_wide_tree(
+    mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    origin: wp.vec3,
+    direction: wp.vec3,
+    max_t: wp.float32,
+) -> wp.bool:
+    return wide_tree_hits(tree, origin, direction, max_t)
+
+
+NEAREST_HIT = (nearest_hit, nearest_hit_packed_tree, nearest_hit_wide_tree)
+ANY_HIT = (any_hit, any_hit_packed_tree, any_hit_wide_tree)
+
+
+def by_tree(
+    name: str, build: Callable[[str, wp.Function], wp.Kernel], walks: tuple[wp.Function, ...]
+) -> tuple[wp.Kernel, ...]:
+    """Build a kernel for each of ``walks``, in the order of ``_common.ray_tree``'s layouts."""
+    suffixes = ("", "_packed_tree", "_wide_tree")
+    return tuple(build(name + s, walk) for s, walk in zip(suffixes, walks, strict=True))
 
 
 @wp.func
@@ -183,8 +221,7 @@ def _first_hits_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
     return wp.kernel(cast_rays, name=name)
 
 
-first_hits = _first_hits_kernel("first_hits", nearest_hit)
-first_hits_packed_tree = _first_hits_kernel("first_hits_packed_tree", nearest_hit_packed_tree)
+FIRST_HITS = by_tree("first_hits", _first_hits_kernel, NEAREST_HIT)
 
 
 def _first_faces_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
@@ -210,8 +247,7 @@ def _first_faces_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
     return wp.kernel(cast_rays, name=name)
 
 
-first_faces = _first_faces_kernel("first_faces", nearest_hit)
-first_faces_packed_tree = _first_faces_kernel("first_faces_packed_tree", nearest_hit_packed_tree)
+FIRST_FACES = by_tree("first_faces", _first_faces_kernel, NEAREST_HIT)
 
 
 # Single-pass compaction: each ray that hits claims one output slot, in arrival order (one
@@ -246,10 +282,7 @@ def _first_hit_append_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
     return wp.kernel(cast_rays, name=name)
 
 
-first_hit_append = _first_hit_append_kernel("first_hit_append", nearest_hit)
-first_hit_append_packed_tree = _first_hit_append_kernel(
-    "first_hit_append_packed_tree", nearest_hit_packed_tree
-)
+FIRST_HIT_APPEND = by_tree("first_hit_append", _first_hit_append_kernel, NEAREST_HIT)
 
 
 # Every ray's hit at its own index and a ``0`` / ``1`` hit flag, which the wrapper scans in
@@ -281,10 +314,7 @@ def _first_hit_flags_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
     return wp.kernel(cast_rays, name=name)
 
 
-first_hit_flags = _first_hit_flags_kernel("first_hit_flags", nearest_hit)
-first_hit_flags_packed_tree = _first_hit_flags_kernel(
-    "first_hit_flags_packed_tree", nearest_hit_packed_tree
-)
+FIRST_HIT_FLAGS = by_tree("first_hit_flags", _first_hit_flags_kernel, NEAREST_HIT)
 
 
 @wp.kernel
@@ -327,8 +357,7 @@ def _any_hits_kernel(name: str, hits: wp.Function) -> wp.Kernel:
     return wp.kernel(cast_rays, name=name)
 
 
-any_hits = _any_hits_kernel("any_hits", any_hit)
-any_hits_packed_tree = _any_hits_kernel("any_hits_packed_tree", any_hit_packed_tree)
+ANY_HITS = by_tree("any_hits", _any_hits_kernel, ANY_HIT)
 
 
 def _longest_rays_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
@@ -354,8 +383,7 @@ def _longest_rays_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
     return wp.kernel(cast_rays, name=name)
 
 
-longest_rays = _longest_rays_kernel("longest_rays", nearest_hit)
-longest_rays_packed_tree = _longest_rays_kernel("longest_rays_packed_tree", nearest_hit_packed_tree)
+LONGEST_RAYS = by_tree("longest_rays", _longest_rays_kernel, NEAREST_HIT)
 
 
 # -- segment casts (``Impl::RayCast``) -------------------------------------------------------------

@@ -114,7 +114,7 @@ def intersects_location(
             ((wp.int32, n), (wp.int32, n), (wp.vec3, n)), device
         )
         _cast_rays(
-            (kernel_ray.first_hit_flags, kernel_ray.first_hit_flags_packed_tree),
+            kernel_ray.FIRST_HIT_FLAGS,
             mesh,
             ray_origins,
             ray_directions,
@@ -143,7 +143,7 @@ def intersects_location(
     _launch.zero_(counter)
     locations = _launch.empty(n, dtype=wp.vec3, device=device)
     _cast_rays(
-        (kernel_ray.first_hit_append, kernel_ray.first_hit_append_packed_tree),
+        kernel_ray.FIRST_HIT_APPEND,
         mesh,
         ray_origins,
         ray_directions,
@@ -228,12 +228,7 @@ def intersects_first(
 
     out_triangle_index = _launch.empty(n, dtype=wp.int32, device=ray_origins.device)
     _cast_rays(
-        (kernel_ray.first_faces, kernel_ray.first_faces_packed_tree),
-        mesh,
-        ray_origins,
-        ray_directions,
-        max_t,
-        [out_triangle_index],
+        kernel_ray.FIRST_FACES, mesh, ray_origins, ray_directions, max_t, [out_triangle_index]
     )
     return out_triangle_index
 
@@ -339,7 +334,7 @@ def first_hits(
     if max_t is None:
         max_t = math.inf
     _cast_rays(
-        (kernel_ray.first_hits, kernel_ray.first_hits_packed_tree),
+        kernel_ray.FIRST_HITS,
         mesh,
         ray_origins,
         ray_directions,
@@ -416,14 +411,7 @@ def intersects_any(
         max_t = math.inf
 
     out_hit = _launch.empty(n, dtype=wp.bool, device=ray_origins.device)
-    _cast_rays(
-        (kernel_ray.any_hits, kernel_ray.any_hits_packed_tree),
-        mesh,
-        ray_origins,
-        ray_directions,
-        max_t,
-        [out_hit],
-    )
+    _cast_rays(kernel_ray.ANY_HITS, mesh, ray_origins, ray_directions, max_t, [out_hit])
     return out_hit
 
 
@@ -499,7 +487,7 @@ def longest_ray(
 
     out_distances = _launch.empty(n, dtype=wp.float32, device=ray_origins.device)
     _cast_rays(
-        (kernel_ray.longest_rays, kernel_ray.longest_rays_packed_tree),
+        kernel_ray.LONGEST_RAYS,
         mesh,
         ray_origins,
         ray_directions,
@@ -510,7 +498,7 @@ def longest_ray(
 
 
 def _cast_rays(
-    kernels: tuple[wp.Kernel, wp.Kernel],
+    kernels: tuple[wp.Kernel, ...],
     mesh: wp.Mesh,
     ray_origins: wp.array[wp.vec3],
     ray_directions: wp.array[wp.vec3],
@@ -518,13 +506,13 @@ def _cast_rays(
     arguments: list[object],
     threads: int = _launch.WALK_THREADS,
 ) -> None:
-    """Launch a ray kernel, a ray an item: over Warp's tree or, the second, over the packed tree."""
+    """Launch a ray kernel, a ray an item: the one for the layout ``ray_tree`` chooses."""
     n = ray_origins.size
     device = ray_origins.device
-    tree = ray_tree(mesh, n)
+    tree, layout = ray_tree(mesh, n)
     lanes = _launch.walk_lanes(n, device, threads)
     _launch.launch(
-        kernels[tree is not None],
+        kernels[layout],
         dim=n * lanes,
         inputs=[
             wp.uint64(mesh.id),

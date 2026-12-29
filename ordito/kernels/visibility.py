@@ -4,7 +4,6 @@ from typing import Any
 import warp as wp
 
 from ordito.constants import FLOAT32_INF_CONSTANT, TILE_1D, TOLERANCE_PLANAR_CONSTANT
-from ordito.kernels.algorithms.packed_tree import packed_tree_hits, packed_tree_nearest
 from ordito.kernels.array import (
     UINT32_SIGN_BIT,
     RegisterBlockedTable,
@@ -26,7 +25,7 @@ from ordito.kernels.proximity import (
     closest_face_normal,
     face_offset_d,
 )
-from ordito.kernels.ray import longest_ray_distance, nearest_hit, nearest_hit_packed_tree
+from ordito.kernels.ray import ANY_HIT, NEAREST_HIT, by_tree, longest_ray_distance
 from ordito.kernels.reduce import block_sum, minmax_vec3_chunk
 from ordito.kernels.sample import GOLDEN_ANGLE, fibonacci_direction
 
@@ -47,11 +46,18 @@ GOLDEN_TURN = wp.float64(math.modf(float(GOLDEN_ANGLE) / math.tau)[0])
 # sequence. The block form measures several-fold faster with results bit-identical, by more the
 # longer the ray bundle.
 #
-# 32 lanes measures the same as 64 to within noise; 256 loses on a short bundle, where most lanes
-# then sit idle. The stride below is ``wp.block_dim()``, not this constant, so the same kernel is
+# A bundle that fits one warp takes the narrow block: in the wide one half the lanes sit idle, and
+# 8 to 32 rays took 1.1-1.7x (2026-12-29, over the packed trees). A longer one is slower in it,
+# 1.0-1.3x, since a lane then traces rays in turn, and no faster in wider ones: 128 lanes 0.92-1.08x
+# at 128 to 512 rays, 256 lanes 0.92-1.96x. Nor by letting a lane that finishes take the next ray of
+# a pool several points share, where 40-60 % of the lanes idle at a step: 1.3-1.6x at every
+# threshold, 1.0-1.2x with the refill left out.
+#
+# The stride is ``wp.block_dim()``, not these constants, so the same kernel is
 # correct on the CPU device, where ``wp.launch_tiled`` runs one lane per block and
 # ``wp.block_dim()`` reads 1: that lane covers every ray and the tile reductions return its own sum.
 BUNDLE_BLOCK = 64
+BUNDLE_BLOCK_NARROW = 32
 
 
 @wp.func
@@ -193,14 +199,14 @@ def bundle_ray(
     return bundle_direction(local, axis, basis_x, basis_y), weight
 
 
-# How much of a ray's weight its hit blocks, one of these four bound to each bundle kernel: by
-# measure (binary or attenuated) and by the tree the ray walks (Warp's, through ``mesh_id``, or the
-# one ``kernels/algorithms/packed_tree.py`` lays out, through ``tree``; the other's
-# arguments are unread). Both queries behind a branch in one body took 1.16-1.28x.
+# How much of a ray's weight its hit blocks, one of these two bound to each bundle kernel with the
+# walk of the tree it is built for (``ray.ANY_HIT``, ``ray.NEAREST_HIT``). Both queries behind a
+# branch in one body took 1.16-1.28x.
 
 
 @wp.func
 def any_hit_share(
+    hits: wp.Function,
     mesh_id: wp.uint64,
     tree: wp.array[wp.vec4],
     origin: wp.vec3,
@@ -212,23 +218,12 @@ def any_hit_share(
     # distance blocks fully (``tau`` is unread). Only whether the ray is blocked matters, so this
     # is an any-hit query, which stops at the first hit rather than searching for the nearest:
     # 1.10-1.17x on the scan meshes, values identical.
-    return wp.where(wp.mesh_query_ray_anyhit(mesh_id, origin, direction, max_t), 1.0, 0.0)
-
-
-@wp.func
-def any_hit_share_packed_tree(
-    mesh_id: wp.uint64,
-    tree: wp.array[wp.vec4],
-    origin: wp.vec3,
-    direction: wp.vec3,
-    max_t: wp.float32,
-    tau: wp.float32,
-) -> wp.float32:
-    return wp.where(packed_tree_hits(tree, origin, direction, max_t), 1.0, 0.0)
+    return wp.where(hits(mesh_id, tree, origin, direction, max_t), 1.0, 0.0)
 
 
 @wp.func
 def attenuated_hit_share(
+    cast_ray: wp.Function,
     mesh_id: wp.uint64,
     tree: wp.array[wp.vec4],
     origin: wp.vec3,
@@ -239,23 +234,7 @@ def attenuated_hit_share(
     # The blocked share under Iones et al.'s volumetric obscurance (``tau > 0``): an occluder at
     # distance ``t`` contributes ``exp(-tau t)``, so a distant wall barely darkens the point.
     # Binary occlusion is the ``tau -> 0`` limit; this needs the nearest hit's distance.
-    query = wp.mesh_query_ray(mesh_id, origin, direction, max_t)
-    share = wp.float32(0.0)
-    if query.result:
-        share = wp.exp(-tau * query.t)
-    return share
-
-
-@wp.func
-def attenuated_hit_share_packed_tree(
-    mesh_id: wp.uint64,
-    tree: wp.array[wp.vec4],
-    origin: wp.vec3,
-    direction: wp.vec3,
-    max_t: wp.float32,
-    tau: wp.float32,
-) -> wp.float32:
-    hit = packed_tree_nearest(tree, origin, direction, max_t)
+    hit = cast_ray(mesh_id, tree, origin, direction, max_t)
     share = wp.float32(0.0)
     if hit[0] >= 0.0:
         share = wp.exp(-tau * hit[0])
@@ -265,6 +244,7 @@ def attenuated_hit_share_packed_tree(
 @wp.func
 def blocked_fraction(
     share: wp.Function,
+    walk: wp.Function,
     i: wp.int32,
     t: wp.int32,
     mesh_id: wp.uint64,
@@ -280,7 +260,7 @@ def blocked_fraction(
     out_occlusion: wp.array[wp.float32],
 ) -> None:
     # Weighted fraction of point ``i``'s outward hemisphere bundle that is blocked, ``share`` (one
-    # of the four above) saying how much of a ray's weight its hit blocks.
+    # of the two above) saying how much of a ray's weight a hit of ``walk`` blocks.
     #
     # One block per point, lanes striding the bundle (see ``BUNDLE_BLOCK``); each lane accumulates
     # its rays and one ``block_sum`` (a barrier, so every lane runs it) combines them.
@@ -291,14 +271,14 @@ def blocked_fraction(
     for r in range(t, directions.shape[0], wp.block_dim()):
         direction, weight = bundle_ray(directions, r, weight_mode, axis, basis_x, basis_y)
         total_weight += weight
-        total_blocked += weight * share(mesh_id, tree, origin, direction, max_t, tau)
+        total_blocked += weight * share(walk, mesh_id, tree, origin, direction, max_t, tau)
     block = block_sum(wp.vec2(total_weight, total_blocked))
     if t == 0:
         out_occlusion[i] = wp.where(block[0] <= 0.0, wp.float32(0.0), block[1] / block[0])
 
 
-def _bundle_kernel(name: str, share: wp.Function) -> wp.Kernel:
-    """Bind ``blocked_fraction`` to ``share`` as a kernel, a block a point."""
+def _bundle_kernel(name: str, share: wp.Function, walk: wp.Function) -> wp.Kernel:
+    """Bind ``blocked_fraction`` to ``share`` and ``walk`` as a kernel, a block a point."""
 
     def bundle(
         mesh_id: wp.uint64,
@@ -315,24 +295,30 @@ def _bundle_kernel(name: str, share: wp.Function) -> wp.Kernel:
     ) -> None:
         i, t = wp.tid()
         blocked_fraction(
-            share, i, t, mesh_id, tree, points, normals, directions, tau, weight_mode,
+            share, walk, i, t, mesh_id, tree, points, normals, directions, tau, weight_mode,
             corners, caller_max_t, offset_scale, out_occlusion,
         )  # fmt: skip
 
     return wp.kernel(bundle, name=name)
 
 
-# Binary ambient occlusion and volumetric obscurance, over Warp's tree and over the packed tree.
-#
+def _occlusion_kernel(name: str, hits: wp.Function) -> wp.Kernel:
+    """Binary ambient occlusion, its rays traced by ``hits``."""
+    return _bundle_kernel(name, any_hit_share, hits)
+
+
+def _obscurance_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
+    """Volumetric obscurance, its rays traced by ``cast_ray``."""
+    return _bundle_kernel(name, attenuated_hit_share, cast_ray)
+
+
 # A layout by points for large clouds (a block of 32 points consecutive along a Morton curve, a warp
 # tracing one lattice direction from all of them) was 0.86x a block a point over Warp's tree at 14 M
 # points, and is 1.00-1.31x over the packed tree from 36 k to 14 M points at 64 and 256 rays
 # (2026-12-28): its walks no longer wait on the loads the warp shared. Points in a scan's own order
 # trace within 2-15 % of the same points along a Morton curve.
-occlusion = _bundle_kernel("occlusion", any_hit_share)
-obscurance = _bundle_kernel("obscurance", attenuated_hit_share)
-occlusion_packed_tree = _bundle_kernel("occlusion_packed_tree", any_hit_share_packed_tree)
-obscurance_packed_tree = _bundle_kernel("obscurance_packed_tree", attenuated_hit_share_packed_tree)
+OCCLUSION = by_tree("occlusion", _occlusion_kernel, ANY_HIT)
+OBSCURANCE = by_tree("obscurance", _obscurance_kernel, NEAREST_HIT)
 
 
 @wp.func
@@ -455,10 +441,7 @@ def _shape_diameter_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
     return wp.kernel(bundle, name=name)
 
 
-shape_diameter = _shape_diameter_kernel("shape_diameter", nearest_hit)
-shape_diameter_packed_tree = _shape_diameter_kernel(
-    "shape_diameter_packed_tree", nearest_hit_packed_tree
-)
+SHAPE_DIAMETER = by_tree("shape_diameter", _shape_diameter_kernel, NEAREST_HIT)
 
 
 # ``thickness(method="ray")``: the direction (the normal, negated when ``inward``) and
@@ -497,10 +480,7 @@ def _longest_ray_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
     return wp.kernel(cast_rays, name=name)
 
 
-longest_ray_along_normals = _longest_ray_kernel("longest_ray_along_normals", nearest_hit)
-longest_ray_along_normals_packed_tree = _longest_ray_kernel(
-    "longest_ray_along_normals_packed_tree", nearest_hit_packed_tree
-)
+LONGEST_RAY_ALONG_NORMALS = by_tree("longest_ray_along_normals", _longest_ray_kernel, NEAREST_HIT)
 
 
 @wp.func
@@ -683,10 +663,7 @@ def _seed_tangent_spheres_kernel(name: str, cast_ray: wp.Function) -> wp.Kernel:
     return wp.kernel(seed, name=name)
 
 
-seed_tangent_spheres = _seed_tangent_spheres_kernel("seed_tangent_spheres", nearest_hit)
-seed_tangent_spheres_packed_tree = _seed_tangent_spheres_kernel(
-    "seed_tangent_spheres_packed_tree", nearest_hit_packed_tree
-)
+SEED_TANGENT_SPHERES = by_tree("seed_tangent_spheres", _seed_tangent_spheres_kernel, NEAREST_HIT)
 
 
 @wp.kernel
@@ -968,7 +945,7 @@ def seed_support_spheres_by_tree(
 
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
-    declare_block_dims(__name__, (BUNDLE_BLOCK,))
+    declare_block_dims(__name__, (BUNDLE_BLOCK, BUNDLE_BLOCK_NARROW))
 
 
 _declare_block_dims()

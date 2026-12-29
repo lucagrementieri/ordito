@@ -18,7 +18,7 @@ from meshlib import mrmeshpy as mm
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import pack_tree
+from ordito._common import pack_tree, widen_tree
 from tests.comparisons import assert_nonconstant, lexsort_rows
 from tests.conversions import (
     mesh_igl,
@@ -320,21 +320,28 @@ def test_ray_bundles_over_the_packed_tree_match_warps_walk(
     mesh_name: str, measure: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Ordito against ordito: a bundle over the packed tree returns the one over Warp's, bit for bit.
+    Ordito against ordito: a bundle over each of ``ray_tree``'s layouts is the one over Warp's tree.
 
-    ``ray_tree`` is forced both ways, so the tree's kernels run on the CPU device too. The
+    Bit for bit. ``ray_tree`` is forced, so the packed tree's kernels run on the CPU device too. The
     pymeshlab and libigl comparisons carry the oracles, for whichever form their size takes.
     """
     _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     normals_wp = _vertex_normals_wp(mesh_wp)
     trace = getattr(od.visibility, measure)
     fields: list[np.ndarray] = []
-    for used in (None, pack_tree(mesh_wp, padded=True, rebuilt=False)):
-        monkeypatch.setattr(od.visibility, "ray_tree", lambda *_, used=used: used)
+    trees: list[tuple[wp.array[wp.vec4] | None, int]] = [
+        (None, 0),
+        (pack_tree(mesh_wp, padded=True), 1),
+    ]
+    if mesh_wp.device.is_cuda:
+        trees.append((widen_tree(mesh_wp), 2))
+    for used in trees:
+        monkeypatch.setattr(od.visibility, "ray_tree", lambda *_, used=used, **_kw: used)
         fields.append(trace(mesh_wp, mesh_wp.points, normals=normals_wp, n_rays=70).numpy())
     finite_np = fields[0][np.isfinite(fields[0])]
     assert np.ptp(finite_np) > 1e-3  # non-vacuity: the field varies over the mesh
-    assert np.array_equal(fields[0], fields[1])
+    for field in fields[1:]:
+        assert np.array_equal(fields[0], field)
 
 
 @pytest.mark.parametrize("n_rays", [1, 7, 64, 300])

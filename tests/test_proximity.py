@@ -489,7 +489,7 @@ def test_point_tree_answers_as_warps_walk(
             [lower + 0.5 * extent, [np.nan] * 3, [np.inf, 0.0, 0.0]],
         ]
     )
-    trees = [None, _common.pack_tree(mesh_wp, padded=False, rebuilt=False)]
+    trees = [None, _common.pack_tree(mesh_wp, padded=False)]
     reach = 0.1 * float(extent.max())
     # Every query, and few far ones, where most lanes of a warp have none and help with the others'.
     few = np.r_[: len(queries_np) : 12, -3:0]
@@ -531,7 +531,7 @@ def test_point_tree_walks_shared_in_a_warp_over_two_meshes(
     scale = np.ptp(points_np, axis=0).max()
     moved_wp = points_to_warp(2.0 * middle - points_np[:, [1, 2, 0]] * [1.0, 0.5, 2.0], device)
     meshes = [mesh_wp, wp.Mesh(points=moved_wp, indices=mesh_wp.indices)]
-    trees = [_common.pack_tree(mesh, padded=False, rebuilt=False) for mesh in meshes]
+    trees = [_common.pack_tree(mesh, padded=False) for mesh in meshes]
     rng = np.random.default_rng(41)
     queries_wp = points_to_warp(middle + rng.normal(scale=0.3 * scale, size=(16, 3)), device)
     faces_wp = warp_empty(32, wp.int32, device)
@@ -641,7 +641,7 @@ def test_searches_over_the_point_tree_match_warps_walk(
 
     def copied(mesh: wp.Mesh, n_queries: int, _repeats: int = 1) -> wp.array[wp.vec4]:
         built.append(n_queries)
-        return _common.pack_tree(mesh, padded=False, rebuilt=False)
+        return _common.pack_tree(mesh, padded=False)
 
     def searched(tree: Callable[..., wp.array[wp.vec4] | None]) -> Callable[..., Any]:
         def pair(

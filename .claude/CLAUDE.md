@@ -990,9 +990,12 @@ the helper or site named before building anything similar.
   a trial solve sorts out the operators whose patches are too ill-conditioned (factor those at once).
 - **Many walks of one tree take a copy of it laid out for them** (`_common.ray_tree`,
   `kernels/algorithms/packed_tree.py`): both children's boxes in the node, the leaves' positions in
-  tree order, small subtrees rebuilt by surface area when the rays pay for it. The ray bundles
-  0.27-0.87x with the same values. A new ray kernel binds `kernels/ray.nearest_hit` / `any_hit` and
-  their `_packed_tree` forms, gated by `_common.ray_tree`.
+  tree order. The ray bundles 0.27-0.87x with the same values; from ~10 M bundled rays eight
+  children a node, small subtrees rebuilt by surface area (`wide_tree.py`), 0.46-0.95x more. A new
+  ray kernel is built for the three layouts by `kernels/ray.by_tree` and picked by what
+  `_common.ray_tree` returns.
+- **A ray bundle's block is no wider than its rays** (32 lanes to 32 rays, else 64; 0.6-0.9x), and
+  lanes that finish do not take rays from a shared pool: 1.3-1.6x, though half of them idle.
 - **The last lanes walking in a warp have their walks shared by all of it**
   (`packed_tree_closest`: subtrees dealt out, the reached distance pooled after every node, a place
   key keeping the serial walk's tie order): closest-point calls over a held mesh 0.14-0.9x from 256

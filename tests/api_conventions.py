@@ -715,9 +715,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The half-edge records a triangle list is linked into, face by face or by corners, and the
     # scratch of each.
     ("algorithms.mesh_builder", "link_triangles"): frozenset({"waiting"}),
-    # The list's counters: how many treelets it holds and how many have been taken, which this
+    # The build's counters: how many treelets it lists and how many have been taken, which this
     # launch advances.
-    ("algorithms.packed_tree", "rebuild_treelets"): frozenset({"treelet_counts"}),
+    ("algorithms.wide_tree", "solve_treelets"): frozenset({"counts"}),
     # The records the threads write together, whose ``count`` is the build's status.
     ("algorithms.mesh_builder", "write_corner_records"): frozenset({"t"}),
     ("algorithms.mesh_builder", "build_by_corners"): frozenset(

@@ -324,21 +324,18 @@ def _occlusion_bundle(
     # The hemisphere lattice (``sample_fibonacci_hemisphere``'s, a band of height 1).
     directions, *limits = _bundle_inputs(mesh, points, max_t, n_rays, 1.0)
     # One block per point, lanes over the bundle -- see ``kernel_visibility.BUNDLE_BLOCK`` for why
-    # this wins over a thread per point, and why the width is 64.
+    # this wins over a thread per point, and for the width.
     # Binary occlusion asks only whether each ray is blocked (an any-hit trace); obscurance needs
     # the nearest hit's distance.
-    tree = ray_tree(mesh, m * n_rays)
+    tree, layout = ray_tree(mesh, m * n_rays, bundled=True)
     head = [mesh.id, tree, points, normals]
     trace = [directions, wp.float32(tau), _WEIGHT_MODES[weight], *limits, out_occlusion]
-    if tau > 0.0:
-        kernels = (kernel_visibility.obscurance, kernel_visibility.obscurance_packed_tree)
-    else:
-        kernels = (kernel_visibility.occlusion, kernel_visibility.occlusion_packed_tree)
+    kernels = kernel_visibility.OBSCURANCE if tau > 0.0 else kernel_visibility.OCCLUSION
     _launch.launch_tiled(
-        kernels[tree is not None],
+        kernels[layout],
         dim=(m,),
         inputs=[*head, *trace],
-        block_dim=kernel_visibility.BUNDLE_BLOCK,
+        block_dim=_bundle_block(n_rays),
         device=device,
     )
     return out_occlusion
@@ -479,12 +476,10 @@ def shape_diameter(
     chunk = min(m, max(1, _SHAPE_DIAMETER_SCRATCH // n_rays))
     scratch = odt.empty_2d((chunk, n_rays), wp.float32, device=device)
     out_diameter = _launch.empty(m, dtype=wp.float32, device=device)
-    tree = ray_tree(mesh, m * n_rays)
+    tree, layout = ray_tree(mesh, m * n_rays, bundled=True)
     for first in range(0, m, chunk):
         _launch.launch_tiled(
-            kernel_visibility.shape_diameter
-            if tree is None
-            else kernel_visibility.shape_diameter_packed_tree,
+            kernel_visibility.SHAPE_DIAMETER[layout],
             dim=(min(chunk, m - first),),
             inputs=[
                 mesh.id,
@@ -498,7 +493,7 @@ def shape_diameter(
                 scratch,
                 out_diameter,
             ],
-            block_dim=kernel_visibility.BUNDLE_BLOCK,
+            block_dim=_bundle_block(n_rays),
             device=device,
         )
     return out_diameter
@@ -598,11 +593,9 @@ def thickness(
     out_thickness = _launch.empty(points.size, dtype=wp.float32, device=points.device)
     if points.size > 0:
         lanes = _launch.walk_lanes(points.size, points.device)
-        tree = ray_tree(mesh, points.size)
+        tree, layout = ray_tree(mesh, points.size)
         _launch.launch(
-            kernel_visibility.longest_ray_along_normals
-            if tree is None
-            else kernel_visibility.longest_ray_along_normals_packed_tree,
+            kernel_visibility.LONGEST_RAY_ALONG_NORMALS[layout],
             dim=points.size * lanes,
             inputs=[
                 wp.uint64(mesh.id),
@@ -788,11 +781,9 @@ def _tangent_spheres(
     # order, which changes no answer.
     order = search_order(points)
     lanes = _launch.walk_lanes(m, device, _launch.WALK_THREADS_NARROW)
-    tree = ray_tree(mesh, m)
+    tree, layout = ray_tree(mesh, m)
     _launch.launch(
-        kernel_visibility.seed_tangent_spheres
-        if tree is None
-        else kernel_visibility.seed_tangent_spheres_packed_tree,
+        kernel_visibility.SEED_TANGENT_SPHERES[layout],
         dim=m * lanes,
         inputs=[
             wp.uint64(mesh.id),
@@ -938,6 +929,13 @@ def _resolve_normals(
             f"{name}: normals must have one entry per point, got {normals.size} for {m} points"
         )
     return normals
+
+
+def _bundle_block(n_rays: int) -> int:
+    """Lanes for a point's block: one to a ray up to a warp's worth, else the wide block's."""
+    if n_rays <= kernel_visibility.BUNDLE_BLOCK_NARROW:
+        return kernel_visibility.BUNDLE_BLOCK_NARROW
+    return kernel_visibility.BUNDLE_BLOCK
 
 
 def _bundle_inputs(

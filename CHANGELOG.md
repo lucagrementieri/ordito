@@ -138,7 +138,9 @@ from the one matching its tag — so prose sections do not belong between them.
   differ in the last bit.
 - `visibility.shape_diameter`, `ambient_occlusion` and `volumetric_obscurance` take a quarter to
   nine tenths of the time on a CUDA device, with the same values. They copy the mesh's BVH into a
-  layout of their own for the call: 112 to 120 bytes a face of device memory while it runs.
+  layout of their own for the call: 112 to 131 bytes a face of device memory while it runs. From
+  about ten million rays that layout has eight children a node (0.6 to 0.95 of the time besides),
+  and a bundle of at most 32 rays takes 0.45 to 0.95 of the time it did.
 - `ray.intersects_first`, `intersects_any` and `longest_ray` take a third to two thirds of the time
   on a CUDA device, and `first_hits` and `intersects_location` a third to four fifths from a few
   hundred thousand rays, with the same hits. A ray that meets two faces at one distance, such as
