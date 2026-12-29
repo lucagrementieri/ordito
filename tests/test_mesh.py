@@ -833,9 +833,10 @@ def test_is_watertight_builds_the_bvh_only_when_it_needs_one(
     The free function carries the oracle (``test_is_watertight_decomposes_into_trimesh_clause``).
     What this pins is the cold path the ``from_warp_mesh`` tests never reach: a ``Trimesh`` built
     from buffers has no BVH, and builds -- and caches -- `warp_mesh` exactly when the two manifold
-    tests pass and the broad phase needs it. ``mobius`` and the open fixtures stop at the edge
-    test; ``boy_surface`` and ``bohemian_dome`` pass both manifold tests and reach the broad phase,
-    so both outcomes of the caching are asserted.
+    tests pass and the broad phase needs it, which it does on the CPU alone. ``mobius`` and the open
+    fixtures stop at the edge test; ``boy_surface`` and ``bohemian_dome`` pass both manifold tests
+    and reach the broad phase, so both outcomes of the caching are asserted.
+    ``is_self_intersecting`` has the same rule and no manifold test before it.
     """
     _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     mesh = od.Trimesh(mesh_wp.points, mesh_wp.indices)
@@ -843,9 +844,10 @@ def test_is_watertight_builds_the_bvh_only_when_it_needs_one(
         mesh_wp.indices, allow_boundary_edges=False
     ) and od.validation.is_vertex_manifold(mesh_wp.indices)
     assert mesh.is_watertight == od.validation.is_watertight(mesh_wp.points, mesh_wp.indices)
-    assert ("warp_mesh" in mesh._cache) == reaches_broad_phase
-    if reaches_broad_phase:
-        assert mesh.warp_mesh is mesh._cache["warp_mesh"]
+    needs_bvh = mesh_wp.device.is_cpu
+    assert ("warp_mesh" in mesh._cache) == (reaches_broad_phase and needs_bvh)
+    assert mesh.is_self_intersecting == od.validation.is_self_intersecting(mesh_wp)
+    assert ("warp_mesh" in mesh._cache) == needs_bvh
 
 
 @pytest.mark.parametrize("mesh_name", CLOSED_MESHES)

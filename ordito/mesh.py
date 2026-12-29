@@ -1784,11 +1784,9 @@ class Trimesh:
 
         Notes
         -----
-        Triggers a device-to-host synchronization on first access. The self-intersection broad
-        phase runs over `warp_mesh` -- the cached BVH when there is one, and otherwise one built
-        and cached only once the manifold tests pass, so an open mesh never pays for it -- the
-        same reuse [`is_self_intersecting`][ordito.mesh.Trimesh.is_self_intersecting] gets by
-        taking a `wp.Mesh` directly.
+        Triggers a device-to-host synchronization on first access. On the CPU the
+        self-intersection broad phase runs over `warp_mesh`, built and cached if it is not yet,
+        only once the manifold tests pass, so an open mesh never pays for it.
 
         See Also
         --------
@@ -1797,13 +1795,10 @@ class Trimesh:
         """
         if self.n_faces == 0:
             return True
-        # A cached BVH is reused; otherwise it is built -- and cached for later readers -- only
-        # once the manifold tests pass, since an open mesh never reaches the broad phase.
-        mesh = self._cache.get("warp_mesh")
         return od.validation.is_watertight(
             self._vertices,
             self._faces,
-            mesh=cast("wp.Mesh", mesh) if mesh is not None else lambda: self.warp_mesh,
+            mesh=lambda: self.warp_mesh,  # built, or reused, only where the broad phase needs it
             mates=self.halfedge_mates,
         )
 
@@ -1819,14 +1814,17 @@ class Trimesh:
 
         Notes
         -----
-        Triggers a device-to-host synchronization on first access. Reuses the cached
-        `warp_mesh` BVH for its broad phase.
+        Triggers a device-to-host synchronization on first access. The broad phase runs over
+        `warp_mesh` on the CPU, and builds none on CUDA.
 
         See Also
         --------
         [`ordito.validation.is_self_intersecting`][]
         """
-        return od.validation.is_self_intersecting(self.warp_mesh)
+        require_nonempty_mesh(self._faces, "Trimesh.is_self_intersecting")
+        return od.validation._is_self_intersecting(  # pyright: ignore[reportPrivateUsage]
+            self._vertices, self._faces, lambda: self.warp_mesh
+        )
 
     @_CachedProperty
     def is_volume(self) -> bool:

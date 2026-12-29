@@ -975,6 +975,10 @@ the helper or site named before building anything similar.
   sort and one bottom-up pass that writes the packed rows itself (`_common.linear_tree`; `lucy` 31 -> 7
   ms, `dragon` 0.81 -> 0.34; whole calls 0.22-0.95x). A kernel takes the tree with a null mesh id, so it
   must not touch Warp's mesh; one whose answer depends on the face named among ties keeps `wp.Mesh`.
+- **A mesh against itself is one walk a warp of tree-adjacent faces, each pair met once**
+  (`kernels/algorithms/self_crossing.py`, 0.1-0.65x, `lucy` 139 -> 15 ms): a lane passes over subtrees
+  that end before its own face, a `float32` separating axis with a certified slack settles nearly
+  every pair in place, and `float64` decides the listed rest a thread a pair. No table a face.
 - **A solve whose every entry is wanted to its own size runs by overlapping patches**, a block a
   patch, `float32` inside against a `float64` residual (`kernels/algorithms/patch_relaxation.py`; the
   heat diffusions, 0.31-0.89x); a row already settled enters its patch's right-hand side as zero, and

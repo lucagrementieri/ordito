@@ -684,6 +684,37 @@ def mark_overflow_crossings_flag_any(
 
 
 @wp.kernel
+def decide_crossing_pairs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    pairs: wp.array[wp.vec2i],
+    flag_only: wp.bool,
+    stamp: wp.int32,
+    out_marks: wp.array[wp.bool],
+    out_state: wp.array[wp.int32],
+) -> None:
+    # One pair of a mesh's faces the ``float32`` walk could not part
+    # (``algorithms/self_crossing.self_crossing_candidates``): ``mark_crossing`` for a pair listed
+    # once, so tested both ways round, as the slot table meets every pair from either face and
+    # marks both where either test says so. ``out_state``, where given, takes ``stamp`` with the
+    # first face marked.
+    pair = pairs[wp.int32(wp.tid())]
+    if flag_only and out_marks[0]:
+        return
+    a, b, c = kernel_triangles.face_vertices(vertices, faces, pair[0])
+    p, q, r = kernel_triangles.face_vertices(vertices, faces, pair[1])
+    if not triangles_intersect(a, b, c, p, q, r) and not triangles_intersect(p, q, r, a, b, c):
+        return
+    if flag_only:
+        out_marks[0] = True
+    else:
+        out_marks[pair[0]] = True
+        out_marks[pair[1]] = True
+    if out_state.shape[0] > 0:
+        out_state[0] = stamp
+
+
+@wp.kernel
 def crossing_slot_flags(
     query_vertices: wp.array[wp.vec3],
     query_faces: wp.array[wp.int32],

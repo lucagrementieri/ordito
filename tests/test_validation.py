@@ -1141,6 +1141,46 @@ def test_face_self_intersecting_mask_tangential_contact_divergence(
     assert int((mask_wp != mask_ml).sum()) < 0.005 * n_faces
 
 
+@pytest.mark.parametrize(
+    ("n_faces", "size", "listed"),
+    [(2, 1.0, True), (31, 0.5, True), (33, 0.5, True), (257, 0.3, True), (6000, 0.05, True),
+     (2000, 1.0, False)],
+)  # fmt: skip
+def test_face_self_intersecting_mask_walk_matches_the_slot_table(
+    device: str, n_faces: int, size: float, listed: bool
+) -> None:
+    """
+    Ordito against ordito: the CUDA walk's mask is the CPU's, on soups of crossing triangles.
+
+    The library comparisons above carry the oracle; their meshes hold few faces, all in one
+    neighbourhood. The CUDA path walks a warp of faces at a time and settles most pairs in
+    ``float32``, where the CPU asks a tree for each face's box and decides every pair in
+    ``float64``. The sizes sit either side of a warp and of a block, a quarter of the faces repeat
+    a corner of the one before, whose pair must not count, and the last soup has more crossing
+    pairs than the walk's list holds, so it takes the slot table on CUDA too.
+    """
+    if device == "cpu":
+        pytest.skip("the CPU's slot table is the oracle")
+    rng = np.random.default_rng(n_faces)
+    corners_np = rng.uniform(0.0, 1.0, (n_faces, 1, 3)) + rng.uniform(-size, size, (n_faces, 3, 3))
+    shared_np = corners_np[2::4, 1:2][: corners_np[3::4].shape[0]]
+    corners_np[3::4] += shared_np - corners_np[3::4, :1]
+    corners_np[3::4, :1] = shared_np
+    vertices_np, faces_np = corners_np.reshape(-1, 3), np.arange(3 * n_faces, dtype=np.int32)
+    masks = [
+        od.validation.face_self_intersecting_mask(*numpy_to_warp(vertices_np, faces_np, d)).numpy()
+        for d in (device, "cpu")
+    ]
+    if n_faces > 2:
+        assert masks[1].any()  # non-vacuity
+    if size < 0.5:
+        assert not masks[1].all()
+    assert np.array_equal(masks[0], masks[1])
+    inputs = numpy_to_warp(vertices_np, faces_np, device)
+    pairs = od.validation._crossing_pairs(*inputs)  # pyright: ignore[reportPrivateUsage]
+    assert (pairs is not None) == listed
+
+
 @pytest.mark.parametrize("mesh_name", MESHES)
 @pytest.mark.parity("is_winding_consistent", "trimesh")
 def test_orientation_predicates_on_consistent_meshes(
@@ -1755,9 +1795,9 @@ def test_is_watertight_calls_a_mesh_factory_only_past_the_manifold_tests(
     Ordito against ordito: a ``mesh=`` callable gives the answer a ``wp.Mesh`` does, lazily.
 
     ``test_is_watertight_matches_open3d_and_trimesh`` carries the oracle. The factory must
-    be called exactly when both manifold tests pass -- the edge test stops ``mobius`` and the open
-    fixtures before it, and the closed ``boy_surface`` / ``bohemian_dome`` reach the broad phase
-    -- and at most once.
+    be called at most once, exactly when both manifold tests pass -- the edge test stops ``mobius``
+    and the open fixtures before it, and the closed ``boy_surface`` / ``bohemian_dome`` reach the
+    broad phase -- and on the CPU alone: the CUDA walk builds a tree of its own.
     """
     _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     calls: list[int] = []
@@ -1771,7 +1811,7 @@ def test_is_watertight_calls_a_mesh_factory_only_past_the_manifold_tests(
     reaches_broad_phase = od.validation.is_edge_manifold(
         mesh_wp.indices, allow_boundary_edges=False
     ) and od.validation.is_vertex_manifold(mesh_wp.indices)
-    assert len(calls) == int(reaches_broad_phase)
+    assert len(calls) == int(reaches_broad_phase and mesh_wp.device.is_cpu)
 
 
 @pytest.mark.parametrize("mesh_name", [*MESHES, "torus_irregular_holes"])

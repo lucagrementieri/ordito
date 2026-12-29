@@ -5113,9 +5113,10 @@
  "benchmarks/test_mesh.py::test_is_self_intersecting[sphere_small-ordito-cuda-cold]": {
   "counts": {
    "launch": 4,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "alloc": 7,
+   "memset": 4,
+   "d2h": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_mesh.py::test_is_self_intersecting[sphere_small-ordito-cuda-warm]": {
@@ -5124,10 +5125,10 @@
  "benchmarks/test_mesh.py::test_is_watertight[sphere_small-ordito-cuda-cold]": {
   "counts": {
    "launch": 10,
-   "alloc": 9,
-   "memset": 3,
-   "d2h": 2,
-   "sort": 1
+   "alloc": 12,
+   "memset": 6,
+   "d2h": 3,
+   "sort": 2
   }
  },
  "benchmarks/test_mesh.py::test_is_watertight[sphere_small-ordito-cuda-warm]": {
@@ -8014,14 +8015,14 @@
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cuda-local]": {
   "counts": {
-   "launch": 234,
-   "alloc": 174,
-   "memset": 70,
+   "launch": 237,
+   "alloc": 183,
+   "memset": 79,
    "d2d": 2,
    "h2d": 4,
-   "d2h": 59,
+   "d2h": 62,
    "scan": 38,
-   "sort": 17
+   "sort": 20
   }
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cuda-voxel]": {
@@ -8055,25 +8056,25 @@
  "benchmarks/test_repair.py::test_make_solid[bunny-ordito-cuda]": {
   "counts": {
    "launch": 56,
-   "alloc": 56,
-   "memset": 18,
+   "alloc": 59,
+   "memset": 21,
    "d2d": 2,
    "h2d": 1,
-   "d2h": 16,
+   "d2h": 17,
    "scan": 8,
-   "sort": 5
+   "sort": 6
   }
  },
  "benchmarks/test_repair.py::test_make_solid[bunny_decimated-ordito-cuda]": {
   "counts": {
-   "launch": 80,
-   "alloc": 69,
-   "memset": 23,
+   "launch": 81,
+   "alloc": 72,
+   "memset": 26,
    "d2d": 2,
    "h2d": 2,
-   "d2h": 21,
+   "d2h": 22,
    "scan": 10,
-   "sort": 7
+   "sort": 8
   }
  },
  "benchmarks/test_repair.py::test_make_volume[sphere_small-ordito-cuda]": {
@@ -9647,15 +9648,19 @@
  "benchmarks/test_validation.py::test_face_self_intersecting_mask[sphere_med-ordito-cuda]": {
   "counts": {
    "launch": 4,
-   "alloc": 4,
-   "memset": 1
+   "alloc": 7,
+   "memset": 4,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_face_self_intersecting_mask[tangle_2-ordito-cuda]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
-   "memset": 1
+   "launch": 5,
+   "alloc": 7,
+   "memset": 4,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_face_watertight_mask[sphere_med-ordito-cuda]": {
@@ -9713,17 +9718,19 @@
  "benchmarks/test_validation.py::test_is_self_intersecting[sphere_med-ordito-cuda]": {
   "counts": {
    "launch": 4,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "alloc": 7,
+   "memset": 4,
+   "d2h": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_is_self_intersecting[tangle_2-ordito-cuda]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 7,
+   "memset": 4,
+   "d2h": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_is_vertex_manifold[fan_hub-ordito-cuda]": {
@@ -9765,19 +9772,19 @@
  "benchmarks/test_validation.py::test_is_watertight[sphere_med-ordito-cuda]": {
   "counts": {
    "launch": 10,
-   "alloc": 9,
-   "memset": 3,
-   "d2h": 2,
-   "sort": 1
+   "alloc": 12,
+   "memset": 6,
+   "d2h": 3,
+   "sort": 2
   }
  },
  "benchmarks/test_validation.py::test_is_watertight[tangle_2-ordito-cuda]": {
   "counts": {
-   "launch": 10,
-   "alloc": 9,
-   "memset": 3,
-   "d2h": 2,
-   "sort": 1
+   "launch": 11,
+   "alloc": 12,
+   "memset": 6,
+   "d2h": 3,
+   "sort": 2
   }
  },
  "benchmarks/test_validation.py::test_is_winding_consistent[sphere_small-ordito-cuda]": {

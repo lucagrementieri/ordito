@@ -28,7 +28,7 @@ Properties chosen
 The six that are expensive for genuinely different reasons: ``warp_mesh`` (a BVH build),
 ``vertex_normals`` (an atomic scatter), ``face_adjacency`` (an edge sort plus manifold-pair
 grouping), ``boundary_loops`` (pointer-jumping list ranking plus per-loop host work),
-``is_watertight`` (which composes an edge test with a self-intersection pass over a fresh BVH) and
+``is_watertight`` (which composes an edge test with a self-intersection pass over a fresh tree) and
 ``vector_heat_operators`` (three sparse assemblies, and the priciest of the lot). Timing all of them
 would just re-run the rest of the suite through a different door.
 
@@ -62,7 +62,7 @@ import warp as wp
 import ordito as od
 from conftest import BenchCase, skip_larger_than
 
-# ``is_watertight`` composes a self-intersection pass over a fresh BVH; a few rounds is enough.
+# ``is_watertight`` composes a self-intersection pass over a fresh tree; a few rounds is enough.
 _ROUNDS = 3
 
 _warm_cache: dict[tuple[str, str], od.Trimesh] = {}
@@ -213,11 +213,11 @@ def test_boundary_loops(bench_case: BenchCase, warm: bool) -> None:
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
 def test_is_watertight(bench_case: BenchCase, warm: bool) -> None:
     """
-    ``is_watertight``: the priciest property, since it builds a BVH for self-intersection.
+    ``is_watertight``: an edge and a vertex test, then self-intersection over a tree of its own.
 
     ``Trimesh.is_watertight`` is the reference and carries the caveat its own group in
     ``benchmarks/test_validation.py`` records: trimesh answers the *edge-manifold* clause alone,
-    where ordito's property composes that with a self-intersection pass over a fresh BVH. So the
+    where ordito's property composes that with a self-intersection pass over a fresh tree. So the
     trimesh row is a **lower bound** on this group's work rather than the same computation, and the
     cold ratio should be read as "what the self-intersection half costs" -- which is the number the
     property's docstring is really about. The two agree on edge-manifold input, which is what
@@ -643,7 +643,7 @@ def test_is_orientable(bench_case: BenchCase, warm: bool) -> None:
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
 def test_is_self_intersecting(bench_case: BenchCase, warm: bool) -> None:
     """
-    ``is_self_intersecting``: the self-intersection half of ``is_watertight``, over a fresh BVH.
+    ``is_self_intersecting``: the self-intersection half of ``is_watertight``, over a fresh tree.
 
     Read against ``mesh_is_watertight``: the gap is its edge-manifold clause. ordito-only: the
     property delegates to ``validation.is_self_intersecting``, whose group carries the references.

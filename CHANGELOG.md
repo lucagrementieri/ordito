@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `validation.is_self_intersecting` and `validation.face_self_intersecting_mask` take a tenth to two
+  thirds of the time on a CUDA device, and no table of 32 candidates a face: 15 ms for 28 million
+  faces, where they took 139. `validation.is_watertight`, `Trimesh.is_self_intersecting` and
+  `repair.fix_self_intersections` gain with them, and build no `wp.Mesh` there. The answers are
+  unchanged; a call over a small mesh whose `wp.Mesh` was already built takes up to half longer.
 - On a CUDA device, a call that searches a mesh for closest points and is handed no `wp.Mesh` builds
   a lighter tree in its place: `interpolation.transfer_onto_vertices` takes a fifth to 0.85 of the
   time, `proximity.signed_distance_on_mesh` with parity signs 0.6 to 0.95 and

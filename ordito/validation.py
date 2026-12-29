@@ -13,9 +13,9 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     edge_key_vertex_bound,
+    linear_tree,
     read_scalar,
     read_values,
-    require_nonempty_mesh,
     require_same_device,
     require_valid_faces,
 )
@@ -27,6 +27,7 @@ from ordito.kernels import intersection as kernel_intersections
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import validation as kernel_validation
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
+from ordito.kernels.algorithms import self_crossing as kernel_self_crossing
 
 
 def is_edge_manifold(
@@ -500,18 +501,16 @@ def is_self_intersecting(mesh: wp.Mesh, *, max_triangle_collisions: int = 32) ->
     """
     Whether any two non-adjacent triangles of the mesh intersect.
 
-    Broad phase queries each triangle's AABB against ``mesh``'s BVH for candidate overlaps;
-    narrow phase runs Moller's interval test on each candidate pair, skipping pairs that share a
-    vertex. Mirrors Open3D's ``IsSelfIntersecting`` (AABB pre-test followed by a triangle-triangle
-    test on non-neighbouring faces). Coplanar and merely touching pairs are **not** intersections
-    -- contact alone does not count.
+    Broad phase finds the pairs of triangles whose AABBs overlap; narrow phase runs Moller's
+    interval test on each of them, skipping pairs that share a vertex. Mirrors Open3D's
+    ``IsSelfIntersecting`` (AABB pre-test followed by a triangle-triangle test on non-neighbouring
+    faces). Coplanar and merely touching pairs are **not** intersections -- contact alone does not
+    count.
 
     Parameters
     ----------
     mesh
-        Mesh to test; ``mesh.points`` and ``mesh.indices`` are used directly, so its BVH is
-        always in sync with the triangles being tested (a separately-passed vertex/face pair
-        could otherwise be misaligned with a caller's ``mesh``).
+        Mesh to test: the triangles are ``mesh.points`` and ``mesh.indices``.
     max_triangle_collisions
         Broad-phase slots reserved per triangle. Not a cap: a triangle with more candidates walks
         the rest again on the device, so the answer does not depend on it.
@@ -551,8 +550,22 @@ def is_self_intersecting(mesh: wp.Mesh, *, max_triangle_collisions: int = 32) ->
     print(od.validation.is_self_intersecting(wp.Mesh(points=vertices, indices=faces)))  # False
     ```
     """
-    found = _launch.zeros(1, dtype=wp.bool, device=mesh.points.device)
-    _mark_self_intersections(mesh, mesh.points, mesh.indices, max_triangle_collisions, False, found)
+    return _is_self_intersecting(mesh.points, mesh.indices, mesh, max_triangle_collisions)
+
+
+def _is_self_intersecting(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    mesh: wp.Mesh | Callable[[], wp.Mesh] | None,
+    max_triangle_collisions: int = 32,
+) -> bool:
+    """
+    [`is_self_intersecting`][ordito.validation.is_self_intersecting] of faces that may have no mesh.
+
+    ``mesh`` is as [`_mark_self_intersections`][ordito.validation._mark_self_intersections] takes.
+    """
+    found = _launch.zeros(1, dtype=wp.bool, device=faces.device)
+    _mark_self_intersections(mesh, vertices, faces, max_triangle_collisions, False, found)
     return bool(read_scalar(found))
 
 
@@ -566,9 +579,9 @@ def face_self_intersecting_mask(
     """
     Per-face flag: whether each triangle intersects some non-adjacent triangle.
 
-    Broad phase builds a ``warp.Mesh`` and queries each triangle's AABB for candidate overlaps;
-    narrow phase runs Moller's interval test on each candidate pair (skipping pairs that share a
-    vertex), and both faces of every intersecting pair are flagged.
+    Broad phase finds the pairs of triangles whose AABBs overlap; narrow phase runs Moller's
+    interval test on each of them (skipping pairs that share a vertex), and both faces of every
+    intersecting pair are flagged.
     [`is_self_intersecting`][ordito.validation.is_self_intersecting] is ``True`` iff any entry of
     this mask is ``True``. A pair that is coplanar, or that touches without crossing, is not an
     intersection.
@@ -600,8 +613,8 @@ def face_self_intersecting_mask(
         the rest again on the device, so the answer does not depend on it.
     mesh
         A ``wp.Mesh`` already built over ``vertices`` and ``faces``, to spare the BVH build the
-        broad phase otherwise pays on every call. Purely an optimization, and not checked against
-        ``vertices`` / ``faces``.
+        broad phase pays on the CPU; a CUDA call needs none. Purely an optimization, and not
+        checked against ``vertices`` / ``faces``.
 
     Returns
     -------
@@ -662,10 +675,6 @@ def _face_self_intersecting_mask(
     if n_faces < 2:
         return mask
 
-    if mesh is None:
-        require_nonempty_mesh(faces, "face_self_intersecting_mask")
-        mesh = wp.Mesh(points=vertices, indices=faces)
-
     _mark_self_intersections(
         mesh, vertices, faces, max_triangle_collisions, True, mask, any_marked=any_marked
     )
@@ -673,7 +682,7 @@ def _face_self_intersecting_mask(
 
 
 def _mark_self_intersections(
-    mesh: wp.Mesh,
+    mesh: wp.Mesh | Callable[[], wp.Mesh] | None,
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     max_triangle_collisions: int,
@@ -686,13 +695,16 @@ def _mark_self_intersections(
     Broad and narrow phase of the self-intersection test, shared by the predicate and the mask.
 
     The two differ only in ``mark_faces``: the mask marks both faces of every intersecting
-    candidate in ``out_marks``, the predicate raises ``out_marks[0]``. The broad phase queries each
-    triangle's AABB against ``mesh``'s BVH
+    candidate in ``out_marks``, the predicate raises ``out_marks[0]``.
+
+    On CUDA the candidates come from [`_crossing_pairs`][ordito.validation._crossing_pairs], which
+    needs no ``mesh``. On the CPU, and for faces with more pairs than that lists, the broad phase
+    queries each triangle's AABB against ``mesh``'s BVH
     ([`intersection.face_box_candidates`][ordito.intersection.face_box_candidates], complete
-    whatever ``max_triangle_collisions`` is); the narrow phase is Moller's interval test on every
-    live slot, skipping
-    pairs that share a vertex (``kernels/intersection.candidate_pair_intersects``), on
-    ``vertices`` / ``faces``, which must be what ``mesh`` was built over.
+    whatever ``max_triangle_collisions`` is) and the narrow phase is Moller's interval test on every
+    live slot, skipping pairs that share a vertex
+    (``kernels/intersection.candidate_pair_intersects``). ``mesh`` is then a ``wp.Mesh`` over
+    ``vertices`` and ``faces``, a callable returning one, or ``None`` to have one built here.
 
     Raises
     ------
@@ -702,8 +714,24 @@ def _mark_self_intersections(
     if max_triangle_collisions < 1:
         raise ValueError("max_triangle_collisions must be >= 1")
     n_faces = faces.size // 3
-    if n_faces == 0:
+    if n_faces < 2:
         return
+    pairs = _crossing_pairs(vertices, faces) if wp.get_device(faces.device).is_cuda else None
+    if pairs is not None:
+        if pairs.size > 0:
+            stamp, state = any_marked if any_marked is not None else (0, None)
+            _launch.launch(
+                kernel_intersections.decide_crossing_pairs,
+                dim=pairs.size,
+                inputs=[vertices, faces, pairs, not mark_faces, wp.int32(stamp)],
+                outputs=[out_marks, state],
+                device=faces.device,
+            )
+        return
+    if mesh is None:
+        mesh = wp.Mesh(points=vertices, indices=faces)
+    elif not isinstance(mesh, wp.Mesh):
+        mesh = mesh()
     # No host read: the faces whose candidates overflow the stride are re-walked on the device
     # by ``mark_overflow_crossings``, so the table's stride stays ``max_triangle_collisions``.
     targets, counts, stride = od.intersection.face_box_candidates(
@@ -734,6 +762,36 @@ def _mark_self_intersections(
         inputs=[mesh.id, *inputs, counts, stride, lanes, flag_only, out_marks, out_marks],
         device=vertices.device,
     )
+
+
+def _crossing_pairs(  # cuda only
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
+) -> wp.array[wp.vec2i] | None:
+    """
+    List the pairs of faces, sharing no corner, that ``float32`` cannot tell apart.
+
+    Each pair comes once, in no order. ``None`` where there are more than the list has room for,
+    which takes a mesh most of whose faces cross others.
+    """
+    device = faces.device
+    n_faces = faces.size // 3
+    tree = linear_tree(vertices, faces)
+    pairs = _launch.empty(n_faces + _SPARE_PAIRS, dtype=wp.vec2i, device=device)
+    count = _launch.zeros(1, dtype=wp.int64, device=device)
+    _launch.launch(
+        kernel_self_crossing.self_crossing_candidates,
+        dim=_launch.whole_blocks(n_faces, kernel_self_crossing.CANDIDATES_BLOCK_DIM),
+        inputs=[tree],
+        outputs=[pairs, count],
+        device=device,
+    )
+    # The pairs size the launch that decides them; most meshes have none and take none.
+    n_pairs = int(read_scalar(count))
+    return _launch.view(pairs, 0, n_pairs) if n_pairs <= pairs.size else None
+
+
+# Pairs ``_crossing_pairs`` has room for beyond one a face.
+_SPARE_PAIRS = 1 << 16
 
 
 def is_winding_consistent(
@@ -1420,9 +1478,9 @@ def is_watertight(
     mesh
         A ``wp.Mesh`` already built over ``vertices`` and ``faces``, forwarded to the
         self-intersection broad phase so its BVH is not rebuilt -- or a zero-argument callable
-        returning one, called only once both manifold tests have passed, so a caller that caches
-        the mesh builds it only when the answer needs it. Purely an optimization, and not checked
-        against ``vertices`` / ``faces``.
+        returning one, called only if that phase needs a BVH: on the CPU, once both manifold tests
+        have passed. A CUDA call needs none, unless most faces cross others. Purely an
+        optimization, and not checked against ``vertices`` / ``faces``.
     mates
         ``(3 * n_faces,)`` halfedge mate codes of ``faces``, from
         [`halfedge_mates`][ordito.halfedge.halfedge_mates], to spare the sort that otherwise pairs
@@ -1487,7 +1545,7 @@ def is_watertight(
     # One sort of the halfedge keys serves the first two checks: the runs of equal keys are the
     # edge-share counts the edge test reads and the face pairs the vertex test's corner graph
     # links, so neither a face-adjacency table nor a second packing is built. Both tests raise one
-    # flag and it is read once; only the self-intersection test, which needs a BVH, waits for it.
+    # flag and it is read once; only the self-intersection test, which needs a tree, waits for it.
     # Reading the edge test's flag first, to skip the vertex test on an open mesh, costs a closed
     # mesh more than it saves an open one: the vertex test's launches then no longer overlap the
     # sort on the device. Declined the other way (2026-11-12, CUDA): issuing the BVH build and the
@@ -1505,12 +1563,7 @@ def is_watertight(
     _vertex_manifold_check(faces, n_vertices, parents, None, violation, require_referenced=False)
     if int(read_scalar(violation)) != 0:
         return False
-    if mesh is None:
-        require_nonempty_mesh(faces, "is_watertight")
-        mesh = wp.Mesh(points=vertices, indices=faces)
-    elif not isinstance(mesh, wp.Mesh):
-        mesh = mesh()
-    return not is_self_intersecting(mesh)
+    return not _is_self_intersecting(vertices, faces, mesh)
 
 
 def face_watertight_mask(

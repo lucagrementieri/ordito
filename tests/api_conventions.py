@@ -267,6 +267,10 @@ _PRIVATE_IMPORT_ALLOWLIST: dict[tuple[str, str], str] = {
         "which the detector's last launch raises as a word; face_self_intersecting_mask would "
         "return the mask for a pass of its own to test"
     ),
+    ("mesh", "validation._is_self_intersecting"): (
+        "Trimesh.is_self_intersecting builds and caches its wp.Mesh only where the test needs one; "
+        "the public is_self_intersecting takes a wp.Mesh already built"
+    ),
     ("repair", "validation._corner_parents_from_mates"): (
         "split_non_manifold_vertices' corner graph is the vertex-manifold one restricted to pairs "
         "wound both ways, hooked off the same halfedge mates; a public form would expose an "
