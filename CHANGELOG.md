@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `reconstruction.resample_uniform(method="meshlab")` and `levelset.offset_mesh(method="meshlab")`
+  take a quarter to three quarters of the time on a CUDA device, with the same mesh to the bit. They
+  copy the mesh's BVH for the call: 112 bytes a face of device memory while it runs.
 - `points.estimate_normals`, `point_frames`, `smooth_points_mls`, `fit_plane` and `principal_axes`,
   and `registration.procrustes` and `icp`, no longer give wrong axes for clouds a small fraction of
   a unit across: `estimate_normals` was off by more than ten degrees at nearly every point of a

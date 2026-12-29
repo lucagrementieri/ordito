@@ -986,6 +986,10 @@ the helper or site named before building anything similar.
   return early. New closest-point kernels bind `kernels/proximity.closest_face` with
   `_common.point_tree`. Every lane must reach each collective: `a && f == __reduce_min_sync(...)`
   skips it.
+- **A nearest search by a distance `float32` cannot decide lists the faces that may win in one shared
+  `float32` walk, then measures them** (`packed_tree.packed_tree_near_faces`, 0.09-0.6x of a walk
+  that measures as it goes): the bound is the least of `g . (v - p)` over the corners, under the
+  distance for any unit `g`; a least measure past the list's margin asks for a wider list.
 - **A parity vote counts its crossings over the same layout** (`proximity.inside_parity_vote`, 0.41-
   0.76x; `ray.contains_points` through `_common.vote_tree`).
 - **A tree walk pops in one place, after its leaf**, not wherever a node has no near child: 0.7-0.8x

@@ -43,6 +43,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     component_labels,
+    point_tree,
     read_array,
     read_scalar,
     read_values,
@@ -4485,8 +4486,16 @@ def _meshlab_resample(
     lattice_lower = wp.vec3d(*origin)
     _launch.launch(
         kernel_reconstruction.meshlab_signed_distance,
-        dim=shape,
-        inputs=[mesh.id, normals, lattice_lower, wp.vec3d(*spacing), reach, level],
+        dim=kernel_array.lattice_brick_dims(shape),
+        inputs=[
+            mesh.id,
+            point_tree(mesh, n_nodes),
+            normals,
+            lattice_lower,
+            wp.vec3d(*spacing),
+            reach,
+            level,
+        ],
         outputs=[field],
         device=device,
     )

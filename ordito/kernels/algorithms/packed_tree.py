@@ -545,7 +545,7 @@ def packed_tree_face(hit: wp.vec4) -> wp.int32:
 SHARE_ROUND = 16
 SHARE_LANES = 8
 
-_CLOSEST_HEAD = """
+_TREE_READS = """
 #if defined(__CUDA_ARCH__)
 const auto load = [](const wp::vec4* at) { return __ldg((const float4*)at); };
 const auto greater = [](float a, float b) { return fmaxf(a, b); };
@@ -586,6 +586,11 @@ const auto test_leaf = [&](int leaf, const wp::vec3& q, auto take) {
             return;
     }
 };
+"""
+
+_CLOSEST_HEAD = (
+    _TREE_READS
+    + """
 float best = max_dist * max_dist;
 wp::vec4 nearest(-1.0f, 0.0f, 0.0f, 0.0f);
 int stack[BVH_QUERY_STACK_SIZE];
@@ -622,6 +627,7 @@ const auto open_it = [&]() {
     return into_a ? child.a : into_b ? child.b : DONE;
 };
 """
+)
 
 _CLOSEST_SHARED = """
 // A kernel over two meshes has lanes walking either tree.
@@ -787,6 +793,256 @@ def packed_tree_closest(tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float3
 def packed_tree_closest_alone(
     tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
 ) -> wp.vec4: ...
+
+
+# The faces that may be nearest to ``p`` within ``max_dist`` by a distance the caller measures more
+# exactly: every face whose ``float32`` lower bound is within ``slack`` of the least ``float32``
+# distance found. As ``(face, ..., -1, ..., count, distance)``, the count ``-1`` where more than
+# ``NEAR_FACES`` were, and the last entry the bits of that least distance (``max_dist`` for none).
+# A caller whose own least over the list is within ``slack`` of it has the answer: no face off the
+# list can be nearer. It must measure to a point of the face, or of a sliver's box.
+#
+# The bound is the least of ``g . (v - p)`` over the corners, for ``g`` the direction of the nearest
+# point found: under the distance to any point of the face for whatever unit ``g``, and that
+# distance itself where the point is right, so a needle's ill-found point only lengthens the list.
+#
+# The walk is ``packed_tree_closest``'s, shared the same way, but every face at the limit is kept,
+# so the order they are met in does not matter and no places are carried.
+NEAR_FACES = 14
+
+near_faces_t = wp.types.vector(length=NEAR_FACES + 2, dtype=wp.int32)
+
+_NEAR_HEAD = (
+    _TREE_READS
+    + """
+constexpr int DONE_ROOM = BVH_QUERY_STACK_SIZE + 8;
+struct Near {
+    int face[NEAR_FACES];
+    float least[NEAR_FACES];
+    int count;
+    bool full;
+};
+const auto keep = [&](Near& near, float limit, int face, float least) {
+    if (!(least <= limit))
+        return;
+    if (near.count == NEAR_FACES) {
+        int kept = 0;
+        for (int k = 0; k < NEAR_FACES; ++k)
+            if (near.least[k] <= limit) {
+                near.face[kept] = near.face[k];
+                near.least[kept++] = near.least[k];
+            }
+        near.count = kept;
+    }
+    if (near.count == NEAR_FACES) {
+        near.full = true;
+        return;
+    }
+    near.face[near.count] = face;
+    near.least[near.count++] = least;
+};
+const auto square = [](float x) { return x * x * 1.000001f; };
+// Tests the faces of ``leaf`` against ``reached``, the least distance found.
+const auto test_faces = [&](int leaf, const wp::vec3& q, float& reached, Near& near) {
+    for (const wp::vec4* at = tree.data + ~leaf;; at += 3) {
+        const auto a = load(at), b = load(at + 1), c = load(at + 2);
+        const wp::vec3 r0(a.x - q[0], a.y - q[1], a.z - q[2]);
+        const wp::vec3 r1(b.x - q[0], b.y - q[1], b.z - q[2]);
+        const wp::vec3 r2(c.x - q[0], c.y - q[1], c.z - q[2]);
+        float least;
+        if (reference(c.w) == 0) {
+            const wp::vec2 w = wp::closest_point_to_triangle(r0, r1, r2, wp::vec3());
+            const wp::vec3 to = w[0] * r0 + w[1] * r1 + (1.0f - w[0] - w[1]) * r2;
+            const float far = wp::length(to);
+            const wp::vec3 g = far > 0.0f ? to / far : to;
+            const float size_sq = greater(
+                wp::length_sq(r0), greater(wp::length_sq(r1), wp::length_sq(r2)));
+            least = wp::min(wp::dot(g, r0), wp::min(wp::dot(g, r1), wp::dot(g, r2)))
+                - 1.0e-6f * wp::sqrt(size_sq);
+            if (far < reached)
+                reached = far;
+        } else {
+            const wp::vec3 low = wp::min(r0, wp::min(r1, r2)), high = wp::max(r0, wp::max(r1, r2));
+            const float x = outside(low[0], high[0], 0.0f);
+            const float y = outside(low[1], high[1], 0.0f);
+            const float z = outside(low[2], high[2], 0.0f);
+            least = wp::sqrt(x * x + y * y + z * z);
+        }
+        keep(near, reached + slack, reference(a.w), least);
+        if (reference(b.w) != 0)
+            return;
+    }
+};
+float reached = max_dist;
+Near own;
+own.count = 0;
+own.full = false;
+int stack[BVH_QUERY_STACK_SIZE];
+float stack_sq[BVH_QUERY_STACK_SIZE];
+int held = 0;
+int node = wp::isfinite(wp::dot(p, p)) ? reference(load(tree.data).x) : DONE;
+// One node or leaf of the walk, and the next to visit.
+const auto step = [&]() {
+    if (node < 0) {
+        test_faces(node, p, reached, own);
+        node = DONE;
+    } else {
+        const Children child = children_of(node, p);
+        const float limit = square(reached + slack);
+        const bool into_a = child.a_sq <= limit, into_b = child.b_sq <= limit;
+        const bool a_first = child.a_sq < child.b_sq;
+        node = DONE;
+        if (into_a && into_b) {
+            stack_sq[held] = a_first ? child.b_sq : child.a_sq;
+            stack[held++] = a_first ? child.b : child.a;
+            node = a_first ? child.a : child.b;
+        } else if (into_a || into_b) {
+            node = into_a ? child.a : child.b;
+        }
+    }
+    while (node == DONE && held > 0) {
+        --held;
+        if (stack_sq[held] <= square(reached + slack))
+            node = stack[held];
+    }
+};
+"""
+)
+
+_NEAR_SHARED = """
+const unsigned lanes = __activemask();
+const int n_lanes = __popc(lanes);
+const int lane = threadIdx.x & 31;
+const auto rank_in = [&](unsigned mask) { return __popc(mask & ((1u << lane) - 1u)); };
+unsigned walking;
+do {
+    for (int turn = 0; turn < SHARE_ROUND && node != DONE; ++turn) {
+        do
+            step();
+        while (node >= 0);
+        if (node != DONE)
+            step();
+    }
+    walking = __ballot_sync(lanes, node != DONE);
+} while (__popc(walking) > SHARE_LANES);
+while (walking) {
+    const int owner = __ffs(walking) - 1;
+    walking &= walking - 1u;
+    const bool mine = lane == owner;
+    const auto from_owner = [&](auto value) { return __shfl_sync(lanes, value, owner); };
+    const wp::vec3 q(from_owner(p[0]), from_owner(p[1]), from_owner(p[2]));
+    const float margin = from_owner(slack);
+    float limit = from_owner(reached);
+    Near found;
+    found.count = 0;
+    found.full = false;
+    int work[DONE_ROOM];
+    float work_sq[DONE_ROOM];
+    int low = 0, high = 0;
+    for (int entry = from_owner(held); entry >= 0; --entry) {
+        const int dealt = from_owner(mine ? (entry == 0 ? node : stack[held - entry]) : 0);
+        const float dealt_sq = from_owner(mine && entry > 0 ? stack_sq[held - entry] : 0.0f);
+        if (entry % n_lanes == rank_in(lanes)) {
+            work[high] = dealt;
+            work_sq[high++] = dealt_sq;
+        }
+    }
+    int at = DONE;
+    while (true) {
+        while (at == DONE && high > low) {
+            --high;
+            if (work_sq[high] <= square(limit + margin))
+                at = work[high];
+        }
+        if (at != DONE && at < 0) {
+            test_faces(at, q, limit, found);
+            at = DONE;
+        } else if (at != DONE) {
+            const Children child = children_of(at, q);
+            const float cut = square(limit + margin);
+            const bool into_a = child.a_sq <= cut, into_b = child.b_sq <= cut;
+            const bool a_first = child.a_sq < child.b_sq;
+            at = DONE;
+            if (into_a && into_b) {
+                work_sq[high] = a_first ? child.b_sq : child.a_sq;
+                work[high++] = a_first ? child.b : child.a;
+                at = a_first ? child.a : child.b;
+            } else if (into_a || into_b) {
+                at = into_a ? child.a : child.b;
+            }
+        }
+        limit = wp::cast<float, unsigned>(
+            __reduce_min_sync(lanes, wp::cast<unsigned, float>(limit))
+        );
+        const bool idle = at == DONE && high == low;
+        const unsigned idlers = __ballot_sync(lanes, idle);
+        if (idlers == lanes)
+            break;
+        const bool spares = high - low > (at == DONE ? 1 : 0);
+        const unsigned givers = __ballot_sync(lanes, spares);
+        const int pairs = wp::min(__popc(idlers), __popc(givers));
+        if (pairs == 0)
+            continue;
+        const bool paired = (idle || spares) && rank_in(idle ? idlers : givers) < pairs;
+        const bool gets = idle && paired;
+        const int giver = gets ? (int)__fns(givers, 0u, rank_in(idlers) + 1) : lane;
+        const int given = __shfl_sync(lanes, spares ? work[low] : DONE, giver);
+        const float given_sq = __shfl_sync(lanes, spares ? work_sq[low] : 0.0f, giver);
+        if (gets) {
+            low = high = 0;
+            if (given_sq <= square(limit + margin))
+                at = given;
+        } else if (paired) {
+            ++low;
+        }
+    }
+    // The owner takes every lane's faces, one at a time.
+    if (mine)
+        reached = limit;
+    if (__ballot_sync(lanes, found.full) != 0u && mine)
+        own.full = true;
+    for (int k = 0; k < NEAR_FACES; ++k) {
+        const bool holds = k < found.count;
+        if (__ballot_sync(lanes, holds) == 0u)
+            break;
+        unsigned holders = __ballot_sync(lanes, holds && found.least[k] <= limit + margin);
+        for (; holders; holders &= holders - 1u) {
+            const int from = __ffs(holders) - 1;
+            const int face = __shfl_sync(lanes, holds ? found.face[k] : 0, from);
+            const float least = __shfl_sync(lanes, holds ? found.least[k] : 0.0f, from);
+            if (mine)
+                keep(own, reached + slack, face, least);
+        }
+    }
+}
+""".replace("SHARE_ROUND", str(SHARE_ROUND)).replace("SHARE_LANES", str(SHARE_LANES))
+
+_NEAR_TAIL = """
+wp::vec_t<NEAR_FACES + 2, int> out;
+int count = 0;
+for (int k = 0; k < own.count; ++k)
+    if (own.least[k] <= reached + slack)
+        out[count++] = own.face[k];
+for (int k = count; k < NEAR_FACES; ++k)
+    out[k] = -1;
+out[NEAR_FACES] = own.full ? -1 : count;
+out[NEAR_FACES + 1] = reference(reached);
+return out;
+"""
+
+
+@wp.func_native(
+    snippet=(
+        _NEAR_HEAD
+        + "#if defined(__CUDA_ARCH__)"
+        + _NEAR_SHARED
+        + "#else\nwhile (node != DONE)\n    step();\n#endif\n"
+        + _NEAR_TAIL
+    ).replace("NEAR_FACES", str(NEAR_FACES))
+)
+def packed_tree_near_faces(
+    tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32, slack: wp.float32
+) -> near_faces_t: ...
 
 
 def _declare_block_dims() -> None:

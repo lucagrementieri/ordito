@@ -3096,7 +3096,7 @@ def lattice_brick_node(bi: wp.int32, bj: wp.int32, bk: wp.int32, slot: wp.int32)
 
 
 @wp.func
-def lattice_holds(lattice: wp.array3d[wp.float32], node: wp.vec3i) -> wp.bool:
+def lattice_holds(lattice: Any, node: wp.vec3i) -> wp.bool:
     # Whether ``node`` is a node of ``lattice`` rather than a brick's padding past its far sides.
     return node[0] < lattice.shape[0] and node[1] < lattice.shape[1] and node[2] < lattice.shape[2]
 

@@ -12,6 +12,7 @@ import warp as wp
 
 from ordito.constants import FLOAT32_INF_CONSTANT, PI, TILE_1D, TWO_PI
 from ordito.kernels.algorithms.conjugate_gradient import cg_threshold
+from ordito.kernels.algorithms.packed_tree import NEAR_FACES, packed_tree_near_faces
 from ordito.kernels.array import (
     LOOP_CONDITION,
     LOOP_ROUND,
@@ -22,6 +23,8 @@ from ordito.kernels.array import (
     device_is_cpu,
     highest_bit64,
     is_positive_finite,
+    lattice_brick_node,
+    lattice_holds,
     lowest_bit64,
     next_up,
     ordered_float_bits,
@@ -53,6 +56,8 @@ from ordito.kernels.proximity import (
     bvh_node_is_leaf,
     bvh_primitive,
     bvh_root,
+    closest_point_weights,
+    no_point,
 )
 from ordito.kernels.reduce import (
     block_chunk_1d,
@@ -4462,6 +4467,19 @@ _WalkStack = wp.types.vector(length=_WALK_STACK, dtype=wp.int32)
 
 
 @wp.func
+def box_offset(p: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> wp.vec3:
+    # How far ``p`` lies outside the box ``[lower, upper]`` along each axis.
+    return wp.max(wp.max(lower - p, p - upper), wp.vec3(0.0, 0.0, 0.0))
+
+
+@wp.func
+def rounding_slack(q: wp.vec3, reach: wp.float32) -> wp.float32:
+    # What a ``float32`` test may be off by for rounding the ``float64`` point it is about to ``q``
+    # (half a unit in the last place a coordinate) and a distance under ``reach``.
+    return wp.float32(2e-7) * wp.max(wp.abs(q)) + wp.float32(1e-6) * reach
+
+
+@wp.func
 def box_gap_exceeds(
     p: wp.vec3, lower: wp.vec3, upper: wp.vec3, bound: wp.float32, slack: wp.float32
 ) -> wp.bool:
@@ -4470,51 +4488,62 @@ def box_gap_exceeds(
     # ``slack``, which covers ``p``'s rounding and the distance's own, a lower bound on the
     # distance to anything in it, MeshLab's point-face distance included. A ``float32`` test
     # ahead of the ``float64`` work, which runs at a small fraction of its rate.
-    gap = wp.max(wp.max(lower - p, p - upper), wp.vec3(0.0, 0.0, 0.0))
-    return wp.length(gap) - slack > bound
+    return wp.length(box_offset(p, lower, upper)) - slack > bound
 
 
 @wp.func
-def plane_gap_exceeds(
-    p: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3, bound: wp.float32, slack: wp.float32
+def triangle_gap_exceeds(
+    q: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3, bound: wp.float32, slack: wp.float32
 ) -> wp.bool:
-    # Whether face ``(a, b, c)``'s plane is certainly farther than ``bound`` from the ``float64``
-    # point ``p`` was rounded from, so MeshLab's point-face distance is too: that distance is the
-    # plane's where the projection falls inside and an edge point's, never nearer, where it does
-    # not. Its ``float32`` plane distance less a rounding bound and ``slack`` (``p``'s rounding, as
-    # in ``box_gap_exceeds``). The bound is ``32`` units in the last place of ``|p - a|`` on each
-    # step, scaled by ``|b - a| |c - a| / |n|``: the normal's rounding relative to its length,
-    # which grows without bound on a needle, so a needle is never skipped, and neither is a face
-    # of zero ``float64`` area, which MeshLab measures across its box instead (its ``float32``
-    # normal is then rounding alone, under the same scale).
+    # Whether MeshLab's distance (``edge_test_closest_point``) to face ``(a, b, c)`` is certainly
+    # more than ``bound`` from the ``float64`` point ``q`` was rounded from. It measures to a point
+    # of the face, so it is never under the least of ``g . (v - q)`` over the corners for any unit
+    # ``g``, and with ``g`` toward the face's nearest point that least is the distance itself: a
+    # badly found nearest point only weakens the test. ``slack`` covers ``q``'s rounding, as in
+    # ``box_gap_exceeds``, and the last term that of the three products.
+    #
+    # A face of zero ``float64`` area is measured across its box instead, so a face thin enough
+    # for its ``float32`` area to be rounding alone has only its box to go by.
+    ra = a - q
+    rb = b - q
+    rc = c - q
     e1 = b - a
     e2 = c - a
-    n = wp.cross(e1, e2)
-    area = wp.length(n)
-    if area == wp.float32(0.0):
-        return False
-    v = p - a
-    gap = wp.abs(wp.dot(n, v)) / area
-    rounding = wp.float32(4e-6) * wp.length(v) * (wp.length(e1) * wp.length(e2) / area + 1.0)
-    return gap - rounding - slack > bound
+    if not (wp.length(wp.cross(e1, e2)) > wp.float32(1e-5) * wp.length(e1) * wp.length(e2)):
+        return box_gap_exceeds(q, wp.min(a, wp.min(b, c)), wp.max(a, wp.max(b, c)), bound, slack)
+    w = closest_point_weights(ra, rb, rc, wp.vec3(0.0, 0.0, 0.0))
+    g = wp.normalize(ra * w[0] + rb * w[1] + rc * (wp.float32(1.0) - w[0] - w[1]))
+    least = wp.min(wp.dot(g, ra), wp.min(wp.dot(g, rb), wp.dot(g, rc)))
+    size = wp.max(wp.length(ra), wp.max(wp.length(rb), wp.length(rc)))
+    return least - wp.float32(1e-6) * size - slack > bound
+
+
+@wp.func
+def meshlab_face_distance(
+    mesh: wp.uint64, face: wp.int32, p: wp.vec3d
+) -> tuple[wp.vec3d, wp.float64]:
+    # ``edge_test_closest_point`` of the mesh's face.
+    a = wp.vec3d(wp.mesh_get_point(mesh, face * 3))
+    b = wp.vec3d(wp.mesh_get_point(mesh, face * 3 + 1))
+    c = wp.vec3d(wp.mesh_get_point(mesh, face * 3 + 2))
+    return edge_test_closest_point(p, a, b, c, unit_or_zero_d(wp.cross(b - a, c - a)))
 
 
 @wp.func
 def nearest_meshlab_face(
-    mesh: wp.uint64, p: wp.vec3d, reach: wp.float64
+    mesh: wp.uint64, p: wp.vec3d, reach: wp.float64, start: wp.int32, start_closest: wp.vec3d
 ) -> tuple[wp.int32, wp.float64, wp.vec3d]:
-    # The face of least ``edge_test_closest_point`` distance from ``p`` strictly under ``reach``
-    # (the lower index on a tie; ``-1`` for none), that distance and the point measured to. A
-    # depth-first walk of the mesh's BVH, nearer child first, that skips a node or a face whose
-    # box is farther than the best distance found.
+    # The face of least ``edge_test_closest_point`` distance from ``p`` (the lower index on a tie),
+    # that distance and the point measured to, among ``start``, at the distance ``reach``, and the
+    # faces nearer; ``start`` is ``-1`` for the faces strictly under ``reach`` alone. A depth-first
+    # walk of the mesh's BVH, nearer child first, that skips a node or a face certainly farther than
+    # the best distance found.
     bvh = wp.mesh_get_bvh(mesh)
-    best = reach
-    face = wp.int32(-1)
-    closest = p
+    best = reach + wp.float64(0.0)
+    face = wp.int32(start)
+    closest = start_closest
     q = wp.vec3(p)
-    slack = wp.float32(1e-6) * (
-        wp.max(wp.abs(q[0]), wp.max(wp.abs(q[1]), wp.abs(q[2]))) + wp.float32(reach)
-    )
+    slack = rounding_slack(q, wp.float32(reach))
     stack = _WalkStack()
     stack[0] = bvh_root(bvh)
     top = wp.int32(1)
@@ -4532,22 +4561,9 @@ def nearest_meshlab_face(
                 a32 = wp.mesh_get_point(mesh, corner)
                 b32 = wp.mesh_get_point(mesh, corner + 1)
                 c32 = wp.mesh_get_point(mesh, corner + 2)
-                if box_gap_exceeds(
-                    q,
-                    wp.min(a32, wp.min(b32, c32)),
-                    wp.max(a32, wp.max(b32, c32)),
-                    wp.float32(best),
-                    slack,
-                ):
+                if triangle_gap_exceeds(q, a32, b32, c32, wp.float32(best), slack):
                     continue
-                if plane_gap_exceeds(q, a32, b32, c32, wp.float32(best), slack):
-                    continue
-                a = wp.vec3d(a32)
-                b = wp.vec3d(b32)
-                c = wp.vec3d(c32)
-                point, distance = edge_test_closest_point(
-                    p, a, b, c, unit_or_zero_d(wp.cross(b - a, c - a))
-                )
+                point, distance = meshlab_face_distance(mesh, candidate, p)
                 if distance < best or (distance == best and face >= 0 and candidate < face):
                     best = distance
                     face = candidate
@@ -4556,16 +4572,10 @@ def nearest_meshlab_face(
         first = bvh_node_index(bvh, node, 0)
         second = bvh_node_index(bvh, node, 1)
         gap_first = wp.length(
-            wp.max(
-                wp.max(bvh_node_bound(bvh, first, 0) - q, q - bvh_node_bound(bvh, first, 1)),
-                wp.vec3(0.0, 0.0, 0.0),
-            )
+            box_offset(q, bvh_node_bound(bvh, first, 0), bvh_node_bound(bvh, first, 1))
         )
         gap_second = wp.length(
-            wp.max(
-                wp.max(bvh_node_bound(bvh, second, 0) - q, q - bvh_node_bound(bvh, second, 1)),
-                wp.vec3(0.0, 0.0, 0.0),
-            )
+            box_offset(q, bvh_node_bound(bvh, second, 0), bvh_node_bound(bvh, second, 1))
         )
         if gap_first <= gap_second:
             stack[top] = second
@@ -4577,9 +4587,51 @@ def nearest_meshlab_face(
     return face, best, closest
 
 
+@wp.func
+def nearest_meshlab_face_packed(
+    mesh: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3d, reach: wp.float64
+) -> tuple[wp.int32, wp.float64, wp.vec3d]:
+    # ``nearest_meshlab_face`` over ``tree`` (``_common.point_tree``), the same answer: the faces
+    # that may be nearest come from one ``float32`` walk that a warp's lanes share
+    # (``packed_tree_near_faces``), and only they are measured in ``float64``, 0.1-0.5 of a face a
+    # node where the walk above measures as it goes. Where the least so measured is past the list's
+    # margin, which MeshLab's distance to a needle can be, a second list goes as far as that; where
+    # a list is full (a point nearest a vertex of many faces), the walk above decides.
+    #
+    # CUDA new/old over that walk, the kernel at 128 cells a diagonal and an offset of 0.02 of it:
+    # ``sphere_small`` 0.15x, ``saddle_graded`` 0.5x, ``bunny`` 0.17x, ``dragon`` 0.18x, ``lucy``
+    # 0.33x.
+    q = wp.vec3(p)
+    best = reach
+    face = wp.int32(-1)
+    closest = p
+    slack = rounding_slack(q, wp.float32(reach))
+    margin = wp.float32(2.0) * slack
+    for _attempt in range(2):
+        near = packed_tree_near_faces(tree, q, wp.float32(reach) + slack, margin)
+        if not wp.isfinite(q):
+            # A lane with no node, in the call to help the others' walks.
+            return face, best, closest
+        for k in range(NEAR_FACES):
+            candidate = near[k]
+            if candidate < 0:
+                break
+            point, distance = meshlab_face_distance(mesh, candidate, p)
+            if distance < best or (distance == best and face >= 0 and candidate < face):
+                best = distance
+                face = candidate
+                closest = point
+        over = wp.float32(best) - wp.cast(near[NEAR_FACES + 1], wp.float32)
+        if near[NEAR_FACES] >= 0 and over <= margin - slack:
+            return face, best, closest
+        margin = over + wp.float32(2.0) * slack
+    return nearest_meshlab_face(mesh, p, best, face, closest)
+
+
 @wp.kernel
 def meshlab_signed_distance(
     mesh: wp.uint64,
+    tree: wp.array[wp.vec4],
     vertex_normals: wp.array[wp.vec3d],
     lower: wp.vec3d,
     spacing: wp.vec3d,
@@ -4595,21 +4647,33 @@ def meshlab_signed_distance(
     ``side_normal``. Two places can sign a node otherwise than MeshLab: an exact tie between faces
     signed apart, which MeshLab gives to the face its kd-tree reaches first and this to the lower
     index, and a sign test at rounding level (vertex normals that cancel), formed here in another
-    order of operations.
+    order of operations. The nodes come by bricks (``array.lattice_brick_node``), as each searches
+    the tree: ``tree`` where there is one, the mesh's own where it is ``None``.
     """
-    i, j, k = wp.tid()
+    bi, bj, bk, slot = wp.tid()
+    node = lattice_brick_node(bi, bj, bk, slot)
+    holds = lattice_holds(out_field, node)
     p = wp.vec3d(
-        wp.float64(i) * spacing[0] + lower[0],
-        wp.float64(j) * spacing[1] + lower[1],
-        wp.float64(k) * spacing[2] + lower[2],
+        wp.float64(node[0]) * spacing[0] + lower[0],
+        wp.float64(node[1]) * spacing[1] + lower[1],
+        wp.float64(node[2]) * spacing[2] + lower[2],
     )
-    face, best, closest = nearest_meshlab_face(mesh, p, reach)
+    if tree:
+        if not holds:
+            p = wp.vec3d(no_point())
+        face, best, closest = nearest_meshlab_face_packed(mesh, tree, p, reach)
+    else:
+        if not holds:
+            return
+        face, best, closest = nearest_meshlab_face(mesh, p, reach, wp.int32(-1), p)
+    if not holds:
+        return
     if face < 0:
-        out_field[i, j, k] = wp.float64(wp.nan)
+        out_field[node[0], node[1], node[2]] = wp.float64(wp.nan)
         return
     if wp.dot(p - closest, side_normal(mesh, vertex_normals, face, closest)) < wp.float64(0.0):
         best = -best
-    out_field[i, j, k] = best + level
+    out_field[node[0], node[1], node[2]] = best + level
 
 
 def _declare_block_dims() -> None:
