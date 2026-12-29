@@ -1811,7 +1811,7 @@
  "benchmarks/test_energies.py::test_hessian_energy[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 14,
-   "alloc": 17,
+   "alloc": 16,
    "h2h": 1,
    "readback": 3,
    "scan": 4,
@@ -1830,7 +1830,7 @@
  "benchmarks/test_energies.py::test_laplacian_smoothing_loss[sphere_small-ordito-cpu-cotcurv]": {
   "counts": {
    "launch": 7,
-   "alloc": 9,
+   "alloc": 8,
    "readback": 2,
    "scan": 2,
    "sort": 1
@@ -1847,7 +1847,7 @@
  "benchmarks/test_energies.py::test_lscm_hessian[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 7,
-   "alloc": 11,
+   "alloc": 10,
    "readback": 2,
    "scan": 3,
    "sort": 1
@@ -1962,7 +1962,7 @@
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cpu-1]": {
   "counts": {
    "launch": 29,
-   "alloc": 23,
+   "alloc": 22,
    "readback": 9,
    "scan": 4,
    "sort": 2
@@ -1971,7 +1971,7 @@
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cpu-4096]": {
   "counts": {
    "launch": 38,
-   "alloc": 37,
+   "alloc": 36,
    "h2h": 2,
    "readback": 12,
    "scan": 5,
@@ -1981,7 +1981,7 @@
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cpu-64]": {
   "counts": {
    "launch": 29,
-   "alloc": 23,
+   "alloc": 22,
    "readback": 9,
    "scan": 4,
    "sort": 2
@@ -2424,7 +2424,7 @@
  "benchmarks/test_heat.py::test_extend_scalar[saddle-ordito-cpu]": {
   "counts": {
    "launch": 14,
-   "alloc": 13,
+   "alloc": 12,
    "readback": 7,
    "scan": 2,
    "sort": 1
@@ -2433,7 +2433,7 @@
  "benchmarks/test_heat.py::test_extend_scalar[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 122,
-   "alloc": 42,
+   "alloc": 41,
    "readback": 10,
    "scan": 20,
    "sort": 19
@@ -2466,7 +2466,7 @@
  "benchmarks/test_heat.py::test_heat_geodesic[sphere_small-ordito-cpu-full]": {
   "counts": {
    "launch": 20,
-   "alloc": 13,
+   "alloc": 12,
    "readback": 7,
    "scan": 2,
    "sort": 1
@@ -2475,7 +2475,7 @@
  "benchmarks/test_heat.py::test_heat_geodesic_conditioning[saddle-ordito-cpu]": {
   "counts": {
    "launch": 20,
-   "alloc": 13,
+   "alloc": 12,
    "readback": 7,
    "scan": 2,
    "sort": 1
@@ -2484,7 +2484,7 @@
  "benchmarks/test_heat.py::test_heat_geodesic_conditioning[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 132,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 11,
    "scan": 20,
    "sort": 19
@@ -2493,7 +2493,7 @@
  "benchmarks/test_heat.py::test_heat_geodesic_igl[saddle-ordito-cpu]": {
   "counts": {
    "launch": 27,
-   "alloc": 17,
+   "alloc": 16,
    "readback": 10,
    "scan": 2,
    "sort": 1
@@ -2502,7 +2502,7 @@
  "benchmarks/test_heat.py::test_heat_geodesic_igl[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 139,
-   "alloc": 52,
+   "alloc": 51,
    "readback": 14,
    "scan": 20,
    "sort": 19
@@ -2511,7 +2511,7 @@
  "benchmarks/test_heat.py::test_heat_geodesic_potpourri3d[sphere_small-ordito-cpu-plain]": {
   "counts": {
    "launch": 20,
-   "alloc": 13,
+   "alloc": 12,
    "readback": 7,
    "scan": 2,
    "sort": 1
@@ -2520,7 +2520,7 @@
  "benchmarks/test_heat.py::test_heat_geodesic_potpourri3d[sphere_small-ordito-cpu-robust]": {
   "counts": {
    "launch": 32,
-   "alloc": 31,
+   "alloc": 29,
    "readback": 10,
    "scan": 4,
    "sort": 3
@@ -2529,8 +2529,8 @@
  "benchmarks/test_heat.py::test_heat_signed_distance[sphere_med-ordito-cpu-band]": {
   "counts": {
    "launch": 29,
-   "alloc": 31,
-   "readback": 10,
+   "alloc": 30,
+   "readback": 9,
    "scan": 4,
    "sort": 2
   }
@@ -2538,8 +2538,8 @@
  "benchmarks/test_heat.py::test_heat_signed_distance[sphere_med-ordito-cpu-ring]": {
   "counts": {
    "launch": 29,
-   "alloc": 31,
-   "readback": 10,
+   "alloc": 30,
+   "readback": 9,
    "scan": 4,
    "sort": 2
   }
@@ -2547,7 +2547,7 @@
  "benchmarks/test_heat.py::test_heat_signed_distance_conditioning[saddle-ordito-cpu]": {
   "counts": {
    "launch": 29,
-   "alloc": 31,
+   "alloc": 30,
    "readback": 9,
    "scan": 4,
    "sort": 2
@@ -2556,7 +2556,7 @@
  "benchmarks/test_heat.py::test_heat_signed_distance_conditioning[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 252,
-   "alloc": 91,
+   "alloc": 90,
    "readback": 14,
    "scan": 41,
    "sort": 39
@@ -2565,8 +2565,8 @@
  "benchmarks/test_heat.py::test_heat_signed_distance_constraint[sphere_med-ordito-cpu-none]": {
   "counts": {
    "launch": 28,
-   "alloc": 27,
-   "readback": 9,
+   "alloc": 26,
+   "readback": 8,
    "scan": 3,
    "sort": 2
   }
@@ -2574,8 +2574,8 @@
  "benchmarks/test_heat.py::test_heat_signed_distance_constraint[sphere_med-ordito-cpu-zero_set]": {
   "counts": {
    "launch": 29,
-   "alloc": 31,
-   "readback": 10,
+   "alloc": 30,
+   "readback": 9,
    "scan": 4,
    "sort": 2
   }
@@ -2583,7 +2583,7 @@
  "benchmarks/test_heat.py::test_heat_signed_distance_potpourri3d[sphere_med-ordito-cpu-band]": {
   "counts": {
    "launch": 27,
-   "alloc": 32,
+   "alloc": 31,
    "readback": 10,
    "scan": 4,
    "sort": 3
@@ -2592,7 +2592,7 @@
  "benchmarks/test_heat.py::test_heat_signed_distance_potpourri3d[sphere_med-ordito-cpu-ring]": {
   "counts": {
    "launch": 27,
-   "alloc": 32,
+   "alloc": 31,
    "readback": 10,
    "scan": 4,
    "sort": 3
@@ -2691,7 +2691,7 @@
  "benchmarks/test_heat.py::test_log_map[saddle-ordito-cpu]": {
   "counts": {
    "launch": 31,
-   "alloc": 31,
+   "alloc": 30,
    "h2h": 1,
    "readback": 7,
    "scan": 3,
@@ -2701,7 +2701,7 @@
  "benchmarks/test_heat.py::test_log_map[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 172,
-   "alloc": 84,
+   "alloc": 83,
    "h2h": 1,
    "readback": 13,
    "scan": 27,
@@ -2711,9 +2711,9 @@
  "benchmarks/test_heat.py::test_log_map_potpourri3d[saddle-ordito-cpu]": {
   "counts": {
    "launch": 31,
-   "alloc": 31,
+   "alloc": 30,
    "h2h": 1,
-   "readback": 8,
+   "readback": 7,
    "scan": 3,
    "sort": 2
   }
@@ -2721,9 +2721,9 @@
  "benchmarks/test_heat.py::test_log_map_potpourri3d[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 254,
-   "alloc": 90,
+   "alloc": 89,
    "h2h": 1,
-   "readback": 13,
+   "readback": 12,
    "scan": 40,
    "sort": 39
   }
@@ -2731,7 +2731,7 @@
  "benchmarks/test_heat.py::test_point_cloud_extend_scalar[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 33,
-   "alloc": 43,
+   "alloc": 41,
    "readback": 12,
    "scan": 5,
    "sort": 4
@@ -2747,7 +2747,7 @@
  "benchmarks/test_heat.py::test_point_cloud_heat_distance[sphere_small-ordito-cpu-full]": {
   "counts": {
    "launch": 39,
-   "alloc": 43,
+   "alloc": 41,
    "readback": 12,
    "scan": 5,
    "sort": 4
@@ -2756,7 +2756,7 @@
  "benchmarks/test_heat.py::test_point_cloud_heat_signed_distance[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 42,
-   "alloc": 52,
+   "alloc": 50,
    "readback": 13,
    "scan": 6,
    "sort": 4
@@ -2773,7 +2773,7 @@
  "benchmarks/test_heat.py::test_point_cloud_log_map[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 42,
-   "alloc": 46,
+   "alloc": 44,
    "readback": 12,
    "scan": 5,
    "sort": 4
@@ -2782,7 +2782,7 @@
  "benchmarks/test_heat.py::test_point_cloud_transport_tangent_vectors[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 36,
-   "alloc": 51,
+   "alloc": 49,
    "h2h": 1,
    "readback": 11,
    "scan": 5,
@@ -2805,9 +2805,9 @@
  "benchmarks/test_heat.py::test_transport_tangent_vectors[saddle-ordito-cpu-full]": {
   "counts": {
    "launch": 24,
-   "alloc": 31,
+   "alloc": 30,
    "h2h": 1,
-   "readback": 8,
+   "readback": 7,
    "scan": 3,
    "sort": 2
   }
@@ -2822,9 +2822,9 @@
  "benchmarks/test_heat.py::test_transport_tangent_vectors[saddle_graded-ordito-cpu-full]": {
   "counts": {
    "launch": 161,
-   "alloc": 78,
+   "alloc": 77,
    "h2h": 1,
-   "readback": 13,
+   "readback": 12,
    "scan": 27,
    "sort": 25
   }
@@ -2832,7 +2832,7 @@
  "benchmarks/test_heat.py::test_transport_tangent_vectors_scale[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 24,
-   "alloc": 31,
+   "alloc": 30,
    "h2h": 1,
    "readback": 7,
    "scan": 3,
@@ -2842,7 +2842,7 @@
  "benchmarks/test_heat.py::test_vector_heat_operators[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 14,
-   "alloc": 18,
+   "alloc": 17,
    "readback": 2,
    "scan": 3,
    "sort": 2
@@ -3689,7 +3689,7 @@
  "benchmarks/test_laplacian.py::test_connection_laplacian[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 13,
-   "alloc": 16,
+   "alloc": 15,
    "readback": 2,
    "scan": 3,
    "sort": 2
@@ -3698,7 +3698,7 @@
  "benchmarks/test_laplacian.py::test_cotmatrix[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 6,
-   "alloc": 8,
+   "alloc": 7,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -3713,7 +3713,7 @@
  "benchmarks/test_laplacian.py::test_cotmatrix_entries_and_pattern[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 5,
-   "alloc": 7,
+   "alloc": 6,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -3740,7 +3740,7 @@
  "benchmarks/test_laplacian.py::test_face_weighted_laplacian[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 5,
-   "alloc": 7,
+   "alloc": 6,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -3749,7 +3749,7 @@
  "benchmarks/test_laplacian.py::test_graph_laplacian[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 5,
-   "alloc": 7,
+   "alloc": 6,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -3803,7 +3803,7 @@
  "benchmarks/test_laplacian.py::test_mesh_operator_pattern[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 4,
-   "alloc": 6,
+   "alloc": 5,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -3820,7 +3820,7 @@
  "benchmarks/test_laplacian.py::test_robust_laplacian[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 13,
-   "alloc": 19,
+   "alloc": 18,
    "h2h": 1,
    "readback": 4,
    "scan": 2,
@@ -4711,7 +4711,7 @@
  "benchmarks/test_mesh.py::test_mesh_operator_pattern[sphere_small-ordito-cpu-cold]": {
   "counts": {
    "launch": 4,
-   "alloc": 6,
+   "alloc": 5,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -4766,7 +4766,7 @@
  "benchmarks/test_mesh.py::test_vector_heat_operators[sphere_small-ordito-cpu-cold]": {
   "counts": {
    "launch": 15,
-   "alloc": 19,
+   "alloc": 18,
    "readback": 2,
    "scan": 3,
    "sort": 2
@@ -5205,7 +5205,7 @@
  "benchmarks/test_parametrization.py::test_arap[hemisphere-ordito-cpu-10]": {
   "counts": {
    "launch": 158,
-   "alloc": 51,
+   "alloc": 50,
    "readback": 7,
    "scan": 22,
    "sort": 19
@@ -5214,7 +5214,7 @@
  "benchmarks/test_parametrization.py::test_arap[hemisphere-ordito-cpu-3]": {
   "counts": {
    "launch": 21,
-   "alloc": 21,
+   "alloc": 20,
    "readback": 5,
    "scan": 4,
    "sort": 1
@@ -5223,7 +5223,7 @@
  "benchmarks/test_parametrization.py::test_arap[saddle_small-ordito-cpu-10]": {
   "counts": {
    "launch": 150,
-   "alloc": 51,
+   "alloc": 50,
    "readback": 7,
    "scan": 20,
    "sort": 17
@@ -5232,7 +5232,7 @@
  "benchmarks/test_parametrization.py::test_arap[saddle_small-ordito-cpu-3]": {
   "counts": {
    "launch": 21,
-   "alloc": 21,
+   "alloc": 20,
    "readback": 5,
    "scan": 4,
    "sort": 1
@@ -5241,7 +5241,7 @@
  "benchmarks/test_parametrization.py::test_arap_direct[hemisphere-ordito-cpu-10-harmonic]": {
   "counts": {
    "launch": 162,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 5,
    "scan": 22,
    "sort": 19
@@ -5250,7 +5250,7 @@
  "benchmarks/test_parametrization.py::test_arap_direct[hemisphere-ordito-cpu-10-tutte]": {
   "counts": {
    "launch": 168,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 5,
    "scan": 22,
    "sort": 19
@@ -5259,7 +5259,7 @@
  "benchmarks/test_parametrization.py::test_arap_direct[hemisphere-ordito-cpu-3-harmonic]": {
   "counts": {
    "launch": 133,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 5,
    "scan": 22,
    "sort": 19
@@ -5268,7 +5268,7 @@
  "benchmarks/test_parametrization.py::test_arap_direct[hemisphere-ordito-cpu-3-tutte]": {
   "counts": {
    "launch": 133,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 5,
    "scan": 22,
    "sort": 19
@@ -5277,7 +5277,7 @@
  "benchmarks/test_parametrization.py::test_arap_direct[saddle_small-ordito-cpu-10-harmonic]": {
   "counts": {
    "launch": 154,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 5,
    "scan": 20,
    "sort": 17
@@ -5286,7 +5286,7 @@
  "benchmarks/test_parametrization.py::test_arap_direct[saddle_small-ordito-cpu-10-tutte]": {
   "counts": {
    "launch": 154,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 5,
    "scan": 20,
    "sort": 17
@@ -5295,7 +5295,7 @@
  "benchmarks/test_parametrization.py::test_arap_direct[saddle_small-ordito-cpu-3-harmonic]": {
   "counts": {
    "launch": 119,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 5,
    "scan": 20,
    "sort": 17
@@ -5304,7 +5304,7 @@
  "benchmarks/test_parametrization.py::test_arap_direct[saddle_small-ordito-cpu-3-tutte]": {
   "counts": {
    "launch": 119,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 5,
    "scan": 20,
    "sort": 17
@@ -5322,7 +5322,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization[hemisphere-ordito-cpu-lscm]": {
   "counts": {
    "launch": 359,
-   "alloc": 106,
+   "alloc": 105,
    "h2h": 2,
    "readback": 16,
    "scan": 43,
@@ -5350,7 +5350,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization[saddle_small-ordito-cpu-lscm]": {
   "counts": {
    "launch": 277,
-   "alloc": 106,
+   "alloc": 105,
    "h2h": 2,
    "readback": 15,
    "scan": 39,
@@ -5387,7 +5387,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle-ordito-cpu-lscm]": {
   "counts": {
    "launch": 309,
-   "alloc": 106,
+   "alloc": 105,
    "h2h": 2,
    "readback": 15,
    "scan": 43,
@@ -5397,7 +5397,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle-ordito-cpu-tutte]": {
   "counts": {
    "launch": 301,
-   "alloc": 107,
+   "alloc": 105,
    "h2h": 8,
    "readback": 16,
    "scan": 44,
@@ -5407,7 +5407,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle_graded-ordito-cpu-lscm]": {
   "counts": {
    "launch": 421,
-   "alloc": 106,
+   "alloc": 105,
    "h2h": 2,
    "readback": 17,
    "scan": 43,
@@ -5417,7 +5417,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_direct[saddle_graded-ordito-cpu-tutte]": {
   "counts": {
    "launch": 301,
-   "alloc": 107,
+   "alloc": 105,
    "h2h": 8,
    "readback": 16,
    "scan": 44,
@@ -5427,7 +5427,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[hemisphere-ordito-cpu-harmonic]": {
   "counts": {
    "launch": 178,
-   "alloc": 62,
+   "alloc": 61,
    "h2h": 8,
    "readback": 11,
    "scan": 23,
@@ -5437,7 +5437,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[hemisphere-ordito-cpu-lscm]": {
   "counts": {
    "launch": 357,
-   "alloc": 114,
+   "alloc": 112,
    "h2h": 18,
    "readback": 18,
    "scan": 46,
@@ -5447,7 +5447,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[hemisphere-ordito-cpu-tutte]": {
   "counts": {
    "launch": 301,
-   "alloc": 107,
+   "alloc": 105,
    "h2h": 8,
    "readback": 16,
    "scan": 44,
@@ -5457,7 +5457,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[saddle_small-ordito-cpu-harmonic]": {
   "counts": {
    "launch": 172,
-   "alloc": 62,
+   "alloc": 61,
    "h2h": 8,
    "readback": 11,
    "scan": 21,
@@ -5467,7 +5467,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[saddle_small-ordito-cpu-lscm]": {
   "counts": {
    "launch": 281,
-   "alloc": 114,
+   "alloc": 112,
    "h2h": 10,
    "readback": 17,
    "scan": 42,
@@ -5477,7 +5477,7 @@
  "benchmarks/test_parametrization.py::test_arap_parametrization_pinned[saddle_small-ordito-cpu-tutte]": {
   "counts": {
    "launch": 182,
-   "alloc": 78,
+   "alloc": 76,
    "h2h": 8,
    "readback": 15,
    "scan": 24,
@@ -5521,7 +5521,7 @@
  "benchmarks/test_parametrization.py::test_harmonic[hemisphere-ordito-cpu-1]": {
   "counts": {
    "launch": 119,
-   "alloc": 45,
+   "alloc": 44,
    "readback": 5,
    "scan": 21,
    "sort": 19
@@ -5530,7 +5530,7 @@
  "benchmarks/test_parametrization.py::test_harmonic[hemisphere-ordito-cpu-2]": {
   "counts": {
    "launch": 126,
-   "alloc": 55,
+   "alloc": 54,
    "readback": 6,
    "scan": 22,
    "sort": 20
@@ -5539,7 +5539,7 @@
  "benchmarks/test_parametrization.py::test_harmonic[saddle_small-ordito-cpu-1]": {
   "counts": {
    "launch": 14,
-   "alloc": 16,
+   "alloc": 15,
    "readback": 4,
    "scan": 3,
    "sort": 1
@@ -5548,7 +5548,7 @@
  "benchmarks/test_parametrization.py::test_harmonic[saddle_small-ordito-cpu-2]": {
   "counts": {
    "launch": 112,
-   "alloc": 55,
+   "alloc": 54,
    "readback": 6,
    "scan": 20,
    "sort": 18
@@ -5557,7 +5557,7 @@
  "benchmarks/test_parametrization.py::test_harmonic_conditioning[saddle-ordito-cpu]": {
   "counts": {
    "launch": 119,
-   "alloc": 45,
+   "alloc": 44,
    "readback": 5,
    "scan": 21,
    "sort": 19
@@ -5566,7 +5566,7 @@
  "benchmarks/test_parametrization.py::test_harmonic_conditioning[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 119,
-   "alloc": 45,
+   "alloc": 44,
    "readback": 5,
    "scan": 21,
    "sort": 19
@@ -5594,7 +5594,7 @@
  "benchmarks/test_parametrization.py::test_lscm[hemisphere-ordito-cpu]": {
   "counts": {
    "launch": 127,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 6,
    "scan": 23,
    "sort": 20
@@ -5603,7 +5603,7 @@
  "benchmarks/test_parametrization.py::test_lscm[saddle_small-ordito-cpu]": {
   "counts": {
    "launch": 113,
-   "alloc": 48,
+   "alloc": 47,
    "readback": 6,
    "scan": 21,
    "sort": 18
@@ -5654,7 +5654,7 @@
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cpu-harmonic]": {
   "counts": {
    "launch": 404,
-   "alloc": 128,
+   "alloc": 127,
    "h2h": 3,
    "readback": 16,
    "scan": 47,
@@ -5664,7 +5664,7 @@
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cpu-lscm]": {
   "counts": {
    "launch": 411,
-   "alloc": 133,
+   "alloc": 132,
    "h2h": 5,
    "readback": 17,
    "scan": 49,
@@ -5674,7 +5674,7 @@
  "benchmarks/test_parametrization.py::test_slim_parametrization[hemisphere-ordito-cpu-tutte]": {
   "counts": {
    "launch": 404,
-   "alloc": 128,
+   "alloc": 127,
    "h2h": 3,
    "readback": 16,
    "scan": 47,
@@ -5694,7 +5694,7 @@
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cpu-harmonic]": {
   "counts": {
    "launch": 419,
-   "alloc": 99,
+   "alloc": 98,
    "h2h": 5,
    "readback": 19,
    "scan": 27,
@@ -5704,7 +5704,7 @@
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cpu-lscm]": {
   "counts": {
    "launch": 383,
-   "alloc": 133,
+   "alloc": 132,
    "h2h": 5,
    "readback": 17,
    "scan": 45,
@@ -5714,7 +5714,7 @@
  "benchmarks/test_parametrization.py::test_slim_parametrization[saddle_small-ordito-cpu-tutte]": {
   "counts": {
    "launch": 352,
-   "alloc": 99,
+   "alloc": 98,
    "h2h": 4,
    "readback": 17,
    "scan": 27,
@@ -5724,7 +5724,7 @@
  "benchmarks/test_parametrization.py::test_tutte[hemisphere-ordito-cpu]": {
   "counts": {
    "launch": 119,
-   "alloc": 45,
+   "alloc": 44,
    "readback": 5,
    "scan": 21,
    "sort": 19
@@ -5733,7 +5733,7 @@
  "benchmarks/test_parametrization.py::test_tutte[saddle_small-ordito-cpu]": {
   "counts": {
    "launch": 14,
-   "alloc": 16,
+   "alloc": 15,
    "readback": 4,
    "scan": 3,
    "sort": 1
@@ -8024,7 +8024,7 @@
  "benchmarks/test_smoothing.py::test_filter_implicit_fairing[saddle-ordito-cpu]": {
   "counts": {
    "launch": 71,
-   "alloc": 30,
+   "alloc": 29,
    "readback": 13,
    "scan": 4,
    "sort": 2
@@ -8033,7 +8033,7 @@
  "benchmarks/test_smoothing.py::test_filter_implicit_fairing[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 198,
-   "alloc": 64,
+   "alloc": 63,
    "h2h": 11,
    "readback": 16,
    "scan": 22,
@@ -8092,7 +8092,7 @@
  "benchmarks/test_smoothing.py::test_filter_neighborhood_average[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 6,
-   "alloc": 9,
+   "alloc": 8,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -8137,7 +8137,7 @@
  "benchmarks/test_smoothing.py::test_filter_sharpen[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 10,
-   "alloc": 9,
+   "alloc": 8,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -8146,7 +8146,7 @@
  "benchmarks/test_smoothing.py::test_filter_sharpen_graph_laplacian[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 6,
-   "alloc": 9,
+   "alloc": 8,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -8169,7 +8169,7 @@
  "benchmarks/test_smoothing.py::test_filter_taubin_recompute[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 14,
-   "alloc": 8,
+   "alloc": 7,
    "readback": 1,
    "scan": 2,
    "sort": 1
@@ -8336,7 +8336,7 @@
  "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle-ordito-cpu]": {
   "counts": {
    "launch": 322,
-   "alloc": 285,
+   "alloc": 284,
    "h2h": 143,
    "readback": 40,
    "scan": 20,
@@ -8346,7 +8346,7 @@
  "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 314,
-   "alloc": 275,
+   "alloc": 274,
    "h2h": 135,
    "readback": 38,
    "scan": 20,

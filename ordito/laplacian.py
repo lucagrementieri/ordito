@@ -1052,7 +1052,8 @@ class MeshOperatorPattern(NamedTuple):
     offsets: wp.array[wp.int32]
     """``n_vertices + 1`` row bounds, total-terminated."""
     columns: wp.array[wp.int32]
-    """Sorted column of each entry, per row; a capacity, of which ``offsets[-1]`` are written."""
+    """Sorted column of each entry, per row; ``offsets[-1]`` are written, and a small mesh's
+    buffer may be longer."""
     run_start: wp.array[wp.int32]
     """Each entry's first position in the sorted ``keys``."""
     keys: wp.array[wp.uint64]
@@ -1234,8 +1235,9 @@ def _mesh_operator_pattern(
     from the faces with no triplets. Returns ``(offsets, columns, run_start, keys, count, order)``:
     an off-diagonal entry ``k``'s contributors are the corner slots ``order[p]`` (``3 * f + e``,
     the corner opposite the edge) over the run of equal sorted ``keys[:count]`` that starts at
-    ``run_start[k]``, in face order; a diagonal's ``run_start`` is not meaningful. ``columns`` is a
-    capacity of ``6 * n_faces + n_vertices``, of which ``offsets[-1]`` are entries.
+    ``run_start[k]``, in face order; a diagonal's ``run_start`` is not meaningful. ``offsets[-1]``
+    of ``columns`` are entries, all of them on a large mesh and else up to ``6 * n_faces +
+    n_vertices``. ``run_start`` may lie in ``keys``' upper half.
 
     ``halfedges`` builds one entry per halfedge instead (``i -> j`` only, self-edges included; no
     diagonal). ``diagonal`` chooses which rows carry a diagonal: only those of a degenerate face's
@@ -1342,11 +1344,14 @@ def _mesh_operator_pattern(
     )
     sort_row_keys(keys, order, count, n_vertices, n_vertices)
     # Scratch in the sort's upper halves, free once it has run: the edge flags in the payload's,
-    # and in the key buffer's a hub's second sort's 32-bit keys (``count`` 8-byte slots are exactly
-    # ``2 * count`` 4-byte ones), whose first slot holds the hub flag until then.
+    # and in the key buffer's (``count`` 8-byte slots are exactly ``2 * count`` 4-byte ones) the
+    # run starts or, for a hub, its second sort's 32-bit keys.
     flags = _launch.view(order, count, 2 * count)
-    second_keys = _launch.alias(keys, wp.int32, 8 * count, 2 * count)
-    long_half = _launch.view(second_keys, 0, 1)
+    spare = _launch.alias(keys, wp.int32, 8 * count, 2 * count)
+    # The tallies' scan, then its total and the hub flag, for one read of both.
+    scanned = _launch.empty(3 * n_vertices + 2, dtype=wp.int32, device=device)
+    before = _launch.view(scanned, 0, 3 * n_vertices).reshape((3, n_vertices))
+    long_half = _launch.view(scanned, 3 * n_vertices + 1, 3 * n_vertices + 2)
     long_half.zero_()
     _launch.launch(
         kernel_laplacian.mesh_edge_runs,
@@ -1359,14 +1364,19 @@ def _mesh_operator_pattern(
     _launch.array_scan(flags, out_array=flags, inclusive=True)
     # One exclusive scan of the three tally rows taken as one array places every part of every row
     # (``kernels/laplacian.mesh_row_start``); ``mesh_place_columns`` writes the offsets from it.
-    before = _launch.empty((3, n_vertices), dtype=wp.int32, device=device)
+    # It runs over the cursors' first zero too, where it leaves the entries' count.
     _launch.array_scan(
-        odt.as_dense(tallies[:3]).flatten(), out_array=before.flatten(), inclusive=False
+        _launch.view(tallies.flatten(), 0, 3 * n_vertices + 1),
+        out_array=_launch.view(scanned, 0, 3 * n_vertices + 1),
+        inclusive=False,
     )
-    # Readback: whether a hub's lower half is too long to order in place, and sorts instead.
-    placed = not read_scalar(long_half, 0)
-    second_order = None
+    # Readback: the count sizes the entries' tables, about half of what the corners bound it by,
+    # and whether a hub's lower half is too long to order in place, and sorts instead.
+    n_entries, long_lower = read_values(scanned, 3 * n_vertices, 2)
+    placed = not long_lower
+    second_keys, second_order = None, None
     if not placed:
+        second_keys = spare
         second_order = _launch.empty(2 * count, dtype=wp.int32, device=device)
         _launch.launch(
             kernel_laplacian.mesh_second_keys,
@@ -1377,10 +1387,12 @@ def _mesh_operator_pattern(
         _launch.radix_sort_pairs(
             second_keys, second_order, count=count, end_bit=_launch.key_bits(n_vertices + 1)
         )
-    capacity = 2 * count + n_vertices
     offsets = _launch.empty(n_vertices + 1, dtype=wp.int32, device=device)
-    columns = _launch.empty(capacity, dtype=wp.int32, device=device)
-    run_start = _launch.empty(capacity, dtype=wp.int32, device=device)
+    columns = _launch.empty(n_entries, dtype=wp.int32, device=device)
+    if placed and n_entries <= spare.size:
+        run_start = _launch.view(spare, 0, n_entries)
+    else:
+        run_start = _launch.empty(n_entries, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_laplacian.mesh_place_columns,
         dim=max(count, n_vertices),

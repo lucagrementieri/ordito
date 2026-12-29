@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `laplacian.cotmatrix`, `laplacian.laplacian` and the other operators built from a mesh's faces hold
+  about half the memory on large meshes (from 250 000 faces on a CUDA device), and take 0.85 to 0.95
+  of the time on a CUDA device whose memory pool gives freed memory back between calls, Warp's default.
 - `holes.stitch_smooth(method="meshlib")` takes 0.85 of the time on long rims.
 - Without `n_vertices`, `adjacency.face_adjacency`, `adjacency.face_adjacency_unshared`,
   `adjacency.sorted_face_edge_keys`, `edges.edges_unique` and `validation.edge_winding_consistent_mask`
