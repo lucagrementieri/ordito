@@ -1883,33 +1883,33 @@
  },
  "benchmarks/test_equality.py::test_canonical_faces[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2,
-   "sort": 1
+   "launch": 3,
+   "alloc": 4,
+   "readback": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_equality.py::test_faces_equal[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 3,
-   "alloc": 2,
+   "alloc": 3,
    "readback": 1,
-   "sort": 2
+   "scan": 1
   }
  },
  "benchmarks/test_equality.py::test_meshes_allclose[sphere_small-ordito-cpu]": {
   "counts": {
    "launch": 5,
-   "alloc": 5,
+   "alloc": 6,
    "readback": 1,
-   "sort": 2
+   "scan": 1
   }
  },
  "benchmarks/test_equality.py::test_partitions_equal[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 3,
-   "alloc": 1,
-   "readback": 1,
-   "sort": 2
+   "launch": 2,
+   "alloc": 2,
+   "readback": 1
   }
  },
  "benchmarks/test_equality.py::test_points_allclose[sphere_small-ordito-cpu]": {
@@ -1921,10 +1921,10 @@
  },
  "benchmarks/test_equality.py::test_rows_equal[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 5,
-   "alloc": 5,
+   "launch": 3,
+   "alloc": 2,
    "readback": 1,
-   "sort": 4
+   "scan": 1
   }
  },
  "benchmarks/test_equality.py::test_triangles_allclose[sphere_small-ordito-cpu]": {

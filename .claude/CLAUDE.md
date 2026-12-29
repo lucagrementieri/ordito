@@ -1084,6 +1084,9 @@ the helper or site named before building anything similar.
   row** (`_common.bucket_sorted_edge_keys`, `sort_row_keys`; 0.45-0.9x from `1 << 19` keys on CUDA,
   byte-identical); a hub, a payload that does not ascend, or a scrambled mesh past L2 keeps the radix
   sort. A second sort that only orders short rows is an insertion sort a row, on both devices.
+- **Comparing two collections up to order needs no sort**: bucket one side and let the other's items
+  each claim an equal one there (`kernels/equality.claim_canonical_rows`, `claim_rows`, 0.2-0.8x); two
+  labellings compare through a representative a label (`check_representatives`, 0.13x).
 - A count of distinct edges is an edge set homed at the lower vertex (`grouping.edge_key_slot`), not a sort.
 - A crowded count histogram pools a warp's peers (`reduce.peer_counted_add`).
 - **Per-class compaction:** scan a one-hot `wp.vec{K}i` (or a `vec2i` of `(flag, count)`); `_launch.array_scan` routes `int32` vectors of 3+ components to a tile scan where it wins.

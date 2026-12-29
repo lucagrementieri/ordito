@@ -156,23 +156,19 @@ def meshes_allclose(
         return False
     if n_vertices == 0:
         return faces_a.size == 0
-    unequal = _launch.zeros(1, dtype=wp.int32, device=vertices_a.device)
-    match = _flag_unmatched_points(vertices_a, vertices_b, rtol, atol, unequal)
+    findings = _launch.zeros(2, dtype=wp.int32, device=vertices_a.device)
+    match = _flag_unmatched_points(vertices_a, vertices_b, rtol, atol, findings)
     # A failed match still leaves every entry of ``match`` a valid ``b`` index, so the faces are
-    # compared either way and the one readback below answers both.
-    _flag_unequal_faces(faces_a, match, faces_b, n_vertices, unequal)
-    # The answer is a host ``bool``.
-    if int(read_scalar(unequal, 0)) == 0:
+    # compared either way and one readback answers both.
+    if _same_faces(faces_a, match, faces_b, n_vertices, findings):
         return True
     rematched = _match_coincident_points(
         vertices_a, vertices_b, match, rtol, atol, faces_a, faces_b
     )
     if rematched is None:
         return False
-    match, unequal = rematched
-    _flag_unequal_faces(faces_a, match, faces_b, n_vertices, unequal)
-    # The answer is a host ``bool``.
-    return int(read_scalar(unequal, 0)) == 0
+    match, findings = rematched
+    return _same_faces(faces_a, match, faces_b, n_vertices, findings)
 
 
 def triangles_allclose(
@@ -499,7 +495,7 @@ def _match_coincident_points(
         )
         _launch.radix_sort_pairs(keys, order, n)
     rematch = _launch.empty(n, dtype=wp.int32, device=device)
-    unequal = _launch.zeros(1, dtype=wp.int32, device=device)
+    unequal = _launch.zeros(2, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_equality.pair_coincident_vertices,
         dim=n,
@@ -581,40 +577,52 @@ def faces_equal(
     if n_vertices is None:
         # The bound sizes the sort keys, so it is read back before anything is keyed.
         n_vertices = max(_index_bound(faces_a), _index_bound(faces_b))
-    unequal = _launch.zeros(1, dtype=wp.int32, device=faces_a.device)
-    _flag_unequal_faces(faces_a, None, faces_b, n_vertices, unequal)
-    # The answer is a host ``bool``.
-    return int(read_scalar(unequal, 0)) == 0
+    findings = _launch.zeros(2, dtype=wp.int32, device=faces_a.device)
+    return _same_faces(faces_a, None, faces_b, n_vertices, findings)
 
 
-def _flag_unequal_faces(
+def _same_faces(
     faces_a: wp.array[wp.int32],
     vertex_map: odt.ArrayNdInt32 | None,
     faces_b: wp.array[wp.int32],
     n_vertices: int,
-    unequal: wp.array[wp.int32],
-) -> None:
+    findings: wp.array[wp.int32],
+) -> bool:
     """
-    Raise ``unequal[0]`` unless ``faces_a`` through ``vertex_map`` and ``faces_b`` are equal.
+    Test whether ``faces_a`` through ``vertex_map`` and ``faces_b`` hold the same faces.
 
-    Both buffers hold ``n_faces > 0`` faces; an out-of-range corner on either side raises the flag.
+    Both buffers hold ``n_faces`` faces; an out-of-range corner on either side, or ``findings[0]``
+    raised already, answers ``False``. ``findings`` is ``(2,)`` and otherwise zero; ``n_vertices``
+    is positive.
     """
-    if faces_a.size == 0:
-        return
-    # Only the two sorted orders are kept: the comparison forms each side's canonical rows where it
-    # reads them, so neither canonical buffer is written.
+    device = faces_a.device
     n_faces = faces_a.size // 3
-    keys_a, payload_a, keys_b, payload_b = _launch.carve_typed(
-        ((wp.uint64, 2 * n_faces), (wp.int32, 2 * n_faces)) * 2, faces_a.device
-    )
-    order_a = _canonical_order(faces_a, vertex_map, n_vertices, unequal, (keys_a, payload_a))
-    order_b = _canonical_order(faces_b, None, n_vertices, unequal, (keys_b, payload_b))
+    bucketed = _buckets_fit(n_faces, n_vertices)
+    if bucketed and n_faces > 0:
+        # Every face of one side claims an equal one of the other, found among those led by its
+        # smallest corner: no order is needed, so nothing is sorted.
+        ends, rows = _bucketed_faces(faces_a, vertex_map, n_vertices, findings)
+        _launch.launch(
+            kernel_equality.claim_canonical_rows,
+            dim=n_faces,
+            inputs=[faces_b, None, n_vertices, ends, rows, findings],
+            device=device,
+        )
+        del ends, rows
+    # Host readback: the answer is a host ``bool``, unless a bucket was too long to walk.
+    unequal, unfit = read_values(findings, 0, 2)
+    if unequal or n_faces == 0 or (bucketed and not unfit):
+        return not unequal
+    unequal_rows = _launch.zeros(1, dtype=wp.int32, device=device)
+    order_a = _canonical_order(faces_a, vertex_map, n_vertices, unequal_rows)
+    order_b = _canonical_order(faces_b, None, n_vertices, unequal_rows)
     _launch.launch(
         kernel_equality.flag_unequal_canonical_rows,
         dim=n_faces,
-        inputs=[faces_a, vertex_map, order_a, faces_b, None, order_b, n_vertices, unequal],
-        device=faces_a.device,
+        inputs=[faces_a, vertex_map, order_a, faces_b, None, order_b, n_vertices, unequal_rows],
+        device=device,
     )
+    return int(read_scalar(unequal_rows, 0)) == 0
 
 
 def canonical_faces(
@@ -673,33 +681,81 @@ def canonical_faces(
     if n_vertices is None:
         # The bound sizes the sort keys, so it is read back before anything is keyed.
         n_vertices = _index_bound(faces)
-    return _canonical_faces(faces, None, n_vertices, None)
+    return _canonical_faces(faces, n_vertices)
 
 
-def _canonical_faces(
-    faces: wp.array[wp.int32],
-    vertex_map: odt.ArrayNdInt32 | None,
-    n_vertices: int,
-    invalid: wp.array[wp.int32] | None,
-) -> wp.array[wp.int32]:
+def _canonical_faces(faces: wp.array[wp.int32], n_vertices: int) -> wp.array[wp.int32]:
     """
-    Return [`canonical_faces`][ordito.equality.canonical_faces] of ``faces`` through a map.
+    Return [`canonical_faces`][ordito.equality.canonical_faces] of the non-empty ``faces``.
 
-    ``vertex_map`` is ``None`` for the identity. ``invalid`` (or ``None``) has ``invalid[0]`` raised
-    by a corner outside ``[0, n_vertices)``; through a map such a corner is read as ``0``.
-    ``faces`` is non-empty.
+    A counting sort by the first corner and a rank within its few rows, or the radix sort of
+    ``_canonical_order`` where that will not do.
     """
     device = faces.device
     n_faces = faces.size // 3
-    order = _canonical_order(faces, vertex_map, n_vertices, invalid)
     out_faces = _launch.empty(3 * n_faces, dtype=wp.int32, device=device)
+    if _buckets_fit(n_faces, n_vertices):
+        findings = _launch.zeros(2, dtype=wp.int32, device=device)
+        ends, rows = _bucketed_faces(faces, None, n_vertices, findings)
+        _launch.launch(
+            kernel_equality.rank_canonical_rows,
+            dim=n_vertices,
+            inputs=[ends, rows],
+            outputs=[_launch.view_as(out_faces, wp.vec3i)],
+            device=device,
+        )
+        # Host readback: a bucket too long to walk, or an index past the bound taken on trust,
+        # leaves the call to the sort.
+        if not any(read_values(findings, 0, 2)):
+            return out_faces
+        del ends, rows
+    order = _canonical_order(faces, None, n_vertices, None)
     _launch.launch(
         kernel_equality.emit_canonical_faces,
         dim=n_faces,
-        inputs=[faces, vertex_map, n_vertices, order, out_faces],
+        inputs=[faces, None, n_vertices, order, out_faces],
         device=device,
     )
     return out_faces
+
+
+def _buckets_fit(n_faces: int, n_vertices: int) -> bool:
+    """Whether a table over the vertices is in proportion to the faces it would bucket."""
+    return 0 < n_vertices <= 4 * n_faces + 1024
+
+
+def _bucketed_faces(
+    faces: wp.array[wp.int32],
+    vertex_map: odt.ArrayNdInt32 | None,
+    n_vertices: int,
+    findings: wp.array[wp.int32],
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32]]:
+    """
+    Gather the canonical rows of the non-empty ``faces`` by their first corner: ``(ends, rows)``.
+
+    ``rows`` holds each row's last two corners in the slots of its first, ``ends`` those buckets'
+    ends. ``findings[0]`` is raised by a corner out of range, whose face is left out, and
+    ``findings[1]`` by a bucket too long to walk, which is for a sort instead.
+    """
+    device = faces.device
+    n_faces = faces.size // 3
+    ends = _launch.zeros(n_vertices + 1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_equality.count_canonical_rows,
+        dim=n_faces,
+        inputs=[faces, vertex_map, n_vertices, ends, findings],
+        device=device,
+    )
+    starts = _launch.view(ends, 1, n_vertices + 1)
+    _launch.array_scan(starts, out_array=starts, inclusive=True)
+    rows = _launch.empty(2 * n_faces, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_equality.scatter_canonical_rows,
+        dim=n_faces,
+        inputs=[faces, vertex_map, n_vertices, ends, rows],
+        device=device,
+    )
+    return ends, rows
 
 
 def _canonical_order(
@@ -707,26 +763,23 @@ def _canonical_order(
     vertex_map: odt.ArrayNdInt32 | None,
     n_vertices: int,
     invalid: wp.array[wp.int32] | None,
-    buffers: tuple[wp.array[wp.uint64], wp.array[wp.int32]] | None = None,
 ) -> wp.array[wp.int32]:
     """
     Return the faces in canonical order: sorted position ``i`` holds canonical row ``i``'s face.
 
-    ``vertex_map``, ``invalid`` and ``faces`` as in ``_canonical_faces``, whose rows are
-    ``kernels/equality.canonical_corner_triple`` of these faces. One radix sort while three
-    indices below ``n_vertices`` pack into 64 bits (``n_vertices`` up to ``2 ** 21``). Past that,
-    a least-significant-digit pair of stable sorts: the last two corners packed into one key, then
-    the leading corner alone. ``buffers`` is the first sort's ``(keys, payload)`` when the caller
-    carved them, shaped as ``_launch.sort_buffers``' are.
+    ``faces`` is non-empty and its rows are ``kernels/equality.canonical_corner_triple`` of them
+    through ``vertex_map`` (``None`` for the identity). ``invalid`` (or ``None``) has ``invalid[0]``
+    raised by a corner outside ``[0, n_vertices)``, which a map reads as ``0``. One radix sort while
+    three indices below ``n_vertices`` pack into 64 bits (``n_vertices`` up to ``2 ** 21``). Past
+    that, a least-significant-digit pair of stable sorts: the last two corners packed into one key,
+    then the leading corner alone.
     """
     device = faces.device
     n_faces = faces.size // 3
     base = max(n_vertices, 1)
     whole_row = base**3 <= 1 << 64
     index_bits = _launch.key_bits(base)
-    keys, order = (
-        buffers if buffers is not None else _launch.sort_buffers(n_faces, wp.uint64, device)
-    )
+    keys, order = _launch.sort_buffers(n_faces, wp.uint64, device)
     _launch.launch(
         kernel_equality.canonical_face_keys,
         dim=n_faces,
@@ -799,6 +852,37 @@ def rows_equal(rows_a: odt.Array2dInt32, rows_b: odt.Array2dInt32) -> bool:
     n_rows, width = int(rows_a.shape[0]), int(rows_a.shape[1])
     if n_rows == 0 or width == 0:
         return True
+    # Every row of one side claims an equal one of the other, found among those sharing its first
+    # entry's low bits: the rows of an index table share few with as many buckets as a quarter of
+    # the rows.
+    device = rows_a.device
+    mask = (1 << (n_rows // 4).bit_length()) - 1
+    ends, claimed, findings = _launch.carve_typed(
+        ((wp.int32, mask + 2), (wp.int32, n_rows), (wp.int32, 2)), device, zeroed=True
+    )
+    _launch.launch(
+        kernel_equality.count_rows, dim=n_rows, inputs=[rows_a, mask, ends, findings], device=device
+    )
+    starts = _launch.view(ends, 1, mask + 2)
+    _launch.array_scan(starts, out_array=starts, inclusive=True)
+    bucketed = odt.empty_2d((n_rows, width), wp.int32, device=device)
+    _launch.launch(
+        kernel_equality.scatter_rows,
+        dim=n_rows,
+        inputs=[rows_a, mask, ends, bucketed],
+        device=device,
+    )
+    _launch.launch(
+        kernel_equality.claim_rows,
+        dim=n_rows,
+        inputs=[rows_b, mask, ends, bucketed, claimed, findings],
+        device=device,
+    )
+    # Host readback: the answer is a host ``bool``, unless a bucket was too long to walk.
+    unequal_rows, unfit = read_values(findings, 0, 2)
+    if unequal_rows or not unfit:
+        return not unequal_rows
+    del ends, starts, claimed, findings, bucketed
     order_a = _lexicographic_row_order(rows_a)
     order_b = _lexicographic_row_order(rows_b)
     unequal = _launch.zeros(1, dtype=wp.int32, device=rows_a.device)
@@ -865,7 +949,8 @@ def partitions_equal(labels_a: wp.array[wp.int32], labels_b: wp.array[wp.int32])
     Notes
     -----
     The partitions are equal exactly when every label of one labelling meets a single label of
-    the other, both ways: two sorts of the item's label pairs and one host readback.
+    the other, both ways. Labels in ``[0, n)`` are checked in linear time through a table over them;
+    any others take two sorts of the items' label pairs.
 
     Examples
     --------
@@ -888,6 +973,17 @@ def partitions_equal(labels_a: wp.array[wp.int32], labels_b: wp.array[wp.int32])
         return True
     device = labels_a.device
     n = labels_a.size
+    # An item of each label, in a table over the labels: every item must share both its labels with
+    # them. Component and index labels are below the item count, any others take the sorts below.
+    items = odt.empty_2d((2, n), wp.int32, device=device)
+    findings = _launch.zeros(2, dtype=wp.int32, device=device)
+    for kernel in (kernel_equality.label_representatives, kernel_equality.check_representatives):
+        _launch.launch(kernel, dim=n, inputs=[labels_a, labels_b, items, findings], device=device)
+    # Host readback: the answer is a host ``bool``, unless a label had no slot.
+    apart, unlisted = read_values(findings, 0, 2)
+    if apart or not unlisted:
+        return not apart
+    del items
     # The partitions are equal when every ``a`` label meets one ``b`` label and every ``b`` label
     # one ``a`` label: each holds when no run of one label in the pairs sorted by it holds two
     # distinct pairs. Two sorts of packed pairs, ``a`` major then ``b`` major, each checked by a

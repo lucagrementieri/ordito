@@ -43,6 +43,108 @@ def canonical_corner_triple(
     return r0, r1, r2, bad_a + bad_b + bad_c
 
 
+# The most rows of a bucket of ``claim_canonical_rows`` and ``rank_canonical_rows``, whose every
+# reader walks the bucket it lands in: a longer one (a hub vertex) leaves the call to the sort.
+ROW_BUCKET_LIMIT = 128
+
+
+@wp.kernel
+def count_canonical_rows(
+    faces: wp.array[wp.int32],
+    vertex_map: wp.array[wp.int32],
+    n_vertices: wp.int32,
+    out_counts: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # The faces led by each vertex (their smallest corner), counted a slot late so that an inclusive
+    # scan from the second leaves the buckets' starts. ``out_findings[0]`` is raised by a corner out
+    # of range, ``out_findings[1]`` by a bucket over ``ROW_BUCKET_LIMIT``: plain stores, since every
+    # writer stores the same value.
+    a, _b, _c, bad = canonical_corner_triple(faces, vertex_map, wp.int32(wp.tid()), n_vertices)
+    if bad != 0:
+        out_findings[0] = 1
+        return
+    if wp.atomic_add(out_counts, a + 1, 1) >= ROW_BUCKET_LIMIT:
+        out_findings[1] = 1
+
+
+@wp.kernel
+def scatter_canonical_rows(
+    faces: wp.array[wp.int32],
+    vertex_map: wp.array[wp.int32],
+    n_vertices: wp.int32,
+    cursors: wp.array[wp.int32],
+    out_rows: wp.array[wp.int32],
+) -> None:
+    # Each face's last two corners, a pair a slot, in the bucket of its first, in any order.
+    # ``cursors`` holds the buckets' starts and is advanced in place to their ends.
+    a, b, c, bad = canonical_corner_triple(faces, vertex_map, wp.int32(wp.tid()), n_vertices)
+    if bad != 0:
+        return
+    slot = wp.atomic_add(cursors, a, 1)
+    out_rows[2 * slot] = b
+    out_rows[2 * slot + 1] = c
+
+
+@wp.func
+def row_bucket(ends: wp.array[wp.int32], bucket: wp.int32) -> tuple[wp.int32, wp.int32]:
+    # The slots ``[start, end)`` of ``bucket``, with a negative ``end`` where it is over
+    # ``ROW_BUCKET_LIMIT``: a loop over it runs no slot.
+    start = wp.int32(0)
+    if bucket > 0:
+        start = ends[bucket - 1]
+    end = ends[bucket]
+    return start, wp.where(end - start > ROW_BUCKET_LIMIT, wp.int32(-1), end)
+
+
+@wp.kernel
+def claim_canonical_rows(
+    faces: wp.array[wp.int32],
+    vertex_map: wp.array[wp.int32],
+    n_vertices: wp.int32,
+    ends: wp.array[wp.int32],
+    rows: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # Face ``f`` of the other side takes the first slot of its bucket holding its row that no other
+    # face took, the slot's first corner turned negative; ``out_findings[0]`` is raised where none
+    # is left. The sides have as many faces, so they hold the same rows where every claim succeeds,
+    # whatever order the claims came in. A bucket too long to walk claims and raises nothing.
+    a, b, c, bad = canonical_corner_triple(faces, vertex_map, wp.int32(wp.tid()), n_vertices)
+    if bad == 0:
+        start, end = row_bucket(ends, a)
+        if end < 0:
+            return
+        for slot in range(start, end):
+            if rows[2 * slot] == b and rows[2 * slot + 1] == c:
+                if wp.atomic_cas(rows, 2 * slot, b, -1 - b) == b:
+                    return
+    out_findings[0] = 1
+
+
+@wp.kernel
+def rank_canonical_rows(
+    ends: wp.array[wp.int32], rows: wp.array[wp.int32], out_faces: wp.array[wp.vec3i]
+) -> None:
+    # Bucket ``a``'s rows in ascending order, each at its rank among them; equal rows, which are
+    # interchangeable, apart by slot.
+    a = wp.int32(wp.tid())
+    start, end = row_bucket(ends, a)
+    for slot in range(start, end):
+        b = rows[2 * slot]
+        c = rows[2 * slot + 1]
+        place = start + 0
+        for other in range(start, end):
+            other_b = rows[2 * other]
+            if other_b != b:
+                place += wp.where(other_b < b, 1, 0)
+            else:
+                other_c = rows[2 * other + 1]
+                if other_c < c or (other_c == c and other < slot):
+                    place += 1
+        out_faces[place] = wp.vec3i(a, b, c)
+
+
 @wp.kernel
 def canonical_face_keys(
     faces: wp.array[wp.int32],
@@ -394,6 +496,60 @@ def pair_coincident_vertices(
 
 
 @wp.kernel
+def count_rows(
+    rows: wp.array2d[wp.int32],
+    mask: wp.int32,
+    out_counts: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # ``count_canonical_rows`` of a table's rows, whose buckets are their first entries' low bits:
+    # an index names its own, and any other integer shares one.
+    if wp.atomic_add(out_counts, (rows[wp.int32(wp.tid()), 0] & mask) + 1, 1) >= ROW_BUCKET_LIMIT:
+        out_findings[1] = 1
+
+
+@wp.kernel
+def scatter_rows(
+    rows: wp.array2d[wp.int32],
+    mask: wp.int32,
+    cursors: wp.array[wp.int32],
+    out_rows: wp.array2d[wp.int32],
+) -> None:
+    # The rows gathered by bucket, in any order within one. ``cursors`` as in
+    # ``scatter_canonical_rows``.
+    i = wp.int32(wp.tid())
+    slot = wp.atomic_add(cursors, rows[i, 0] & mask, 1)
+    for column in range(rows.shape[1]):
+        out_rows[slot, column] = rows[i, column]
+
+
+@wp.kernel
+def claim_rows(
+    rows: wp.array2d[wp.int32],
+    mask: wp.int32,
+    ends: wp.array[wp.int32],
+    bucketed: wp.array2d[wp.int32],
+    claimed: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # ``claim_canonical_rows`` of a table's rows; their entries may be any integer, so the claims
+    # are flags of their own.
+    i = wp.int32(wp.tid())
+    start, end = row_bucket(ends, rows[i, 0] & mask)
+    if end < 0:
+        return
+    for slot in range(start, end):
+        equal = wp.int32(1)
+        for column in range(rows.shape[1]):
+            if bucketed[slot, column] != rows[i, column]:
+                equal = 0
+                break
+        if equal != 0 and wp.atomic_cas(claimed, slot, 0, 1) == 0:
+            return
+    out_findings[0] = 1
+
+
+@wp.kernel
 def column_keys(
     rows: wp.array2d[wp.int32],
     column: wp.int32,
@@ -424,6 +580,47 @@ def flag_unequal_ordered_rows(
     i, j = wp.tid()
     if rows_a[order_a[i], j] != rows_b[order_b[i], j]:
         out_unequal[0] = wp.int32(1)
+
+
+@wp.func
+def label_in_table(label: wp.int32, table: wp.array2d[wp.int32]) -> wp.bool:
+    return label >= 0 and label < table.shape[1]
+
+
+@wp.kernel
+def label_representatives(
+    labels_a: wp.array[wp.int32],
+    labels_b: wp.array[wp.int32],
+    out_items: wp.array2d[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # An item of every label of each labelling, whichever stored last: any will do.
+    # ``out_findings[1]`` is raised by a label with no slot.
+    i = wp.int32(wp.tid())
+    a = labels_a[i]
+    b = labels_b[i]
+    if label_in_table(a, out_items) and label_in_table(b, out_items):
+        out_items[0, a] = i
+        out_items[1, b] = i
+    else:
+        out_findings[1] = 1
+
+
+@wp.kernel
+def check_representatives(
+    labels_a: wp.array[wp.int32],
+    labels_b: wp.array[wp.int32],
+    items: wp.array2d[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # Raise ``out_findings[0]`` where an item shares a label with its representative in one
+    # labelling and not in the other. Items with no slot decide nothing: the caller then sorts.
+    i = wp.int32(wp.tid())
+    a = labels_a[i]
+    b = labels_b[i]
+    if label_in_table(a, items) and label_in_table(b, items):
+        if labels_b[items[0, a]] != b or labels_a[items[1, b]] != a:
+            out_findings[0] = 1
 
 
 @wp.func

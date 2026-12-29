@@ -885,6 +885,12 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The same write head, of the counting sorts of edge keys and CSR keys by row.
     ("adjacency", "scatter_edges_by_end"): frozenset({"cursors"}),
     ("array", "scatter_keys_by_row"): frozenset({"cursors"}),
+    ("equality", "scatter_canonical_rows"): frozenset({"cursors"}),
+    ("equality", "scatter_rows"): frozenset({"cursors"}),
+    # The claims are marked in the bucketed rows, or in a table beside them; the answer is
+    # ``out_findings``.
+    ("equality", "claim_canonical_rows"): frozenset({"rows"}),
+    ("equality", "claim_rows"): frozenset({"claimed"}),
     # The undirected operator pattern: ``cursors`` hands each row's lower-half slots out in any
     # order, and the next kernel sorts those slots of the two output tables in place.
     ("laplacian", "mesh_place_columns"): frozenset({"cursors"}),

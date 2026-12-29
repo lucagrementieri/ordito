@@ -7,10 +7,10 @@ The vertex comparisons need distinct points (two equal points tie in the nearest
 fail the bijection), and the scans repeat some: dragon 2 100 positions, happy_buddha 128, lucy 2.
 Both sides therefore take the scan's vertices with each repeat moved by a few ulps in ``x``,
 which keeps every vertex and face; merging them instead would collapse up to 242 faces.
-``canonical_faces`` is the radix sort of the face rows underneath both comparisons;
-``faces_equal`` is two of those and an element-wise pass; ``meshes_allclose`` adds a nearest-vertex
-query and the bijection check before them. ``triangles_allclose`` sorts nothing: a nearest-centroid
-query and a corner check.
+``canonical_faces`` is a counting sort of the face rows; ``faces_equal`` sorts nothing: one side's
+rows are bucketed by their first corner and the other's each claim an equal one there;
+``meshes_allclose`` adds a nearest-vertex query and the bijection check before that.
+``triangles_allclose`` is a nearest-centroid query and a corner check.
 
 Ordito only: no reference library compares meshes up to numbering. The tests' NumPy oracle (a
 per-row rotation and a ``lexsort``) is not a mesh library.
@@ -72,7 +72,7 @@ def _distinct_points(points_np: np.ndarray) -> np.ndarray:
 @pytest.mark.benchlibs("ordito")
 def test_meshes_allclose(bench_case: BenchCase) -> None:
     """
-    The whole comparison: a nearest-vertex query, the bijection check and two face sorts.
+    The whole comparison: a nearest-vertex query, the bijection check and the faces' claims.
 
     Both sides take the distinct vertices, which the nearest-neighbour match needs.
     """
@@ -119,7 +119,7 @@ def test_triangles_allclose(bench_case: BenchCase) -> None:
 @pytest.mark.benchmark(group="faces_equal")
 @pytest.mark.benchlibs("ordito")
 def test_faces_equal(bench_case: BenchCase) -> None:
-    """Two face sorts and an element-wise pass over one vertex numbering, the bound passed in."""
+    """One side's faces bucketed and the other's claiming them there, the bound passed in."""
     assert bench_case.device is not None
     rng = np.random.default_rng(1)
     faces_np = bench_case.faces_np[rng.permutation(bench_case.n_faces)]
@@ -139,7 +139,7 @@ def test_faces_equal(bench_case: BenchCase) -> None:
 @pytest.mark.benchmark(group="canonical_faces")
 @pytest.mark.benchlibs("ordito")
 def test_canonical_faces(bench_case: BenchCase) -> None:
-    """One radix sort of the rotated face rows, with the bound passed in."""
+    """One counting sort of the rotated face rows, with the bound passed in."""
     _vertices_ref, (_vertices_wp, faces_wp) = _shuffled(bench_case)
     n_vertices = bench_case.n_vertices
     canonical = bench_case.run(lambda: od.equality.canonical_faces(faces_wp, n_vertices=n_vertices))
@@ -179,7 +179,7 @@ def _edge_rows(bench_case: BenchCase) -> tuple[odt.Array2dInt32, odt.Array2dInt3
 @pytest.mark.benchmark(group="rows_equal")
 @pytest.mark.benchlibs("ordito")
 def test_rows_equal(bench_case: BenchCase) -> None:
-    """The directed face edges against a row-shuffled copy: two radix sorts a side and a compare."""
+    """The directed face edges against a row-shuffled copy, whose claims land at random."""
     edges, shuffled = _edge_rows(bench_case)
     equal = bench_case.run(lambda: od.equality.rows_equal(edges, shuffled))
     assert equal
@@ -191,7 +191,7 @@ def test_partitions_equal(bench_case: BenchCase) -> None:
     """
     Each face's smallest corner as its label, against the same labels renamed by a permutation.
 
-    Three hash-table ``unique_1d`` calls, each with its readback.
+    Two passes over the items through a table of the labels, and one readback.
     """
     assert bench_case.device is not None
     rng = np.random.default_rng(3)

@@ -2005,60 +2005,65 @@
  },
  "benchmarks/test_equality.py::test_canonical_faces[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2,
-   "sort": 1
+   "launch": 3,
+   "alloc": 4,
+   "memset": 2,
+   "d2h": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_equality.py::test_faces_equal[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 3,
-   "alloc": 2,
-   "memset": 1,
+   "alloc": 3,
+   "memset": 2,
    "d2h": 1,
-   "sort": 2
+   "scan": 1
   }
  },
  "benchmarks/test_equality.py::test_meshes_allclose[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 5,
-   "memset": 2,
+   "launch": 8,
+   "alloc": 11,
+   "memset": 5,
    "d2h": 1,
-   "sort": 2
+   "scan": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_equality.py::test_partitions_equal[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 1,
-   "d2h": 1,
-   "sort": 2
+   "launch": 2,
+   "alloc": 2,
+   "memset": 1,
+   "d2h": 1
   }
  },
  "benchmarks/test_equality.py::test_points_allclose[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 4,
-   "memset": 2,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 9,
+   "memset": 4,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_equality.py::test_rows_equal[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 5,
+   "launch": 3,
+   "alloc": 2,
    "memset": 1,
    "d2h": 1,
-   "sort": 4
+   "scan": 1
   }
  },
  "benchmarks/test_equality.py::test_triangles_allclose[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 4,
-   "alloc": 7,
-   "memset": 2,
-   "d2h": 1
+   "launch": 7,
+   "alloc": 12,
+   "memset": 4,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_geodesic_walk.py::test_descend_field[sphere_med-ordito-cuda-1]": {

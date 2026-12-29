@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `equality.faces_equal` takes a fifth to two fifths of the time on a CUDA device and about half on
+  the CPU, `equality.partitions_equal` a seventh to a quarter with labels below the item count,
+  `equality.rows_equal` 0.3 to 0.8 and `equality.canonical_faces` half to nine tenths;
+  `equality.meshes_allclose` compares its faces as `faces_equal` does. The answers are unchanged.
 - `edges.edges_unique`, `adjacency.face_adjacency` and the other calls that sort a mesh's edges
   take about two thirds of the time on a CUDA device from 170 000 faces, with the same output;
   `adjacency.sorted_face_edge_keys` and `array.csr_from_keys` read a few flags back to the host
