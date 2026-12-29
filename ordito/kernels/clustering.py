@@ -56,10 +56,12 @@ from ordito.kernels.predicates import float_inf
 from ordito.kernels.reduce import (
     GroupSumPass,
     block_argmin,
+    block_max,
     block_min,
     block_sum,
     copy_slot,
     group_sum_adding_pass,
+    group_sum_power,
     peer_counted_add,
     sync_block,
     take_read_group_sum,
@@ -526,41 +528,33 @@ def _assign_batch_lanes_at(width: int) -> wp.Kernel:
 ASSIGN_LANE_KERNELS = {width: _assign_batch_lanes_at(width) for width in ASSIGN_LANE_WIDTHS}
 
 
-@wp.kernel
-def update_centroids(
+@wp.func
+def update_coordinate(
     sums: GroupSumPass,
     cluster_sums: wp.array[wp.float64],
-    weights: wp.array2d[wp.float64],
-    step: wp.int32,
+    alpha: wp.float64,
+    close: wp.float64,
+    half: wp.int32,
+    j: wp.int32,
+    c: wp.int32,
     out_counts: wp.array[wp.int32],
     out_usage: wp.array[wp.float64],
     out_centroids: wp.array2d[wp.Float],
     out_close_sums: wp.array[wp.float64],
     out_close_counts: wp.array[wp.float64],
-    out_state: wp.array[wp.int32],
-) -> None:
-    # One step's update, a thread a centroid coordinate (Algorithm 1, line 8, as faiss's
+):
+    # Coordinate ``c`` of centroid ``j`` in a step's update (Algorithm 1, line 8, as faiss's
     # ``_apply_statistics`` spells it): with the batch's member count ``n_j`` and sum ``s_j``, the
     # mass decays to ``(1 - alpha) N_j`` and a centroid with members takes ``N_j + alpha n_j`` and
     # moves to the batch mean by ``alpha n_j / N_j``. A step of one replaces the mass of a centroid
     # with members outright and puts it on the batch mean: Lloyd's update, an empty centroid staying
-    # put. Each coordinate's sum is taken (left zeroed for the next step) and added, times the
-    # step's closing weight, to the closing sums. Every thread of a centroid forms its mass from
-    # the half of the counts and masses the step reads (``step_half``); coordinate 0 writes the new
-    # mass into the other half and clears the counts there, which the step before read. A
-    # centroid's sums and counts in copies (``commit_row``) are added in copy order. Thread
-    # ``(0, 0)`` records the round's progress for Lloyd's loop. A thread a centroid walking its
-    # coordinates was a dependent ``float64`` chain on ``k`` threads: 0.28x device time at
-    # k = 256, d = 16 (2026-11-29).
-    j, c = wp.tid()
+    # put. The sum is taken (left zeroed for the next step) and added, times the step's closing
+    # weight, to the closing sums. Every coordinate of a centroid forms its mass from the half of
+    # the counts and masses the step reads (``step_half``); coordinate 0 writes the new mass into
+    # the other half and clears the counts there, which the step before read. A centroid's sums and
+    # counts in copies (``commit_row``) are added in copy order.
     k = out_centroids.shape[0]
     d = out_centroids.shape[1]
-    current = step_index(step, out_state)
-    half = step_half(current, out_state)
-    if j == 0 and c == 0:
-        out_state[STATE_LAST_PROGRESS] = out_state[LOOP_PROGRESS]
-    alpha = weights[current, WEIGHT_ALPHA]
-    close = weights[current, WEIGHT_CLOSE]
     copies = out_counts.shape[0] // (2 * k)
     members = wp.int32(0)
     total = wp.float64(0.0)
@@ -590,6 +584,34 @@ def update_centroids(
             out_counts[((1 - half) * copies + r) * k + j] = 0
         if close > wp.float64(0.0):
             out_close_counts[j] = out_close_counts[j] + close * count
+
+
+@wp.kernel
+def update_centroids(
+    sums: GroupSumPass,
+    cluster_sums: wp.array[wp.float64],
+    weights: wp.array2d[wp.float64],
+    step: wp.int32,
+    out_counts: wp.array[wp.int32],
+    out_usage: wp.array[wp.float64],
+    out_centroids: wp.array2d[wp.Float],
+    out_close_sums: wp.array[wp.float64],
+    out_close_counts: wp.array[wp.float64],
+    out_state: wp.array[wp.int32],
+) -> None:
+    # One step's update (``update_coordinate``), a thread a centroid coordinate. Thread ``(0, 0)``
+    # records the round's progress for Lloyd's loop. A thread a centroid walking its coordinates
+    # was a dependent ``float64`` chain on ``k`` threads: 0.28x device time at k = 256, d = 16
+    # (2026-11-29).
+    j, c = wp.tid()
+    current = step_index(step, out_state)
+    if j == 0 and c == 0:
+        out_state[STATE_LAST_PROGRESS] = out_state[LOOP_PROGRESS]
+    update_coordinate(
+        sums, cluster_sums, weights[current, WEIGHT_ALPHA], weights[current, WEIGHT_CLOSE],
+        step_half(current, out_state), j, c,
+        out_counts, out_usage, out_centroids, out_close_sums, out_close_counts,
+    )  # fmt: skip
 
 
 @wp.func
@@ -703,31 +725,23 @@ def revival_candidates(
         out_state[STATE_PAIRS] = wp.min(dead_total, donor_total)
 
 
-@wp.kernel
-def split_centroids(
-    order: wp.array[wp.int32],
-    dead: wp.array[wp.int32],
+@wp.func
+def split_pair(
+    donor: wp.int32,
+    child: wp.int32,
+    base: wp.int32,
     epsilon: wp.float64,
     split_close: wp.int32,
-    step: wp.int32,
     out_usage: wp.array[wp.float64],
     out_centroids: wp.array2d[wp.Float],
     out_close_sums: wp.array[wp.float64],
     out_close_counts: wp.array[wp.float64],
-    out_state: wp.array[wp.int32],
-) -> None:
-    # Pair ``i`` of a revival check: the donor with the ``i``-th largest key splits into itself and
-    # the ``i``-th dead centroid, the two moved apart by a relative ``epsilon`` with alternating
-    # signs over the coordinates (o-means' split), and sharing the donor's mass (in the half the
-    # next step reads); with
-    # ``split_close``, its closing sums and count too (the recency-weighted closing mean). Two that
-    # still coincide (a zero donor) have the child's first coordinate moved off it. The pairs are
-    # disjoint, so no two threads write one centroid.
-    i = wp.int32(wp.tid())
-    if i >= out_state[STATE_PAIRS]:
-        return
-    donor = order[i]
-    child = dead[i]
+):
+    # One pair of a revival check: ``donor`` splits into itself and the dead centroid ``child``,
+    # the two moved apart by a relative ``epsilon`` with alternating signs over the coordinates
+    # (o-means' split), and sharing the donor's mass (in the half at ``base``, which the next step
+    # reads); with ``split_close``, its closing sums and count too (the recency-weighted closing
+    # mean). Two that still coincide (a zero donor) have the child's first coordinate moved off it.
     d = out_centroids.shape[1]
     distinct = wp.int32(0)
     for c in range(d):
@@ -746,7 +760,6 @@ def split_centroids(
             out_close_sums[child * d + c] = half
     if distinct == 0:
         out_centroids[child, 0] = out_centroids[child, 0] + out_centroids.dtype(1.0e-30)
-    base = (1 - step_half(step_index(step, out_state), out_state)) * (out_usage.shape[0] // 2)
     half_mass = wp.float64(0.5) * out_usage[base + donor]
     out_usage[base + donor] = half_mass
     out_usage[base + child] = half_mass
@@ -754,6 +767,31 @@ def split_centroids(
         half_count = wp.float64(0.5) * out_close_counts[donor]
         out_close_counts[donor] = half_count
         out_close_counts[child] = half_count
+
+
+@wp.kernel
+def split_centroids(
+    order: wp.array[wp.int32],
+    dead: wp.array[wp.int32],
+    epsilon: wp.float64,
+    split_close: wp.int32,
+    step: wp.int32,
+    out_usage: wp.array[wp.float64],
+    out_centroids: wp.array2d[wp.Float],
+    out_close_sums: wp.array[wp.float64],
+    out_close_counts: wp.array[wp.float64],
+    out_state: wp.array[wp.int32],
+) -> None:
+    # Pair ``i`` of a revival check: the donor with the ``i``-th largest key and the ``i``-th dead
+    # centroid (``split_pair``). The pairs are disjoint, so no two threads write one centroid.
+    i = wp.int32(wp.tid())
+    if i >= out_state[STATE_PAIRS]:
+        return
+    base = (1 - step_half(step_index(step, out_state), out_state)) * (out_usage.shape[0] // 2)
+    split_pair(
+        order[i], dead[i], base, epsilon, split_close,
+        out_usage, out_centroids, out_close_sums, out_close_counts,
+    )  # fmt: skip
 
 
 # --- o-means: the two-level assignment ------------------------------------------------------------
@@ -1277,6 +1315,248 @@ def _assign_batch_row(width: int, quads: bool) -> wp.Kernel:
     )
 
 
+# Lanes of ``emeans_block`` (1 024 took 1.08-1.28x, 256 0.88-1.15x and 128 up to 1.8x, 2026-12-29),
+# the register-row widths it is built at, and the centroid coordinates and centroids its shared
+# memory holds: 12 bytes a coordinate and 4 a centroid.
+EMEANS_BLOCK = 512
+EMEANS_BLOCK_ROWS = (4, 8)
+EMEANS_BLOCK_COORDINATES = 3072
+EMEANS_BLOCK_CLUSTERS = 1024
+
+# The least ``key`` over each aligned group of ``width`` lanes (a power of two up to 32), to every
+# lane of the group: ``reduce.warp_group_sum_float``'s butterfly, which every lane of the warp must
+# reach. Each thread is its own group on the CPU device.
+_WARP_GROUP_MIN = """
+#if defined(__CUDA_ARCH__)
+unsigned long long least = key;
+for (int offset = width >> 1; offset > 0; offset >>= 1) {
+    const unsigned long long other = __shfl_xor_sync(0xffffffffu, least, offset, width);
+    least = other < least ? other : least;
+}
+return least;
+#else
+return key;
+#endif
+"""
+
+# The address of a block's own table, 8-byte aligned: one a kernel, whoever asks. CUDA only.
+_EMEANS_SHARED_TABLE = f"""
+#if defined(__CUDA_ARCH__)
+static __shared__ long long words[
+    ({EMEANS_BLOCK_COORDINATES} * 12 + {EMEANS_BLOCK_CLUSTERS} * 4) / 8];
+return (unsigned long long)words;
+#else
+return 0;
+#endif
+"""
+
+# ``value * 2**(shift + 149)`` as an integer, toward zero where that is not whole. ``shift`` must
+# leave the result under ``2**63``.
+_FIXED_POINT = """
+#if defined(__CUDA_ARCH__)
+const unsigned int word = __float_as_uint(value);
+#else
+unsigned int word;
+memcpy(&word, &value, 4);
+#endif
+const int field = (word >> 23) & 255;
+const long long mantissa = (word & 0x7fffff) | (field ? 0x800000 : 0);
+const int left = (field ? field - 1 : 0) + shift;
+const long long size = left >= 0 ? mantissa << left : left > -24 ? mantissa >> -left : 0;
+return (word >> 31) ? -size : size;
+"""
+
+
+@wp.func_native(_WARP_GROUP_MIN)
+def warp_group_min(width: wp.int32, key: wp.uint64) -> wp.uint64: ...
+
+
+@wp.func_native(_EMEANS_SHARED_TABLE)
+def emeans_shared_table() -> wp.uint64: ...
+
+
+@wp.func_native(_FIXED_POINT)
+def fixed_point(value: wp.float32, shift: wp.int32) -> wp.int64: ...
+
+
+def _emeans_block(width: int) -> wp.Kernel:
+    """Generate e-means' whole run in one block, the batch points in register rows of ``width``."""
+    helpers = _ROW_HELPERS[width]
+    row_type, load, distance = helpers.row, helpers.load, helpers.distance
+
+    def _kernel(
+        points: wp.array2d[wp.float32],
+        steps: wp.array2d[wp.int32],
+        weights: wp.array2d[wp.float64],
+        seed: wp.int32,
+        half_bits: wp.int32,
+        row_bits: wp.int32,
+        capture_epoch: wp.int32,
+        share: wp.int32,
+        check_every: wp.int32,
+        split_close: wp.int32,
+        threshold: wp.float64,
+        epsilon: wp.float64,
+        out_labels: wp.array[wp.int32],
+        out_usage: wp.array[wp.float64],
+        out_centroids: wp.array2d[wp.float32],
+        out_close_sums: wp.array[wp.float64],
+        out_close_counts: wp.array[wp.float64],
+        out_keys: wp.array[wp.float32],
+        out_order: wp.array[wp.int32],
+        out_dead: wp.array[wp.int32],
+    ) -> None:
+        # Every step of an e-means run and its revival checks, in one block that stays on the
+        # device: ``assign_batch``, ``update_centroids``, ``revival_candidates`` and
+        # ``split_centroids`` step by step, a barrier where a launch ended. A step of a small run
+        # is a microsecond of work, and a launch costs ten times that even replayed. What a step
+        # reads of the step before stays in shared memory: the centroids, and the batch's sums,
+        # added there as integers at one scale for the whole cloud, so they are exact in any order
+        # and the run repeats bit for bit whatever the deterministic setting. ``share`` lanes of a
+        # warp split one batch point's walk over the centroids (a power of two, one where the batch
+        # fills the block). The donors are ranked by counting, not sorted, and only at a check that
+        # revives a centroid. CUDA only. Its own module (``module="unique"``), launched at
+        # ``EMEANS_BLOCK``.
+        _, lane = wp.tid()
+        lanes = wp.block_dim()
+        k = out_centroids.shape[0]
+        d = out_centroids.shape[1]
+        n = points.shape[0]
+        table = emeans_shared_table()
+        sums = wp.array(ptr=table, shape=(k * d,), dtype=wp.int64)
+        centroids = wp.array(ptr=table + wp.uint64(8 * k * d), shape=(k, d), dtype=wp.float32)
+        counts = wp.array(ptr=table + wp.uint64(12 * k * d), shape=(k,), dtype=wp.int32)
+        # The sums' scale: the largest coordinate times ``2**row_bits``, more than the rows, stays
+        # under ``2**62``.
+        reach = wp.float32(0.0)
+        for i in range(lane, n * d, lanes):
+            reach = wp.max(reach, wp.abs(points[i // d, i % d]))
+        reach = block_max(reach)
+        reach_bits = wp.int32(wp.cast(reach, wp.uint32) >> wp.uint32(23))
+        shift = 38 - row_bits - wp.max(reach_bits - 1, 0)
+        unit = group_sum_power(-(shift + 149))
+        if reach_bits == 255:
+            unit = wp.float64(wp.NAN)
+        for i in range(lane, k * d, lanes):
+            sums[i] = wp.int64(0)
+            centroids[i // d, i % d] = out_centroids[i // d, i % d]
+        for j in range(lane, k, lanes):
+            counts[j] = 0
+        sync_block()
+        # A lane's run of centroids, for the revival checks.
+        run = (k + lanes - 1) // lanes
+        first = wp.min(lane * run, k)
+        last = wp.min(first + run, k)
+        point = row_type()
+        for step in range(steps.shape[0]):
+            count = steps[step, STEP_COUNT]
+            for t in range(lane // share, wp.max(count, lanes // share), lanes // share):
+                key = ~wp.uint64(0)
+                row = wp.int32(0)
+                if t < count:
+                    row = batch_row(steps, step, t, n, seed, half_bits)
+                    load(points, row, point)
+                    best = k - 1
+                    best_distance = wp.float32(wp.INF)
+                    for j in range(lane % share, k, share):
+                        candidate = distance(point, centroids, j)
+                        if candidate < best_distance:
+                            best = j
+                            best_distance = candidate
+                    key = (wp.uint64(wp.cast(best_distance, wp.uint32)) << wp.uint64(32)) | (
+                        wp.uint64(best)
+                    )
+                if share > 1:
+                    key = warp_group_min(share, key)
+                if t < count and lane % share == 0:
+                    label = wp.int32(key & wp.uint64(0xFFFFFFFF))
+                    for c in range(d):
+                        wp.atomic_add(sums, label * d + c, fixed_point(point[c], shift))
+                    wp.atomic_add(counts, label, 1)
+                    if steps[step, STEP_EPOCH] == capture_epoch:
+                        out_labels[row] = label
+            sync_block()
+            alpha = weights[step, WEIGHT_ALPHA]
+            close = weights[step, WEIGHT_CLOSE]
+            for j in range(lane, k, lanes):
+                # ``update_coordinate``'s rule, its divisions once a centroid.
+                mass = (wp.float64(1.0) - alpha) * out_usage[j]
+                members = counts[j]
+                if members > 0:
+                    size = wp.float64(members)
+                    mass += alpha * size
+                    pull = alpha / mass
+                    keep = wp.float64(1.0) - pull * size
+                    for c in range(d):
+                        total = wp.float64(sums[j * d + c]) * unit
+                        position = wp.float64(centroids[j, c])
+                        centroids[j, c] = wp.float32(position * keep + pull * total)
+                        sums[j * d + c] = wp.int64(0)
+                        if close > wp.float64(0.0):
+                            out_close_sums[j * d + c] += close * total
+                    counts[j] = 0
+                    if close > wp.float64(0.0):
+                        out_close_counts[j] += close * size
+                out_usage[j] = mass
+            sync_block()
+            if check_every == 0 or (step + 1) % check_every != 0:
+                continue
+            # The revival check: ``revival_candidates``' rules.
+            partial = wp.float64(0.0)
+            for j in range(first, last):
+                partial += out_usage[j]
+            limit = threshold * block_sum(partial) / wp.float64(k)
+            found = wp.vec2i(0, 0)
+            for j in range(first, last):
+                mass = out_usage[j]
+                if mass < limit:
+                    found[0] += 1
+                elif mass > wp.float64(0.0):
+                    found[1] += 1
+            totals = block_sum(found)
+            pairs = wp.min(totals[0], totals[1])
+            if pairs == 0:
+                continue
+            slot = wp.untile(wp.tile_scan_exclusive(wp.tile(found[0])))
+            check_seed = check_seed_of(seed, step)
+            for j in range(first, last):
+                mass = out_usage[j]
+                donor_key = NO_DONOR_KEY
+                if mass < limit:
+                    out_dead[slot] = j
+                    slot += 1
+                elif mass > wp.float64(0.0):
+                    donor_key = revival_key(mass, check_seed, j)
+                out_keys[j] = donor_key
+            sync_block()
+            for j in range(first, last):
+                own = out_keys[j]
+                if own < NO_DONOR_KEY:
+                    rank = wp.int32(0)
+                    for i in range(k):
+                        other = out_keys[i]
+                        rank += wp.where(other < own or (other == own and i < j), 1, 0)
+                    if rank < pairs:
+                        out_order[rank] = j
+            sync_block()
+            for i in range(lane, pairs, lanes):
+                split_pair(
+                    out_order[i], out_dead[i], 0, epsilon, split_close,
+                    out_usage, centroids, out_close_sums, out_close_counts,
+                )  # fmt: skip
+            sync_block()
+        for i in range(lane, k * d, lanes):
+            out_centroids[i // d, i % d] = centroids[i // d, i % d]
+
+    return wp.kernel(
+        _kernel,
+        name=f"emeans_block{width}",
+        enable_backward=False,
+        module="unique",
+        module_options=_ROW_OPTIONS,
+    )
+
+
 def _scan_cells_row(width: int, quads: bool) -> wp.Kernel:
     """
     ``scan_cells`` with the bucket's point in a register row of ``width`` slots.
@@ -1427,6 +1707,7 @@ def _probe_cells_row(width: int, length: int) -> wp.Kernel:
 _ROW_WALK_KEYS = [(width, quads) for width in ROW_BUCKETS for quads in (False, True)]
 NEAREST_CENTROIDS_ROWS = {key: _nearest_centroids_row(*key) for key in _ROW_WALK_KEYS}
 ASSIGN_BATCH_ROWS = {key: _assign_batch_row(*key) for key in _ROW_WALK_KEYS}
+EMEANS_BLOCK_KERNELS = {width: _emeans_block(width) for width in EMEANS_BLOCK_ROWS}
 SCAN_CELLS_ROWS = {key: _scan_cells_row(*key) for key in _ROW_WALK_KEYS}
 PROBE_CELLS_ROWS = {
     (width, length): _probe_cells_row(width, length)
@@ -1878,6 +2159,8 @@ def _declare_block_dims() -> None:
     for width, kernel in ASSIGN_LANE_KERNELS.items():
         declare_block_dims(kernel, (width,))
     declare_block_dims(plusplus_block, (PLUSPLUS_BLOCK_SMALL, PLUSPLUS_BLOCK_LARGE))
+    for kernel in EMEANS_BLOCK_KERNELS.values():
+        declare_block_dims(kernel, (EMEANS_BLOCK,))
 
 
 _declare_block_dims()

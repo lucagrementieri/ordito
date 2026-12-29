@@ -975,6 +975,11 @@ the helper or site named before building anything similar.
   sort and one bottom-up pass that writes the packed rows itself (`_common.linear_tree`; `lucy` 31 -> 7
   ms, `dragon` 0.81 -> 0.34; whole calls 0.22-0.95x). A kernel takes the tree with a null mesh id, so it
   must not touch Warp's mesh; one whose answer depends on the face named among ties keeps `wp.Mesh`.
+- **A run of hundreds of steps of a microsecond's work each is one block that stays on the device**, a
+  barrier where a launch ended and its state in one static `__shared__` table (`wp.func_native` for the
+  address, `wp.array(ptr=...)` in the kernel; 48 KB with the block's tiles): 3-8 us a step against
+  14-19 replayed (`kernels/clustering.emeans_block`, 0.31-0.92x; state in global memory gave half of
+  it). Sums in integers at one scale make it bit-repeatable at no cost.
 - **A mesh against itself is one walk a warp of tree-adjacent faces, each pair met once**
   (`kernels/algorithms/self_crossing.py`, 0.1-0.65x, `lucy` 139 -> 15 ms): a lane passes over subtrees
   that end before its own face, a `float32` separating axis with a certified slack settles nearly

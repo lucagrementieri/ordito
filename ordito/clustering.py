@@ -139,6 +139,18 @@ _REBUILD_ITERATIONS = 2
 # d = 16, 2 000 points at par, 4 000 1.8x.
 _PLUSPLUS_BLOCK_MAX_COORDINATES = 24_576
 
+# e-means' exact steps run in one block on CUDA (``kernels/clustering.emeans_block``) for steps of
+# at most ``_ONE_BLOCK_MAX_BATCH`` points that read at most ``_ONE_BLOCK_MAX_COORDINATES`` centroid
+# coordinates (``batch k d``): 3-8 us a step where a launch and its replay hold it to 14-19.
+# Interleaved A/B of the whole ``kmeans`` against the forms below (RTX 5090, 2026-12-29), answers
+# identical: d = 3, batches of 16-32 points 0.31-0.43x at k = 8-256 and 0.89x at 1 024; of 128
+# 0.47-0.53x at k = 8-64; of 256 0.47x, 0.54x and 0.92x at k = 8, 64 and 256; d = 5-8, 32 points
+# 0.36-0.63x, 256 points 0.54-0.79x at k = 16-64. Past the gates: 1 024 points 0.97x and 1.17x at
+# k = 8 and 64, 512 points at k = 256 1.9-2.4x. Rows of 16 lose from 256 points or k = 64
+# (1.10-1.39x, 1 024 lanes) and have no kernel.
+_ONE_BLOCK_MAX_BATCH = 256
+_ONE_BLOCK_MAX_COORDINATES = 3 << 16
+
 # e-means' exact steps replay as groups of ``_CHECK_UNUSED_EVERY`` steps on CUDA
 # (``_replay_step_groups``) for runs of at least ``_REPLAY_MIN_STEPS`` steps over at most
 # ``_REPLAY_MAX_COORDINATES`` centroid coordinates, where a step is host-bound. Interleaved A/B
@@ -905,13 +917,32 @@ def _emeans(
     weights = odt.as_array2d(
         wp.array(schedule.weights, dtype=wp.float64, device=device), wp.float64
     )
-    state = _launch.zeros(kernel_clustering.STATE_SIZE, dtype=wp.int32, device=device)
     labels = _launch.full(n, -1, dtype=wp.int32, device=device)
-    # Two halves of counts and masses, by step parity (``kernels/clustering.step_half``).
-    counts = _launch.zeros(2 * _slot_copies(k) * k, dtype=wp.int32, device=device)
+    # Two halves of masses, by step parity (``kernels/clustering.step_half``).
     usage = _launch.full(2 * k, _INIT_USAGE, dtype=wp.float64, device=device)
     close_sums = _launch.zeros(k * d, dtype=wp.float64, device=device)
     close_counts = _launch.zeros(k, dtype=wp.float64, device=device)
+
+    def close() -> odt.Array1dInt32:
+        # The closing mean, once every step has run.
+        _launch.launch(
+            kernel_clustering.CLOSING_CENTROIDS[dtype],
+            dim=(k, d),
+            inputs=[close_sums, close_counts, schedule.min_count],
+            outputs=[centroids],
+            device=device,
+        )
+        return odt.as_dense(labels)
+
+    if not _searches_cells(schedule) and _runs_in_one_block(rows, k, batch):
+        _emeans_block(
+            rows, centroids, schedule, (steps, weights), seed,
+            (labels, usage, close_sums, close_counts),
+        )  # fmt: skip
+        return close()
+    state = _launch.zeros(kernel_clustering.STATE_SIZE, dtype=wp.int32, device=device)
+    # Two halves of counts, as the masses'.
+    counts = _launch.zeros(2 * _slot_copies(k) * k, dtype=wp.int32, device=device)
     sums = _batch_sums(rows, k, batch)
     half_bits = _half_bits(n)
     revival = _Revival(k, device) if schedule.checks.any() else None
@@ -975,14 +1006,73 @@ def _emeans(
             if revival is not None and schedule.checks[t]:
                 check(t)
                 refresh = True
-    _launch.launch(
-        kernel_clustering.CLOSING_CENTROIDS[dtype],
-        dim=(k, d),
-        inputs=[close_sums, close_counts, schedule.min_count],
-        outputs=[centroids],
-        device=device,
+    return close()
+
+
+def _runs_in_one_block(rows: odt.Array2dFloat, k: int, batch: int) -> bool:
+    """Whether e-means' exact steps run in one block: on CUDA, for steps of few distances."""
+    coordinates = k * int(rows.shape[1])
+    return (
+        wp.get_device(rows.device).is_cuda
+        and rows.dtype == wp.float32
+        and _register_walk(rows)[0] in kernel_clustering.EMEANS_BLOCK_ROWS
+        and k <= kernel_clustering.EMEANS_BLOCK_CLUSTERS
+        and coordinates <= kernel_clustering.EMEANS_BLOCK_COORDINATES
+        and batch <= _ONE_BLOCK_MAX_BATCH
+        and batch * coordinates <= _ONE_BLOCK_MAX_COORDINATES
     )
-    return odt.as_dense(labels)
+
+
+def _emeans_block(  # cuda only
+    rows: odt.Array2dFloat,
+    centroids: odt.Array2dFloat,
+    schedule: _Schedule,
+    tables: tuple[odt.Array2dInt32, odt.Array2dFloat64],
+    seed: int,
+    outputs: tuple[
+        wp.array[wp.int32], wp.array[wp.float64], wp.array[wp.float64], wp.array[wp.float64]
+    ],
+) -> None:
+    """
+    Run every step of ``schedule`` and its revival checks in one launch of one block.
+
+    ``tables`` are the uploaded steps and weights; ``outputs`` the labels, the masses and the
+    closing sums and counts, which the closing mean reads.
+    """
+    device = wp.get_device(rows.device)
+    n, k = int(rows.shape[0]), int(centroids.shape[0])
+    block = kernel_clustering.EMEANS_BLOCK
+    # Lanes of a warp sharing one batch point: as many as the batch leaves the block.
+    share = max(1, min(block >> (schedule.batch_size - 1).bit_length(), 32))
+    labels, usage, close_sums, close_counts = outputs
+    revival = _Revival(k, device) if schedule.checks.any() else None
+    _launch.launch_tiled(
+        kernel_clustering.EMEANS_BLOCK_KERNELS[_register_walk(rows)[0]],
+        dim=1,
+        inputs=[
+            rows,
+            *tables,
+            seed,
+            _half_bits(n),
+            n.bit_length(),
+            schedule.last_epoch,
+            share,
+            0 if revival is None else _CHECK_UNUSED_EVERY,
+            int(schedule.recency),
+            schedule.threshold,
+            _SPLIT_EPSILON,
+        ],
+        outputs=[
+            labels,
+            usage,
+            centroids,
+            close_sums,
+            close_counts,
+            *((None,) * 3 if revival is None else (revival.keys, revival.order, revival.dead)),
+        ],
+        device=device,
+        block_dim=block,
+    )
 
 
 def _replays_step_groups(device: wp.Device, n_steps: int, k: int, d: int) -> bool:

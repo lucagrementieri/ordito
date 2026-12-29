@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -423,6 +424,7 @@ def test_kmeans_exact_register_rows_match_the_generic_kernels(
     points_np = np.random.default_rng(d).random((6000, d)).astype(np.float32)
     points_wp = wp.array(points_np, dtype=wp.float32, device=device)
     monkeypatch.setattr(od, "_assigns_by_warp", lambda *_: False)
+    monkeypatch.setattr(od, "_ONE_BLOCK_MAX_BATCH", 0)
     row_centroids, row_labels = od.kmeans(points_wp, 101, method=method, seed=3)
     monkeypatch.setattr(od, "_register_walk", lambda *_: (0, False))
     generic_centroids, generic_labels = od.kmeans(points_wp, 101, method=method, seed=3)
@@ -430,6 +432,54 @@ def test_kmeans_exact_register_rows_match_the_generic_kernels(
     assert np.unique(generic_labels.numpy()).size > 90
     assert np.array_equal(row_labels.numpy(), generic_labels.numpy())
     assert np.array_equal(row_centroids.numpy(), generic_centroids.numpy())
+
+
+@pytest.mark.parametrize(
+    ("method", "nepochs", "n", "d", "k"),
+    [("emeans", 5, 700, 3, 60), ("emeans", 2.5, 3000, 8, 40), ("omeans", 1.5, 1500, 5, 300)],
+)
+def test_kmeans_in_one_block_matches_the_launches(
+    device: str,
+    monkeypatch: pytest.MonkeyPatch,
+    method: od.KMeansMethod,
+    nepochs: float,
+    n: int,
+    d: int,
+    k: int,
+) -> None:
+    """
+    Ordito against ordito: a small run's one block trains the centroids its launches do.
+
+    On CUDA a run of small steps keeps its centroids and batch sums in one block's memory
+    (``kernels/clustering.emeans_block``), the launch-a-step form scattering the same exact sums, so
+    labels are equal and centroids agree to rounding. The cases revive centroids (asserted: with the
+    checks off the centroids differ), and the o-means one closes on the recency-weighted mean, whose
+    sums a split shares. The CPU has the launches alone.
+    """
+    if device == "cpu":
+        pytest.skip("one block runs one lane on the CPU, which keeps the launches")
+    points_wp = wp.array(_mixture(n, d, seed=8), dtype=wp.float32, device=device)
+    blocks: list[int] = []
+    in_one_block = od._emeans_block
+
+    def counted(*args: Any) -> None:
+        blocks.append(1)
+        in_one_block(*args)
+
+    monkeypatch.setattr(od, "_emeans_block", counted)
+    centroids, labels = od.kmeans(points_wp, k, method=method, nepochs=nepochs, seed=4)
+    assert len(blocks) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(od, "_CHECK_UNUSED_EVERY", 10**6)
+        unrevived, _ = od.kmeans(points_wp, k, method=method, nepochs=nepochs, seed=4)
+    assert not np.allclose(centroids.numpy(), unrevived.numpy(), rtol=1e-5, atol=1e-5)
+    blocks.clear()
+    monkeypatch.setattr(od, "_ONE_BLOCK_MAX_BATCH", 0)
+    launched, launched_labels = od.kmeans(points_wp, k, method=method, nepochs=nepochs, seed=4)
+    assert not blocks
+    assert np.unique(launched_labels.numpy()).size > 1
+    assert np.array_equal(labels.numpy(), launched_labels.numpy())
+    assert np.allclose(centroids.numpy(), launched.numpy(), rtol=1e-5, atol=1e-5)
 
 
 def test_kmeans_is_reproducible(device: str) -> None:

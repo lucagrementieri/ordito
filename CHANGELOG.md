@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `clustering.kmeans` with e-means or o-means takes 0.3 to 0.9 of the time on a CUDA device for clouds
+  of up to about 40 000 points in at most eight dimensions, and such a run repeats bit for bit
+  whatever the deterministic setting.
 - `validation.is_self_intersecting` and `validation.face_self_intersecting_mask` take a tenth to two
   thirds of the time on a CUDA device, and no table of 32 candidates a face: 15 ms for 28 million
   faces, where they took 139. `validation.is_watertight`, `Trimesh.is_self_intersecting` and
