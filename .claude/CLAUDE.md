@@ -1090,6 +1090,10 @@ the helper or site named before building anything similar.
 - **Comparing two collections up to order needs no sort**: bucket one side and let the other's items
   each claim an equal one there (`kernels/equality.claim_canonical_rows`, `claim_rows`, 0.2-0.8x); two
   labellings compare through a representative a label (`check_representatives`, 0.13x).
+- **A search within a small tolerance is a lookup, not a nearest search**: link the points into hashed
+  cells of about the tolerance's size (one `atomic_exch` a point, `kernels/equality.link_point`) and
+  walk the one or two cells the ball overlaps, no sort, grid or tree (the `allclose` matches,
+  0.13-0.6x). Long lists fall back to the search.
 - A count of distinct edges is an edge set homed at the lower vertex (`grouping.edge_key_slot`), not a sort.
 - A crowded count histogram pools a warp's peers (`reduce.peer_counted_add`).
 - **Per-class compaction:** scan a one-hot `wp.vec{K}i` (or a `vec2i` of `(flag, count)`); `_launch.array_scan` routes `int32` vectors of 3+ components to a tile scan where it wins.

@@ -422,6 +422,56 @@ def test_triangles_allclose_decides_at_the_tolerance(device: str, step: float, r
     assert equal == (step < 1.0)
 
 
+@pytest.mark.parametrize(
+    ("rtol", "atol", "searched"),
+    [
+        pytest.param(0.0, 1e-6, False, id="cells"),
+        pytest.param(0.0, 0.05, True, id="crowded_cells"),
+        pytest.param(1.5, 0.0, True, id="unbounded"),
+    ],
+)
+def test_allclose_at_any_tolerance(
+    device: str, monkeypatch: pytest.MonkeyPatch, rtol: float, atol: float, searched: bool
+) -> None:
+    """
+    Not a library comparison: a shuffled soup and one with a triangle moved away, a known answer.
+
+    The matches look into cells of about the tolerance's size, which tell nothing where a cell holds
+    hundreds of points (a tolerance of many spacings) or the tolerance has no bound (``rtol`` from
+    a half): the nearest-point search answers those. Each case asserts which of the two ran.
+    """
+    searches: list[int] = []
+    query_nearest = od.neighbors.query_nearest
+
+    def counted(*args: object, **kwargs: object) -> object:
+        searches.append(1)
+        return query_nearest(*args, **kwargs)  # pyright: ignore[reportCallIssue, reportArgumentType]
+
+    monkeypatch.setattr(od.neighbors, "query_nearest", counted)
+    rng = np.random.default_rng(6)
+    corners_np = rng.uniform(-0.5, 0.5, (1000, 3, 3)).astype(np.float32)
+    order_np = rng.permutation(1000)
+    faces_wp = wp.array(np.arange(3000, dtype=np.int32), device=device)
+    corners_wp = points_to_warp(corners_np.reshape(-1, 3), device)
+
+    def answers(other_np: np.ndarray) -> list[bool]:
+        other_wp = points_to_warp(other_np.reshape(-1, 3), device)
+        shuffled_np = 3 * np.argsort(order_np)[:, None] + np.arange(3)
+        shuffled_wp = wp.array(shuffled_np.ravel().astype(np.int32), device=device)
+        tolerances = {"rtol": rtol, "atol": atol}
+        return [
+            od.equality.points_allclose(corners_wp, other_wp, **tolerances),
+            od.equality.triangles_allclose(corners_wp, faces_wp, other_wp, faces_wp, **tolerances),
+            od.equality.meshes_allclose(corners_wp, faces_wp, other_wp, shuffled_wp, **tolerances),
+        ]
+
+    assert answers(corners_np[order_np]) == [True, True, True]
+    assert bool(searches) == searched
+    moved_np = corners_np[order_np]
+    moved_np[7] += np.float32(10.0)
+    assert answers(moved_np) == [False, False, False]
+
+
 @pytest.mark.parametrize("mesh_name", MESHES)
 def test_points_allclose(request: pytest.FixtureRequest, mesh_name: str) -> None:
     """

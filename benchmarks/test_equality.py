@@ -9,8 +9,8 @@ Both sides therefore take the scan's vertices with each repeat moved by a few ul
 which keeps every vertex and face; merging them instead would collapse up to 242 faces.
 ``canonical_faces`` is a counting sort of the face rows; ``faces_equal`` sorts nothing: one side's
 rows are bucketed by their first corner and the other's each claim an equal one there;
-``meshes_allclose`` adds a nearest-vertex query and the bijection check before that.
-``triangles_allclose`` is a nearest-centroid query and a corner check.
+``meshes_allclose`` matches the vertices through cells of the tolerance's size before that.
+``triangles_allclose`` matches centroids the same way and checks the corners.
 
 Ordito only: no reference library compares meshes up to numbering. The tests' NumPy oracle (a
 per-row rotation and a ``lexsort``) is not a mesh library.
@@ -72,7 +72,7 @@ def _distinct_points(points_np: np.ndarray) -> np.ndarray:
 @pytest.mark.benchlibs("ordito")
 def test_meshes_allclose(bench_case: BenchCase) -> None:
     """
-    The whole comparison: a nearest-vertex query, the bijection check and the faces' claims.
+    The whole comparison: the vertices' match, a bijection, and the faces' claims.
 
     Both sides take the distinct vertices, which the nearest-neighbour match needs.
     """
@@ -91,7 +91,7 @@ _soup_cache: dict[tuple[str, str], _Mesh] = {}
 @pytest.mark.benchlibs("ordito")
 def test_triangles_allclose(bench_case: BenchCase) -> None:
     """
-    The scan mesh against its triangle soup: two centroid passes, a nearest-centroid query, a check.
+    The scan mesh against its triangle soup: centroids linked by cell, then a claim per face.
 
     The soup gives every face its own three vertices, faces reordered and rotated, built on the
     host. The scan's own vertices are compared as they are, repeats included: no vertex is matched.
@@ -149,7 +149,7 @@ def test_canonical_faces(bench_case: BenchCase) -> None:
 @pytest.mark.benchmark(group="points_allclose")
 @pytest.mark.benchlibs("ordito")
 def test_points_allclose(bench_case: BenchCase) -> None:
-    """The vertex half of ``meshes_allclose``: the nearest-point query and the bijection check."""
+    """The vertex half of ``meshes_allclose``: points linked by cell, then a match per point."""
     vertices_ref, (vertices_wp, _faces_wp) = _shuffled(bench_case)
     equal = bench_case.run(lambda: od.equality.points_allclose(vertices_ref, vertices_wp))
     assert equal

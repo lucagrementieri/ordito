@@ -32,6 +32,8 @@ distinct throughout: a mesh with one face flipped is not equal to the original.
 
 from __future__ import annotations
 
+import math
+
 import warp as wp
 
 import ordito as od
@@ -46,10 +48,14 @@ from ordito._common import (
 )
 from ordito.constants import ALLCLOSE_ATOL, ALLCLOSE_RTOL
 from ordito.kernels import equality as kernel_equality
+from ordito.kernels import grouping as kernel_grouping
+from ordito.kernels import reduce as kernel_reduce
 
-# How many nearest centroids a face of ``triangles_allclose`` may claim among once its nearest
-# alone did not match: as many faces as list one triangle, with its reversed twins.
-_TIE_CANDIDATES = 8
+# How many nearest centroids a face of ``triangles_allclose`` may claim among: as many faces as list
+# one triangle, with its reversed twins.
+_TIE_CANDIDATES = int(kernel_equality.TIE_CANDIDATES)
+# The relative tolerance from which a match can lie arbitrarily far off, so no cell bounds it.
+_LINKED_RTOL_LIMIT = 0.5
 
 
 def meshes_allclose(
@@ -156,12 +162,18 @@ def meshes_allclose(
         return False
     if n_vertices == 0:
         return faces_a.size == 0
-    findings = _launch.zeros(2, dtype=wp.int32, device=vertices_a.device)
-    match = _flag_unmatched_points(vertices_a, vertices_b, rtol, atol, findings)
-    # A failed match still leaves every entry of ``match`` a valid ``b`` index, so the faces are
-    # compared either way and one readback answers both.
-    if _same_faces(faces_a, match, faces_b, n_vertices, findings):
-        return True
+    for linked in (True, False):
+        findings = _launch.zeros(3, dtype=wp.int32, device=vertices_a.device)
+        match = _flag_unmatched_points(
+            vertices_a, vertices_b, rtol, atol, findings, 2, linked=linked
+        )
+        # A failed match still leaves every entry of ``match`` a valid ``b`` index, so the faces are
+        # compared either way and one readback answers both.
+        if _same_faces(faces_a, match, faces_b, n_vertices, findings):
+            return True
+        # Host readback, on the way to ``False`` only: whether the vertices' lists could tell.
+        if int(read_scalar(findings, 2)) == 0:
+            break
     rematched = _match_coincident_points(
         vertices_a, vertices_b, match, rtol, atol, faces_a, faces_b
     )
@@ -269,11 +281,49 @@ def triangles_allclose(
         return False
     device = vertices_a.device
     n_faces = faces_a.size // 3
-    # ``[0]``: a definite difference; ``[1]``: a fast-path miss the tie path must look at again.
-    unequal = _launch.zeros(2, dtype=wp.int32, device=device)
+    if rtol < _LINKED_RTOL_LIMIT:
+        # A match lies within the tolerance, so the barycentres of ``b`` go into hashed cells of
+        # about that size and each face of ``a`` looks into the one or two its own falls in.
+        corners, heads, links = _linked_cells(vertices_b, n_faces)
+        findings = _launch.zeros(2, dtype=wp.int32, device=device)
+        unequal, undecided = _launch.view(findings, 0, 1), _launch.view(findings, 1, 2)
+        tolerances = (wp.float32(rtol), wp.float32(atol))
+        _launch.launch(
+            kernel_equality.link_face_centroids,
+            dim=n_faces,
+            inputs=[vertices_b, faces_b, corners, *tolerances],
+            outputs=[heads, links, unequal],
+            device=device,
+        )
+        claimed = _launch.zeros(n_faces, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_equality.claim_linked_triangles,
+            dim=n_faces,
+            inputs=[
+                vertices_a,
+                faces_a,
+                vertices_b,
+                faces_b,
+                corners,
+                heads,
+                links,
+                *tolerances,
+                claimed,
+            ],
+            outputs=[unequal, undecided],
+            device=device,
+        )
+        # The answer is a host ``bool``, unless a cell held too many faces to walk.
+        different, unknown = read_values(findings, 0, 2)
+        if different or not unknown:
+            return not different
+        del corners, heads, links, claimed
+    # Each face of ``a`` claims among the nearest barycentres of ``b``, found by a search that no
+    # tolerance troubles.
+    unequal = _launch.zeros(1, dtype=wp.int32, device=device)
     centroids_a = _launch.empty(n_faces, dtype=wp.vec3, device=device)
     centroids_b = _launch.empty(n_faces, dtype=wp.vec3, device=device)
-    # A match's barycentre lies within a face's own tolerance, so the searches look no farther.
+    # A match's barycentre lies within a face's own tolerance, so the search looks no farther.
     radii = _launch.empty(n_faces, dtype=wp.float32, device=device)
     tolerances = (wp.float32(rtol), wp.float32(atol))
     for vertices, faces, centroids, reach in (
@@ -286,23 +336,6 @@ def triangles_allclose(
             inputs=[vertices, faces, *tolerances, centroids, reach, unequal],
             device=device,
         )
-    match, _distance = od.neighbors.query_nearest(centroids_b, centroids_a, max_radius=radii)
-    hits = _launch.zeros(n_faces, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_equality.flag_unmatched_triangles,
-        dim=n_faces,
-        inputs=[vertices_a, faces_a, vertices_b, faces_b, match, *tolerances, hits, unequal],
-        device=device,
-    )
-    # The answer is a host ``bool``; both flags in one read.
-    definite, missed = read_values(unequal, 0, 2)
-    if definite or not missed:
-        return not definite
-    if n_faces == 1:
-        # The one candidate there is was the fast path's.
-        return False
-    # A repeated triangle, or one beside its reversed twin, sends two faces to one centroid: each
-    # face claims among its nearest centroids instead.
     candidates, _distances = od.neighbors.query_nearest(
         centroids_b, centroids_a, min(_TIE_CANDIDATES, n_faces), max_radius=radii
     )
@@ -396,11 +429,15 @@ def points_allclose(
         return False
     if points_a.size == 0:
         return True
-    unequal = _launch.zeros(1, dtype=wp.int32, device=points_a.device)
-    match = _flag_unmatched_points(points_a, points_b, rtol, atol, unequal)
-    # The answer is a host ``bool``.
-    if int(read_scalar(unequal, 0)) == 0:
-        return True
+    for linked in (True, False):
+        findings = _launch.zeros(2, dtype=wp.int32, device=points_a.device)
+        match = _flag_unmatched_points(points_a, points_b, rtol, atol, findings, 1, linked=linked)
+        # The answer is a host ``bool``, unless a cell held too many points to walk.
+        unequal, undecided = read_values(findings, 0, 2)
+        if not unequal:
+            return True
+        if not undecided:
+            break
     rematched = _match_coincident_points(points_a, points_b, match, rtol, atol)
     if rematched is None:
         return False
@@ -413,26 +450,76 @@ def _flag_unmatched_points(
     points_b: wp.array[wp.vec3],
     rtol: float,
     atol: float,
-    unequal: wp.array[wp.int32],
+    findings: wp.array[wp.int32],
+    undecided: int,
+    *,
+    linked: bool,
 ) -> odt.Array1dInt32:
     """
     Match each of the ``n > 0`` points of ``a`` to its nearest of ``b``; return the match.
 
-    ``unequal[0]`` is raised unless the match is a bijection within tolerance. Every entry of the
-    returned match is a valid ``b`` index either way.
+    ``findings[0]`` is raised unless the match is a bijection within tolerance, and
+    ``findings[undecided]`` beside it where that has to be asked again without ``linked``. Every
+    entry of the returned match is a valid ``b`` index either way.
     """
+    device = points_a.device
+    n = points_a.size
+    tolerances = (wp.float32(rtol), wp.float32(atol))
+    hits = _launch.zeros(n, dtype=wp.int32, device=device)
+    if linked and rtol < _LINKED_RTOL_LIMIT:
+        # A match lies within the tolerance, so the points of ``b`` go into hashed cells of about
+        # that size and each point of ``a`` looks into the one or two its ball overlaps.
+        corners, heads, links = _linked_cells(points_b, n)
+        _launch.launch(
+            kernel_equality.link_points,
+            dim=n,
+            inputs=[points_b, corners, *tolerances],
+            outputs=[heads, links],
+            device=device,
+        )
+        match = _launch.empty(n, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_equality.match_linked_points,
+            dim=n,
+            inputs=[points_a, corners, heads, links, *tolerances],
+            outputs=[match, hits, findings, _launch.view(findings, undecided, undecided + 1)],
+            device=device,
+        )
+        return match
     # The default search: the point tree's ``k == 1`` descent below its size gate, the hash grid
     # past it. On a cloud queried against itself the descent took 0.70-0.86x the grid's time up to
     # 1 M points and the grid 0.36x the descent's at 2 M (CUDA).
     match, _distance = od.neighbors.query_nearest(points_b, points_a)
-    hits = _launch.zeros(points_b.size, dtype=wp.int32, device=points_a.device)
     _launch.launch(
         kernel_equality.flag_unmatched_vertices,
-        dim=points_a.size,
-        inputs=[points_a, points_b, match, wp.float32(rtol), wp.float32(atol), hits, unequal],
-        device=points_a.device,
+        dim=n,
+        inputs=[points_a, points_b, match, *tolerances, hits, findings],
+        device=device,
     )
     return match
+
+
+def _linked_cells(
+    points: wp.array[wp.vec3], n: int
+) -> tuple[wp.array[wp.float32], wp.array[wp.int32], wp.array[wp.vec4i]]:
+    """
+    Return the packed box of ``points`` and the empty lists for ``n`` points inside it.
+
+    The lists are the heads, one a slot of a hash table of at least ``n`` slots, and the entries.
+    """
+    device = points.device
+    corners = _launch.full(6, math.inf, dtype=wp.float32, device=device)
+    _launch.launch(
+        kernel_reduce.minmax_vec3_chunked,
+        dim=kernel_reduce.chunks_1d(points.size),
+        inputs=[points, corners],
+        device=device,
+    )
+    # Half ``hash_table_mask``'s slots: a list resolves a collision, where a probe chain would grow.
+    heads = _launch.full(
+        (kernel_grouping.hash_table_mask(n) + 1) // 2, -1, dtype=wp.int32, device=device
+    )
+    return corners, heads, _launch.empty(n, dtype=wp.vec4i, device=device)
 
 
 def _match_coincident_points(

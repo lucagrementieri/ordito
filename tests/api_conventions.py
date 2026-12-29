@@ -757,9 +757,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The match's tickets: each ``b`` vertex counts the ``a`` vertices that took it, scratch read
     # only through ``atomic_add``'s return; the answer is ``out_unequal``.
     ("equality", "flag_unmatched_vertices"): frozenset({"hits"}),
-    # The same tickets for faces: ``hits`` on the nearest-centroid fast path, ``claimed`` the
-    # compare-and-swap claims of the tie path, each read only through its atomic's return.
-    ("equality", "flag_unmatched_triangles"): frozenset({"hits"}),
+    ("equality", "match_linked_points"): frozenset({"hits"}),
+    # The same tickets for faces, compare-and-swap claims read only through the atomic's return.
+    ("equality", "claim_linked_triangles"): frozenset({"claimed"}),
     # The fast-marching start tables: ``fill`` is each row's arrival counter (scratch, read only
     # through ``atomic_add``'s return), and ``sort_start_rows`` orders each row of ``neighbors``
     # in place.

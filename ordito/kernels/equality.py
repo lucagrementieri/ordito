@@ -7,9 +7,18 @@ from ordito.kernels.array import (
     splitmix64_finalize,
     to_vec3d,
 )
+from ordito.kernels.grouping import hash_slot_words3
 from ordito.kernels.triangles import corner_triple
 
 wp.set_module_options({"enable_backward": False})
+
+# A linked list of ``nearest_linked`` longer than this is given up on: the cells are far smaller
+# than a tolerance the match is defined for, so only coincident points or a tolerance past their
+# spacing fill one.
+LINKED_LIST_LIMIT = wp.int32(64)
+# Candidates a face of ``claim_linked_triangles`` may look at, nearest first: as many faces as list
+# one triangle, with its reversed twins.
+TIE_CANDIDATES = wp.int32(8)
 
 
 @wp.func
@@ -251,40 +260,6 @@ def checked_face_corners(
     return vertices[a], vertices[b], vertices[c], wp.int32(0)
 
 
-@wp.kernel
-def checked_face_centroids(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    rtol: wp.float32,
-    atol: wp.float32,
-    out_centroids: wp.array[wp.vec3],
-    out_radii: wp.array[wp.float32],
-    out_unequal: wp.array[wp.int32],
-) -> None:
-    # Every face's barycentre, the point ``triangles_allclose`` matches faces by; a face naming a
-    # vertex outside the buffer raises ``out_unequal[0]`` (a plain store: every writer stores 1).
-    # With ``out_radii``, also how far off a matching triangle's barycentre can lie.
-    f = wp.int32(wp.tid())
-    v0, v1, v2, bad = checked_face_corners(vertices, faces, f)
-    if bad != 0:
-        out_unequal[0] = wp.int32(1)
-    # The barycentre summed in ``float64``, where three ``float32`` corners add exactly (short of an
-    # exponent spread past 29 bits), so every rotation of a face rounds to one ``float32`` centroid
-    # and a face and its rotated twin match each other. A ``float32`` sum moved the centroid by an
-    # ulp under rotation on 30-50 % of the scan meshes' faces.
-    total = to_vec3d(v0) + to_vec3d(v1) + to_vec3d(v2)
-    out_centroids[f] = wp.vec3(total / wp.float64(3.0))
-    if out_radii:
-        # Corners ``a`` and ``b`` match within ``atol + rtol |b|``, and ``|b| <= (|a| + atol) /
-        # (1 - rtol)`` then; the barycentres are no farther apart than the corners are at most. A
-        # hundredth and 8 ulps of the coordinates cover the rounding.
-        reach = wp.max(wp.max(wp.length(v0), wp.length(v1)), wp.length(v2))
-        radius = wp.float32(wp.inf)
-        if rtol < 0.5:
-            radius = 1.01 * (atol + rtol * (reach + atol) / (1.0 - rtol)) + 1.0e-6 * reach
-        out_radii[f] = radius
-
-
 @wp.func
 def rotation_unmatched(
     a0: wp.vec3,
@@ -324,39 +299,270 @@ def triangle_unmatched(
     )
 
 
+@wp.func
+def match_radius(reach: wp.float32, rtol: wp.float32, atol: wp.float32) -> wp.float32:
+    # How far from a point ``reach`` off the origin its match can lie: ``a`` and ``b`` match within
+    # ``atol + rtol |b|``, and ``|b| <= (|a| + atol) / (1 - rtol)`` then (``rtol < 1``). A hundredth
+    # and 8 ulps of the coordinates cover the rounding.
+    return 1.01 * (atol + rtol * (reach + atol) / (1.0 - rtol)) + 1.0e-6 * reach
+
+
+@wp.func
+def match_cells_per_unit(
+    corners: wp.array[wp.float32], n: wp.int32, rtol: wp.float32, atol: wp.float32
+) -> wp.float32:
+    # One over the cell size of the hashed lattice the ``n`` points of ``b`` are linked in, from
+    # their packed box (``reduce.minmax_vec3_chunked``'s layout). Half the spacing of ``n`` points
+    # over the box's surface, so a cell holds a point or two, but 8 to 64 match radii: a search ball
+    # then overlaps two cells an axis at most, and mostly one.
+    lower = wp.vec3(corners[0], corners[1], corners[2])
+    upper = -wp.vec3(corners[3], corners[4], corners[5])
+    extent = upper - lower
+    area = extent[0] * extent[1] + extent[1] * extent[2] + extent[2] * extent[0]
+    radius = match_radius(wp.length(wp.max(wp.abs(lower), wp.abs(upper))), rtol, atol)
+    size = wp.clamp(wp.sqrt(0.5 * area / wp.float32(n)), 8.0 * radius, 64.0 * radius)
+    return wp.where(size > 0.0, 1.0 / size, 1.0)
+
+
+@wp.func
+def match_cell(point: wp.vec3, cells_per_unit: wp.float32) -> wp.vec3i:
+    scaled = point * cells_per_unit
+    return wp.vec3i(
+        wp.int32(wp.floor(scaled[0])), wp.int32(wp.floor(scaled[1])), wp.int32(wp.floor(scaled[2]))
+    )
+
+
+@wp.func
+def link_point(
+    point: wp.vec3,
+    index: wp.int32,
+    cells_per_unit: wp.float32,
+    out_heads: wp.array[wp.int32],
+    out_links: wp.array[wp.vec4i],
+) -> None:
+    # Put ``point`` at the head of its cell's list. An entry is the position's bits and the entry
+    # after it, one load for a walk; no count, scan or scatter pass orders the lists, so their order
+    # is arrival's, and ``nearest_linked`` does not depend on it.
+    cell = match_cell(point, cells_per_unit)
+    slot = hash_slot_words3(cell[0], cell[1], cell[2], out_heads.shape[0] - 1)
+    out_links[index] = wp.vec4i(
+        wp.cast(point[0], wp.int32),
+        wp.cast(point[1], wp.int32),
+        wp.cast(point[2], wp.int32),
+        wp.atomic_exch(out_heads, slot, index),
+    )
+
+
+@wp.func
+def nearest_linked(
+    point: wp.vec3,
+    radius: wp.float32,
+    cells_per_unit: wp.float32,
+    heads: wp.array[wp.int32],
+    links: wp.array[wp.vec4i],
+    after: wp.float32,
+    after_index: wp.int32,
+) -> tuple[wp.int32, wp.float32, wp.vec3]:
+    # The linked point nearest ``point`` within ``radius`` (inclusive), the lower index first among
+    # equally near ones, that comes after ``(after, after_index)`` in that order; ``-1`` where there
+    # is none, ``-2`` where the lists cannot tell. Two cells of one slot walk its list twice, which
+    # finds the same point again.
+    nearest = wp.int32(-1)
+    best = wp.float32(wp.inf)
+    position = wp.vec3()
+    lower = match_cell(point - wp.vec3(radius), cells_per_unit)
+    upper = match_cell(point + wp.vec3(radius), cells_per_unit)
+    if wp.max(upper - lower) > 1:
+        return wp.int32(-2), best, position
+    for x in range(lower[0], upper[0] + 1):
+        for y in range(lower[1], upper[1] + 1):
+            for z in range(lower[2], upper[2] + 1):
+                index = heads[hash_slot_words3(x, y, z, heads.shape[0] - 1)]
+                walked = wp.int32(0)
+                while index >= 0:
+                    if walked == LINKED_LIST_LIMIT:
+                        return wp.int32(-2), best, position
+                    walked += 1
+                    link = links[index]
+                    other = wp.vec3(
+                        wp.cast(link[0], wp.float32),
+                        wp.cast(link[1], wp.float32),
+                        wp.cast(link[2], wp.float32),
+                    )
+                    distance = wp.length(other - point)
+                    if (
+                        distance <= radius
+                        and (distance < best or (distance == best and index < nearest))
+                        and (distance > after or (distance == after and index > after_index))
+                    ):
+                        nearest = index
+                        best = distance
+                        position = other
+                    index = link[3]
+    return nearest, best, position
+
+
+@wp.func
+def rotation_free_centroid(v0: wp.vec3, v1: wp.vec3, v2: wp.vec3) -> wp.vec3:
+    # The barycentre summed in ``float64``, where three ``float32`` corners add exactly (short of an
+    # exponent spread past 29 bits), so every rotation of a face rounds to one ``float32`` centroid
+    # and a face and its rotated twin match each other. A ``float32`` sum moved the centroid by an
+    # ulp under rotation on 30-50 % of the scan meshes' faces.
+    total = to_vec3d(v0) + to_vec3d(v1) + to_vec3d(v2)
+    return wp.vec3(total / wp.float64(3.0))
+
+
 @wp.kernel
-def flag_unmatched_triangles(
+def link_points(
+    points: wp.array[wp.vec3],
+    corners: wp.array[wp.float32],
+    rtol: wp.float32,
+    atol: wp.float32,
+    out_heads: wp.array[wp.int32],
+    out_links: wp.array[wp.vec4i],
+) -> None:
+    # The points of ``b`` for ``match_linked_points``, each in the list of its cell.
+    v = wp.int32(wp.tid())
+    cells_per_unit = match_cells_per_unit(corners, points.shape[0], rtol, atol)
+    link_point(points[v], v, cells_per_unit, out_heads, out_links)
+
+
+@wp.kernel
+def match_linked_points(
+    points_a: wp.array[wp.vec3],
+    corners: wp.array[wp.float32],
+    heads: wp.array[wp.int32],
+    links: wp.array[wp.vec4i],
+    rtol: wp.float32,
+    atol: wp.float32,
+    out_match: wp.array[wp.int32],
+    hits: wp.array[wp.int32],
+    out_unequal: wp.array[wp.int32],
+    out_undecided: wp.array[wp.int32],
+) -> None:
+    # Point ``v`` of ``a`` is matched when its nearest ``b`` point lies within tolerance and no
+    # other ``a`` point took it: ``flag_unmatched_vertices`` with the search in it, which looks no
+    # farther than a match can lie. ``out_undecided[0]`` is raised beside ``out_unequal[0]`` where
+    # the lists cannot tell. An unmatched point's entry is ``0``, a valid index.
+    v = wp.int32(wp.tid())
+    point = points_a[v]
+    cells_per_unit = match_cells_per_unit(corners, links.shape[0], rtol, atol)
+    m, _distance, target = nearest_linked(
+        point,
+        match_radius(wp.length(point), rtol, atol),
+        cells_per_unit,
+        heads,
+        links,
+        wp.float32(-1.0),
+        wp.int32(-1),
+    )
+    out_match[v] = wp.max(m, 0)
+    if m < 0:
+        out_unequal[0] = wp.int32(1)
+        if m == -2:
+            out_undecided[0] = wp.int32(1)
+        return
+    if point_unmatched(point, target, rtol, atol):
+        out_unequal[0] = wp.int32(1)
+        return
+    if wp.atomic_add(hits, m, wp.int32(1)) != wp.int32(0):
+        out_unequal[0] = wp.int32(1)
+
+
+@wp.kernel
+def link_face_centroids(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    corners: wp.array[wp.float32],
+    rtol: wp.float32,
+    atol: wp.float32,
+    out_heads: wp.array[wp.int32],
+    out_links: wp.array[wp.vec4i],
+    out_unequal: wp.array[wp.int32],
+) -> None:
+    # The faces of ``b`` for ``claim_linked_triangles``, each in the list of its barycentre's cell;
+    # a face naming a vertex outside the buffer raises ``out_unequal[0]``.
+    f = wp.int32(wp.tid())
+    v0, v1, v2, bad = checked_face_corners(vertices, faces, f)
+    if bad != 0:
+        out_unequal[0] = wp.int32(1)
+    cells_per_unit = match_cells_per_unit(corners, out_links.shape[0], rtol, atol)
+    link_point(rotation_free_centroid(v0, v1, v2), f, cells_per_unit, out_heads, out_links)
+
+
+@wp.kernel
+def claim_linked_triangles(
     vertices_a: wp.array[wp.vec3],
     faces_a: wp.array[wp.int32],
     vertices_b: wp.array[wp.vec3],
     faces_b: wp.array[wp.int32],
-    match: wp.array[wp.int32],
+    corners: wp.array[wp.float32],
+    heads: wp.array[wp.int32],
+    links: wp.array[wp.vec4i],
     rtol: wp.float32,
     atol: wp.float32,
-    hits: wp.array[wp.int32],
+    claimed: wp.array[wp.int32],
     out_unequal: wp.array[wp.int32],
+    out_undecided: wp.array[wp.int32],
 ) -> None:
-    # The fast path of ``triangles_allclose``: face ``f`` of ``a`` is matched when its triangle is
-    # within tolerance of its nearest-centroid ``b`` face's and no other ``a`` face took that face
-    # (the ticket on ``hits``, as in ``flag_unmatched_vertices``, which matches points where this
-    # matches triangles). A miss raises ``out_unequal[1]``, not ``[0]``: a triangle listed twice,
-    # or beside its reversed twin, sends two faces to one nearest centroid, and only
-    # ``claim_matching_triangles`` over several candidates tells that from a real difference.
+    # Face ``f`` of ``a`` claims the first of the ``b`` faces with the nearest barycentres, nearest
+    # first, that its triangle is within tolerance of and no other face claimed; with none left it
+    # raises ``out_unequal[0]``, or ``out_undecided[0]`` where the lists cannot tell. Faces listing
+    # one triangle are interchangeable and a reversed twin matches only its own kind, so the claims'
+    # arrival order cannot change the answer.
     f = wp.int32(wp.tid())
-    m = match[f]
-    if m < 0:
-        out_unequal[1] = wp.int32(1)
-        return
     a0, a1, a2, bad_a = checked_face_corners(vertices_a, faces_a, f)
-    b0, b1, b2, bad_b = checked_face_corners(vertices_b, faces_b, m)
-    if bad_a != 0 or bad_b != 0:
+    if bad_a != 0:
         out_unequal[0] = wp.int32(1)
         return
-    if triangle_unmatched(a0, a1, a2, b0, b1, b2, rtol, atol):
-        out_unequal[1] = wp.int32(1)
-        return
-    if wp.atomic_add(hits, m, wp.int32(1)) != wp.int32(0):
-        out_unequal[1] = wp.int32(1)
+    centroid = rotation_free_centroid(a0, a1, a2)
+    # Matching triangles' barycentres are no farther apart than their corners are at most.
+    reach = wp.max(wp.max(wp.length(a0), wp.length(a1)), wp.length(a2))
+    radius = match_radius(reach, rtol, atol)
+    cells_per_unit = match_cells_per_unit(corners, links.shape[0], rtol, atol)
+    m = wp.int32(-1)
+    distance = wp.float32(-1.0)
+    for _candidate in range(TIE_CANDIDATES):
+        m, distance, _position = nearest_linked(
+            centroid, radius, cells_per_unit, heads, links, distance, m
+        )
+        if m == -2:
+            out_undecided[0] = wp.int32(1)
+            return
+        if m < 0:
+            break
+        b0, b1, b2, bad_b = checked_face_corners(vertices_b, faces_b, m)
+        if bad_b == 0 and not triangle_unmatched(a0, a1, a2, b0, b1, b2, rtol, atol):
+            if wp.atomic_cas(claimed, m, wp.int32(0), wp.int32(1)) == wp.int32(0):
+                return
+    out_unequal[0] = wp.int32(1)
+
+
+@wp.kernel
+def checked_face_centroids(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    rtol: wp.float32,
+    atol: wp.float32,
+    out_centroids: wp.array[wp.vec3],
+    out_radii: wp.array[wp.float32],
+    out_unequal: wp.array[wp.int32],
+) -> None:
+    # Every face's barycentre, the point ``triangles_allclose`` matches faces by; a face naming a
+    # vertex outside the buffer raises ``out_unequal[0]`` (a plain store: every writer stores 1).
+    # With ``out_radii``, also how far off a matching triangle's barycentre can lie.
+    f = wp.int32(wp.tid())
+    v0, v1, v2, bad = checked_face_corners(vertices, faces, f)
+    if bad != 0:
+        out_unequal[0] = wp.int32(1)
+    out_centroids[f] = rotation_free_centroid(v0, v1, v2)
+    if out_radii:
+        # Matching triangles' barycentres are no farther apart than their corners are at most.
+        reach = wp.max(wp.max(wp.length(v0), wp.length(v1)), wp.length(v2))
+        radius = wp.float32(wp.inf)
+        if rtol < 0.5:
+            radius = match_radius(reach, rtol, atol)
+        out_radii[f] = radius
 
 
 @wp.kernel
@@ -371,11 +577,8 @@ def claim_matching_triangles(
     claimed: wp.array[wp.int32],
     out_unequal: wp.array[wp.int32],
 ) -> None:
-    # The tie path of ``triangles_allclose``: face ``f`` of ``a`` claims the first of its
-    # nearest-centroid candidates (nearest first, ``-1`` past the cloud) that its triangle is
-    # within tolerance of and no other face claimed; with none left it raises ``out_unequal[0]``.
-    # Faces listing one triangle are interchangeable and a reversed twin matches only its own kind,
-    # so the claims' arrival order cannot change the answer.
+    # ``claim_linked_triangles`` over candidates a search has listed (nearest first, ``-1`` past the
+    # cloud), for a tolerance that no cell bounds or that a cell of many faces cannot tell.
     f = wp.int32(wp.tid())
     a0, a1, a2, bad_a = checked_face_corners(vertices_a, faces_a, f)
     if bad_a == 0:

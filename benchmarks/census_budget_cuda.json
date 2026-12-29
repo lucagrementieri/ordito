@@ -2019,12 +2019,11 @@
  },
  "benchmarks/test_equality.py::test_meshes_allclose[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 8,
-   "alloc": 11,
+   "launch": 6,
+   "alloc": 8,
    "memset": 5,
    "d2h": 1,
-   "scan": 1,
-   "sort": 1
+   "scan": 1
   }
  },
  "benchmarks/test_equality.py::test_partitions_equal[sphere_small-ordito-cuda]": {
@@ -2037,11 +2036,10 @@
  },
  "benchmarks/test_equality.py::test_points_allclose[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 9,
+   "launch": 3,
+   "alloc": 6,
    "memset": 4,
-   "d2h": 1,
-   "sort": 1
+   "d2h": 1
   }
  },
  "benchmarks/test_equality.py::test_rows_equal[sphere_small-ordito-cuda]": {
@@ -2055,11 +2053,10 @@
  },
  "benchmarks/test_equality.py::test_triangles_allclose[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 7,
-   "alloc": 12,
+   "launch": 3,
+   "alloc": 5,
    "memset": 4,
-   "d2h": 1,
-   "sort": 1
+   "d2h": 1
   }
  },
  "benchmarks/test_geodesic_walk.py::test_descend_field[sphere_med-ordito-cuda-1]": {
