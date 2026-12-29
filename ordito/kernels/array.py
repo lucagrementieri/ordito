@@ -1715,6 +1715,268 @@ def expand_block_csr_2x2(
         out_offsets[2 * i + 2] = 4 * offsets[i + 1]
 
 
+@wp.func
+def claim_row_slot(out_offsets: wp.array[wp.int32], row: wp.int32) -> wp.int32:
+    # The next free slot of CSR row ``row``, in a counting-sort fill with no cursor buffer:
+    # ``out_offsets[row + 1]`` holds the row's start (the caller counted the rows into
+    # ``out_offsets[2:]`` of an ``(n_rows + 2,)`` buffer whose first two entries are zero and
+    # scanned them there in place, or scanned counts it holds exclusively into ``out_offsets[1:]``),
+    # and each claim advances it by one; a full row has advanced it to its end, row ``row + 1``'s
+    # start. So ``out_offsets[: n_rows + 1]`` ends as the CSR offsets, its leading entry never
+    # claimed, and the slots go to the claims in arrival order, from the front.
+    return wp.atomic_add(out_offsets, row + 1, 1)
+
+
+# Where ``csr_entry`` finds entry ``i`` of a table, ``rows`` its flat indices: rows and columns
+# side by side, the index rows of ``array.index_sparse`` (``width`` wide, each a column), or the
+# edge rows of ``graph.edges_to_csr`` (each both ways round).
+CSR_FROM_COLUMNS = 0
+CSR_FROM_INDEX_ROWS = 1
+CSR_FROM_EDGES = 2
+
+# The most entries of a row ``sort_csr_rows`` orders: a longer one keeps the radix sort.
+CSR_ROW_SORT_LIMIT = 128
+
+
+@wp.func
+def csr_entry(
+    layout: wp.int32,
+    i: wp.int32,
+    rows: wp.array[wp.int32],
+    cols: wp.array[wp.int32],
+    width: wp.int32,
+    n_rows: wp.int32,
+    n_cols: wp.int32,
+) -> wp.vec2i:
+    # Entry ``i``'s ``(row, column)``, or ``(-1, -1)`` for one outside the matrix, which is dropped.
+    row = rows[i]
+    col = wp.int32(0)
+    if layout == CSR_FROM_COLUMNS:
+        col = cols[i]
+    elif layout == CSR_FROM_INDEX_ROWS:
+        col = i // width
+    else:
+        col = rows[i ^ 1]
+    if row < 0 or row >= n_rows or col < 0 or col >= n_cols:
+        return wp.vec2i(-1, -1)
+    return wp.vec2i(row, col)
+
+
+@wp.func
+def tally_csr_entry(
+    row: wp.int32,
+    next_row: wp.int32,
+    i: wp.int32,
+    n_rows: wp.int32,
+    out_offsets: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # One entry of ``row`` counted for ``claim_row_slot``; ``out_findings[0]`` is set by a row over
+    # ``CSR_ROW_SORT_LIMIT``, and ``out_findings[1]`` counts the sampled entries whose next one is
+    # of a far row (``count_keys_by_row``'s test).
+    if wp.atomic_add(out_offsets, row + 2, 1) >= CSR_ROW_SORT_LIMIT:
+        out_findings[0] = 1
+    if i % KEY_ROW_STRIDE == 0 and wp.abs(next_row - row) > n_rows // 16:
+        wp.atomic_add(out_findings, 1, 1)
+
+
+@wp.kernel
+def count_csr_entries(
+    layout: wp.int32,
+    rows: wp.array[wp.int32],
+    cols: wp.array[wp.int32],
+    width: wp.int32,
+    n_rows: wp.int32,
+    n_cols: wp.int32,
+    out_offsets: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # The first pass of ``array._csr_by_rows`` over a table of entries (``csr_entry``).
+    i = wp.int32(wp.tid())
+    row = csr_entry(layout, i, rows, cols, width, n_rows, n_cols)[0]
+    if row >= 0:
+        next_row = rows[wp.min(i + 1, rows.shape[0] - 1)]
+        tally_csr_entry(row, next_row, i, n_rows, out_offsets, out_findings)
+
+
+@wp.kernel
+def scatter_csr_entries(
+    layout: wp.int32,
+    rows: wp.array[wp.int32],
+    cols: wp.array[wp.int32],
+    width: wp.int32,
+    n_rows: wp.int32,
+    n_cols: wp.int32,
+    values: wp.array[Any],
+    unit: Any,
+    out_offsets: wp.array[wp.int32],
+    out_columns: wp.array[wp.int32],
+    out_values: wp.array[Any],
+) -> None:
+    # Its second: each entry's column and value into its row, in any order. An edge gives both its
+    # entries its one value, and with no ``values`` every entry is ``unit``.
+    i = wp.int32(wp.tid())
+    entry = csr_entry(layout, i, rows, cols, width, n_rows, n_cols)
+    if entry[0] < 0:
+        return
+    slot = claim_row_slot(out_offsets, entry[0])
+    out_columns[slot] = entry[1]
+    if values.shape[0] == 0:
+        out_values[slot] = unit
+    else:
+        out_values[slot] = values[wp.where(layout == CSR_FROM_EDGES, i // 2, i)]
+
+
+@wp.kernel
+def count_transposed_entries(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    n_cols: wp.int32,
+    out_offsets: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # ``count_csr_entries`` of a CSR's transpose, a thread a row.
+    r = wp.int32(wp.tid())
+    for e in range(offsets[r], offsets[r + 1]):
+        next_row = columns[wp.min(e + 1, offsets[r + 1] - 1)]
+        tally_csr_entry(columns[e], next_row, e, n_cols, out_offsets, out_findings)
+
+
+@wp.kernel
+def scatter_transposed_entries(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    values: wp.array[Any],
+    out_offsets: wp.array[wp.int32],
+    out_columns: wp.array[wp.int32],
+    out_values: wp.array[Any],
+) -> None:
+    # ``scatter_csr_entries`` of a CSR's transpose, a thread a row.
+    r = wp.int32(wp.tid())
+    end = offsets[r + 1]
+    for k in range(offsets[r], end, 4):
+        rows = row_chunk_entries(columns, k, end)
+        for s in range(4):
+            if k + s < end:
+                slot = claim_row_slot(out_offsets, rows[s])
+                out_columns[slot] = r
+                out_values[slot] = values[k + s]
+
+
+# Entries of a row ``sort_csr_rows`` orders in registers: a longer one is ordered in place.
+CSR_ROW_NETWORK_WIDTH = 16
+
+
+def _sort_csr_rows(dtype: type) -> wp.Kernel:
+    """Build ``sort_csr_rows`` for rows of ``dtype`` values, whose register rows need the type."""
+    column_row = wp.types.vector(length=CSR_ROW_NETWORK_WIDTH, dtype=wp.int32)
+    value_row = wp.types.vector(length=CSR_ROW_NETWORK_WIDTH, dtype=dtype)
+
+    def sort_csr_rows(
+        offsets: wp.array[wp.int32],
+        columns: wp.array[wp.int32],
+        values: wp.array[dtype],
+        out_repeated: wp.array[wp.int32],
+    ) -> None:
+        # Each row in place by ``(column, value)``, so that the arrival order it was filled in
+        # leaves no trace even where a column repeats, which ``out_repeated[0]`` reports. A row of
+        # up to ``CSR_ROW_NETWORK_WIDTH`` entries is loaded at once, ordered by an odd-even
+        # transposition network and stored at once: 0.3x of the insertion the longer rows take,
+        # whose every load waits on the last (98 M entries on ``lucy`` 5.3 -> 1.6 ms), and 16 wide
+        # was as fast as 8, 10 and 12 or faster at every size.
+        r = wp.int32(wp.tid())
+        start = offsets[r]
+        n = offsets[r + 1] - start
+        repeated = wp.int32(0)
+        if n <= CSR_ROW_NETWORK_WIDTH:
+            if n < 2:
+                return
+            column = column_row()
+            value = value_row()
+            for i in range(CSR_ROW_NETWORK_WIDTH):
+                slot = start + wp.min(i, n - 1)
+                column[i] = wp.where(i < n, columns[slot], INT32_MAX_CONSTANT)
+                value[i] = values[slot]
+            for pass_index in range(CSR_ROW_NETWORK_WIDTH):
+                for pair in range(CSR_ROW_NETWORK_WIDTH // 2):
+                    i = 2 * pair + pass_index % 2
+                    if i + 1 < CSR_ROW_NETWORK_WIDTH:
+                        low = column[i]
+                        high = column[i + 1]
+                        first = value[i]
+                        second = value[i + 1]
+                        swap = high < low or (high == low and second < first)
+                        column[i] = wp.where(swap, high, low)
+                        column[i + 1] = wp.where(swap, low, high)
+                        value[i] = wp.where(swap, second, first)
+                        value[i + 1] = wp.where(swap, first, second)
+            for i in range(CSR_ROW_NETWORK_WIDTH):
+                if i < n:
+                    columns[start + i] = column[i]
+                    values[start + i] = value[i]
+                    if i > 0 and column[i] == column[wp.max(i - 1, 0)]:
+                        repeated = 1
+        else:
+            for e in range(start + 1, start + n):
+                moving = columns[e]
+                moving_value = values[e]
+                place = e + 0
+                while place > start:
+                    before = columns[place - 1]
+                    if before < moving:
+                        break
+                    held = values[place - 1]
+                    if before == moving:
+                        repeated = 1
+                        if held <= moving_value:
+                            break
+                    columns[place] = before
+                    values[place] = held
+                    place -= 1
+                if place != e:
+                    columns[place] = moving
+                    values[place] = moving_value
+        if repeated != 0:
+            out_repeated[0] = 1
+
+    sort_csr_rows.__annotations__["values"] = wp.array[dtype]
+    return wp.kernel(sort_csr_rows, name=f"sort_csr_rows_{dtype.__name__}")
+
+
+@wp.kernel
+def count_distinct_columns(
+    offsets: wp.array[wp.int32], columns: wp.array[wp.int32], out_offsets: wp.array[wp.int32]
+) -> None:
+    # The distinct columns of each sorted row, a slot late for the scan into offsets.
+    r = wp.int32(wp.tid())
+    count = wp.int32(0)
+    for e in range(offsets[r], offsets[r + 1]):
+        if e == offsets[r] or columns[e] != columns[e - 1]:
+            count += 1
+    out_offsets[r + 1] = count
+
+
+@wp.kernel
+def merge_csr_rows(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    values: wp.array[Any],
+    merged_offsets: wp.array[wp.int32],
+    out_columns: wp.array[wp.int32],
+    out_values: wp.array[Any],
+) -> None:
+    # Each row of ``sort_csr_rows`` with its repeated columns summed, in ascending value order.
+    r = wp.int32(wp.tid())
+    place = merged_offsets[r] - 1
+    for e in range(offsets[r], offsets[r + 1]):
+        if e == offsets[r] or columns[e] != columns[e - 1]:
+            place += 1
+            out_columns[place] = columns[e]
+            out_values[place] = values[e]
+        else:
+            out_values[place] = out_values[place] + values[e]
+
+
 @wp.struct
 class CsrBlock:
     """One diagonal block of ``stack_block_diagonal``: a square scalar ``float64`` CSR."""
@@ -1773,6 +2035,8 @@ _INDEX_DTYPES = (wp.int32,)
 
 # Every block type a CSR build sums over.
 _CSR_VALUE_DTYPES = (wp.float32, wp.float64, wp.int32, wp.mat22d)
+# Those whose rows ``sort_csr_rows`` orders by value too.
+CSR_SCALAR_DTYPES = (wp.float32, wp.float64, wp.int32)
 # ``isin_lookup_sorted``'s only caller is ``array.isin``, which raises on a non-integer dtype, so
 # its key surface stops at the integers.
 _KEY_DTYPES = (wp.int32, wp.int64, wp.uint32, wp.uint64)
@@ -2159,6 +2423,10 @@ COO_KEYS_NONZERO: OverloadTable
 CSR_NONZERO_RUN_FLAGS: OverloadTable
 CSR_FROM_FLAGGED_RUNS: OverloadTable
 CSR_FROM_COO_KEYS_SERIAL: OverloadTable
+SCATTER_CSR_ENTRIES: OverloadTable
+SCATTER_TRANSPOSED_ENTRIES: OverloadTable
+SORT_CSR_ROWS: dict[type, wp.Kernel]
+MERGE_CSR_ROWS: OverloadTable
 
 
 def _register_overloads() -> None:
@@ -2166,6 +2434,7 @@ def _register_overloads() -> None:
     global ARANGE, ARANGE_AFFINE, ARANGE_REPEAT, SORT_PAIR_INDICES, KEYS_AND_IDENTITY
     global ISIN_MARK_TABLE, ISIN_LOOKUP_MASK, ISIN_LOOKUP_SORTED, SORT_ROWS_INSERTION
     global COO_KEYS_NONZERO, CSR_NONZERO_RUN_FLAGS, CSR_FROM_FLAGGED_RUNS, CSR_FROM_COO_KEYS_SERIAL
+    global SCATTER_CSR_ENTRIES, SCATTER_TRANSPOSED_ENTRIES, SORT_CSR_ROWS, MERGE_CSR_ROWS
     ARANGE = OverloadTable(arange, {d: [wp.array[d]] for d in _INDEX_DTYPES})
     ARANGE_AFFINE = OverloadTable(arange_affine, {d: [d, d, wp.array[d]] for d in _INDEX_DTYPES})
     ARANGE_REPEAT = OverloadTable(arange_repeat, {d: [d, wp.array[d]] for d in _INDEX_DTYPES})
@@ -2245,6 +2514,54 @@ def _register_overloads() -> None:
                 wp.array[d],
             ]
             for d in _CSR_VALUE_DTYPES
+        },
+    )
+    SCATTER_CSR_ENTRIES = OverloadTable(
+        scatter_csr_entries,
+        {
+            d: [
+                wp.int32,
+                wp.array[wp.int32],
+                wp.array[wp.int32],
+                wp.int32,
+                wp.int32,
+                wp.int32,
+                wp.array[d],
+                d,
+                wp.array[wp.int32],
+                wp.array[wp.int32],
+                wp.array[d],
+            ]
+            for d in CSR_SCALAR_DTYPES
+        },
+    )
+    SCATTER_TRANSPOSED_ENTRIES = OverloadTable(
+        scatter_transposed_entries,
+        {
+            d: [
+                wp.array[wp.int32],
+                wp.array[wp.int32],
+                wp.array[d],
+                wp.array[wp.int32],
+                wp.array[wp.int32],
+                wp.array[d],
+            ]
+            for d in CSR_SCALAR_DTYPES
+        },
+    )
+    SORT_CSR_ROWS = {d: _sort_csr_rows(d) for d in CSR_SCALAR_DTYPES}
+    MERGE_CSR_ROWS = OverloadTable(
+        merge_csr_rows,
+        {
+            d: [
+                wp.array[wp.int32],
+                wp.array[wp.int32],
+                wp.array[d],
+                wp.array[wp.int32],
+                wp.array[wp.int32],
+                wp.array[d],
+            ]
+            for d in CSR_SCALAR_DTYPES
         },
     )
     CSR_FROM_COO_KEYS_SERIAL = OverloadTable(

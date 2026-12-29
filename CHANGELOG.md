@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `graph.edges_to_csr`, `array.index_sparse` without `data`, `array.csr_transpose` and
+  `array.csr_from_triplets` take 0.2 to 0.8 of the time on a CUDA device from half a million entries on,
+  and less memory. They make two or three small host readbacks there, so a build of that size can no
+  longer be recorded into a graph, and `csr_from_triplets` sums a repeated entry's values in ascending
+  order rather than in the triplets'.
 - `array.csr_transpose` of an operator built from a mesh's faces takes 0.03 to 0.07 of the time on a
   CUDA device below 250 000 faces.
 - `edges.mean_unique_edge_length` and `energies.edge_length_loss` take 0.3 to 0.85 of the time on a CUDA

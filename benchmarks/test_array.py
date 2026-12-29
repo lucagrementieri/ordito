@@ -723,7 +723,7 @@ def test_csr_from_coo_keys(bench_case: BenchCase) -> None:
 @pytest.mark.benchlibs("ordito")
 def test_csr_transpose(bench_case: BenchCase) -> None:
     """
-    The transpose of the directed-edge operator, with no host readback.
+    The transpose of the directed-edge operator.
 
     The scan sweep: the entry count is the work. ordito-only -- its test's oracles are a dense
     NumPy transpose of a small matrix and Warp's own ``bsr_transposed``, neither a timed reference.

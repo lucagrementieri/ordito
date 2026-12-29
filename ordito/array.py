@@ -16,6 +16,8 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     checked_index_bound,
+    csr_by_rows,
+    csr_table_by_rows,
     index_extrema,
     read_array,
     read_scalar,
@@ -1823,9 +1825,10 @@ def csr_from_triplets(
     Assemble a sparse matrix from coordinate triplets, summing duplicates.
 
     The replacement for ``warp.sparse.bsr_from_triplets`` over 1x1 or matrix blocks: a triplet
-    whose row or column is outside the matrix is dropped, duplicates are summed in the triplets'
-    own order, and nothing is read back. It sorts a key over only the bits the shape needs and
-    allocates a fraction of ``bsr_from_triplets``' scratch. Assemblers whose sparsity follows from
+    whose row or column is outside the matrix is dropped and duplicates are summed in a fixed order,
+    so a build repeats bit for bit. Nothing is read back but on a CUDA device from half a million
+    triplets, where the build makes two or three small readbacks. It allocates a fraction of
+    ``bsr_from_triplets``' scratch. Assemblers whose sparsity follows from
     the mesh write their keys directly with [`csr_from_keys`][ordito.array.csr_from_keys] and
     never materialize the triplets at all.
 
@@ -1898,6 +1901,12 @@ def csr_from_triplets(
             _launch.empty(0, dtype=wp.int32, device=device),
             _launch.empty(0, dtype=values.dtype, device=device),
         )
+    if not prune_numerical_zeros:
+        by_rows = csr_table_by_rows(
+            n_rows, n_cols, kernel_array.CSR_FROM_COLUMNS, rows, cols, 1, values, values.dtype
+        )
+        if by_rows is not None:
+            return bsr_from_csr(n_rows, n_cols, *by_rows)
     keys, order = csr_key_buffers(count, device)
     if prune_numerical_zeros:
         # Zero-valued triplets are never sorted: they cannot change a sum, so this only saves work.
@@ -2018,11 +2027,11 @@ def csr_from_coo_keys(
 
 def csr_transpose(matrix: odt.BsrMatrix[odt.Block]) -> odt.BsrMatrix[odt.Block]:
     """
-    Transpose a sparse matrix of scalar blocks, with no host readback.
+    Transpose a sparse matrix of scalar blocks.
 
     The entries keep their values bit for bit and every row of the result is sorted by column, as
-    ``warp.sparse.bsr_transposed`` returns them; this sorts one key per entry over only the bits
-    the shape needs instead.
+    ``warp.sparse.bsr_transposed`` returns them. Nothing is read back but on a CUDA device from half
+    a million entries, where two small readbacks are.
 
     Parameters
     ----------
@@ -2077,6 +2086,29 @@ def csr_transpose(matrix: odt.BsrMatrix[odt.Block]) -> odt.BsrMatrix[odt.Block]:
             _launch.empty(0, dtype=matrix.values.dtype, device=device),
             nnz=0,
         )
+    dtype = matrix.values.dtype
+
+    def tally(offsets: wp.array[wp.int32], findings: wp.array[wp.int32]) -> None:
+        _launch.launch(
+            kernel_array.count_transposed_entries,
+            dim=n_rows,
+            inputs=[matrix.offsets, matrix.columns, n_cols, offsets, findings],
+            device=device,
+        )
+
+    def scatter(
+        offsets: wp.array[wp.int32], columns: wp.array[wp.int32], values: wp.array[Any]
+    ) -> None:
+        _launch.launch(
+            kernel_array.SCATTER_TRANSPOSED_ENTRIES[dtype],
+            dim=n_rows,
+            inputs=[matrix.offsets, matrix.columns, matrix.values, offsets, columns, values],
+            device=device,
+        )
+
+    by_rows = csr_by_rows(n_cols, count, dtype, device, tally, scatter)
+    if by_rows is not None:
+        return bsr_from_csr(n_cols, n_rows, *by_rows)
     # The entries run row-major, so the transpose's columns (the rows) are in slot order: the
     # keys' column field is padded and the sort orders the row bits alone.
     key_cols = _column_ordered_key_cols(n_rows)
@@ -2259,6 +2291,18 @@ def index_sparse(
     require_same_device(indices=indices, data=data)
     prune_numerical_zeros = prune_numerical_zeros and data is not None
     if data is None:
+        by_rows = csr_table_by_rows(
+            n_rows,
+            int(indices.shape[0]),
+            kernel_array.CSR_FROM_INDEX_ROWS,
+            indices,
+            None,
+            int(indices.shape[1]),
+            None,
+            dtype if dtype is not None else wp.float32,
+        )
+        if by_rows is not None:
+            return bsr_from_csr(n_rows, int(indices.shape[0]), *by_rows)
         data = cast(
             "wp.array[wp.Scalar]",
             _launch.ones(

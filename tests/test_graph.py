@@ -16,6 +16,7 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
+from ordito import _common
 from tests.comparisons import same_partition
 from tests.conftest import MESHES
 from tests.conversions import (
@@ -24,6 +25,42 @@ from tests.conversions import (
     trimesh_to_pymeshlab,
     warp_empty,
 )
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_edges_to_csr_of_a_large_table(
+    weighted: bool, device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The row-by-row build of a large edge table on CUDA, forced at a small size.
+
+    Class A against ``scipy.sparse``, over edges that repeat both ways round, are loops, or name a
+    vertex outside the graph. The weights are small integers, so a sum has one answer in any order.
+    """
+    monkeypatch.setattr(_common, "_CSR_BY_ROWS_FROM_ENTRIES", 1)
+    rng = np.random.default_rng(23)
+    edges_np = rng.integers(0, 200, (500, 2)).astype(np.int32)
+    edges_np[100:130] = edges_np[:30, ::-1]
+    edges_np[200:210, 1] = edges_np[200:210, 0]
+    edges_np[300] = [-1, 4]
+    edges_np[301] = [4, 200]
+    weights_np = rng.integers(1, 9, 500).astype(np.float32) if weighted else np.ones(500)
+    result_wp = od.graph.edges_to_csr(
+        200,
+        odt.as_array2d(wp.array(edges_np, dtype=wp.int32, device=device), wp.int32),
+        wp.array(weights_np, dtype=wp.float32, device=device) if weighted else None,
+    )
+    kept = ((edges_np >= 0) & (edges_np < 200)).all(axis=1)
+    both_np = np.concatenate([edges_np[kept], edges_np[kept][:, ::-1]])
+    oracle = sp.coo_matrix(
+        (np.tile(weights_np[kept], 2), (both_np[:, 0], both_np[:, 1])), shape=(200, 200)
+    ).tocsr()
+    oracle.sort_indices()
+    n_entries = result_wp.nnz_sync()
+    assert n_entries == oracle.nnz < both_np.shape[0]
+    assert np.array_equal(result_wp.offsets.numpy(), oracle.indptr)
+    assert np.array_equal(result_wp.columns.numpy()[:n_entries], oracle.indices)
+    assert np.array_equal(result_wp.values.numpy()[:n_entries], oracle.data)
 
 
 @pytest.mark.parity("edges_to_neighbor_lists", "igl")

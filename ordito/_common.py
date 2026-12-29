@@ -1270,6 +1270,132 @@ def _rank_row_keys(
     return True
 
 
+# Entries from which a CUDA device builds a CSR row by row (``csr_by_rows``), and the most of them a
+# row may hold on average, since each row's entries are ordered in place. New/old of
+# ``edges_to_csr`` / ``index_sparse`` / ``csr_transpose`` / ``csr_from_triplets``: 0.74 / 0.74 / - /
+# 0.77 at 0.7 M entries, 0.57 / 0.73 / 0.74 / 0.50 on ``dragon``, 0.23 / 0.34 / 0.38 / 0.28 on
+# ``lucy``; 0.85-0.98 below the gate, which is not worth the readbacks there. A scrambled mesh gains
+# less, and one of eight million faces or more pays 1.06-1.16x: the counting pass that finds it so.
+_CSR_BY_ROWS_FROM_ENTRIES = 1 << 19
+_CSR_BY_ROWS_MEAN_ROW = 8
+
+
+def csr_by_rows(
+    n_rows: int,
+    count: int,
+    dtype: type,
+    device: wp.DeviceLike,
+    launch_count: Callable[[wp.array[wp.int32], wp.array[wp.int32]], None],
+    launch_scatter: Callable[[wp.array[wp.int32], wp.array[wp.int32], wp.array[Any]], None],
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[Any]] | None:
+    """
+    Return the CSR arrays of ``count`` entries with no sort of keys, or ``None`` where one is due.
+
+    ``launch_count(offsets, findings)`` and ``launch_scatter(offsets, columns, values)`` launch the
+    producer's two passes (``kernels/array.count_csr_entries`` and ``scatter_csr_entries``, whose
+    outputs these are); then each row is ordered in place, and entries sharing a row and a column
+    are summed. ``None`` on the CPU, for few entries, blocks, long rows, and a large table whose
+    entries come in no row order: those are the radix sort's.
+    """
+    if not _csr_goes_by_rows(n_rows, count, dtype, device):
+        return None
+    # ``kernels/array.claim_row_slot``'s offsets, and the findings after them.
+    buffer = _launch.zeros(n_rows + 4, dtype=wp.int32, device=device)
+    claims = _launch.view(buffer, 0, n_rows + 2)
+    findings = _launch.view(buffer, n_rows + 2, n_rows + 4)
+    launch_count(claims, findings)
+    # Readback: whether the rows are short and, past the cache, the entries in their order.
+    unfit, far = read_values(findings, 0, 2)
+    if unfit or (
+        count > _EDGE_BUCKETS_ORDERED_FROM_HALFEDGES
+        and 4 * far > count // int(kernel_array.KEY_ROW_STRIDE)
+    ):
+        return None
+    _launch.array_scan(claims, out_array=claims, inclusive=True)
+    columns = _launch.empty(count, dtype=wp.int32, device=device)
+    values = _launch.empty(count, dtype=dtype, device=device)
+    launch_scatter(claims, columns, values)
+    offsets = _launch.view(buffer, 0, n_rows + 1)
+    _launch.launch(
+        kernel_array.SORT_CSR_ROWS[dtype],
+        dim=n_rows,
+        inputs=[offsets, columns, values, findings],
+        device=device,
+    )
+    # Readback: whether any row repeats a column, which takes a second pair of tables to sum.
+    if not read_scalar(findings, 0):
+        return offsets, columns, values
+    merged_offsets = _launch.zeros(n_rows + 1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_array.count_distinct_columns,
+        dim=n_rows,
+        inputs=[offsets, columns, merged_offsets],
+        device=device,
+    )
+    n_entries = scan_count(merged_offsets)
+    merged_columns = _launch.empty(n_entries, dtype=wp.int32, device=device)
+    merged_values = _launch.empty(n_entries, dtype=dtype, device=device)
+    _launch.launch(
+        kernel_array.MERGE_CSR_ROWS[dtype],
+        dim=n_rows,
+        inputs=[offsets, columns, values, merged_offsets, merged_columns, merged_values],
+        device=device,
+    )
+    return merged_offsets, merged_columns, merged_values
+
+
+def _csr_goes_by_rows(n_rows: int, count: int, dtype: type, device: wp.DeviceLike) -> bool:
+    """Whether ``csr_by_rows`` takes a table of ``count`` entries at all."""
+    return (
+        _CSR_BY_ROWS_FROM_ENTRIES <= count <= _CSR_BY_ROWS_MEAN_ROW * n_rows
+        and wp.get_device(device).is_cuda
+        and dtype in kernel_array.CSR_SCALAR_DTYPES
+    )
+
+
+def csr_table_by_rows(
+    n_rows: int,
+    n_cols: int,
+    layout: int,
+    table: odt.ArrayNdInt32,
+    cols: odt.ArrayNdInt32 | None,
+    width: int,
+    values: wp.array[Any] | None,
+    dtype: type,
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[Any]] | None:
+    """
+    Return ``csr_by_rows`` of a table of entries in one of ``kernels/array.csr_entry``'s layouts.
+
+    ``table`` is its rows, index rows or edges, ``cols`` the first's columns. With no ``values``
+    every entry is one.
+    """
+    device = table.device
+    if not _csr_goes_by_rows(n_rows, table.size, dtype, device):
+        return None
+    rows = table.flatten()
+    entries = [layout, rows, None if cols is None else cols.flatten(), width, n_rows, n_cols]
+
+    def count(offsets: wp.array[wp.int32], findings: wp.array[wp.int32]) -> None:
+        _launch.launch(
+            kernel_array.count_csr_entries,
+            dim=rows.size,
+            inputs=[*entries, offsets, findings],
+            device=device,
+        )
+
+    def scatter(
+        offsets: wp.array[wp.int32], columns: wp.array[wp.int32], out_values: wp.array[Any]
+    ) -> None:
+        _launch.launch(
+            kernel_array.SCATTER_CSR_ENTRIES[dtype],
+            dim=rows.size,
+            inputs=[*entries, values, dtype(1), offsets, columns, out_values],
+            device=device,
+        )
+
+    return csr_by_rows(n_rows, rows.size, dtype, device, count, scatter)
+
+
 def scan_count_checked(offsets: wp.array[wp.int32], what: str) -> int:
     """
     Scan the counts in ``offsets[1:-1]`` in place and return their total, refusing a wrapped scan.

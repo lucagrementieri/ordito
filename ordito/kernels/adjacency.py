@@ -4,6 +4,7 @@ from ordito.constants import FLOAT32_INF_CONSTANT
 from ordito.kernels.algorithms.connected_components import ecl_hook_pair
 from ordito.kernels.array import (
     binary_search_index_left,
+    claim_row_slot,
     declare_map_signatures,
     map_probe,
     pack_directed_key,
@@ -12,7 +13,6 @@ from ordito.kernels.array import (
 )
 from ordito.kernels.halfedge import halfedge_endpoints
 from ordito.kernels.predicates import vector_angle
-from ordito.kernels.scatter import claim_row_slot
 from ordito.kernels.triangles import (
     corner_triple,
     face_normals_and_area,
@@ -549,7 +549,7 @@ def scatter_vertex_faces(
     # must not do.
     #
     # Over an offsets buffer holding each row's start in entry ``v + 1``, which the claims advance
-    # to the row's end (``scatter.claim_row_slot``): ``adjacency.vertex_face_adjacency`` counts the
+    # to the row's end (``array.claim_row_slot``): ``adjacency.vertex_face_adjacency`` counts the
     # corners into ``out_offsets[2:]`` and scans them there, and
     # ``vertex_face_adjacency_from_counts`` scans the caller's counts exclusively in behind entry 0
     # and zeroes nothing, so entry 0 is written here. ``graph.scatter_neighbor_lists`` is the same

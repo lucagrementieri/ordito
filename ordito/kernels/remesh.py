@@ -2952,7 +2952,7 @@ def fill_edge_topology_at(
     # vertices' face rows. ``cursor`` is the spent count buffer, counting each row's free slots down
     # to zero. A ``state`` holds the live edge and face counts of fixed-width arrays
     # (``emit_edge_topology``). Declined, the counts taken in the offsets' own buffer and claimed
-    # (``scatter.claim_row_slot``, as ``graph.scatter_neighbor_lists`` and
+    # (``array.claim_row_slot``, as ``graph.scatter_neighbor_lists`` and
     # ``adjacency.scatter_vertex_faces`` fill): counting down is what leaves the collapse rounds'
     # persistent counts zeroed for the next round's count pass, which claims would turn into
     # offsets and a memset a round; the one-shot rebuild's counts share a zeroed allocation with

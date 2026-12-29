@@ -480,7 +480,7 @@ def vertex_face_adjacency_from_counts(
         _fill_sorted_vertex_faces(faces, row_count, vertex_faces)
         return vertex_faces, offsets
     # Each row's start, scanned in behind entry 0, which the scatter writes: its claims advance the
-    # starts to the rows' ends (``kernels/scatter.claim_row_slot``), so nothing is zeroed and the
+    # starts to the rows' ends (``kernels/array.claim_row_slot``), so nothing is zeroed and the
     # counts are only read.
     _launch.array_scan(counts, out_array=_launch.view(offsets, 1, row_count + 1), inclusive=False)
     _launch.launch(

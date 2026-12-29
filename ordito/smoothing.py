@@ -5620,7 +5620,7 @@ def _incidence_rows(
     n_entries = indices.size
     # One zeroed allocation: the offsets, whose entries from 2 on take the row counts, and the
     # items. The counts are scanned in place, and the fill's claims advance each row's start to its
-    # end (``kernels/scatter.claim_row_slot``), so the buffer ends as the offsets.
+    # end (``kernels/array.claim_row_slot``), so the buffer ends as the offsets.
     buffer, items = _launch.carve(wp.int32, (n_rows + 2, n_entries), device, zeroed=True)
     offsets = _launch.view(buffer, 0, n_rows + 1)
     if n_entries == 0:

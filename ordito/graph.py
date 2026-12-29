@@ -9,7 +9,13 @@ import warp as wp
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import read_scalar, read_values, require_same_device, run_device_loop
+from ordito._common import (
+    csr_table_by_rows,
+    read_scalar,
+    read_values,
+    require_same_device,
+    run_device_loop,
+)
 from ordito.array import arange
 from ordito.config import is_deterministic
 from ordito.constants import INT32_MAX, TILE_1D
@@ -82,6 +88,11 @@ def edges_to_csr(
     if weights is not None and weights.size != m:
         raise ValueError(f"weights must have one entry per edge, got {weights.size} for {m} edges")
 
+    by_rows = csr_table_by_rows(
+        node_count, node_count, kernel_array.CSR_FROM_EDGES, edges, None, 2, weights, wp.float32
+    )
+    if by_rows is not None:
+        return od.array.bsr_from_csr(node_count, node_count, *by_rows)
     n_entries = 2 * m
     # The edge kernel writes each directed entry's key straight into the sort buffers, and both of
     # its values, so no ``rows`` / ``cols`` triplet table is written only to be packed and the unit
@@ -229,7 +240,7 @@ def edges_to_neighbor_lists(
 
     # The degrees are counted in the offsets' own buffer, behind two zeros, and scanned there in
     # place, so the fill's atomics advance each row's start to its end and the buffer ends as the
-    # offsets (``kernels/scatter.claim_row_slot``). The rows share its allocation (a CSR pair is
+    # offsets (``kernels/array.claim_row_slot``). The rows share its allocation (a CSR pair is
     # held and dropped together); only the counts are zeroed, as the rows are written whole.
     buffer, neighbors = _launch.carve(wp.int32, (node_count + 2, 2 * m), device)
     _launch.zero_(buffer)
@@ -350,7 +361,7 @@ def _fill_neighbor_lists(
     """
     Fill the neighbour lists from each row's start in ``buffer[v + 1]``; return them packed.
 
-    The fill's claims (``kernels/scatter.claim_row_slot``) advance each start to its row's end, and
+    The fill's claims (``kernels/array.claim_row_slot``) advance each start to its row's end, and
     the fill writes ``buffer[0]``, so the first ``node_count + 1`` entries end as the offsets.
 
     On CUDA the claims leave each row in arrival order, so the deterministic setting sorts the

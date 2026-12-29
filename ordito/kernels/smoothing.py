@@ -7,6 +7,7 @@ from ordito.kernels.algorithms.bfs import ball_row_bounds
 from ordito.kernels.array import (
     OverloadTable,
     append_slot,
+    claim_row_slot,
     csr_row_long,
     declare_block_dims,
     declare_lazy_kernels,
@@ -58,7 +59,7 @@ from ordito.kernels.reduce import (
     warp_long_rows,
     warp_lowest_row,
 )
-from ordito.kernels.scatter import add_corner_triple, claim_row_slot
+from ordito.kernels.scatter import add_corner_triple
 from ordito.kernels.triangles import corner_triple, local_corner
 
 wp.set_module_options({"enable_backward": False})
@@ -2539,7 +2540,7 @@ def scatter_incidence_rows(
     # ``e // arity`` with an entry ``e`` naming ``r`` -- a vertex's faces from the face buffer
     # (``arity = 3``), a face's adjacency rows from the flattened ``(m, 2)`` pairs (``arity = 2``).
     # One thread per entry, over the counted and scanned offsets buffer of
-    # ``scatter.claim_row_slot``, whose claims hand each row's slots out from its start: the CPU
+    # ``array.claim_row_slot``, whose claims hand each row's slots out from its start: the CPU
     # device, which runs the entries in turn, fills every row in ascending entry order -- the order
     # the item-major scatters these rows replace committed their atomics in; a CUDA device fills in
     # arrival order unless the caller sorts the rows (the deterministic setting).

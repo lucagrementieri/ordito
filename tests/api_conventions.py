@@ -747,6 +747,7 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("clustering", "plusplus_block"): frozenset({"distance"}),
     # in-place
     ("array", "sort_rows_insertion"): frozenset({"data"}),
+    ("array", "sort_csr_rows"): frozenset({"columns", "values"}),
     # The CPU one-launch CSR placements count each position's run into ``inclusive``, sort
     # scratch in the payload's upper half, then read it back as the parallel placement reads its
     # scan.

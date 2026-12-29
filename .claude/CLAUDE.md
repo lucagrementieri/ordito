@@ -1110,6 +1110,10 @@ the helper or site named before building anything similar.
   row** (`_common.bucket_sorted_edge_keys`, `sort_row_keys`; 0.45-0.9x from `1 << 19` keys on CUDA,
   byte-identical); a hub, a payload that does not ascend, or a scrambled mesh past L2 keeps the radix
   sort. A second sort that only orders short rows is an insertion sort a row, on both devices.
+- **A large sparse matrix is built with no keys at all** (`_common.csr_by_rows`, 0.15-0.85x from
+  `1 << 19` entries on CUDA): count a row, scan, scatter `(column, value)`, order each row in place,
+  merge only if a column repeats. A row of up to 16 is loaded whole into registers, ordered by a
+  transposition network and stored whole: 0.3x of an insertion, whose every load waits on the last.
 - **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
   0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
   bucket. The CPU keeps the sort (2-4x).

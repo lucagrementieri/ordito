@@ -1159,6 +1159,114 @@ def test_csr_transpose(dtype: type, synced: bool, device: str) -> None:
         )
 
 
+def _table_for_row_build(shape: str) -> tuple[int, int, npt.NDArray[np.int32], npt.NDArray[Any]]:
+    """Return ``(n_rows, n_cols, cells, values)`` of coordinates whose rows have ``shape``."""
+    rng = np.random.default_rng(17)
+    n_rows, n_cols = 400, 300
+    # Lengths up to 8, some empty; ``wide`` adds rows on both sides of the 16 the register network
+    # holds, and ``hub`` one row past the longest the build sorts in place.
+    lengths = rng.integers(0, 9, n_rows)
+    if shape == "wide":
+        lengths[[3, 50, 51, 52, 399]] = [15, 16, 17, 80, 40]
+    if shape == "hub":
+        lengths[7] = 200
+    if shape == "crowded":
+        lengths += 10
+    rows = np.repeat(np.arange(n_rows), lengths)
+    cols = np.concatenate([rng.permutation(n_cols)[:length] for length in lengths])
+    cells = np.stack([rows, cols], axis=1)
+    if shape in ("repeated", "wide"):
+        cells = np.concatenate([cells, cells[::3], cells[::7]])
+    if shape == "outside":
+        cells[::11, 0] = -1
+        cells[5::13, 0] = n_rows
+        cells[7::17, 1] = n_cols
+        cells[9::19, 1] = -3
+    cells = cells[rng.permutation(cells.shape[0])].astype(np.int32)
+    return n_rows, n_cols, cells, rng.integers(-9, 10, cells.shape[0])
+
+
+@pytest.mark.parametrize("dtype", [wp.float32, wp.float64, wp.int32])
+@pytest.mark.parametrize("shape", ["short", "repeated", "wide", "outside", "hub", "crowded"])
+def test_large_csr_builds_match_scipy(
+    shape: str, dtype: type, device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The row-by-row build of large tables on CUDA, forced at a small size, stores what SciPy does.
+
+    Class A against ``scipy.sparse``: offsets, sorted columns and values of ``csr_from_triplets``,
+    and of its transpose by ``csr_transpose``. The values are small integers, so a sum has one
+    answer in any order. A ``hub`` row and a ``crowded`` table are refused and take the radix sort,
+    as every CPU build does, which the launches recorded here check.
+    """
+    monkeypatch.setattr(_common, "_CSR_BY_ROWS_FROM_ENTRIES", 1)
+    launched: list[str] = []
+    launch = _launch.launch
+
+    def recording(kernel: wp.Kernel, *args: Any, **kwargs: Any) -> Any:
+        launched.append(kernel.key)
+        return launch(kernel, *args, **kwargs)
+
+    monkeypatch.setattr(_launch, "launch", recording)
+    n_rows, n_cols, cells_np, values_np = _table_for_row_build(shape)
+    matrix_wp = od.array.csr_from_triplets(
+        n_rows,
+        n_cols,
+        wp.array(cells_np[:, 0].copy(), dtype=wp.int32, device=device),
+        wp.array(cells_np[:, 1].copy(), dtype=wp.int32, device=device),
+        wp.array(values_np, dtype=dtype, device=device),
+    )
+    by_rows = any(key.startswith("sort_csr_rows") for key in launched)
+    assert by_rows == (wp.get_device(device).is_cuda and shape not in ("hub", "crowded"))
+    assert any(key.startswith("merge_csr_rows") for key in launched) == (
+        by_rows and shape in ("repeated", "wide")
+    )
+
+    inside = ((cells_np >= 0) & (cells_np < [n_rows, n_cols])).all(axis=1)
+    expected = scipy.sparse.coo_matrix(
+        (values_np[inside], (cells_np[inside, 0], cells_np[inside, 1])), shape=(n_rows, n_cols)
+    ).tocsr()
+    for result_wp, oracle in (
+        (matrix_wp, expected),
+        (od.array.csr_transpose(matrix_wp), expected.T.tocsr()),
+    ):
+        oracle.sort_indices()
+        n_entries = result_wp.nnz_sync()
+        assert n_entries == oracle.nnz
+        assert np.array_equal(result_wp.offsets.numpy(), oracle.indptr)
+        assert np.array_equal(result_wp.columns.numpy()[:n_entries], oracle.indices)
+        assert np.array_equal(result_wp.values.numpy()[:n_entries], oracle.data)
+
+
+@pytest.mark.parametrize("dtype", [None, wp.float64, wp.int32])
+def test_index_sparse_of_a_large_table(
+    dtype: type | None, device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    ``index_sparse`` built row by row counts a corner a face repeats, and drops one out of range.
+
+    Class A against ``scipy.sparse``, at the size gate forced low.
+    """
+    monkeypatch.setattr(_common, "_CSR_BY_ROWS_FROM_ENTRIES", 1)
+    rng = np.random.default_rng(5)
+    faces_np = rng.integers(0, 90, (180, 3)).astype(np.int32)
+    faces_np[::20, 1] = faces_np[::20, 0]
+    faces_np[4] = [-1, 90, 3]
+    faces_wp = odt.as_array2d(wp.array(faces_np, dtype=wp.int32, device=device), wp.int32)
+    result_wp = od.array.index_sparse(90, faces_wp, dtype=dtype)
+    rows_np, cols_np = faces_np.ravel(), np.repeat(np.arange(180), 3)
+    inside = (rows_np >= 0) & (rows_np < 90)
+    oracle = scipy.sparse.coo_matrix(
+        (np.ones(inside.sum()), (rows_np[inside], cols_np[inside])), shape=(90, 180)
+    ).tocsr()
+    oracle.sort_indices()
+    n_entries = result_wp.nnz_sync()
+    assert oracle.data.max() == 2.0
+    assert np.array_equal(result_wp.offsets.numpy(), oracle.indptr)
+    assert np.array_equal(result_wp.columns.numpy()[:n_entries], oracle.indices)
+    assert np.array_equal(result_wp.values.numpy()[:n_entries], oracle.data)
+
+
 @pytest.mark.parametrize("n_rows", [3, 64])
 def test_csr_transpose_ignores_a_long_capacity_tail(n_rows: int, device: str) -> None:
     """

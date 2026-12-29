@@ -7,9 +7,8 @@ from ordito.kernels.algorithms.connected_components import (
     ecl_prehook_pair,
     parity_root_word,
 )
-from ordito.kernels.array import declare_block_dims
+from ordito.kernels.array import claim_row_slot, declare_block_dims
 from ordito.kernels.reduce import block_barrier, block_chunk_1d, block_min, block_sum
-from ordito.kernels.scatter import claim_row_slot
 
 wp.set_module_options({"enable_backward": False})
 
@@ -67,7 +66,7 @@ def count_edge_endpoints_checked(
     # (``scatter.count_occurrences`` over the flattened edges, the unchecked form), and a row
     # outside sets the flag in entry ``0`` instead of writing past the counts. Launched on the
     # offsets buffer from its entry 1, whose zero (the flag clear) is the first row's start for
-    # ``scatter.claim_row_slot``. Launch over the edge rows.
+    # ``array.claim_row_slot``. Launch over the edge rows.
     e = wp.int32(wp.tid())
     n = out_flag_and_counts.shape[0] - 1
     if edge_in_range(edges, e, n) == 0:
@@ -83,7 +82,7 @@ def scatter_neighbor_lists(
 ) -> None:
     # Both directed entries of each undirected edge, into the CSR row the counting pass sized --
     # the payload half of ``graph.edges_to_neighbor_lists``, over an offsets buffer holding each
-    # row's start in entry ``v + 1`` (``scatter.claim_row_slot``), which ends as the offsets. Entry
+    # row's start in entry ``v + 1`` (``array.claim_row_slot``), which ends as the offsets. Entry
     # 0, which no claim touches, is written here: ``graph.edges_to_neighbor_lists_from_counts``
     # scans the starts in behind it and zeroes nothing. The same counting-sort fill as
     # ``adjacency.scatter_vertex_faces``; what differs is the payload, which is the
