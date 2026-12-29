@@ -1285,8 +1285,8 @@ def equalize_triangle_areas(
 
     Twice a triangle's area is ``|(x - p) x (q - p)|`` for the free vertex ``x`` over its opposite
     edge ``(p, q)``, so the per-vertex objective is a sum of quadratic forms and its minimum is one
-    3x3 solve, taken in ``float64``. Each pass steps a fraction ``force`` of the way there, from the
-    *previous* pass's positions, so the whole mesh moves at once and the result does not depend on
+    3x3 solve. Each pass steps a fraction ``force`` of the way there, from the *previous* pass's
+    positions, so the whole mesh moves at once and the result does not depend on a vertex ordering.
     a vertex ordering.
 
     Boundary vertices are held where they are. A boundary vertex's triangles form an open fan,

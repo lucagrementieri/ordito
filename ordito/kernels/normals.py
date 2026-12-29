@@ -85,18 +85,16 @@ def gathered_area_weighted_normal(
     """
     Vertex ``vertex``'s area-weighted unit normal, gathered over its incident faces.
 
-    The gather form of ``scatter_area_weighted_normals`` followed by ``normalized_accumulated_row``
-    at ``float64``: the same per-face ``normal * area`` widened into a ``float64`` sum and
-    normalized, in the vertex-face table's order (so equal to the scatter up to summation order).
-    A consumer that reads each vertex's normal once
-    (``smoothing.inflate_displace``, ``smoothing.equalize_area_step``) needs no accumulator, zero
-    fill or atomic scatter per pass.
+    The gather form of ``scatter_area_weighted_normals`` followed by a normalize: the incident
+    faces' area vectors summed in the vertex-face table's order. A consumer that reads each vertex's
+    normal once (``smoothing.inflate_displace``) needs no accumulator, zero fill or atomic scatter
+    per pass. The sum is ``float32``, as its terms are: a ``float64`` one keeps their rounding and
+    made the walk several times dearer.
     """
-    total = wp.vec3d()
+    total = wp.vec3()
     for slot in range(offsets[vertex], offsets[vertex + 1]):
-        normal, area = face_normals_and_area(positions, faces, vertex_faces[slot])
-        total += wp.vec3d(normal * area)
-    return normalized_narrowed(total[0], total[1], total[2])
+        total += triangle_cross(positions, faces, vertex_faces[slot])
+    return wp.normalize(total)
 
 
 @wp.func

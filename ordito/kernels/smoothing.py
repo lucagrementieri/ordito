@@ -17,7 +17,6 @@ from ordito.kernels.array import (
     inverse_or_one,
     map_probe,
     mask_and_not,
-    next_row_entry,
     row_chunk_entries,
     sort_segment,
     store_coo_key,
@@ -46,6 +45,7 @@ from ordito.kernels.predicates import (
     closest_point_on_segment,
     plane_basis,
     symmetric_eigen,
+    triangle_area_vector,
 )
 from ordito.kernels.reduce import (
     block_barrier,
@@ -3247,19 +3247,16 @@ def _rotate_corner_to_front(
 
 
 @wp.func
-def restrict_to_plane(matrix: wp.mat33d, normal: wp.vec3) -> tuple[wp.vec3d, wp.vec3d, wp.mat22d]:
-    # The tangent plane ``plane_basis(normal)`` spans, widened to ``float64``, and the symmetric
-    # ``matrix`` restricted to it: the area-equalizing solves' ``no_shrinkage`` system.
-    axis_x, axis_y = plane_basis(normal)
-    basis_x = to_vec3d(axis_x)
-    basis_y = to_vec3d(axis_y)
+def restrict_to_plane(matrix: Any, basis_x: Any, basis_y: Any) -> Any:
+    # The symmetric 3x3 ``matrix`` restricted to the plane of an orthonormal pair: the
+    # area-equalizing solves' ``no_shrinkage`` system.
     mapped_x = matrix * basis_x
     mapped_y = matrix * basis_y
     off_diagonal = wp.dot(mapped_x, basis_y)
-    planar = wp.mat22d(
-        wp.dot(mapped_x, basis_x), off_diagonal, off_diagonal, wp.dot(mapped_y, basis_y)
+    return wp.matrix_from_rows(
+        wp.vector(wp.dot(mapped_x, basis_x), off_diagonal),
+        wp.vector(off_diagonal, wp.dot(mapped_y, basis_y)),
     )
-    return basis_x, basis_y, planar
 
 
 @wp.func
@@ -3303,7 +3300,10 @@ def equal_area_position_f64(
         # projection below must use that same unit vector, since it is only a projection onto the
         # normal axis when its argument has unit length.
         unit_normal = wp.normalize(normal)
-        basis_x, basis_y, planar = restrict_to_plane(matrix, normal)
+        axis_x, axis_y = plane_basis(normal)
+        basis_x = to_vec3d(axis_x)
+        basis_y = to_vec3d(axis_y)
+        planar = restrict_to_plane(matrix, basis_x, basis_y)
         determinant = wp.determinant(planar)
         trace = planar[0, 0] + planar[1, 1]
         if DOUBLE_EPSILON * wp.abs(trace * trace) >= wp.abs(determinant):
@@ -3326,13 +3326,38 @@ def equal_area_position_f64(
 # fraction of the cubed (or, in the tangent plane, squared) trace -- an isotropic 3x3 reads 1/27 --
 # and the float64 accumulation is redone below it. Swept at 1e-6 / 1e-4 / 1e-2 on bunny, dragon and
 # lucy (one pass, against the float64 accumulation): 1e-6 still let a dragon ring through 3e-6
-# off, from 1e-4 the largest difference is the positions' own float32 rounding. Ten passes through
-# ``equalize_triangle_areas``: 1.44x bunny, 2.9x dragon, 3.2x lucy (1.8x with ``no_shrinkage``,
-# which recomputes normals each pass). The ~500 dragon vertices ``no_shrinkage`` once flung beyond
-# 0.01 in ten passes (chaotic, differing run to run and between devices) were boundary vertices,
-# whose open fan has no area-preserving motion; the wrapper holds the boundary, and none moves that
-# far now.
-EQUAL_AREA_F32_CONDITION = wp.float64(1.0e-4)
+# off, from 1e-4 the largest difference is the positions' own float32 rounding. The solve above the
+# gate is ``float32`` too, and the tangent plane's normal is summed in the same walk: against a
+# ``float64`` solve and a normal walk of its own, 0.52x on lucy and 0.28x with ``no_shrinkage``. A
+# ``float64`` sum of the three normal components in the walk doubled the kernel. The ~500 dragon
+# vertices ``no_shrinkage`` once flung beyond 0.01 in ten passes (chaotic, differing run to run and
+# between devices) were boundary vertices, whose open fan has no area-preserving motion; the
+# wrapper holds the boundary, and none moves that far now.
+EQUAL_AREA_F32_CONDITION = wp.float32(1.0e-4)
+
+
+@wp.func
+def add_equal_area_face(
+    positions: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    face: wp.int32,
+    vertex: wp.int32,
+    current: wp.vec3,
+    matrix: wp.ref[wp.mat33],
+    rhs: wp.ref[wp.vec3],
+    normal: wp.ref[wp.vec3],
+) -> None:
+    # One incident face's terms of ``equal_area_position``, and twice its area vector.
+    first, second, third = corner_triple(faces, face)
+    opposite_start, opposite_end = _rotate_corner_to_front(first, second, third, vertex)
+    start = positions[opposite_start]
+    finish = positions[opposite_end]
+    relative_start = start - current
+    edge = finish - start
+    term = wp.outer(edge, edge) - wp.identity(n=3, dtype=wp.float32) * wp.dot(edge, edge)
+    matrix += term
+    rhs += term * relative_start
+    normal += triangle_area_vector(current, start, finish)
 
 
 @wp.func
@@ -3342,7 +3367,6 @@ def equal_area_position(
     offsets: wp.array[wp.int32],
     vertex_faces: wp.array[wp.int32],
     vertex: wp.int32,
-    normal: wp.vec3,
     no_shrinkage: wp.bool,
 ) -> wp.vec3:
     """
@@ -3350,7 +3374,7 @@ def equal_area_position(
 
     The quadratic form depends on the edges alone and the right-hand side is taken relative to the
     free vertex, so the sums hold differences at the ring's own scale rather than products of
-    absolute coordinates; the small system is then solved in ``float64`` for the displacement. A
+    absolute coordinates, and the small system is solved in ``float32`` for the displacement. A
     sum of rank-deficient terms still loses its smallest eigenvalue in ``float32`` when the ring
     is nearly degenerate, so a system whose determinant falls below ``EQUAL_AREA_F32_CONDITION``
     of its trace's power is handed to ``equal_area_position_f64``, the exact ``float64``
@@ -3358,44 +3382,34 @@ def equal_area_position(
     agree to the positions' ``float32`` rounding; ``float64`` arithmetic runs at a small fraction
     of ``float32``'s on this hardware, and the ring walk is the whole kernel.
 
-    The row is summed in ascending face order (``next_row_entry``), not slot order: the vertex-face
-    rows are sets in arbitrary order, and a ``float32`` sum in that order would move the result's
-    last bit from run to run. Finding the next entry rereads the short row and measures free.
-    Accumulating each ``float32`` term in ``float64`` instead (order-free in practice) cost 3x.
+    Under ``no_shrinkage`` the same walk sums the ring's area vectors for the tangent plane, the one
+    through the vertex *now*. The row is summed in slot order, which deterministic mode makes the
+    same from run to run (``adjacency.vertex_face_adjacency``).
     """
     current = positions[vertex]
     matrix = wp.mat33()
     rhs = wp.vec3()
-    begin = offsets[vertex]
-    end = offsets[vertex + 1]
-    face = wp.int32(-1)
-    face_slot = wp.int32(-1)
-    for _step in range(begin, end):
-        face, face_slot = next_row_entry(vertex_faces, begin, end, face, face_slot)
-        first, second, third = corner_triple(faces, face)
-        opposite_start, opposite_end = _rotate_corner_to_front(first, second, third, vertex)
-        relative_start = positions[opposite_start] - current
-        edge = positions[opposite_end] - positions[opposite_start]
-        term = wp.outer(edge, edge) - wp.identity(n=3, dtype=wp.float32) * wp.dot(edge, edge)
-        matrix += term
-        rhs += term * relative_start
-    wide = wp.mat33d(matrix)
-    wide_rhs = to_vec3d(rhs)
+    area_vector = wp.vec3()
+    for slot in range(offsets[vertex], offsets[vertex + 1]):
+        add_equal_area_face(
+            positions, faces, vertex_faces[slot], vertex, current, matrix, rhs, area_vector
+        )
     if no_shrinkage:
         # The tangent plane through the current position: the displacement has no normal part.
-        basis_x, basis_y, planar = restrict_to_plane(wide, normal)
+        basis_x, basis_y = plane_basis(area_vector)
+        planar = restrict_to_plane(matrix, basis_x, basis_y)
         trace = planar[0, 0] + planar[1, 1]
         if wp.abs(wp.determinant(planar)) >= EQUAL_AREA_F32_CONDITION * trace * trace:
-            solution = wp.inverse(planar) * wp.vec2d(
-                wp.dot(wide_rhs, basis_x), wp.dot(wide_rhs, basis_y)
-            )
-            return to_vec3(to_vec3d(current) + basis_x * solution[0] + basis_y * solution[1])
+            solution = wp.inverse(planar) * wp.vec2(wp.dot(rhs, basis_x), wp.dot(rhs, basis_y))
+            return current + (basis_x * solution[0] + basis_y * solution[1])
     else:
-        trace = wide[0, 0] + wide[1, 1] + wide[2, 2]
-        if wp.abs(wp.determinant(wide)) >= EQUAL_AREA_F32_CONDITION * wp.abs(trace * trace * trace):
-            return to_vec3(to_vec3d(current) + wp.inverse(wide) * wide_rhs)
+        trace = matrix[0, 0] + matrix[1, 1] + matrix[2, 2]
+        if wp.abs(wp.determinant(matrix)) >= EQUAL_AREA_F32_CONDITION * wp.abs(
+            trace * trace * trace
+        ):
+            return current + wp.inverse(matrix) * rhs
     return equal_area_position_f64(
-        positions, faces, offsets, vertex_faces, vertex, normal, no_shrinkage
+        positions, faces, offsets, vertex_faces, vertex, wp.normalize(area_vector), no_shrinkage
     )
 
 
@@ -3423,19 +3437,12 @@ def equalized_vertex(
     current = positions[vertex]
     if not in_region(region, vertex) or offsets[vertex] == offsets[vertex + 1]:
         return current
-    # The tangent plane is the one through the vertex *now*, so its normal is gathered from the
-    # current positions (only read under ``no_shrinkage``).
-    normal = wp.vec3()
-    if no_shrinkage:
-        normal = gathered_area_weighted_normal(positions, faces, offsets, vertex_faces, vertex)
-    target = equal_area_position(
-        positions, faces, offsets, vertex_faces, vertex, normal, no_shrinkage
-    )
+    target = equal_area_position(positions, faces, offsets, vertex_faces, vertex, no_shrinkage)
     moved = current + (target - current) * force
     return limit_near_initial(moved, initial[vertex], max_displacement)
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def equalize_area_step(
     positions: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -3458,7 +3465,7 @@ def equalize_area_step(
     )  # fmt: skip
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def equalize_area_steps_serial(
     faces: wp.array[wp.int32],
     offsets: wp.array[wp.int32],
@@ -3489,37 +3496,46 @@ def equalize_area_steps_serial(
 
 
 @wp.func
-def ring_position_sum(
-    positions: wp.array[wp.vec3], columns: wp.array[wp.int32], begin: wp.int32, end: wp.int32
-) -> wp.vec3d:
-    # The ring's positions summed in ``float64`` in ring order, an entry a step: ``ring_push``'s sum
-    # on the CPU device.
-    total = wp.vec3d()
+def ring_offset_sum(
+    positions: wp.array[wp.vec3],
+    columns: wp.array[wp.int32],
+    begin: wp.int32,
+    end: wp.int32,
+    current: wp.vec3,
+) -> wp.vec3:
+    # The ring's positions less ``current``, summed in ring order, an entry a step: ``ring_push``'s
+    # sum on the CPU device. Offsets from the ring's own vertex sum in ``float32`` with an error of
+    # the ring's size, not the coordinates'.
+    total = wp.vec3()
     for slot in range(begin, end):
-        total += to_vec3d(positions[columns[slot]])
+        total += positions[columns[slot]] - current
     return total
 
 
 @wp.func
-def ring_position_sum_chunked(
-    positions: wp.array[wp.vec3], columns: wp.array[wp.int32], begin: wp.int32, end: wp.int32
-) -> wp.vec3d:
-    # ``ring_position_sum`` four entries a step (``array.row_chunk_entries``), a step's gathers
+def ring_offset_sum_chunked(
+    positions: wp.array[wp.vec3],
+    columns: wp.array[wp.int32],
+    begin: wp.int32,
+    end: wp.int32,
+    current: wp.vec3,
+) -> wp.vec3:
+    # ``ring_offset_sum`` four entries a step (``array.row_chunk_entries``), a step's gathers
     # issued together: ``ring_push``'s sum on CUDA, the same terms in the same order.
-    total = wp.vec3d()
+    total = wp.vec3()
     for k in range(begin, end, 4):
         ring = row_chunk_entries(columns, k, end)
         p0 = positions[ring[0]]
         p1 = positions[ring[1]]
         p2 = positions[ring[2]]
         p3 = positions[ring[3]]
-        total += to_vec3d(p0)
+        total += p0 - current
         if k + 1 < end:
-            total += to_vec3d(p1)
+            total += p1 - current
         if k + 2 < end:
-            total += to_vec3d(p2)
+            total += p2 - current
         if k + 3 < end:
-            total += to_vec3d(p3)
+            total += p3 - current
     return total
 
 
@@ -3534,14 +3550,13 @@ def ring_push(
     ring_sum: wp.Function,
 ) -> wp.vec3:
     # Vertex ``vertex``'s entry of ``ring_push_forces``, its ring summed by ``ring_sum``
-    # (``ring_position_sum`` or ``ring_position_sum_chunked``).
+    # (``ring_offset_sum`` or ``ring_offset_sum_chunked``).
     begin = offsets[vertex]
     end = offsets[vertex + 1]
     if not in_region(region, vertex) or begin == end:
         return wp.vec3(0.0, 0.0, 0.0)
-    mean = ring_sum(positions, columns, begin, end) / wp.float64(end - begin)
-    average = to_vec3(mean)
-    return (average - positions[vertex]) * force
+    offset = ring_sum(positions, columns, begin, end, positions[vertex])
+    return offset * (force / wp.float32(end - begin))
 
 
 # On CUDA the two relax-keeping-volume passes walk a ring four entries a step, its gathers issued
@@ -3566,11 +3581,11 @@ def ring_push_forces(
     vertex = wp.int32(wp.tid())
     if device_is_cpu() != 0:
         out_push[vertex] = ring_push(
-            positions, offsets, columns, region, force, vertex, ring_position_sum
+            positions, offsets, columns, region, force, vertex, ring_offset_sum
         )
     else:
         out_push[vertex] = ring_push(
-            positions, offsets, columns, region, force, vertex, ring_position_sum_chunked
+            positions, offsets, columns, region, force, vertex, ring_offset_sum_chunked
         )
 
 
@@ -3701,7 +3716,7 @@ def relax_keeping_volume_serial(
         target = rotation_buffer(out_positions_0, out_positions_1, index)
         for vertex in range(n):
             out_push[vertex] = ring_push(
-                source, offsets, columns, region, force, vertex, ring_position_sum
+                source, offsets, columns, region, force, vertex, ring_offset_sum
             )
         for vertex in range(n):
             target[vertex] = pushed_keeping_volume(

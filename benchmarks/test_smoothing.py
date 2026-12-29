@@ -1158,13 +1158,13 @@ def test_filter_spikes(bench_case: BenchCase) -> None:
 @pytest.mark.benchlibs("ordito", "meshlib")
 def test_equalize_triangle_areas(bench_case: BenchCase) -> None:
     """
-    A 3x3 float64 solve per vertex per pass, over the incident-face CSR.
+    A 3x3 solve per vertex per pass, over the incident-face CSR.
 
     Read against ``filter_laplacian``, which is the same shape of pass over the same 1-ring and does
     a weighted average where this solves: the gap between the two rows is what the area objective
     costs, and it is a fixed per-vertex constant rather than anything that grows.
 
-    ``no_shrinkage`` is deliberately left off. It adds a vertex-normal pass and a 2x2 solve per
+    ``no_shrinkage`` is deliberately left off. It adds a vertex normal and a 2x2 solve per
     vertex per iteration, which is a second measurement rather than a variation of this one, and the
     two agree with meshlib either way (``tests/test_smoothing.py``, exactly without it and to
     3.6e-07 with).
@@ -1234,7 +1234,7 @@ def test_relax_keep_volume(bench_case: BenchCase) -> None:
 
     Against ``equalize_triangle_areas`` on the same passes and meshes the two are within a third of
     each other once the mesh is large. That is the cost model working out: two cheap ring passes
-    here against one ring pass with a 3x3 float64 solve there, so neither the solve nor the extra
+    here against one ring pass with a 3x3 solve there, so neither the solve nor the extra
     launch dominates and both rows are bandwidth on the adjacency.
     """
     if bench_case.kind == "meshlib":

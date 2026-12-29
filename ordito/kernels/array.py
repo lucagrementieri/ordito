@@ -804,7 +804,7 @@ def next_row_entry(
     # stored in, a repeated value once per occurrence. Start from ``(-1, -1)``; an O(row) scan, for
     # rows of a few entries: what makes a ``float`` sum over an unordered CSR row (a vertex-face
     # row filled in atomic arrival order) the same bits run to run
-    # (``smoothing.equal_area_position``, ``remesh.gather_vertex_quadrics``).
+    # (``remesh.gather_vertex_quadrics``).
     best_value = wp.int32(INT32_MAX_CONSTANT)
     best_slot = wp.int32(-1)
     for slot in range(begin, end):
