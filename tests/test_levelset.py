@@ -2167,8 +2167,9 @@ _LEVEL_SETS = {
         ([-1.3, -1.1, -0.2, 1.2, 1.4, 0.25], 0.07, 0.05, -1.0),
         ([-1.5, -1.5, -1.5, 1.5, 1.5, 1.5], 0.15, -0.05, 0.002),
         ([-1.5, -1.5, -0.3, 1.5, 1.5, 0.3], 0.7, 0.0, -1.0),
+        ([-1.5, -1.4, -1.2, 1.5, 1.5, 1.4], 0.7, 0.0, -1.0),
     ],
-    ids=["plain", "clipped", "refined", "coarse"],
+    ids=["plain", "clipped", "refined", "coarse", "lopsided"],
 )
 def test_function_level_set_matches_manifold3d(
     device: str, shape: str, bounds: list[float], edge_length: float, level: float, tolerance: float
@@ -2182,7 +2183,8 @@ def test_function_level_set_matches_manifold3d(
     grid points onto the surface; the two blobs meet in a saddle; the lattice's planes cross each
     other, which leaves opposed triangle pairs to drop, edges of four and more triangles to pair
     and pinched vertices to split; the coarse box is thinner than one edge along ``z``, which still
-    takes one grid interval.
+    takes one grid interval; in the lopsided box several duplicate edges of the lattice meet, and
+    the order they are repaired in shows (index order gives one vertex more).
     """
     sdf, sdf_py = _LEVEL_SETS[shape]
     result_m3 = m3.Manifold.level_set(sdf_py, bounds, edge_length, level, tolerance)

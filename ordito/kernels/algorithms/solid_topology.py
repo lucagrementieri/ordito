@@ -717,6 +717,38 @@ def flag_ingest_defects(
         out_found[0] = 1
 
 
+@wp.kernel
+def fan_order_keys(
+    m: HalfedgeMesh,
+    flagged: wp.array[wp.int32],
+    out_keys: wp.array[wp.uint64],
+    out_flagged: wp.array[wp.int32],
+) -> None:
+    # Where ``DedupeEdges``' serial collection meets each flagged halfedge: the fans by their least
+    # halfedge, and within a fan the order of the walk from it, which comes to it last
+    # (``ForVert``). Pinched vertices are split by now, so a vertex has one fan.
+    i = wp.int32(wp.tid())
+    h = flagged[i]
+    least = h
+    least_step = wp.int32(0)
+    current = h
+    steps = wp.int32(0)
+    limit = m.sizes[0]
+    while steps < limit:
+        steps += 1
+        p = m.pair[current]
+        if p < 0:
+            break
+        current = halfedge_next(p)
+        if current == h:
+            break
+        if current < least:
+            least = current
+            least_step = steps
+    out_keys[i] = (wp.uint64(least) << wp.uint64(32)) | wp.uint64(steps - least_step)
+    out_flagged[i] = h
+
+
 @wp.func
 def hm_is_duplicated(m: HalfedgeMesh, edge: wp.int32) -> wp.bool:
     # ``IsDuplicated``: another halfedge leaving ``edge``'s start also ends at its end.
@@ -741,7 +773,7 @@ def hm_is_duplicated(m: HalfedgeMesh, edge: wp.int32) -> wp.bool:
 
 @wp.kernel
 def dedupe_flagged(m: HalfedgeMesh, flagged: wp.array[wp.int32], count: wp.int32) -> None:
-    # ``DedupeEdges``' serial pass over the flagged edges, in index order. An entry an earlier
+    # ``DedupeEdges``' serial pass over the flagged edges, in the order given. An entry an earlier
     # repair of the pass already resolved is skipped (``IsDuplicated``): the next pass collects
     # again.
     for i in range(count):

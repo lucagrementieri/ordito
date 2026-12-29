@@ -45,6 +45,12 @@ RELATIVE_PRECISION = 2.0**-23
 _SERIAL_DEVICE_BASE = 256
 _SERIAL_DEVICE_HALFEDGES = 128
 
+# Halfedges up to which Manifold's ``DedupeEdges`` repairs the duplicates in the order its serial
+# collection meets them (``kernels/algorithms/solid_topology.fan_order_keys``); past it, in index
+# order, as its parallel collection sorts them. The order decides which copies of a vertex the
+# later repairs see.
+_SORTED_DEDUPE_FROM = 10_000
+
 
 class Solid(NamedTuple):
     """
@@ -805,6 +811,17 @@ def simplify_topology(
             count = flag(kernel_solid_topology.flag_duplicate_edges, [])
             if count == 0:
                 break
+            if count > 1 and known[0] <= _SORTED_DEDUPE_FROM:
+                keys, order = _launch.sort_buffers(count, wp.uint64, device)
+                _launch.launch(
+                    kernel_solid_topology.fan_order_keys,
+                    dim=count,
+                    inputs=[mesh, flagged],
+                    outputs=[keys, order],
+                    device=device,
+                )
+                _launch.radix_sort_pairs(keys, order, count)
+                _launch.copy(flagged, order, count=count)
             serial(kernel_solid_topology.dedupe_flagged, [_HostIn(flagged, count), count], [])
     if cleanup_only:
         return known[0], known[1]

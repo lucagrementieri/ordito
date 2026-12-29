@@ -24,6 +24,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 - `levelset.function_level_set` takes a thirtieth to a fifth of the time on a CUDA device, and half on
   the CPU: nothing of it runs on the host any more. The mesh is the same, vertex for vertex.
+- Fixed the order in which `levelset.function_level_set`, the Booleans and `remesh.simplify` split
+  duplicate edges on meshes of up to 3 333 faces: where several met, the result could differ from
+  Manifold's by a vertex or two.
 - `reconstruction.screened_poisson(method="adaptive")` takes 0.55 to 0.8 of the time on a CUDA device
   at depths 9 and 10, and three quarters of the memory. The surface agrees with the previous one to a
   few ten-thousandths of a cell.
