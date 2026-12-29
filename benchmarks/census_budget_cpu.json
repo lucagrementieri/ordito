@@ -3831,22 +3831,22 @@
  },
  "benchmarks/test_levelset.py::test_function_level_set[ordito-cpu-0.025]": {
   "counts": {
-   "launch": 29,
-   "alloc": 67,
-   "h2h": 10,
-   "readback": 14,
-   "scan": 8,
-   "sort": 4
+   "launch": 18,
+   "alloc": 27,
+   "h2h": 1,
+   "readback": 7,
+   "scan": 3,
+   "sort": 3
   }
  },
  "benchmarks/test_levelset.py::test_function_level_set[ordito-cpu-0.1]": {
   "counts": {
-   "launch": 29,
-   "alloc": 67,
-   "h2h": 10,
-   "readback": 14,
-   "scan": 8,
-   "sort": 4
+   "launch": 18,
+   "alloc": 27,
+   "h2h": 1,
+   "readback": 7,
+   "scan": 3,
+   "sort": 3
   }
  },
  "benchmarks/test_levelset.py::test_marching_cubes[ordito-cpu-128]": {

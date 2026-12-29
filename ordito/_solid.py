@@ -162,59 +162,76 @@ def solid_from_mesh(
     if any(defects):
         # A triangle naming a vertex twice pairs none of its halfedges; Manifold drops it before
         # pairing. Looked for only once the pairing fails, so a clean mesh pays nothing for it.
-        n_faces = faces.size // 3
-        offsets, flags = offsets_buffer(n_faces, device)
-        _launch.launch(
-            kernel_solid.distinct_corner_flags,
-            dim=n_faces,
-            inputs=[faces],
-            outputs=[flags],
-            device=device,
-        )
-        # Host readback: the kept count sizes the compacted faces.
-        n_kept = scan_count(flags)
-        if n_kept != n_faces:
-            kept = _launch.empty(3 * n_kept, dtype=wp.int32, device=device)
-            source = _launch.empty(n_kept, dtype=wp.int32, device=device)
-            _launch.launch(
-                kernel_solid.compact_distinct_faces,
-                dim=n_faces,
-                inputs=[faces, offsets],
-                outputs=[kept, source],
-                device=device,
-            )
-            faces = kept
+        faces, source = distinct_faces(faces)
+        if source is not None:
             if faces.size == 0:
                 return empty_solid(device)
             twins, first_halfedge, defects = _paired_halfedges(widened, faces)
         _require_closed(defects, name)
     if source is None:
-        # Whether the cleanup would change the paired mesh at all: a pinched vertex or a vertex no
-        # face uses (a duplicate edge pairs as a non-manifold one and was refused above).
-        found = _launch.zeros(1, dtype=wp.int32, device=device)
-        outgoing = _launch.zeros(first_halfedge.size, dtype=wp.int32, device=device)
-        _launch.launch(
-            kernel_solid_topology.count_corner_outgoing,
-            dim=faces.size,
-            inputs=[faces],
-            outputs=[outgoing],
-            device=device,
-        )
-        _launch.launch(
-            kernel_solid_topology.flag_ingest_defects,
-            dim=first_halfedge.size,
-            inputs=[twins, first_halfedge, outgoing],
-            outputs=[found],
-            device=device,
-        )
-        # Host readback: whether the cleanup's passes run at all.
-        if int(read_scalar(found, 0)) == 0:
+        # A duplicate edge pairs as a non-manifold one and was refused above.
+        if not _needs_cleanup(faces, twins, first_halfedge):
             lower, upper = positions_box(widened)
             epsilon = RELATIVE_PRECISION * box_scale(lower, upper)
             face_normals, coplanar = _normals_and_coplanar(widened, faces, twins, epsilon)
             paired = (widened, faces, twins, first_halfedge, face_normals, coplanar)
             return _paired_solid(paired, mesh_id, epsilon, epsilon, lower, upper)
     return _cleaned_solid(widened, faces, twins, source, mesh_id)
+
+
+def distinct_faces(
+    faces: wp.array[wp.int32],
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32] | None]:
+    """Return the faces naming three different vertices, and each one's index (``None``: all)."""
+    device = faces.device
+    n_faces = faces.size // 3
+    offsets, flags = offsets_buffer(n_faces, device)
+    _launch.launch(
+        kernel_solid.distinct_corner_flags,
+        dim=n_faces,
+        inputs=[faces],
+        outputs=[flags],
+        device=device,
+    )
+    # Host readback: the kept count sizes the compacted faces.
+    n_kept = scan_count(flags)
+    if n_kept == n_faces:
+        return faces, None
+    kept = _launch.empty(3 * n_kept, dtype=wp.int32, device=device)
+    source = _launch.empty(n_kept, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_solid.compact_distinct_faces,
+        dim=n_faces,
+        inputs=[faces, offsets],
+        outputs=[kept, source],
+        device=device,
+    )
+    return kept, source
+
+
+def _needs_cleanup(
+    faces: wp.array[wp.int32], twins: wp.array[wp.int32], first_halfedge: wp.array[wp.int32]
+) -> bool:
+    """Whether a paired mesh with no duplicate edge has a pinched vertex or one no face uses."""
+    device = faces.device
+    found = _launch.zeros(1, dtype=wp.int32, device=device)
+    outgoing = _launch.zeros(first_halfedge.size, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_solid_topology.count_corner_outgoing,
+        dim=faces.size,
+        inputs=[faces],
+        outputs=[outgoing],
+        device=device,
+    )
+    _launch.launch(
+        kernel_solid_topology.flag_ingest_defects,
+        dim=first_halfedge.size,
+        inputs=[twins, first_halfedge, outgoing],
+        outputs=[found],
+        device=device,
+    )
+    # Host readback: whether the cleanup's passes run at all.
+    return int(read_scalar(found, 0)) != 0
 
 
 def box_scale(lower: tuple[float, float, float], upper: tuple[float, float, float]) -> float:
@@ -1156,36 +1173,6 @@ def _device_value(value: object) -> object:
     return value
 
 
-def launch_on_host(  # cuda only
-    kernel: odt.Kernel,
-    inputs: list[object],
-    outputs: list[object],
-    struct_fields: dict[str, odt.ArrayNd] | None = None,
-) -> None:
-    """
-    Launch a one-thread kernel on the CPU over device arrays: each goes to the host and back.
-
-    The first input may be a struct whose ``struct_fields`` are filled with the host copies.
-    """
-    host = wp.get_device("cpu")
-    moved: list[tuple[odt.ArrayNd, odt.ArrayNd]] = []
-
-    def to_host(value: object) -> object:
-        if isinstance(value, wp.array):
-            copy = _launch.clone(value, device=host)
-            moved.append((value, copy))
-            return copy
-        return value
-
-    for name, array in (struct_fields or {}).items():
-        setattr(inputs[0], name, to_host(array))
-    host_inputs = [to_host(value) for value in inputs]
-    host_outputs = [to_host(value) for value in outputs]
-    _launch.launch(kernel, dim=1, inputs=host_inputs, outputs=host_outputs, device=host)
-    for array, copy in moved:
-        _launch.copy(array, copy)
-
-
 def finish_solid(
     result: HalfedgeMesh,
     sizes: tuple[int, int],
@@ -1258,6 +1245,90 @@ def finish_solid(
         return solid
     # Each sorted face's source: the kept face it was, read through the kept faces' sources.
     return solid._replace(face_source=gather(source, solid.face_source))
+
+
+def mesh_from_level_set(
+    positions: wp.array[wp.vec3d], faces: wp.array[wp.int32]
+) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
+    """
+    Finish a level set's triangles as ``CreateLevelSet`` does, and lay them out as a mesh.
+
+    ``CreateHalfedges`` once its opposed triangle pairs are gone (an edge's k-th backward halfedge
+    paired with its k-th forward one), ``CleanupTopology`` (pinched vertices split, duplicate edges
+    removed), ``RemoveUnreferencedVerts``, then ``SortGeometry`` and ``MeshGL``. A mesh whose every
+    edge has two faces, with no pinched vertex and none unused, goes straight to the sort.
+
+    Raises
+    ------
+    ValueError
+        If an edge has more triangles on one side than on the other.
+    """
+    device = positions.device
+    n_vertices = int(positions.shape[0])
+    pairs, first_halfedge, defects = _paired_halfedges(positions, faces)
+    if any(defects):
+        pairs = _crowded_pairs(faces, n_vertices)
+    if any(defects) or _needs_cleanup(faces, pairs, first_halfedge):
+        n_h = faces.size
+        mesh = halfedge_mesh(n_h // 3, n_vertices, positions, device)
+        _launch.copy(mesh.start, faces, count=n_h)
+        _launch.copy(mesh.pair, pairs, count=n_h)
+        mesh.tri_mesh.zero_()
+        mesh.tri_coplanar.zero_()
+        mesh.tri_normal.zero_()
+        n_h, n_v = simplify_topology(
+            mesh, (n_h, n_vertices), 0, 0.0, 0.0, device, cleanup_only=True
+        )
+        kept = compacted(mesh, _launch.zeros(n_v, dtype=wp.vec3d, device=device), n_h // 3, n_v)
+        if kept is None:
+            return mesh_from_solid(empty_solid(device), device)
+        positions, faces = kept[0], kept[1]
+    lower, upper = positions_box(positions)
+    positions, faces, _, _, _, _, _ = _morton_sorted(positions, faces, lower, upper)
+    vertices = _launch.empty(int(positions.shape[0]), dtype=wp.vec3, device=device)
+    _launch.launch(
+        kernel_solid.narrow_positions,
+        dim=vertices.size,
+        inputs=[positions],
+        outputs=[vertices],
+        device=device,
+    )
+    return vertices, faces
+
+
+def _crowded_pairs(faces: wp.array[wp.int32], n_vertices: int) -> wp.array[wp.int32]:
+    """
+    Pair each edge's k-th backward halfedge with its k-th forward one, however many it has.
+
+    Raises
+    ------
+    ValueError
+        If an edge has more halfedges one way than the other.
+    """
+    device = faces.device
+    n_h = faces.size
+    keys, order = _launch.sort_buffers(n_h, wp.uint64, device)
+    _launch.launch(
+        kernel_solid.directed_edge_keys,
+        dim=n_h,
+        inputs=[faces, n_vertices],
+        outputs=[keys, order],
+        device=device,
+    )
+    _launch.radix_sort_pairs(keys, order, n_h)
+    pairs = _launch.empty(n_h, dtype=wp.int32, device=device)
+    unpaired = _launch.zeros(1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_solid.pair_crowded_halfedges,
+        dim=n_h,
+        inputs=[_launch.view(keys, 0, n_h), order],
+        outputs=[pairs, unpaired],
+        device=device,
+    )
+    # Host readback: an edge left open means there is no solid.
+    if int(read_scalar(unpaired, 0)) != 0:
+        raise ValueError("the level set's triangles do not close: the function is degenerate")
+    return pairs
 
 
 def compacted(

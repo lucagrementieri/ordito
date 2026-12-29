@@ -41,3 +41,21 @@ def blobs_sdf_py(x: float, y: float, z: float) -> float:
     a = (x - 0.4) * (x - 0.4) + y * y + z * z
     b = (x + 0.4) * (x + 0.4) + y * y + z * z
     return 0.3 / a + 0.3 / b - 1.0
+
+
+@wp.func
+def lattice_sdf(p: wp.vec3d) -> wp.float64:
+    # Zero on three families of planes, which meet along lines and in points.
+    value = wp.float64(8.0)
+    for k in range(3):
+        t = p[k] * wp.float64(1.5) + wp.float64(0.1)
+        value = value * (wp.abs(t - wp.floor(t) - wp.float64(0.5)) - wp.float64(0.25))
+    return value
+
+
+def lattice_sdf_py(x: float, y: float, z: float) -> float:
+    value = 8.0
+    for coordinate in (x, y, z):
+        t = coordinate * 1.5 + 0.1
+        value = value * (abs(t - math.floor(t) - 0.5) - 0.25)
+    return value

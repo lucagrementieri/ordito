@@ -55,7 +55,6 @@ from ordito._common import (
     mesh_lattice_signed_distance,
     offsets_buffer,
     point_tree,
-    read_array,
     read_scalar,
     read_values,
     require_same_device,
@@ -63,19 +62,7 @@ from ordito._common import (
     scatter_normal_sums,
     searched_mesh,
 )
-from ordito._solid import (
-    RELATIVE_PRECISION,
-    Solid,
-    box_scale,
-    compacted,
-    empty_solid,
-    halfedge_mesh,
-    launch_on_host,
-    mesh_from_solid,
-    positions_box,
-    simplify_topology,
-    solid_from_positions,
-)
+from ordito._solid import distinct_faces, mesh_from_level_set
 from ordito.kernels import array as kernel_array
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import levelset as kernel_levelset
@@ -1706,7 +1693,7 @@ def function_level_set(
         raise ValueError(f"edge_length must be positive and finite, got {edge_length}")
     # The bounds of nothing (every lower coordinate infinite, every upper one minus infinite).
     if box == [math.inf] * 3 + [-math.inf] * 3:
-        return mesh_from_solid(empty_solid(device), device)
+        return _empty_mesh(device)
     if len(box) != 6 or not all(math.isfinite(x) for x in box):
         raise ValueError("bounds must be six finite values: lower corner, then upper corner")
     if any(box[3 + k] < box[k] for k in range(3)):
@@ -1718,7 +1705,7 @@ def function_level_set(
         raise ValueError("the grid is too large: raise edge_length or shrink bounds")
     # A flat box holds no volume, so no surface; any other axis keeps both of its ends.
     if min(dim) == 0.0:
-        return mesh_from_solid(empty_solid(device), device)
+        return _empty_mesh(device)
     size = tuple(max(int(x), 2) for x in size_d)
     spacing = tuple(dim[k] / float(size[k] - 1) for k in range(3))
     pw = tuple(_ceil_log2(n + 2 + 1) for n in size)
@@ -1732,8 +1719,15 @@ def function_level_set(
         _level_set_encode((size[0] + 2, size[1] + 2, size[2] + 2, 1), pw),
         _level_set_encode((size[0], size[1], size[2], 1), pw),
     )
-    solid = _solid_level_set(sdf, grid, float(level), float(tolerance), device)
-    return mesh_from_solid(solid, device)
+    return _level_set_mesh(sdf, grid, float(level), float(tolerance), device)
+
+
+def _empty_mesh(device: wp.Device) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
+    """Return a mesh of no vertices and no faces."""
+    return (
+        _launch.empty(0, dtype=wp.vec3, device=device),
+        _launch.empty(0, dtype=wp.int32, device=device),
+    )
 
 
 class _LevelSetGrid(NamedTuple):
@@ -1757,14 +1751,14 @@ def _level_set_encode(p: tuple[int, int, int, int], pw: tuple[int, ...]) -> int:
     return p[3] | p[2] << 1 | p[1] << (1 + pw[2]) | p[0] << (1 + pw[2] + pw[1])
 
 
-def _solid_level_set(
+def _level_set_mesh(
     sdf: Callable[[wp.vec3d], wp.float64],
     grid: _LevelSetGrid,
     level: float,
     tolerance: float,
     device: wp.Device,
-) -> Solid:
-    """``CreateLevelSet``: sample, find the near-surface points, build, then finish the solid."""
+) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
+    """``CreateLevelSet``: sample, find the near-surface points, triangulate, then finish."""
     voxels_kernel, near_kernel, edge_kernel = (
         cast(odt.Kernel, k) for k in kernel_levelset.level_set_kernels(sdf)
     )
@@ -1782,84 +1776,41 @@ def _solid_level_set(
         device=device,
     )
     m = grid.n_points
-    keep_offsets, keep = offsets_buffer(m, device)
-    moved_dense = _launch.empty(m, dtype=wp.int32, device=device)
-    moved_pos_dense = _launch.empty(m, dtype=wp.vec3d, device=device)
-    mask = _launch.empty(m, dtype=wp.int32, device=device)
+    offsets, keep = offsets_buffer(m, device)
+    moved_pos = _launch.empty(m, dtype=wp.vec3d, device=device)
+    masks = _launch.empty(m, dtype=wp.int32, device=device)
     _launch.launch(
         near_kernel,
         dim=m,
         inputs=[voxels, origin, spacing, size, pw, level, tol],
-        outputs=[keep, moved_dense, moved_pos_dense, mask],
+        outputs=[keep, moved_pos, masks],
         device=device,
     )
     n_entries = scan_count(keep)
     if n_entries == 0:
-        return empty_solid(device)
-    entry_keys = _launch.empty(n_entries, dtype=wp.uint64, device=device)
-    moved_offsets, moved_flags = offsets_buffer(n_entries, device)
-    edge_verts = _launch.empty(7 * n_entries, dtype=wp.int32, device=device)
+        return _empty_mesh(device)
+    entry_keys = _launch.empty(n_entries, dtype=wp.int32, device=device)
+    vert_offsets, vert_counts = offsets_buffer(n_entries, device)
     _launch.launch(
         kernel_levelset.level_set_entries,
         dim=m,
-        inputs=[keep_offsets, moved_dense, mask],
-        outputs=[entry_keys, moved_flags, edge_verts],
+        inputs=[offsets, masks, pw],
+        outputs=[entry_keys, vert_counts],
         device=device,
     )
-    n_moved = scan_count(moved_flags)
-    entry_moved = _launch.empty(n_entries, dtype=wp.int32, device=device)
-    entry_distance = _launch.empty(n_entries, dtype=wp.float64, device=device)
-    moved_positions = _launch.empty(max(n_moved, 1), dtype=wp.vec3d, device=device)
-    moved_keys = _launch.empty(max(n_moved, 1), dtype=wp.uint64, device=device)
-    _launch.launch(
-        kernel_levelset.level_set_number_moved,
-        dim=n_entries,
-        inputs=[moved_offsets, entry_keys, voxels, pw, moved_pos_dense],
-        outputs=[entry_moved, entry_distance, edge_verts, moved_positions, moved_keys],
-        device=device,
-    )
-    table_size = _level_set_table_size(grid, n_entries, moved_offsets, moved_positions)
-    keys = _launch.full(table_size, 0xFFFFFFFFFFFFFFFF, dtype=wp.uint64, device=device)
-    slot_entry = _launch.full(table_size, -1, dtype=wp.int32, device=device)
-    # The table is filled in one thread in index order, as Manifold's serial loop fills it.
-    insert_inputs: list[object] = [entry_keys, n_entries, table_size]
-    if device.is_cpu:
-        _launch.launch(
-            kernel_levelset.level_set_insert,
-            dim=1,
-            inputs=insert_inputs,
-            outputs=[keys, slot_entry],
-            device=device,
-        )
-    else:
-        launch_on_host(kernel_levelset.level_set_insert, insert_inputs, [keys, slot_entry])
-    vert_offsets, vert_counts = offsets_buffer(table_size, device)
-    _launch.launch(
-        kernel_levelset.level_set_count_verts,
-        dim=table_size,
-        inputs=[voxels, keys, slot_entry, entry_keys, entry_distance, entry_moved, pw],
-        outputs=[vert_counts],
-        device=device,
-    )
-    n_edge = scan_count(vert_counts)
-    n_vertices = n_moved + n_edge
-    positions = _launch.empty(max(n_vertices, 1), dtype=wp.vec3d, device=device)
-    vertex_keys = _launch.empty(max(n_vertices, 1), dtype=wp.uint64, device=device)
-    if n_moved > 0:
-        _launch.copy(positions, moved_positions, count=n_moved)
-        _launch.copy(vertex_keys, moved_keys, count=n_moved)
+    n_vertices = scan_count(vert_counts)
+    positions = _launch.empty(n_vertices, dtype=wp.vec3d, device=device)
+    edge_verts = _launch.empty(7 * n_entries, dtype=wp.int32, device=device)
     _launch.launch(
         edge_kernel,
-        dim=table_size,
+        dim=n_entries,
         inputs=[
             voxels,
-            keys,
-            slot_entry,
+            offsets,
+            masks,
+            moved_pos,
             entry_keys,
-            entry_distance,
-            entry_moved,
             vert_offsets,
-            n_moved,
             origin,
             spacing,
             size,
@@ -1867,178 +1818,38 @@ def _solid_level_set(
             level,
             tol,
         ],
-        outputs=[edge_verts, positions, vertex_keys],
+        outputs=[edge_verts, positions],
         device=device,
     )
-    tri_offsets, tri_counts = offsets_buffer(table_size, device)
-    scratch_tris = _launch.empty(1, dtype=wp.vec3i, device=device)
-    table = [keys, slot_entry, entry_keys, entry_distance, edge_verts, pw]
+    # The triangles in rows by their least vertex: counted a slot late, so that the scanned counts
+    # are the rows' starts, which the writing pass advances to their ends.
+    rows, row_counts = offsets_buffer(n_vertices, device)
+    entries: list[object] = [voxels, offsets, entry_keys, edge_verts, pw, rows]
     _launch.launch(
-        kernel_levelset.level_set_count_tris,
-        dim=table_size,
-        inputs=[*table, scratch_tris],
-        outputs=[tri_counts],
+        kernel_levelset.level_set_tris,
+        dim=n_entries,
+        inputs=[*entries, _launch.empty(0, dtype=wp.vec3i, device=device)],
         device=device,
     )
-    n_tris = scan_count(tri_counts)
+    n_tris = scan_count(row_counts)
     if n_tris == 0:
-        return empty_solid(device)
+        return _empty_mesh(device)
     tris = _launch.empty(n_tris, dtype=wp.vec3i, device=device)
     _launch.launch(
-        kernel_levelset.level_set_write_tris,
-        dim=table_size,
-        inputs=[*table, tri_offsets],
-        outputs=[tris],
+        kernel_levelset.level_set_tris, dim=n_entries, inputs=[*entries, tris], device=device
+    )
+    faces = _launch.empty(3 * n_tris, dtype=wp.int32, device=device)
+    dropped = _launch.zeros(1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_levelset.level_set_order_tris,
+        dim=n_tris,
+        inputs=[rows, tris],
+        outputs=[faces, dropped],
         device=device,
     )
-    return _level_set_solid(
-        _launch.view(positions, 0, n_vertices),
-        _launch.view(vertex_keys, 0, n_vertices),
-        tris,
-        device,
-    )
-
-
-def _level_set_table_size(
-    grid: _LevelSetGrid,
-    n_entries: int,
-    moved_offsets: wp.array[wp.int32],
-    moved_positions: wp.array[wp.vec3d],
-) -> int:
-    """
-    Return the hash table's size once Manifold's serial loop stops overflowing it.
-
-    It starts from the voxel count, and each overflow (the loop stops inserting once more than
-    half the slots are full) rescales it by how far through the grid the last snapped vertex
-    then was, or doubles it.
-    """
-    dense = 2 * grid.max_index
-    sparse = int(10 * math.sqrt(float(grid.max_index)))
-    requested = max(1, min(dense, sparse))
-    size = 1 << _ceil_log2(requested)
-    while 2 * n_entries > size:
-        cut = size // 2 + 1
-        # Host readback: the snapped vertices among the points inserted before the overflow.
-        n_moved = int(read_values(moved_offsets, cut, 1)[0])
-        ratio = math.inf
-        if n_moved > 0:
-            last = read_values(moved_positions, n_moved - 1, 1)[0]
-            cell = tuple(int((float(last[k]) - grid.origin[k]) / grid.spacing[k]) for k in range(3))
-            last_index = _level_set_encode((cell[0], cell[1], cell[2], 1), grid.pw)
-            ratio = grid.max_index / last_index if last_index > 0 else math.inf
-        requested = requested * 2 if ratio > 1000 else int(requested * ratio)
-        size = 1 << _ceil_log2(requested)
-    return size
-
-
-def _level_set_solid(
-    positions: wp.array[wp.vec3d],
-    vertex_keys: wp.array[wp.uint64],
-    tris: wp.array[wp.vec3i],
-    device: wp.Device,
-) -> Solid:
-    """
-    Finish the level set's triangles as ``CreateLevelSet`` does.
-
-    The vertices sorted by their keys (grid point, then edge) and the triangles, each turned to
-    start at its least vertex, sorted by their vertices, so that the order follows from the
-    grid alone; then ``CreateHalfedges`` (opposed triangle pairs dropped, each edge's k-th
-    backward halfedge paired with its k-th forward one), ``CleanupTopology`` (pinched vertices
-    split, duplicate edges removed), ``RemoveUnreferencedVerts``, then the shape layout.
-    """
-    # Host readback: the keys' sort and the pairing (a sort of the halfedges' edges) run on the
-    # host; the keys are distinct, so no sort needs to be stable.
-    new_to_old = np.argsort(read_array(vertex_keys)).astype(np.int32)
-    old_to_new = np.empty_like(new_to_old)
-    old_to_new[new_to_old] = np.arange(len(new_to_old), dtype=np.int32)
-    positions = cast(
-        wp.array[wp.vec3d],
-        od.array.gather(positions, _launch.array(new_to_old, dtype=wp.int32, device=device)),
-    )
-    renumbered = old_to_new[read_array(tris).reshape(-1, 3)].astype(np.int64)
-    first = np.argmin(renumbered, axis=1)
-    rows = np.arange(len(renumbered))[:, None]
-    turned = renumbered[rows, (first[:, None] + np.arange(3)) % 3]
-    ordered = turned[np.lexsort((turned[:, 2], turned[:, 1], turned[:, 0]))]
-    tris_np = _without_opposed_triangles(ordered)
-    n_tris = len(tris_np)
-    starts = tris_np.reshape(-1)
-    ends = tris_np[:, [1, 2, 0]].reshape(-1)
-    low = np.minimum(starts, ends)
-    high = np.maximum(starts, ends)
-    halfedges = np.arange(3 * n_tris)
-    forward = starts < ends
-    # Each side's halfedges by edge, then by index: one key a halfedge, its edge above its
-    # index, sorted as values (no key repeats, so no sort needs to be stable).
-    span = int(high.max(initial=0)) + 1
-    if span * span * 3 * n_tris < 2**62:
-        keys = (low * span + high) * (3 * n_tris) + halfedges
-        backward_h = np.sort(keys[~forward]) % (3 * n_tris)
-        forward_h = np.sort(keys[forward]) % (3 * n_tris)
-    else:
-        edge_keys = low * span + high
-        backward_h = halfedges[~forward][np.argsort(edge_keys[~forward], kind="stable")]
-        forward_h = halfedges[forward][np.argsort(edge_keys[forward], kind="stable")]
-    if len(backward_h) != len(forward_h) or not (
-        np.array_equal(low[backward_h], low[forward_h])
-        and np.array_equal(high[backward_h], high[forward_h])
-    ):
-        raise ValueError("the level set's triangles do not close: the function is degenerate")
-    pair = np.empty(3 * n_tris, dtype=np.int32)
-    pair[backward_h] = forward_h
-    pair[forward_h] = backward_h
-    n_vertices = int(positions.shape[0])
-    mesh = halfedge_mesh(n_tris, n_vertices, positions, device)
-    _launch.copy(mesh.start, _launch.array(starts.astype(np.int32), dtype=wp.int32, device=device))
-    _launch.copy(mesh.pair, _launch.array(pair, dtype=wp.int32, device=device))
-    mesh.tri_mesh.zero_()
-    mesh.tri_coplanar.zero_()
-    mesh.tri_normal.zero_()
-    n_h, n_v = simplify_topology(
-        mesh, (3 * n_tris, n_vertices), 0, 0.0, 0.0, device, cleanup_only=True
-    )
-    kept = compacted(mesh, _launch.zeros(n_v, dtype=wp.vec3d, device=device), n_h // 3, n_v)
-    if kept is None:
-        return empty_solid(device)
-    kept_positions, faces = kept[0], kept[1]
-    lower, upper = positions_box(kept_positions)
-    # A level set's precision is Manifold's default relative one (``CalculateBBox``).
-    epsilon = RELATIVE_PRECISION * box_scale(lower, upper)
-    return solid_from_positions(
-        kept_positions, faces, 0, epsilon, epsilon, lower, upper, "level set", sort_first=True
-    )
-
-
-def _without_opposed_triangles(triangles: np.ndarray) -> np.ndarray:
-    """Return the triangles less each pair over the same vertices wound opposite ways."""
-    ordered = np.sort(triangles, axis=1)
-    n = int(triangles.max()) + 1 if triangles.size else 1
-    if n < 2**21:
-        keys = (ordered[:, 0] * n + ordered[:, 1]) * n + ordered[:, 2]
-    else:
-        keys = np.unique(ordered, axis=0, return_inverse=True)[1].reshape(-1)
-    # Most level sets have no opposed pair: a sort of the bare keys finds the repeats, and only
-    # then do the windings and the stable order of the triangles behind them matter.
-    by_value = np.sort(keys)
-    if not (by_value[1:] == by_value[:-1]).any():
-        return triangles
-    # A triangle's winding against its sorted corners: an even rotation of them or not.
-    even = (
-        (triangles == ordered).all(axis=1)
-        | (triangles == np.roll(ordered, 1, axis=1)).all(axis=1)
-        | (triangles == np.roll(ordered, 2, axis=1)).all(axis=1)
-    )
-    order = np.argsort(keys, kind="stable")
-    sorted_keys = keys[order]
-    repeated = np.flatnonzero(sorted_keys[1:] == sorted_keys[:-1])
-    keep = np.ones(len(triangles), dtype=bool)
-    for key in np.unique(sorted_keys[repeated]):
-        members = np.sort(
-            order[np.searchsorted(sorted_keys, key) : np.searchsorted(sorted_keys, key, "right")]
-        )
-        positive = members[even[members]]
-        negative = members[~even[members]]
-        pairs = min(len(positive), len(negative))
-        keep[positive[:pairs]] = False
-        keep[negative[:pairs]] = False
-    return triangles[keep]
+    # Host readback: whether an opposed pair of triangles was dropped decides on the compaction.
+    if int(read_scalar(dropped, 0)) != 0:
+        faces, _ = distinct_faces(faces)
+        if faces.size == 0:
+            return _empty_mesh(device)
+    return mesh_from_level_set(positions, faces)

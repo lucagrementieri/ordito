@@ -15,7 +15,6 @@ from ordito.kernels.array import (
     nth_bit_position,
     point_curve_code,
     ravel_index,
-    splitmix64_finalize,
     store_counted_ballot_bit,
     unravel_index,
     walk_item,
@@ -1670,13 +1669,15 @@ def shell_mesh(
 #
 # Grid points are ``(x, y, z, w)``: ``w = 1`` the cube corners, ``w = 0`` the centres half a cell
 # back. Each point owns seven of its fourteen edges (``level_set_neighbor`` 0-6, the rest their
-# opposites). The near-surface points go into Manifold's linear-probing hash table in index order
-# (one thread, as ``canParallel = false`` inserts them), and the edge vertices and triangles are
-# numbered in the table's slot order. Manifold 4 then sorts the vertices by a key (the point's
-# index, then the edge's, 7 for a snapped point) and the triangles by their vertices, so the
-# output follows from the grid alone; ``levelset._level_set_solid`` sorts them so on the host.
+# opposites). Manifold keeps the near-surface points in a hash table filled by one thread, then
+# sorts the vertices by a key (the point's index, then the edge's) and the triangles by their
+# vertices, so its output follows from the grid alone. Here a point's entry is read off the scan
+# that kept it (``level_set_entry``), the vertices are numbered in the keys' order to begin with,
+# and the triangles are sorted a least vertex at a time (``level_set_order_tris``). Against the
+# table, the sorts and the pairing on the host: 0.03-0.2x on CUDA, 0.45-0.6x on the CPU.
 
-LEVEL_SET_OPEN = wp.uint64(0xFFFFFFFFFFFFFFFF)
+# The bit of a point's mask past its seven owned edges': it is snapped onto the surface.
+LEVEL_SET_MOVED = wp.int32(1 << 7)
 
 
 LEVEL_SET_KS = wp.float64(0.25)
@@ -1858,103 +1859,23 @@ def level_set_same_side(a: wp.float64, b: wp.float64) -> wp.bool:
     return (a > wp.float64(0.0)) == (b > wp.float64(0.0))
 
 
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def level_set_insert(
-    keys_in: wp.array[wp.uint64],
-    n_entries: wp.int32,
-    size: wp.int32,
-    out_keys: wp.array[wp.uint64],
-    out_slot_entry: wp.array[wp.int32],
-) -> None:
-    # The table as Manifold's serial ``Insert`` loop leaves it: each key in order into its hashed
-    # slot or the next open one. One thread.
-    mask = wp.uint64(size - 1)
-    for e in range(n_entries):
-        key = keys_in[e]
-        slot = wp.int32(splitmix64_finalize(key) & mask)
-        while out_keys[slot] != LEVEL_SET_OPEN:
-            slot = (slot + 1) & (size - 1)
-        out_keys[slot] = key
-        out_slot_entry[slot] = e
+@wp.func
+def level_set_entry(offsets: wp.array[wp.int32], key: wp.uint64) -> wp.int32:
+    # The entry of the grid point under ``key`` in the scan ``offsets`` of the kept points, or -1
+    # for one not kept or outside the grid (a negative coordinate's key is past every point's).
+    if key >= wp.uint64(offsets.shape[0] - 1):
+        return -1
+    idx = wp.int32(key)
+    e = offsets[idx]
+    return wp.where(offsets[idx + 1] != e, e, -1)
 
 
 @wp.func
-def level_set_lookup(
-    keys: wp.array[wp.uint64], slot_entry: wp.array[wp.int32], key: wp.uint64
-) -> wp.int32:
-    # ``operator[]``: the entry under ``key``, or -1 (the empty slot's default ``GridVert``).
-    size = keys.shape[0]
-    slot = wp.int32(splitmix64_finalize(key) & wp.uint64(size - 1))
-    while True:
-        k = keys[slot]
-        if k == key:
-            return slot_entry[slot]
-        if k == LEVEL_SET_OPEN:
-            return -1
-        slot = (slot + 1) & (size - 1)
-    return -1
-
-
-@wp.func
-def level_set_edge_target(
-    voxels: wp.array[wp.float64],
-    keys: wp.array[wp.uint64],
-    slot_entry: wp.array[wp.int32],
-    entry_distance: wp.array[wp.float64],
-    entry_moved: wp.array[wp.int32],
-    g: wp.vec4i,
-    i: wp.int32,
-    pw: wp.vec3i,
-    distance: wp.float64,
-) -> wp.vec2i:
-    # ``ComputeVerts`` for one owned edge: ``(0, _)`` for no vertex, ``(1, moved vertex)`` for the
-    # neighbour's snapped one, ``(2, _)`` for a new vertex on the edge.
-    n = level_set_neighbor(g, i)
-    e = level_set_lookup(keys, slot_entry, level_set_encode(n, pw))
-    val = wp.float64(0.0)
-    if e >= 0:
-        val = entry_distance[e]
-    else:
-        val = level_set_voxel(voxels, n, pw)
-    if level_set_same_side(val, distance):
-        return wp.vec2i(0, 0)
-    if e >= 0 and entry_moved[e] >= 0:
-        return wp.vec2i(1, entry_moved[e])
-    return wp.vec2i(2, 0)
-
-
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def level_set_count_verts(
-    voxels: wp.array[wp.float64],
-    keys: wp.array[wp.uint64],
-    slot_entry: wp.array[wp.int32],
-    entry_keys: wp.array[wp.uint64],
-    entry_distance: wp.array[wp.float64],
-    entry_moved: wp.array[wp.int32],
-    pw: wp.vec3i,
-    out_counts: wp.array[wp.int32],
-) -> None:
-    # Each slot's new edge vertices, numbered in slot order after the snapped ones.
-    slot = wp.int32(wp.tid())
-    e = slot_entry[slot]
-    count = wp.int32(0)
-    if e >= 0 and entry_moved[e] < 0:
-        g = level_set_decode(entry_keys[e], pw)
-        for i in range(7):
-            target = level_set_edge_target(
-                voxels, keys, slot_entry, entry_distance, entry_moved, g, i, pw, entry_distance[e]
-            )
-            if target[0] == 2:
-                count += 1
-    out_counts[slot] = count
-
-
-@wp.func
-def level_set_inside(entry_distance: wp.array[wp.float64], e: wp.int32) -> wp.int32:
-    # ``GridVert::Inside``: a missing point's NaN distance counts as outside.
-    if e >= 0 and entry_distance[e] > wp.float64(0.0):
-        return 1
-    return -1
+def level_set_snapped(masks: wp.array[wp.int32], key: wp.uint64) -> wp.bool:
+    # Whether the point under ``key`` is one of the grid's, snapped onto the surface.
+    if key >= wp.uint64(masks.shape[0]):
+        return False
+    return masks[wp.int32(key)] & LEVEL_SET_MOVED != 0
 
 
 @wp.func
@@ -1966,11 +1887,10 @@ def level_set_edge(edge_verts: wp.array[wp.int32], e: wp.int32, i: wp.int32) -> 
 
 @wp.func
 def level_set_neighbor_inside(
-    entry_distance: wp.array[wp.float64], edge_verts: wp.array[wp.int32], e: wp.int32, i: wp.int32
+    inside: wp.int32, edge_verts: wp.array[wp.int32], e: wp.int32, i: wp.int32
 ) -> wp.int32:
-    return level_set_inside(entry_distance, e) * wp.where(
-        level_set_edge(edge_verts, e, i) == -1, 1, -1
-    )
+    # ``GridVert::NeighborInside`` of an entry whose own side is ``inside`` (1 or -1).
+    return inside * wp.where(edge_verts[7 * e + i] == -1, 1, -1)
 
 
 @wp.func
@@ -2027,15 +1947,14 @@ def level_set_tet_tris(
     tet: wp.vec4i,
     edges_a: wp.vec3i,
     edges_b: wp.vec3i,
+    rows: wp.array[wp.int32],
     out_tris: wp.array[wp.vec3i],
-    write: wp.int32,
-    at: wp.int32,
-) -> wp.int32:
+) -> None:
     # ``CreateTris``: up to two triangles over the tetrahedron's six edge vertices (``edges_a``
-    # then ``edges_b``), skipping a degenerate one; returns how many, written from ``at``.
+    # then ``edges_b``), skipping a degenerate one, each turned to start at its least vertex.
+    # Counted into ``rows[least + 1]``, or, given ``out_tris``, written at the row's cursor.
     i = wp.where(tet[0] > 0, 1, 0) + wp.where(tet[1] > 0, 2, 0)
     i = i + wp.where(tet[2] > 0, 4, 0) + wp.where(tet[3] > 0, 8, 0)
-    n = wp.int32(0)
     for table in range(2):
         tri = tet_tri(table, i)
         if tri[0] >= 0:
@@ -2044,47 +1963,46 @@ def level_set_tet_tris(
                 j = tri[c]
                 v[c] = wp.where(j < 3, edges_a[j % 3], edges_b[j % 3])
             if v[0] != v[1] and v[1] != v[2] and v[2] != v[0]:
-                if write != 0:
-                    out_tris[at + n] = v
-                n += 1
-    return n
+                least = wp.min(v)
+                if out_tris.shape[0] == 0:
+                    wp.atomic_add(rows, least + 1, 1)
+                else:
+                    if v[1] == least:
+                        v = wp.vec3i(v[1], v[2], v[0])
+                    elif v[2] == least:
+                        v = wp.vec3i(v[2], v[0], v[1])
+                    out_tris[wp.atomic_add(rows, least, 1)] = v
 
 
-@wp.func
-def level_set_slot_tris(
-    keys: wp.array[wp.uint64],
-    slot_entry: wp.array[wp.int32],
-    entry_keys: wp.array[wp.uint64],
-    entry_distance: wp.array[wp.float64],
+@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
+def level_set_tris(
+    voxels: wp.array[wp.float64],
+    offsets: wp.array[wp.int32],
+    entry_keys: wp.array[wp.int32],
     edge_verts: wp.array[wp.int32],
     pw: wp.vec3i,
-    slot: wp.int32,
+    rows: wp.array[wp.int32],
     out_tris: wp.array[wp.vec3i],
-    write: wp.int32,
-    at: wp.int32,
-) -> wp.int32:
-    # ``BuildTris`` for one slot: the six tetrahedra around its point's (1, 1, 1) edge.
-    b = slot_entry[slot]
-    if b < 0:
-        return 0
-    base = level_set_decode(entry_keys[b], pw)
+) -> None:
+    # ``BuildTris`` for one entry: the six tetrahedra around its point's (1, 1, 1) edge. Launched
+    # twice: with an empty ``out_tris`` it counts each vertex's triangles (those it is the least
+    # vertex of) into ``rows`` a slot late, and with the scanned ``rows`` it writes them there,
+    # advancing each row's start to its end.
+    b = wp.int32(wp.tid())
+    base = level_set_decode(wp.uint64(entry_keys[b]), pw)
+    inside = wp.where(level_set_voxel(voxels, base, pw) > wp.float64(0.0), 1, -1)
     lead = base
     if lead[3] == 0:
         lead[3] = 1
     else:
         lead = lead + wp.vec4i(1, 1, 1, 1)
         lead[3] = 0
-    tet = wp.vec4i(
-        level_set_neighbor_inside(entry_distance, edge_verts, b, 0),
-        level_set_inside(entry_distance, b),
-        -2,
-        -2,
-    )
+    tet = wp.vec4i(level_set_neighbor_inside(inside, edge_verts, b, 0), inside, -2, -2)
     this_index = base
     this_index[0] = this_index[0] + 1
-    this_vert = level_set_lookup(keys, slot_entry, level_set_encode(this_index, pw))
-    tet[2] = level_set_neighbor_inside(entry_distance, edge_verts, b, 1)
-    n = wp.int32(0)
+    this_vert = level_set_entry(offsets, level_set_encode(this_index, pw))
+    tet[2] = level_set_neighbor_inside(inside, edge_verts, b, 1)
+    e0 = edge_verts[7 * b]
     for i in range(3):
         prev = (i + 2) % 3
         nxt = (i + 1) % 3
@@ -2092,130 +2010,95 @@ def level_set_slot_tris(
         this_index[prev] = this_index[prev] - 1
         next_vert = wp.int32(-1)
         if this_index[prev] >= 0:
-            next_vert = level_set_lookup(keys, slot_entry, level_set_encode(this_index, pw))
-        tet[3] = level_set_neighbor_inside(entry_distance, edge_verts, b, prev + 4)
-        e0 = level_set_edge(edge_verts, b, 0)
+            next_vert = level_set_entry(offsets, level_set_encode(this_index, pw))
+        tet[3] = level_set_neighbor_inside(inside, edge_verts, b, prev + 4)
         e3 = level_set_edge(edge_verts, next_vert, prev + 1)
-        e5 = level_set_edge(edge_verts, b, prev + 4)
+        e5 = edge_verts[7 * b + prev + 4]
         edges1_a = wp.vec3i(
-            e0, level_set_edge(edge_verts, b, i + 1), level_set_edge(edge_verts, next_vert, nxt + 4)
+            e0, edge_verts[7 * b + i + 1], level_set_edge(edge_verts, next_vert, nxt + 4)
         )
         edges1_b = wp.vec3i(e3, level_set_edge(edge_verts, this_vert, i + 4), e5)
         this_vert = next_vert
-        n += level_set_tet_tris(tet, edges1_a, edges1_b, out_tris, write, at + n)
+        level_set_tet_tris(tet, edges1_a, edges1_b, rows, out_tris)
         this_index = base
         this_index[nxt] = this_index[nxt] + 1
-        next_vert = level_set_lookup(keys, slot_entry, level_set_encode(this_index, pw))
+        next_vert = level_set_entry(offsets, level_set_encode(this_index, pw))
         tet[2] = tet[3]
-        tet[3] = level_set_neighbor_inside(entry_distance, edge_verts, b, nxt + 1)
+        tet[3] = level_set_neighbor_inside(inside, edge_verts, b, nxt + 1)
         edges2_a = wp.vec3i(e0, e5, level_set_edge(edge_verts, this_vert, i + 4))
         edges2_b = wp.vec3i(
-            level_set_edge(edge_verts, next_vert, nxt + 4),
-            e3,
-            level_set_edge(edge_verts, b, nxt + 1),
+            level_set_edge(edge_verts, next_vert, nxt + 4), e3, edge_verts[7 * b + nxt + 1]
         )
         this_vert = next_vert
-        n += level_set_tet_tris(tet, edges2_a, edges2_b, out_tris, write, at + n)
+        level_set_tet_tris(tet, edges2_a, edges2_b, rows, out_tris)
         tet[2] = tet[3]
-    return n
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def level_set_count_tris(
-    keys: wp.array[wp.uint64],
-    slot_entry: wp.array[wp.int32],
-    entry_keys: wp.array[wp.uint64],
-    entry_distance: wp.array[wp.float64],
-    edge_verts: wp.array[wp.int32],
-    pw: wp.vec3i,
-    out_tris: wp.array[wp.vec3i],
-    out_counts: wp.array[wp.int32],
+def level_set_order_tris(
+    row_ends: wp.array[wp.int32],
+    tris: wp.array[wp.vec3i],
+    out_faces: wp.array[wp.int32],
+    out_dropped: wp.array[wp.int32],
 ) -> None:
-    slot = wp.int32(wp.tid())
-    out_counts[slot] = level_set_slot_tris(
-        keys, slot_entry, entry_keys, entry_distance, edge_verts, pw, slot, out_tris, 0, 0
-    )
-
-
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def level_set_write_tris(
-    keys: wp.array[wp.uint64],
-    slot_entry: wp.array[wp.int32],
-    entry_keys: wp.array[wp.uint64],
-    entry_distance: wp.array[wp.float64],
-    edge_verts: wp.array[wp.int32],
-    pw: wp.vec3i,
-    offsets: wp.array[wp.int32],
-    out_tris: wp.array[wp.vec3i],
-) -> None:
-    slot = wp.int32(wp.tid())
-    level_set_slot_tris(
-        keys,
-        slot_entry,
-        entry_keys,
-        entry_distance,
-        edge_verts,
-        pw,
-        slot,
-        out_tris,
-        1,
-        offsets[slot],
-    )
+    # The triangles in the order of their vertices: each one's rank among those sharing its least
+    # vertex, whose row ``level_set_tris`` filled in arrival order. ``CreateHalfedges`` first drops
+    # opposed pairs, triangles over the same vertices wound opposite ways: the k-th copy of one
+    # goes where the other winding has more than k. Such a triangle is written as its least
+    # vertex three times, for the caller to compact away.
+    t = wp.int32(wp.tid())
+    tri = tris[t]
+    start = wp.int32(0)
+    if tri[0] > 0:
+        start = row_ends[tri[0] - 1]
+    rank = wp.int32(0)
+    copies = wp.int32(0)
+    opposed = wp.int32(0)
+    for s in range(start, row_ends[tri[0]]):
+        other = tris[s]
+        if other[1] == tri[1] and other[2] == tri[2]:
+            if s < t:
+                copies += 1
+        elif other[1] < tri[1] or (other[1] == tri[1] and other[2] < tri[2]):
+            rank += 1
+        if other[1] == tri[2] and other[2] == tri[1]:
+            opposed += 1
+    at = 3 * (start + rank + copies)
+    if copies < opposed:
+        tri = wp.vec3i(tri[0], tri[0], tri[0])
+        out_dropped[0] = 1
+    for c in range(3):
+        out_faces[at + c] = tri[c]
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
 def level_set_entries(
     offsets: wp.array[wp.int32],
-    moved_flag: wp.array[wp.int32],
-    mask: wp.array[wp.int32],
-    out_keys: wp.array[wp.uint64],
-    out_moved: wp.array[wp.int32],
-    out_edge_verts: wp.array[wp.int32],
+    masks: wp.array[wp.int32],
+    pw: wp.vec3i,
+    out_keys: wp.array[wp.int32],
+    out_counts: wp.array[wp.int32],
 ) -> None:
-    # The kept points in index order (those whose scanned flag steps ``offsets``): key, snapped
-    # flag (numbered by the caller's scan), and their crossing edges marked -2.
+    # The kept points in index order (those whose scanned flag steps ``offsets``): each one's index
+    # and how many vertices it makes, one if it is snapped and otherwise one a crossing edge whose
+    # far end is not. Scanned, the counts number the vertices by point, then edge.
     idx = wp.int32(wp.tid())
     e = offsets[idx]
     if offsets[idx + 1] == e:
         return
-    out_keys[e] = wp.uint64(idx)
-    out_moved[e] = moved_flag[idx]
-    for i in range(7):
-        out_edge_verts[7 * e + i] = wp.where((mask[idx] >> i) & 1 != 0, -2, -1)
-
-
-@wp.kernel(enable_backward=False, module="unique", module_options={"fuse_fp": False})
-def level_set_number_moved(
-    moved_offsets: wp.array[wp.int32],
-    entry_keys: wp.array[wp.uint64],
-    voxels: wp.array[wp.float64],
-    pw: wp.vec3i,
-    moved_pos_dense: wp.array[wp.vec3d],
-    out_moved: wp.array[wp.int32],
-    out_distance: wp.array[wp.float64],
-    out_edge_verts: wp.array[wp.int32],
-    out_positions: wp.array[wp.vec3d],
-    out_vertex_keys: wp.array[wp.uint64],
-) -> None:
-    # Snapped points' vertex numbers (``NearSurface``'s serial counter) and sort keys (the
-    # point's index, then 7 past its seven edges), their crossing edges set to that vertex and
-    # the rest cleared; every entry's distance from the voxels.
-    e = wp.int32(wp.tid())
-    key = entry_keys[e]
-    g = level_set_decode(key, pw)
-    out_distance[e] = level_set_voxel(voxels, g, pw)
-    moved = wp.int32(-1)
-    if moved_offsets[e + 1] != moved_offsets[e]:
-        moved = moved_offsets[e]
-        out_positions[moved] = moved_pos_dense[wp.int32(key)]
-        out_vertex_keys[moved] = key * wp.uint64(8) + wp.uint64(7)
-    out_moved[e] = moved
-    for i in range(7):
-        v = out_edge_verts[7 * e + i]
-        if moved >= 0 and v == -2:
-            out_edge_verts[7 * e + i] = moved
-        else:
-            out_edge_verts[7 * e + i] = -1
+    out_keys[e] = idx
+    mask = masks[idx]
+    count = wp.int32(0)
+    if mask & LEVEL_SET_MOVED != 0:
+        count = 1
+    else:
+        g = level_set_decode(wp.uint64(idx), pw)
+        for i in range(7):
+            if (mask >> i) & 1 != 0:
+                key = level_set_encode(level_set_neighbor(g, i), pw)
+                if not level_set_snapped(masks, key):
+                    count += 1
+    out_counts[e] = count
 
 
 _LEVEL_SET_KERNELS: dict[object, tuple[object, object, object]] = {}
@@ -2255,17 +2138,16 @@ def level_set_kernels(sdf: object) -> tuple[object, object, object]:
         level: wp.float64,
         tol: wp.float64,
         out_keep: wp.array[wp.int32],
-        out_moved: wp.array[wp.int32],
         out_moved_pos: wp.array[wp.vec3d],
-        out_mask: wp.array[wp.int32],
+        out_masks: wp.array[wp.int32],
     ) -> None:
-        # ``NearSurface``: whether the point has a crossing edge, and whether it snaps onto the
-        # surface (taking every crossing edge's vertex) within a quarter cell.
+        # ``NearSurface``: whether the point has a crossing edge (their bits in its mask), and
+        # whether it snaps onto the surface (``LEVEL_SET_MOVED``; it then takes every crossing
+        # edge's vertex) within a quarter cell.
         idx = wp.int32(wp.tid())
         g = level_set_decode(wp.uint64(idx), pw)
         out_keep[idx] = 0
-        out_moved[idx] = 0
-        out_mask[idx] = 0
+        out_masks[idx] = 0
         if g[0] > grid[0] or g[1] > grid[1] or g[2] > grid[2]:
             return
         distance = level_set_voxel(voxels, g, pw)
@@ -2306,21 +2188,19 @@ def level_set_kernels(sdf: object) -> tuple[object, object, object]:
                 and wp.abs(d[1]) < LEVEL_SET_KS * spacing[1]
                 and wp.abs(d[2]) < LEVEL_SET_KS * spacing[2]
             ):
-                out_moved[idx] = 1
+                mask = mask | LEVEL_SET_MOVED
                 out_moved_pos[idx] = level_set_bound(pos, origin, spacing, grid)
                 keep = 1
         out_keep[idx] = keep
-        out_mask[idx] = mask
+        out_masks[idx] = mask
 
     def edge_verts(
         voxels: wp.array[wp.float64],
-        keys: wp.array[wp.uint64],
-        slot_entry: wp.array[wp.int32],
-        entry_keys: wp.array[wp.uint64],
-        entry_distance: wp.array[wp.float64],
-        entry_moved: wp.array[wp.int32],
         offsets: wp.array[wp.int32],
-        n_moved: wp.int32,
+        masks: wp.array[wp.int32],
+        moved_pos: wp.array[wp.vec3d],
+        entry_keys: wp.array[wp.int32],
+        vert_offsets: wp.array[wp.int32],
         origin: wp.vec3d,
         spacing: wp.vec3d,
         grid: wp.vec3i,
@@ -2329,41 +2209,42 @@ def level_set_kernels(sdf: object) -> tuple[object, object, object]:
         tol: wp.float64,
         out_edge_verts: wp.array[wp.int32],
         out_positions: wp.array[wp.vec3d],
-        out_vertex_keys: wp.array[wp.uint64],
     ) -> None:
-        # ``ComputeVerts``: each unsnapped point's crossing edges take the neighbour's snapped
-        # vertex or a new one on the surface, numbered in slot order, its sort key the point's
-        # index then the edge's.
-        slot = wp.int32(wp.tid())
-        e = slot_entry[slot]
-        if e < 0 or entry_moved[e] >= 0:
-            return
-        g = level_set_decode(entry_keys[e], pw)
-        distance = entry_distance[e]
+        # ``ComputeVerts``: a snapped point's vertex, which its crossing edges all take; another
+        # point's crossing edges take their far end's snapped vertex or a new one on the surface.
+        # The edges that do not cross hold -1.
+        e = wp.int32(wp.tid())
+        idx = entry_keys[e]
+        mask = masks[idx]
+        at = vert_offsets[e]
+        moved = mask & LEVEL_SET_MOVED != 0
+        if moved:
+            out_positions[at] = moved_pos[idx]
+        g = level_set_decode(wp.uint64(idx), pw)
+        distance = level_set_voxel(voxels, g, pw)
         position = level_set_position(g, origin, spacing)
-        at = n_moved + offsets[slot]
         for i in range(7):
-            target = level_set_edge_target(
-                voxels, keys, slot_entry, entry_distance, entry_moved, g, i, pw, distance
-            )
-            if target[0] == 1:
-                out_edge_verts[7 * e + i] = target[1]
-            elif target[0] == 2:
-                n = level_set_neighbor(g, i)
-                e2 = level_set_lookup(keys, slot_entry, level_set_encode(n, pw))
-                val = wp.float64(0.0)
-                if e2 >= 0:
-                    val = entry_distance[e2]
-                else:
-                    val = level_set_voxel(voxels, n, pw)
-                pos = level_set_find_surface(
-                    position, distance, level_set_position(n, origin, spacing), val, tol, level, sdf
-                )
-                out_positions[at] = level_set_bound(pos, origin, spacing, grid)
-                edge = wp.int32(i)
-                out_vertex_keys[at] = entry_keys[e] * wp.uint64(8) + wp.uint64(edge)
-                out_edge_verts[7 * e + i] = at
-                at += 1
+            vert = wp.int32(-1)
+            if (mask >> i) & 1 != 0:
+                vert = at
+                if not moved:
+                    n = level_set_neighbor(g, i)
+                    key = level_set_encode(n, pw)
+                    if level_set_snapped(masks, key):
+                        vert = vert_offsets[offsets[wp.int32(key)]]
+                    else:
+                        pos = level_set_find_surface(
+                            position,
+                            distance,
+                            level_set_position(n, origin, spacing),
+                            level_set_voxel(voxels, n, pw),
+                            tol,
+                            level,
+                            sdf,
+                        )
+                        out_positions[at] = level_set_bound(pos, origin, spacing, grid)
+                        at += 1
+            out_edge_verts[7 * e + i] = vert
 
     options = {"fuse_fp": False}
     built = tuple(

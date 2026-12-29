@@ -18,7 +18,8 @@ and from Manifold's own unfused arithmetic.
 import warp as wp
 
 from ordito.kernels.algorithms.portable_trigonometry import portable_acos
-from ordito.kernels.halfedge import halfedge_next
+from ordito.kernels.array import binary_search_index_left
+from ordito.kernels.halfedge import halfedge_endpoints, halfedge_next
 from ordito.kernels.reduce import block_chunk, block_max, block_min
 from ordito.kernels.triangles import corner_triple, write_corner_triple
 
@@ -166,6 +167,42 @@ def compact_distinct_faces(
     a, b, c = corner_triple(faces, f)
     write_corner_triple(out_faces, r, a, b, c)
     out_source[r] = f
+
+
+@wp.kernel
+def directed_edge_keys(
+    faces: wp.array[wp.int32],
+    n_vertices: wp.int32,
+    out_keys: wp.array[wp.uint64],
+    out_order: wp.array[wp.int32],
+) -> None:
+    # Each halfedge's undirected edge above the way it runs along it (1 for backward).
+    h = wp.int32(wp.tid())
+    a, b = halfedge_endpoints(faces, h)
+    edge = wp.uint64(wp.min(a, b)) * wp.uint64(n_vertices) + wp.uint64(wp.max(a, b))
+    out_keys[h] = wp.uint64(2) * edge + wp.where(a < b, wp.uint64(0), wp.uint64(1))
+    out_order[h] = h
+
+
+@wp.kernel
+def pair_crowded_halfedges(
+    sorted_keys: wp.array[wp.uint64],
+    order: wp.array[wp.int32],
+    out_pairs: wp.array[wp.int32],
+    out_unpaired: wp.array[wp.int32],
+) -> None:
+    # ``CreateHalfedges``' pairing on edges of any number of faces: the k-th halfedge one way, in
+    # index order (the sort is stable), with the k-th the other way.
+    s = wp.int32(wp.tid())
+    key = sorted_keys[s]
+    opposite = key ^ wp.uint64(1)
+    first = binary_search_index_left(sorted_keys, key)
+    p = binary_search_index_left(sorted_keys, opposite) + s - first
+    if p >= sorted_keys.shape[0] or sorted_keys[p] != opposite:
+        out_unpaired[0] = 1
+        out_pairs[order[s]] = -1
+        return
+    out_pairs[order[s]] = order[p]
 
 
 @wp.kernel

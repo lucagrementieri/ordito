@@ -4192,26 +4192,24 @@
  },
  "benchmarks/test_levelset.py::test_function_level_set[ordito-cuda-0.025]": {
   "counts": {
-   "launch": 32,
-   "alloc": 70,
-   "memset": 19,
-   "d2d": 5,
-   "h2d": 8,
-   "d2h": 17,
-   "scan": 9,
-   "sort": 3
+   "launch": 20,
+   "alloc": 28,
+   "memset": 9,
+   "h2d": 1,
+   "d2h": 7,
+   "scan": 4,
+   "sort": 2
   }
  },
  "benchmarks/test_levelset.py::test_function_level_set[ordito-cuda-0.1]": {
   "counts": {
-   "launch": 32,
-   "alloc": 70,
-   "memset": 19,
-   "d2d": 5,
-   "h2d": 8,
-   "d2h": 17,
-   "scan": 9,
-   "sort": 3
+   "launch": 20,
+   "alloc": 28,
+   "memset": 9,
+   "h2d": 1,
+   "d2h": 7,
+   "scan": 4,
+   "sort": 2
   }
  },
  "benchmarks/test_levelset.py::test_marching_cubes[ordito-cuda-128]": {

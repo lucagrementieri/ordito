@@ -2154,6 +2154,7 @@ _LEVEL_SETS = {
     "torus": (level_set_functions.torus_sdf, level_set_functions.torus_sdf_py),
     "cube": (level_set_functions.cube_sdf, level_set_functions.cube_sdf_py),
     "blobs": (level_set_functions.blobs_sdf, level_set_functions.blobs_sdf_py),
+    "lattice": (level_set_functions.lattice_sdf, level_set_functions.lattice_sdf_py),
 }
 
 
@@ -2178,8 +2179,9 @@ def test_function_level_set_matches_manifold3d(
     Class A. The function is a ``@wp.func`` here and its Python twin there, written to round the
     same (``sqrt``, ``abs``, ``max``, arithmetic). A box clipping the surface caps it; a level
     offsets it; a tolerance refines each vertex by root finding. The cube's flat faces snap whole
-    grid points onto the surface; the two blobs meet in a saddle; the fine grid overflows
-    Manifold's first hash table; the coarse box is thinner than one edge along ``z``, which still
+    grid points onto the surface; the two blobs meet in a saddle; the lattice's planes cross each
+    other, which leaves opposed triangle pairs to drop, edges of four and more triangles to pair
+    and pinched vertices to split; the coarse box is thinner than one edge along ``z``, which still
     takes one grid interval.
     """
     sdf, sdf_py = _LEVEL_SETS[shape]
