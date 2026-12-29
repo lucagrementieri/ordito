@@ -7,6 +7,7 @@ from ordito.kernels.array import (
     OverloadTable,
     declare_lazy_kernels,
     declare_map_signatures,
+    device_is_cpu,
     map_probe,
     pack_edge_key,
     pack_triangle_key,
@@ -180,9 +181,17 @@ EDGE_KEY_SLOTS_PER_VERTEX = 8
 # Radix an edge-key table packs against when the caller knows no vertex count: every ``int32``
 # index fits, and the stored key stays below ``2**62``, leaving ``EDGE_KEY_ARRIVAL``'s two bits.
 EDGE_KEY_RADIX_UNBOUNDED = 1 << 31
-# One arrival in the two top bits of a stored edge key (``count_edge_key``).
+# One arrival in the two top bits of a stored edge key (``edge_arrival``).
 EDGE_KEY_ARRIVAL = wp.uint64(1 << 62)
 EDGE_KEY_BITS = wp.uint64((1 << 62) - 1)
+# The grouped form of the set (``grouped_edge_arrival``), told by this in place of the slots a
+# vertex: a vertex owns one 16-byte group of four 32-bit slots, an edge's being its higher end plus
+# one under two bits of arrivals, and an edge its lower end's group has no room for goes to a
+# hashed run of 64-bit keys after them, over at most so many probes.
+EDGE_KEY_GROUPED = -1
+EDGE_KEY_GROUP_ARRIVAL = wp.uint32(1 << 30)
+EDGE_KEY_GROUP_BITS = wp.uint32((1 << 30) - 1)
+EDGE_KEY_SPILL_PROBES = 64
 
 
 def edge_key_table_shape(n_faces: int, n_vertices: int | None) -> tuple[int, int, int]:
@@ -204,6 +213,17 @@ def edge_key_table_shape(n_faces: int, n_vertices: int | None) -> tuple[int, int
         per *= 2
     capacity = max(per * n_vertices, 4 * n_faces)
     return per, capacity, (1 << (capacity.bit_length() - 1)) - 1
+
+
+def edge_key_group_shape(n_faces: int, n_vertices: int) -> tuple[int, int, int]:
+    """
+    ``edge_key_table_shape`` of the grouped form: ``n_vertices`` groups, the spill and a flag slot.
+
+    The global mask is the spill's: a power of two of slots, at least a face in two, which a
+    manifold mesh's spilled edges fill to a third even with its vertices in no order.
+    """
+    spill = 1 << max(n_faces // 2 - 1, 1).bit_length()
+    return EDGE_KEY_GROUPED, 2 * n_vertices + spill + 1, spill - 1
 
 
 @wp.func
@@ -271,7 +291,88 @@ def edge_key_slot(
 
 
 @wp.func
-def insert_face_edge_keys(
+def grouped_edge_arrival(
+    table: wp.array[wp.uint64],
+    i: wp.int32,
+    j: wp.int32,
+    n_vertices: wp.uint64,
+    spill_mask: wp.int32,
+    counted: wp.bool,
+) -> wp.int32:
+    # ``edge_arrival`` in the grouped form (``edge_key_group_shape``), for ``n_vertices`` below
+    # ``2**30``. A group is read in one load and only ever fills, so an edge that found it full goes
+    # to the spill at every arrival, and a slot read empty too early is settled by its claim. An
+    # edge with no room in the spill either raises the table's last slot: the pass is void. On
+    # ``lucy`` a third of the 64-bit form's time, whose slots are 900 MB there against 360; within
+    # the cache the two are at par.
+    lo = wp.min(i, j)
+    hi = wp.max(i, j)
+    n = wp.int32(n_vertices)
+    if lo >= 0 and hi < n:
+        slots = wp.array(ptr=table.ptr, shape=(4 * n,), dtype=wp.uint32)
+        groups = wp.array(ptr=table.ptr, shape=(n,), dtype=wp.vec4ui)
+        word = wp.uint32(hi + 1)
+        group = groups[lo]
+        for c in range(4):
+            current = group[c]
+            if current == wp.uint32(0):
+                claim = wp.where(counted, word | EDGE_KEY_GROUP_ARRIVAL, word)
+                current = wp.atomic_cas(slots, 4 * lo + c, wp.uint32(0), claim)
+                if current == wp.uint32(0):
+                    return 0
+            if current & EDGE_KEY_GROUP_BITS == word:
+                if not counted:
+                    return 1
+                before = wp.atomic_add(slots, 4 * lo + c, EDGE_KEY_GROUP_ARRIVAL)
+                return wp.int32(before >> wp.uint32(30))
+    stored = pack_edge_key(i, j, n_vertices) + wp.uint64(1)
+    h = hash_slot(wp.int64(stored), spill_mask)
+    for _ in range(EDGE_KEY_SPILL_PROBES):
+        slot = 2 * n + h
+        key = table[slot]
+        if key == wp.uint64(0):
+            key_claim = wp.where(counted, stored | EDGE_KEY_ARRIVAL, stored)
+            key = wp.atomic_cas(table, slot, wp.uint64(0), key_claim)
+            if key == wp.uint64(0):
+                return 0
+        if key & EDGE_KEY_BITS == stored:
+            if not counted:
+                return 1
+            arrivals = wp.atomic_add(table, slot, EDGE_KEY_ARRIVAL)
+            return wp.int32(arrivals >> wp.uint64(62))
+        h = (h + 1) & spill_mask
+    table[table.shape[0] - 1] = wp.uint64(1)
+    return 1
+
+
+@wp.func
+def edge_arrival(
+    table: wp.array[wp.uint64],
+    i: wp.int32,
+    j: wp.int32,
+    base: wp.uint64,
+    per: wp.int32,
+    global_mask: wp.int32,
+    counted: wp.bool,
+) -> wp.int32:
+    # 0 for the call that puts the undirected edge ``(i, j)`` into the zeroed set of either form
+    # (``_common.edge_set_pass``) and more for the later ones: 1 and, ``counted``, the arrivals
+    # before this one in two bits (1, 2, 3 and then 0 again, the bits wrapping), so that a third
+    # arrival -- a third face on the edge -- reads 2 whatever follows it. No count table beside the
+    # keys and no pass over the slots. Only a CUDA device's sets are grouped.
+    if device_is_cpu() == 0 and per == EDGE_KEY_GROUPED:
+        return grouped_edge_arrival(table, i, j, base, global_mask, counted)
+    claim = wp.where(counted, EDGE_KEY_ARRIVAL, wp.uint64(0))
+    slot, claimed = edge_key_slot(table, i, j, base, per, global_mask, claim)
+    if claimed != 0:
+        return 0
+    if not counted:
+        return 1
+    return wp.int32(wp.atomic_add(table, slot, EDGE_KEY_ARRIVAL) >> wp.uint64(62))
+
+
+@wp.func
+def face_edge_arrivals(
     table: wp.array[wp.uint64],
     i0: wp.int32,
     i1: wp.int32,
@@ -279,34 +380,21 @@ def insert_face_edge_keys(
     base: wp.uint64,
     per: wp.int32,
     global_mask: wp.int32,
-) -> wp.int32:
-    # How many of a face's three edges this call put into the set first: summed over every face,
-    # the unique edge count, with no table to compact (``measures.euler_characteristic``,
-    # ``edges.unique_edge_count``).
-    _s0, new0 = edge_key_slot(table, i0, i1, base, per, global_mask, wp.uint64(0))
-    _s1, new1 = edge_key_slot(table, i1, i2, base, per, global_mask, wp.uint64(0))
-    _s2, new2 = edge_key_slot(table, i2, i0, base, per, global_mask, wp.uint64(0))
-    return new0 + new1 + new2
+    counted: wp.bool,
+) -> wp.vec3i:
+    # ``edge_arrival`` of a face's three edges, each from one corner to the next. The zeros summed
+    # over every face are the unique edge count, with no table to compact.
+    first = edge_arrival(table, i0, i1, base, per, global_mask, counted)
+    second = edge_arrival(table, i1, i2, base, per, global_mask, counted)
+    third = edge_arrival(table, i2, i0, base, per, global_mask, counted)
+    return wp.vec3i(first, second, third)
 
 
 @wp.func
-def count_edge_key(
-    table: wp.array[wp.uint64],
-    i: wp.int32,
-    j: wp.int32,
-    base: wp.uint64,
-    per: wp.int32,
-    global_mask: wp.int32,
-) -> wp.int32:
-    # The edge's arrivals before this one, counted in the stored key's two top bits
-    # (``EDGE_KEY_ARRIVAL``): 0 for the claiming call, then 1, 2 and 3 (and 0 again past four,
-    # the bits wrapping): so a third arrival -- a third face on the edge -- reads 2 whatever
-    # follows it. No count table beside the keys and no pass over the slots.
-    slot, claimed = edge_key_slot(table, i, j, base, per, global_mask, EDGE_KEY_ARRIVAL)
-    if claimed != 0:
-        return 0
-    previous = wp.atomic_add(table, slot, EDGE_KEY_ARRIVAL)
-    return wp.int32(previous >> wp.uint64(62))
+def count_equal(values: wp.vec3i, value: wp.int32) -> wp.int32:
+    # How many of the three components equal ``value``.
+    equal = wp.where(values[0] == value, 1, 0) + wp.where(values[1] == value, 1, 0)
+    return equal + wp.where(values[2] == value, 1, 0)
 
 
 # ---------------------------------------------------------------------------

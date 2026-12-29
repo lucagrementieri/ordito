@@ -13,7 +13,7 @@ from ordito.kernels.algorithms.connected_components import (
     parity_root_word,
 )
 from ordito.kernels.array import declare_block_dims
-from ordito.kernels.grouping import count_edge_key
+from ordito.kernels.grouping import count_equal, face_edge_arrivals
 from ordito.kernels.halfedge import (
     halfedge_destination,
     halfedge_endpoints,
@@ -199,7 +199,7 @@ def edge_share_violations(
     """
     ``is_edge_manifold``'s one pass: every corner's edge counted into a zeroed edge-key set.
 
-    ``out_flags[0]`` counts the third arrivals on an edge (``grouping.count_edge_key`` reads 2:
+    ``out_flags[0]`` counts the third arrivals on an edge (``grouping.edge_arrival`` reads 2:
     some edge has three faces or more), ``out_flags[1]`` the faces with a corner outside
     ``[0, bound)``, and ``out_flags[2]`` the first arrivals, the unique edges, so with boundary
     edges disallowed the wrapper tests ``2 * unique == 3 * n_faces`` (no edge above two faces and
@@ -213,19 +213,14 @@ def edge_share_violations(
     for k in range(lane, count, wp.block_dim()):
         f = offset + k
         i0, i1, i2 = corner_triple(faces, f)
-        before0 = count_edge_key(table, i0, i1, base, per, global_mask)
-        before1 = count_edge_key(table, i1, i2, base, per, global_mask)
-        before2 = count_edge_key(table, i2, i0, base, per, global_mask)
-        third = wp.where(before0 == 2, 1, 0) + wp.where(before1 == 2, 1, 0)
-        third += wp.where(before2 == 2, 1, 0)
-        first = wp.where(before0 == 0, 1, 0) + wp.where(before1 == 0, 1, 0)
-        first += wp.where(before2 == 0, 1, 0)
+        arrivals = face_edge_arrivals(table, i0, i1, i2, base, per, global_mask, True)
         out_of_range = wp.int32(0)
         for c in range(3):
             v = faces[3 * f + c]
             if v < 0 or v >= bound:
                 out_of_range = 1
-        local += wp.vec3i(third, out_of_range, first)
+        third = count_equal(arrivals, 2)
+        local += wp.vec3i(third, out_of_range, count_equal(arrivals, 0))
     commit_block_sum(lane, local, out_flags, 0)
 
 

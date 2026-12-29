@@ -31,9 +31,8 @@ import warp as wp
 
 import ordito as od
 from ordito import _launch
-from ordito._common import read_scalar, read_values, require_same_device
+from ordito._common import edge_set_pass, read_scalar, read_values, require_same_device
 from ordito.constants import TILE_1D
-from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import measures as kernel_measures
 from ordito.kernels import reduce as kernel_reduce
 
@@ -372,24 +371,23 @@ def euler_characteristic(faces: wp.array[wp.int32], *, n_vertices: int | None = 
         n_vertices = od.array.index_bound(faces, require_non_negative=True)
     elif n_vertices <= 0:
         raise ValueError(f"n_vertices must be positive, got {n_vertices}")
-    device = faces.device
     # Both counts come out of one pass that sets each vertex's mark and inserts each edge into an
     # open-addressing set, counting first arrivals: no sort, no run scan and no edge table. The
     # set, the marks and the two counts share one zeroed allocation (the table's ``uint64`` slots,
     # the marks and counts its ``int32`` tail).
-    per, capacity, global_mask = kernel_grouping.edge_key_table_shape(n_faces, n_vertices)
-    buffer = _launch.zeros(capacity + (n_vertices + 3) // 2, dtype=wp.uint64, device=device)
-    table = _launch.view(buffer, 0, capacity)
-    tail = _launch.view_as(_launch.view(buffer, capacity, buffer.size), wp.int32)
-    marks = _launch.view(tail, 0, n_vertices)
-    counts = _launch.view(tail, n_vertices, n_vertices + 2)
-    width, blocks = kernel_reduce.spanned_blocks_1d(n_faces, device)
-    _launch.launch_tiled(
+    bound = n_vertices
+
+    def marks_and_counts(tail: wp.array[wp.uint64]) -> list[wp.array[wp.int32]]:
+        words = _launch.view_as(tail, wp.int32)
+        return [_launch.view(words, 0, bound), _launch.view(words, bound, bound + 2)]
+
+    _marks, counts = edge_set_pass(
         kernel_measures.referenced_vertex_and_unique_edge_counts,
-        dim=[blocks],
-        inputs=[faces, wp.uint64(n_vertices), per, global_mask, width, table, marks, counts],
-        block_dim=TILE_1D,
-        device=device,
+        faces,
+        n_vertices,
+        [],
+        (n_vertices + 3) // 2,
+        marks_and_counts,
     )
     # The two counts are the answer.
     n_referenced, n_edges = read_values(counts, 0, 2)

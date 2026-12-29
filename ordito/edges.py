@@ -27,13 +27,16 @@ from ordito._common import (
     bucket_unique_edges,
     checked_index_bound,
     edge_key_vertex_bound,
+    edge_set_pass,
     index_extrema,
     nonnegative_index_bound,
     read_scalar,
     read_values,
     require_same_device,
+    sum_unique_edge_lengths,
 )
 from ordito.array import arange_repeat
+from ordito.config import is_deterministic
 from ordito.constants import INDEX_RADIX_PAIR, INT32_MAX, TILE_1D
 from ordito.kernels import adjacency as kernel_adjacency
 from ordito.kernels import edges as kernel_edges
@@ -341,7 +344,6 @@ def unique_edge_count(
         return 0
     if n_vertices is not None and n_vertices <= 0:
         raise ValueError(f"n_vertices must be positive, got {n_vertices}")
-    device = faces.device
     # One pass putting every corner's edge into an open-addressing set, each counted by the face
     # that puts it there first: no sort and no run scan. A vertex count homes each edge among its
     # lower vertex's slots (a given one is also the range checked; with none, a large mesh reads
@@ -349,22 +351,17 @@ def unique_edge_count(
     # bound given only a negative index is a range error. The two counts sit after the table in
     # its zeroed allocation: the range code, then the edge count.
     table_vertices = edge_key_vertex_bound(faces, n_faces, n_vertices)
-    per, capacity, global_mask = kernel_grouping.edge_key_table_shape(n_faces, table_vertices)
-    base = kernel_grouping.EDGE_KEY_RADIX_UNBOUNDED if table_vertices is None else table_vertices
     if n_vertices is not None:
         bound = n_vertices if validate else 0
     else:
         bound = INT32_MAX if validate else 0
-    buffer = _launch.zeros(capacity + 1, dtype=wp.uint64, device=device)
-    table = _launch.view(buffer, 0, capacity)
-    counts = _launch.view_as(_launch.view(buffer, capacity, capacity + 1), wp.int32)
-    width, blocks = kernel_reduce.spanned_blocks_1d(n_faces, device)
-    _launch.launch_tiled(
+    (counts,) = edge_set_pass(
         kernel_edges.unique_edge_count,
-        dim=[blocks],
-        inputs=[faces, wp.uint64(base), per, global_mask, width, bound, table, counts],
-        block_dim=TILE_1D,
-        device=device,
+        faces,
+        table_vertices,
+        [bound],
+        1,
+        lambda tail: [_launch.view_as(tail, wp.int32)],
     )
     # The count is the answer; the range code rides in the same copy.
     code, n_edges = read_values(counts, 0, 2)
@@ -1098,10 +1095,15 @@ def mean_unique_edge_length(
     n_faces = faces.size // 3
     if n_faces == 0:
         return 0.0
-    # The unique edges are the sorted corner keys' run starts, so their lengths and count fold
-    # straight off the sort into per-block ``(sum, count, range flag)`` partials: no emitted edge
-    # table, no length buffer, and one readback carrying the total, the count and the validation.
     n_vertices = vertices.size
+    if n_vertices > 0 and not is_deterministic():
+        total, count, code = sum_unique_edge_lengths(vertices, faces)
+        if validate:
+            _raise_on_range_code(int(code), n_vertices)
+        return float(total) / float(count)
+    # In a fixed order, the unique edges are the sorted corner keys' run starts, so their lengths
+    # and count fold straight off the sort into per-block ``(sum, count, range flag)`` partials: no
+    # emitted edge table, no length buffer, and one readback carrying all three.
     n = 3 * n_faces
     radix = _launch.key_radix(n_vertices)
     keys, order = _sorted_face_edge_keys(faces, n_faces, radix, n_vertices)

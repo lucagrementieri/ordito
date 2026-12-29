@@ -13,6 +13,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     edge_key_vertex_bound,
+    edge_set_pass,
     linear_tree,
     read_scalar,
     read_values,
@@ -22,7 +23,6 @@ from ordito._common import (
 from ordito.adjacency import _shared_edge_pairs  # pyright: ignore[reportPrivateUsage]
 from ordito.config import is_deterministic
 from ordito.constants import TILE_1D
-from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import intersection as kernel_intersections
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import validation as kernel_validation
@@ -136,19 +136,14 @@ def is_edge_manifold(
     # negative index is checked. The three flags sit after the table in its zeroed allocation and
     # come back in one read: third arrivals, faces out of range, unique edges.
     table_vertices = edge_key_vertex_bound(faces, n_faces, n_vertices)
-    per, capacity, global_mask = kernel_grouping.edge_key_table_shape(n_faces, table_vertices)
-    base = kernel_grouping.EDGE_KEY_RADIX_UNBOUNDED if table_vertices is None else table_vertices
     bound = odt.dtype_max(wp.int32) if n_vertices is None else n_vertices
-    buffer = _launch.zeros(capacity + 2, dtype=wp.uint64, device=device)
-    table = _launch.view(buffer, 0, capacity)
-    flags = _launch.view_as(_launch.view(buffer, capacity, capacity + 2), wp.int32)
-    width, blocks = kernel_reduce.spanned_blocks_1d(n_faces, device)
-    _launch.launch_tiled(
+    (flags,) = edge_set_pass(
         kernel_validation.edge_share_violations,
-        dim=[blocks],
-        inputs=[faces, wp.uint64(base), per, global_mask, width, bound, table, flags],
-        block_dim=TILE_1D,
-        device=device,
+        faces,
+        table_vertices,
+        [bound],
+        2,
+        lambda tail: [_launch.view_as(tail, wp.int32)],
     )
     # One readback for the three counts.
     third_arrivals, out_of_range, n_edges = read_values(flags, 0, 3)

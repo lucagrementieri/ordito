@@ -34,6 +34,7 @@ from ordito import _launch
 from ordito.config import is_deterministic
 from ordito.constants import ITEMS_PER_SLICE_CPU, ITEMS_PER_SLICE_CUDA, TILE_1D
 from ordito.kernels import array as kernel_array
+from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels.algorithms import box_runs as kernel_box_runs
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
@@ -853,6 +854,85 @@ def edge_key_vertex_bound(
     # Read back: past the cache a key homed by its hash is a random DRAM atomic, and the bound
     # that homes it by vertex sizes the table on the host.
     return index_extrema(faces)[1] + 1
+
+
+# Face count from which a CUDA device's edge-key set takes its grouped form
+# (``kernels/grouping.grouped_edge_arrival``) for a mesh of no more vertices than faces.
+_EDGE_KEY_GROUPS_FROM_FACES = 1 << 21
+
+
+def edge_set_pass(
+    kernel: odt.Kernel,
+    faces: wp.array[wp.int32],
+    n_vertices: int | None,
+    inputs: Sequence[object],
+    n_tail: int,
+    outputs: Callable[[wp.array[wp.uint64]], list[wp.array[Any]]],
+) -> list[wp.array[Any]]:
+    """
+    Run ``kernel`` over ``faces`` with an empty edge-key set, and return its output arrays.
+
+    The set (``kernels/grouping.edge_arrival``) meets every undirected edge with no sort, each
+    homed by its ends given a vertex count (``edge_key_vertex_bound``). ``kernel`` is launched over
+    ``reduce.spanned_blocks_1d`` blocks and takes the faces, the set's radix, slots a vertex and
+    global mask, the faces a block owns, ``inputs``, the set and the arrays ``outputs`` makes of
+    ``n_tail`` zeroed 8-byte slots, which share the set's allocation.
+    """
+    device = faces.device
+    n_faces = faces.size // 3
+    base = kernel_grouping.EDGE_KEY_RADIX_UNBOUNDED if n_vertices is None else n_vertices
+    grouped = (
+        n_vertices is not None
+        and n_faces >= _EDGE_KEY_GROUPS_FROM_FACES
+        and n_vertices <= min(n_faces, (1 << 30) - 2)
+        and wp.get_device(device).is_cuda
+    )
+    width, blocks = kernel_reduce.spanned_blocks_1d(n_faces, device)
+    while True:
+        if grouped:
+            assert n_vertices is not None
+            per, capacity, mask = kernel_grouping.edge_key_group_shape(n_faces, n_vertices)
+        else:
+            per, capacity, mask = kernel_grouping.edge_key_table_shape(n_faces, n_vertices)
+        buffer = _launch.zeros(capacity + n_tail, dtype=wp.uint64, device=device)
+        table = _launch.view(buffer, 0, capacity)
+        results = outputs(_launch.view(buffer, capacity, capacity + n_tail))
+        _launch.launch_tiled(
+            kernel,
+            dim=[blocks],
+            inputs=[faces, wp.uint64(base), per, mask, width, *inputs, table, *results],
+            block_dim=TILE_1D,
+            device=device,
+        )
+        # Readback: whether some edge had no room, as where a few vertices own most of the edges.
+        if not grouped or not read_scalar(table):
+            return results
+        grouped = False
+        del buffer, table, results
+
+
+def sum_unique_edge_lengths(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], target: float | None = None
+) -> tuple[float, float, int]:
+    """
+    ``(sum, count, code)`` of the distinct edges' lengths in one pass, summed in arrival order.
+
+    With a ``target`` the sum is of the lengths' squared differences from it. ``code`` is the worst
+    ``kernels/edges.face_index_range_code``, whose faces are left out.
+    """
+    from ordito.kernels import edges as kernel_edges
+
+    (totals,) = edge_set_pass(
+        kernel_edges.unique_edge_length_sum,
+        faces,
+        vertices.size,
+        [vertices, target is not None, target or 0.0],
+        3,
+        lambda tail: [_launch.view_as(tail, wp.float64)],
+    )
+    # Readback: the totals are the callers' host answer.
+    total, count, code = read_values(totals, 0, 3)
+    return total, count, int(code)
 
 
 def checked_index_bound(

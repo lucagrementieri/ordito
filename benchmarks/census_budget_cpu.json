@@ -1762,10 +1762,9 @@
  },
  "benchmarks/test_edges.py::test_mean_unique_edge_length[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "readback": 1,
-   "sort": 1
+   "launch": 1,
+   "alloc": 1,
+   "readback": 1
   }
  },
  "benchmarks/test_edges.py::test_unique_edge_count[sphere_small-ordito-cpu]": {
@@ -1801,11 +1800,9 @@
  },
  "benchmarks/test_energies.py::test_edge_length_loss[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 3,
-   "readback": 2,
-   "scan": 1,
-   "sort": 1
+   "launch": 1,
+   "alloc": 1,
+   "readback": 1
   }
  },
  "benchmarks/test_energies.py::test_hessian_energy[sphere_small-ordito-cpu]": {

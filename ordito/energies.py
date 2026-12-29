@@ -50,7 +50,13 @@ import warp as wp
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import read_scalar, require_same_device, scan_count, scan_count_checked
+from ordito._common import (
+    read_scalar,
+    require_same_device,
+    scan_count,
+    scan_count_checked,
+    sum_unique_edge_lengths,
+)
 from ordito.config import is_deterministic
 from ordito.constants import INT32_MAX
 from ordito.edges import edges_unique, edges_unique_length
@@ -94,8 +100,9 @@ def edge_length_loss(
         ``(n_edges, 2)`` [`edges_unique`][ordito.edges.edges_unique] of ``faces``, which depend on
         the connectivity alone: a loop moving the vertices over fixed faces builds them once
         ([`Trimesh.edges_unique`][ordito.mesh.Trimesh.edges_unique]) and each call then skips the
-        edge sort. Its rows must be in ``edges_unique``'s order, which the sum follows, so the loss
-        is the same either way, to the last bit. Trusted, not checked.
+        edge sort. Its rows must be in ``edges_unique``'s order, which the sum follows, so with
+        [`ordito.config`][ordito.config]'s determinism on the loss is the same either way, to the
+        last bit. Trusted, not checked.
 
     Returns
     -------
@@ -136,6 +143,10 @@ def edge_length_loss(
     """
     require_same_device(vertices=vertices, faces=faces, unique_edges=unique_edges)
     device = faces.device
+    if unique_edges is None and faces.size >= 3 and vertices.size and not is_deterministic():
+        # In arrival order one pass over an edge set sums the deviations, with no edge sort.
+        total, count, _code = sum_unique_edge_lengths(vertices, faces, float(target_length))
+        return total / count if count else 0.0
     if not wp.get_device(device).is_cpu:
         # CUDA sums over the sorted halfedges: each unique edge's deviation and count sit at its
         # rank in ``edges_unique``'s order, over ``3 * n_faces`` slots, one pass summing both, so no

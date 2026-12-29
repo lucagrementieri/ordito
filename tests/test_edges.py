@@ -17,6 +17,7 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
+from ordito import _common
 from tests.comparisons import assert_unordered_rows_equal
 from tests.conftest import MESHES
 from tests.conversions import (
@@ -862,6 +863,71 @@ def test_edge_entry_points_on_their_less_travelled_paths(device: str) -> None:
     assert od.edges.face_edge_lengths(vertices_wp, no_faces_wp).shape == (0, 3)
     assert od.edges.mean_unique_edge_length(vertices_wp, no_faces_wp) == 0.0
     assert od.edges.unique_edge_count(no_faces_wp) == 0
+
+
+@pytest.mark.parametrize("case", ["scrambled", "shared", "strangers", "out_of_range", "hub"])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_edge_set_passes_match_numpy(
+    monkeypatch: pytest.MonkeyPatch, device: str, case: str, grouped: bool
+) -> None:
+    """
+    Class A against NumPy: what the passes over an edge-key set count and sum, in both its forms.
+
+    The grouped form is a large CUDA mesh's, so its gate is dropped here: a scrambled sphere fills
+    some vertices' groups and spills the rest, ``shared`` puts three faces on some edges and four on
+    others, ``strangers`` adds unreferenced vertices, and a hub's spokes overflow the spill too,
+    where the pass falls back. The mean and the loss take a set with determinism off alone.
+    """
+    if grouped:
+        if not wp.get_device(device).is_cuda:
+            pytest.skip("the grouped edge set is a CUDA device's")
+        monkeypatch.setattr(_common, "_EDGE_KEY_GROUPS_FROM_FACES", 1)
+    rng = np.random.default_rng(11)
+    faces_np = np.asarray(tm.creation.icosphere(4).faces)
+    n_vertices = int(faces_np.max()) + 1
+    if case == "hub":
+        rim_np = np.arange(4000)
+        faces_np = np.stack([np.full(4000, 0), rim_np + 1, np.roll(rim_np, -1) + 1], axis=1)
+        n_vertices = 4001
+        # A few faces twice, so that the mesh has no more vertices than faces.
+        faces_np = np.vstack([faces_np, faces_np[:10]])
+    else:
+        faces_np = rng.permutation(n_vertices)[faces_np][rng.permutation(len(faces_np))]
+    if case == "shared":
+        faces_np = np.vstack([faces_np, faces_np[:7, ::-1], faces_np[3:5]])
+    elif case == "strangers":
+        n_vertices += 31
+    vertices_np = rng.random((n_vertices, 3)).astype(np.float32)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+
+    if case == "out_of_range":
+        for bad, message in ((n_vertices, "n_vertices"), (-2, "non-negative")):
+            broken_np = faces_np.copy()
+            broken_np[123, 1] = bad
+            broken_wp = _faces_np_to_wp(broken_np, device)
+            with od.config.deterministic(False), pytest.raises(ValueError, match=message):
+                od.edges.mean_unique_edge_length(vertices_wp, broken_wp)
+            with pytest.raises(ValueError, match=message):
+                od.edges.unique_edge_count(broken_wp, n_vertices)
+        return
+
+    edges_np = np.sort(faces_np[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    edges_np, shares_np = np.unique(edges_np, axis=0, return_counts=True)
+    lengths_np = np.linalg.norm(
+        vertices_np[edges_np[:, 1]].astype(np.float64) - vertices_np[edges_np[:, 0]], axis=1
+    )
+    assert od.edges.unique_edge_count(faces_wp, n_vertices) == len(edges_np)
+    assert od.validation.is_edge_manifold(faces_wp, n_vertices=n_vertices) == (shares_np.max() <= 2)
+    assert od.validation.is_edge_manifold(
+        faces_wp, allow_boundary_edges=False, n_vertices=n_vertices
+    ) == bool(np.all(shares_np == 2))
+    euler_np = np.unique(faces_np).size - len(edges_np) + len(faces_np)
+    assert od.measures.euler_characteristic(faces_wp, n_vertices=n_vertices) == euler_np
+    with od.config.deterministic(False):
+        mean_wp = od.edges.mean_unique_edge_length(vertices_wp, faces_wp)
+        loss_wp = od.energies.edge_length_loss(vertices_wp, faces_wp, target_length=0.4)
+    assert np.isclose(mean_wp, lengths_np.mean(), rtol=1e-5, atol=0.0)
+    assert np.isclose(loss_wp, np.mean((lengths_np - 0.4) ** 2), rtol=1e-5, atol=0.0)
 
 
 def test_mean_edge_length_arrival_order_agrees_with_the_default(device: str) -> None:

@@ -1120,7 +1120,9 @@ the helper or site named before building anything similar.
   cells of about the tolerance's size (one `atomic_exch` a point, `kernels/equality.link_point`) and
   walk the one or two cells the ball overlaps, no sort, grid or tree (the `allclose` matches,
   0.13-0.6x). Long lists fall back to the search.
-- A count of distinct edges is an edge set homed at the lower vertex (`grouping.edge_key_slot`), not a sort.
+- A count of, or an unordered sum over, distinct edges is one pass over an edge set homed at the lower
+  vertex (`_common.edge_set_pass`), not a sort (0.3-0.85x). Past the cache a vertex owns one 16-byte
+  group of 32-bit slots read in one load, its rare overflow hashed apart (0.4x of 64-bit probes).
 - A crowded count histogram pools a warp's peers (`reduce.peer_counted_add`).
 - **Per-class compaction:** scan a one-hot `wp.vec{K}i` (or a `vec2i` of `(flag, count)`); `_launch.array_scan` routes `int32` vectors of 3+ components to a tile scan where it wins.
 - **Fixed-order group sums:** never a stable sort plus one thread per run on huge groups; chunk long runs or use the exact fixed-point sum. The shared exact group sum wins on few hot groups and loses on many; the sites that keep their own form (exact `float32` into `float64` atomics, `arap`'s sorted run walk, the Poisson chunked splat, the cluster heavy-run sum) carry the decline.

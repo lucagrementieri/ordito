@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `edges.mean_unique_edge_length` and `energies.edge_length_loss` take 0.3 to 0.85 of the time on a CUDA
+  device and 0.6 to 0.95 on the CPU, with `ordito.config`'s determinism off, its default: they no
+  longer sort the edges.
+- `edges.unique_edge_count`, `validation.is_edge_manifold` and `measures.euler_characteristic` take 0.4
+  to 0.5 of the time on a CUDA device, and 0.4 of the memory, for meshes of two million faces and more.
 - `laplacian.cotmatrix`, `laplacian.laplacian` and the other operators built from a mesh's faces hold
   about half the memory on large meshes (from 250 000 faces on a CUDA device), and take 0.85 to 0.95
   of the time on a CUDA device whose memory pool gives freed memory back between calls, Warp's default.

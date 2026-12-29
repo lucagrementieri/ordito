@@ -8,7 +8,7 @@ from ordito.kernels.adjacency import (
     write_face_edge_keys,
 )
 from ordito.kernels.array import declare_block_dims, sorted_run_start, unpack_edge_key
-from ordito.kernels.grouping import insert_face_edge_keys, store_sorted_run_length
+from ordito.kernels.grouping import count_equal, face_edge_arrivals, store_sorted_run_length
 from ordito.kernels.halfedge import halfedge_endpoints
 from ordito.kernels.predicates import segment_aabb
 from ordito.kernels.reduce import (
@@ -301,7 +301,7 @@ def unique_edge_count(
     out_counts: wp.array[wp.int32],
 ) -> None:
     # ``edges.unique_edge_count``: ``out_counts[1]`` the unique edges, each counted by the face
-    # that first puts it into the zeroed set (``grouping.insert_face_edge_keys``), and with a
+    # that first puts it into the zeroed set (``grouping.face_edge_arrivals``), and with a
     # ``bound`` above zero ``out_counts[0]`` raised to the worst ``face_index_range_code`` (0 no
     # check). A block owns ``width`` faces (``reduce.spanned_blocks_1d``: a face is three dependent
     # probe chains, so a lane takes few) and commits its count once; integer, so exact in any
@@ -313,12 +313,63 @@ def unique_edge_count(
     for k in range(lane, count, wp.block_dim()):
         f = offset + k
         i0, i1, i2 = corner_triple(faces, f)
-        local += insert_face_edge_keys(table, i0, i1, i2, base, per, global_mask)
+        arrivals = face_edge_arrivals(table, i0, i1, i2, base, per, global_mask, False)
+        local += count_equal(arrivals, 0)
         if bound > 0:
             code = wp.max(code, face_index_range_code(faces, f, bound))
     if code > 0:
         wp.atomic_max(out_counts, 0, code)
     commit_block_total(lane, local, out_counts, 1)
+
+
+@wp.kernel
+def unique_edge_length_sum(
+    faces: wp.array[wp.int32],
+    base: wp.uint64,
+    per: wp.int32,
+    global_mask: wp.int32,
+    width: wp.int32,
+    vertices: wp.array[wp.vec3],
+    squared: wp.bool,
+    target: wp.float32,
+    table: wp.array[wp.uint64],
+    out_totals: wp.array[wp.float64],
+) -> None:
+    # ``edges.mean_unique_edge_length`` with the determinism setting off: ``unique_edge_count``'s
+    # pass over the same zeroed set, each edge's length added too by the face that puts it there
+    # first, so arrival order picks the block an edge is summed in. ``out_totals`` holds the length
+    # sum, the edge count and the worst ``face_index_range_code``; a face out of range is left out,
+    # its corners indexing nothing. ``squared`` sums each length's squared difference from
+    # ``target`` instead (``energies.edge_length_loss``). Against the sums over the sorted keys it
+    # is one launch for five to eight and no key buffers: a call 0.3-0.7x (0.87x at worst) on
+    # CUDA, 0.6-0.95x on the CPU.
+    block, lane = wp.tid()
+    offset, count = block_chunk(faces.shape[0] // 3, block, width)
+    local = wp.vec2(0.0)
+    code = wp.int32(0)
+    for k in range(lane, count, wp.block_dim()):
+        f = offset + k
+        i0, i1, i2 = corner_triple(faces, f)
+        if wp.min(i0, wp.min(i1, i2)) < 0 or wp.max(i0, wp.max(i1, i2)) >= vertices.shape[0]:
+            code = wp.max(code, face_index_range_code(faces, f, vertices.shape[0]))
+            continue
+        a = vertices[i0]
+        b = vertices[i1]
+        c = vertices[i2]
+        arrivals = face_edge_arrivals(table, i0, i1, i2, base, per, global_mask, False)
+        terms = wp.vec3(wp.length(b - a), wp.length(c - b), wp.length(a - c))
+        if squared:
+            terms = terms - wp.vec3(target)
+            terms = wp.cw_mul(terms, terms)
+        for side in range(3):
+            if arrivals[side] == 0:
+                local += wp.vec2(terms[side], 1.0)
+    if code > 0:
+        wp.atomic_max(out_totals, 2, wp.float64(code))
+    folded = block_sum(local)
+    if lane == 0:
+        wp.atomic_add(out_totals, 0, wp.float64(folded[0]))
+        wp.atomic_add(out_totals, 1, wp.float64(folded[1]))
 
 
 @wp.kernel
