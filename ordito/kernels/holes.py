@@ -4311,6 +4311,7 @@ def _declare_block_dims() -> None:
         __name__,
         (HOLE_DP_BLOCK, HOLE_DP_BLOCK_LONG, STITCH_DP_TILE, ROW_ARGMIN_BLOCK, CLOSEST_PAIR_BLOCK),
     )
+    declare_block_dims(serial_fill_dp_rows, (SERIAL_FILL_DP_LANES,))
 
 
 _declare_block_dims()
