@@ -188,7 +188,9 @@ def write_scatter_fit(
         # axis = sum_i S_i * rsv_i, where S_i = sqrt(sigma_i) are the point singular values and
         # the right singular vectors are the columns of u -- i.e. exactly the matrix-vector product
         # u * (S_0, S_1, S_2). ``wp.sqrt`` is scalar-only, so the weight vector is built
-        # explicitly.
+        # explicitly. A singular value that should be zero, two of three for points on one line, can
+        # round to a negative one, whose root is no number.
+        sigma = wp.max(sigma, wp.vec3(0.0, 0.0, 0.0))
         axis = u * wp.vec3(wp.sqrt(sigma[0]), wp.sqrt(sigma[1]), wp.sqrt(sigma[2]))
         out_frame[0] = wp.normalize(axis)
     elif finish == SCATTER_FIT_PLANE:

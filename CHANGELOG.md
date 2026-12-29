@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `points.fit_line` returns the line's direction for points exactly on a line; for most directions
+  it returned a zero vector.
 - `grouping.unique_1d` returns one zero and one `NaN`, last, for floating-point values that hold
   both signs of zero or several kinds of `NaN`, as `numpy.unique` does; it returned one entry for
   each bit pattern. On `float32` and `float64` values it takes a seventh to nine tenths of the time

@@ -271,6 +271,20 @@ def test_fit_line(device: str, n_points: int, seed: int) -> None:
     assert np.isclose(np.abs(np.dot(np.array(axis_wp), direction_np)), 1.0, atol=1e-5)
 
 
+def test_fit_line_of_collinear_points(device: str) -> None:
+    """
+    Class B (sign fix): points exactly on a line through the origin, against ``major_axis``.
+
+    Two of the scatter's singular values are zero, and round to either sign of it: the axis was a
+    zero vector for three directions in five.
+    """
+    rng = np.random.default_rng(11)
+    for direction_np in rng.standard_normal((24, 3)):
+        points_np = np.outer(np.arange(1.0, 6.0), direction_np)
+        axis_wp = np.array(od.fit_line(points_to_warp(points_np, device)))
+        assert np.isclose(np.abs(np.dot(axis_wp, tm.major_axis(points_np))), 1.0, atol=1e-5)
+
+
 @pytest.mark.parametrize("precomputed_center", [False, True], ids=["derived", "precomputed"])
 def test_centered_covariance(device: str, precomputed_center: bool) -> None:
     """
