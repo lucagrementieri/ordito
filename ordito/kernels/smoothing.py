@@ -41,7 +41,12 @@ from ordito.kernels.linalg import (
     solve_normal_equations,
 )
 from ordito.kernels.normals import gathered_area_weighted_normal
-from ordito.kernels.predicates import angle_defect, closest_point_on_segment, plane_basis
+from ordito.kernels.predicates import (
+    angle_defect,
+    closest_point_on_segment,
+    plane_basis,
+    symmetric_eigen,
+)
 from ordito.kernels.reduce import (
     block_barrier,
     block_chunk,
@@ -3732,12 +3737,12 @@ def _neighborhood_frame(
         offset = type(zero)(positions[neighbors[slot]]) - centroid
         covariance += wp.outer(offset, offset)
         radius = wp.max(radius, wp.length(offset))
-    _left, _singular, basis = wp.svd3(covariance / count)
-    # ``wp.svd3`` orders the singular values descending, so the last column spans the least. Its
-    # sign is arbitrary and irrelevant: every use below is a projection along the axis, not a side.
-    axis_u = type(zero)(basis[0, 0], basis[1, 0], basis[2, 0])
-    axis_v = type(zero)(basis[0, 1], basis[1, 1], basis[2, 1])
-    axis_w = type(zero)(basis[0, 2], basis[1, 2], basis[2, 2])
+    basis, _spread = symmetric_eigen(covariance)
+    # The eigenvalues come in descending order, so the last column spans the least. Its sign is
+    # arbitrary and irrelevant: every use below is a projection along the axis, not a side.
+    axis_u = wp.normalize(type(zero)(basis[0, 0], basis[1, 0], basis[2, 0]))
+    axis_v = wp.normalize(type(zero)(basis[0, 1], basis[1, 1], basis[2, 1]))
+    axis_w = wp.normalize(type(zero)(basis[0, 2], basis[1, 2], basis[2, 2]))
     return centroid, axis_u, axis_v, axis_w, radius
 
 
@@ -3823,7 +3828,7 @@ def _neighborhood_target_d(
     quadric: wp.bool,
 ) -> wp.vec3:
     # ``_neighborhood_target`` with every step in float64: the centroid, the covariance and its
-    # ``wp.svd3``, the quadric's local coordinates. The float32 ``svd3`` of a well-conditioned
+    # eigenvectors, the quadric's local coordinates. The float32 ``svd3`` of a well-conditioned
     # covariance can tilt the normal by ~4e-4, which a vertex ~0.03 off the centroid turns into a
     # 1e-5 move; in float64 the normal is the covariance's to ~1e-8. Same fit, same frame, same
     # scale-free quadric coordinates -- the two differ by precision alone.

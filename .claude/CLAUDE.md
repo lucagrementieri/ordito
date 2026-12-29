@@ -804,7 +804,7 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 - Gate an angle near pi on the angle (`predicates.vector_angle`), not on its `float32` cosine.
 - `mesh_query_point_no_sign` is inexact (~2e-5; its face need not be the nearest). NaN breaks `searchsorted(side="right")`.
 - Kernel-scope unary minus is `T(0.0) - x`: a negative zero is the literal `wp.float64(-0.0)`.
-- `wp.svd3` on a `float32` covariance is ~6e-5 off on the middle eigenvalue; decompose as `wp.mat33d`. Moving `wp.svd3` into another kernel changes its CUDA result by ulps.
+- `wp.svd3` drops rotations under an **absolute** `1e-6` (`1e-12` in `float64`), so its bases are noise on a small covariance, and squares the matrix (~6e-5 off on a `float32` middle eigenvalue). A covariance takes `predicates.symmetric_eigen` (any scale, `float64` input at a tenth of the time), a general matrix `predicates.scaled_svd3`; test a fit at several scales. Moving `wp.svd3` into another kernel changes its CUDA result by ulps.
 - **Float `atomic_add` and CUB's float scan are not run-to-run reproducible on CUDA**; integer ones, float `atomic_min` / `atomic_max`, `wp.utils.array_sum` and `bsr_mv` are. Hence §2.2's forms. NaN in `atomic_min` is device-dependent. A last-block ticket is taken on an `int32`, or on one component of a vector counter.
 - Constant-cast and module-constant accumulator rewrites: §1.6.
 - At Python scope `wp.int32` arithmetic costs ~10 µs and `//` raises; unwrap with `int()` (check 26).
@@ -952,7 +952,7 @@ the helper or site named before building anything similar.
 - A lone serial hash-grid walk splits across a warp (`kernels/neighbors.warp_grid_chunk`) only where few walks run; many short walks side by side lose.
 - A walk with costly candidates leaves its traversal loop with one candidate a lane (`kernels/proximity.nearest_offset_within`).
 - A counted-then-written walk with costly candidates decides each candidate once, a thread a candidate (`kernels/boolean.decide_edge_candidates`); where the walk is the cost it stages instead (§2.3), declined where the walk is no share of the call.
-- A per-point `float64` neighbourhood chain runs a warp a point, a neighbour a lane, its serial part (`svd3`) in a pass of its own.
+- A per-point `float64` neighbourhood chain runs a warp a point, a neighbour a lane, its serial part (a frame) in a pass of its own. Its keys and drop tests are `float32` with a certified bound, `float64` only where two are too close, and every certain drop is taken in one round, the serial order replayed only where a slot stays undecided (`kernels/points.local_triangulation_stars_warp`, 0.33x).
 - A one-thread serial walk of dependent loads on CUDA data runs on the CPU device (`boolean`'s collapses, long polygons); move only used prefixes.
 - Independent per-item iterations collapse into one in-thread loop (`max_tangent_sphere`), kept out of a kernel holding another long walk.
 - **Tile solves** win for K >= 16-32 only; the dense K = 5, 6 solves stay.

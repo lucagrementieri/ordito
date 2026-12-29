@@ -24,6 +24,7 @@ from ordito.kernels.predicates import (
     any_perpendicular,
     reference_tangent,
     segment_aabb,
+    symmetric_eigen,
 )
 from ordito.kernels.reduce import sync_block
 from ordito.kernels.scatter import peer_summed_add_corner_triple
@@ -887,7 +888,7 @@ def normal_cycle_principal_curvatures(
         write_no_principal_curvature(v, out_pd1, out_pd2, out_pv1, out_pv2)
         return
     tensor = tensor * (wp.float64(1.5) / ring_area)
-    vectors, values = wp.eig3(tensor)
+    vectors, values = symmetric_eigen(tensor)
     vertex_normal = ring_angle_weighted_normal(
         vertices, faces, vertex_faces, vf_offsets, vertex_normals, gather_normals, v
     )

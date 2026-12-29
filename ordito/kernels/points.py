@@ -24,11 +24,13 @@ from ordito.kernels.array import (
     map_probe,
     map_probe_single,
     mat33_column,
+    mat33d_column,
     ordered_double_bits,
     ordered_float_bits,
     pack_farthest_key,
     popcount32,
     popcount_below,
+    scanned_count,
     to_vec3,
     to_vec3d,
     unpack_ranked_index,
@@ -47,7 +49,13 @@ from ordito.kernels.neighbors import (
     warp_ball_fill,
     warp_ball_item,
 )
-from ordito.kernels.predicates import plane_basis, point_plane_dot, triangle_normal
+from ordito.kernels.predicates import (
+    plane_basis,
+    point_plane_dot,
+    scaled_svd3,
+    symmetric_eigen,
+    triangle_normal,
+)
 from ordito.kernels.reduce import (
     ITEMS_PER_BLOCK_1D,
     block_chunk,
@@ -71,6 +79,7 @@ from ordito.kernels.reduce import (
     warp_broadcast_float,
     warp_broadcast_uint64,
     warp_broadcast_vec3,
+    warp_lanes_max_nonnegative,
     warp_lowest_lane,
     write_block_value,
 )
@@ -175,7 +184,7 @@ def write_scatter_fit(
         # gram matrix of the (uncentred) points: M = sum_j outer(x_j, x_j)
         # the singular values / right singular vectors of M match the squared
         # singular values / right singular vectors of the (n, 3) point matrix.
-        u, sigma, _v = wp.svd3(m)
+        u, sigma, _v = scaled_svd3(m)
         # axis = sum_i S_i * rsv_i, where S_i = sqrt(sigma_i) are the point singular values and
         # the right singular vectors are the columns of u -- i.e. exactly the matrix-vector product
         # u * (S_0, S_1, S_2). ``wp.sqrt`` is scalar-only, so the weight vector is built
@@ -189,7 +198,7 @@ def write_scatter_fit(
         #
         # plane origin is the centroid of the point set; the covariance matrix of
         # the centred points was accumulated into m.
-        u, _sigma, _v = wp.svd3(m)
+        u, _sigma, _v = scaled_svd3(m)
         # normal is the singular vector with the smallest singular value
         # (svd3 returns singular values in descending order: last column of u).
         out_frame[0] = wp.normalize(mat33_column(u, 2))
@@ -203,7 +212,7 @@ def write_scatter_fit(
         # principal axes from widest to narrowest. The rows of the result are those axes, which is
         # the convention that makes ``rotation * p`` the coordinates of ``p`` in the principal
         # frame.
-        u, sigma, _v = wp.svd3(m)
+        u, sigma, _v = scaled_svd3(m)
         axis0 = wp.normalize(mat33_column(u, 0))
         axis1 = wp.normalize(mat33_column(u, 1))
         # Take the third axis from the cross product rather than from ``u``: that forces a proper
@@ -475,8 +484,8 @@ def estimate_point_normals(
         out_normals[v] = wp.vec3(0.0, 0.0, 1.0)  # coincident neighbours (zero covariance)
         return
 
-    u, _sigma, _vt = wp.svd3(cov)
-    normal = wp.normalize(mat33_column(u, 2))
+    axes, _spread = symmetric_eigen(cov)
+    normal = wp.normalize(mat33_column(axes, 2))
 
     if orient_mode == ORIENT_NEIGHBORS:
         out_normals[v] = shot_oriented(points, neighbor_idx, v, normal, count)
@@ -536,18 +545,17 @@ def point_frames(
         out_frames[v] = wp.identity(n=3, dtype=wp.float32)
         out_eigenvalues[v] = wp.vec3(0.0, 0.0, 0.0)
         return
-    # The decomposition in ``float64``: ``float32``'s ``svd3`` left ~6e-5 relative error on the
-    # middle eigenvalue of the sheet in ``tests/test_points.py``, against ~1e-7 from the ``float32``
-    # covariance it decomposes.
-    u, sigma, _vt = wp.svd3(wp.mat33d(scatter / count))
+    # The matrix in ``float64``: in ``float32`` the congruence of ``symmetric_eigen`` rounds as much
+    # as the covariance did, and the eigenvalues are compared at ``1e-5``.
+    axes, spread = symmetric_eigen(wp.mat33d(scatter / count))
     major = shot_oriented(
-        points, neighbor_idx, v, wp.normalize(to_vec3(wp.vec3d(u[0, 0], u[1, 0], u[2, 0]))), count
+        points, neighbor_idx, v, wp.normalize(to_vec3(mat33d_column(axes, 0))), count
     )
     normal = shot_oriented(
-        points, neighbor_idx, v, wp.normalize(to_vec3(wp.vec3d(u[0, 2], u[1, 2], u[2, 2]))), count
+        points, neighbor_idx, v, wp.normalize(to_vec3(mat33d_column(axes, 2))), count
     )
     out_frames[v] = wp.matrix_from_rows(major, wp.cross(normal, major), normal)
-    out_eigenvalues[v] = to_vec3(sigma)
+    out_eigenvalues[v] = to_vec3(spread)
 
 
 # --- Local Delaunay stars: geometry-central's point-cloud triangulation ---
@@ -610,16 +618,28 @@ def cloud_frame(
         normal = wp.normalize(wp.vec3d(normals[p]))
     else:
         center = wp.vec3d(points[p])
-        scatter = wp.mat33d()
+        # The scatter's diagonal and its ``(yz, xz, xy)``: six ``float64`` products a neighbour.
+        squares = wp.vec3d()
+        crossed = wp.vec3d()
         kept = wp.int32(0)
         for j in range(neighbor_idx.shape[1]):
             q = cloud_neighbor(neighbor_idx, p, p, j, kept)
             if q >= 0:
                 kept += 1
                 offset = wp.vec3d(points[q]) - center
-                scatter += wp.outer(offset, offset)
-        u, _sigma, _vt = wp.svd3(scatter)
-        unsigned = wp.normalize(wp.vec3d(u[0, 2], u[1, 2], u[2, 2]))
+                squares += wp.cw_mul(offset, offset)
+                crossed += wp.cw_mul(
+                    wp.vec3d(offset[1], offset[2], offset[0]),
+                    wp.vec3d(offset[2], offset[0], offset[1]),
+                )
+        axes, _spread = symmetric_eigen(
+            wp.mat33d(
+                squares[0], crossed[2], crossed[1],
+                crossed[2], squares[1], crossed[0],
+                crossed[1], crossed[0], squares[2],
+            )
+        )  # fmt: skip
+        unsigned = wp.normalize(mat33d_column(axes, 2))
         valid = wp.float32(0.0)
         for j in range(neighbor_idx.shape[1]):
             if neighbor_idx[p, j] >= 0:
@@ -638,9 +658,9 @@ def cloud_frames(
     out_frames: wp.array2d[wp.vec3d],
 ) -> None:
     # Each point's tangent frame (``cloud_frame``) as ``float64`` rows ``(basis_x, basis_y,
-    # normal)``, the frames the stars are built in. A pass of its own: the frame's ``float64``
-    # ``svd3`` is one long chain a point, which a warp-a-point star kernel would run on every
-    # lane (masked lanes still issue it: twice the thread-a-point pass on 2 562 points).
+    # normal)``, the frames the stars are built in. A pass of its own: the frame is
+    # one long ``float64`` chain a point, which a warp-a-point star kernel would run on every lane
+    # (masked lanes still issue it: twice the thread-a-point pass on 2 562 points).
     p = wp.int32(wp.tid())
     basis_x, basis_y, normal = cloud_frame(points, neighbor_idx, normals, p)
     out_frames[p, 0] = basis_x
@@ -800,6 +820,7 @@ STAR_FILTER_FLOOR = wp.float32(1e-30)
 # Twice ``STAR_DEGENERATE``: a pair whose ``float32`` cross product clears this is certainly not
 # collinear.
 STAR_FILTER_COLLINEAR = wp.float32(2e-7)
+STAR_FILTER_LONGER = wp.float32(1.0 + 8.0 * 2.0**-24)
 STAR_UNDECIDED = wp.int32(2)
 
 
@@ -842,12 +863,14 @@ def star_drop_filtered(
     next_length: wp.float32,
 ) -> wp.int32:
     # ``star_drop`` on the scaled ``float32`` offsets and lengths, or ``STAR_UNDECIDED``. A
-    # ``float32`` length is the ``float64`` one rounded, so ``curr_length < next_length`` here
-    # means it is not longer there and the collinear rule cannot drop it.
-    if curr_length >= next_length:
+    # ``float32`` length is within ``~2 u`` of the ``float64`` one, so ``curr_length`` shorter than
+    # ``next_length`` by more here means it is not longer there and the collinear rule cannot drop
+    # it.
+    longest = curr_length * STAR_FILTER_LONGER
+    if longest >= next_length:
         if not star_not_collinear(curr_x, curr_y, curr_length, next_x, next_y, next_length):
             return STAR_UNDECIDED
-    if curr_length >= prev_length:
+    if longest >= prev_length:
         if not star_not_collinear(curr_x, curr_y, curr_length, prev_x, prev_y, prev_length):
             return STAR_UNDECIDED
     before = star_cross_sign(prev_x, prev_y, curr_x, curr_y)
@@ -895,6 +918,25 @@ def star_next_slot(kept: wp.uint64, slot: wp.int32) -> wp.int32:
     return lowest_bit64(kept)
 
 
+# ``star_filtered``'s inputs: the largest offset must leave room for its square and for a
+# neighbour a millionth as far, a slot this near the point (over the neighbourhood's radius) may be
+# within ``STAR_DEGENERATE`` of it, and two angles this close, eight times the error of one, may
+# stand in the other order.
+STAR_REACH_MIN = wp.float32(1e-12)
+STAR_REACH_MAX = wp.float32(1e18)
+STAR_FILTER_NEAR = wp.float32(1e-6)
+STAR_FILTER_ANGLE = wp.float32(8e-6)
+
+
+@wp.func
+def star_filtered(x: wp.float64, y: wp.float64, unit: wp.float32) -> wp.vec3:
+    # ``star_scaled`` over ``unit``, a power of two within a factor of two of the largest offset
+    # coordinate, with the length formed in ``float32``: within ``~2 u`` of the true one.
+    scaled_x = wp.float32(x) / unit
+    scaled_y = wp.float32(y) / unit
+    return wp.vec3(scaled_x, scaled_y, wp.sqrt(scaled_x * scaled_x + scaled_y * scaled_y))
+
+
 @wp.func
 def star_scaled(x: wp.float64, y: wp.float64, length: wp.float64, inverse: wp.float64) -> wp.vec3:
     # A slot's offset and length scaled by the neighbourhood's inverse radius into ``float32``,
@@ -906,12 +948,13 @@ def _local_triangulation_kernel(rows: int, name: str) -> wp.Kernel:
     # Point ``p``'s star in the local Delaunay triangulation of its neighbours, as
     # geometry-central's ``buildLocalTriangulations`` (with its degeneracy heuristic) builds it,
     # one thread a point, in ``p``'s frame (``cloud_frames``): triangles ``(p, a, b)`` into
-    # ``out_stars[p, :count]``, counter-clockwise about the normal, in the angular order from the
-    # smallest polar angle. The neighbours are sorted by angle in the tangent plane, and a
-    # neighbour is dropped (``star_drop``) while the diamond it closes with its kept predecessor
-    # and successor is not Delaunay, visiting the slots in angular order and repeating until a
-    # pass drops none. The kept slots of the angular order are bits of a register mask, so a
-    # slot's kept neighbours are two bit scans.
+    # ``out_stars[p, :count]`` as the columns of ``a`` and ``b`` in the row's neighbours, two bytes
+    # a slot (three ``int32`` were 5 GB on ``lucy``), counter-clockwise about the normal, in the
+    # angular order from the smallest polar angle. The neighbours are sorted by angle in the
+    # tangent plane, and a neighbour is dropped (``star_drop``) while the diamond it closes with its
+    # kept predecessor and successor is not Delaunay, visiting the slots in angular order and
+    # repeating until a pass drops none. The kept slots of the angular order are bits of a register
+    # mask, so a slot's kept neighbours are two bit scans.
     #
     # The CPU device and CUDA tables of more than ``WARP_STAR_COLUMNS`` columns take it; CUDA's
     # narrower tables take ``local_triangulation_stars_warp``, which forms the same stars a warp a
@@ -923,11 +966,11 @@ def _local_triangulation_kernel(rows: int, name: str) -> wp.Kernel:
         points: wp.array[wp.vec3],
         neighbor_idx: wp.array2d[wp.int32],
         frames: wp.array2d[wp.vec3d],
-        out_stars: wp.array3d[wp.int32],
+        out_stars: wp.array2d[wp.vec2ub],
         out_counts: wp.array[wp.int32],
     ) -> None:
         p = wp.int32(wp.tid())
-        ids = wp.zeros(shape=rows, dtype=wp.int32)
+        columns = wp.zeros(shape=rows, dtype=wp.uint8)
         xs = wp.zeros(shape=rows, dtype=wp.float64)
         ys = wp.zeros(shape=rows, dtype=wp.float64)
         lengths = wp.zeros(shape=rows, dtype=wp.float64)
@@ -940,7 +983,7 @@ def _local_triangulation_kernel(rows: int, name: str) -> wp.Kernel:
             q = cloud_neighbor(neighbor_idx, p, p, j, m)
             if q >= 0:
                 x, y = star_offset(points, frames, p, q)
-                ids[m] = q
+                columns[m] = wp.uint8(j)
                 xs[m] = x
                 ys[m] = y
                 scale_sq = wp.max(scale_sq, x * x + y * y)
@@ -1026,9 +1069,7 @@ def _local_triangulation_kernel(rows: int, name: str) -> wp.Kernel:
             if sign == 0:
                 sign = wp.where(star_gap(xs[a], ys[a], xs[b], ys[b]), -1, 1)
             if sign > 0:
-                out_stars[p, count, 0] = p
-                out_stars[p, count, 1] = ids[a]
-                out_stars[p, count, 2] = ids[b]
+                out_stars[p, count] = wp.vec2ub(columns[a], columns[b])
                 count += 1
         out_counts[p] = count
 
@@ -1049,26 +1090,32 @@ def local_triangulation_stars_warp(
     points: wp.array[wp.vec3],
     neighbor_idx: wp.array2d[wp.int32],
     frames: wp.array2d[wp.vec3d],
-    out_stars: wp.array3d[wp.int32],
+    out_stars: wp.array2d[wp.vec2ub],
     out_counts: wp.array[wp.int32],
 ) -> None:
     # ``LOCAL_TRIANGULATION_KERNELS``' stars a warp a point, column ``lane`` of a table of at most
-    # ``WARP_STAR_COLUMNS`` columns a lane, CUDA only (``dim = 32 n``). A thread a point is one
-    # long ``float64`` chain held in local rows: here each lane projects, pushes out and keys its
-    # own neighbour, ranks it by counting the smaller keys (lower lanes first among ties, the
-    # insertion sort's stable order) and takes the slot of that rank by shuffle, so lane ``r``
-    # holds angular slot ``r`` in registers. The drop loop then replays the serial passes
-    # exactly: a pass visits the kept slots in order, each against its kept neighbours of the
-    # moment, so with every slot's decision formed against the current mask, every slot from the
-    # cursor up to the first that drops decides as the serial visit would, and the first drop
-    # is the serial pass's next one. A round takes that drop by ballot and moves the cursor past
-    # it; a slot re-forms its decision only when its neighbours changed (a decision depends on
-    # the three slots alone, so it holds across passes too). A pass ends with no drop past the
-    # cursor and the loop with a pass that dropped none. Rounds number the drops plus the passes,
-    # where the thread visits every kept slot every pass. Decisions are ``star_drop_filtered``,
-    # the undecided ones ``star_drop`` after one more shuffle round. Bit for bit the thread
-    # kernel's stars; with the frame pass, 0.25x the one-thread-a-point kernel it replaced on
-    # 2 562 points, 0.37x on 437 k, 0.44x on 14 M, and 0.30-0.67x the thread kernel above.
+    # ``WARP_STAR_COLUMNS`` columns a lane, CUDA only (``dim = 32 n``). Each lane projects its own
+    # neighbour, ranks it by counting the smaller angles (lower lanes first among ties, the
+    # insertion sort's stable order) and takes the slot of that rank by shuffle, so lane ``r`` holds
+    # angular slot ``r`` in registers. Bit for bit the thread kernel's stars.
+    #
+    # Inverted about the point, a star's neighbours are kept exactly when they are vertices of the
+    # hull of the point and them: a slot leaves when it lies under the chord of two others, and it
+    # does whichever others have left. So every slot whose drop is certain (``star_drop_filtered``)
+    # leaves in the same round, against the slots now beside it, until none is certain to: 4 rounds
+    # a star on ``lucy``, where the serial order takes 27. A star left with a test too close to call
+    # (1 in 100 there, every one on a flat grid) starts over in the serial order: a pass visits the
+    # kept slots in order, each against its kept neighbours of the moment, so with every slot's
+    # decision formed against the current mask, every slot from the cursor up to the first that
+    # drops decides as the serial visit would, and the first drop is the serial pass's next one. A
+    # round takes that drop by ballot and moves the cursor past it; a slot re-forms its decision
+    # only when its neighbours changed (a decision depends on the three slots alone, so it holds
+    # across passes too). A pass ends with no drop past the cursor and the loop with a pass that
+    # dropped none. Decisions there are ``star_drop_filtered``, the undecided ones ``star_drop``
+    # after one more shuffle round.
+    #
+    # ``lucy``, 30 neighbours: 79 ms with ``float64`` keys and a drop a round, 58 with ``float32``
+    # angles, 26 so.
     t = wp.int32(wp.tid())
     p = t >> 5
     lane = t & 31
@@ -1088,25 +1135,56 @@ def local_triangulation_stars_warp(
     y = wp.float64(0.0)
     if holds:
         x, y = star_offset(points, frames, p, q)
-    scale_sq = x * x + y * y
-    for step in range(5):
-        scale_sq = wp.max(scale_sq, warp_broadcast_float(-1, scale_sq, lane ^ (1 << step)))
-    scale = wp.sqrt(scale_sq)
-    if not (wp.isfinite(scale) and scale > wp.float64(0.0)):
-        # Hopelessly degenerate (every neighbour on the point): no triangles, as the reference.
-        if lane == 0:
-            out_counts[p] = 0
-        return
-    length = wp.float64(0.0)
-    key = ~wp.uint64(0)
-    if holds:
-        x, y, length, key = star_slot(x, y, slot, m, scale * STAR_DEGENERATE)
+    # The slots' ``float32`` offsets over a power of two near the neighbourhood's radius, which
+    # rounds nothing, and their polar angles. Where every slot is well clear of the point and of
+    # every other angle, those angles order the slots as the ``float64`` keys would, and the keys
+    # -- a square root, two divisions and an ``atan2`` a slot -- are not formed.
+    reach = wp.max(wp.abs(wp.float32(x)), wp.abs(wp.float32(y)))
+    reach = warp_lanes_max_nonnegative(-1, reach)
+    keyed = reach > STAR_REACH_MIN and reach < STAR_REACH_MAX
+    unit = wp.cast(wp.cast(reach, wp.int32) & 0x7F800000, wp.float32)
+    own = wp.vec3(0.0, 0.0, 0.0)
+    angle = wp.float32(0.0)
+    if keyed:
+        own = star_filtered(x, y, unit)
+        angle = wp.atan2(own[1], own[0])
     rank = wp.int32(0)
+    tied = keyed and holds and not own[2] > STAR_FILTER_NEAR
     for k in range(32):
-        other_key = warp_broadcast_uint64(-1, key, k)
-        if (held >> wp.uint32(k)) & wp.uint32(1) != wp.uint32(0):
-            if other_key < key or (other_key == key and k < lane):
+        other_angle = warp_broadcast_vec3(-1, wp.vec3(angle, 0.0, 0.0), k)[0]
+        if k != lane and (held >> wp.uint32(k)) & wp.uint32(1) != wp.uint32(0):
+            if wp.abs(other_angle - angle) < STAR_FILTER_ANGLE:
+                tied = keyed and holds
+            if other_angle < angle:
                 rank += 1
+    if warp_ballot(-1, wp.where(tied, 1, 0)) != 0:
+        keyed = False
+    # The ``float64`` lengths wait for the first test that needs them.
+    length = wp.float64(0.0)
+    real = holds
+    scale = wp.float64(0.0)
+    if not keyed:
+        scale_sq = x * x + y * y
+        for step in range(5):
+            scale_sq = wp.max(scale_sq, warp_broadcast_float(-1, scale_sq, lane ^ (1 << step)))
+        scale = wp.sqrt(scale_sq)
+        if not (wp.isfinite(scale) and scale > wp.float64(0.0)):
+            # Hopelessly degenerate (every neighbour on the point): no triangles, as the reference.
+            if lane == 0:
+                out_counts[p] = 0
+            return
+        key = ~wp.uint64(0)
+        if holds:
+            x, y, length, key = star_slot(x, y, slot, m, scale * STAR_DEGENERATE)
+        own = star_scaled(x, y, length, wp.float64(1.0) / scale)
+        # Every bad angle sorts first and is dropped.
+        real = holds and key != ordered_double_bits(STAR_BAD_ANGLE)
+        rank = wp.int32(0)
+        for k in range(32):
+            other_key = warp_broadcast_uint64(-1, key, k)
+            if (held >> wp.uint32(k)) & wp.uint32(1) != wp.uint32(0):
+                if other_key < key or (other_key == key and k < lane):
+                    rank += 1
     source = wp.int32(0)
     for k in range(32):
         if (held >> wp.uint32(k)) & wp.uint32(1) != wp.uint32(0):
@@ -1115,18 +1193,43 @@ def local_triangulation_stars_warp(
     # Lane ``r`` from here on holds angular slot ``r``.
     x = warp_broadcast_float(-1, x, source)
     y = warp_broadcast_float(-1, y, source)
-    length = warp_broadcast_float(-1, length, source)
-    key = warp_broadcast_uint64(-1, key, source)
-    q = warp_broadcast(-1, q, source)
-    own = star_scaled(x, y, length, wp.float64(1.0) / scale)
-    # Every bad angle sorts first and is dropped.
-    real = lane < m and key != ordered_double_bits(STAR_BAD_ANGLE)
+    own = warp_broadcast_vec3(-1, own, source)
+    # Every lane takes part in the broadcast, so it stands outside the ``and``.
+    sorts = warp_broadcast(-1, wp.where(real, 1, 0), source)
+    real = lane < m and sorts != 0
     kept = wp.uint32(warp_ballot(-1, wp.where(real, 1, 0)))
+    measured = not keyed
+    if measured:
+        length = warp_broadcast_float(-1, length, source)
 
+    # Every slot certain to leave leaves at once, until none is.
+    started = kept + wp.uint32(0)
+    decision = wp.int32(0)
+    drops = wp.int32(1)
+    while drops != 0:
+        mine = (kept >> wp.uint32(lane)) & wp.uint32(1) != wp.uint32(0)
+        before = lane
+        after = lane
+        if mine:
+            before = star_prev_slot(wp.uint64(kept), lane)
+            after = star_next_slot(wp.uint64(kept), lane)
+        a = warp_broadcast_vec3(-1, own, before)
+        c = warp_broadcast_vec3(-1, own, after)
+        decision = wp.int32(0)
+        if mine and before != lane and after != lane and before != after:
+            decision = star_drop_filtered(
+                a[0], a[1], a[2], own[0], own[1], own[2], c[0], c[1], c[2]
+            )
+        drops = warp_ballot(-1, wp.where(decision == 1, 1, 0))
+        kept = kept & ~wp.uint32(drops)
+
+    changed = wp.int32(0)
+    if warp_ballot(-1, wp.where(decision == STAR_UNDECIDED, 1, 0)) != 0:
+        kept = started
+        changed = wp.int32(1)
     formed_prev = wp.int32(-1)
     formed_next = wp.int32(-1)
     decision = wp.int32(0)
-    changed = wp.int32(1)
     while changed != 0:
         changed = wp.int32(0)
         cursor = wp.int32(0)
@@ -1151,6 +1254,9 @@ def local_triangulation_stars_warp(
                         )
                 hard = fresh and decision == STAR_UNDECIDED
                 if warp_ballot(-1, wp.where(hard, 1, 0)) != 0:
+                    if not measured:
+                        measured = True
+                        length = wp.sqrt(x * x + y * y)
                     prev_x = warp_broadcast_float(-1, x, before)
                     prev_y = warp_broadcast_float(-1, y, before)
                     prev_length = warp_broadcast_float(-1, length, before)
@@ -1175,7 +1281,7 @@ def local_triangulation_stars_warp(
     if mine:
         after = star_next_slot(wp.uint64(kept), lane)
     c = warp_broadcast_vec3(-1, own, after)
-    other = warp_broadcast(-1, q, after)
+    other = warp_broadcast(-1, source, after)
     writes = mine and after != lane
     sign = wp.int32(0)
     if writes:
@@ -1190,11 +1296,27 @@ def local_triangulation_stars_warp(
     emitting = wp.uint32(warp_ballot(-1, wp.where(emits, 1, 0)))
     if emits:
         index = popcount_below(emitting, lane)
-        out_stars[p, index, 0] = p
-        out_stars[p, index, 1] = q
-        out_stars[p, index, 2] = other
+        out_stars[p, index] = wp.vec2ub(wp.uint8(source), wp.uint8(other))
     if lane == 0:
         out_counts[p] = popcount32(emitting)
+
+
+@wp.kernel
+def pack_stars(
+    neighbor_idx: wp.array2d[wp.int32],
+    stars: wp.array2d[wp.vec2ub],
+    inclusive_counts: wp.array[wp.int32],
+    out_faces: wp.array2d[wp.int32],
+) -> None:
+    # ``array.pack_padded_rows`` for the stars' column pairs, launched over ``stars``' shape: slot
+    # ``j`` below point ``p``'s count becomes the packed triangle ``(p, a, b)``.
+    p, j = wp.tid()
+    start, count = scanned_count(inclusive_counts, p)
+    if j < count:
+        pair = stars[p, j]
+        out_faces[start + j, 0] = p
+        out_faces[start + j, 1] = neighbor_idx[p, wp.int32(pair[0])]
+        out_faces[start + j, 2] = neighbor_idx[p, wp.int32(pair[1])]
 
 
 @wp.kernel
@@ -1288,8 +1410,8 @@ def mls_projection(
         out_points[v] = p
         out_normals[v] = wp.vec3(0.0, 0.0, 1.0)
         return
-    u, _sigma, _vt = wp.svd3(wp.mat33d(scatter))
-    normal = wp.normalize(to_vec3(wp.vec3d(u[0, 2], u[1, 2], u[2, 2])))
+    axes, _spread = symmetric_eigen(wp.mat33d(scatter))
+    normal = wp.normalize(to_vec3(mat33d_column(axes, 2)))
     normal = shot_oriented(points, neighbor_idx, v, normal, count)
     out_points[v] = p - normal * wp.dot(p - mean, normal)
     out_normals[v] = normal

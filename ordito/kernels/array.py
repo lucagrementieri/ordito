@@ -518,10 +518,16 @@ def leading_point(packed: wp.array[wp.vec4]) -> wp.vec3:
 
 @wp.func
 def mat33_column(m: wp.mat33, col: wp.int32) -> wp.vec3:
-    # A `wp.mat33`'s column as a `wp.vec3`, so extracting an SVD basis vector (`wp.svd3` returns
-    # its bases as matrix columns) doesn't need three `m[row, col]` reads spelled out at every call
-    # site.
+    # A `wp.mat33`'s column as a `wp.vec3`, so extracting a basis vector (an SVD or an eigensolve
+    # returns them as matrix columns) doesn't need three `m[row, col]` reads spelled out at every
+    # call site.
     return wp.vec3(m[0, col], m[1, col], m[2, col])
+
+
+@wp.func
+def mat33d_column(m: wp.mat33d, col: wp.int32) -> wp.vec3d:
+    # ``mat33_column`` in ``float64``.
+    return wp.vec3d(m[0, col], m[1, col], m[2, col])
 
 
 @wp.func

@@ -1762,7 +1762,7 @@ def local_triangulation(
             outputs=[frames],
             device=device,
         )
-    stars = _launch.empty(3 * n * rows, dtype=wp.int32, device=device).reshape((n, rows, 3))
+    stars = odt.empty_2d((n, rows), wp.vec2ub, device=device)
     counts = _launch.empty(n, dtype=wp.int32, device=device)
     if (
         wp.get_device(device).is_cuda
@@ -1785,9 +1785,9 @@ def local_triangulation(
     faces = odt.empty_2d((n_triangles, 3), wp.int32, device=device)
     if n_triangles > 0:
         _launch.launch(
-            kernel_array.pack_padded_rows,
+            kernel_points.pack_stars,
             dim=(n, rows),
-            inputs=[stars, counts],
+            inputs=[neighbor_idx, stars, counts],
             outputs=[faces],
             device=device,
         )

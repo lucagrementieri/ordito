@@ -22,6 +22,14 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `points.estimate_normals`, `point_frames`, `smooth_points_mls`, `fit_plane` and `principal_axes`,
+  and `registration.procrustes` and `icp`, no longer give wrong axes for clouds a small fraction of
+  a unit across: `estimate_normals` was off by more than ten degrees at nearly every point of a
+  cloud a hundredth of a unit across. Every size now gives the same axes. `estimate_normals` takes
+  a quarter more time on the CPU for it.
+- `points.point_frames` and `smooth_points_mls` take about a fifth of the time on a CUDA device,
+  `points.local_triangulation` two fifths, with a sixth of the device memory for its stars, and
+  `curvature.principal_curvatures(method="normal_cycles")` two thirds. Values move within rounding.
 - Ball queries over a hash grid take a twentieth to nine tenths of the time on a CUDA device from
   65 536 queries, least where the balls hold the most points, with the same answers:
   `neighbors.query_ball_count`, `query_ball_sum`, `query_ball` and `query_ball_with_offsets`, and
@@ -49,7 +57,8 @@ from the one matching its tag — so prose sections do not belong between them.
   the time on a CUDA device on meshes of up to a few thousand vertices, with the same distances.
 - `linalg.eigsh` and `spectral.laplacian_eigenpairs` take a fifth to nine tenths of the time on a
   CUDA device from twenty pairs up, most where many pairs of a large mesh are asked for,
-  and about a fifth on the CPU. The eigenpairs move within `tol`; a single pair costs a few milliseconds more.
+  and about a fifth on the CPU. The eigenpairs move within `tol`; a single pair costs a few
+  milliseconds more.
 - `boolean.split_by_plane` and `boolean.trim_by_plane` take nine tenths of the time on a CUDA
   device on small meshes, with the same answers.
 - `smoothing.smooth_region_boundary(method="meshlib")` takes a seventh to two thirds of the time on

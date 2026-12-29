@@ -298,6 +298,20 @@ def test_procrustes_far_from_origin(device: str) -> None:
     assert np.allclose(cost_od, cost_tm, rtol=1e-4, atol=1e-4)
 
 
+@pytest.mark.parametrize("size", [1e-6, 1e-3, 1e4])
+def test_procrustes_holds_at_any_scale(device: str, size: float) -> None:
+    """
+    Class A: the rotation of a cloud ``size`` units across is trimesh's.
+
+    ``wp.svd3`` ignores a pivot below an absolute ``1e-6``, so the covariance of ten points a tenth
+    of a millimetre apart, in metres, gave a rotation off by half a radian.
+    """
+    a_np, b_np = _make_point_clouds(np.random.default_rng(12))
+    matrix_tm, _, _, matrix_od, _, _ = _run_both(a_np * size, b_np * size, device)
+    assert np.allclose(matrix_od[:3, :3], matrix_tm[:3, :3], rtol=1e-5, atol=1e-5)
+    assert np.abs(matrix_tm[:3, :3] - np.eye(3)).max() > 0.1
+
+
 @pytest.mark.parametrize("return_cost", [True, False], ids=["with_cost", "matrix_only"])
 @pytest.mark.parametrize(
     ("n_b", "weights", "message"),

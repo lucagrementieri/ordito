@@ -11,6 +11,7 @@ import pymeshlab as ml
 import pytest
 import pytorch3d.ops as p3d_ops
 import pyvista as pv
+import scipy.sparse.csgraph as csgraph
 import scipy.spatial
 import trimesh.geometry as tm_geometry
 import trimesh.points as tm
@@ -30,6 +31,7 @@ import ordito.points as od
 import ordito.repair as od_repair
 import ordito.typing as odt
 from ordito.kernels import points as kernel_points
+from ordito.kernels import predicates as kernel_predicates
 from tests.comparisons import assert_same_up_to_sign, by_warps_and_by_walks, lexsort_rows
 from tests.conftest import CLOSED_MESHES, MESHES
 from tests.conversions import (
@@ -1083,14 +1085,23 @@ def test_orient_normals_matches_open3d(request: pytest.FixtureRequest, mesh_name
 
     Both propagate across the minimum spanning tree of the ``k``-nearest graph weighted by
     ``1 - |n_i . n_j|`` from the lowest point turned toward ``-z``. Open3D also adds the cloud's
-    Euclidean minimum spanning tree, which on these fixtures lies inside the ``k``-nearest graph,
-    so the two trees and every sign agree. The input normals are flipped at random first, so the
-    answer is not the input: about half the normals change, and the result is not constant.
+    Euclidean minimum spanning tree, so the two trees and every sign agree only where that tree
+    lies inside the ``k``-nearest graph, which is asserted. At 10 neighbours it does not on
+    ``saddle_graded``: 282 equally short edges lie outside, and Open3D's signs then depend on which
+    of them it took. The input normals are flipped at random first, so the answer is not the input:
+    about half the normals change, and the result is not constant.
     """
     _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     points_wp = mesh_wp.points
-    knn = 10
+    knn = 16
     neighbor_idx_wp, _ = od_neighbors.query_nearest(points_wp, points_wp, k=knn)
+    points_np = points_wp.numpy().astype(np.float64)
+    distances_np = scipy.spatial.distance.squareform(scipy.spatial.distance.pdist(points_np))
+    tree = csgraph.minimum_spanning_tree(distances_np).tocoo()
+    neighbors_np = neighbor_idx_wp.numpy()
+    in_row_np = (neighbors_np[tree.row] == tree.col[:, None]).any(axis=1)
+    in_col_np = (neighbors_np[tree.col] == tree.row[:, None]).any(axis=1)
+    assert np.all(in_row_np | in_col_np)
     normals_np = od.estimate_normals(points_wp, neighbor_idx_wp).numpy()
     signs_np = np.where(np.random.default_rng(7).random(len(normals_np)) < 0.5, -1.0, 1.0)
     scrambled_np = (normals_np * signs_np[:, None]).astype(np.float32)
@@ -1336,6 +1347,105 @@ def test_point_frames_matches_pytorch3d(device: str) -> None:
     assert np.allclose(np.linalg.det(frames_wp.numpy()), 1.0, atol=1e-5)
 
 
+@pytest.mark.parametrize("scale", [1e-5, 1e-2, 1.0, 1e4])
+def test_fits_hold_at_any_scale(device: str, scale: float) -> None:
+    """
+    Class A up to sign: every covariance fit of a scaled cloud against ``numpy.linalg.eigh``.
+
+    A curved sheet, so the weakest axis is the hard one, scaled to a tenth of a millimetre in metres
+    and up: ``wp.svd3`` ignores a pivot below an absolute ``1e-6``, which left the normals of a
+    cloud a hundredth of a unit across at random. Non-vacuity: the normals turn over the sheet.
+    """
+    rng = np.random.default_rng(4)
+    flat = rng.uniform(-1.0, 1.0, (600, 2))
+    height = 0.3 * np.sin(2.0 * flat[:, 0]) + 0.2 * flat[:, 1] ** 2
+    points_np = (np.c_[flat, height] * scale).astype(np.float32)
+    _, idx_np = scipy.spatial.cKDTree(points_np).query(points_np, k=12)
+    points_wp = points_to_warp(points_np, device)
+    neighbor_idx_wp = odt.as_array2d(
+        wp.array(np.asarray(idx_np, dtype=np.int32), device=device), wp.int32
+    )
+
+    offsets_np = points_np[idx_np].astype(np.float64)
+    offsets_np -= offsets_np.mean(axis=1, keepdims=True)
+    _, axes_np = np.linalg.eigh(np.einsum("nki,nkj->nij", offsets_np, offsets_np))
+    normals_np = axes_np[:, :, 0]
+    assert np.ptp(np.abs(normals_np[:, 2])) > 0.1
+    fitted = {
+        "estimate_normals": od.estimate_normals(points_wp, neighbor_idx_wp).numpy(),
+        "point_frames": od.point_frames(points_wp, neighbor_idx_wp)[0].numpy()[:, 2],
+        "smooth_points_mls": od.smooth_points_mls(points_wp, neighbor_idx_wp)[1].numpy(),
+    }
+    for name, normals in fitted.items():
+        assert np.allclose(np.abs(np.sum(normals * normals_np, axis=1)), 1.0, atol=1e-5), name
+
+    centred_np = points_np.astype(np.float64) - points_np.astype(np.float64).mean(axis=0)
+    _, cloud_axes_np = np.linalg.eigh(centred_np.T @ centred_np)
+    normal_wp, _ = od.fit_plane(points_wp)
+    assert np.isclose(abs(np.dot(np.array(normal_wp), cloud_axes_np[:, 0])), 1.0, atol=1e-5)
+    rotation_np = np.array(od.principal_axes(points_wp)[0]).reshape(3, 3)
+    alignment_np = np.abs(np.sum(rotation_np * cloud_axes_np[:, ::-1].T, axis=1))
+    assert np.allclose(alignment_np, 1.0, atol=1e-5)
+
+
+# A kernel only to reach the helper; kernel scope is untyped to basedpyright.
+@wp.kernel(module="unique")  # pyright: ignore[reportUntypedFunctionDecorator]
+def _symmetric_eigen(
+    matrices: wp.array[wp.mat33d], out_vectors: wp.array[wp.mat33d], out_values: wp.array[wp.vec3d]
+) -> None:
+    i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    vectors, values = kernel_predicates.symmetric_eigen(matrices[i])
+    out_vectors[i] = vectors  # pyright: ignore[reportIndexIssue]
+    out_values[i] = values  # pyright: ignore[reportIndexIssue]
+
+
+@pytest.mark.parametrize(
+    "spectrum",
+    ["generic", "sheet", "line", "nearly_equal", "equal", "rank_one", "zero", "indefinite", "tiny"],
+)
+def test_symmetric_eigen_matches_numpy(device: str, spectrum: str) -> None:
+    """
+    Class A on the values; Class C on the vectors, by the residual ``A V - V diag(d)``.
+
+    ``kernels/predicates.symmetric_eigen`` in ``float64`` over 2 000 random frames a spectrum,
+    against ``numpy.linalg.eigvalsh``. An eigenvector of near-equal values is not determined, so
+    the vectors are held to their defining equation and to orthonormality instead, which excludes
+    a wrong pairing or an unconverged rotation; swapping two columns fails it at 1e-1. Measured
+    residual 2e-10 of the largest entry, values 1e-11, orthonormality 5e-7.
+    """
+    rng = np.random.default_rng(11)
+    n = 2000
+    frames_np = np.linalg.qr(rng.normal(size=(n, 3, 3)))[0]
+    uniform = rng.random((n, 3))
+    spectra = {
+        "generic": uniform,
+        "sheet": uniform * [1.0, 1.0, 1e-5],
+        "line": np.c_[np.ones(n), 1e-6 * uniform[:, :2]],
+        "nearly_equal": 1.0 + uniform * [1.0, 1e-7, 1e-7],
+        "equal": np.ones((n, 3)),
+        "rank_one": np.c_[np.ones(n), np.zeros((n, 2))],
+        "zero": np.zeros((n, 3)),
+        "indefinite": uniform - 0.5,
+        "tiny": 1e-20 * uniform,
+    }
+    matrices_np = np.einsum("nij,nj,nkj->nik", frames_np, spectra[spectrum], frames_np)
+    matrices_np = 0.5 * (matrices_np + matrices_np.transpose(0, 2, 1))
+    vectors_wp = wp.empty(n, dtype=wp.mat33d, device=device)
+    values_wp = wp.empty(n, dtype=wp.vec3d, device=device)
+    matrices_wp = wp.array(matrices_np, dtype=wp.mat33d, device=device)
+    wp.launch(_symmetric_eigen, dim=n, inputs=[matrices_wp, vectors_wp, values_wp], device=device)
+    vectors_np = vectors_wp.numpy()
+    values_np = values_wp.numpy()
+    size = np.abs(matrices_np).max() or 1.0
+    assert np.allclose(
+        values_np / size, np.linalg.eigvalsh(matrices_np)[:, ::-1] / size, rtol=0.0, atol=1e-9
+    )
+    residual_np = matrices_np @ vectors_np - vectors_np * values_np[:, None, :]
+    assert np.abs(residual_np).max() < 1e-8 * size
+    gram_np = vectors_np.transpose(0, 2, 1) @ vectors_np
+    assert np.allclose(gram_np, np.eye(3), rtol=0.0, atol=2e-6)
+
+
 def _local_triangulation_pp(points_np: np.ndarray) -> np.ndarray:
     """potpourri3d's local triangulation as ``(n_triangles, 3)`` rows, its padding dropped."""
     padded = pp3d.PointCloudLocalTriangulation(points_np).get_local_triangulation()
@@ -1424,6 +1534,46 @@ def test_local_triangulation_skips_a_point_on_its_neighbours(device: str) -> Non
     owners_np = np.unique(rows_np[:, 0])
     assert np.array_equal(owners_np, np.arange(100))
     assert (rows_np < 100).all()
+
+
+@pytest.mark.parametrize("cloud", ["noise", "sheet", "grid", "jittered_grid", "duplicated"])
+@pytest.mark.parametrize("width", [9, 31])
+def test_local_triangulation_warps_build_the_threads_stars(
+    device: str, monkeypatch: pytest.MonkeyPatch, cloud: str, width: int
+) -> None:
+    """
+    Ordito against ordito: a star built by a warp is the one a thread builds, triangle by triangle.
+
+    The warp drops every neighbour certain to leave at once and sorts by ``float32`` angles where
+    no two are close; the thread, which the potpourri3d comparison pins, drops one after another
+    in ``float64``. A flat grid (cocircular neighbours, several on one ray), one jittered below the
+    ``float32`` tests' bounds and a cloud holding every point twice send the warp to its exact
+    paths. The CPU device has the thread's kernel alone.
+    """
+    if not wp.get_device(device).is_cuda:
+        pytest.skip("the CPU device builds every star in a thread")
+    rng = np.random.default_rng(9)
+    grid = np.stack(np.meshgrid(np.arange(30.0), np.arange(30.0)), axis=-1).reshape(-1, 2)
+    flat = np.c_[grid, np.zeros(grid.shape[0])]
+    noise = rng.random((900, 3))
+    clouds = {
+        "noise": noise,
+        "sheet": np.c_[noise[:, :2], 0.05 * np.sin(6.0 * noise[:, 0])],
+        "grid": flat,
+        "jittered_grid": flat + 1e-6 * rng.normal(size=flat.shape),
+        "duplicated": np.concatenate([noise[:450], noise[:450]]),
+    }
+    points_np = clouds[cloud].astype(np.float32)
+    _, idx_np = scipy.spatial.cKDTree(points_np).query(points_np, k=width)
+    points_wp = points_to_warp(points_np, device)
+    neighbor_idx_wp = odt.as_array2d(
+        wp.array(np.asarray(idx_np, dtype=np.int32), device=device), wp.int32
+    )
+    by_warps = od.local_triangulation(points_wp, neighbor_idx_wp).numpy()
+    monkeypatch.setattr(od, "_WARP_STAR_POINTS", 0)
+    by_threads = od.local_triangulation(points_wp, neighbor_idx_wp).numpy()
+    assert by_warps.size > 3 * points_np.shape[0]
+    assert np.array_equal(by_warps, by_threads)
 
 
 def test_local_triangulation_refuses_a_wide_table(device: str) -> None:

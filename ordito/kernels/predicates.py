@@ -169,6 +169,122 @@ def plane_basis(normal: Any):
 
 
 @wp.func
+def largest_entry(a: Any):
+    # The largest magnitude among a 3x3 matrix's entries.
+    return wp.max(wp.max(wp.max(wp.abs(a[0])), wp.max(wp.abs(a[1]))), wp.max(wp.abs(a[2])))
+
+
+@wp.func
+def scaled_svd3(a: Any):
+    # ``wp.svd3`` of ``a`` over its largest entry, the singular values scaled back. The builtin
+    # drops every rotation whose pivot is under an absolute ``1e-6`` (``1e-12`` in ``float64``), so
+    # on a covariance that small -- a part a millimetre across, in metres -- its bases are noise.
+    largest = largest_entry(a)
+    scale = wp.where(largest > type(largest)(0.0), largest, type(largest)(1.0))
+    u, sigma, v = wp.svd3(a / scale)
+    return u, sigma * scale, v
+
+
+@wp.func
+def givens_pair(c: wp.float32, s: wp.float32, x: Any, y: Any):
+    # ``(x, y)`` turned by the rotation of cosine ``c`` and sine ``s``.
+    return c * x - s * y, s * x + c * y
+
+
+@wp.func
+def jacobi_rotation(
+    gap: wp.float32, off_diagonal: wp.float32
+) -> tuple[wp.float32, wp.float32, wp.float32]:
+    # The tangent, cosine and sine of the rotation that clears ``off_diagonal`` between two
+    # diagonal entries ``gap = a_qq - a_pp`` apart, by the smaller of its two angles.
+    tangent = wp.float32(0.0)
+    if off_diagonal != wp.float32(0.0):
+        ratio = wp.float32(0.5) * gap / off_diagonal
+        tangent = wp.float32(1.0) / (wp.abs(ratio) + wp.sqrt(ratio * ratio + wp.float32(1.0)))
+        if ratio < wp.float32(0.0):
+            tangent = -tangent
+    c = wp.float32(1.0) / wp.sqrt(wp.float32(1.0) + tangent * tangent)
+    return tangent, c, tangent * c
+
+
+@wp.func
+def descending_pair(x: Any, y: Any, a: wp.vec3, b: wp.vec3):
+    # Two values, the larger first, and the vectors that go with them.
+    if x < y:
+        return y, x, b, a
+    return x, y, a, b
+
+
+@wp.func
+def symmetric_eigen(a: Any):
+    # Eigenvectors, as columns, and eigenvalues, descending, of a symmetric 3x3 matrix of any
+    # scale: what ``wp.svd3`` gives for a covariance. In ``float64`` a tenth of its CUDA time (14 M
+    # matrices 32 -> 3.2 ms) and at par on the CPU.
+    #
+    # ``svd3`` and ``eig3`` iterate in the matrix's own precision, and ``float64`` runs at a
+    # sixty-fourth of the ``float32`` rate. Here ``float32`` finds the frame, one congruence in the
+    # matrix's precision measures what it left off the diagonal, and that rest, a millionth of the
+    # matrix, needs only ``float32``'s relative precision to be turned away: two sweeps, since a
+    # pair of near-equal eigenvalues may turn by any angle. Residuals are ~1e-10 of the largest
+    # entry in ``float64``. The columns are unit and orthogonal to ~1e-7: normalize one that is used
+    # in ``float64``. ``svd3`` in ``float32`` squares the matrix, and tilts a thin sheet's normal.
+    #
+    # The frame ``float32`` finds is made an exact rotation through its quaternion, whose squared
+    # norm is one to rounding, so one Newton step inverts it.
+    largest = largest_entry(a)
+    one = type(largest)(1.0)
+    two = type(largest)(2.0)
+    scale = wp.where(largest > type(largest)(0.0), largest, one)
+    rough, _values = wp.eig3(wp.mat33(a / scale))
+    turn = wp.quat_from_matrix(rough)
+    x = type(largest)(turn[0])
+    y = type(largest)(turn[1])
+    z = type(largest)(turn[2])
+    w = type(largest)(turn[3])
+    g = two * (two - (x * x + y * y + z * z + w * w))
+    q0 = type(a[0])(one - g * (y * y + z * z), g * (x * y + z * w), g * (x * z - y * w))
+    q1 = type(a[0])(g * (x * y - z * w), one - g * (x * x + z * z), g * (y * z + x * w))
+    q2 = type(a[0])(g * (x * z + y * w), g * (y * z - x * w), one - g * (x * x + y * y))
+    a0 = a * q0 / scale
+    a1 = a * q1 / scale
+    a2 = a * q2 / scale
+    d0 = wp.dot(q0, a0)
+    d1 = wp.dot(q1, a1)
+    d2 = wp.dot(q2, a2)
+    e01 = wp.float32(wp.dot(q0, a1))
+    e02 = wp.float32(wp.dot(q0, a2))
+    e12 = wp.float32(wp.dot(q1, a2))
+    r0 = wp.vec3(1.0, 0.0, 0.0)
+    r1 = wp.vec3(0.0, 1.0, 0.0)
+    r2 = wp.vec3(0.0, 0.0, 1.0)
+    for _sweep in range(2):
+        t, c, s = jacobi_rotation(wp.float32(d1 - d0), e01)
+        d0 -= type(largest)(t * e01)
+        d1 += type(largest)(t * e01)
+        r0, r1 = givens_pair(c, s, r0, r1)
+        e02, e12 = givens_pair(c, s, e02, e12)
+        t, c, s = jacobi_rotation(wp.float32(d2 - d0), e02)
+        d0 -= type(largest)(t * e02)
+        d2 += type(largest)(t * e02)
+        r0, r2 = givens_pair(c, s, r0, r2)
+        e01, e12 = givens_pair(c, s, wp.float32(0.0), e12)
+        t, c, s = jacobi_rotation(wp.float32(d2 - d1), e12)
+        d1 -= type(largest)(t * e12)
+        d2 += type(largest)(t * e12)
+        r1, r2 = givens_pair(c, s, r1, r2)
+        e01, e02 = givens_pair(c, s, e01, wp.float32(0.0))
+        e12 = wp.float32(0.0)
+    d0, d1, r0, r1 = descending_pair(d0, d1, r0, r1)
+    d1, d2, r1, r2 = descending_pair(d1, d2, r1, r2)
+    d0, d1, r0, r1 = descending_pair(d0, d1, r0, r1)
+    q = wp.matrix_from_cols(q0, q1, q2)
+    v0 = q * type(a[0])(r0)
+    v1 = q * type(a[0])(r1)
+    v2 = q * type(a[0])(r2)
+    return wp.matrix_from_cols(v0, v1, v2), type(a[0])(d0, d1, d2) * largest
+
+
+@wp.func
 def any_perpendicular(normal: Any):
     # A unit vector perpendicular to ``normal`` with no other direction to take it from (a vertex
     # with no ring, a point with no reference neighbour). Crosses the normal with x or y --

@@ -18,7 +18,7 @@ from ordito.kernels.array import (
     walk_item,
 )
 from ordito.kernels.neighbors import bvh_nearest_point
-from ordito.kernels.predicates import normalize_or_zero
+from ordito.kernels.predicates import largest_entry, normalize_or_zero, scaled_svd3
 from ordito.kernels.proximity import (
     closest_offset_d,
     closest_point_query,
@@ -272,7 +272,7 @@ def rotation_from_covariance(cov: Any, use_reflection: wp.bool):
     # The orthogonal ``R`` maximizing ``trace(R^T cov)`` for a cross-covariance
     # ``cov = sum outer(b - b_centroid, a - a_centroid)``, at the precision of ``cov``: the
     # ``float32`` Procrustes fit and ``landmark_icp``'s ``float64`` one share it.
-    U, sigma, V = wp.svd3(cov)  # noqa: N806
+    U, sigma, V = scaled_svd3(cov)  # noqa: N806
 
     Vt = wp.transpose(V)  # noqa: N806
 
@@ -1187,10 +1187,7 @@ def rotation_from_covariance_d(cov: wp.mat33d) -> wp.mat33d:
     # singular (planar or collinear landmarks, a rotation the data does not fix), takes the
     # ``float64`` SVD. Scaling first also keeps a covariance near 1e-30, where the ``float64``
     # ``wp.svd3`` returns a wrong rotation, in range (2026-11-09).
-    scale = wp.float64(0.0)
-    for i in range(3):
-        for j in range(3):
-            scale = wp.max(scale, wp.abs(cov[i, j]))
+    scale = largest_entry(cov)
     if not (scale > wp.float64(0.0) and scale < wp.float64(1e300)):
         return rotation_from_covariance(cov, False)
     c = cov / scale
