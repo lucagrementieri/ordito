@@ -72,6 +72,23 @@ worker processes. The processes that use the cache set `WARP_CACHE_PATH=/opt/war
 cache holds what the installed Warp and ordito compile, so rebuild it when either is upgraded. See
 [`ordito.precompile`][ordito.precompile] for what it covers.
 
+### Keeping freed memory between calls
+
+By default Warp hands the GPU memory it has freed back to the driver at every synchronization, so
+each call on a large mesh maps its working memory afresh. If your program is not short of GPU
+memory, tell Warp's pool to keep it, once, before the first call:
+
+```python
+import warp as wp
+
+if wp.is_cuda_available():
+    wp.set_mempool_release_threshold("cuda:0", 0.5)  # keep up to half of the device's memory
+```
+
+From about 100 000 faces upwards many calls then take between half and three quarters of the time,
+and the results are the same. The memory kept is not available to other processes, or to PyTorch in
+the same one: see [Two memory pools](streams.md#two-memory-pools).
+
 ## The five-minute mental model
 
 ordito has no scene graph, no viewer, and no mandatory mesh object. A mesh is two
