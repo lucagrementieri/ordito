@@ -2171,9 +2171,12 @@ def _triangulate_ring(
     # written mirrored, and a caller's ring needs no copy.
     mirror = wp.int32(1 if clockwise else 0)
 
-    # One block runs every round (see ``ear_clip_block``): no graph to record, one launch, but an
-    # O(ring) containment walk per corner, so only short rings take it (``EAR_ONE_BLOCK_MAX``).
-    if n_ring <= kernel_polyline.EAR_ONE_BLOCK_MAX:
+    # One block runs every round, no graph to record and one launch: a short ring by the quadratic
+    # ``ear_clip_block``, a longer one on CUDA over a box tree (``kernels/polyline.ear_clip_tail``).
+    is_cuda = wp.get_device(device).is_cuda
+    if n_ring <= (
+        kernel_polyline.EAR_ONE_BLOCK_MAX_CUDA if is_cuda else kernel_polyline.EAR_ONE_BLOCK_MAX
+    ):
         ring_flat, count_wp = _launch.carve(wp.int32, (5 * n_ring, 1), device)
         ring = odt.as_array2d(ring_flat.reshape((5, n_ring)), wp.int32)
         _launch.launch_tiled(
@@ -2184,6 +2187,29 @@ def _triangulate_ring(
             device=device,
         )
         count = int(read_scalar(count_wp, 0))
+        return n_ring, _clipped_faces(out_faces, count, n_ring), clockwise
+
+    if is_cuda and n_ring <= kernel_polyline.EAR_TREE_BLOCK_MAX:
+        boxes, alive, left, right, active, is_ear, clips, corners, lists, state = (
+            _launch.carve_typed(
+                (
+                    *_ear_tree_parts(n_ring),
+                    *((wp.int32, n_ring),) * 6,
+                    (wp.int32, 2 * n_ring),
+                    (wp.int32, kernel_polyline.EAR_STATE_SIZE),
+                ),
+                device,
+            )
+        )
+        _launch_ear_clip_tail(
+            (points2d, left, right, active, mirror, is_ear, clips, lists, corners, boxes, alive),
+            n_ring,
+            n_ring,
+            out_faces,
+            state,
+        )
+        # Sizes the result: the faces clipped.
+        count = int(read_scalar(state, int(kernel_polyline.EAR_COUNT)))
         return n_ring, _clipped_faces(out_faces, count, n_ring), clockwise
 
     # The ear grid (see ``kernels/polyline.ear_grade_grid``): square cells, about
@@ -2207,12 +2233,27 @@ def _triangulate_ring(
     # The grid sort's buffers and the clip's tables live and die with this call, so they are cut
     # from one allocation. ``state`` is [rounds run, loop condition, face count, some ear good],
     # seeded by ``init_ear_clip`` with the grid's cell starts and the ring's links.
-    cell_keys, cell_points, cell_starts, left, right, active, is_ear, selected, state = (
-        _launch.carve(
-            wp.int32,
-            (2 * n_ring, 2 * n_ring, n_cells + 1, *(n_ring,) * 5, kernel_polyline.EAR_STATE_SIZE),
-            device,
-        )
+    (
+        boxes,
+        alive,
+        cell_keys,
+        cell_points,
+        cell_starts,
+        left,
+        right,
+        active,
+        is_ear,
+        selected,
+        state,
+    ) = _launch.carve_typed(
+        (
+            *_ear_tree_parts(n_ring if is_cuda else 1),
+            *((wp.int32, 2 * n_ring),) * 2,
+            (wp.int32, n_cells + 1),
+            *((wp.int32, n_ring),) * 5,
+            (wp.int32, kernel_polyline.EAR_STATE_SIZE),
+        ),
+        device,
     )
     _launch.launch(
         kernel_polyline.ear_grid_cells,
@@ -2232,7 +2273,7 @@ def _triangulate_ring(
         device=device,
     )
 
-    if wp.get_device(device).is_cpu:
+    if not is_cuda:
         # The CPU device runs a launch's threads in turn: one thread runs every round, the same
         # steps in the same order as the round loop below.
         _launch.launch(
@@ -2317,30 +2358,24 @@ def _triangulate_ring(
             # The tail's two candidate lists take the grid sort's spent keys (a half each), its
             # corner classes the spent second half of the sorted points, and its clip queue the
             # selection flags.
-            _launch.launch_tiled(
-                kernel_polyline.ear_clip_tail,
-                dim=1,
-                inputs=[
+            _launch_ear_clip_tail(
+                (
                     points2d,
                     left,
                     right,
                     active,
                     mirror,
-                    cell_starts,
-                    cell_points,
-                    shift,
-                    inv_cell,
-                    dims_wp,
                     is_ear,
                     selected,
                     cell_keys,
                     cell_points[n_ring:],
-                    wp.int32(n_ring - 2),
-                    wp.int32(n_ring),
-                ],
-                outputs=[out_faces, state],
-                block_dim=kernel_polyline.EAR_TAIL_BLOCK_DIM,
-                device=device,
+                    boxes,
+                    alive,
+                ),
+                n_ring,
+                min(kernel_polyline.EAR_TAIL_WIDEST, n_ring - 1),
+                out_faces,
+                state,
             )
             handed_back, count = (
                 int(value) for value in read_values(state, int(kernel_array.LOOP_CONDITION), 2)
@@ -2351,6 +2386,38 @@ def _triangulate_ring(
 
     count = int(read_scalar(state, int(kernel_polyline.EAR_COUNT)))
     return n_ring, _clipped_faces(out_faces, count, n_ring), clockwise
+
+
+def _launch_ear_clip_tail(
+    ring: tuple[object, ...],
+    n_ring: int,
+    open_max: int,
+    out_faces: odt.Array2dInt32,
+    state: wp.array[wp.int32],
+) -> None:  # cuda only
+    """
+    Clip the rest of a ring in one block, over a box tree of its points.
+
+    ``ring`` is ``kernels/polyline.ear_clip_tail``'s arguments up to its tree, and
+    ``open_max`` the widest round it may take; ``n_ring`` clips a whole ring from its first round.
+    """
+    device = out_faces.device
+    _launch.launch_tiled(
+        kernel_polyline.ear_clip_tail,
+        dim=1,
+        inputs=[*ring, wp.int32(open_max), wp.int32(n_ring - 2), wp.int32(n_ring)],
+        outputs=[out_faces, state],
+        block_dim=kernel_polyline.EAR_TAIL_BLOCK_DIM,
+        device=device,
+    )
+
+
+def _ear_tree_parts(n_ring: int) -> tuple[tuple[type, int], tuple[type, int]]:
+    """Return the parts of an allocation ``ear_clip_tail``'s tree takes: boxes, points per run."""
+    return (
+        (wp.vec4, kernel_polyline.ear_tree_size(n_ring)),
+        (wp.int32, -(-n_ring // kernel_polyline.EAR_RUN)),
+    )
 
 
 def _clipped_faces(faces: odt.Array2dInt32, count: int, n_tips: int) -> odt.Array2dInt32:

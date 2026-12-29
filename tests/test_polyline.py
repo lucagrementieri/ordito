@@ -2464,19 +2464,40 @@ def test_triangulate_polygon_leaves_a_clockwise_input_unchanged(device: str) -> 
     assert np.isclose(_tiled_area(before_np, faces_wp.numpy()), -_signed_ring_area(ring_np))
 
 
+def _force_ear_engine(monkeypatch: pytest.MonkeyPatch, engine: str) -> None:
+    """
+    Send every ring to one of the ear clipper's engines, whatever its length.
+
+    ``"one_block"`` is the quadratic block, ``"tree_block"`` the block with a box tree (CUDA only:
+    the round loop stands in for it on the CPU), ``"round_loop"`` the round loop with its tail and
+    ``"plain_loop"`` the round loop to the end.
+    """
+    every = 10**9
+    one_block = every if engine == "one_block" else 0
+    monkeypatch.setattr(kernel_polyline, "EAR_ONE_BLOCK_MAX", one_block)
+    monkeypatch.setattr(kernel_polyline, "EAR_ONE_BLOCK_MAX_CUDA", one_block)
+    monkeypatch.setattr(
+        kernel_polyline, "EAR_TREE_BLOCK_MAX", every if engine == "tree_block" else 0
+    )
+    if engine == "plain_loop":
+        monkeypatch.setattr(kernel_polyline, "EAR_TAIL_RATIO", 1 << 14)
+        monkeypatch.setattr(kernel_polyline, "EAR_TAIL_FACES", 0)
+
+
 @pytest.mark.parametrize("n", [64, 1500, 4096])
 @pytest.mark.parametrize("clockwise", [False, True])
 def test_triangulate_polygon_single_block_matches_round_loop(
     device: str, n: int, clockwise: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Ordito against ordito: the single-block ear loop against the captured round loop.
+    Ordito against ordito: the single-block ear loops against the captured round loop.
 
-    A ring up to ``EAR_ONE_BLOCK_MAX`` corners is clipped by one block that runs every round
-    itself, walking the ring for each ear test, a longer one by the three-launch round loop, whose
-    ear test walks the ear grid; the trimesh cover test carries the oracle for the first at its
-    sizes. Forcing the cap both ways must give the same triangle set (row order is atomic-append
-    order on CUDA) on a random star, which has ears at every scale and, in a clockwise ring, reads
+    A short ring is clipped by one block that runs every round itself, walking the ring for each
+    ear test, one of up to ``EAR_TREE_BLOCK_MAX`` corners on CUDA by a block that walks a box tree,
+    a longer one by the three-launch round loop, whose ear test walks the ear grid, with the tree
+    block for its last faces; the trimesh cover test carries the oracle for the first at its
+    sizes. Each engine must give the same triangle set (row order is atomic-append order on CUDA)
+    on a random star, which has ears at every scale and, in a clockwise ring, reads
     the grid through the mirror: walking the cells of the mirrored triangle instead of the raw one
     changes the faces. The grid walk's rounding pad is not reached by any random ring (deleting it
     leaves these faces unchanged); it is a margin, not a tested branch.
@@ -2489,14 +2510,68 @@ def test_triangulate_polygon_single_block_matches_round_loop(
         ring_np = ring_np[::-1].copy()
     ring_wp = points_to_warp_uv(ring_np, device)
     rows = {}
-    for cap in (0, 10**9):
-        monkeypatch.setattr(kernel_polyline, "EAR_ONE_BLOCK_MAX", cap)
-        _, faces_wp = od.polyline.triangulate_polygon(ring_wp)
-        faces_np = faces_wp.numpy().reshape(-1, 3)
-        rows[cap] = lexsort_rows(faces_np)
-    assert rows[0].shape == (n - 2, 3)
-    assert np.array_equal(rows[0], rows[10**9])
-    assert np.isclose(_tiled_area(ring_np, rows[0]), abs(_signed_ring_area(ring_np)), rtol=1e-5)
+    for engine in ("one_block", "tree_block", "round_loop", "plain_loop"):
+        with monkeypatch.context() as patch:
+            _force_ear_engine(patch, engine)
+            _, faces_wp = od.polyline.triangulate_polygon(ring_wp)
+        rows[engine] = lexsort_rows(faces_wp.numpy().reshape(-1, 3))
+    faces_np = rows["one_block"]
+    assert faces_np.shape == (n - 2, 3)
+    assert all(np.array_equal(faces_np, other) for other in rows.values())
+    assert np.isclose(_tiled_area(ring_np, faces_np), abs(_signed_ring_area(ring_np)), rtol=1e-5)
+
+
+def _unruly_ring(kind: str, n: int, seed: int) -> np.ndarray:
+    """Build a ring the ear clipper cannot finish, or only just: see the test below."""
+    rng = np.random.default_rng(seed)
+    if kind == "walk":
+        return np.cumsum(rng.standard_normal((n, 2)), axis=0).astype(np.float32)
+    if kind == "ribbon":
+        x_np = np.linspace(0.0, 50.0, n // 2)
+        side_np = np.column_stack((x_np, np.sin(x_np)))
+        return np.vstack((side_np, side_np[::-1] + np.array([0.0, 0.05]))).astype(np.float32)
+    angle_np = np.sort(rng.uniform(0.0, 2.0 * np.pi, n))
+    radius_np = rng.uniform(0.2, 1.0, n)
+    ring_np = np.column_stack((radius_np * np.cos(angle_np), radius_np * np.sin(angle_np)))
+    if kind == "lattice":
+        ring_np = np.round(40.0 * ring_np) / 40.0
+    return ring_np.astype(np.float32)
+
+
+@pytest.mark.parametrize(
+    ("kind", "n"),
+    [
+        ("lattice", 1202),
+        ("walk", 1100),
+        ("walk", 460),
+        ("ribbon", 272),
+        ("ribbon", 3230),
+        ("star", 860),
+        ("star", 2500),
+        ("star", 2900),
+    ],
+)
+def test_triangulate_polygon_engines_agree_on_unruly_rings(
+    device: str, kind: str, n: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: every engine clips the same ears, whatever the ring.
+
+    A star snapped to a coarse lattice repeats points and runs over itself, and most of its ears
+    have a vertex exactly on their sides or on the line of a sliver beyond its ends; a random walk
+    crosses itself everywhere; a thin ribbon's ears are blocked by the few vertices across it. The
+    engines find the vertices to test in different ways (the whole ring, the ear grid, a box
+    tree), so they agree only if each finds them all and the containment test alone decides, which
+    it does not without the sliver's box in it.
+    """
+    ring_wp = points_to_warp_uv(_unruly_ring(kind, n, seed=n), device)
+    rows = []
+    for engine in ("one_block", "tree_block", "round_loop", "plain_loop"):
+        with monkeypatch.context() as patch:
+            _force_ear_engine(patch, engine)
+            rows.append(od.polyline.triangulate_polygon(ring_wp)[1].numpy())
+    assert n // 5 < rows[0].size // 3 <= n - 2
+    assert all(np.array_equal(rows[0], other) for other in rows[1:])
 
 
 def _slanted_ring(points_per_side: int) -> np.ndarray:
@@ -2526,9 +2601,9 @@ def _sliver_count(ring_np: np.ndarray, faces_np: np.ndarray, ulps: float) -> int
     return int((height_np <= bound).sum())
 
 
-@pytest.mark.parametrize("cap", [0, 10**9], ids=["round_loop", "single_block"])
+@pytest.mark.parametrize("engine", ["round_loop", "tree_block", "one_block"])
 def test_triangulate_polygon_ring_with_a_repeated_corner_is_complete(
-    device: str, cap: int, monkeypatch: pytest.MonkeyPatch
+    device: str, engine: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Not a library comparison: a ring holding a zero-length side still gets all ``n - 2`` faces.
@@ -2536,19 +2611,19 @@ def test_triangulate_polygon_ring_with_a_repeated_corner_is_complete(
     Two consecutive equal points are neither convex nor removable by the strict ear test, and the
     triangle of each neighbouring ear holds the duplicate on its boundary, so a clipper without a
     rule for them stalls with the ring unfinished (a long planar section ring did, two faces
-    short). Both clipping paths are forced.
+    short). Every clipping path is forced.
     """
     ring_np = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [1.0, 1.0], [0.0, 1.0]])
-    monkeypatch.setattr(kernel_polyline, "EAR_ONE_BLOCK_MAX", cap)
+    _force_ear_engine(monkeypatch, engine)
     _, faces_wp = od.polyline.triangulate_polygon(points_to_warp_uv(ring_np, device))
     faces_np = faces_wp.numpy()
     assert faces_np.size // 3 == ring_np.shape[0] - 2
     assert np.isclose(_tiled_area(ring_np, faces_np), 1.0)
 
 
-@pytest.mark.parametrize("cap", [0, 10**9], ids=["round_loop", "single_block"])
+@pytest.mark.parametrize("engine", ["round_loop", "tree_block", "one_block"])
 def test_triangulate_polygon_leaves_no_rounding_level_slivers(
-    device: str, cap: int, monkeypatch: pytest.MonkeyPatch
+    device: str, engine: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Not a library comparison: no face's height is at the ring's rounding level.
@@ -2559,7 +2634,7 @@ def test_triangulate_polygon_leaves_no_rounding_level_slivers(
     loop clips those corners as slivers. The tiling must still be complete and exact in area.
     """
     ring_np = _slanted_ring(40)
-    monkeypatch.setattr(kernel_polyline, "EAR_ONE_BLOCK_MAX", cap)
+    _force_ear_engine(monkeypatch, engine)
     _, faces_wp = od.polyline.triangulate_polygon(points_to_warp_uv(ring_np, device))
     faces_np = faces_wp.numpy()
     assert faces_np.size // 3 == ring_np.shape[0] - 2
@@ -2580,9 +2655,9 @@ def test_triangulate_polygon_zipper_tail_matches_the_round_loop(
     have every corner at the rounding level (``corner_is_thin``), so the round loop zips a few
     ears a round and hands the ring to ``ear_clip_tail`` on CUDA (the CPU runs its one-launch loop
     either way). The tail runs the same rounds as the loop it replaces, so the faces must be
-    identical, rows compared in tip order; a tail ratio of 0 keeps the loop to the end. The ring
-    is also tiled completely, but for one face of the circle, which the loop alone also leaves
-    (rounded to ``float32`` so far out, the circle is not a strictly simple ring).
+    identical, rows compared in tip order, and so must those of the tail clipping the whole ring.
+    The ring is also tiled completely, but for one face of the circle, which the loop alone also
+    leaves (rounded to ``float32`` so far out, the circle is not a strictly simple ring).
     """
     n = 3000
     angle_np = 2.0 * np.pi * np.arange(n) / n
@@ -2590,11 +2665,13 @@ def test_triangulate_polygon_zipper_tail_matches_the_round_loop(
     ring_np = 1000.0 + np.column_stack((radius_np * np.cos(angle_np), radius_np * np.sin(angle_np)))
     ring_np = ring_np.astype(np.float32)
     ring_wp = points_to_warp_uv(ring_np, device)
-    _, faces_wp = od.polyline.triangulate_polygon(ring_wp)
-    monkeypatch.setattr(kernel_polyline, "EAR_TAIL_RATIO", 0)
-    _, faces_loop_wp = od.polyline.triangulate_polygon(ring_wp)
-    faces_np = faces_wp.numpy()
-    assert np.array_equal(faces_np, faces_loop_wp.numpy())
+    engines_np = {}
+    for engine in ("round_loop", "tree_block", "plain_loop"):
+        with monkeypatch.context() as patch:
+            _force_ear_engine(patch, engine)
+            engines_np[engine] = od.polyline.triangulate_polygon(ring_wp)[1].numpy()
+    faces_np = engines_np["plain_loop"]
+    assert all(np.array_equal(faces_np, other) for other in engines_np.values())
     assert faces_np.size // 3 == n - 2 - (shape == "circle")
     assert np.isclose(
         _tiled_area(ring_np, faces_np), abs(_signed_ring_area(ring_np.astype(np.float64)))
@@ -2769,9 +2846,9 @@ def _triangulate_star_loops(entry: str, device: str) -> np.ndarray:
 @pytest.mark.parametrize(
     "entry", ["polyline_triangulate", "triangulate_polygon", "polyline_triangulate_from_offsets"]
 )
-@pytest.mark.parametrize("cap", [0, 10**9], ids=["round_loop", "single_block"])
+@pytest.mark.parametrize("engine", ["round_loop", "tree_block", "one_block"])
 def test_triangulate_row_order_is_reproducible_when_deterministic(
-    device: str, entry: str, cap: int, monkeypatch: pytest.MonkeyPatch
+    device: str, entry: str, engine: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Ordito against ordito: deterministic mode returns the same rows in the same order every call.
@@ -2779,12 +2856,12 @@ def test_triangulate_row_order_is_reproducible_when_deterministic(
     The ear clip appends faces through an atomic counter, so on CUDA its rows come in arrival
     order; with the setting on they are listed by ascending tip (the middle index), loop after
     loop for the packed form. Random stars are not convex, so the rows are clipped ears, not the
-    fan, which is in tip order already. Both clipping paths are forced; for the packed form the
+    fan, which is in tip order already. Every clipping path is forced; for the packed form the
     round loop cap sends every loop through the packed round loop and the block cap keeps every
     loop on the shared block launch. Without the sort the tip assert fails on both devices (the CPU
     device appends round by round) and the repeat assert on CUDA.
     """
-    monkeypatch.setattr(kernel_polyline, "EAR_ONE_BLOCK_MAX", cap)
+    _force_ear_engine(monkeypatch, engine)
     with od.config.deterministic(True):
         runs_np = [_triangulate_star_loops(entry, device) for _ in range(6)]
     assert not np.all(np.any(runs_np[0] == 0, axis=1))  # not a fan from vertex 0

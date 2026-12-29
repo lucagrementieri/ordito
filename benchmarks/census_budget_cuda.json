@@ -6843,11 +6843,10 @@
  },
  "benchmarks/test_polyline.py::test_triangulate_polygon[ordito-cuda-1024]": {
   "counts": {
-   "launch": 6,
+   "launch": 2,
    "alloc": 3,
    "memset": 1,
-   "d2h": 2,
-   "sort": 1
+   "d2h": 2
   }
  },
  "benchmarks/test_polyline.py::test_triangulate_polygon[ordito-cuda-64]": {
@@ -6860,28 +6859,28 @@
  },
  "benchmarks/test_polyline.py::test_triangulate_polygon_long_rings[ordito-cuda-16384-circle]": {
   "counts": {
-   "launch": 9,
+   "launch": 7,
    "alloc": 3,
    "memset": 1,
-   "d2h": 7,
+   "d2h": 3,
    "sort": 1
   }
  },
  "benchmarks/test_polyline.py::test_triangulate_polygon_long_rings[ordito-cuda-16384-noisy_circle]": {
   "counts": {
-   "launch": 6,
+   "launch": 7,
    "alloc": 3,
    "memset": 1,
-   "d2h": 2,
+   "d2h": 3,
    "sort": 1
   }
  },
  "benchmarks/test_polyline.py::test_triangulate_polygon_long_rings[ordito-cuda-16384-star]": {
   "counts": {
-   "launch": 7,
+   "launch": 8,
    "alloc": 3,
    "memset": 1,
-   "d2h": 4,
+   "d2h": 5,
    "sort": 1
   }
  },
@@ -6896,10 +6895,10 @@
  },
  "benchmarks/test_polyline.py::test_triangulate_polygon_long_rings[ordito-cuda-65536-noisy_circle]": {
   "counts": {
-   "launch": 6,
+   "launch": 7,
    "alloc": 3,
    "memset": 1,
-   "d2h": 2,
+   "d2h": 3,
    "sort": 1
   }
  },
@@ -6952,11 +6951,10 @@
  },
  "benchmarks/test_polyline.py::test_triangulate_polyline[sphere_small-ordito-cuda-1024]": {
   "counts": {
-   "launch": 7,
+   "launch": 3,
    "alloc": 4,
    "memset": 1,
-   "d2h": 2,
-   "sort": 1
+   "d2h": 2
   }
  },
  "benchmarks/test_polyline.py::test_triangulate_polyline[sphere_small-ordito-cuda-64]": {

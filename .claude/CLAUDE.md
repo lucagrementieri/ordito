@@ -1057,7 +1057,10 @@ the helper or site named before building anything similar.
 - A latency-bound row loads branch-free at clamped addresses (`kernels/array.row_chunk_slots` / `row_chunk_entries`); it loses on wide bandwidth-bound launches and on ~6-entry operator rows below `2**18` rows; the CPU keeps the entry-a-step walk, bound per kernel. Price against a do-nothing kernel first.
 - A thread a row writing its segment in turn collapses past L2: a thread a slot (`kernels/array.outer_product_slot`) on CUDA, the row walk on CPU.
 - A row gather in a triplet sort's order loses to the regrouped sum (`energies.*_values`).
-- A one-block round loop costs its candidates, not its ring (`ear_clip_tail`).
+- A one-block round loop costs its candidates, not its ring (`ear_clip_tail`), and its containment
+  or nearest walks go off one stack in shared memory over a box tree of the items in their own order,
+  a warp a node (0.29-0.55x of a grid's cells dealt out). Such a block then beats a recorded round
+  loop up to ~1 500 items (0.45x) and takes a longer one's last ~512 (0.5-0.9x).
 - A latency-bound row sum split into a launch of chunk products and a launch summing each row's
   slots takes a group of lanes a row instead, summed by a fixed shuffle tree
   (`reduce.warp_group_sum_float`; the factored solve, 0.66-0.82x a solve). A thread a whole row

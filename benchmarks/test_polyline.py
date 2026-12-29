@@ -32,11 +32,11 @@ sizes (query points x segments).
 
 ``triangulate_polygon`` is the module's worked example of a cost that is not where it looks. It
 delegates to a **parallel** multi-round ear clipper: a round clips a whole *independent set* of
-ears, so what is serial is the **round count**. Up to ``EAR_ONE_BLOCK_MAX`` corners the whole round
-loop is **one block** that runs every round itself, which trades the recording and replay of a
-conditional graph -- flat in ``n``, and most of a small ring's call -- for three block barriers a
-round; past it a round is three ``dim=n`` launches in a ``wp.capture_while`` loop, which hands a
-ring whose rounds have shrunk to a few ears each to a one-block tail
+ears, so what is serial is the **round count**. Up to ``EAR_TREE_BLOCK_MAX`` corners the whole
+round loop is **one block** that runs every round itself, which trades the recording and replay of
+a conditional graph -- flat in ``n``, and most of a small ring's call -- for a few block barriers a
+round; past it a round is three ``dim=n`` launches in a ``wp.capture_while`` loop, which hands its
+last faces, and a ring whose rounds have shrunk to a few ears each, to the same block
 (``test_triangulate_polygon_long_rings``). The 2D ring is clipped as given: there is no plane fit,
 and the ring length, orientation and reflex count arrive in one readback, so a small ring's
 residual is that readback, the face count and one launch.

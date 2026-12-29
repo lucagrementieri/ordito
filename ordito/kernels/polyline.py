@@ -44,6 +44,7 @@ from ordito.kernels.reduce import (
     last_ticket,
     store_block_sum,
     store_block_total,
+    sync_block,
     warp_lane_leads,
     warp_lanes_max_nonnegative,
     warp_uniform_lanes,
@@ -1633,8 +1634,14 @@ def point_in_triangle(a: wp.vec2, b: wp.vec2, c: wp.vec2, p: wp.vec2) -> wp.bool
 
     Boundary inclusion matters for the ear test: a (reflex) vertex lying exactly on a candidate
     ear's cutting diagonal must block that ear, otherwise a degenerate/overlapping triangle is
-    emitted.
+    emitted. The triangle's box is part of the test: on a sliver the three rounded areas also read
+    zero for points on its line far beyond it, which would block an ear nothing is in. With it,
+    every way of finding the points to test gives one answer (the ring, the grid, the tree).
     """
+    lo = wp.min(a, wp.min(b, c))
+    hi = wp.max(a, wp.max(b, c))
+    if p[0] < lo[0] or p[0] > hi[0] or p[1] < lo[1] or p[1] > hi[1]:
+        return False
     return orient2d(a, b, p) >= 0 and orient2d(b, c, p) >= 0 and orient2d(c, a, p) >= 0
 
 
@@ -1696,11 +1703,11 @@ EAR_TEST_GOOD = wp.int32(4)
 
 
 @wp.func
-def ear_corner(
+def corner_class(
     points2d: wp.array[wp.vec2],
-    left: wp.array[wp.int32],
-    right: wp.array[wp.int32],
+    a: wp.int32,
     i: wp.int32,
+    b: wp.int32,
     mirror: wp.int32,
     check_thin: wp.int32,
 ) -> wp.int32:
@@ -1719,13 +1726,11 @@ def ear_corner(
     # ``check_thin`` is set -- which the loop does only after a round that found no good ear, the
     # one kind of round that could clip it. A thin corner would otherwise pay the walk in every
     # round it sits deferred.
-    a = left[i]
-    b = right[i]
-    if a == b or a == i or b == i:
-        return EAR_NONE
     pa = ring_point(points2d, a, mirror)
     pi = ring_point(points2d, i, mirror)
     pb = ring_point(points2d, b, mirror)
+    if a == b or a == i or b == i:
+        return EAR_NONE
     twice_area = orient2d(pa, pi, pb)
     if twice_area <= 0:
         # A corner on a neighbour (a zero-length side, so a zero area) is removable whatever
@@ -1741,6 +1746,19 @@ def ear_corner(
             return EAR_NONE
         return EAR_TEST_THIN
     return EAR_TEST_GOOD
+
+
+@wp.func
+def ear_corner(
+    points2d: wp.array[wp.vec2],
+    left: wp.array[wp.int32],
+    right: wp.array[wp.int32],
+    i: wp.int32,
+    mirror: wp.int32,
+    check_thin: wp.int32,
+) -> wp.int32:
+    # ``corner_class`` of corner ``i`` between its neighbours as the ring is linked now.
+    return corner_class(points2d, left[i], i, right[i], mirror, check_thin)
 
 
 @wp.func
@@ -2165,21 +2183,15 @@ EAR_COUNT = wp.int32(2)
 EAR_ANY_GOOD = wp.int32(3)
 EAR_CHECK_THIN = wp.int32(4)
 # Then the face count when the last round was graded (``compute_ears`` reads the last round's clips
-# off it and hands the ring to ``ear_clip_tail``), and the tail's queue: an append counter, then
-# up to ``EAR_TAIL_COOP_MAX`` corners whose containment walks the whole block shares, then the
-# tail's three list append counters (``EAR_GOOD_ADDS``) and the queued corners' blocked flags.
+# off it and hands the ring to ``ear_clip_tail``), and the first round at which it may hand the
+# ring over again after the tail handed a round back (``EAR_TAIL_WIDEST``).
 EAR_LAST_COUNT = wp.int32(5)
-EAR_QUEUE_COUNT = wp.int32(6)
-EAR_QUEUE = wp.int32(7)
-EAR_TAIL_COOP_MAX = 32
+EAR_TAIL_HOLD = wp.int32(6)
+EAR_STATE_SIZE = 7
 # ``ear_clip_tail``'s lanes. It is launched in a module of its own, since a kernel launched at a
-# second block width rebuilds its whole module at that width. 256 and 128 lanes ran the 65 536-point
-# star's tail 1.2-1.25x slower (2026-11-10); 1 024 lanes need more registers than a block has.
+# second block width rebuilds its whole module at that width. 256 lanes ran its long rings
+# 1.1-1.4x slower and 128 1.2-2.0x (2026-12-29); 1 024 need more registers than a block has.
 EAR_TAIL_BLOCK_DIM = 512
-# The last slot: the first round at which ``compute_ears`` may hand the ring to the tail again
-# after the tail handed a round back (``EAR_TAIL_HANDBACK``).
-EAR_TAIL_HOLD = wp.int32(10 + 2 * EAR_TAIL_COOP_MAX)
-EAR_STATE_SIZE = 11 + 2 * EAR_TAIL_COOP_MAX
 
 
 @wp.func
@@ -2309,14 +2321,6 @@ def edge_slab_x_range(
     return result
 
 
-# Shares (``grid_ear_blocker``'s ``parts``) a row of a shared containment walk takes at least:
-# with as many rows as shares each share took whole rows, and the few rows where the triangle
-# meets the ring's dense arcs held most of the points. 4 a row took the ``ear_clip_tail`` star of
-# 65 536 points 136 -> 111 ms and the circle 84 -> 67 ms (2 and 8 less), faces byte-identical
-# (2026-11-10); one share walking alone (``parts == 1``) is unchanged.
-EAR_WALK_ROW_SHARE = 4
-
-
 @wp.func
 def grid_ear_blocker(
     points2d: wp.array[wp.vec2],
@@ -2332,23 +2336,14 @@ def grid_ear_blocker(
     shift: wp.vec2,
     inv_cell: wp.float32,
     dims: wp.vec2i,
-    part: wp.int32,
-    parts: wp.int32,
 ) -> wp.int32:
     # An active vertex other than a, i and b that lies in triangle (a, i, b), ``-1`` when none
-    # does, walking the ear grid's cells the triangle crosses: share ``part`` of ``parts`` of that
-    # walk, so ``parts`` lanes walking their shares together (``ear_clip_tail``'s cooperative
-    # walk) test exactly the cells one walk with ``parts == 1`` tests (``ear_grade_grid``), each
-    # finding its own vertex if any. Row by row it walks only the
+    # does, walking the ear grid's cells the triangle crosses. Row by row it walks only the
     # cells the triangle crosses -- the triangle's x extent over the row's slab, grown by the
     # ``EAR_GRID_PAD_ULPS`` margin in both axes and by a hundredth of a cell in y against the
     # rounding of the slab's bounds -- so a long thin ear across the polygon costs its area in
-    # cells, not its bounding box's. The shares stride the rows, ``EAR_WALK_ROW_SHARE`` shares a
-    # row at least, each row's points (its crossed cells' runs, consecutive in ``cell_points``)
-    # dealt out among its shares. Dealt by cells, one share took a cell whole, and a ring along a
-    # circle puts dozens of points in each cell it crosses: the slowest share set the
-    # ``ear_clip_tail`` walk at ~11 us (65 536-point star and circle, 2026-11-10). The ring starts
-    # at ``points2d[start]`` and its grid's cells at ``cell_starts[cell_base]``.
+    # cells, not its bounding box's. The ring starts at ``points2d[start]`` and its grid's cells at
+    # ``cell_starts[cell_base]``. ``ear_clip_tail`` finds the same vertices through a box tree.
     pa = ring_point(points2d, a, mirror)
     pi = ring_point(points2d, i, mirror)
     pb = ring_point(points2d, b, mirror)
@@ -2366,12 +2361,7 @@ def grid_ear_blocker(
     slack = pad + wp.float32(0.01) * cell_size
     row_lo = ear_grid_cell(lo - wp.vec2(pad, pad), origin, inv_cell, dims)[1]
     row_hi = ear_grid_cell(hi + wp.vec2(pad, pad), origin, inv_cell, dims)[1]
-    row_step = wp.max(wp.min(parts, row_hi - row_lo + 1) // EAR_WALK_ROW_SHARE, 1)
-    pieces = parts // row_step
-    piece = part // row_step
-    if piece >= pieces:
-        return wp.int32(-1)
-    for cy in range(row_lo + part % row_step, row_hi + 1, row_step):
+    for cy in range(row_lo, row_hi + 1):
         y0 = origin[1] + wp.float32(cy) * cell_size - slack
         y1 = origin[1] + wp.float32(cy + 1) * cell_size + slack
         empty = wp.vec2(hi[0], lo[0])
@@ -2382,7 +2372,7 @@ def grid_ear_blocker(
             c0 = ear_grid_cell(wp.vec2(x_range[0] - pad, y0), origin, inv_cell, dims)[0]
             c1 = ear_grid_cell(wp.vec2(x_range[1] + pad, y0), origin, inv_cell, dims)[0]
             row = cell_base + cy * dims[0]
-            for k in range(cell_starts[row + c0] + piece, cell_starts[row + c1 + 1], pieces):
+            for k in range(cell_starts[row + c0], cell_starts[row + c1 + 1]):
                 j = cell_points[k]
                 if (
                     j != i
@@ -2413,7 +2403,7 @@ def ear_grade_grid(
     dims: wp.vec2i,
 ) -> wp.int32:
     # ``ear_grade`` with the containment test walking grid cells instead of the ring
-    # (``grid_ear_blocker``, one walk). It tests the same vertices (every active one but a, i and
+    # (``grid_ear_blocker``). It tests the same vertices (every active one but a, i and
     # b) with the same predicate, so it returns the same grade. The ring starts at
     # ``points2d[start]`` and its grid's cells at ``cell_starts[cell_base]``: both are 0 for the
     # one ring of ``compute_ears``, a packed loop's own for ``ring_compute_ears``.
@@ -2435,8 +2425,6 @@ def ear_grade_grid(
             shift,
             inv_cell,
             dims,
-            0,
-            1,
         )
         >= 0
     ):
@@ -2513,15 +2501,17 @@ def grade_ear_at(
 # just its neighbour a good ear, so a round clips one ear a front -- or once at most
 # ``EAR_TAIL_FACES`` faces are left, where a round is too little work for the device. A round that
 # clipped nothing (the round before thin corners are walked) says nothing either way. The host
-# passes both to ``compute_ears`` as ``tail``; a ratio of 0 and no faces keep the tail out.
-# Ratios from 16 to 256 timed within 2 % of each other on stars, unit circles and noisy circles of
-# 4 096 to 65 536 points (2026-11-10).
+# passes both to ``compute_ears`` as ``tail``; a ratio past the ring's length and no faces keep the
+# tail out. Ratios from 16 to 256 timed within 2 % of each other on stars, unit circles and noisy
+# circles of 4 096 to 65 536 points (2026-11-10). The last faces go to the tail because the rounds
+# left are as many as the ring's first ones and each still costs three launches: over stars, noisy
+# circles and wavy rings of 2 048 to 65 536 points, 256 to 2 048 faces took the call 0.55-0.88x of
+# none, and nothing between them stood out (2026-12-29).
 EAR_TAIL_RATIO = 64
-EAR_TAIL_FACES = 0
+EAR_TAIL_FACES = 512
 # ``ear_clip_tail`` hands a round back to the loop once its open corners (the containment walks
-# it must run) pass one in ``EAR_TAIL_HANDBACK`` of its lanes, and the loop then keeps the ring for
+# it must run) pass the most the host lets it take, and the loop then keeps the ring for
 # ``EAR_TAIL_HOLD_ROUNDS`` rounds before it may hand it over again.
-EAR_TAIL_HANDBACK = wp.int32(4)
 EAR_TAIL_HOLD_ROUNDS = wp.int32(8)
 
 
@@ -2592,9 +2582,8 @@ def ear_outranks(a: wp.int32, b: wp.int32) -> wp.bool:
 
 
 @wp.func
-def ear_eligible(is_ear: wp.array[wp.int32], i: wp.int32, any_good: wp.int32) -> wp.bool:
+def ear_eligible(grade: wp.int32, any_good: wp.int32) -> wp.bool:
     # A good ear always competes; a thin one only in a round that has no good ear anywhere.
-    grade = is_ear[i]
     return grade == EAR_GOOD or (grade == EAR_THIN and any_good == 0)
 
 
@@ -2621,19 +2610,24 @@ def ear_selected(
     # Only ``ear_eligible`` ears compete: a thin ear neither is selected nor suppresses a
     # neighbour while the round has a good ear (``any_good``). Ranks are taken on the index within
     # the ring at ``start``, so a packed ring (``triangulate_rings``) picks the ears it would alone.
-    if not ear_eligible(is_ear, i, any_good):
+    if not ear_eligible(is_ear[i], any_good):
         return wp.int32(0)
-    ll = left[left[i]]
+    # The four grades are loaded together, not each behind the test of the one before.
     left_i = left[i]
     r = right[i]
-    rr = right[right[i]]
-    if ear_eligible(is_ear, ll, any_good) and ear_outranks(ll - start, i - start):
+    ll = left[left_i]
+    rr = right[r]
+    grade_ll = is_ear[ll]
+    grade_l = is_ear[left_i]
+    grade_r = is_ear[r]
+    grade_rr = is_ear[rr]
+    if ear_eligible(grade_ll, any_good) and ear_outranks(ll - start, i - start):
         return wp.int32(0)
-    if ear_eligible(is_ear, left_i, any_good) and ear_outranks(left_i - start, i - start):
+    if ear_eligible(grade_l, any_good) and ear_outranks(left_i - start, i - start):
         return wp.int32(0)
-    if ear_eligible(is_ear, r, any_good) and ear_outranks(r - start, i - start):
+    if ear_eligible(grade_r, any_good) and ear_outranks(r - start, i - start):
         return wp.int32(0)
-    if ear_eligible(is_ear, rr, any_good) and ear_outranks(rr - start, i - start):
+    if ear_eligible(grade_rr, any_good) and ear_outranks(rr - start, i - start):
         return wp.int32(0)
     return wp.int32(1)
 
@@ -2814,18 +2808,18 @@ def tail_entry_valid(
 @wp.func
 def tail_classify(
     points2d: wp.array[wp.vec2],
-    left: wp.array[wp.int32],
-    right: wp.array[wp.int32],
+    a: wp.int32,
     i: wp.int32,
+    b: wp.int32,
     mirror: wp.int32,
     corners: wp.array[wp.int32],
     word: wp.int32,
 ) -> wp.vec2i:
-    # Store corner ``i``'s class in its word (``word``, its current one) and return whether it now
-    # needs an entry in the good and in the thin list that it does not have yet; the caller appends
-    # them. The class is ``ear_corner``'s with thin corners walked, a function of the corner and its
-    # two neighbours alone; the word keeps only its list bits, so ``EAR_UNBLOCKED`` clears.
-    corner = ear_corner(points2d, left, right, i, mirror, wp.int32(1))
+    # Store the class of corner ``i``, between ``a`` and ``b``, in its word (``word``, its current
+    # one) and return whether it now needs an entry in the good and in the thin list that it does
+    # not have yet; the caller appends them. The class is ``corner_class`` with thin corners
+    # walked; the word keeps only its list bits, so ``EAR_UNBLOCKED`` clears.
+    corner = corner_class(points2d, a, i, b, mirror, wp.int32(1))
     to_good = wp.where(
         (corner == EAR_THIN or corner == EAR_TEST_GOOD) and (word & EAR_IN_GOOD) == 0, 1, 0
     )
@@ -2889,93 +2883,255 @@ def tail_compact(
     return carry
 
 
+# Points a run of the tail's box tree holds, and the nodes a node of it does.
+EAR_RUN = 32
+# Levels of the tree at most: runs of ``EAR_RUN`` points, of ``EAR_RUN`` runs, up to at most
+# ``EAR_RUN`` nodes.
+EAR_TREE_LEVELS = 6
+# Open corners the tail walks at once, and the widest round it takes of a ring from the round loop:
+# a wider one is the loop's. At 128 the last ``EAR_TAIL_FACES`` faces of a noisy ring came back
+# once, two launches more; 512 took rings of 2 048 to 16 384 points 0.79-0.98x of that (2026-12-29).
+EAR_TAIL_OPEN_MAX = 128
+EAR_TAIL_WIDEST = 512
+# Nodes ``tail_mark_blocked`` may hold: at most ``EAR_TREE_LEVELS`` passes' worth, one a level.
+EAR_TAIL_STACK = 3072
+
+# ``ear_clip_tail``'s working state, in the block's shared memory, as 4-byte words: its counters,
+# the tree's level bounds, the queue of open corners with a flag and a triangle each, the stack.
+TAIL_OPEN = wp.int32(0)
+TAIL_ANY_GOOD = wp.int32(1)
+TAIL_CLIPS = wp.int32(2)
+TAIL_GOOD_ADDS = wp.int32(3)
+TAIL_THIN_ADDS = wp.int32(4)
+TAIL_FACES = wp.int32(5)
+TAIL_PUSHES = wp.int32(6)
+TAIL_COUNTERS = 9
+_TAIL_WORDS = TAIL_COUNTERS + EAR_TREE_LEVELS + 1 + EAR_TAIL_OPEN_MAX * (4 + 6) + EAR_TAIL_STACK
+
+# The address of the block's table: one a kernel. CUDA only.
+_TAIL_TABLE = f"""
+#if defined(__CUDA_ARCH__)
+static __shared__ int words[{_TAIL_WORDS}];
+return (unsigned long long)words;
+#else
+return 0;
+#endif
+"""
+
+
+@wp.func_native(_TAIL_TABLE)
+def tail_table() -> wp.uint64: ...
+
+
+def ear_tree_size(n_ring: int) -> int:
+    """Nodes of the box tree ``ear_tree_boxes`` builds over ``n_ring`` points."""
+    size = nodes = -(-n_ring // EAR_RUN)
+    while nodes > EAR_RUN:
+        nodes = -(-nodes // EAR_RUN)
+        size += nodes
+    return size
+
+
 @wp.func
-def tail_ear_blocker(
+def ear_tree_boxes(
     points2d: wp.array[wp.vec2],
-    left: wp.array[wp.int32],
-    right: wp.array[wp.int32],
-    active: wp.array[wp.int32],
-    i: wp.int32,
+    n: wp.int32,
     mirror: wp.int32,
-    cell_starts: wp.array[wp.int32],
-    cell_points: wp.array[wp.int32],
-    shift: wp.vec2,
-    inv_cell: wp.float32,
-    dims: wp.vec2i,
-    part: wp.int32,
-    parts: wp.int32,
+    lane: wp.int32,
+    bases: wp.array[wp.int32],
+    boxes: wp.array[wp.vec4],
 ) -> wp.int32:
-    # ``grid_ear_blocker`` for corner ``i`` of the one ring: share ``part`` of ``parts``.
-    return grid_ear_blocker(
-        points2d,
-        active,
-        left[i],
-        i,
-        right[i],
-        mirror,
-        0,
-        cell_starts,
-        0,
-        cell_points,
-        shift,
-        inv_cell,
-        dims,
-        part,
-        parts,
+    # The box tree over the ring's points in their own order, clipped ones too, built by the block:
+    # ``boxes`` holds each level's nodes as (least corner, negated greatest), level ``l`` from
+    # ``bases[l]`` to ``bases[l + 1]``. Consecutive points of a ring are close, so the boxes are
+    # tight without a sort. Returns the top level, the first of at most ``EAR_RUN`` nodes.
+    lanes = wp.block_dim()
+    base = wp.int32(0)
+    below = wp.int32(0)
+    size = n
+    level = wp.int32(0)
+    while True:
+        nodes = (size + EAR_RUN - 1) // EAR_RUN
+        if lane == 0:
+            bases[level] = base
+            bases[level + 1] = base + nodes
+        for node in range(lane, nodes, lanes):
+            box = wp.vec4(FLOAT32_INF_CONSTANT)
+            for k in range(node * EAR_RUN, wp.min((node + 1) * EAR_RUN, size)):
+                item = wp.vec4(FLOAT32_INF_CONSTANT)
+                if level == 0:
+                    p = ring_point(points2d, k, mirror)
+                    item = wp.vec4(p[0], p[1], -p[0], -p[1])
+                else:
+                    item = boxes[below + k]
+                # A NaN never enters the box.
+                for c in range(4):
+                    if item[c] < box[c]:
+                        box[c] = item[c]
+            boxes[base + node] = box
+        sync_block()
+        if nodes <= EAR_RUN:
+            break
+        below = base
+        base += nodes
+        size = nodes
+        level += 1
+    return level
+
+
+@wp.func
+def outside_edge(p: wp.vec2, q: wp.vec2, box: wp.vec4, pad: wp.float32) -> wp.bool:
+    # Whether the box's corner furthest to the left of (p, q) is still to its right by ``pad``.
+    d = q - p
+    x = wp.where(d[1] > 0.0, box[0], -box[2])
+    y = wp.where(d[0] > 0.0, -box[3], box[1])
+    return d[0] * (y - p[1]) - d[1] * (x - p[0]) < -pad * (wp.abs(d[0]) + wp.abs(d[1]))
+
+
+@wp.func
+def ear_misses_box(pa: wp.vec2, pi: wp.vec2, pb: wp.vec2, box: wp.vec4) -> wp.bool:
+    # Whether no point of a box of the ear tree can pass ``point_in_triangle(pa, pi, pb, ...)``:
+    # the box is off the triangle's own, or wholly outside one of its edges, by more than
+    # ``EAR_GRID_PAD_ULPS`` ulps of the coordinates, which the rounding of either test cannot reach.
+    lo = wp.min(pa, wp.min(pi, pb))
+    hi = wp.max(pa, wp.max(pi, pb))
+    scale = wp.max(wp.max(wp.abs(lo[0]), wp.abs(lo[1])), wp.max(wp.abs(hi[0]), wp.abs(hi[1])))
+    pad = EAR_GRID_PAD_ULPS * FLOAT32_EPS * scale
+    if box[0] > hi[0] + pad or box[1] > hi[1] + pad or -box[2] < lo[0] - pad:
+        return True
+    if -box[3] < lo[1] - pad:
+        return True
+    return (
+        outside_edge(pa, pi, box, pad)
+        or outside_edge(pi, pb, box, pad)
+        or outside_edge(pb, pa, box, pad)
     )
 
 
 @wp.func
-def tail_open_grade(
+def tail_test_box(triangles: wp.array2d[wp.float32], q: wp.int32, box: wp.vec4) -> wp.int32:
+    # Whether queued corner ``q``'s triangle may reach into the box, as a flag.
+    missed = ear_misses_box(
+        wp.vec2(triangles[q, 0], triangles[q, 1]),
+        wp.vec2(triangles[q, 2], triangles[q, 3]),
+        wp.vec2(triangles[q, 4], triangles[q, 5]),
+        box,
+    )
+    return wp.where(missed, 0, 1)
+
+
+@wp.func
+def tail_mark_blocked(
     points2d: wp.array[wp.vec2],
     left: wp.array[wp.int32],
     right: wp.array[wp.int32],
     active: wp.array[wp.int32],
-    i: wp.int32,
     mirror: wp.int32,
-    cell_starts: wp.array[wp.int32],
-    cell_points: wp.array[wp.int32],
-    shift: wp.vec2,
-    inv_cell: wp.float32,
-    dims: wp.vec2i,
-    is_ear: wp.array[wp.int32],
-    corners: wp.array[wp.int32],
-) -> wp.int32:
-    # Resolve an open corner's grade (``is_ear`` holds its class) by one lane's whole walk, marking
-    # it ``EAR_UNBLOCKED`` when the walk finds its triangle empty; returns 1 when it is a good ear.
-    grade = unblocked_grade(is_ear[i])
-    if (
-        tail_ear_blocker(
-            points2d,
-            left,
-            right,
-            active,
-            i,
-            mirror,
-            cell_starts,
-            cell_points,
-            shift,
-            inv_cell,
-            dims,
-            0,
-            1,
-        )
-        >= 0
-    ):
-        grade = EAR_NONE
-    else:
-        corners[i] = corners[i] | EAR_UNBLOCKED
-    is_ear[i] = grade
-    return wp.where(grade == EAR_GOOD, 1, 0)
-
-
-# Slots of ``ear_clip_tail``'s scratch counters in the loop state: the open-corner queue's
-# (``EAR_QUEUE_COUNT``), then the good list's, the thin list's and the round's clip list's appends.
-EAR_GOOD_ADDS = wp.int32(EAR_QUEUE + EAR_TAIL_COOP_MAX)
-EAR_THIN_ADDS = wp.int32(EAR_QUEUE + EAR_TAIL_COOP_MAX + 1)
-EAR_CLIP_ADDS = wp.int32(EAR_QUEUE + EAR_TAIL_COOP_MAX + 2)
-# Then a flag a queued corner: its walk found a vertex in its triangle.
-EAR_QUEUE_BLOCKED = wp.int32(EAR_QUEUE + EAR_TAIL_COOP_MAX + 3)
+    boxes: wp.array[wp.vec4],
+    bases: wp.array[wp.int32],
+    top: wp.int32,
+    lane: wp.int32,
+    n_open: wp.int32,
+    counters: wp.array[wp.int32],
+    queue: wp.array[wp.int32],
+    blocked: wp.array[wp.int32],
+    triangles: wp.array2d[wp.float32],
+    ends: wp.array2d[wp.int32],
+    stack: wp.array[wp.int32],
+) -> None:
+    # Set ``blocked[q]`` for every queued corner whose triangle holds an active vertex other than
+    # its own three: the vertices ``grid_ear_blocker`` tests, by the same predicate, found through
+    # the box tree instead. The block walks every corner's tree together, a warp a node and a lane
+    # a child, off one stack in shared memory of (node, corner) pairs. The nodes popped are the
+    # last pushed, so the stack never holds more than a pass's pushes a level. Every lane must
+    # call it, past a barrier; it ends in one.
+    lanes = wp.block_dim()
+    if lane < n_open:
+        i = queue[lane]
+        a = left[i]
+        b = right[i]
+        pa = ring_point(points2d, a, mirror)
+        pi = ring_point(points2d, i, mirror)
+        pb = ring_point(points2d, b, mirror)
+        ends[lane, 0] = a
+        ends[lane, 1] = b
+        triangles[lane, 0] = pa[0]
+        triangles[lane, 1] = pa[1]
+        triangles[lane, 2] = pi[0]
+        triangles[lane, 3] = pi[1]
+        triangles[lane, 4] = pb[0]
+        triangles[lane, 5] = pb[1]
+        blocked[lane] = wp.int32(0)
+    if lane == 0:
+        for slot in range(3):
+            counters[TAIL_PUSHES + slot] = wp.int32(0)
+    sync_block()
+    # Each corner starts at the lowest level whose nodes the lanes can all test at once.
+    start = top
+    while start > 0 and (bases[start] - bases[start - 1]) * n_open <= lanes:
+        start -= 1
+    first = bases[start]
+    nodes = bases[start + 1] - first
+    turn = wp.int32(0)
+    for chunk in range(0, n_open * nodes, lanes):
+        k = chunk + lane
+        q = k // nodes
+        node = first + k % nodes
+        push = wp.int32(0)
+        if q < n_open:
+            push = tail_test_box(triangles, q, boxes[node])
+        slot = append_slot_if(counters, TAIL_PUSHES + turn, push)
+        if push != 0:
+            stack[slot] = node * EAR_TAIL_OPEN_MAX + q
+        sync_block()
+        held = counters[TAIL_PUSHES + turn]
+        while held > 0:
+            popped = wp.min(held, lanes // EAR_RUN)
+            held -= popped
+            entry = wp.int32(-1)
+            if lane // EAR_RUN < popped:
+                entry = stack[held + lane // EAR_RUN]
+            following = wp.where(turn == 2, 0, turn + 1)
+            if lane == 0:
+                # The count after next: the one just read may still be being read.
+                counters[TAIL_PUSHES + wp.where(following == 2, 0, following + 1)] = wp.int32(0)
+            sync_block()
+            push = wp.int32(0)
+            node = wp.int32(0)
+            q = wp.int32(0)
+            if entry >= 0:
+                q = entry % EAR_TAIL_OPEN_MAX
+                node = entry // EAR_TAIL_OPEN_MAX
+                child = lane % EAR_RUN
+                if blocked[q] == 0:
+                    if node < bases[1]:
+                        j = node * EAR_RUN + child
+                        if j < active.shape[0]:
+                            alive = active[j]
+                            p = ring_point(points2d, j, mirror)
+                            inside = point_in_triangle(
+                                wp.vec2(triangles[q, 0], triangles[q, 1]),
+                                wp.vec2(triangles[q, 2], triangles[q, 3]),
+                                wp.vec2(triangles[q, 4], triangles[q, 5]),
+                                p,
+                            )
+                            if inside and alive != 0:
+                                if j != queue[q] and j != ends[q, 0] and j != ends[q, 1]:
+                                    blocked[q] = wp.int32(1)
+                    else:
+                        level = wp.int32(1)
+                        while node >= bases[level + 1]:
+                            level += 1
+                        node = bases[level - 1] + (node - bases[level]) * EAR_RUN + child
+                        if node < bases[level]:
+                            push = tail_test_box(triangles, q, boxes[node])
+            slot = append_slot_if(counters, TAIL_PUSHES + following, push)
+            if push != 0:
+                stack[held + slot] = node * EAR_TAIL_OPEN_MAX + q
+            sync_block()
+            turn = following
+            held += counters[TAIL_PUSHES + turn]
+        # The next chunk counts from zero again: ``turn``'s own count is zero here.
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -2985,15 +3141,13 @@ def ear_clip_tail(
     right: wp.array[wp.int32],
     active: wp.array[wp.int32],
     mirror: wp.int32,
-    cell_starts: wp.array[wp.int32],
-    cell_points: wp.array[wp.int32],
-    shift: wp.vec2,
-    inv_cell: wp.float32,
-    dims: wp.vec2i,
     is_ear: wp.array[wp.int32],
     clips: wp.array[wp.int32],
     lists: wp.array[wp.int32],
     corners: wp.array[wp.int32],
+    boxes: wp.array[wp.vec4],
+    alive: wp.array[wp.int32],
+    open_max: wp.int32,
     target: wp.int32,
     max_rounds: wp.int32,
     out_faces: wp.array2d[wp.int32],
@@ -3010,72 +3164,92 @@ def ear_clip_tail(
     # a graded corner can be selected, so selection walks the same lists and queues the round's
     # clips (``clips``), and the clip pass walks that queue. A zipper round (``EAR_TAIL_RATIO``)
     # thus costs its few candidates and its barriers, where the round loop paid three launches over
-    # the ring. The containment walks of up to ``EAR_TAIL_COOP_MAX`` open corners -- a zipper
-    # round's candidate ears, whose walks across the ring were the round's time on one thread --
-    # are shared out together, a few dozen lanes a corner (``grid_ear_blocker``'s shares); more go
-    # a lane each. A walk that finds its corner's triangle empty marks it ``EAR_UNBLOCKED``, and
-    # the corner is graded without a walk until a clip beside it reclasses it: on the star the
-    # walks halved (52 138 -> 28 810, every one of them unblocked), leaving a round about the two
-    # neighbours its clip reclassed. Those walks cannot be inferred: a reclassed corner's new
-    # triangle (la, a, b) is not covered by its old one (la, a, i) and the clipped ear (a, i, b)
-    # even in exact arithmetic (both lie on the same side of a-i), and walking only its part beyond
-    # la-i keeps 92 % of the star's candidate points (2026-11-13).
+    # the ring. The open corners' containment walks, a zipper round's candidate ears, are shared by
+    # the whole block (``tail_mark_blocked``). A walk that finds its corner's triangle empty marks
+    # it ``EAR_UNBLOCKED``, and the corner is graded without a walk until a clip beside it
+    # reclasses it. That walk cannot be inferred: a reclassed corner's new triangle (la, a, b) is
+    # not covered by its old one (la, a, i) and the clipped ear (a, i, b) even in exact arithmetic
+    # (both lie on the same side of a-i), and walking only its part beyond la-i keeps 92 % of the
+    # star's candidate points (2026-11-13).
+    #
+    # ``open_max`` is the widest round it takes, or at least the ring's length to clip a whole ring
+    # that no loop started, seeding the links itself: then no grid, sort or recorded loop is
+    # needed, which is most of a call on a ring of a few hundred points (``EAR_TREE_BLOCK_MAX``).
     #
     # ``lists`` holds the good list in its first ``n_ring`` entries and the thin list in its
     # second, each at most one entry a corner (``EAR_IN_GOOD`` / ``EAR_IN_THIN``) and compacted in
-    # place once mostly stale. CUDA only: the CPU's ``ear_clip_rounds`` runs every round in one
-    # launch already.
+    # place once mostly stale; ``clips`` also queues the round's open corners, before its clips.
+    # CUDA only: the CPU's ``ear_clip_rounds`` runs every round in one launch already.
     #
-    # Measured against the round loop alone (2026-11-10, byte-identical faces): the 65 536-point
-    # star 0.21x (14 419 rounds), unit circles of 16 384 / 65 536 points 0.40x / 0.17x; the noisy
-    # circles, which never hand over, and the 16 384-point star, whose tail hands its wide rounds
-    # back, 1.00-1.04x. The cached verdicts and the walk's points dealt by share
-    # (``grid_ear_blocker``) then took the 65 536-point star 202 -> 135 ms and the circles of
-    # 65 536 / 16 384 points 97 -> 87 ms / 49 -> 33 ms (2026-11-10): a round ~9.4 us on the star,
-    # about 60 % of it the walk phase (75 % before) and most of the rest its barriers.
+    # The counters, the queue and the walk's stack live in the block's shared memory and its steps
+    # end in bare barriers. Against the same rounds with both in global memory and a tile sum a
+    # barrier, and the walk dealt over the ear grid's rows, most of them empty along a triangle
+    # across the ring: the 65 536-point star 0.54x, unit circles of 65 536 / 16 384 points 0.41x /
+    # 0.25x, byte-identical faces (2026-12-29). Half a round is still the walk, about 2.5 passes of
+    # the stack. Tried and dropped: a lane for each of a clip's two neighbours (1.04-1.18x, for
+    # the barrier it needs).
     _block, lane = wp.tid()
     lanes = wp.block_dim()
     n = active.shape[0]
-    rounds = out_state[LOOP_ROUND]
-    clipped_total = out_state[EAR_COUNT]
-    check_thin = out_state[EAR_CHECK_THIN]
-    if lane == 0:
-        out_state[EAR_QUEUE_COUNT] = wp.int32(0)
-        out_state[EAR_GOOD_ADDS] = wp.int32(0)
-        out_state[EAR_THIN_ADDS] = wp.int32(0)
-        out_state[EAR_CLIP_ADDS] = wp.int32(0)
-    block_barrier()
+    rounds = wp.int32(0)
+    clipped_total = wp.int32(0)
+    check_thin = wp.int32(0)
+    if open_max < n:
+        rounds = out_state[LOOP_ROUND]
+        clipped_total = out_state[EAR_COUNT]
+        check_thin = out_state[EAR_CHECK_THIN]
+    else:
+        # A whole ring: no round has run.
+        for i in range(lane, n, lanes):
+            init_ring_slot(left, right, active, 0, i, n)
+    table = tail_table()
+    counters = wp.array(ptr=table, shape=(TAIL_COUNTERS,), dtype=wp.int32)
+    table += wp.uint64(4 * TAIL_COUNTERS)
+    bases = wp.array(ptr=table, shape=(EAR_TREE_LEVELS + 1,), dtype=wp.int32)
+    table += wp.uint64(4 * (EAR_TREE_LEVELS + 1))
+    queue = wp.array(ptr=table, shape=(EAR_TAIL_OPEN_MAX,), dtype=wp.int32)
+    table += wp.uint64(4 * EAR_TAIL_OPEN_MAX)
+    blocked = wp.array(ptr=table, shape=(EAR_TAIL_OPEN_MAX,), dtype=wp.int32)
+    table += wp.uint64(4 * EAR_TAIL_OPEN_MAX)
+    triangles = wp.array(ptr=table, shape=(EAR_TAIL_OPEN_MAX, 6), dtype=wp.float32)
+    table += wp.uint64(24 * EAR_TAIL_OPEN_MAX)
+    ends = wp.array(ptr=table, shape=(EAR_TAIL_OPEN_MAX, 2), dtype=wp.int32)
+    table += wp.uint64(8 * EAR_TAIL_OPEN_MAX)
+    stack = wp.array(ptr=table, shape=(EAR_TAIL_STACK,), dtype=wp.int32)
+    if lane < TAIL_COUNTERS:
+        counters[lane] = wp.where(lane == TAIL_FACES, clipped_total, 0)
+    top = ear_tree_boxes(points2d, n, mirror, lane, bases, boxes)
+    for run in range(lane, alive.shape[0], lanes):
+        count = wp.int32(0)
+        for i in range(run * EAR_RUN, wp.min((run + 1) * EAR_RUN, n)):
+            count += active[i]
+        alive[run] = count
+        if count == 0:
+            boxes[run] = wp.vec4(FLOAT32_INF_CONSTANT)
     # Class every active corner and list it; no grade carries over from the loop.
-    adds = wp.vec2i(0, 0)
     for chunk in range(0, n, lanes):
         i = chunk + lane
         want = wp.vec2i(0, 0)
         if i < n:
             is_ear[i] = EAR_NONE
             if active[i] != 0:
-                want = tail_classify(points2d, left, right, i, mirror, corners, wp.int32(0))
+                want = tail_classify(points2d, left[i], i, right[i], mirror, corners, wp.int32(0))
             else:
                 corners[i] = EAR_NONE
-        tail_append(lists, 0, 0, out_state, EAR_GOOD_ADDS, i, want[0])
-        tail_append(lists, n, 0, out_state, EAR_THIN_ADDS, i, want[1])
-        adds += want
-    adds = block_sum(adds)
-    good_length = adds[0]
-    thin_length = adds[1]
+        tail_append(lists, 0, 0, counters, TAIL_GOOD_ADDS, i, want[0])
+        tail_append(lists, n, 0, counters, TAIL_THIN_ADDS, i, want[1])
+    sync_block()
+    good_length = counters[TAIL_GOOD_ADDS]
+    thin_length = counters[TAIL_THIN_ADDS]
     good_stale = wp.int32(0)
     thin_stale = wp.int32(0)
     thin_graded = wp.int32(0)
-    if lane == 0:
-        out_state[EAR_GOOD_ADDS] = wp.int32(0)
-        out_state[EAR_THIN_ADDS] = wp.int32(0)
-    block_barrier()
+    # A counter is zeroed by lane 0 in a step no lane reads or appends to it, a barrier before
+    # the next that does.
     while clipped_total < target and rounds < max_rounds:
         # Grading: a class the corner alone decides is its grade; an open one waits in ``is_ear``
-        # for its walk, the first ``EAR_TAIL_COOP_MAX`` also in the queue (read only by a round
-        # with no more, so which ones it holds past that does not matter). A thin list graded last
-        # round and not this one is reset to ``EAR_NONE``.
-        open_count = wp.int32(0)
-        good = wp.int32(0)
+        # for its walk, queued in ``clips``. A thin list graded last round and not this one is reset
+        # to ``EAR_NONE``.
         for k in range(lane, good_length, lanes):
             i = lists[k]
             corner = EAR_NONE
@@ -3084,14 +3258,12 @@ def ear_clip_tail(
                 corner = word & EAR_CLASS_MASK
                 if corner == EAR_TEST_GOOD and (word & EAR_UNBLOCKED) != 0:
                     corner = EAR_GOOD
-                    good = wp.int32(1)
+                    counters[TAIL_ANY_GOOD] = wp.int32(1)
                 is_ear[i] = corner
             open_corner = wp.where(corner == EAR_TEST_GOOD, 1, 0)
-            open_count += open_corner
-            slot = append_slot_if(out_state, EAR_QUEUE_COUNT, open_corner)
-            if open_corner != 0 and slot < EAR_TAIL_COOP_MAX:
-                out_state[EAR_QUEUE + slot] = i
-                out_state[EAR_QUEUE_BLOCKED + slot] = wp.int32(0)
+            slot = append_slot_if(counters, TAIL_OPEN, open_corner)
+            if open_corner != 0:
+                clips[slot] = i
         if check_thin != 0 or thin_graded != 0:
             for k in range(lane, thin_length, lanes):
                 i = lists[n + k]
@@ -3102,153 +3274,105 @@ def ear_clip_tail(
                         grade = EAR_THIN
                     open_corner = wp.where(grade == EAR_TEST_THIN, 1, 0)
                     is_ear[i] = grade
-                open_count += open_corner
-                slot = append_slot_if(out_state, EAR_QUEUE_COUNT, open_corner)
-                if open_corner != 0 and slot < EAR_TAIL_COOP_MAX:
-                    out_state[EAR_QUEUE + slot] = i
-                    out_state[EAR_QUEUE_BLOCKED + slot] = wp.int32(0)
+                slot = append_slot_if(counters, TAIL_OPEN, open_corner)
+                if open_corner != 0:
+                    clips[slot] = i
         thin_graded = check_thin
-        n_open = block_sum(open_count)
-        if n_open * EAR_TAIL_HANDBACK > lanes:
-            # A round with more walks than the block takes in a few passes (thin corners walked
+        sync_block()
+        n_open = counters[TAIL_OPEN]
+        if n_open > open_max:
+            # A round with more walks than the block should take (thin corners walked
             # after a round without a good ear, and the bursts that follow) goes back to the round
             # loop, as from a round boundary: the grades just written are the loop's to redo.
             if lane == 0:
                 out_state[LOOP_ROUND] = rounds
+                out_state[EAR_COUNT] = clipped_total
                 out_state[EAR_CHECK_THIN] = check_thin
                 out_state[EAR_ANY_GOOD] = wp.int32(0)
                 out_state[EAR_LAST_COUNT] = clipped_total
                 out_state[LOOP_CONDITION] = wp.int32(1)
                 out_state[EAR_TAIL_HOLD] = rounds + EAR_TAIL_HOLD_ROUNDS
             return
-        if n_open <= EAR_TAIL_COOP_MAX:
-            # Every queued corner's walk at once, ``lanes // n_open`` lanes a corner, each lane
-            # flagging its corner blocked when its share finds a vertex; then a lane a corner.
-            if n_open > 0:
-                parts = lanes // n_open
-                q = lane // parts
-                if q < n_open:
-                    if (
-                        tail_ear_blocker(
-                            points2d,
-                            left,
-                            right,
-                            active,
-                            out_state[EAR_QUEUE + q],
-                            mirror,
-                            cell_starts,
-                            cell_points,
-                            shift,
-                            inv_cell,
-                            dims,
-                            lane % parts,
-                            parts,
-                        )
-                        >= 0
-                    ):
-                        out_state[EAR_QUEUE_BLOCKED + q] = wp.int32(1)
-                block_barrier()
-                if lane < n_open:
-                    i = out_state[EAR_QUEUE + lane]
-                    grade = EAR_NONE
-                    if out_state[EAR_QUEUE_BLOCKED + lane] == 0:
-                        grade = unblocked_grade(is_ear[i])
-                        corners[i] = corners[i] | EAR_UNBLOCKED
-                    is_ear[i] = grade
-                    good = wp.max(good, wp.where(grade == EAR_GOOD, 1, 0))
-        else:
-            for k in range(lane, good_length, lanes):
-                i = lists[k]
-                if is_ear[i] == EAR_TEST_GOOD and tail_entry_valid(corners, active, i, EAR_IN_GOOD):
-                    good = wp.max(
-                        good,
-                        tail_open_grade(
-                            points2d,
-                            left,
-                            right,
-                            active,
-                            i,
-                            mirror,
-                            cell_starts,
-                            cell_points,
-                            shift,
-                            inv_cell,
-                            dims,
-                            is_ear,
-                            corners,
-                        ),
-                    )
-            if check_thin != 0:
-                for k in range(lane, thin_length, lanes):
-                    i = lists[n + k]
-                    if is_ear[i] == EAR_TEST_THIN and tail_entry_valid(
-                        corners, active, i, EAR_IN_THIN
-                    ):
-                        tail_open_grade(
-                            points2d,
-                            left,
-                            right,
-                            active,
-                            i,
-                            mirror,
-                            cell_starts,
-                            cell_points,
-                            shift,
-                            inv_cell,
-                            dims,
-                            is_ear,
-                            corners,
-                        )
-        # The barrier after the grading, and the round's "some ear is good" for every lane.
-        any_good = wp.where(block_sum(good) > 0, wp.int32(1), wp.int32(0))
+        for batch in range(0, n_open, EAR_TAIL_OPEN_MAX):
+            n_batch = wp.min(n_open - batch, EAR_TAIL_OPEN_MAX)
+            if lane < n_batch:
+                queue[lane] = clips[batch + lane]
+            tail_mark_blocked(
+                points2d,
+                left,
+                right,
+                active,
+                mirror,
+                boxes,
+                bases,
+                top,
+                lane,
+                n_batch,
+                counters,
+                queue,
+                blocked,
+                triangles,
+                ends,
+                stack,
+            )
+            if lane < n_batch:
+                i = queue[lane]
+                grade = EAR_NONE
+                if blocked[lane] == 0:
+                    grade = unblocked_grade(is_ear[i])
+                    corners[i] = corners[i] | EAR_UNBLOCKED
+                    if grade == EAR_GOOD:
+                        counters[TAIL_ANY_GOOD] = wp.int32(1)
+                is_ear[i] = grade
+            sync_block()
+        any_good = counters[TAIL_ANY_GOOD]
         # Selection over the graded lists; the selected ears are queued for the clip pass.
-        selected = wp.int32(0)
+        if lane == 0:
+            counters[TAIL_OPEN] = wp.int32(0)
+            counters[TAIL_GOOD_ADDS] = wp.int32(0)
+            counters[TAIL_THIN_ADDS] = wp.int32(0)
         for k in range(lane, good_length, lanes):
             i = lists[k]
             pick = wp.int32(0)
             if tail_entry_valid(corners, active, i, EAR_IN_GOOD):
                 pick = ear_selected(is_ear, left, right, i, any_good, 0)
-            tail_append(clips, 0, 0, out_state, EAR_CLIP_ADDS, i, pick)
-            selected += pick
+            tail_append(clips, 0, 0, counters, TAIL_CLIPS, i, pick)
         if check_thin != 0:
             for k in range(lane, thin_length, lanes):
                 i = lists[n + k]
                 pick = wp.int32(0)
                 if tail_entry_valid(corners, active, i, EAR_IN_THIN):
                     pick = ear_selected(is_ear, left, right, i, any_good, 0)
-                tail_append(clips, 0, 0, out_state, EAR_CLIP_ADDS, i, pick)
-                selected += pick
-        if lane == 0:
-            out_state[EAR_QUEUE_COUNT] = wp.int32(0)
-        n_clips = block_sum(selected)
+                tail_append(clips, 0, 0, counters, TAIL_CLIPS, i, pick)
+        sync_block()
+        n_clips = counters[TAIL_CLIPS]
         # The clips; each reclasses its two neighbours, which no other clip of the round touches
         # (selected ears are at least three apart), so their new classes read settled links.
-        adds = wp.vec2i(0, 0)
+        if lane == 0:
+            counters[TAIL_ANY_GOOD] = wp.int32(0)
         for k in range(lane, n_clips, lanes):
             i = clips[k]
             a = left[i]
             b = right[i]
-            clip_ear(left, right, active, i, out_state, EAR_COUNT, out_faces)
+            before = left[a]
+            after = right[b]
+            clip_ear(left, right, active, i, counters, TAIL_FACES, out_faces)
             is_ear[i] = EAR_NONE
             is_ear[a] = EAR_NONE
             is_ear[b] = EAR_NONE
-            want_a = tail_classify(points2d, left, right, a, mirror, corners, corners[a])
-            want_b = tail_classify(points2d, left, right, b, mirror, corners, corners[b])
-            tail_append(lists, 0, good_length, out_state, EAR_GOOD_ADDS, a, want_a[0])
-            tail_append(lists, 0, good_length, out_state, EAR_GOOD_ADDS, b, want_b[0])
-            tail_append(lists, n, thin_length, out_state, EAR_THIN_ADDS, a, want_a[1])
-            tail_append(lists, n, thin_length, out_state, EAR_THIN_ADDS, b, want_b[1])
-            adds += want_a + want_b
+            want_a = tail_classify(points2d, before, a, b, mirror, corners, corners[a])
+            want_b = tail_classify(points2d, a, b, after, mirror, corners, corners[b])
+            tail_append(lists, 0, good_length, counters, TAIL_GOOD_ADDS, a, want_a[0])
+            tail_append(lists, 0, good_length, counters, TAIL_GOOD_ADDS, b, want_b[0])
+            tail_append(lists, n, thin_length, counters, TAIL_THIN_ADDS, a, want_a[1])
+            tail_append(lists, n, thin_length, counters, TAIL_THIN_ADDS, b, want_b[1])
+            if wp.atomic_sub(alive, i // EAR_RUN, 1) == 1:
+                boxes[i // EAR_RUN] = wp.vec4(FLOAT32_INF_CONSTANT)
+        sync_block()
         if lane == 0:
-            out_state[EAR_CLIP_ADDS] = wp.int32(0)
-        adds = block_sum(adds)
-        # The list counters are zeroed only past the barrier that ends the clips appending
-        # through them; the next appends come a round later, several barriers on.
-        if lane == 0:
-            out_state[EAR_GOOD_ADDS] = wp.int32(0)
-            out_state[EAR_THIN_ADDS] = wp.int32(0)
-        good_length += adds[0]
-        thin_length += adds[1]
+            counters[TAIL_CLIPS] = wp.int32(0)
+        good_length += counters[TAIL_GOOD_ADDS]
+        thin_length += counters[TAIL_THIN_ADDS]
         clipped_total += n_clips
         rounds += 1
         check_thin = 1 - any_good
@@ -3265,20 +3389,25 @@ def ear_clip_tail(
             thin_stale = wp.int32(0)
     if lane == 0:
         out_state[LOOP_ROUND] = rounds
+        out_state[EAR_COUNT] = clipped_total
 
 
 # Rings up to this length are clipped by ``ear_clip_block`` -- the whole round loop as one block --
-# rather than by the captured round loop (three launches a round; four when the crossover below was
-# measured, the loop control since folded into ``clip_selected``), on both devices. At this size a
-# round is too little work to fill the device, so what the multi-launch form pays is recording and
-# replaying its conditional graph, flat in ``n``; one block of ``EAR_BLOCK_DIM`` lanes trades that
-# for three block barriers a round. But the block walks the ring for every corner's containment
-# test (O(n) each), where the round loop walks the ear grid (``ear_grade_grid``), so the block
-# loses from a few hundred corners: on CUDA it is 2.5x the round loop's speed at 64 corners, level
-# at 512, 0.6x at 1 024 and 0.3x at 1 500 (random stars and wavy rings); on the CPU device, where a
-# block is one lane and a launch grid a serial loop, level at ~640 corners and 0.5x at 1 024, 0.1x
-# at 4 096.
+# on the CPU device, and in the packed ``triangulate_rings`` on both. At this size a round is too
+# little work to fill the device, so what the multi-launch form pays is recording and replaying its
+# conditional graph, flat in ``n``; one block of ``EAR_BLOCK_DIM`` lanes trades that for three
+# block barriers a round. But the block walks the ring for every corner's containment test (O(n)
+# each), where the round loop walks the ear grid (``ear_grade_grid``): on the CPU device, where a
+# block is one lane and a launch grid a serial loop, level at ~640 corners and 0.5x the loop's
+# speed at 1 024, 0.1x at 4 096.
 EAR_ONE_BLOCK_MAX = 512
+# One ring on CUDA goes to ``ear_clip_block`` up to the first length, then whole to
+# ``ear_clip_tail``, whose tree makes the walks O(log n), up to the second, then to the round loop.
+# Against the quadratic block the tree one runs 1.05-1.25x at 8 to 32 corners, 0.95x at 64 and
+# 0.38-0.48x at 512; against the loop and its tail 0.47-0.71x at 1 024 and level between 1 536
+# (random radii) and 3 000 (stars, wavy rings), with 5x to 20x lost by 16 384 (2026-12-29).
+EAR_ONE_BLOCK_MAX_CUDA = 48
+EAR_TREE_BLOCK_MAX = 1536
 EAR_BLOCK_DIM = 1024
 
 

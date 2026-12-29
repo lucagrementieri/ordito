@@ -22,6 +22,13 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `polyline.triangulate_polygon` and the triangulation of one polyline or cap take 0.4 to 0.8 of the
+  time on a CUDA device for a non-convex loop of 100 to 65 000 points, and a quarter to a half for a
+  very long one whose corners are nearly flat.
+- Fixed `polyline.triangulate_polygon`, `polyline.polyline_triangulate` and the packed forms leaving
+  a few more faces out of a loop that touches or crosses itself than they had to: an ear flat to
+  rounding was blocked by points far beyond it on its line. A loop with nearly flat corners may
+  come out with other faces than before.
 - `linalg.solve_spd_columns` and `linalg.spd_column_solver` with a positive `check_every` take 0.45 to
   0.85 of the time on a CUDA device for a solve of more than about 40 iterations: past the first 16
   the device tests the residual itself. The iterations, the residual and the solution are the same.
