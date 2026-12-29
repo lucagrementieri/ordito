@@ -28,7 +28,12 @@ import warp as wp
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import bucket_sorted_edge_keys, require_same_device, scan_count
+from ordito._common import (
+    bucket_sorted_edge_keys,
+    bucket_unique_edges,
+    require_same_device,
+    scan_count,
+)
 from ordito.config import is_deterministic
 from ordito.constants import INDEX_RADIX_PAIR, TOLERANCE_MERGE_CONSTANT
 from ordito.kernels import adjacency as kernel_adjacency
@@ -164,6 +169,10 @@ def face_adjacency(
         n_pairs = n // 2
         edge_groups = _launch.view(order, 0, n).reshape((n_pairs, 2))
         kernel, dim, sources = kernel_adjacency.edge_pairs_to_face_pairs, n_pairs, [edge_groups]
+    elif (bucketed := bucket_unique_edges(faces, n_vertices, exact=2)) is not None:
+        n_pairs = bucketed.n_edges
+        kernel, dim = kernel_adjacency.emit_bucketed_face_pairs, bucketed.buckets.size
+        sources = [bucketed.ends, bucketed.buckets, bucketed.edges]
     else:
         order, inclusive, n_pairs = _sorted_pair_scan(faces, n_vertices)
         kernel, dim = kernel_adjacency.emit_sorted_face_pairs, inclusive.size
@@ -270,7 +279,8 @@ def _sorted_pair_scan(
     written or read back; hashing those rows would give byte-identical keys, hence identical pair
     order, for more work.
     """
-    keys, order, n = _sorted_face_edge_buffers(faces, n_vertices)
+    # Called where ``_common.bucket_unique_edges`` would not do, so neither would its buckets here.
+    keys, order, n = _sorted_face_edge_buffers(faces, n_vertices, buckets=False)
     inclusive = _launch.view(order, n, 2 * n)
     _launch.launch(
         kernel_grouping.MARK_GROUP_STARTS[keys.dtype],
@@ -1250,7 +1260,7 @@ def sorted_face_edge_keys(
 
 
 def _sorted_face_edge_buffers(
-    faces: wp.array[wp.int32], n_vertices: int | None
+    faces: wp.array[wp.int32], n_vertices: int | None, *, buckets: bool = True
 ) -> tuple[wp.array[wp.uint64], wp.array[wp.int32], int]:
     """
     Untrimmed sorted edge keys and permutation, as ``(keys, order, n)``.
@@ -1259,6 +1269,7 @@ def _sorted_face_edge_buffers(
     ``2 * n`` buffers, sorted in their leading halves. The upper halves are free scratch once
     the sort has run, which the internal callers borrow for a scan or a union-find forest instead
     of allocating one.
+    ``buckets=False`` is a caller ``_common.bucket_unique_edges`` has already turned away.
     """
     device = faces.device
     n = faces.size // 3 * 3
@@ -1279,7 +1290,7 @@ def _sorted_face_edge_buffers(
     keys, order = _launch.sort_buffers(n, wp.uint64, device)
     if n == 0:
         return keys, order, 0
-    if bucket_sorted_edge_keys(faces, n_vertices, keys, order):
+    if buckets and bucket_sorted_edge_keys(faces, n_vertices, keys, order):
         return keys, order, n
     _launch.launch(
         kernel_adjacency.face_edge_keys_and_order,

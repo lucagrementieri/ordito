@@ -885,6 +885,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The same write head, of the counting sorts of edge keys and CSR keys by row.
     ("adjacency", "scatter_edges_by_end"): frozenset({"cursors"}),
     ("array", "scatter_keys_by_row"): frozenset({"cursors"}),
+    # One halfedge of every edge is marked where it lies in its bucket.
+    ("adjacency", "mark_bucketed_edges"): frozenset({"buckets"}),
     ("equality", "scatter_canonical_rows"): frozenset({"cursors"}),
     ("equality", "scatter_rows"): frozenset({"cursors"}),
     # The claims are marked in the bucketed rows, or in a table beside them; the answer is

@@ -23,7 +23,7 @@ import warnings
 import weakref
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
-from typing import Any, TypeVar, cast
+from typing import Any, NamedTuple, TypeVar, cast
 
 import numpy as np
 import warp as wp
@@ -991,37 +991,118 @@ def bucket_sorted_edge_keys(
     device = faces.device
     counters = _launch.view(order, n, n + n_vertices + 3)
     counters.zero_()
+    ends = _launch.view(counters, 0, n_vertices + 1)
     findings = _launch.view(counters, n_vertices + 1, n_vertices + 3)
-    _launch.launch(
-        kernel_adjacency.count_edge_buckets_by_end,
-        dim=n // 3,
-        inputs=[faces, n_vertices, counters, findings],
-        device=device,
-    )
-    # Readback: whether every bucket is short and every index in range, and, on a mesh past the
-    # cache, whether its faces follow its vertices' order.
-    unfit, far = read_values(findings, 0, 2)
-    sampled = n // 3 // int(kernel_adjacency.EDGE_ORDER_STRIDE)
-    if unfit or (n > _EDGE_BUCKETS_ORDERED_FROM_HALFEDGES and 4 * far > sampled):
-        return False
-    starts = _launch.view(counters, 1, n_vertices + 1)
-    _launch.array_scan(starts, out_array=starts, inclusive=True)
     buckets = _launch.alias(keys, wp.vec2i, 8 * n, n)
-    _launch.launch(
-        kernel_adjacency.scatter_edges_by_end,
-        dim=n,
-        inputs=[faces, counters],
-        outputs=[buckets],
-        device=device,
-    )
+    if not _fill_edge_buckets(faces, n_vertices, ends, findings, buckets, check_first=True):
+        return False
     _launch.launch(
         kernel_adjacency.bucketed_edge_ranks,
         dim=n,
-        inputs=[faces, counters, buckets, wp.uint64(n_vertices)],
+        inputs=[faces, ends, buckets, wp.uint64(n_vertices)],
         outputs=[keys, order],
         device=device,
     )
     return True
+
+
+def _fill_edge_buckets(
+    faces: wp.array[wp.int32],
+    n_vertices: int,
+    ends: wp.array[wp.int32],
+    findings: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    *,
+    check_first: bool,
+) -> bool:
+    """
+    Gather every halfedge of ``faces`` into its edge's higher end's bucket, for a CUDA mesh.
+
+    ``buckets`` takes ``(lower end, halfedge)`` rows and the zeroed ``(n_vertices + 1,)`` ``ends``
+    the buckets' ends. ``findings[0]``, zeroed too, is raised by a bucket over
+    ``kernels/adjacency.EDGE_BUCKET_LIMIT`` or an index out of range, and the buckets are then left
+    unwritten. It is read here with ``check_first`` or on a mesh past the cache, returning ``False``
+    where it is raised or where such a mesh is in no index order.
+    """
+    from ordito.kernels import adjacency as kernel_adjacency
+
+    device = faces.device
+    n = faces.size // 3 * 3
+    _launch.launch(
+        kernel_adjacency.count_edge_buckets_by_end,
+        dim=n // 3,
+        inputs=[faces, n_vertices, ends, findings],
+        device=device,
+    )
+    past_cache = n > _EDGE_BUCKETS_ORDERED_FROM_HALFEDGES
+    if check_first or past_cache:
+        # Readback: whether every bucket is short and every index in range, and, on a mesh past the
+        # cache, whether its faces follow its vertices' order.
+        unfit, far = read_values(findings, 0, 2)
+        sampled = n // 3 // int(kernel_adjacency.EDGE_ORDER_STRIDE)
+        if unfit or (past_cache and 4 * far > sampled):
+            return False
+    starts = _launch.view(ends, 1, n_vertices + 1)
+    _launch.array_scan(starts, out_array=starts, inclusive=True)
+    _launch.launch(
+        kernel_adjacency.scatter_edges_by_end,
+        dim=n,
+        inputs=[faces, findings, ends],
+        outputs=[buckets],
+        device=device,
+    )
+    return True
+
+
+class EdgeBuckets(NamedTuple):
+    """A mesh's distinct edges in the buckets of their higher ends (``bucket_unique_edges``)."""
+
+    ends: wp.array[wp.int32]
+    """``(n_vertices + 1,)`` end of every vertex's bucket."""
+    buckets: wp.array[wp.vec2i]
+    """``(3 * n_faces,)`` rows ``(lower end, halfedge)``, one of every edge marked."""
+    edges: wp.array[wp.int32]
+    """``(n_vertices + 1,)`` first edge of every bucket, in ascending key order."""
+    n_edges: int
+    """The number of marked edges."""
+
+
+def bucket_unique_edges(
+    faces: wp.array[wp.int32], n_vertices: int | None, exact: int = 0
+) -> EdgeBuckets | None:
+    """
+    Return the distinct edges of ``faces`` numbered by ascending key without a sort, or ``None``.
+
+    The numbering is a sort of the packed edge keys': by higher end, then lower. With ``exact`` only
+    the edges of that many halfedges are marked and numbered. ``None`` on the CPU, for no vertex
+    count or one past the halfedges', a vertex on too many edges, an index out of range, and a
+    large mesh in no index order: those are the radix sort's.
+    """
+    n = faces.size // 3 * 3
+    if n_vertices is None or not 0 < n_vertices <= n or not wp.get_device(faces.device).is_cuda:
+        return None
+    from ordito.kernels import adjacency as kernel_adjacency
+
+    device = faces.device
+    # The edges' scan ends beside the findings, for one read of both.
+    buffer = _launch.zeros(2 * n_vertices + 4, dtype=wp.int32, device=device)
+    edges = _launch.view(buffer, 0, n_vertices + 1)
+    findings = _launch.view(buffer, n_vertices + 1, n_vertices + 3)
+    ends = _launch.view(buffer, n_vertices + 3, 2 * n_vertices + 4)
+    buckets = _launch.empty(n, dtype=wp.vec2i, device=device)
+    if not _fill_edge_buckets(faces, n_vertices, ends, findings, buckets, check_first=False):
+        return None
+    _launch.launch(
+        kernel_adjacency.mark_bucketed_edges,
+        dim=n,
+        inputs=[faces, ends, findings, exact, buckets, edges],
+        device=device,
+    )
+    counted = _launch.view(edges, 1, n_vertices + 1)
+    _launch.array_scan(counted, out_array=counted, inclusive=True)
+    # Host readback: the count sizes the caller's tables, and whether the buckets do rides along.
+    count, unfit = read_values(buffer, n_vertices, 2)
+    return None if unfit else EdgeBuckets(ends, buckets, edges, int(count))
 
 
 def sort_row_keys(

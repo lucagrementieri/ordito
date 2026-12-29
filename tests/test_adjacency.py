@@ -1248,3 +1248,63 @@ def test_sorted_face_edge_keys_by_buckets(
         edges_wp, inverse_wp = od.edges.edges_unique(faces_wp)
         edges_np = np.sort(faces_np[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
         assert np.array_equal(edges_wp.numpy()[inverse_wp.numpy()], edges_np)
+
+
+@pytest.mark.parametrize("case", ["irregular", "nonmanifold", "hub", "out_of_range", "scrambled"])
+def test_unique_edges_by_buckets(monkeypatch: pytest.MonkeyPatch, device: str, case: str) -> None:
+    """
+    Ordito against ordito: the edges numbered in buckets are the sort's, for every table over them.
+
+    ``test_edges_unique`` and ``test_face_adjacency`` hold the oracles for whichever build runs;
+    this pins the two to each other bit for bit: the unique edges with their inverse and counts,
+    their lengths, and the pairs of faces with their shared edges. ``nonmanifold`` repeats faces and
+    adds self-edges and unreferenced vertices, so edges of one, two, three and more halfedges occur.
+    A hub, an index past the vertices and a scrambled mesh past the cache are the sort's own.
+    """
+    if not wp.get_device(device).is_cuda:
+        pytest.skip("the CPU keeps the radix sort")
+    rng = np.random.default_rng(11)
+    faces_np = np.asarray(tm.creation.icosphere(4 if case == "scrambled" else 3).faces)[:-40]
+    n_vertices = int(faces_np.max()) + 1
+    if case == "hub":
+        faces_np, n_vertices = _hub_faces(300), 301
+    elif case == "nonmanifold":
+        faces_np = np.vstack([faces_np, faces_np[:200], faces_np[:50], [[0, 0, 1], [2, 2, 2]]])
+        n_vertices += 7
+    if case != "hub":
+        faces_np = rng.permutation(n_vertices)[faces_np][rng.permutation(len(faces_np))]
+    if case == "out_of_range":
+        faces_np[17, 1] = 2_000_000_000  # an unchecked write there would fault
+    if case == "scrambled":
+        monkeypatch.setattr(_common, "_EDGE_BUCKETS_ORDERED_FROM_HALFEDGES", 0)
+    faces_wp = wp.array(faces_np.astype(np.int32).ravel(), dtype=wp.int32, device=device)
+    vertices_wp = wp.array(rng.random((n_vertices, 3)), dtype=wp.vec3, device=device)
+    bucketed = _common.bucket_unique_edges(faces_wp, n_vertices) is not None
+    assert bucketed == (case in ("irregular", "nonmanifold"))
+    if case == "out_of_range":
+        with pytest.raises(ValueError, match="n_vertices"):
+            od.edges.edges_unique(faces_wp, n_vertices=n_vertices)
+        return
+
+    def tables() -> list[np.ndarray]:
+        return [
+            table.numpy()
+            for table in (
+                *od.edges.edges_unique(faces_wp, n_vertices=n_vertices, return_counts=True),
+                od.edges.edges_unique_length(vertices_wp, faces_wp),
+                *od.adjacency.face_adjacency(faces_wp, n_vertices=n_vertices, return_edges=True),
+                *od.remesh._edges_unique(  # pyright: ignore[reportPrivateUsage]
+                    faces_wp, n_vertices
+                ),
+            )
+        ]
+
+    by_buckets = tables()
+    for module in (od.edges, od.adjacency, od.remesh):
+        monkeypatch.setattr(module, "bucket_unique_edges", lambda *_args, **_kwargs: None)
+    by_sort = tables()
+    assert len(by_sort[4]) > 0
+    if case == "nonmanifold":
+        assert {1, 2, 3, 4} <= set(by_sort[2].tolist())
+    for bucket_np, sort_np in zip(by_buckets, by_sort, strict=True):
+        assert np.array_equal(bucket_np, sort_np)

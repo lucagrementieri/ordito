@@ -1084,6 +1084,9 @@ the helper or site named before building anything similar.
   row** (`_common.bucket_sorted_edge_keys`, `sort_row_keys`; 0.45-0.9x from `1 << 19` keys on CUDA,
   byte-identical); a hub, a payload that does not ascend, or a scrambled mesh past L2 keeps the radix
   sort. A second sort that only orders short rows is an insertion sort a row, on both devices.
+- **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
+  0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
+  bucket. The CPU keeps the sort (2-4x).
 - **Comparing two collections up to order needs no sort**: bucket one side and let the other's items
   each claim an equal one there (`kernels/equality.claim_canonical_rows`, `claim_rows`, 0.2-0.8x); two
   labellings compare through a representative a label (`check_representatives`, 0.13x).

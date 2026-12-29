@@ -132,10 +132,16 @@ def count_edge_buckets_by_end(
 
 @wp.kernel
 def scatter_edges_by_end(
-    faces: wp.array[wp.int32], cursors: wp.array[wp.int32], out_buckets: wp.array[wp.vec2i]
+    faces: wp.array[wp.int32],
+    findings: wp.array[wp.int32],
+    cursors: wp.array[wp.int32],
+    out_buckets: wp.array[wp.vec2i],
 ) -> None:
     # Each halfedge as ``(lower end, halfedge)`` in the bucket of its higher end, in any order.
-    # ``cursors`` holds the bucket starts and is advanced in place to their ends.
+    # ``cursors`` holds the bucket starts and is advanced in place to their ends. Nothing is written
+    # where ``count_edge_buckets_by_end`` found the buckets unfit.
+    if findings[0] != 0:
+        return
     h = wp.int32(wp.tid())
     low, high = edge_endpoints(faces, h)
     out_buckets[wp.atomic_add(cursors, high, 1)] = wp.vec2i(low, h)
@@ -166,6 +172,79 @@ def bucketed_edge_ranks(
             place += 1
     out_keys[place] = pack_directed_key(low, high, base)
     out_order[place] = h
+
+
+@wp.func
+def edge_bucket(
+    faces: wp.array[wp.int32], ends: wp.array[wp.int32], h: wp.int32
+) -> tuple[wp.int32, wp.int32, wp.int32]:
+    # The higher end of halfedge ``h``'s edge, and the slots ``[start, end)`` of its bucket.
+    _low, high = edge_endpoints(faces, h)
+    start = wp.int32(0)
+    if high > 0:
+        start = ends[high - 1]
+    return high, start, ends[high]
+
+
+@wp.kernel
+def mark_bucketed_edges(
+    faces: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    findings: wp.array[wp.int32],
+    exact: wp.int32,
+    buckets: wp.array[wp.vec2i],
+    out_edges: wp.array[wp.int32],
+) -> None:
+    # Of the slots of ``scatter_edges_by_end``'s buckets holding one edge, the first is marked by
+    # its halfedge ``h`` turned to ``-1 - h``, where the edge has ``exact`` halfedges (any number
+    # for 0), and counted a slot late among its bucket's: an inclusive scan from the second leaves
+    # ``emit_bucketed_unique_edges``' first edge of every bucket. Unfit buckets were not written.
+    if findings[0] != 0:
+        return
+    i = wp.int32(wp.tid())
+    entry = buckets[i]
+    high, start, end = edge_bucket(faces, ends, entry[1])
+    if exact != 0:
+        count = wp.int32(0)
+        for slot in range(start, end):
+            if buckets[slot][0] == entry[0]:
+                count += 1
+        if count != exact:
+            return
+    for slot in range(start, i):
+        if buckets[slot][0] == entry[0]:
+            return
+    buckets[i] = wp.vec2i(entry[0], -1 - entry[1])
+    wp.atomic_add(out_edges, high + 1, 1)
+
+
+@wp.func
+def bucketed_edge(
+    faces: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    edges: wp.array[wp.int32],
+    i: wp.int32,
+) -> tuple[wp.int32, wp.int32, wp.int32, wp.int32, wp.int32, wp.int32]:
+    # Slot ``i``'s edge after ``mark_bucketed_edges``: ``(h, low, high, e, count, mate)``, its
+    # halfedge, its ends, its place among the marked edges in ascending key order, its halfedges'
+    # count and another one of them (``h`` where there is none).
+    low = buckets[i][0]
+    h = buckets[i][1]
+    h = wp.where(h < 0, -1 - h, h)
+    high, start, end = edge_bucket(faces, ends, h)
+    e = edges[high]
+    count = wp.int32(0)
+    mate = h + 0
+    for slot in range(start, end):
+        other = buckets[slot]
+        if other[0] == low:
+            count += 1
+            if slot != i:
+                mate = wp.where(other[1] < 0, -1 - other[1], other[1])
+        elif other[0] < low and other[1] < 0:
+            e += 1
+    return h, low, high, e, count, mate
 
 
 @wp.func
@@ -252,6 +331,26 @@ def emit_sorted_face_pairs(
     if count == 0:
         return
     write_adjacency_row(faces, edges_sorted, order[i], order[i + 1], row, out_adjacency, out_edges)
+
+
+@wp.kernel
+def emit_bucketed_face_pairs(
+    faces: wp.array[wp.int32],
+    edges_sorted: wp.array2d[wp.int32],
+    ends: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    edges: wp.array[wp.int32],
+    out_adjacency: wp.array2d[wp.int32],
+    out_edges: wp.array2d[wp.int32],
+) -> None:
+    # ``emit_sorted_face_pairs`` off the buckets of ``mark_bucketed_edges`` at ``exact`` two.
+    i = wp.int32(wp.tid())
+    if buckets[i][1] >= 0:
+        return
+    h, _low, _high, e, _count, mate = bucketed_edge(faces, ends, buckets, edges, i)
+    write_adjacency_row(
+        faces, edges_sorted, wp.min(h, mate), wp.max(h, mate), e, out_adjacency, out_edges
+    )
 
 
 @wp.func

@@ -2,6 +2,7 @@ import warp as wp
 
 from ordito.constants import TILE_1D
 from ordito.kernels.adjacency import (
+    bucketed_edge,
     edge_endpoints,
     write_edge_row,
     write_face_edge_keys,
@@ -190,6 +191,27 @@ def emit_sorted_unique_edges(
         store_sorted_run_length(i, e, start, ranks, out_counts)
 
 
+@wp.kernel
+def emit_bucketed_unique_edges(
+    faces: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    edges: wp.array[wp.int32],
+    out_unique_edges: wp.array2d[wp.int32],
+    out_inverse: wp.array[wp.int32],
+    out_counts: wp.array[wp.int32],
+) -> None:
+    # ``emit_sorted_unique_edges``' tables off the buckets of ``adjacency.mark_bucketed_edges``.
+    i = wp.int32(wp.tid())
+    h, low, high, e, count, _mate = bucketed_edge(faces, ends, buckets, edges, i)
+    out_inverse[h] = e
+    if buckets[i][1] < 0:
+        out_unique_edges[e, 0] = low
+        out_unique_edges[e, 1] = high
+        if out_counts.shape[0] > 0:
+            out_counts[e] = count
+
+
 @wp.func
 def edge_row_length(vertices: wp.array[wp.vec3], lo: wp.int32, hi: wp.int32) -> wp.float32:
     # Length of the edge row ``(lo, hi)``, second endpoint minus first: the one spelling the edge
@@ -197,6 +219,22 @@ def edge_row_length(vertices: wp.array[wp.vec3], lo: wp.int32, hi: wp.int32) -> 
     # (``emit_sorted_unique_edge_lengths``) and their mean's partials share, so the three agree bit
     # for bit.
     return wp.length(vertices[hi] - vertices[lo])
+
+
+@wp.kernel
+def emit_bucketed_unique_edge_lengths(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    edges: wp.array[wp.int32],
+    out_lengths: wp.array[wp.float32],
+) -> None:
+    # ``emit_sorted_unique_edge_lengths`` off the buckets of ``adjacency.mark_bucketed_edges``.
+    i = wp.int32(wp.tid())
+    if buckets[i][1] < 0:
+        _h, low, high, e, _count, _mate = bucketed_edge(faces, ends, buckets, edges, i)
+        out_lengths[e] = edge_row_length(vertices, low, high)
 
 
 @wp.kernel

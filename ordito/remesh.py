@@ -36,6 +36,7 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    bucket_unique_edges,
     offsets_buffer,
     read_array,
     read_scalar,
@@ -5453,23 +5454,26 @@ def _edges_unique(
     """
     ``edges.edges_unique(faces, n_vertices=n_vertices, validate=False)``, both tables in one buffer.
 
-    The same sort, rows and corner map (``_sorted_corner_edges`` and its emit), for this module's
-    trusted faces.
+    The same rows and corner map, by the same buckets or sort (``_sorted_corner_edges``), for this
+    module's trusted faces.
     """
     device = faces.device
     n = faces.size
     if n == 0:
         return od.edges.edges_unique(faces, n_vertices=n_vertices, validate=False)
-    key_buffer, order, ranks, m = _sorted_corner_edges(faces, n_vertices)
+    bucketed = bucket_unique_edges(faces, n_vertices)
+    if bucketed is not None:
+        m, kernel = bucketed.n_edges, kernel_edges.emit_bucketed_unique_edges
+        sources = [bucketed.ends, bucketed.buckets, bucketed.edges]
+    else:
+        key_buffer, order, ranks, m = _sorted_corner_edges(faces, n_vertices)
+        kernel, sources = kernel_edges.emit_sorted_unique_edges, [key_buffer, order, ranks]
     unique_rows, inverse = _split_buffer(
         _launch.empty(2 * m + n, dtype=wp.int32, device=device), 2 * m, n
     )
     unique_edges = odt.as_array2d(unique_rows.reshape((m, 2)), wp.int32)
     _launch.launch(
-        kernel_edges.emit_sorted_unique_edges,
-        dim=n,
-        inputs=[faces, key_buffer, order, ranks, unique_edges, inverse, None],
-        device=device,
+        kernel, dim=n, inputs=[faces, *sources, unique_edges, inverse, None], device=device
     )
     return unique_edges, inverse
 

@@ -26,10 +26,11 @@ from the one matching its tag — so prose sections do not belong between them.
   the CPU, `equality.partitions_equal` a seventh to a quarter with labels below the item count,
   `equality.rows_equal` 0.3 to 0.8 and `equality.canonical_faces` half to nine tenths;
   `equality.meshes_allclose` compares its faces as `faces_equal` does. The answers are unchanged.
-- `edges.edges_unique`, `adjacency.face_adjacency` and the other calls that sort a mesh's edges
-  take about two thirds of the time on a CUDA device from 170 000 faces, with the same output;
-  `adjacency.sorted_face_edge_keys` and `array.csr_from_keys` read a few flags back to the host
-  there.
+- `edges.edges_unique`, `edges.edges_unique_length` and `adjacency.face_adjacency` with
+  `n_vertices` given take 0.4 to 0.85 of the time on a CUDA device at every mesh size, and
+  `edges_unique` without it from 170 000 faces, with the same output.
+- `adjacency.sorted_face_edge_keys` and `array.csr_from_keys` take about half the time on a CUDA
+  device from half a million keys, and read a few flags back to the host there.
 - `laplacian.cotmatrix`, `laplacian.laplacian(equal_weight=False)` and
   `laplacian.mesh_operator_pattern` take 0.6 to 0.9 of the time on a CUDA device from 250 000 faces
   and half to nine tenths of it on the CPU from 4 000, with the same matrix.

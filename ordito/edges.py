@@ -25,6 +25,7 @@ from ordito import _launch
 from ordito._common import (
     EDGE_BUCKETS_FROM_HALFEDGES,
     bucket_sorted_edge_keys,
+    bucket_unique_edges,
     checked_index_bound,
     edge_key_vertex_bound,
     index_extrema,
@@ -425,6 +426,27 @@ def _unique_edges_from_faces(
     # the CPU, which would need the sort plus a first-occurrence renumbering to agree) together.
     device = faces.device
     n = 3 * n_faces
+    if radix is None and n >= EDGE_BUCKETS_FROM_HALFEDGES:
+        # The key pass below reads the bound back too, behind keys it has already packed by it;
+        # the buckets are placed by it, so they wait for it, which pays on a large mesh.
+        radix = checked_index_bound(*index_extrema(faces), "edge indices")
+    bucketed = bucket_unique_edges(faces, radix)
+    if bucketed is not None:
+        unique_edges = odt.empty_2d((bucketed.n_edges, 2), wp.int32, device=device)
+        inverse = _launch.empty(n, dtype=wp.int32, device=device)
+        counts = (
+            _launch.empty(bucketed.n_edges, dtype=wp.int32, device=device)
+            if return_counts
+            else None
+        )
+        _launch.launch(
+            kernel_edges.emit_bucketed_unique_edges,
+            dim=n,
+            inputs=[faces, bucketed.ends, bucketed.buckets, bucketed.edges],
+            outputs=[unique_edges, inverse, counts],
+            device=device,
+        )
+        return unique_edges, inverse, counts
     keys, order, ranks, n_edges = _sorted_edge_run_ranks(faces, n_faces, radix, check)
     unique_edges = odt.empty_2d((n_edges, 2), wp.int32, device=device)
     inverse = _launch.empty(n, dtype=wp.int32, device=device)
@@ -451,13 +473,21 @@ def _sorted_edge_run_ranks(
     scan, so the count and the validation come back in one read, raising before any emit.
     """
     n = 3 * n_faces
-    keys, order = _sorted_face_edge_keys(faces, n_faces, radix, radix if check else None)
+    keys, order = _sorted_face_edge_keys(
+        faces, n_faces, radix, radix if check else None, buckets=False
+    )
     ranks, n_edges = _sorted_run_ranks(keys, order, n, radix if check else None)
     return keys, order, ranks, n_edges
 
 
 def _sorted_face_edge_keys(
-    faces: wp.array[wp.int32], n_faces: int, radix: int | None, bound: int | None, tail: int = 0
+    faces: wp.array[wp.int32],
+    n_faces: int,
+    radix: int | None,
+    bound: int | None,
+    tail: int = 0,
+    *,
+    buckets: bool = True,
 ) -> tuple[wp.array[wp.uint64], wp.array[wp.int32]]:
     """
     Every corner's packed edge key, radix-sorted with its corner index as the payload.
@@ -470,6 +500,7 @@ def _sorted_face_edge_keys(
     [`_raise_on_range_code`][ordito.edges._raise_on_range_code] reads it. A ``radix`` of ``None``
     is inferred as one past the largest face index, raising on a negative one, from a reduction
     committed into the zeroed payload's scratch half and read back before the key pass.
+    ``buckets=False`` is a caller ``_common.bucket_unique_edges`` has already turned away.
     """
     # The payload is zeroed whole by its allocation. Declined (2026-11-07): carving it from the
     # keys' allocation and zeroing only the tail slots saved the memset's bandwidth (lucy 0.97x,
@@ -498,7 +529,7 @@ def _sorted_face_edge_keys(
         # The key pass packs against the bound on the device, so it is issued ahead of the read;
         # the bound sets the sort's key width, which only the host can hand it.
         # The buckets write their own keys, so where they may serve the bound is read first.
-        if n < EDGE_BUCKETS_FROM_HALFEDGES:
+        if not buckets or n < EDGE_BUCKETS_FROM_HALFEDGES:
             _launch.launch(
                 kernel_edges.face_edge_keys_inferred,
                 dim=n_faces,
@@ -507,7 +538,7 @@ def _sorted_face_edge_keys(
             )
         low, high = read_values(order, n, 2)
         radix = checked_index_bound(low, high, "edge indices")
-        if n >= EDGE_BUCKETS_FROM_HALFEDGES:
+        if buckets and n >= EDGE_BUCKETS_FROM_HALFEDGES:
             if bucket_sorted_edge_keys(faces, radix, keys, order):
                 return keys, order
             _launch.launch(
@@ -516,7 +547,7 @@ def _sorted_face_edge_keys(
                 inputs=[faces, wp.uint64(radix), keys, order],
                 device=device,
             )
-    elif bucket_sorted_edge_keys(faces, radix, keys, order):
+    elif buckets and bucket_sorted_edge_keys(faces, radix, keys, order):
         return keys, order
     elif bound is None:
         _launch.launch(
@@ -750,6 +781,16 @@ def edges_unique_length(
     # ``edges_unique``'s sort and run scan, then the lengths written at each run's rank: the edge
     # table and the corner inverse it would emit are never built.
     radix, check = _face_edge_radix(n_vertices, validate)
+    bucketed = bucket_unique_edges(faces, radix)
+    if bucketed is not None:
+        lengths = _launch.empty(bucketed.n_edges, dtype=wp.float32, device=vertices.device)
+        _launch.launch(
+            kernel_edges.emit_bucketed_unique_edge_lengths,
+            dim=3 * n_faces,
+            inputs=[vertices, faces, bucketed.ends, bucketed.buckets, bucketed.edges, lengths],
+            device=vertices.device,
+        )
+        return lengths
     keys, order, ranks, n_edges = _sorted_edge_run_ranks(faces, n_faces, radix, check)
     lengths = _launch.empty(n_edges, dtype=wp.float32, device=vertices.device)
     _launch.launch(
