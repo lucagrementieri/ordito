@@ -3924,18 +3924,20 @@
  },
  "benchmarks/test_levelset.py::test_offset_mesh_meshlib[sphere_small-ordito-cpu-128]": {
   "counts": {
-   "launch": 7,
-   "alloc": 8,
-   "readback": 3,
-   "scan": 1
+   "launch": 13,
+   "alloc": 13,
+   "readback": 4,
+   "scan": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_levelset.py::test_offset_mesh_meshlib[sphere_small-ordito-cpu-64]": {
   "counts": {
-   "launch": 6,
-   "alloc": 7,
-   "readback": 2,
-   "scan": 1
+   "launch": 13,
+   "alloc": 13,
+   "readback": 4,
+   "scan": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_grid[sphere_small-ordito-cpu-128]": {

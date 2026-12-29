@@ -1678,6 +1678,100 @@ _LATTICE_SEED_MIN_NODES_CUDA = 1 << 18
 _LATTICE_SEED_MIN_FACES = 1 << 19
 
 
+# Faces a lattice node from which a lattice repays no ``wp.Mesh`` of its own: a parity-signed one
+# searches runs of faces (``face_runs``), a warp a node. Runs / mesh and lattice, 2026-12-29:
+# ``dragon`` 0.39x at 10 000 nodes, 0.70x at 32 000, 0.95x at 74 000, 1.4x at 139 000;
+# ``happy_buddha`` 0.33x at 8 000, 0.95x at 61 000, 1.3x at 114 000; ``lucy`` 0.14x at 4 000, 0.51x
+# at 460 000, 0.70x at 880 000, 0.97x at 1.9 M; ``bunny`` 1.05x at 5 400.
+#
+# Searches capped near the surface (``levelset._winding_band_field``, the whole field) keep the runs
+# ahead to a node a face: ``lucy`` 0.28x to 460 000 nodes, 0.39x at 3.6 M, 0.87x at 26 M; ``dragon``
+# 0.70x to 236 000, 0.91x at 550 000, 1.6x at 1.8 M; ``sphere_med`` (82 k faces) 0.97x at 91 000,
+# 1.4x at 301 000; ``tangle_torus`` (164 k) 0.61-0.67x to 268 000, 1.2x at 615 000.
+_LATTICE_RUNS_FACES_PER_NODE = 16
+
+
+def lattice_searches_runs(
+    n_nodes: int, n_faces: int, device: wp.DeviceLike, *, capped: bool = False
+) -> bool:
+    """
+    Whether a lattice of closest-face searches repays ``face_runs``, not a ``wp.Mesh``.
+
+    ``capped`` for searches that stop a few cells from the surface, which most nodes do at once.
+    """
+    faces_per_node = 1 if capped else _LATTICE_RUNS_FACES_PER_NODE
+    return n_nodes * faces_per_node <= n_faces and wp.get_device(device).is_cuda
+
+
+def mesh_lattice_signed_distance(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    shape: tuple[int, int, int],
+    bounds: tuple[wp.vec3, wp.vec3],
+    sign_mode: str,
+) -> odt.Array3dFloat32:
+    """Return ``lattice_signed_distance`` of a mesh with no ``wp.Mesh`` built yet."""
+    from ordito.kernels import proximity as kernel_proximity
+
+    device = vertices.device
+    n_nodes = shape[0] * shape[1] * shape[2]
+    if sign_mode == "parity" and lattice_searches_runs(n_nodes, faces.size // 3, device):
+        nodes = od.voxels.grid_points(shape, bounds=bounds, device=device)
+        field = signed_distance_in_runs(
+            vertices,
+            faces,
+            nodes,
+            math.inf,
+            (int(kernel_proximity.PARITY_SAMPLES), float(kernel_proximity.PARITY_PERTURBATION)),
+        )
+        return odt.as_array3d(field.reshape(shape), wp.float32)
+    # The mesh aliases the caller's buffers and is dropped here, so it needs no copy.
+    mesh = wp.Mesh(points=vertices, indices=faces, support_winding_number=sign_mode == "winding")
+    return lattice_signed_distance(mesh, shape, bounds, sign_mode)
+
+
+def signed_distance_in_runs(  # cuda only
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    points: wp.array[wp.vec3],
+    max_dist: float,
+    parity: tuple[int, float] | None,
+) -> wp.array[wp.float32]:
+    """
+    Return ``signed_distance_on_mesh`` without a ``wp.Mesh`` (CUDA only).
+
+    ``parity`` holds the perturbed rays and their scale of the parity sign; ``None`` signs by the
+    pseudonormal.
+    """
+    from ordito.kernels import proximity as kernel_proximity
+
+    device = vertices.device
+    order, lowers, uppers = face_runs(vertices, faces)
+    out_distance = _launch.empty(points.size, dtype=wp.float32, device=device)
+    kernel = kernel_proximity.signed_distance_in_runs_pseudonormal
+    parameters: list[object] = []
+    if parity is not None:
+        kernel = kernel_proximity.signed_distance_in_runs
+        parameters = [wp.int32(parity[0]), wp.float32(parity[1])]
+    _launch.launch(
+        kernel,
+        dim=points.size * kernel_proximity.RUN_FACES,
+        inputs=[
+            vertices,
+            faces,
+            order,
+            lowers,
+            uppers,
+            points,
+            wp.float32(max_dist),
+            *parameters,
+            out_distance,
+        ],
+        device=device,
+    )
+    return out_distance
+
+
 def lattice_signed_distance(
     mesh: wp.Mesh, shape: tuple[int, int, int], bounds: tuple[wp.vec3, wp.vec3], sign_mode: str
 ) -> odt.Array3dFloat32:

@@ -969,7 +969,8 @@ the helper or site named before building anything similar.
   runs of 32, of 32 runs, ..., and a warp a query testing a node's 32 children at once
   (`kernels/proximity.closest_face_in_runs`; `closest_point_on_mesh` 0.13-0.8x, `lucy` 58 -> 7.4 ms).
   The build is a sixth of `wp.Mesh`'s and the walk 5-7x shorter for far queries; thousands of near ones
-  a mesh this shape wastes the lanes of. Try it wherever few long walks hold a launch.
+  a mesh this shape wastes the lanes of. Try it wherever few long walks hold a launch. A lattice takes
+  it to a node a face where its searches are capped (`levelset._winding_band_field`, 0.3-0.9x).
 - **A solve whose every entry is wanted to its own size runs by overlapping patches**, a block a
   patch, `float32` inside against a `float64` residual (`kernels/algorithms/patch_relaxation.py`; the
   heat diffusions, 0.31-0.89x); a row already settled enters its patch's right-hand side as zero, and

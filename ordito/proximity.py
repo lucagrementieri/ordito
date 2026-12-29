@@ -43,8 +43,8 @@ from ordito._common import (
     closest_face_seeds,
     closest_faces_in_runs,
     crop_to_overlap,
-    face_runs,
     lattice_signed_distance,
+    mesh_lattice_signed_distance,
     offsets_buffer,
     point_tree,
     read_scalar,
@@ -55,6 +55,7 @@ from ordito._common import (
     search_order,
     search_order_and_spread,
     searches_face_runs,
+    signed_distance_in_runs,
     vertices_box,
 )
 from ordito.constants import INT64_MAX, TILE_1D
@@ -1069,8 +1070,12 @@ def signed_distance_on_mesh(
         and sign_mode != "winding"
         and searches_face_runs(m, n_faces, device, casts_rays=sign_mode == "parity")
     ):
-        return _signed_distance_in_runs(
-            vertices, faces, points, max_dist, sign_mode, n_sample, perturbation_scale
+        return signed_distance_in_runs(
+            vertices,
+            faces,
+            points,
+            math.inf if max_dist is None else max_dist,
+            (n_sample, perturbation_scale) if sign_mode == "parity" else None,
         )
     # The order is chosen before the mesh is built, so the read it may take waits on no build.
     order, spread = search_order_and_spread(points, n_faces)
@@ -1127,34 +1132,6 @@ def signed_distance_on_mesh(
             wp.int32(lanes),
             out_distance,
         ],
-        device=device,
-    )
-    return out_distance
-
-
-def _signed_distance_in_runs(  # cuda only
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    points: wp.array[wp.vec3],
-    max_dist: float | None,
-    sign_mode: Literal["parity", "pseudonormal"],
-    n_sample: int,
-    perturbation_scale: float,
-) -> wp.array[wp.float32]:
-    """``signed_distance_on_mesh`` without a ``wp.Mesh``."""
-    device = vertices.device
-    order, lowers, uppers = face_runs(vertices, faces)
-    limit = wp.float32(math.inf if max_dist is None else max_dist)
-    out_distance = _launch.empty(points.size, dtype=wp.float32, device=device)
-    kernel = kernel_proximity.signed_distance_in_runs_pseudonormal
-    parameters: list[object] = []
-    if sign_mode == "parity":
-        kernel = kernel_proximity.signed_distance_in_runs
-        parameters = [wp.int32(n_sample), wp.float32(perturbation_scale)]
-    _launch.launch(
-        kernel,
-        dim=points.size * kernel_proximity.RUN_FACES,
-        inputs=[vertices, faces, order, lowers, uppers, points, limit, *parameters, out_distance],
         device=device,
     )
     return out_distance
@@ -1302,6 +1279,8 @@ def signed_distance_grid(
     shape, box = signed_distance_lattice(vertices, voxel_size, bounds=bounds, pad=pad)
     if sign_mode not in ("parity", "winding"):
         raise ValueError(f"sign_mode must be 'parity' or 'winding', got {sign_mode!r}")
+    if mesh is None:
+        return mesh_lattice_signed_distance(vertices, faces, shape, box, sign_mode), box
     mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
     return lattice_signed_distance(mesh, shape, box, sign_mode), box
 

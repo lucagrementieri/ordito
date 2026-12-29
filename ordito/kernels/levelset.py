@@ -22,10 +22,12 @@ from ordito.kernels.array import (
 from ordito.kernels.halfedge import halfedge_endpoints, mate_halfedge
 from ordito.kernels.normals import accumulated_row_normal
 from ordito.kernels.proximity import (
+    RUN_FACES,
     closest_offset_d,
     closest_point_query,
     closest_point_query_within,
     lattice_walk_point,
+    nearest_distance_in_runs,
 )
 from ordito.kernels.reduce import GroupSumPass, block_max
 from ordito.kernels.triangles import corner_triple, face_vertices
@@ -976,6 +978,36 @@ def crosses(
     return (signed_value(distance[i, j, k], winding[i, j, k]) >= iso) != above
 
 
+@wp.func
+def ends_crossing_past_cap(
+    distance: wp.array3d[wp.float32],
+    winding: wp.array3d[wp.float32],
+    i: wp.int32,
+    j: wp.int32,
+    k: wp.int32,
+    cap: wp.float32,
+    iso: wp.float32,
+) -> wp.bool:
+    """Whether capped node ``(i, j, k)`` has an axis neighbour on the other side of ``iso``."""
+    value = signed_value(distance[i, j, k], winding[i, j, k])
+    crossing = False
+    if wp.abs(value) >= cap:
+        above = value >= iso
+        if i > 0:
+            crossing = crossing or crosses(distance, winding, i - 1, j, k, above, iso)
+        if i + 1 < distance.shape[0]:
+            crossing = crossing or crosses(distance, winding, i + 1, j, k, above, iso)
+        if j > 0:
+            crossing = crossing or crosses(distance, winding, i, j - 1, k, above, iso)
+        if j + 1 < distance.shape[1]:
+            crossing = crossing or crosses(distance, winding, i, j + 1, k, above, iso)
+        if k > 0:
+            crossing = crossing or crosses(distance, winding, i, j, k - 1, above, iso)
+        if k + 1 < distance.shape[2]:
+            crossing = crossing or crosses(distance, winding, i, j, k + 1, above, iso)
+    return crossing
+
+
 @wp.kernel
 def resolve_crossing_endpoints(
     mesh: wp.uint64,
@@ -993,29 +1025,71 @@ def resolve_crossing_endpoints(
     # by the winding number of an open surface) has one. A node's signed value (``signed_value``) is
     # formed where it is read, its own and its neighbours', rather than stored by a pass of its own.
     i, j, k = wp.tid()
-    value = signed_value(distance[i, j, k], winding[i, j, k])
-    result = value
-    if wp.abs(value) >= cap:
-        above = value >= iso
-        crossing = False
-        if i > 0:
-            crossing = crossing or crosses(distance, winding, i - 1, j, k, above, iso)
-        if i + 1 < distance.shape[0]:
-            crossing = crossing or crosses(distance, winding, i + 1, j, k, above, iso)
-        if j > 0:
-            crossing = crossing or crosses(distance, winding, i, j - 1, k, above, iso)
-        if j + 1 < distance.shape[1]:
-            crossing = crossing or crosses(distance, winding, i, j + 1, k, above, iso)
-        if k > 0:
-            crossing = crossing or crosses(distance, winding, i, j, k - 1, above, iso)
-        if k + 1 < distance.shape[2]:
-            crossing = crossing or crosses(distance, winding, i, j, k + 1, above, iso)
-        if crossing:
-            p = lattice_position(lower, step, i, j, k)
-            query = wp.mesh_query_point_no_sign(mesh, p, FLOAT32_INF_CONSTANT)
-            d = wp.length(p - wp.mesh_eval_position(mesh, query.face, query.u, query.v))
-            result = signed_value(d, winding[i, j, k])
-    out_field[i, j, k] = result
+    d = distance[i, j, k]
+    if ends_crossing_past_cap(distance, winding, i, j, k, cap, iso):
+        p = lattice_position(lower, step, i, j, k)
+        query = wp.mesh_query_point_no_sign(mesh, p, FLOAT32_INF_CONSTANT)
+        d = wp.length(p - wp.mesh_eval_position(mesh, query.face, query.u, query.v))
+    out_field[i, j, k] = signed_value(d, winding[i, j, k])
+
+
+@wp.kernel
+def capped_distance_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lower: wp.vec3,
+    step: wp.vec3,
+    cap: wp.float32,
+    out_distance: wp.array3d[wp.float32],
+) -> None:
+    # ``capped_distance`` over ``proximity.face_run_boxes``' tree, a warp a node (CUDA only).
+    i, j, k_lane = wp.tid()
+    k = k_lane // RUN_FACES
+    lane = k_lane % RUN_FACES
+    d, _face = nearest_distance_in_runs(
+        vertices, faces, order, lowers, uppers, lane, lattice_position(lower, step, i, j, k), cap
+    )
+    if lane == 0:
+        out_distance[i, j, k] = d
+
+
+@wp.kernel
+def resolve_crossing_endpoints_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lower: wp.vec3,
+    step: wp.vec3,
+    cap: wp.float32,
+    iso: wp.float32,
+    distance: wp.array3d[wp.float32],
+    winding: wp.array3d[wp.float32],
+    out_field: wp.array3d[wp.float32],
+) -> None:
+    # ``resolve_crossing_endpoints`` over the same tree, a warp a node (CUDA only): its lanes read
+    # one node, so all of them search or none does.
+    i, j, k_lane = wp.tid()
+    k = k_lane // RUN_FACES
+    lane = k_lane % RUN_FACES
+    d = distance[i, j, k]
+    if ends_crossing_past_cap(distance, winding, i, j, k, cap, iso):
+        d, _face = nearest_distance_in_runs(
+            vertices,
+            faces,
+            order,
+            lowers,
+            uppers,
+            lane,
+            lattice_position(lower, step, i, j, k),
+            FLOAT32_INF_CONSTANT,
+        )
+    if lane == 0:
+        out_field[i, j, k] = signed_value(d, winding[i, j, k])
 
 
 @wp.kernel

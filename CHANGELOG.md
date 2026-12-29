@@ -22,6 +22,13 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `levelset.offset_mesh(method="meshlib")` takes a thirtieth to two thirds of the time on a CUDA
+  device with `sign_mode="winding"`. On meshes of more faces than the lattice has nodes, it,
+  `levelset.signed_distance_level_set` and the calls over it (`offset_mesh`,
+  `reconstruction.resample_uniform`, `repair.fix_self_intersections(method="voxel")`) build no BVH
+  and take a third to nine tenths. The faces are the same and the vertices agree to rounding.
+- The same calls no longer slow down on triangle soups and meshes full of holes, whose offset took
+  up to a hundred times as long as sampling the whole lattice, and more on the CPU.
 - `reconstruction.resample_uniform(method="meshlab")` and `levelset.offset_mesh(method="meshlab")`
   take a quarter to three quarters of the time on a CUDA device, with the same mesh to the bit. They
   copy the mesh's BVH for the call: 112 bytes a face of device memory while it runs.

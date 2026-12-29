@@ -1787,6 +1787,26 @@ def signed_distance_on_mesh(
         out_distance[i] = distance
 
 
+@wp.func
+def nearest_distance_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lane: wp.int32,
+    p: wp.vec3,
+    max_dist: wp.float32,
+) -> tuple[wp.float32, wp.int32]:
+    """``closest_face_in_runs``' distance and face; ``max_dist`` and ``-1`` where none is nearer."""
+    face = closest_face_in_runs(vertices, faces, order, lowers, uppers, lane, p, max_dist)
+    distance = max_dist
+    if face >= 0:
+        a, b, c = kernel_triangles.face_vertices(vertices, faces, face)
+        distance = wp.length(p - weighted_corner_sum(a, b, c, closest_point_weights(a, b, c, p)))
+    return distance, face
+
+
 @wp.kernel(enable_backward=False)
 def signed_distance_in_runs(
     vertices: wp.array[wp.vec3],
@@ -1805,16 +1825,14 @@ def signed_distance_in_runs(
     lane = tid % RUN_FACES
     i = tid // RUN_FACES
     p = points[i]
-    face = closest_face_in_runs(vertices, faces, order, lowers, uppers, lane, p, max_dist)
-    distance = max_dist
-    if face >= 0:
-        a, b, c = kernel_triangles.face_vertices(vertices, faces, face)
-        distance = wp.length(p - weighted_corner_sum(a, b, c, closest_point_weights(a, b, c, p)))
-        if distance > TOLERANCE_MERGE_CONSTANT:
-            if inside_parity_vote_in_runs(
-                vertices, faces, order, lowers, uppers, lane, p, n_sample, perturbation_scale
-            ):
-                distance = -distance
+    distance, face = nearest_distance_in_runs(
+        vertices, faces, order, lowers, uppers, lane, p, max_dist
+    )
+    if face >= 0 and distance > TOLERANCE_MERGE_CONSTANT:
+        if inside_parity_vote_in_runs(
+            vertices, faces, order, lowers, uppers, lane, p, n_sample, perturbation_scale
+        ):
+            distance = -distance
     if lane == 0:
         out_distance[i] = distance
 

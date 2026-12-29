@@ -9,7 +9,7 @@ every output vertex must sit at the requested signed distance from the input.
 from __future__ import annotations
 
 import math
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import igl
 import manifold3d as m3
@@ -28,6 +28,7 @@ from warp.geometry import IsoSurfaceMarchingCubes
 
 import ordito as od
 import ordito.typing as odt
+from ordito import _common
 from ordito.constants import ALLCLOSE_ATOL, ALLCLOSE_RTOL
 from ordito.kernels import levelset as kernel_levelset
 from tests import level_set_functions
@@ -1744,6 +1745,133 @@ def test_signed_distance_level_set_cone_guard_counts_rim_edges(
     assert winding_band_field(vertices_wp, faces_wp, 0.0, shape, bounds) is None
     monkeypatch.setattr(od.levelset, "_MAX_CONE_WORK", work)
     assert winding_band_field(vertices_wp, faces_wp, 0.0, shape, bounds) is not None
+
+
+@pytest.mark.parametrize("sign_mode", ["winding", "parity"])
+@pytest.mark.parametrize(
+    "mesh_name", ["sphere_irregular_cap", "sphere_irregular_hollow", "saddle_graded"]
+)
+def test_signed_distance_level_set_in_runs_is_the_tree_s(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_name: str,
+    sign_mode: Literal["winding", "parity"],
+) -> None:
+    """
+    Ordito against ordito: a lattice searched in runs of faces extracts what the mesh's tree does.
+
+    CUDA only (the CPU has the one search). The runs serve lattices of few nodes beside the faces,
+    so they are forced on here, for the band signed by the winding number -- on the cap with nodes
+    past the band's cap that end a crossing and search again
+    (``test_signed_distance_level_set_re_queries_capped_crossing_endpoints``) -- and for the whole
+    parity-signed lattice. The connectivity is equal and the vertices agree to rounding, two faces
+    equally near a node being measured alike only to that. **Mutation probes, measured:** the
+    search past the cap left out fails the cap, and the parity vote left out all three meshes.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("one search on the CPU")
+    mesh_tm, _ = request.getfixturevalue(mesh_name)
+    vertices_wp, faces_wp = numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, "cuda:0")
+    spacing = float(mesh_tm.scale) / 40.0
+    built: list[int] = []
+    face_runs = _common.face_runs
+
+    def counted(vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]) -> Any:
+        built.append(1)
+        return face_runs(vertices, faces)
+
+    monkeypatch.setattr(_common, "face_runs", counted)
+    monkeypatch.setattr(od.levelset, "face_runs", counted)
+    compared = 0
+    for cells in (2.0, 0.0):
+        shape, bounds = od.proximity.signed_distance_lattice(
+            vertices_wp, spacing, bounds=od.bounds.aabb(vertices_wp), pad=2 + int(cells)
+        )
+        surfaces: list[tuple[np.ndarray, np.ndarray]] = []
+        for in_runs in (True, False):
+            built.clear()
+            for owner in (_common, od.levelset):
+                monkeypatch.setattr(
+                    owner, "lattice_searches_runs", lambda *_, in_runs=in_runs, **__: in_runs
+                )
+            out_vertices_wp, out_faces_wp = od.levelset.signed_distance_level_set(
+                vertices_wp, faces_wp, cells * spacing, shape, bounds=bounds, sign_mode=sign_mode
+            )
+            assert len(built) == int(in_runs)
+            surfaces.append((out_vertices_wp.numpy(), out_faces_wp.numpy()))
+        assert np.array_equal(surfaces[0][1], surfaces[1][1])
+        assert np.allclose(surfaces[0][0], surfaces[1][0], rtol=0.0, atol=1e-5 * mesh_tm.scale)
+        compared += int(surfaces[0][1].size > 0)
+    assert compared >= 1, "the comparison has surfaces to compare"
+
+
+def test_signed_distance_level_set_samples_a_soup(device: str) -> None:
+    """
+    Not a library comparison: a triangle soup is sampled at every node, not closed by cones.
+
+    Each of its triangles is a boundary component of three edges, so the cones over them are a
+    second soup and the band costs many times the lattice it would spare. A sphere, with no
+    boundary, keeps the band; both answers are the sampled lattice's
+    (``test_signed_distance_level_set_winding_lattice_is_the_sampled_lattice``).
+    """
+    rng = np.random.default_rng(0)
+    corners_np = rng.random((200, 1, 3)) + 0.2 * rng.random((200, 3, 3))
+    soup_wp = numpy_to_warp(corners_np.reshape(-1, 3), np.arange(600), device)
+    sphere_wp = od.creation.icosphere(2, device=device)
+    winding_band_field = od.levelset._winding_band_field  # pyright: ignore[reportPrivateUsage]
+    for (vertices_wp, faces_wp), banded in ((soup_wp, False), (sphere_wp, True)):
+        bounds = od.bounds.aabb(vertices_wp)
+        field_wp = winding_band_field(vertices_wp, faces_wp, 0.0, (9, 9, 9), bounds)
+        assert (field_wp is not None) == banded
+
+
+@pytest.mark.parametrize("sign_mode", ["winding", "parity"])
+@pytest.mark.parametrize("mesh_name", ["sphere_irregular_hollow", "sphere_irregular_cap"])
+def test_offset_mesh_meshlib_method_is_the_sampled_field_s(
+    request: pytest.FixtureRequest, mesh_name: str, sign_mode: Literal["winding", "parity"]
+) -> None:
+    """
+    Ordito against ordito: ``method="meshlib"`` extracts the distance sampled at every node.
+
+    Its field is exact only about the level, as a winding-signed one is found in a band. The
+    reference is composed by hand: ``signed_distance_on_mesh`` at the nodes of the same index
+    lattice, marched by ``marching_cubes(method="openvdb")``, which places the lattice by its
+    bounds and so agrees to rounding where the connectivity is equal.
+    """
+    mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    voxel = float(np.float32(mesh_tm.scale / 40.0))
+    for cells in (2.0, -1.0):
+        band = math.ceil(abs(cells * voxel) / voxel) + 3
+        corners_np = np.asarray(vertices_wp.numpy())
+        first_np = np.floor(corners_np.min(axis=0) / np.float32(voxel)).astype(int) - band
+        last_np = np.ceil(corners_np.max(axis=0) / np.float32(voxel)).astype(int) + band
+        shape = cast("tuple[int, int, int]", tuple((last_np - first_np + 1).tolist()))
+        bounds = (
+            wp.vec3(*(first_np.astype(np.float32) * np.float32(voxel)).tolist()),
+            wp.vec3(*(last_np.astype(np.float32) * np.float32(voxel)).tolist()),
+        )
+        nodes_wp = od.voxels.grid_points(shape, bounds=bounds, device=mesh_wp.device)
+        field_wp = od.proximity.signed_distance_on_mesh(
+            vertices_wp, faces_wp, nodes_wp, sign_mode=sign_mode
+        )
+        sampled_vertices_wp, sampled_faces_wp = od.levelset.marching_cubes(
+            odt.as_array3d(field_wp.reshape(shape), wp.float32),
+            cells * voxel,
+            bounds=bounds,
+            method="openvdb",
+        )
+        offset_vertices_wp, offset_faces_wp = od.levelset.offset_mesh(
+            vertices_wp, faces_wp, cells * voxel, voxel, sign_mode=sign_mode, method="meshlib"
+        )
+        assert sampled_faces_wp.size > 0
+        assert np.array_equal(offset_faces_wp.numpy(), sampled_faces_wp.numpy())
+        assert np.allclose(
+            offset_vertices_wp.numpy(),
+            sampled_vertices_wp.numpy(),
+            rtol=0.0,
+            atol=1e-5 * mesh_tm.scale,
+        )
 
 
 @pytest.mark.parametrize(
