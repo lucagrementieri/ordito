@@ -4694,10 +4694,10 @@
  },
  "benchmarks/test_linalg.py::test_solve_spd_columns[saddle-ordito-cuda-every]": {
   "counts": {
-   "launch": 1140,
+   "launch": 34,
    "memset": 1,
    "d2d": 1,
-   "d2h": 569
+   "d2h": 17
   }
  },
  "benchmarks/test_linalg.py::test_solve_spd_columns[saddle-ordito-cuda-ondevice]": {
@@ -4709,10 +4709,10 @@
  },
  "benchmarks/test_linalg.py::test_solve_spd_columns[saddle_graded-ordito-cuda-every]": {
   "counts": {
-   "launch": 6018,
+   "launch": 34,
    "memset": 1,
    "d2d": 1,
-   "d2h": 3008
+   "d2h": 17
   }
  },
  "benchmarks/test_linalg.py::test_solve_spd_columns[saddle_graded-ordito-cuda-ondevice]": {

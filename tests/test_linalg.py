@@ -894,6 +894,51 @@ def test_solve_spd_columns_check_every_is_solution_invariant(device: str, check_
     assert np.allclose(solution_wp.numpy(), solution_np, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.usefixtures("batched_engine")
+@pytest.mark.parametrize("maxiter", [None, od.linalg.CG_HOST_ROUNDS + 5])
+@pytest.mark.parametrize("check_every", [1, 10])
+def test_solve_spd_columns_past_its_host_rounds_matches_the_device_loop(
+    device: str, check_every: int, maxiter: int | None
+) -> None:
+    """
+    Ordito against ordito: a host cadence's solve is ``check_every=0``'s, round for round.
+
+    A solve longer than ``CG_HOST_ROUNDS`` hands its loop from the host to the device part way, on
+    CUDA. The handoff may neither repeat nor drop a round, whether the solve converges or stops at
+    its cap: the count, the residual and the iterate are the ones of the loop tested on the device
+    throughout, on a second call against the same state, which replays the recorded loop, too.
+    """
+    matrix_wp, rhs_wp, _, rhs_np = _grid_laplacian_system(device, n_rhs=2)
+    runs = []
+    for cadence in (0, check_every):
+        solution_wp = odt.as_array2d(wp.zeros_like(rhs_wp), wp.float64)
+        solver = od.linalg.spd_column_solver(
+            matrix_wp,
+            rhs_wp,
+            solution_wp,
+            tol=1e-10,
+            maxiter=maxiter,
+            check_every=cadence,
+            factorize=False,
+        )
+        for _ in range(2):
+            solution_wp.zero_()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = solver()
+            count = result[0]
+            iterations = int(count.numpy()[0] if isinstance(count, wp.array) else count)
+            residual, _ = od.linalg._cg_residual_and_tolerance(result)
+            runs.append((iterations, residual, solution_wp.numpy()))
+    reference_iterations, reference_residual, reference_np = runs[0]
+    assert reference_iterations > od.linalg.CG_HOST_ROUNDS
+    assert (reference_iterations == maxiter) == (maxiter is not None)
+    for iterations, residual, solution_np in runs[1:]:
+        assert iterations == reference_iterations
+        assert np.isclose(residual, reference_residual, rtol=1e-6, atol=0.0)
+        assert np.allclose(solution_np, reference_np, rtol=1e-9, atol=1e-9 * np.abs(rhs_np).max())
+
+
 @pytest.mark.parametrize("check_every", [1, 0])
 @pytest.mark.parametrize("engine", ["one_block", "batched"])
 def test_solve_spd_columns_reports_the_worst_column_against_its_own_tolerance(

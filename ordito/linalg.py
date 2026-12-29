@@ -268,6 +268,14 @@ VERIFIED_BACKWARD_ERROR = 1e-6
 # docs for the measurements and for the return-type consequence.
 CG_CHECK_EVERY = 0
 
+# Rounds a solve with a positive ``check_every`` drives from the host before it hands the rest of
+# its loop to the device. Every cadence takes the same rounds, so past the first few the host's
+# reads only cost: at a cadence of 1 a solve of 43 rounds takes 0.67x its host loop's time, one of
+# 94 0.55x and one of 4 000 0.44x, at a cadence of 10 0.76-0.83x, the first solve of a state, which
+# records the loop, included from 43 rounds on. A solve of 15 rounds never leaves the host, whose
+# loop wins there: a conditional graph has a fixed cost a launch.
+CG_HOST_ROUNDS = 16
+
 # Batching several iterations per conditional-graph test was tried and removed; do not
 # reintroduce it without a *short* solve in the sweep. ``wp.capture_while`` evaluates its condition
 # on device at several times the cost of a replayed launch, so running a run of iterations per test
@@ -1836,28 +1844,14 @@ def solve_spd_columns(
 
     Notes
     -----
-    ``check_every`` is a pure performance knob on every path but one -- it cannot change the
-    converged answer, only how far past the tolerance the solver may overshoot before it notices.
-    The exception is the exactly-two-column, ``"diag"``-preconditioned path: it shares one Krylov
-    subspace across both columns, so a positive ``check_every`` can let a batch of iterations apply
-    a real, coupled update to a column that already crossed its own tolerance. Its device-side
-    default (``0``) scales with how much work a single ``cg`` call does, and the regimes disagree,
-    so read the one that matches the caller:
-
-    - **Cold single solves** -- one ``cg`` call from a zero initial guess, the shape ``harmonic`` /
-      ``tutte`` / ``smooth_region`` take. The regime the default is set for, and a clear win there.
-    - **Warm-started solves inside an iteration loop** -- ``arap``, whose right-hand side changes
-      every
-      iteration so each solve still runs tens of CG iterations from the previous answer. Neutral to
-      mildly positive.
-    - **Repeated near-converged solves over one
-      [`spd_column_solver`][ordito.linalg.spd_column_solver] state** -- the same right-hand side
-      re-solved back to back, so every call after the first converges in one or two iterations. Here
-      the device-side check's fixed per-call cost dominates a solve that short, so it is a real
-      loss; pass a positive ``check_every`` to a state driven that way.
-    - **Raising ``check_every`` well above the default is a loss in every regime**: the readback it
-      saves is cheap, while the extra iterations it can cause are real work -- the smaller the
-      solve, the worse the trade.
+    ``check_every`` is a pure performance knob: it cannot change the converged answer. At ``0`` the
+    device tests every iteration and the call returns without waiting for it, which suits a cold
+    solve and any solve of more than a few iterations. A positive cadence reads the test on the
+    host for the first iterations and, on CUDA, leaves the rest of a longer solve to the device,
+    so it costs little more than ``0`` on a long solve and less on one that converges within a few
+    iterations -- the shape of a repeated, near-converged solve over one
+    [`spd_column_solver`][ordito.linalg.spd_column_solver] state. It also returns host scalars and
+    can warn of a solve stopped by its cap.
 
     The *preconditioner* is not a knob worth turning beyond these four: IC(0) comes out a wash or a
     loss against Jacobi, and ``"chebyshev"`` wins only where the solve is long. See "Why Jacobi" in
@@ -4129,6 +4123,7 @@ class _BatchedCg:
         # every launch in the body, plus the graph instantiation, for an identical graph. Only
         # ``_initialize``, which reads the caller's operands, is issued per call.
         self._graph = None
+        self._tail_graph = None
         # Rows long enough to stall a row-a-thread kernel (``kernels/array.CSR_LONG_ROW_ENTRIES``),
         # summed a block a row on CUDA (``_LongRows``); shared with a Jacobi-Chebyshev polynomial,
         # which steps this same matrix.
@@ -4202,8 +4197,10 @@ class _BatchedCg:
         if self._long is not None and self._long.relist(self._matrix, self._n):
             # Whether any row is long changed, so the recorded round is stale.
             self._graph = None
+            self._tail_graph = None
         if self._list_cycle_long_rows():
             self._graph = None
+            self._tail_graph = None
 
     def _refresh_operator(
         self,
@@ -4754,6 +4751,8 @@ class _BatchedCg:
             head = self._read_head()
             if not int(_head_ints(head)[int(kernel_array.LOOP_CONDITION)]):
                 break
+            if done >= CG_HOST_ROUNDS and self._settle is None and self._replays_loops():
+                return self._finish_on_device()
         if (
             head is not None
             and int(_head_ints(head)[kernel_array.LOOP_STATE_SIZE]) >= self._maxiter
@@ -4762,6 +4761,22 @@ class _BatchedCg:
             self._capped_residual()
             head = self._read_head()
         return self.host_result(head)
+
+    def _replays_loops(self) -> bool:
+        """Whether the device can test the loop's condition itself."""
+        return self._device.is_cuda and wp.is_conditional_graph_supported()
+
+    def _finish_on_device(self) -> tuple[int, float, float]:  # cuda only
+        """Run the rest of a host-driven loop as a recorded one: the same rounds, one read."""
+        if self._tail_graph is None:
+            condition = self._state[kernel_array.LOOP_CONDITION_VIEW]
+            with scoped_capture(self._device) as capture:
+                wp.capture_while(cast("wp.array[int]", condition), self._iteration)
+                self._capped_residual()
+            self._tail_graph = capture.graph
+        assert self._tail_graph is not None
+        wp.capture_launch(self._tail_graph)
+        return self.host_result()
 
     def _capped_residual(self) -> None:
         """

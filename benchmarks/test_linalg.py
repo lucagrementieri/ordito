@@ -19,11 +19,9 @@ Three knobs are swept on top of it, each isolating a different lever:
   ``(solution, free_map, n_free)`` and never surfaces one.
 * **check_every** -- how often ``solve_spd_columns`` tests the residual. ``1`` checks every
   iteration with a host sync each time; ``0`` (now the default) tests every iteration on device via
-  ``wp.capture_while``, with no readback at all. Skipping checks trades syncs for possibly-wasted
-  iterations, and which side wins is a measurement, not a derivation -- read this sweep together
-  with the mesh pair, because on a well-conditioned system the syncs dominate and on a badly
-  conditioned one they should not. It is this group that set the default: against a fixed check
-  interval the on-device row is markedly cheaper on both meshes.
+  ``wp.capture_while``, with no readback at all. Every cadence takes the same iterations. A
+  positive one drives ``ordito.linalg.CG_HOST_ROUNDS`` of them from the host and leaves the rest
+  to the device, so the rows differ by those rounds' syncs; it is this group that set the default.
 * **repeat count** -- ``spd_column_solver`` preallocates its temporaries and batch layout for reuse,
   which is what ``parametrization.arap`` builds outside its iteration loop. One solve against fifty
   is the amortization question: if ``x50`` lands near 50x ``once``, the preallocation is not earning

@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `linalg.solve_spd_columns` and `linalg.spd_column_solver` with a positive `check_every` take 0.45 to
+  0.85 of the time on a CUDA device for a solve of more than about 40 iterations: past the first 16
+  the device tests the residual itself. The iterations, the residual and the solution are the same.
 - `clustering.kmeans` with e-means or o-means takes 0.3 to 0.9 of the time on a CUDA device for clouds
   of up to about 40 000 points in at most eight dimensions, and such a run repeats bit for bit
   whatever the deterministic setting.
