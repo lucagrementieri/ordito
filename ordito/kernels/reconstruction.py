@@ -10,7 +10,14 @@ triangle predicates, shared with ``kernels/predicates.py``.
 
 import warp as wp
 
-from ordito.constants import FLOAT32_INF_CONSTANT, PI, TILE_1D, TWO_PI
+from ordito.constants import FLOAT32_INF_CONSTANT, INT32_MAX_CONSTANT, PI, TILE_1D, TWO_PI
+from ordito.kernels.algorithms.box_runs import (
+    RunGaps,
+    RunLevels,
+    run_gap_sq,
+    run_levels,
+    warp_lane_of_min,
+)
 from ordito.kernels.algorithms.conjugate_gradient import cg_threshold
 from ordito.kernels.algorithms.packed_tree import NEAR_FACES, packed_tree_near_faces
 from ordito.kernels.array import (
@@ -28,7 +35,9 @@ from ordito.kernels.array import (
     lowest_bit64,
     next_up,
     ordered_float_bits,
+    ordered_item,
     pack_triangle_key,
+    popcount32,
     ravel_index,
     scanned_count,
     sort3,
@@ -51,13 +60,17 @@ from ordito.kernels.predicates import (
     vector_angle,
 )
 from ordito.kernels.proximity import (
+    RUN_FACES,
+    boxes_meet,
     bvh_node_bound,
     bvh_node_index,
     bvh_node_is_leaf,
     bvh_primitive,
     bvh_root,
     closest_point_weights,
+    next_run_met,
     no_point,
+    run_box_ballot,
 )
 from ordito.kernels.reduce import (
     block_chunk_1d,
@@ -68,11 +81,17 @@ from ordito.kernels.reduce import (
     store_sum_and_count,
     sync_block,
     term_sum_1d,
+    warp_ballot,
+    warp_deposit,
+    warp_group_sum_float,
     warp_lane_leads,
     warp_lanes_sum_float32,
+    warp_min,
     warp_min_at_lead,
     warp_peer_lanes,
+    warp_whole_min_float,
 )
+from ordito.kernels.triangles import face_vertices, face_vertices_vec3d
 
 wp.set_module_options({"enable_backward": False})
 
@@ -4281,6 +4300,21 @@ def unit_or_zero_d(v: wp.vec3d) -> wp.vec3d:
     return v
 
 
+@wp.func
+def normal_and_corner_angles(a: wp.vec3d, b: wp.vec3d, c: wp.vec3d) -> tuple[wp.vec3d, wp.vec3d]:
+    # A face's unit normal and its angles at ``a``, ``b`` and ``c``.
+    e0 = unit_or_zero_d(b - a)
+    e1 = unit_or_zero_d(c - b)
+    e2 = unit_or_zero_d(a - c)
+    one = wp.float64(1.0)
+    angles = wp.vec3d(
+        wp.acos(wp.clamp(wp.dot(e0, -e2), -one, one)),
+        wp.acos(wp.clamp(wp.dot(-e0, e1), -one, one)),
+        wp.acos(wp.clamp(wp.dot(-e1, e2), -one, one)),
+    )
+    return unit_or_zero_d(wp.cross(b - a, c - a)), angles
+
+
 @wp.kernel
 def corner_angle_face_terms(
     vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], out_face_terms: wp.array2d[wp.float64]
@@ -4291,20 +4325,11 @@ def corner_angle_face_terms(
     # corners. Bit-identical to forming them in the walk; table and walk 0.29-0.30x the walk's
     # device time (sphere_small, dragon), for 48 bytes a face released before the lattice.
     f = wp.int32(wp.tid())
-    a = wp.vec3d(vertices[faces[3 * f]])
-    b = wp.vec3d(vertices[faces[3 * f + 1]])
-    c = wp.vec3d(vertices[faces[3 * f + 2]])
-    normal = unit_or_zero_d(wp.cross(b - a, c - a))
-    e0 = unit_or_zero_d(b - a)
-    e1 = unit_or_zero_d(c - b)
-    e2 = unit_or_zero_d(a - c)
-    one = wp.float64(1.0)
-    out_face_terms[f, 0] = normal[0]
-    out_face_terms[f, 1] = normal[1]
-    out_face_terms[f, 2] = normal[2]
-    out_face_terms[f, 3] = wp.acos(wp.clamp(wp.dot(e0, -e2), -one, one))
-    out_face_terms[f, 4] = wp.acos(wp.clamp(wp.dot(-e0, e1), -one, one))
-    out_face_terms[f, 5] = wp.acos(wp.clamp(wp.dot(-e1, e2), -one, one))
+    a, b, c = face_vertices_vec3d(vertices, faces, f)
+    normal, angles = normal_and_corner_angles(a, b, c)
+    for k in range(3):
+        out_face_terms[f, k] = normal[k]
+        out_face_terms[f, 3 + k] = angles[k]
 
 
 @wp.kernel
@@ -4410,16 +4435,12 @@ def edge_test_closest_point(
 
 
 @wp.func
-def side_normal(
-    mesh: wp.uint64, vertex_normals: wp.array[wp.vec3d], face: wp.int32, p: wp.vec3d
-) -> wp.vec3d:
-    # The normal that signs a node whose distance is taken to ``p`` on ``face``: the face's unit
-    # normal, or, when one of ``p``'s barycentric coordinates is under ``1e-5`` (``float32``), the
-    # vertex normals interpolated at ``p``.
-    corner = face * 3
-    a = wp.vec3d(wp.mesh_get_point(mesh, corner))
-    b = wp.vec3d(wp.mesh_get_point(mesh, corner + 1))
-    c = wp.vec3d(wp.mesh_get_point(mesh, corner + 2))
+def side_weights(
+    a: wp.vec3d, b: wp.vec3d, c: wp.vec3d, p: wp.vec3d
+) -> tuple[wp.vec3d, wp.vec3d, wp.bool]:
+    # What signs a node whose distance is taken to ``p`` on the face ``(a, b, c)``: the face's unit
+    # normal, or, where the last value is set -- one of ``p``'s barycentric coordinates, the second,
+    # is under ``1e-5`` (``float32``) -- the vertex normals weighted by those.
     normal = unit_or_zero_d(wp.cross(b - a, c - a))
     # ``p``'s barycentric coordinates in the face, in the plane that drops ``normal``'s dominant
     # axis. A NaN coordinate (a face that projects to a segment) makes all three a third.
@@ -4450,8 +4471,20 @@ def side_normal(
     if wp.isnan(l1) or wp.isnan(l2) or wp.isnan(l3):
         third = wp.float64(1.0) / wp.float64(3.0)
         weights = wp.vec3d(third, third, third)
-    rim = wp.float64(wp.float32(1e-5))
-    if weights[0] < rim or weights[1] < rim or weights[2] < rim:
+    return normal, weights, wp.min(weights) < wp.float64(wp.float32(1e-5))
+
+
+@wp.func
+def side_normal(
+    mesh: wp.uint64, vertex_normals: wp.array[wp.vec3d], face: wp.int32, p: wp.vec3d
+) -> wp.vec3d:
+    # The normal that signs a node whose distance is taken to ``p`` on ``face`` (``side_weights``).
+    corner = face * 3
+    a = wp.vec3d(wp.mesh_get_point(mesh, corner))
+    b = wp.vec3d(wp.mesh_get_point(mesh, corner + 1))
+    c = wp.vec3d(wp.mesh_get_point(mesh, corner + 2))
+    normal, weights, on_rim = side_weights(a, b, c, p)
+    if on_rim:
         normal = (
             vertex_normals[wp.mesh_get_index(mesh, corner)] * weights[0]
             + vertex_normals[wp.mesh_get_index(mesh, corner + 1)] * weights[1]
@@ -4492,11 +4525,12 @@ def box_gap_exceeds(
 
 
 @wp.func
-def triangle_gap_exceeds(
-    q: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3, bound: wp.float32, slack: wp.float32
-) -> wp.bool:
-    # Whether MeshLab's distance (``edge_test_closest_point``) to face ``(a, b, c)`` is certainly
-    # more than ``bound`` from the ``float64`` point ``q`` was rounded from. It measures to a point
+def triangle_gap(
+    q: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3, slack: wp.float32
+) -> tuple[wp.float32, wp.float32]:
+    # What MeshLab's distance (``edge_test_closest_point``) from the ``float64`` point ``q`` was
+    # rounded from to face ``(a, b, c)`` is certainly no less than, and, second, what it is seldom
+    # more than: the Euclidean distance with the same room for rounding. It measures to a point
     # of the face, so it is never under the least of ``g . (v - q)`` over the corners for any unit
     # ``g``, and with ``g`` toward the face's nearest point that least is the distance itself: a
     # badly found nearest point only weakens the test. ``slack`` covers ``q``'s rounding, as in
@@ -4510,12 +4544,31 @@ def triangle_gap_exceeds(
     e1 = b - a
     e2 = c - a
     if not (wp.length(wp.cross(e1, e2)) > wp.float32(1e-5) * wp.length(e1) * wp.length(e2)):
-        return box_gap_exceeds(q, wp.min(a, wp.min(b, c)), wp.max(a, wp.max(b, c)), bound, slack)
+        gap = wp.length(box_offset(q, wp.min(a, wp.min(b, c)), wp.max(a, wp.max(b, c))))
+        return gap - slack, gap + slack
     w = closest_point_weights(ra, rb, rc, wp.vec3(0.0, 0.0, 0.0))
     g = wp.normalize(ra * w[0] + rb * w[1] + rc * (wp.float32(1.0) - w[0] - w[1]))
     least = wp.min(wp.dot(g, ra), wp.min(wp.dot(g, rb), wp.dot(g, rc)))
     size = wp.max(wp.length(ra), wp.max(wp.length(rb), wp.length(rc)))
-    return least - wp.float32(1e-6) * size - slack > bound
+    room = wp.float32(1e-6) * size + slack
+    return least - room, least + room
+
+
+@wp.func
+def triangle_gap_exceeds(
+    q: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3, bound: wp.float32, slack: wp.float32
+) -> wp.bool:
+    # Whether MeshLab's distance to face ``(a, b, c)`` is certainly more than ``bound``.
+    least, _most = triangle_gap(q, a, b, c, slack)
+    return least > bound
+
+
+@wp.func
+def corners_distance(
+    a: wp.vec3d, b: wp.vec3d, c: wp.vec3d, p: wp.vec3d
+) -> tuple[wp.vec3d, wp.float64]:
+    # ``edge_test_closest_point`` of the face ``(a, b, c)``.
+    return edge_test_closest_point(p, a, b, c, unit_or_zero_d(wp.cross(b - a, c - a)))
 
 
 @wp.func
@@ -4526,7 +4579,7 @@ def meshlab_face_distance(
     a = wp.vec3d(wp.mesh_get_point(mesh, face * 3))
     b = wp.vec3d(wp.mesh_get_point(mesh, face * 3 + 1))
     c = wp.vec3d(wp.mesh_get_point(mesh, face * 3 + 2))
-    return edge_test_closest_point(p, a, b, c, unit_or_zero_d(wp.cross(b - a, c - a)))
+    return corners_distance(a, b, c, p)
 
 
 @wp.func
@@ -4628,6 +4681,17 @@ def nearest_meshlab_face_packed(
     return nearest_meshlab_face(mesh, p, best, face, closest)
 
 
+@wp.func
+def meshlab_lattice_point(
+    lower: wp.vec3d, spacing: wp.vec3d, i: wp.int32, j: wp.int32, k: wp.int32
+) -> wp.vec3d:
+    return wp.vec3d(
+        wp.float64(i) * spacing[0] + lower[0],
+        wp.float64(j) * spacing[1] + lower[1],
+        wp.float64(k) * spacing[2] + lower[2],
+    )
+
+
 @wp.kernel
 def meshlab_signed_distance(
     mesh: wp.uint64,
@@ -4653,11 +4717,7 @@ def meshlab_signed_distance(
     bi, bj, bk, slot = wp.tid()
     node = lattice_brick_node(bi, bj, bk, slot)
     holds = lattice_holds(out_field, node)
-    p = wp.vec3d(
-        wp.float64(node[0]) * spacing[0] + lower[0],
-        wp.float64(node[1]) * spacing[1] + lower[1],
-        wp.float64(node[2]) * spacing[2] + lower[2],
-    )
+    p = meshlab_lattice_point(lower, spacing, node[0], node[1], node[2])
     if tree:
         if not holds:
             p = wp.vec3d(no_point())
@@ -4676,10 +4736,326 @@ def meshlab_signed_distance(
     out_field[node[0], node[1], node[2]] = best + level
 
 
+@wp.func
+def least_measured_face(distance: wp.float64, candidate: wp.int32) -> tuple[wp.float64, wp.int32]:
+    # The least of a whole warp's distances and the lowest face at it, to every lane.
+    least = warp_whole_min_float(distance)
+    return least, warp_min(wp.where(distance == least, candidate, INT32_MAX_CONSTANT))
+
+
+@wp.func
+def nearest_meshlab_face_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lane: wp.int32,
+    p: wp.vec3d,
+    reach: wp.float64,
+    start: wp.int32,
+    slack: wp.float32,
+) -> tuple[wp.int32, wp.float64]:
+    # ``nearest_meshlab_face`` over ``proximity.face_run_boxes``' tree, to every lane of a whole
+    # warp that calls it for one ``p`` (CUDA only): ``closest_face_in_runs``' walk, its lanes
+    # measuring in ``float64`` whichever faces of a run ``triangle_gap_exceeds`` leaves.
+    n_faces = faces.shape[0] // 3
+    firsts, counts, top = run_levels(n_faces)
+    gaps = RunGaps()
+    nodes = RunLevels()
+    best = reach + wp.float64(0.0)
+    winner = wp.int32(start)
+    q = wp.vec3(p)
+    level = top + 0
+    node = wp.int32(0)
+    gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+    if lane < counts[level]:
+        gap = run_gap_sq(lowers, uppers, firsts[level] + lane, q)
+    while True:
+        nearest, nearest_lane = warp_lane_of_min(gap)
+        if wp.sqrt(nearest) - slack > wp.float32(best):
+            level += 1
+            if level > top:
+                break
+            gap = gaps[level]
+            node = nodes[level]
+            continue
+        if lane == nearest_lane:
+            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+        child = RUN_FACES * node + nearest_lane
+        slot = RUN_FACES * child + lane
+        if level == 0:
+            distance = wp.float64(wp.inf)
+            candidate = wp.int32(INT32_MAX_CONSTANT)
+            if slot < n_faces:
+                face = ordered_item(order, slot)
+                a, b, c = face_vertices(vertices, faces, face)
+                if not triangle_gap_exceeds(q, a, b, c, wp.float32(best), slack):
+                    candidate = face
+                    _point, distance = corners_distance(wp.vec3d(a), wp.vec3d(b), wp.vec3d(c), p)
+            least, first = least_measured_face(distance, candidate)
+            if least < best or (least == best and winner >= 0 and first < winner):
+                best = least
+                winner = first
+        else:
+            gaps[level] = gap
+            nodes[level] = node
+            level -= 1
+            node = child
+            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+            if slot < counts[level]:
+                gap = run_gap_sq(lowers, uppers, firsts[level] + slot, q)
+    return winner, best
+
+
+@wp.func
+def nearest_meshlab_face_listed_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lane: wp.int32,
+    p: wp.vec3d,
+    reach: wp.float64,
+) -> tuple[wp.int32, wp.float64]:
+    # ``nearest_meshlab_face_in_runs`` from no face, the same answer with one ``float64`` step where
+    # that takes one a run it opens: the walk goes by ``float32`` alone, each lane holding one of
+    # the faces that may be nearest, and they are measured together at its end. Where the least so
+    # measured is past what the list was cut at, which MeshLab's distance to a needle can be, or
+    # the list is past a warp, the walk above decides.
+    n_faces = faces.shape[0] // 3
+    firsts, counts, top = run_levels(n_faces)
+    gaps = RunGaps()
+    nodes = RunLevels()
+    q = wp.vec3(p)
+    slack = rounding_slack(q, wp.float32(reach))
+    cut = wp.float32(reach) + slack
+    held = wp.int32(-1)
+    held_least = wp.float32(0.0)
+    filled = wp.int32(0)
+    level = top + 0
+    node = wp.int32(0)
+    gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+    if lane < counts[level]:
+        gap = run_gap_sq(lowers, uppers, firsts[level] + lane, q)
+    while True:
+        nearest, nearest_lane = warp_lane_of_min(gap)
+        if wp.sqrt(nearest) - slack > cut:
+            level += 1
+            if level > top:
+                break
+            gap = gaps[level]
+            node = nodes[level]
+            continue
+        if lane == nearest_lane:
+            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+        child = RUN_FACES * node + nearest_lane
+        slot = RUN_FACES * child + lane
+        if level == 0:
+            least = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+            most = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+            if slot < n_faces:
+                a, b, c = face_vertices(vertices, faces, ordered_item(order, slot))
+                least, most = triangle_gap(q, a, b, c, slack)
+            lowest, _lane = warp_lane_of_min(wp.max(most, wp.float32(0.0)))
+            cut = wp.min(cut, lowest)
+            passing = warp_ballot(-1, wp.where(least <= cut, 1, 0))
+            if passing == 0:
+                continue
+            if filled + popcount32(wp.uint32(passing)) > RUN_FACES:
+                keep = warp_ballot(-1, wp.where(lane < filled and held_least <= cut, 1, 0))
+                held = warp_deposit(keep, 0, held, -1)
+                held_least = wp.cast(
+                    warp_deposit(keep, 0, wp.cast(held_least, wp.int32), 0), wp.float32
+                )
+                filled = popcount32(wp.uint32(keep))
+                if filled + popcount32(wp.uint32(passing)) > RUN_FACES:
+                    return nearest_meshlab_face_in_runs(
+                        vertices, faces, order, lowers, uppers, lane, p, reach, -1, slack
+                    )
+            held = warp_deposit(passing, filled, slot, held)
+            held_least = wp.cast(
+                warp_deposit(
+                    passing, filled, wp.cast(least, wp.int32), wp.cast(held_least, wp.int32)
+                ),
+                wp.float32,
+            )
+            filled += popcount32(wp.uint32(passing))
+        else:
+            gaps[level] = gap
+            nodes[level] = node
+            level -= 1
+            node = child
+            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+            if slot < counts[level]:
+                gap = run_gap_sq(lowers, uppers, firsts[level] + slot, q)
+    if filled == 0:
+        return wp.int32(-1), reach
+    distance = wp.float64(wp.inf)
+    candidate = wp.int32(INT32_MAX_CONSTANT)
+    if lane < filled and held_least <= cut:
+        candidate = ordered_item(order, held)
+        ad, bd, cd = face_vertices_vec3d(vertices, faces, candidate)
+        _point, distance = corners_distance(ad, bd, cd, p)
+    best, winner = least_measured_face(distance, candidate)
+    if not best < reach:
+        best = reach
+        winner = -1
+    if wp.float32(best) > cut:
+        return nearest_meshlab_face_in_runs(
+            vertices, faces, order, lowers, uppers, lane, p, best, winner, slack
+        )
+    return winner, best
+
+
+# A corner's weight at which its normal cannot turn the sum ``corners_normal_in_runs`` signs by.
+NO_CORNER_WEIGHT = wp.float64(1e-12)
+
+
+@wp.func
+def shared_corner_weights(
+    faces: wp.array[wp.int32], face: wp.int32, corners: wp.vec3i, weights: wp.vec3d
+) -> wp.vec3d:
+    # The weight of each of ``face``'s corners: that of the entry of ``corners`` it is, or zero.
+    shares = wp.vec3d()
+    for k in range(3):
+        vertex = faces[3 * face + k]
+        for m in range(3):
+            if vertex == corners[m]:
+                shares[k] = weights[m]
+    return shares
+
+
+@wp.func
+def held_corner_normals(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    held: wp.int32,
+    corners: wp.vec3i,
+    weights: wp.vec3d,
+) -> wp.vec3d:
+    # The term of the face at slot ``held`` in ``corners_normal_in_runs``' sum; zero for ``-1``.
+    if held < 0:
+        return wp.vec3d()
+    face = ordered_item(order, held)
+    a, b, c = face_vertices_vec3d(vertices, faces, face)
+    normal, angles = normal_and_corner_angles(a, b, c)
+    return normal * wp.dot(shared_corner_weights(faces, face, corners, weights), angles)
+
+
+@wp.func
+def corners_normal_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lane: wp.int32,
+    face: wp.int32,
+    weights: wp.vec3d,
+) -> wp.vec3d:
+    # The ``corner_angle_weighted_normals`` of ``face``'s three vertices, weighted by ``weights``,
+    # to every lane of a warp: the faces that name one of them, found by the boxes of
+    # ``proximity.face_run_boxes``' tree that its position meets, are held a lane each and formed
+    # together, in one ``float64`` step for up to a warp of them.
+    n_faces = faces.shape[0] // 3
+    corners = wp.vec3i(-1, -1, -1)
+    lower = wp.vec3(FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT)
+    upper = -lower
+    for m in range(3):
+        if wp.abs(weights[m]) > NO_CORNER_WEIGHT:
+            corners[m] = faces[3 * face + m]
+            lower = wp.min(lower, vertices[corners[m]])
+            upper = wp.max(upper, vertices[corners[m]])
+    firsts, counts, top = run_levels(n_faces)
+    masks = RunLevels()
+    nodes = RunLevels()
+    level = top + 0
+    masks[level] = run_box_ballot(
+        lowers, uppers, firsts[level], counts[level], lane, boxes_meet, lower, upper
+    )
+    total = wp.vec3d()
+    held = wp.int32(-1)
+    filled = wp.int32(0)
+    while True:
+        run = next_run_met(
+            lowers, uppers, firsts, counts, lane, boxes_meet, lower, upper, top, level, masks, nodes
+        )
+        if run < 0:
+            break
+        slot = RUN_FACES * run + lane
+        names_corner = wp.bool(False)
+        if slot < n_faces:
+            other = ordered_item(order, slot)
+            for k in range(3):
+                vertex = faces[3 * other + k]
+                if vertex == corners[0] or vertex == corners[1] or vertex == corners[2]:
+                    names_corner = True
+        passing = warp_ballot(-1, wp.where(names_corner, 1, 0))
+        if passing == 0:
+            continue
+        if filled + popcount32(wp.uint32(passing)) > RUN_FACES:
+            total += held_corner_normals(vertices, faces, order, held, corners, weights)
+            held = -1
+            filled = 0
+        held = warp_deposit(passing, filled, slot, held)
+        filled += popcount32(wp.uint32(passing))
+    total += held_corner_normals(vertices, faces, order, held, corners, weights)
+    return wp.vec3d(
+        warp_group_sum_float(RUN_FACES, total[0]),
+        warp_group_sum_float(RUN_FACES, total[1]),
+        warp_group_sum_float(RUN_FACES, total[2]),
+    )
+
+
+# Threads of a block of ``meshlab_signed_distance_in_runs``: at its ~130 registers 256 leave an SM
+# room for fewer warps. 0.85-0.9x of 256 on ``dragon`` and ``lucy``, 64 and 32 no better.
+MESHLAB_RUNS_BLOCK_DIM = 128
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def meshlab_signed_distance_in_runs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    lower: wp.vec3d,
+    spacing: wp.vec3d,
+    reach: wp.float64,
+    level: wp.float64,
+    out_field: wp.array3d[wp.float64],
+) -> None:
+    # ``meshlab_signed_distance`` over ``proximity.face_run_boxes``' tree, a warp a node (CUDA
+    # only): no ``wp.Mesh``, and a vertex normal is summed only at a node it signs.
+    i, j, k_lane = wp.tid()
+    k = k_lane // RUN_FACES
+    lane = k_lane % RUN_FACES
+    p = meshlab_lattice_point(lower, spacing, i, j, k)
+    face, best = nearest_meshlab_face_listed_in_runs(
+        vertices, faces, order, lowers, uppers, lane, p, reach
+    )
+    value = wp.float64(wp.nan)
+    if face >= 0:
+        a, b, c = face_vertices_vec3d(vertices, faces, face)
+        closest, _distance = corners_distance(a, b, c, p)
+        normal, weights, on_rim = side_weights(a, b, c, closest)
+        if on_rim:
+            normal = corners_normal_in_runs(
+                vertices, faces, order, lowers, uppers, lane, face, weights
+            )
+        value = wp.where(wp.dot(p - closest, normal) < wp.float64(0.0), -best, best) + level
+    if lane == 0:
+        out_field[i, j, k] = value
+
+
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(__name__, (TILE_1D,))
     declare_block_dims(poisson_mg_tail, (POISSON_MG_TAIL_BLOCK_DIM,))
+    declare_block_dims(meshlab_signed_distance_in_runs, (MESHLAB_RUNS_BLOCK_DIM,))
     declare_block_dims(poisson_mg_tail_coarsen, (POISSON_MG_TAIL_BLOCK_DIM,))
 
 

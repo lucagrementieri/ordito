@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `reconstruction.resample_uniform(method="meshlab")` and
+  `levelset.offset_mesh(method="meshlab")` take a seventh to four fifths of the time on a CUDA
+  device for a mesh of at least two faces a lattice node, with the same mesh out.
 - `smoothing.equalize_triangle_areas` takes under half the time on a CUDA device with
   `no_shrinkage` and about 0.7 of it without on a large mesh, and `smoothing.relax_keep_volume`
   about 0.7; positions agree with the earlier ones to rounding.

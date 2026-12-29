@@ -2455,17 +2455,20 @@ def test_resample_uniform_meshlab_method_matches_pymeshlab(
     )
 
 
-@pytest.mark.parametrize("case", ["needles", "pile", "zero_area", "soup"])
+@pytest.mark.parametrize("case", ["needles", "pile", "zero_area", "soup", "hub"])
 def test_resample_uniform_meshlab_method_walks_agree(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """
-    Ordito against ordito: the walk a warp shares gives the mesh's own walk's field, bit for bit.
+    Ordito against ordito: three walks of the mesh give one field, bit for bit.
 
-    CUDA only (the CPU has the one walk), on what sends the shared one each way: ``saddle_graded``,
+    CUDA only (the CPU has the one walk): the one over runs of faces, a warp a node, which sums a
+    vertex's normal where it signs by it, for lattices of few nodes beside the faces; the one a
+    warp's lanes share; and the mesh's own. On what sends the first two each way: ``saddle_graded``,
     whose needles MeshLab's distance overstates, so that the list is formed again wider; 40 sheets
-    a nanometre apart, more than a list holds; faces of no area, measured across their boxes; and
-    random triangles. **Mutation probes, measured:** the first list taken whatever it measured fails
+    a nanometre apart, more than a list holds; faces of no area, measured across their boxes;
+    random triangles; and a jagged fan of 90 faces, more than a warp sums a vertex's normal from
+    at once. **Mutation probes, measured:** the first list taken whatever it measured fails
     all but the pile, a full list taken as whole the pile, and the slivers left out the third.
     """
     if not wp.is_cuda_available():
@@ -2477,6 +2480,12 @@ def test_resample_uniform_meshlab_method_walks_agree(
         sheet_np = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
         vertices_np = np.vstack([sheet_np + np.array([0.0, 0.0, 1e-9 * k]) for k in range(40)])
         faces_np = np.arange(120).reshape(-1, 3)
+    elif case == "hub":
+        turn_np = np.arange(90) * (2.0 * np.pi / 90)
+        rim_np = np.stack([np.cos(turn_np), np.sin(turn_np), 1.5 * rng.random(90) - 0.5], axis=1)
+        vertices_np = np.vstack([np.zeros((1, 3)), rim_np])
+        spoke_np = np.arange(90)
+        faces_np = np.stack([np.zeros(90, int), 1 + spoke_np, 1 + (spoke_np + 1) % 90], axis=1)
     else:
         corners_np = rng.random((400, 1, 3)) + 0.1 * rng.random((400, 3, 3))
         if case == "zero_area":
@@ -2492,14 +2501,19 @@ def test_resample_uniform_meshlab_method_walks_agree(
         return marching_cubes(field, **options)
 
     monkeypatch.setattr(od.levelset, "marching_cubes", recorded)
-    for shared in (True, False):
-        if not shared:
+    for walk in ("runs", "shared", "mesh"):
+        in_runs = walk == "runs"
+        monkeypatch.setattr(
+            od.reconstruction, "lattice_searches_runs", lambda *_, in_runs=in_runs, **__: in_runs
+        )
+        if walk == "mesh":
             monkeypatch.setattr(od.reconstruction, "point_tree", lambda *_: None)
         od.reconstruction.resample_uniform(
             vertices_wp, faces_wp, voxel_size=0.04, offset=0.05, method="meshlab"
         )
     assert 0.05 < np.isfinite(fields[0]).mean() < 0.95  # both nodes in reach and out of it
-    assert np.array_equal(fields[0], fields[1], equal_nan=True)
+    assert np.array_equal(fields[1], fields[2], equal_nan=True)
+    assert np.array_equal(fields[0], fields[2], equal_nan=True)
 
 
 def _seam_arrays(sphere_irregular: tuple[tm.Trimesh, wp.Mesh]) -> tuple[np.ndarray, np.ndarray]:

@@ -43,6 +43,8 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     component_labels,
+    face_runs,
+    lattice_searches_runs,
     point_tree,
     read_array,
     read_scalar,
@@ -56,6 +58,7 @@ from ordito.constants import INT32_MAX, TILE_1D
 from ordito.kernels import array as kernel_array
 from ordito.kernels import halfedge as kernel_halfedge
 from ordito.kernels import levelset as kernel_levelset
+from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels import reconstruction as kernel_reconstruction
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import remesh as kernel_remesh
@@ -4462,8 +4465,25 @@ def _meshlab_resample(
         raise ValueError(f"the lattice has {n_nodes} nodes, past the int32 limit of {INT32_MAX}")
     device = vertices.device
     n_vertices = vertices.size
-    vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=n_vertices)
     n_faces = faces.size // 3
+    field = odt.empty_3d(shape, wp.float64, device=device)
+    lattice = (wp.vec3d(*origin), wp.vec3d(*spacing), reach, level)
+    last = tuple(origin[axis] + (shape[axis] - 1) * spacing[axis] for axis in range(3))
+    bounds = (lattice[0], wp.vec3d(*last))
+    # Two faces a node: there the runs, without a ``wp.Mesh`` and the vertex normals no node reads,
+    # are 0.8x of the walk below on ``dragon`` and ``happy_buddha`` (1.1-1.2x at one), 0.15-0.2x
+    # on ``lucy`` at 40 and 0.4x at 5.
+    if lattice_searches_runs(2 * n_nodes, n_faces, device, capped=True):
+        _launch.launch(
+            kernel_reconstruction.meshlab_signed_distance_in_runs,
+            dim=(shape[0], shape[1], shape[2] * kernel_proximity.RUN_FACES),
+            inputs=[vertices, faces, *face_runs(vertices, faces), *lattice],
+            outputs=[field],
+            device=device,
+            block_dim=kernel_reconstruction.MESHLAB_RUNS_BLOCK_DIM,
+        )
+        return od.levelset.marching_cubes(field, bounds=bounds, method="lewiner")
+    vertex_faces, offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=n_vertices)
     face_terms = _launch.empty((n_faces, 6), dtype=wp.float64, device=device)
     _launch.launch(
         kernel_reconstruction.corner_angle_face_terms,
@@ -4482,27 +4502,14 @@ def _meshlab_resample(
     )
     del face_terms
     mesh = wp.Mesh(points=vertices, indices=faces)
-    field = odt.empty_3d(shape, wp.float64, device=device)
-    lattice_lower = wp.vec3d(*origin)
     _launch.launch(
         kernel_reconstruction.meshlab_signed_distance,
         dim=kernel_array.lattice_brick_dims(shape),
-        inputs=[
-            mesh.id,
-            point_tree(mesh, n_nodes),
-            normals,
-            lattice_lower,
-            wp.vec3d(*spacing),
-            reach,
-            level,
-        ],
+        inputs=[mesh.id, point_tree(mesh, n_nodes), normals, *lattice],
         outputs=[field],
         device=device,
     )
-    last = tuple(origin[axis] + (shape[axis] - 1) * spacing[axis] for axis in range(3))
-    return od.levelset.marching_cubes(
-        field, bounds=(lattice_lower, wp.vec3d(*last)), method="lewiner"
-    )
+    return od.levelset.marching_cubes(field, bounds=bounds, method="lewiner")
 
 
 def _meshlab_lattice(
