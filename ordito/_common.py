@@ -35,6 +35,7 @@ from ordito.config import is_deterministic
 from ordito.constants import ITEMS_PER_SLICE_CPU, ITEMS_PER_SLICE_CUDA, TILE_1D
 from ordito.kernels import array as kernel_array
 from ordito.kernels import reduce as kernel_reduce
+from ordito.kernels.algorithms import box_runs as kernel_box_runs
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
 from ordito.kernels.algorithms import packed_tree as kernel_packed_tree
 
@@ -1602,20 +1603,51 @@ def face_runs(  # cuda only
             device=device,
         )
         _launch.radix_sort_pairs(keys, order, count=n_faces, end_bit=30)
-    n_runs = -(-n_faces // kernel_proximity.RUN_FACES)
-    n_boxes = n_runs
-    while n_runs > kernel_proximity.RUN_FACES:
-        n_runs = -(-n_runs // kernel_proximity.RUN_FACES)
-        n_boxes += n_runs
-    lowers, uppers = _launch.carve(wp.vec3, [n_boxes, n_boxes], device)
+    lowers, uppers, tickets = _run_boxes(n_faces, device)
     _launch.launch(
         kernel_proximity.face_run_boxes,
         dim=-(-n_faces // kernel_proximity.RUN_FACES),
-        inputs=[vertices, faces, order, _launch.zeros(n_boxes, dtype=wp.int32, device=device)],
+        inputs=[vertices, faces, order, tickets],
         outputs=[lowers, uppers],
         device=device,
     )
     return order, lowers, uppers
+
+
+def _run_boxes(  # cuda only
+    n_items: int, device: wp.DeviceLike
+) -> tuple[wp.array[wp.vec3], wp.array[wp.vec3], wp.array[wp.int32]]:
+    """Room for the boxes of ``kernels/algorithms/box_runs``' tree and its zeroed tickets."""
+    run = kernel_box_runs.RUN_ITEMS
+    n_runs = -(-n_items // run)
+    n_boxes = n_runs
+    while n_runs > run:
+        n_runs = -(-n_runs // run)
+        n_boxes += n_runs
+    lowers, uppers = _launch.carve(wp.vec3, [n_boxes, n_boxes], device)
+    return lowers, uppers, _launch.zeros(n_boxes, dtype=wp.int32, device=device)
+
+
+def point_runs(  # cuda only
+    points: wp.array[wp.vec3], order: wp.array[wp.int32] | None
+) -> tuple[wp.array[wp.vec4], wp.array[wp.vec3], wp.array[wp.vec3]]:
+    """
+    ``kernels/algorithms/box_runs.nearest_in_runs_kernel``' tree: the points' order and its boxes.
+
+    ``order`` is the points' [`space_filling_order`][ordito._common.space_filling_order], or
+    ``None`` for few enough points to keep their own. The points come back in that order, each
+    with its index in the last component's bits.
+    """
+    lowers, uppers, tickets = _run_boxes(points.size, points.device)
+    ordered = _launch.empty(points.size, dtype=wp.vec4, device=points.device)
+    _launch.launch(
+        kernel_box_runs.point_run_boxes,
+        dim=-(-points.size // kernel_box_runs.RUN_ITEMS),
+        inputs=[points, order, tickets],
+        outputs=[lowers, uppers, ordered],
+        device=points.device,
+    )
+    return ordered, lowers, uppers
 
 
 def vertices_box(vertices: wp.array[wp.vec3]) -> wp.array[wp.float32]:

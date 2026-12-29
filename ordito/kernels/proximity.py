@@ -2,6 +2,15 @@ import warp as wp
 
 from ordito.constants import FLOAT32_INF_CONSTANT, TILE_1D, TOLERANCE_MERGE_CONSTANT, TWO_PI
 from ordito.kernels import triangles as kernel_triangles
+from ordito.kernels.algorithms.box_runs import (
+    RUN_ITEMS,
+    RunGaps,
+    RunLevels,
+    climb_run_boxes,
+    run_gap_sq,
+    run_levels,
+    warp_lane_of_min,
+)
 from ordito.kernels.algorithms.packed_tree import (
     RAY_CROSSINGS,
     packed_tree_closest,
@@ -61,7 +70,6 @@ from ordito.kernels.reduce import (
     warp_ballot,
     warp_lanes_sum_float32,
     warp_lowest_lane,
-    warp_min,
 )
 
 wp.set_module_options({"enable_backward": False})
@@ -611,39 +619,15 @@ def closest_point_on_mesh(
 # boxes to take, and a node's ``RUN_FACES`` children lie side by side, so a warp tests them all at
 # once: ``closest_face_in_runs`` visits a few tens to a few hundred nodes where a thread's walk of
 # the binary tree visits thousands one after the other, and the longest of those held the launch.
-RUN_FACES = 32
+RUN_FACES = RUN_ITEMS
 
 # A mesh of no more faces than this keeps its faces in index order: its runs' boxes overlap more,
 # and the keys, the sort and the box they need cost more than that.
 RUN_ORDER_FACES_FROM = 1 << 10
 
-# Levels of the tree over an ``int32``'s worth of faces, and one to spare.
-_RUN_LEVELS = 7
-RunLevels = wp.types.vector(length=_RUN_LEVELS, dtype=wp.int32)
-RunGaps = wp.types.vector(length=_RUN_LEVELS, dtype=wp.float32)
-
 
 @wp.func_native("return wp::closest_point_to_triangle(a, b, c, p);")
 def closest_point_weights(a: wp.vec3, b: wp.vec3, c: wp.vec3, p: wp.vec3) -> wp.vec2: ...
-
-
-@wp.func
-def face_run_levels(n_faces: wp.int32) -> tuple[RunLevels, RunLevels, wp.int32]:
-    # Each level's first box and its count, from the faces' runs up, and the last level: the first
-    # with no more boxes than a warp tests at once.
-    firsts = RunLevels()
-    counts = RunLevels()
-    level = wp.int32(0)
-    first = wp.int32(0)
-    count = (n_faces + RUN_FACES - 1) // RUN_FACES
-    counts[0] = count
-    while count > RUN_FACES:
-        first += count
-        count = (count + RUN_FACES - 1) // RUN_FACES
-        level += 1
-        firsts[level] = first
-        counts[level] = count
-    return firsts, counts, level
 
 
 @wp.kernel
@@ -660,7 +644,6 @@ def face_run_boxes(
     # ``winding_tree_nodes``.
     k = wp.int32(wp.tid())
     n_faces = faces.shape[0] // 3
-    firsts, counts, top = face_run_levels(n_faces)
     lower = wp.vec3(FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT)
     upper = -lower
     for position in range(RUN_FACES * k, wp.min(RUN_FACES * (k + 1), n_faces)):
@@ -668,43 +651,7 @@ def face_run_boxes(
         face_lower, face_upper = triangle_aabb(a, b, c)
         lower = wp.min(lower, face_lower)
         upper = wp.max(upper, face_upper)
-    level = wp.int32(0)
-    while True:
-        out_lowers[firsts[level] + k] = lower
-        out_uppers[firsts[level] + k] = upper
-        if level == top:
-            return
-        parent = k // RUN_FACES
-        n_children = wp.min(counts[level] - RUN_FACES * parent, RUN_FACES)
-        first_child = firsts[level] + RUN_FACES * parent
-        level += 1
-        thread_fence()
-        if wp.atomic_add(tickets, firsts[level] + parent, 1) != n_children - 1:
-            return
-        thread_fence()
-        for child in range(first_child, first_child + n_children):
-            lower = wp.min(lower, load_coherent_vec3(out_lowers, child))
-            upper = wp.max(upper, load_coherent_vec3(out_uppers, child))
-        k = parent
-
-
-@wp.func
-def run_gap_sq(
-    lowers: wp.array[wp.vec3], uppers: wp.array[wp.vec3], box: wp.int32, p: wp.vec3
-) -> wp.float32:
-    gap = wp.max(wp.max(lowers[box] - p, p - uppers[box]), wp.vec3(0.0, 0.0, 0.0))
-    return wp.length_sq(gap)
-
-
-@wp.func
-def warp_lane_of_min(value: wp.float32) -> tuple[wp.float32, wp.int32]:
-    # The least of a whole warp's values, none negative, and the lowest lane that has it, to every
-    # lane: such ``float32``s order as their bits do.
-    bits = wp.cast(value, wp.int32)
-    least = warp_min(bits)
-    return wp.cast(least, wp.float32), warp_lowest_lane(
-        warp_ballot(-1, wp.where(bits == least, 1, 0))
-    )
+    climb_run_boxes(k, n_faces, lower, upper, tickets, out_lowers, out_uppers)
 
 
 @wp.func
@@ -739,7 +686,7 @@ def closest_face_in_runs(
     # stands, the same one every run. Slivers are passed over as ``wp.mesh_query_point_no_sign``
     # does.
     n_faces = faces.shape[0] // 3
-    firsts, counts, top = face_run_levels(n_faces)
+    firsts, counts, top = run_levels(n_faces)
     gaps = RunGaps()
     nodes = RunLevels()
     best = max_dist * max_dist
@@ -1754,7 +1701,7 @@ def inside_parity_vote_in_runs(
     # ``inside_parity_vote`` over ``face_run_boxes``' tree, to every lane of a warp casting each ray
     # together: the same rays, tests and early end, so the same vote.
     n_faces = faces.shape[0] // 3
-    firsts, counts, top = face_run_levels(n_faces)
+    firsts, counts, top = run_levels(n_faces)
     vote = wp.int32(0)
     for sample in range(n_sample):
         direction = parity_direction(sample, perturbation_scale)
@@ -2199,7 +2146,7 @@ def closest_feature_pseudonormal_in_runs(
     lower = wp.min(point_a, point_b)
     upper = wp.max(point_a, point_b)
     n_faces = faces.shape[0] // 3
-    firsts, counts, top = face_run_levels(n_faces)
+    firsts, counts, top = run_levels(n_faces)
     masks = RunLevels()
     nodes = RunLevels()
     level = top + 0

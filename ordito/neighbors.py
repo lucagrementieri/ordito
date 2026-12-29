@@ -49,6 +49,7 @@ from ordito._common import (
     bounds_and_search_order,
     is_scattered,
     offsets_buffer,
+    point_runs,
     read_array,
     read_scalar,
     read_values,
@@ -65,6 +66,7 @@ from ordito.kernels import array as kernel_array
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels.algorithms import bfs as kernel_bfs
+from ordito.kernels.algorithms import box_runs as kernel_box_runs
 
 # An axis counts towards a point cloud's effective dimension when its extent is at least this
 # fraction of the largest one. Below that the cloud is flat (or collinear) along that axis and the
@@ -170,21 +172,36 @@ _NEAREST_DESCENT_MAX_POINTS_CPU = 1 << 14
 # stretch 0.8x, a scrambled icosphere of 41 k 1.09x).
 _KNN_ORDER_MIN_QUERIES = 1 << 16
 _KNN_ORDER_ALWAYS_QUERIES_CUDA = 1 << 18
-# When the grid's rows are answered a warp at a time out of one gathered neighbourhood
-# (``kernel_neighbors.shared_nearest_kernel``, CUDA only), which also takes the search order
-# whatever the queries' own: ``(k, m)``, from ``k`` neighbours at ``m`` queries. CUDA self queries,
-# call new/old: at ``k`` 24-64 0.52-0.95x from 36 k points and 0.8-1.15x at 16 k, at ``k = 16``
-# 0.87x at 120 k and at par below, at ``k`` 2-12 1.05-1.35x to dragon, at par at 1-2 M and
-# 0.86-0.92x at 4 M.
-_KNN_SHARED_FROM = ((17, 1 << 15), (13, 1 << 16), (2, 1 << 21))
-# Points a query from which neighbouring queries no longer share enough of them: on every fourth
-# point of a surface 0.73-0.82x (0.50-0.59x on every second), of a solid cube 1.13-1.4x, and on
-# every eighth nothing gained.
-_KNN_SHARED_POINTS_PER_QUERY = 4
-# Share of the rows left over from which the walk takes every row, in the search order: queries off
-# the cloud, 1 % of the diagonal on 4 M points of lucy, 1.22x the walk alone through the list and
-# 1.03x so.
-_KNN_SHARED_LEFT_MAX = 0.75
+# Which of three searches an unconfigured ``query_nearest`` takes on CUDA, as ``(k, m)`` pairs, the
+# first whose ``k`` is no more than the call's deciding. Up to ``_KNN_RUNS_TO`` queries, or a
+# quarter as many as there are points, a warp a query searches a tree of boxes over runs of the
+# points (``_nearest_in_runs``), with no grid; from ``_KNN_SHARED_FROM`` the queries are answered a
+# warp at a time out of one gathered neighbourhood (``kernel_neighbors.shared_nearest_kernel``);
+# between them each query walks the grid's cells. CUDA self queries, ms runs / shared / walk:
+#
+#     k             2                  8                  30                 64
+#     36 k   0.29/0.37/0.30     0.29/0.43/0.39     0.32/0.53/0.93     0.48/0.76/1.86
+#     109 k  0.51/0.46/0.41     0.52/0.60/0.58     0.65/0.82/1.56     1.14/1.39/4.29
+#     219 k  0.85/0.61/0.58     0.95/0.72/0.90     1.24/1.12/3.53     2.42/2.26/11.6
+#     438 k  1.59/0.90/0.75     1.67/1.11/1.02     2.39/1.84/5.05     4.83/4.11/17.2
+#     2 M    8.15/2.35/2.91     9.67/3.13/3.73     15.8/7.04/18.4     30.5/16.3/61.2
+#
+# ``k = 1`` takes the point tree's descent past the runs' queries (``_DESCENT_MAX_POINTS_CUDA``).
+# Kept loss: queries about five spacings off a cloud of millions at ``k`` 4-12, where the shared
+# pass certifies next to nothing and the runs then answer it all (``lucy``, ``k = 8``, 71 -> 96 ms).
+_KNN_RUNS_TO = ((6, 1 << 17), (2, 1 << 16), (1, 1 << 14))
+_KNN_SHARED_FROM = ((8, 1 << 17), (2, 3 << 19))
+# Points a query from which neighbouring queries no longer share enough of them, and from which the
+# grid over all of them costs more than it saves.
+_KNN_POINTS_PER_QUERY = 4
+# The shared pass leaves the rows it cannot certify, 5 % of ``lucy``'s at ``k = 30``, to the runs,
+# but at the fewest neighbours to the grid's walk while they are this small a share of the queries:
+# on ``lucy`` at ``k = 2`` the walk is over before the runs' boxes are taken (13.7 ms against 16.2).
+_KNN_WALK_LEFT_K = 4
+_KNN_WALK_LEFT_SHARE = 1 / 16
+
+# Points below which their runs keep the points' own order: the sort costs more than its boxes save.
+_RUNS_ORDER_POINTS_FROM = 1 << 10
 
 
 def bvh_from_points(points: wp.array[wp.vec3], leaf_size: int = 4) -> wp.Bvh:
@@ -1494,16 +1511,20 @@ def query_nearest(
     not depend on ``backend``. The candidate row is register-resident for ``k <= 64``.
 
     !!! note "Which backend to use"
-        With neither ``backend`` nor ``accelerator`` given, ``k == 1`` takes ``"bvh"``'s
-        nearest-point descent on a cloud of up to about a million points (CUDA) or sixteen
-        thousand (CPU), unless ``initial_radius`` or ``grid_bins`` is given; everything else takes
-        ``"hashgrid"``.
+        With neither ``backend`` nor ``accelerator`` given, nor ``initial_radius`` or
+        ``grid_bins``, the search is chosen by ``k`` and the sizes. On CUDA up to about a hundred
+        thousand queries, and any number up to a quarter of the points, search a tree of boxes over
+        runs of neighbouring points, which needs no radius and costs the same wherever the queries
+        lie. Otherwise ``k == 1`` takes ``"bvh"``'s nearest-point descent on a cloud of up to about
+        a million points (CUDA) or sixteen thousand (CPU), and everything else ``"hashgrid"``. That
+        choice is the one to keep unless a structure is reused across calls.
 
         ``"hashgrid"`` is the faster broad phase for ``k > 1`` when the query scale matches the
         cloud's density, because ``initial_radius`` sets the cell width: the walk visits
         ``(2 ceil(r / cell) + 1) ** 3`` cells, so a radius **f** times too large costs ``f ** 3``.
         A row the walk cannot certify within a few cells is finished by a tree over the cloud
-        rather than by a scan of every point. A row whose walk found points goes to the BVH's
+        rather than by a scan of every point: on CUDA the tree of boxes above, for ``k`` up to 64.
+        On the CPU a row whose walk found points goes to the BVH's
         radius search, started where the walk stopped; a row whose first walks found nothing goes
         to a nearest-point descent of a point tree, whose cost does not grow with how far the query
         is from the cloud -- the answer itself at ``k == 1``, and the radius search's starting
@@ -1549,8 +1570,8 @@ def query_nearest(
         Maximum primitives per leaf when building a BVH; ``None`` picks it from the point count
         (larger leaves for larger clouds, where the walk is faster with them). Ignored whenever
         ``accelerator`` is given and at ``k == 1`` under ``backend="bvh"``, where the tree has one
-        point a leaf. The ``"hashgrid"`` backend builds a BVH only to finish the rows its cell walk
-        cannot certify.
+        point a leaf. The ``"hashgrid"`` backend builds a BVH only on the CPU, to finish the rows
+        its cell walk cannot certify.
     initial_radius
         First search radius. Defaults to
         [`knn_initial_radius`][ordito.neighbors.knn_initial_radius], which estimates it from the
@@ -1649,14 +1670,10 @@ def query_nearest(
         raise ValueError("max_radius must be >= 0")
     if initial_radius is not None and initial_radius < 0:
         raise ValueError("initial_radius must be >= 0")
-    if (
-        k == 1
-        and backend is None
-        and accelerator is None
-        and initial_radius is None
-        and grid_bins is None
-        and _nearest_descends(points, _NEAREST_DESCENT_MAX_POINTS_CPU)
-    ):
+    unconfigured = (
+        backend is None and accelerator is None and initial_radius is None and grid_bins is None
+    )
+    if k == 1 and unconfigured and _nearest_descends(points, _NEAREST_DESCENT_MAX_POINTS_CPU):
         # With nothing chosen for the grid, one nearest point is the point tree's descent below
         # the size where its build is the call (``_DESCENT_MAX_POINTS_CUDA``).
         kind = "bvh"
@@ -1684,6 +1701,17 @@ def query_nearest(
     # here would be two wasted launches.
     neighbor_indices = odt.empty_2d((m, k), wp.int32, device=device)
     neighbor_distances = odt.empty_2d((m, k), wp.float32, device=device)
+    is_cuda = wp.get_device(device).is_cuda
+    if (
+        unconfigured
+        and is_cuda
+        and k <= kernel_box_runs.MAX_NEIGHBORS
+        and (m <= n // _KNN_POINTS_PER_QUERY or m <= _from_least_k(_KNN_RUNS_TO, k))
+    ):
+        _nearest_in_runs(
+            points, queries, k, bound, row_radii, None, None, neighbor_indices, neighbor_distances
+        )
+        return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
     if kind == "bvh" and k == 1:
         # One nearest point is a nearest-point descent of the tree: it needs no radius to deepen,
         # so neither the bounding box nor the density estimate (two reductions and their
@@ -1708,11 +1736,11 @@ def query_nearest(
     # fewer queries than the descent (``_KNN_ORDER_MIN_QUERIES``); the order's test rides on the
     # box's readback when the call reads the box.
     shares = (
-        wp.get_device(device).is_cuda
+        is_cuda
         and kind == "hashgrid"
-        and k <= min(kernel_neighbors.KNN_ROW_BUCKETS[-1], n - 1)
-        and m >= n // _KNN_SHARED_POINTS_PER_QUERY
-        and any(k >= least_k and m >= least_m for least_k, least_m in _KNN_SHARED_FROM)
+        and 1 < k <= min(kernel_neighbors.KNN_ROW_BUCKETS[-1], n - 1)
+        and m >= n // _KNN_POINTS_PER_QUERY
+        and m >= _from_least_k(_KNN_SHARED_FROM, k)
     )
     order_from, order_always = _KNN_ORDER_MIN_QUERIES, _KNN_ORDER_ALWAYS_QUERIES_CUDA
     if shares:
@@ -1820,9 +1848,11 @@ def query_nearest(
     start_mode = (
         kernel_neighbors.START_OFF if start_histogram is None else kernel_neighbors.START_SCALED
     )
+    # On CUDA the runs answer a deferred row anywhere, so the walk need not try hard.
+    late = kernel_neighbors.DEFER_LATE if defer else wp.int32(0)
+    deferral = kernel_neighbors.DEFER_EARLY if defer and is_cuda else late
     if shares:
-        # The warps answer the rows they can together; the rest go on to the walk below. A second,
-        # narrower pass over them bought nothing (``kernel_neighbors.shared_nearest_kernel``).
+        # The warps answer the rows they can together.
         left_count = _launch.zeros(1, dtype=wp.int32, device=device)
         left = _launch.empty(m, dtype=wp.int32, device=device)
         block = kernel_neighbors.SHARED_NEAREST_BLOCK_DIM
@@ -1849,12 +1879,24 @@ def query_nearest(
         n_left = int(read_scalar(left_count, 0))
         if n_left == 0:
             return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
-        # The list keeps each warp's rows together but not the warps' order, which a query set off
-        # the cloud, nearly all of it left over, loses more by than by answering a few rows twice.
-        if n_left < _KNN_SHARED_LEFT_MAX * m:
-            m = n_left
-            order = _launch.view(left, 0, m)
-            lanes = _nearest_row_lanes(k, m, device)
+        left = _launch.view(left, 0, n_left)
+        if k > _KNN_WALK_LEFT_K or n_left > _KNN_WALK_LEFT_SHARE * m:
+            # The queries' order is the points' own when they are the same points.
+            _nearest_in_runs(
+                points,
+                queries,
+                k,
+                bound,
+                row_radii,
+                left,
+                order if _is_same_array(queries, points) else None,
+                neighbor_indices,
+                neighbor_distances,
+            )
+            return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+        m, order = n_left, left
+        lanes = _nearest_row_lanes(k, m, device)
+        deferral = late
     _launch.launch(
         kernel_neighbors.hashgrid_nearest_kernel(k),
         dim=m * lanes,
@@ -1865,7 +1907,7 @@ def query_nearest(
             wp.float32(_knn_widest_grid_radius(cell_size, n)),
             min_bound,
             max_bound,
-            wp.int32(1 if defer else 0),
+            deferral,
             start_mode,
             start_histogram,
             order,
@@ -1893,6 +1935,49 @@ def query_nearest(
             neighbor_distances,
         )
     return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+
+
+def _from_least_k(gates: tuple[tuple[int, int], ...], k: int) -> int:
+    """Return the query count of the first of ``gates``' ``(k, m)`` pairs that ``k`` reaches."""
+    return next(most for least_k, most in gates if k >= least_k)
+
+
+def _is_same_array(a: wp.array[wp.vec3], b: wp.array[wp.vec3]) -> bool:
+    """Whether two arrays are one buffer read the same way."""
+    return a.ptr == b.ptr and a.size == b.size and a.strides == b.strides
+
+
+def _nearest_in_runs(  # cuda only
+    points: wp.array[wp.vec3],
+    queries: wp.array[wp.vec3],
+    k: int,
+    max_radius: float,
+    row_radii: wp.array[wp.float32] | None,
+    rows: wp.array[wp.int32] | None,
+    point_order: wp.array[wp.int32] | None,
+    neighbor_indices: odt.Array2dInt32,
+    neighbor_distances: odt.Array2dFloat32,
+) -> None:
+    """
+    Answer ``rows`` of a k-nearest search, or every one for ``None``, a warp a row.
+
+    Over a tree of boxes over runs of the points (``kernels/algorithms/box_runs``), which is built
+    here: ``point_order`` is the points' space-filling order where the caller has it. ``row_radii``
+    is [`query_nearest`][ordito.neighbors.query_nearest]'s per-row radius, or ``None``.
+    """
+    if point_order is None and points.size >= _RUNS_ORDER_POINTS_FROM:
+        point_order = space_filling_order(points)
+    tree = point_runs(points, point_order)
+    if rows is None:
+        rows = point_order if _is_same_array(queries, points) else search_order(queries)
+    m = queries.size if rows is None else rows.size
+    _launch.launch(
+        kernel_box_runs.nearest_in_runs_kernel(k),
+        dim=m * kernel_box_runs.RUN_ITEMS,
+        inputs=[*tree, queries, rows, wp.int32(k), wp.float32(max_radius), row_radii],
+        outputs=[neighbor_indices, neighbor_distances],
+        device=points.device,
+    )
 
 
 def _nearest_row_lanes(k: int, m: int, device: wp.DeviceLike) -> int:
@@ -1930,7 +2015,8 @@ def _finish_deferred_nearest(
     Answer the rows the grid deferred, by a tree over the cloud.
 
     One readback of the counters decides which trees to build, since each is a build over the
-    whole cloud: a query set the grid certified in full pays only that read. A row
+    whole cloud: a query set the grid certified in full pays only that read. On CUDA one tree of
+    boxes over runs of the points answers every kind (``_nearest_in_runs``). On the CPU a row
     whose walk held a point goes to the BVH's ball search seeded from the walk; a row with no point
     inside the walk goes to a nearest-point descent of a point tree with one point a leaf -- the
     whole answer at ``k = 1``, the ball's seed above it, walked over the same tree. ``row_radii``
@@ -1946,6 +2032,27 @@ def _finish_deferred_nearest(
     if seeded == 0 and far == 0:
         return
     device = points.device
+    if wp.get_device(device).is_cuda:
+        rows = _launch.empty(far + seeded, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_neighbors.list_deferred_rows,
+            dim=m,
+            inputs=[order, neighbor_indices],
+            outputs=[_launch.zeros(1, dtype=wp.int32, device=device), rows],
+            device=device,
+        )
+        _nearest_in_runs(
+            points,
+            queries,
+            k,
+            max_radius,
+            row_radii,
+            rows,
+            None,
+            neighbor_indices,
+            neighbor_distances,
+        )
+        return
     if k == 1:
         # Every ``k = 1`` deferral is far: a nearest point inside the walk certifies the row.
         tree = bvh_from_points(points, leaf_size=1)

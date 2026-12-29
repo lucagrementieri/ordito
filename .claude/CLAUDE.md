@@ -912,7 +912,12 @@ the helper or site named before building anything similar.
 - **Neighbouring queries gather their common neighbourhood once a warp, into shared memory, and test
   it there in lockstep** (`kernels/neighbors.shared_nearest_kernel` over `warp_gather_box`; the k-NN
   0.35-0.7x from 17 neighbours): marks a bit a point, then every lane inserts its own next mark. It
-  needs about as many queries as points, in the search order; what does not fit goes to the walk.
+  needs about as many queries as points, in the search order; what does not fit goes to the runs.
+- **Few, far or left-over k-nearest searches walk runs of boxes, a warp a query**
+  (`kernels/algorithms/box_runs.py`, `neighbors._nearest_in_runs`, 0.05-0.9x): points in Hilbert
+  order in runs of 32, a warp testing 32 children at once, the row a slot a lane, so an insert is
+  one shift. It needs no radius, no grid and no tree, and strays cost it nothing. Many queries on a
+  large cloud stay with the shared pass above.
 - **A fold over the balls of many queries streams a warp's common box through a 64-point shared
   buffer** (`kernels/neighbors.warp_ball_box`, order and gate `_common.warp_ball_order`; 0.05-0.9x,
   bit-identical): every new hash-grid ball fold takes it beside its one-query walk. Its loop is

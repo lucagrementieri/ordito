@@ -1454,11 +1454,13 @@ def test_query_nearest_k1_default_takes_the_descent(
     Pins the dispatch, which only ``backend=None`` reaches (the descent and the grid have their
     own comparisons against ``scipy.spatial.KDTree``): with nothing chosen for the grid the call
     builds no hash grid and answers exactly as ``backend="bvh"`` does, bit for bit; an
-    ``initial_radius`` keeps the grid, and so does a cloud past the size gate.
+    ``initial_radius`` keeps the grid, and so does a cloud past the size gate. On CUDA that is past
+    the few or sparse queries the runs answer, whose gate is closed here.
     """
+    monkeypatch.setattr(od.neighbors, "_KNN_RUNS_TO", ((1, 0),))
     rng = np.random.default_rng(14)
     points_wp = points_to_warp(rng.random((2000, 3)), device)
-    queries_wp = points_to_warp(rng.random((300, 3)), device)
+    queries_wp = points_to_warp(rng.random((600, 3)), device)
     grids: list[int] = []
     build_grid = cast("Callable[..., wp.HashGrid]", od.neighbors.hashgrid_from_points)
 
@@ -1479,6 +1481,17 @@ def test_query_nearest_k1_default_takes_the_descent(
     assert len(grids) == 2
 
 
+def _count_runs_searches(monkeypatch: pytest.MonkeyPatch, calls: list[Any], entry: object) -> None:
+    """Append ``entry`` to ``calls`` at every search of the points' runs of boxes (CUDA only)."""
+    search = od.neighbors._nearest_in_runs  # pyright: ignore[reportPrivateUsage]
+
+    def counting_search(*args: Any) -> None:
+        calls.append(entry)
+        search(*args)
+
+    monkeypatch.setattr(od.neighbors, "_nearest_in_runs", counting_search)
+
+
 @pytest.mark.parametrize("ordered", [False, True])
 def test_query_nearest_defers_far_rows_to_a_closest_point_query(
     device: str, ordered: bool, monkeypatch: pytest.MonkeyPatch
@@ -1487,7 +1500,8 @@ def test_query_nearest_defers_far_rows_to_a_closest_point_query(
     Class A, against ``scipy.spatial.KDTree``: a ``k = 1`` row the grid gives up on is still exact.
 
     The hash-grid backend hands a row it cannot certify within its widest walk to a nearest-point
-    descent of a point tree, which builds a ``wp.Bvh``. Counting those builds is what makes the
+    descent of a point tree, which builds a ``wp.Bvh``, or on CUDA to the tree of boxes over runs
+    of the points (``_nearest_in_runs``). Counting those is what makes the
     comparison non-vacuous: the displaced queries must reach the second pass and the on-cloud ones
     must not, or the test is checking the grid twice. ``max_radius`` is honoured on the deferred
     rows too -- a row whose nearest point is out of range comes back unfilled. ``ordered`` takes
@@ -1507,6 +1521,7 @@ def test_query_nearest_defers_far_rows_to_a_closest_point_query(
         builds.append(1)
         original(self, *args, **kwargs)
 
+    _count_runs_searches(monkeypatch, builds, 1)
     wp.Bvh.__init__ = counting_init
     try:
         for queries_np, expect_deferral in ((far_np, True), (near_np, False)):
@@ -1544,9 +1559,10 @@ def test_query_nearest_defers_unfinished_rows_to_a_tree(
     The hash grid hands every row its widest walk cannot certify to a tree, by what the walk saw:
     a row with a point inside the walk goes to the BVH's ball search seeded with its nearest
     distance (``DEFERRED_ROW``), a row whose walks came back empty to a nearest-point descent of a
-    one-point-a-leaf tree that seeds the ball instead (``DEFERRED_FAR_ROW``). Counting the two
-    builds, told apart by their leaf size, is what keeps each case non-vacuous, since a skipped
-    pass would leave its rows marked and fail the comparison:
+    one-point-a-leaf tree that seeds the ball instead (``DEFERRED_FAR_ROW``). On CUDA both kinds go
+    to the tree of boxes over runs of the points instead (``_nearest_in_runs``). Counting the two
+    builds, told apart by their leaf size, and that search is what keeps each case non-vacuous,
+    since a skipped pass would leave its rows marked and fail the comparison:
 
     * a self-query on a cloud whose density falls by two decades along one axis: the sparse end
       outgrows the walk with its nearest point at distance zero -- the BVH only;
@@ -1580,6 +1596,8 @@ def test_query_nearest_defers_unfinished_rows_to_a_tree(
         return bvh_from_points(points, leaf_size)
 
     monkeypatch.setattr(od.neighbors, "bvh_from_points", counting_bvh)
+    _count_runs_searches(monkeypatch, builds, "runs")
+    is_cuda = wp.get_device(device).is_cuda
     for points_np, queries_np, expected in (
         (graded_np, graded_np, {"bvh"}),
         (graded_np, lifted_np, {"bvh"}),
@@ -1592,7 +1610,7 @@ def test_query_nearest_defers_unfinished_rows_to_a_tree(
             indices_wp, distances_wp = od.neighbors.query_nearest(
                 points_wp, points_to_warp(queries_np, device), k=k, backend="hashgrid"
             )
-            assert set(builds) == expected
+            assert set(builds) == ({"runs"} if expected and is_cuda else expected)
             distances_np = KDTree(points_np).query(queries_np, k=k)[0]
             assert np.allclose(distances_wp.numpy(), distances_np, rtol=1e-5, atol=1e-6)
             # Indices through the distance they name: a float32 near-tie may order two
@@ -1614,7 +1632,7 @@ def test_query_nearest_defers_unfinished_rows_to_a_tree(
             backend="hashgrid",
             max_radius=cap,
         )
-        assert set(builds) == expected
+        assert set(builds) == ({"runs"} if is_cuda else expected)
         in_range = distances_np <= cap
         assert 0 < (~in_range).sum() < in_range.size  # non-vacuity: both kinds of slot occur
         assert np.allclose(distances_wp.numpy()[in_range], distances_np[in_range], rtol=1e-5)
@@ -1808,23 +1826,14 @@ def test_query_ball_by_warps(
         assert (f"{name}_together" in launched) == wp.get_device(device).is_cuda
 
 
-@pytest.mark.parametrize("sampled", [False, True])
-@pytest.mark.parametrize("k", [2, 9, 16, 30, 33, 64])
-def test_query_nearest_by_shared_neighborhoods(
-    device: str, k: int, sampled: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _nearest_cases(k: int) -> list[tuple[np.ndarray, np.ndarray, bool]]:
     """
-    Class A, against ``backend="bvh"``: rows a CUDA warp answers from one gathered box are exact.
+    Clouds and queries a k-nearest search gets wrong in different ways, as float32 rows.
 
-    ``_KNN_SHARED_FROM`` gates ``kernel_neighbors.shared_nearest_kernel``; it is lowered here to
-    reach it on small clouds. The cases hold what the pass must get right or hand over: a surface
-    whose density falls off a hundredfold (so the reach shrinks in places and is too short in
-    others), a solid cube, a lattice of exact ties, a stack of coincident points no box holds,
-    queries on, off and far from the cloud, a query count that is no multiple of the warp's, and a
-    NaN query. The comparison is bitwise, and the count of rows left over keeps it non-vacuous:
-    but for the far queries, and the lattice at the narrowest and widest rows, the warps answer a
-    third or more of them. On the CPU device the walk alone answers, so there the test compares two
-    backends only.
+    A surface whose density falls off a hundredfold, a solid cube, a lattice of exact ties, a stack
+    of coincident points, and queries on, off and far from the cloud, one of them NaN. The third
+    entry says whether queries lie close enough together, for their ``k``, that a warp sharing one
+    neighbourhood answers most of them.
     """
     rng = np.random.default_rng(37)
     n = 20_011
@@ -1837,6 +1846,106 @@ def test_query_nearest_by_shared_neighborhoods(
     stacked_np = np.vstack([cube_np, np.full((1000, 3), 0.5)])
     near_np = graded_np + rng.normal(scale=0.01, size=graded_np.shape)
     near_np[77] = np.nan
+    return [
+        (points_np.astype(np.float32), queries_np.astype(np.float32), dense)
+        for points_np, queries_np, dense in (
+            (graded_np, graded_np, True),
+            (cube_np, cube_np, True),
+            (lattice_np, lattice_np, 9 <= k < 64),
+            (stacked_np, stacked_np, True),
+            (graded_np, near_np, True),
+            (graded_np, 3.0 * graded_np[:6001], False),
+        )
+    ]
+
+
+def _assert_rows_equal_the_bvhs(
+    points_np: np.ndarray,
+    queries_np: np.ndarray,
+    k: int,
+    max_radius: float | wp.array[wp.float32],
+    rows: tuple[odt.ArrayNd, odt.ArrayNd],
+    device: str,
+) -> None:
+    """
+    Assert a k-nearest answer has the ``backend="bvh"`` distances to the bit.
+
+    Its indices are compared through the distance they name, since a tie may be listed either way,
+    and each row must name a point once.
+    """
+    indices_np, distances_np = (rows_wp.numpy().reshape(len(queries_np), k) for rows_wp in rows)
+    _, bvh_distances_wp = od.neighbors.query_nearest(
+        points_to_warp(points_np, device),
+        points_to_warp(queries_np, device),
+        k=k,
+        backend="bvh",
+        max_radius=max_radius,
+    )
+    assert np.array_equal(distances_np, bvh_distances_wp.numpy().reshape(distances_np.shape))
+    found = indices_np >= 0
+    assert np.array_equal(found, np.isfinite(distances_np))
+    named = np.linalg.norm(points_np[indices_np] - queries_np[:, None], axis=2)
+    assert np.allclose(named[found], distances_np[found], rtol=1e-5, atol=1e-6)
+    ranked = np.sort(np.where(found, indices_np, -1 - np.arange(k)), axis=1)
+    assert np.all(ranked[:, 1:] != ranked[:, :-1])
+
+
+@pytest.mark.parametrize("k", [1, 2, 9, 32, 33, 64])
+def test_query_nearest_in_runs(device: str, k: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Class A, against ``backend="bvh"``: a search of the points' runs of boxes is exact.
+
+    ``_KNN_RUNS_TO`` gates it and is opened here for every query count. Besides ``_nearest_cases``:
+    clouds of one run, of one box and fewer points than ``k``, a cloud of three levels of boxes, and
+    points that are not finite, which no query may name. The comparison is bitwise. On the CPU
+    device the unconfigured search is the grid's or the descent's, so there the test compares
+    backends only.
+    """
+    monkeypatch.setattr(od.neighbors, "_KNN_RUNS_TO", ((1, 1 << 30),))
+    searches: list[Any] = []
+    _count_runs_searches(monkeypatch, searches, 1)
+    rng = np.random.default_rng(41)
+    few_np = rng.random((1100, 3), dtype=np.float32)
+    many_np = rng.random((40_003, 3), dtype=np.float32) * np.array(
+        [1.0, 1.0, 0.01], dtype=np.float32
+    )
+    broken_np = few_np.copy()
+    broken_np[[3, 500]] = np.nan
+    broken_np[901] = np.inf
+    cases = [(points_np, queries_np) for points_np, queries_np, _ in _nearest_cases(k)]
+    cases += [(few_np[:count], few_np) for count in (1, 7, 32, 33, 1023, 1100)]
+    cases.append((many_np, many_np))
+    if wp.get_device(device).is_cuda:
+        # The hash grid cannot size its cells to a cloud with a point at infinity.
+        cases.append((broken_np, few_np))
+    for points_np, queries_np in cases:
+        points_wp = points_to_warp(points_np, device)
+        queries_wp = points_wp if queries_np is points_np else points_to_warp(queries_np, device)
+        radii_np = rng.uniform(-0.01, 0.2, len(queries_np)).astype(np.float32)
+        for max_radius in (math.inf, 0.05, wp.array(radii_np, dtype=wp.float32, device=device)):
+            searches.clear()
+            rows = od.neighbors.query_nearest(points_wp, queries_wp, k=k, max_radius=max_radius)
+            assert len(searches) == int(wp.get_device(device).is_cuda)
+            _assert_rows_equal_the_bvhs(points_np, queries_np, k, max_radius, rows, device)
+
+
+@pytest.mark.parametrize("sampled", [False, True])
+@pytest.mark.parametrize("k", [2, 9, 16, 30, 33, 64])
+def test_query_nearest_by_shared_neighborhoods(
+    device: str, k: int, sampled: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Class A, against ``backend="bvh"``: rows a CUDA warp answers from one gathered box are exact.
+
+    ``_KNN_SHARED_FROM`` gates ``kernel_neighbors.shared_nearest_kernel``; it is lowered here to
+    reach it on small clouds. ``_nearest_cases`` holds what the pass must get right or hand over (a
+    reach that shrinks in places and is too short in others, points no box holds, a query count
+    that is no multiple of the warp's). The comparison is bitwise, and the count of rows left over
+    keeps it non-vacuous: but for the far queries, and the lattice at the narrowest and widest
+    rows, the warps answer a third or more of them. On the CPU device the walk alone answers, so
+    there the test compares two backends only.
+    """
+    rng = np.random.default_rng(38)
     left_counts: list[wp.array[wp.int32]] = []
     shared_kernel = kernel_neighbors.shared_nearest_kernel(k)
 
@@ -1853,41 +1962,20 @@ def test_query_nearest_by_shared_neighborhoods(
         monkeypatch.setattr(od.neighbors, "_KNN_START_SAMPLE_MIN_QUERIES", 1)
     monkeypatch.setattr(_launch, "launch", capturing(_launch.launch))
     monkeypatch.setattr(wp, "launch", capturing(wp.launch))
-    for points_np, queries_np, most in (
-        (graded_np, graded_np, True),
-        (cube_np, cube_np, True),
-        (lattice_np, lattice_np, 9 <= k < 64),
-        (stacked_np, stacked_np, True),
-        (graded_np, near_np, True),
-        (graded_np, 3.0 * graded_np[:6001], False),
-    ):
-        points_wp = points_to_warp(points_np.astype(np.float32), device)
-        queries_wp = points_to_warp(queries_np.astype(np.float32), device)
+    for points_np, queries_np, dense in _nearest_cases(k):
+        points_wp = points_to_warp(points_np, device)
+        queries_wp = points_to_warp(queries_np, device)
         radii_np = rng.uniform(0.0, 0.2, len(queries_np)).astype(np.float32)
-        for max_radius in (float("inf"), 0.05, wp.array(radii_np, dtype=wp.float32, device=device)):
+        for max_radius in (math.inf, 0.05, wp.array(radii_np, dtype=wp.float32, device=device)):
             left_counts.clear()
-            indices_wp, distances_wp = od.neighbors.query_nearest(
+            rows = od.neighbors.query_nearest(
                 points_wp, queries_wp, k=k, backend="hashgrid", max_radius=max_radius
             )
             if wp.get_device(device).is_cuda:
                 left = int(left_counts[0].numpy()[0])
-                if most and isinstance(max_radius, float) and max_radius > 1.0:
+                if dense and max_radius is math.inf:
                     assert left < 0.7 * len(queries_np)
-            _, bvh_distances_wp = od.neighbors.query_nearest(
-                points_wp, queries_wp, k=k, backend="bvh", max_radius=max_radius
-            )
-            distances_np = distances_wp.numpy()
-            assert np.array_equal(distances_np, bvh_distances_wp.numpy())
-            # Indices through the distance they name, and each row names a point once.
-            indices_np = indices_wp.numpy()
-            found = indices_np >= 0
-            assert np.array_equal(found, np.isfinite(distances_np))
-            named = np.linalg.norm(
-                points_wp.numpy()[indices_np] - queries_wp.numpy()[:, None], axis=2
-            )
-            assert np.allclose(named[found], distances_np[found], rtol=1e-5, atol=1e-6)
-            ranked = np.sort(np.where(found, indices_np, -1 - np.arange(k)), axis=1)
-            assert np.all(ranked[:, 1:] != ranked[:, :-1])
+            _assert_rows_equal_the_bvhs(points_np, queries_np, k, max_radius, rows, device)
 
 
 @pytest.mark.parametrize("backend", ["bvh", "hashgrid"])

@@ -34,6 +34,13 @@ from the one matching its tag — so prose sections do not belong between them.
   a dozen neighbours of tens of thousands of points, least for the most neighbours, with the same
   distances; so do the point-cloud functions over such a table (`points.point_covariances`,
   `points.point_frames`, `points.local_triangulation`, `reconstruction.triangulate_point_cloud`).
+- `neighbors.query_nearest` takes a third to nine tenths of the time on a CUDA device for clouds of
+  up to a hundred thousand points, for far fewer queries than points, for queries off the cloud and
+  for clouds with stray points, with the same distances: such calls build neither a hash grid nor a
+  tree.
+- `neighbors.query_nearest` no longer misses the last points of a cloud for a query whose farthest
+  one is a corner of the cloud's bounding box, by rounding (`backend="bvh"` of a one-point cloud
+  missed the point for one query in four).
 - `neighbors.query_nearest` with `k=1` finds a point at exactly `max_radius`, as it does for larger
   `k`; `max_radius=0` finds a coincident one.
 - `equality.triangles_allclose` takes two thirds of the time on a CUDA device on meshes of tens of

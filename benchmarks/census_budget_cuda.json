@@ -5584,26 +5584,26 @@
  },
  "benchmarks/test_neighbors.py::test_query_nearest_hashgrid_k7[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
-   "memset": 1,
-   "d2h": 1
+   "launch": 4,
+   "alloc": 7,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_neighbors.py::test_query_nearest_hashgrid_k7_off_cloud[sphere_small-ordito-cuda-2.0]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
-   "memset": 1,
-   "d2h": 1
+   "launch": 4,
+   "alloc": 7,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_neighbors.py::test_query_nearest_hashgrid_k7_off_cloud[sphere_small-ordito-cuda-8.0]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
-   "memset": 1,
-   "d2h": 1
+   "launch": 4,
+   "alloc": 7,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_neighbors.py::test_query_weighted_nearest[sphere_small-ordito-cuda-0.5]": {
@@ -6429,19 +6429,18 @@
  },
  "benchmarks/test_points.py::test_estimate_normals_knn[sphere_med-ordito-cuda]": {
   "counts": {
-   "launch": 6,
-   "alloc": 9,
-   "memset": 4,
-   "d2h": 3,
+   "launch": 5,
+   "alloc": 8,
+   "memset": 2,
    "sort": 1
   }
  },
  "benchmarks/test_points.py::test_estimate_normals_knn[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 8,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_farthest_point_sample[sphere_small-ordito-cuda-1024]": {
@@ -6487,11 +6486,12 @@
  },
  "benchmarks/test_points.py::test_local_triangulation[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 7,
-   "memset": 1,
-   "d2h": 2,
-   "scan": 1
+   "launch": 7,
+   "alloc": 11,
+   "memset": 2,
+   "d2h": 1,
+   "scan": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_normal_outlier_mask[sphere_small-ordito-cuda]": {
@@ -6502,27 +6502,27 @@
  },
  "benchmarks/test_points.py::test_orient_normals[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 25,
-   "alloc": 6,
-   "memset": 2,
-   "d2h": 7
+   "launch": 27,
+   "alloc": 10,
+   "memset": 3,
+   "d2h": 6,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_outlier_probability[sphere_med-ordito-cuda]": {
   "counts": {
-   "launch": 8,
-   "alloc": 12,
-   "memset": 5,
-   "d2h": 3,
+   "launch": 7,
+   "alloc": 11,
+   "memset": 3,
    "sort": 1
   }
  },
  "benchmarks/test_points.py::test_outlier_probability[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 7,
-   "memset": 2,
-   "d2h": 1
+   "launch": 7,
+   "alloc": 11,
+   "memset": 3,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_plane_basis[ordito-cuda]": {
@@ -6536,18 +6536,18 @@
  },
  "benchmarks/test_points.py::test_point_boundary_mask[saddle_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 8,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_point_covariances[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 8,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_point_duplicate_mask[sphere_small-ordito-cuda]": {
@@ -6565,10 +6565,10 @@
  },
  "benchmarks/test_points.py::test_point_frames[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 5,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 9,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_point_plane_distance[sphere_small-ordito-cuda]": {
@@ -6615,34 +6615,34 @@
  },
  "benchmarks/test_points.py::test_smooth_normals[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 8,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_smooth_points[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 22,
-   "alloc": 5,
-   "memset": 1,
-   "d2h": 1
+   "launch": 24,
+   "alloc": 9,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_smooth_points_bilateral[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 8,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_smooth_points_mls[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 5,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 9,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_space_filling_order[sphere_small-ordito-cuda-hilbert]": {
@@ -6663,19 +6663,18 @@
  },
  "benchmarks/test_points.py::test_statistical_outlier_mask[sphere_med-ordito-cuda]": {
   "counts": {
-   "launch": 8,
-   "alloc": 13,
-   "memset": 6,
-   "d2h": 3,
+   "launch": 7,
+   "alloc": 12,
+   "memset": 4,
    "sort": 1
   }
  },
  "benchmarks/test_points.py::test_statistical_outlier_mask[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 8,
-   "memset": 3,
-   "d2h": 1
+   "launch": 7,
+   "alloc": 12,
+   "memset": 4,
+   "sort": 1
   }
  },
  "benchmarks/test_points.py::test_vector_angle[sphere_small-ordito-cuda]": {
@@ -7216,12 +7215,12 @@
  },
  "benchmarks/test_reconstruction.py::test_ball_pivoting[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 208,
-   "alloc": 30,
-   "memset": 10,
-   "d2h": 11,
+   "launch": 210,
+   "alloc": 34,
+   "memset": 11,
+   "d2h": 10,
    "scan": 4,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_reconstruction.py::test_delaunay_triangulation[ordito-cuda-20000]": {
@@ -7319,25 +7318,25 @@
  },
  "benchmarks/test_reconstruction.py::test_triangulate_point_cloud[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 24,
-   "alloc": 26,
-   "memset": 7,
+   "launch": 27,
+   "alloc": 31,
+   "memset": 9,
    "d2d": 1,
    "d2h": 7,
    "scan": 7,
-   "sort": 5
+   "sort": 6
   }
  },
  "benchmarks/test_reconstruction.py::test_triangulate_point_cloud_unoriented[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 47,
-   "alloc": 35,
-   "memset": 10,
+   "launch": 50,
+   "alloc": 40,
+   "memset": 12,
    "d2d": 1,
    "h2d": 1,
    "d2h": 7,
    "scan": 7,
-   "sort": 6
+   "sort": 7
   }
  },
  "benchmarks/test_reduce.py::test_all_bool[sphere_small-ordito-cuda]": {

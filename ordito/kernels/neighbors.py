@@ -107,6 +107,16 @@ DEFERRED_FAR_ROW = wp.int32(-3)
 # queried 1 % of the diagonal off.
 FAR_AFTER_EMPTY_WALKS = wp.int32(2)
 
+# How a grid search hands rows over (its ``defer``; 0 never does). ``DEFER_LATE`` rows go once a
+# wider walk would cost more than touching every point. ``DEFER_EARLY`` ones go after
+# ``EARLY_AFTER_WALKS`` walks whatever those found: a tree of boxes answers a row anywhere in a few
+# microseconds (``box_runs.nearest_in_runs_kernel``, CUDA), where a row beside a sparse patch held
+# the launch for 21 ms on ``lucy``. After one walk is too early (``dragon`` and a 1 M cube
+# 1.3-1.6x at small ``k``), after three gives a cloud with outliers up to 1.6x.
+DEFER_LATE = wp.int32(1)
+DEFER_EARLY = wp.int32(2)
+EARLY_AFTER_WALKS = wp.int32(2)
+
 # The seeded finish of a deferred row (see ``DEFERRED_ROW``): an unfilled ball grows its margin
 # past the seed by ``SEED_GROWTH`` rather than doubling its radius. The margin matters far off the
 # cloud, where the ball's cap of the surface grows with it, and a margin too small costs only a
@@ -1272,8 +1282,12 @@ def complete_radius(q: wp.vec3, min_bound: wp.vec3, max_bound: wp.vec3) -> wp.fl
     # forced-complete final attempt incomplete. Every caller therefore gets a radius at least as
     # large as before: exact where it was exact, and no longer under-covering on the hash-grid path,
     # whose ``wp.hash_grid_query`` has always read this as a Euclidean radius.
+    #
+    # Grown by a few ulps: squared, as the ball queries test it, the rounded length can fall short
+    # of the squared distance to that corner, and a point there (the only one of a one-point cloud)
+    # was then found by no scan.
     reach = wp.max(q - min_bound, max_bound - q)  # per-component farthest face distance
-    return wp.length(reach)
+    return wp.length(reach) * wp.float32(1.000001)
 
 
 @wp.func
@@ -1963,6 +1977,8 @@ def _hashgrid_nearest_row_kernel(row_size: int, name: str):
                 # Past ``widest`` a cell walk costs more than touching every point (and a NaN
                 # query lands here too, which is what bounds this loop). Finish exactly instead.
                 break
+            if defer == DEFER_EARLY and attempt >= EARLY_AFTER_WALKS:
+                break
             # Above ``k = 1`` only (see ``FAR_AFTER_EMPTY_WALKS``); the ``k = 1`` bucket compiles
             # without it, and without the ``DEFERRED_ROW`` branch below that only ``k > 1`` takes.
             if wp.static(row_size > 1):
@@ -2075,18 +2091,19 @@ def hashgrid_nearest_kernel(k: int) -> wp.Kernel:
 # The reach starts at the sampled scale, or at ``START_MARGIN`` initial radii without a sample, and
 # shrinks by ``SHARED_NEAREST_SHRINK`` while the points outnumber the box. A row is certified as
 # everywhere here, by its ``k``-th distance lying within the reach; one that is not (a sparse spot,
-# a box no reach fits, a query off the cloud) is listed for the one-query kernels. The distances
-# are theirs to the bit, and as with them a tied neighbour's identity is unspecified.
+# a box no reach fits, a query off the cloud) is listed, and the list is answered by the search
+# over runs of the points (``kernels/algorithms/box_runs``), or by the one-query kernels. The
+# distances are theirs to the bit, and as with them a tied neighbour's identity is unspecified.
 #
-# CUDA self queries, call new/old: k = 30 lucy 147 -> 55-62 ms, dragon 5.1 -> 3.2, a 1 M uniform
-# cube 8.3 -> 4.7, bunny 0.93 -> 0.71; k = 64 lucy 485 -> 170-190, dragon 17.5 -> 7.5; at small
-# ``k`` it pays only on the largest clouds (``neighbors._KNN_SHARED_FROM``). Built and dropped:
+# CUDA self queries, call, one query a thread -> shared with the list left to the runs: k = 30
+# lucy 147 -> 45 ms, dragon 5.1 -> 1.9, a 1 M uniform cube 8.3 -> 3.8; k = 64 lucy 485 -> 109,
+# dragon 17.5 -> 4.2; at small ``k`` it pays only on the largest clouds
+# (``neighbors._KNN_SHARED_FROM``). Built and dropped:
 #
 # * testing with a cursor a lane that stops at each accepted point: the pass 44 ms on lucy against
 #   19, a lane's stops never lining up with its neighbours'; without the nested balls 25;
 # * passes of 16, 8, 4 or 1 rows a warp over the rows left: at best par with walking them at once,
-#   up to 1.7x (what is left there is a tail: 200 stray points of lucy, whose neighbours lie up to
-#   seven initial radii off, take their walks 21 ms whatever else is launched);
+#   up to 1.7x;
 # * a reach read off a histogram of the box's gaps, per warp: the pass 34-41 ms on lucy;
 # * cells of 0.35-0.7 of the width: par.
 SHARED_NEAREST_BLOCK_DIM = 32
@@ -2099,7 +2116,7 @@ SHARED_NEAREST_REACHES_SAMPLED = wp.int32(2)
 # Cells an axis of the gathered box may span: a warp whose queries lie far apart is not gathered.
 SHARED_NEAREST_MAX_CELLS = wp.int32(8)
 # Points a warp holds, a multiple of 32, for rows of up to 32 slots and for wider ones. At 32 slots
-# 384 left twice the rows to the one-query kernels and 640 cost more in the tests than it saved
+# 384 left twice the rows to the list and 640 cost more in the tests than it saved
 # there; at 64 slots 768 beat 512 and 1 024 on lucy (127 against 145 and 140 ms).
 SHARED_NEAREST_POINTS = 512
 SHARED_NEAREST_POINTS_WIDE = 768
@@ -2356,6 +2373,20 @@ _SHARED_NEAREST_ROW_KERNELS = {
 def shared_nearest_kernel(k: int) -> wp.Kernel:
     """Warp-shared grid k-NN kernel for the smallest register bucket fitting ``k``."""
     return next(_SHARED_NEAREST_ROW_KERNELS[size] for size in KNN_ROW_BUCKETS if k <= size)
+
+
+@wp.kernel
+def list_deferred_rows(
+    order: wp.array[wp.int32],
+    indices: wp.array2d[wp.int32],
+    out_count: wp.array[wp.int32],
+    out_rows: wp.array[wp.int32],
+) -> None:
+    # The rows a grid search handed over (``DEFERRED_ROW``, ``DEFERRED_FAR_ROW``), about in the
+    # order it took them.
+    row = ordered_item(order, wp.int32(wp.tid()))
+    if indices[row, 0] <= DEFERRED_ROW:
+        out_rows[append_slot(out_count, 0)] = row
 
 
 @wp.kernel
