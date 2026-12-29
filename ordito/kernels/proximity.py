@@ -20,6 +20,7 @@ from ordito.kernels.algorithms.packed_tree import (
 from ordito.kernels.array import (
     CURVE_HILBERT,
     RegisterBlockedTable,
+    append_slot,
     atomic_min_packed_box,
     atomic_min_unless_below,
     declare_block_dims,
@@ -1990,6 +1991,37 @@ def signed_distance_on_mesh_winding(
     )
 
 
+# A point whose exact winding number is within this of the threshold takes the sign of Warp's
+# Barnes-Hut one, which can differ only there. Its error at an accuracy of 2, over 13 million points
+# near and off five meshes (one a soup, 3 million of the points about the 1/2 level; 2026-12-29):
+# none past 0.02, 688 past 0.01, all on ``happy_buddha``, and none of those near 1/2.
+WINDING_DOUBT = 0.02
+
+
+@wp.kernel
+def sign_distance_by_winding(
+    winding: wp.array[wp.float32],
+    face: wp.array[wp.int32],
+    winding_threshold: wp.float32,
+    doubt: wp.float32,
+    distance: wp.array[wp.float32],
+    out_doubtful: wp.array[wp.int32],
+    out_count: wp.array[wp.int32],
+) -> None:
+    # ``signed_distance_winding``'s sign put on closest distances (``face`` is ``-1`` where the
+    # search found none) from exact winding numbers. A point whose number is within ``doubt`` of the
+    # threshold is listed instead, for that function: its number is an approximation, and only there
+    # can the two signs differ.
+    i = wp.int32(wp.tid())
+    d = distance[i]
+    if face[i] < 0 or d <= TOLERANCE_MERGE_CONSTANT:
+        return
+    if wp.abs(winding[i] - winding_threshold) <= doubt:
+        out_doubtful[append_slot(out_count, 0)] = i
+    elif winding[i] > winding_threshold:
+        distance[i] = -d
+
+
 @wp.kernel
 def signed_distance_on_lattice_winding(
     mesh_id: wp.uint64,
@@ -2411,7 +2443,11 @@ WINDING_TREE_LEAF_FACES = 32
 # 256. The CPU device's direct sum is two orders slower per pair and its build no slower per face,
 # so its gate is far lower: 1.3-3.0x from 6.5e4 pairs at 64 queries on 320-5 k faces, 0.94x at 16
 # queries.
-WINDING_TREE_FROM_PAIRS_CUDA = 1 << 28
+#
+# Since the build shortened (2026-12-29, near queries, tiled / hierarchy), level at 0.8-1.1e8 pairs
+# on 35 k to 0.33 M faces, 2e8 on 0.87 M and past 1.6e8 on a soup of 20 k; at this gate 1.7-2.0x
+# at 2 048 queries on 69 k and 82 k faces, 2.2x and 4.2x at as many on 0.16 M and 0.33 M.
+WINDING_TREE_FROM_PAIRS_CUDA = 1 << 27
 WINDING_TREE_FROM_QUERIES_CUDA = 128
 WINDING_TREE_FROM_PAIRS_CPU = 1 << 16
 WINDING_TREE_FROM_QUERIES_CPU = 32

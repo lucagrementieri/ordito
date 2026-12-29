@@ -2032,6 +2032,70 @@ def _shell_queries_np(mesh_tm: tm.Trimesh, n: int, seed: int) -> np.ndarray:
 
 
 @pytest.mark.parametrize(
+    ("case", "doubt"),
+    [
+        ("closed", None),
+        ("open", None),
+        ("open", 0.2),
+        ("threshold", None),
+        ("max_dist", None),
+        ("held", None),
+    ],
+)
+def test_signed_distance_on_mesh_winding_split_is_the_one_walk_s(
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
+    sphere_irregular_cap: tuple[tm.Trimesh, wp.Mesh],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    doubt: float | None,
+) -> None:
+    """
+    Ordito against ordito: distance and winding number found apart give the one walk's answer.
+
+    CUDA only (the CPU has the one walk). The split signs by the exact winding number and hands the
+    points within ``WINDING_DOUBT`` of the threshold to the walk that signs every point otherwise,
+    so the signs are equal and the distances agree to rounding: on a closed mesh, on a cap whose
+    winding number passes 1/2 across its opening (with a wide margin too, which sends hundreds of
+    points to the walk), at another threshold, with a search radius that leaves points unanswered,
+    and beside a mesh the caller holds. **Mutation probes, measured:** listed points left unsigned
+    fail every case on the cap, a threshold fixed at 1/2 its own case, and a missed point
+    signed the radius one.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("one walk on the CPU")
+    mesh_tm, _ = sphere_irregular if case == "closed" else sphere_irregular_cap
+    vertices_wp, faces_wp = numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, "cuda:0")
+    rng = np.random.default_rng(11)
+    lower_np, upper_np = mesh_tm.bounds
+    points_np = rng.uniform(lower_np, upper_np, (4000, 3)).astype(np.float32)
+    points_wp = wp.array(points_np, dtype=wp.vec3, device="cuda:0")
+    held = wp.Mesh(points=vertices_wp, indices=faces_wp, support_winding_number=True)
+    if doubt is not None:
+        monkeypatch.setattr(kernel_proximity, "WINDING_DOUBT", doubt)
+    signed: list[np.ndarray] = []
+    for split in (True, False):
+        if not split:
+            monkeypatch.setattr(od.proximity, "_WINDING_SPLIT_BELOW_QUERIES", 0)
+        signed.append(
+            od.proximity.signed_distance_on_mesh(
+                vertices_wp,
+                faces_wp,
+                points_wp,
+                sign_mode="winding",
+                max_dist=0.1 * mesh_tm.scale if case == "max_dist" else None,
+                winding_threshold=0.25 if case == "threshold" else 0.5,
+                mesh=held if case == "held" else None,
+            ).numpy()
+        )
+    split_np, walk_np = signed
+    assert 0.05 < (walk_np < 0.0).mean() < 0.95
+    assert np.array_equal(split_np < 0.0, walk_np < 0.0)
+    assert np.allclose(split_np, walk_np, rtol=0.0, atol=1e-6 * mesh_tm.scale)
+    if case == "max_dist":
+        assert (walk_np == np.float32(0.1 * mesh_tm.scale)).any()
+
+
+@pytest.mark.parametrize(
     "mesh_name", ["sphere_irregular_hollow", "torus_irregular_holes", "saddle_graded", "unit_box"]
 )
 @pytest.mark.parametrize("queries", ["box", "shell"])
@@ -2222,7 +2286,8 @@ def test_signed_distance_on_mesh_winding_accepts_only_a_flagged_mesh(
 
     Without ``support_winding_number=True`` the winding builtin silently falls back to ray
     parity -- a wrong answer that looks like a right one -- so an unflagged mesh is refused. A
-    flagged one must give exactly the answer of the self-built mesh, which carries the oracle
+    flagged one must give the signs of the self-built mesh, and its distances to rounding, as the
+    two may search different trees; it carries the oracle
     (``test_signed_distance_on_mesh_winding_sign_matches_exact_winding_number``). On the open
     ``hemisphere`` the two signs disagree somewhere, so a mesh whose flag were ignored would fail
     the equality rather than pass it by coincidence.
@@ -2248,7 +2313,8 @@ def test_signed_distance_on_mesh_winding_accepts_only_a_flagged_mesh(
     supplied = od.proximity.signed_distance_on_mesh(
         mesh_wp.points, mesh_wp.indices, points_wp, sign_mode="winding", mesh=flagged_wp
     ).numpy()
-    assert np.array_equal(self_built, supplied)
+    assert np.array_equal(np.sign(self_built), np.sign(supplied))
+    assert np.allclose(self_built, supplied, rtol=0.0, atol=1e-6 * mesh_tm.scale)
     if not mesh_tm.is_watertight:  # only an open surface signs differently by parity
         parity = od.proximity.signed_distance_on_mesh(
             mesh_wp.points, mesh_wp.indices, points_wp, mesh=flagged_wp

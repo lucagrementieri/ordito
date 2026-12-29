@@ -793,6 +793,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``query_certified_balls`` gathers each block's patch of the graph, its positions included, in
     # scratch pools that mean nothing after the launch.
     ("neighbors", "query_certified_balls"): frozenset({"patch_positions"}),
+    # The closest distances take their signs in place.
+    ("proximity", "sign_distance_by_winding"): frozenset({"distance"}),
     # ``signed_distance_level_set``'s winding lattice: ``column_suffix_sums`` turns each column's
     # per-node crossing deltas into suffix sums where they lie; ``take_exact_winding`` and
     # ``warp_winding_sign`` overwrite the lattice winding number of the nodes in doubt, and the

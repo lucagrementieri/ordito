@@ -1685,7 +1685,7 @@ def test_signed_distance_level_set_re_queries_capped_crossing_endpoints(
     On an open surface the winding-signed field changes sign away from the surface (across the
     cap's opening), so an edge marching cubes interpolates across can end at a node farther
     than the band the closest-point search is capped at. The sampled field
-    (``signed_distance_on_mesh``) carries the oracle: at every endpoint of every crossing edge the
+    (Warp's one walk at every node) carries the oracle: at every endpoint of every crossing edge the
     winding lattice's field must equal it bit for bit, and some of those endpoints must lie past
     the cap, so the re-query is what this exercises.
     """
@@ -1698,12 +1698,8 @@ def test_signed_distance_level_set_re_queries_capped_crossing_endpoints(
     iso = 0.0
     field_wp = od.levelset._winding_band_field(vertices_wp, faces_wp, iso, shape, bounds)  # pyright: ignore[reportPrivateUsage]
     assert field_wp is not None
-    samples_wp = od.voxels.grid_points(shape, bounds=bounds, device=mesh_wp.device)
-    sampled_np = (
-        od.proximity.signed_distance_on_mesh(vertices_wp, faces_wp, samples_wp, sign_mode="winding")
-        .numpy()
-        .reshape(shape)
-    )
+    flagged_wp = wp.Mesh(points=vertices_wp, indices=faces_wp, support_winding_number=True)
+    sampled_np = _common.lattice_signed_distance(flagged_wp, shape, bounds, "winding").numpy()
     lattice_np = field_wp.numpy()
     endpoints_np = np.zeros(shape, dtype=bool)
     above_np = sampled_np >= iso

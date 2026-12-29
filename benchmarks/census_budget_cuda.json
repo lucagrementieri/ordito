@@ -7089,8 +7089,11 @@
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh[sphere_small-ordito-cuda-winding]": {
   "counts": {
-   "launch": 1,
-   "alloc": 1
+   "launch": 6,
+   "alloc": 10,
+   "memset": 4,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_proximity.py::test_winding_number[sphere_small-ordito-cuda-100000]": {

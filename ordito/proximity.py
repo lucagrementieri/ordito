@@ -76,6 +76,18 @@ ITEMS_PER_QUERY_SLICE = 128
 QUERY_SLICE_FILL_THREADS = 1 << 15
 QUERY_SLICE_MIN = 32
 
+# On CUDA a winding-signed distance is found as the closest distance and the exact winding number,
+# each on its own tree (``_signed_distance_by_winding``), at the accuracy
+# ``kernels/proximity.WINDING_DOUBT`` was measured at or a finer one, and below this many points,
+# where Warp's one walk finds both (2026-12-29, split / one walk with its build): 0.13-0.9x from 10
+# to 130 000 points on meshes of 80 faces to 28 M, ``lucy`` 0.3x; 1.0-1.4x at 262 000 near points,
+# 1.4-2.3x at a million. Beside a mesh the caller holds only while its faces are fewer than the
+# last: 0.25-1.1x to 164 000 faces (1.4-1.8x at 2 000 near points of a few meshes), but 0.8-2x on
+# ``dragon`` and 1.3-20x on ``lucy``, whose winding tree is then the whole cost.
+_WINDING_SPLIT_ACCURACY = 2.0
+_WINDING_SPLIT_BELOW_QUERIES = 1 << 18
+_WINDING_SPLIT_BELOW_HELD_FACES = 1 << 18
+
 # Fallback first search radius for
 # [`closest_point_on_edges`][ordito.proximity.closest_point_on_edges], as a fraction of the
 # ``max_dist`` its deepening loop is capped at, taken only when the kernel's seeding descent
@@ -1077,6 +1089,17 @@ def signed_distance_on_mesh(
             math.inf if max_dist is None else max_dist,
             (n_sample, perturbation_scale) if sign_mode == "parity" else None,
         )
+    if (
+        sign_mode == "winding"
+        and m < _WINDING_SPLIT_BELOW_QUERIES
+        and (mesh is None or n_faces < _WINDING_SPLIT_BELOW_HELD_FACES)
+        and accuracy >= _WINDING_SPLIT_ACCURACY
+        and wp.get_device(device).is_cuda
+    ):
+        mesh = None if mesh is None else _signed_distance_mesh(vertices, faces, sign_mode, mesh)
+        return _signed_distance_by_winding(
+            vertices, faces, points, max_dist, accuracy, winding_threshold, mesh
+        )
     # The order is chosen before the mesh is built, so the read it may take waits on no build.
     order, spread = search_order_and_spread(points, n_faces)
     mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
@@ -1135,6 +1158,66 @@ def signed_distance_on_mesh(
         device=device,
     )
     return out_distance
+
+
+def _signed_distance_by_winding(  # cuda only
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    points: wp.array[wp.vec3],
+    max_dist: float | None,
+    accuracy: float,
+    winding_threshold: float,
+    mesh: wp.Mesh | None,
+) -> wp.array[wp.float32]:
+    """
+    ``signed_distance_on_mesh(sign_mode="winding")`` with no solid-angle BVH where none is needed.
+
+    The closest distances and the exact winding numbers are found apart, each on its own tree. A
+    point whose number lies within ``kernels/proximity.WINDING_DOUBT`` of the threshold takes Warp's
+    answer.
+    """
+    device = vertices.device
+    _closest, distance, face = closest_point_on_mesh(
+        vertices, faces, points, max_dist=max_dist, mesh=mesh
+    )
+    winding = winding_number(vertices, faces, points)
+    doubtful = _launch.empty(points.size, dtype=wp.int32, device=device)
+    count = _launch.zeros(1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_proximity.sign_distance_by_winding,
+        dim=points.size,
+        inputs=[
+            winding,
+            face,
+            wp.float32(winding_threshold),
+            wp.float32(kernel_proximity.WINDING_DOUBT),
+            distance,
+            doubtful,
+            count,
+        ],
+        device=device,
+    )
+    # Whether any point is in doubt decides whether Warp's tree is built at all.
+    n_doubtful = int(read_scalar(count))
+    if n_doubtful > 0:
+        mesh = _signed_distance_mesh(vertices, faces, "winding", mesh)
+        lanes = _launch.walk_lanes(n_doubtful, device)
+        _launch.launch(
+            kernel_proximity.signed_distance_on_mesh_winding,
+            dim=n_doubtful * lanes,
+            inputs=[
+                mesh.id,
+                points,
+                wp.float32(math.inf if max_dist is None else max_dist),
+                wp.float32(accuracy),
+                wp.float32(winding_threshold),
+                doubtful,
+                wp.int32(lanes),
+                distance,
+            ],
+            device=device,
+        )
+    return distance
 
 
 def _signed_distance_mesh(

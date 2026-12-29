@@ -80,11 +80,11 @@ wp.set_module_options({"enable_backward": False})
 #
 # Measured (CUDA, every node of lattices at 64-256 cells across the scan meshes and the test
 # fixtures): Warp's approximation stays within 1e-3 of the exact winding number on an open
-# hemisphere and within 0.02 on the scan meshes, so the 0.1 margin is not what the agreement rests
-# on. Without the on-cone test a hemisphere opening along y (its cone edge-on to both column
-# directions) diverges; a flag for triangles whose projection is a sliver was built and never
-# changed a surface over 324 fixture and tilted-box configurations once the two column directions
-# are compared, so it was dropped.
+# hemisphere and within 0.02 on the scan meshes, which is the margin
+# (``proximity.WINDING_DOUBT``). Without the on-cone test a hemisphere opening along y (its cone
+# edge-on to both column directions) diverges; a flag for triangles whose projection is a sliver was
+# built and never changed a surface over 324 fixture and tilted-box configurations once the two
+# column directions are compared, so it was dropped.
 # ---------------------------------------------------------------------------------------------
 
 # A rasterised crossing within this many cells (along its column) of a node leaves that node's

@@ -142,9 +142,8 @@ _MARCHING_CUBES_ACTIVE_FROM = 1 << 21
 _LATTICE_WINDING_BELOW_NODES = 1 << 26
 
 # A node whose exact winding number is within this of 1/2 takes Warp's own Barnes-Hut sign rather
-# than the exact one, since only there can the two differ. Warp's approximation error is two orders
-# below it on every lattice node probed (``kernels/levelset.py``).
-_WINDING_UNDECIDED_DELTA = 0.1
+# than the exact one, since only there can the two differ.
+_WINDING_UNDECIDED_DELTA = kernel_proximity.WINDING_DOUBT
 
 # Undecided nodes summed exactly over every face, at most this many and at most this many
 # (node, face) pairs; past either bound they all take Warp's sign, building the solid-angle BVH.

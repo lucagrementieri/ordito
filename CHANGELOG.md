@@ -22,6 +22,12 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `proximity.signed_distance_on_mesh(sign_mode="winding")` takes an eighth to nine tenths of the time
+  on a CUDA device for up to a quarter million points, with the same signs and the distances to
+  rounding: it no longer builds the solid-angle BVH, unless a point's winding number is close to
+  the threshold.
+- `proximity.winding_number` takes a quarter to six tenths of the time on a CUDA device for a few
+  thousand points and meshes of a hundred thousand faces.
 - `levelset.offset_mesh(method="meshlib")` takes a thirtieth to two thirds of the time on a CUDA
   device with `sign_mode="winding"`. On meshes of more faces than the lattice has nodes, it,
   `levelset.signed_distance_level_set` and the calls over it (`offset_mesh`,
