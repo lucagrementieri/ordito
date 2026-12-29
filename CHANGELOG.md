@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `grouping.unique_1d` returns one zero and one `NaN`, last, for floating-point values that hold
+  both signs of zero or several kinds of `NaN`, as `numpy.unique` does; it returned one entry for
+  each bit pattern. On `float32` and `float64` values it takes a seventh to nine tenths of the time
+  from a million values, on both devices.
 - `equality.triangles_allclose` takes a tenth to a half of the time on a CUDA device,
   `equality.points_allclose` an eighth to three fifths and `equality.meshes_allclose` a fifth to six
   tenths; on the CPU a fifth to nine tenths. The answers are unchanged.
@@ -78,7 +82,7 @@ from the one matching its tag — so prose sections do not belong between them.
   `interpolation.interpolate_from_points` within a radius.
 - `points.plane_outlier_mask` takes a seventh to four fifths of the time on a CUDA device. A point
   at the threshold may be flagged otherwise than before, by rounding.
-- `neighbors.query_nearest` takes a third to nine tenths of the time on a CUDA device for more than
+- `neighbors.query_nearest` takes a seventh to nine tenths of the time on a CUDA device for more than
   a dozen neighbours of tens of thousands of points, least for the most neighbours, with the same
   distances; so do the point-cloud functions over such a table (`points.point_covariances`,
   `points.point_frames`, `points.local_triangulation`, `reconstruction.triangulate_point_cloud`).

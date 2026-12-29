@@ -3457,9 +3457,7 @@ def bitcast_to_int(
     reinterpreted as ``wp.int32``; wider dtypes (``wp.int64``, ``wp.uint64``, ``wp.float64``) as
     ``wp.int64``. Narrower-than-32-bit floating point values are first upcast to ``wp.float32``
     (a numeric cast, not a bit reinterpretation) so every dtype narrower than 32 bits shares one
-    ``wp.int32`` key space. Used by the hashing/uniqueness machinery
-    ([`unique_1d`][ordito.grouping.unique_1d]) to give arbitrary scalar dtypes a common sortable,
-    hashable integer key.
+    ``wp.int32`` key space: an integer key for equality or hashing whatever the scalar dtype.
 
     Parameters
     ----------

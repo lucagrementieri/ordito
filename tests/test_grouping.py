@@ -128,8 +128,7 @@ def test_unique_1d(device: str, dtype: type, data_list: list[float]) -> None:
     """
     Class A against ``numpy.unique``: values alone, then with the inverse and the counts.
 
-    One arm per dtype the radix sort takes, the ``float32`` arm being the one that keeps the hash
-    table rather than the sort.
+    One arm per dtype family the radix sort takes as it is.
     """
     data_np = np.array(data_list, dtype=wp.dtype_to_numpy(dtype))
     unique_np, inverse_np, counts_np = np.unique(data_np, return_inverse=True, return_counts=True)
@@ -144,25 +143,27 @@ def test_unique_1d(device: str, dtype: type, data_list: list[float]) -> None:
     assert np.array_equal(counts_wp.numpy(), counts_np)
 
 
-def test_unique_1d_inverse_float_with_nan(device: str):
+@pytest.mark.parametrize("dtype", [wp.float32, wp.float64, wp.float16], ids=lambda d: d.__name__)
+def test_unique_1d_equal_floats_of_different_bits(device: str, dtype: type) -> None:
     """
-    Class A against ``numpy.unique``.
+    Class A against ``numpy.unique`` on values that are one value under several bit patterns.
 
-    Regression: the inverse used a ``side="right"`` binary search, which ``NaN`` poisons --
-    every comparison against the sorted array's ``NaN`` tail is false, so the search walked into
-    it and reported the last slot for every *finite* value
-    (measured ``[2, 0, 2, 2, 0]`` against numpy's ``[1, 0, 1, 2, 0]``). Non-vacuous by
-    construction: the two asserts below pin that the finite values do not collapse onto one slot
-    and that ``NaN`` still gets its own.
+    Both signs of zero are one value and so is every ``NaN``, whatever its sign bit, which NumPy
+    puts last. Regression: they came out as two zeros and two ``NaN``, one of them first.
     """
-    data_np = np.array([3.5, 1.25, 3.5, np.nan, 1.25, np.nan], dtype=np.float32)
-    unique_np, inverse_np = np.unique(data_np, return_inverse=True)
-    assert np.unique(inverse_np).size == 3
+    values = [3.5, 1.25, -0.0, np.nan, 1.25, 0.0, -np.nan, -np.inf, -2.0, np.inf, 0.0, 3.5]
+    data_np = np.array(values, dtype=wp.dtype_to_numpy(dtype))
+    assert np.unique(np.signbit(data_np[np.isnan(data_np)])).size == 2
+    unique_np, inverse_np, counts_np = np.unique(data_np, return_inverse=True, return_counts=True)
+    assert unique_np.size == 7
 
-    data_wp = wp.array(data_np, dtype=wp.float32, device=device)
-    unique_wp, inverse_wp = od.grouping.unique_1d(data_wp, return_inverse=True)
+    data_wp = wp.array(data_np, dtype=dtype, device=device)
+    unique_wp, inverse_wp, counts_wp = od.grouping.unique_1d(
+        data_wp, return_inverse=True, return_counts=True
+    )
     assert np.array_equal(unique_wp.numpy(), unique_np, equal_nan=True)
     assert np.array_equal(inverse_wp.numpy(), inverse_np.ravel())
+    assert np.array_equal(counts_wp.numpy(), counts_np)
 
 
 @pytest.mark.parametrize("dtype", [wp.int32, wp.uint64])
@@ -192,13 +193,12 @@ def test_unique_1d_max_value(device: str, dtype: type) -> None:
 @pytest.mark.parametrize(
     "dtype", [wp.int16, wp.uint8, wp.float16, wp.float64], ids=lambda d: d.__name__
 )
-def test_unique_1d_hash_dtypes_match_numpy(device: str, dtype: type) -> None:
+def test_unique_1d_narrow_dtypes_match_numpy(device: str, dtype: type) -> None:
     """
-    Class A against ``numpy.unique``, on the hash-table branch's two key conversions.
+    Class A against ``numpy.unique``, on the dtypes Warp's sort does not take and ``float64``.
 
-    ``float64`` is read as ``int64`` keys through a zero-copy view; the sub-32-bit dtypes are
-    bit-converted into ``int32`` keys, sorted in a widened dtype and narrowed back, which is where
-    a sign or width slip would misorder negatives or corrupt the returned values. The empty input
+    A dtype narrower than 32 bits is sorted in a widened one and narrowed back, which is where a
+    sign or width slip would misorder negatives or corrupt the returned values. The empty input
     returns empty arrays of the input dtype.
     """
     dtype_np = wp.dtype_to_numpy(dtype)

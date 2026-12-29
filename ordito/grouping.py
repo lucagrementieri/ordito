@@ -10,9 +10,8 @@ import warp as wp
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import checked_index_bound, index_extrema, read_scalar, scan_count
-from ordito.array import bitcast_from_int, bitcast_to_int, copyto, gather, sort_pair_indices
+from ordito.array import astype, copyto, gather, sort_pair_indices
 from ordito.constants import INDEX_RADIX_PAIR
-from ordito.kernels import array as kernel_array
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import reduce as kernel_reduce
 
@@ -245,8 +244,8 @@ def unique_1d(
     """
     Find sorted unique elements of a 1D Warp array (``numpy.unique`` subset).
 
-    Uses an open-addressing hash table: O(n) inserts plus an O(n_unique log n_unique) sort of only
-    the unique values.
+    One radix sort of the values, whose runs of equal ones are the unique values, the inverse and
+    the counts.
 
     ``return_inverse`` maps each input position to the index of its value in the sorted unique
     output.
@@ -272,8 +271,8 @@ def unique_1d(
         ``(n_unique,)`` sorted unique values (same ``dtype`` and ``device`` as ``data``).
     inverse : wp.array[wp.int32], optional
         ``(n,)``, present if ``return_inverse=True``. ``inverse[i]`` indexes ``unique`` such
-        that conceptually ``unique[inverse[i]] == data[i]`` (float ``NaN`` matches
-        NumPy: all ``NaN`` values share one slot).
+        that conceptually ``unique[inverse[i]] == data[i]`` (as in NumPy, all ``NaN`` values
+        share one slot, the last, and ``-0.0`` shares that of ``0.0``).
     counts : wp.array[wp.int32], optional
         ``(n_unique,)``, present if ``return_counts=True``. Number of occurrences per ``unique``
         row.
@@ -324,40 +323,25 @@ def unique_1d(
     if n > (1 << 30):
         raise ValueError(f"unique_1d requires length <= 2**30, got length {n}")
 
-    if data.dtype in _SORTED_UNIQUE_DTYPES:
-        unique, inverse, counts = _unique_sorted(data, n, return_inverse, return_counts, end_bit)
-        return _pack_unique_result(unique, inverse=inverse, counts=counts)
-    mask = wp.int32(kernel_grouping.hash_table_mask(n))
-
-    # ``_unique_hash`` only ever *reads* the integer key array, so when the input already is one of
-    # the two key dtypes the bit reinterpretation is the identity and the buffer can be shared --
-    # skipping a full-length copy and its allocation. A four- or eight-byte dtype (the ``uint64``
-    # row keys every ``edges_unique`` call packs, ``float32``, ...) is the same bits under another
-    # name, so it is shared too, through a zero-copy ``view``: ``bitcast_to_int`` would produce
-    # byte-identical keys in a fresh buffer. Only a narrower dtype needs the real conversion.
-    key_bytes = wp.types.type_size_in_bytes(data.dtype)
-    if data.dtype in (wp.int32, wp.int64):
-        data_int = data
-    elif key_bytes in (4, 8):
-        data_int = data.view(wp.int32 if key_bytes == 4 else wp.int64)
-    else:
-        data_int = bitcast_to_int(cast("wp.array[Any]", data), n)
-    return _unique_hash(data, data_int, data.dtype, n, mask, return_inverse, return_counts, end_bit)
+    dtype = data.dtype
+    sort_dtype = cast("type[Any]", odt.sortable_dtype(dtype))
+    keys = data if dtype == sort_dtype else astype(cast("wp.array[Any]", data), sort_dtype)
+    unique, inverse, counts = _unique_sorted(keys, n, return_inverse, return_counts, end_bit)
+    if dtype != sort_dtype:
+        # A dtype narrower than 32 bits was widened to be sortable; narrow it back.
+        unique = astype(unique, dtype)
+    return _pack_unique_result(unique, inverse=inverse, counts=counts)
 
 
-# The dtypes ``unique_1d`` deduplicates by one radix sort of the values: every integer type Warp's
-# sort orders directly. Equal values are one run of the sort, so marking each run's first position,
-# scanning the marks and one emit give the sorted unique values, the inverse and the counts. The
-# hash table the other dtypes take has ``~2 n`` slots updated by random atomics where the sort
-# streams, and its probes serialize on a hot slot when few values repeat many times.
-_SORTED_UNIQUE_DTYPES = (wp.int32, wp.int64, wp.uint32, wp.uint64)
+# The integer whose equality is a canonical floating-point key's (``float_keys_and_identity``).
+_FLOAT_KEY_BITS = {wp.float32: wp.int32, wp.float64: wp.int64}
 
 
 def _unique_sorted(
     data: wp.array[Any], n: int, return_inverse: bool, return_counts: bool, end_bit: int | None
 ) -> tuple[wp.array[Any], wp.array[wp.int32] | None, wp.array[wp.int32] | None]:
     """
-    [`unique_1d`][ordito.grouping.unique_1d] by one radix sort of an integer ``data``.
+    [`unique_1d`][ordito.grouping.unique_1d] by one radix sort of ``data``.
 
     Returns ``(unique, inverse, counts)``, each optional one ``None`` unless asked for. The keys and
     the identity payload are written into the leading halves of the sort's double-width buffers,
@@ -366,9 +350,12 @@ def _unique_sorted(
     device = data.device
     dtype = data.dtype
     keys, order = _launch.sort_buffers(n, dtype, device)
-    _launch.launch(
-        kernel_grouping.KEYS_AND_IDENTITY[dtype], dim=n, inputs=[data, keys, order], device=device
+    copies = (
+        kernel_grouping.FLOAT_KEYS_AND_IDENTITY
+        if dtype in _FLOAT_KEY_BITS
+        else kernel_grouping.KEYS_AND_IDENTITY
     )
+    _launch.launch(copies[dtype], dim=n, inputs=[data, keys, order], device=device)
     unique, inverse, counts, _first = _unique_sorted_runs(
         keys, order, n, True, return_inverse, return_counts, False, end_bit
     )
@@ -376,114 +363,14 @@ def _unique_sorted(
     return unique, inverse, counts
 
 
-def _unique_hash(
-    data: wp.array[Any],
-    data_int: wp.array[Any],
-    original_dtype: type[Any],
-    n: int,
-    mask: wp.int32,
-    return_inverse: bool,
-    return_counts: bool,
-    end_bit: int | None,
-) -> (
-    wp.array[Any]
-    | tuple[wp.array[Any], wp.array[wp.int32]]
-    | tuple[wp.array[Any], wp.array[wp.int32], wp.array[wp.int32]]
-):
-    key_dtype = data_int.dtype
-    device = data_int.device
-
-    # Phase 1: parallel insert into the open-addressing hash table.
-    slot_key, slot_counts, occupied = _hash_insert(data_int, n, mask, stamp_occupied=True)
-    assert occupied is not None
-    cap = slot_key.size
-
-    # Phase 2: prefix-scan the occupancy in place to get compact positions -- nothing reads the
-    # flags afterwards except the compaction, which recovers each one as a step of the scan.
-    # An inclusive scan of 0/1 flags ends at the number set, so one 4-byte tail read sizes the
-    # output where ``reduce.max`` would scan all ``cap`` (~2n) slots. The same idiom as
-    # ``array.flatnonzero`` and ``array.counts_to_offsets``.
-    n_unique = scan_count(occupied)
-
-    # Phase 3: compact the unique keys and their occurrence counts in one pass over the table.
-    #
-    # Both are allocated at the *sort's* double width and the kernel writes their leading halves,
-    # so the radix sort below can ping-pong in these same buffers. Sizing the keys to ``n_unique``
-    # and widening afterwards means ``bitcast_from_int`` allocates the double-width buffer and
-    # copies the keys into it -- an allocation and a full copy, to move bytes that could have been
-    # written here in the first place. The counts are the sort's payload, so they come out in unique
-    # order with no identity permutation to sort and gather by. Separate allocations, not one cut
-    # in two: the sorted prefix of each is handed back as a view, which would hold the other alive.
-    sort_dtype = cast("type[Any]", odt.sortable_dtype(original_dtype))
-    keys_compact = _launch.empty(2 * n_unique, dtype=key_dtype, device=device)
-    counts_buf = _launch.empty(2 * n_unique, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_grouping.COMPACT_FROM_TABLE[key_dtype],
-        dim=cap,
-        inputs=[slot_key, slot_counts, occupied, keys_compact, counts_buf],
-        device=device,
-    )
-
-    # Phase 4: sort only the n_unique keys (typically n_unique << n), in a dtype that orders them
-    # the way the caller's dtype does rather than by their reinterpreted bit pattern. Reading the
-    # keys under that dtype is a reinterpreting *view* whenever it is the same width as the integer
-    # they were compacted as -- which every key dtype this package packs takes -- and a real
-    # widening copy only for a caller whose dtype is too narrow for Warp to sort at all.
-    keys_buf = (
-        keys_compact.view(sort_dtype)
-        if wp.types.type_size_in_bytes(sort_dtype) == wp.types.type_size_in_bytes(key_dtype)
-        else bitcast_from_int(keys_compact, sort_dtype, count=2 * n_unique)
-    )
-    _launch.radix_sort_pairs(keys_buf, counts_buf, count=n_unique, end_bit=end_bit)
-
-    if sort_dtype == original_dtype:
-        # The sorted prefix of the sort's own scratch, handed back as a view rather than copied out:
-        # nothing else holds that buffer, so the view is the answer's sole owner, and a copy would
-        # be an allocation and a full pass to move bytes already where the caller wants them.
-        unique_values = _launch.view(keys_buf, 0, n_unique)
-    else:
-        # A dtype narrower than 32 bits was widened to be sortable; narrow it back.
-        unique_values = bitcast_from_int(
-            bitcast_to_int(keys_buf, n_unique), original_dtype, count=n_unique
-        )
-
-    # The sorted counts, as the keys: a prefix view of the payload the sort carried them in.
-    unique_counts = _launch.view(counts_buf, 0, n_unique) if return_counts else None
-
-    unique_inverse = None
-    if return_inverse:
-        if sort_dtype == original_dtype:
-            # ``unique_values`` is already this exact buffer -- the same ``keys_buf`` prefix, under
-            # the caller's dtype, which the sort dtype *is* on this branch. The common key dtypes
-            # here (the ``uint64`` edge and row keys every ``edges_unique`` call packs) all take it.
-            sorted_dense = unique_values
-        else:
-            sorted_dense = _launch.empty(n_unique, dtype=sort_dtype, device=device)
-            _launch.copy(sorted_dense, keys_buf, count=n_unique)
-        # The binary search has to probe in the same space the keys were sorted in.
-        data_sorted_space = (
-            data if data.dtype == sort_dtype else bitcast_from_int(data_int, sort_dtype, count=n)
-        )
-        unique_inverse = _launch.empty(n, dtype=wp.int32, device=device)
-        _launch.launch(
-            kernel_array.MAP_SORTED_INVERSE[data_sorted_space.dtype],
-            dim=n,
-            inputs=[data_sorted_space, sorted_dense, unique_inverse],
-            device=device,
-        )
-
-    return _pack_unique_result(unique_values, inverse=unique_inverse, counts=unique_counts)
-
-
 def hashed_occurrence_counts(keys: wp.array[wp.uint64] | wp.array[wp.int64]) -> wp.array[wp.int32]:
     """
     Occurrence count of every distinct 64-bit key, in no particular order.
 
-    The counting half of [`unique_1d`][ordito.grouping.unique_1d]'s hash table, handed back as
-    the table itself: one slot per table entry, holding how many keys landed in it, and zero for
-    an empty slot. That answers any question about the *multiset* of counts -- is every key
-    present exactly twice -- without the compaction, the sort and the host read of the distinct
-    count that sizing them needs.
+    The counts of an open-addressing hash table, handed back as the table itself: one slot per
+    table entry, holding how many keys landed in it, and zero for an empty slot. That
+    answers any question about the *multiset* of counts -- is every key present exactly twice --
+    without the sort and the host read of the distinct count that listing them needs.
 
     Parameters
     ----------
@@ -516,41 +403,18 @@ def hashed_occurrence_counts(keys: wp.array[wp.uint64] | wp.array[wp.int64]) -> 
     ```
     """
     n = keys.size
-    mask = wp.int32(kernel_grouping.hash_table_mask(n))
-    return _hash_insert(keys.view(wp.int64), n, mask, stamp_occupied=False)[1]
-
-
-def _hash_insert(
-    keys: wp.array[wp.int32] | wp.array[wp.int64], n: int, mask: wp.int32, *, stamp_occupied: bool
-) -> tuple[wp.array[Any], wp.array[wp.int32], wp.array[wp.int32] | None]:
-    """
-    Insert ``n`` keys into a fresh table; return its ``(slot_key, slot_counts, occupied)``.
-
-    One slot past the ``mask + 1`` table is reserved for the single key that collides with the
-    empty-slot sentinel; see the comment on ``kernel_grouping.hash_insert``. ``occupied`` is stamped
-    by the insert itself rather than derived from ``slot_counts`` in a second pass, so it is
-    zero-filled rather than ``wp.empty``. With ``stamp_occupied`` the three tables are cut from one
-    zero-filled allocation, all three dying inside the caller; without it ``occupied`` is ``None``
-    (a null descriptor at the launch, never written), and ``slot_counts`` takes an allocation of
-    its own, since it is the caller's answer and a view would hold the key table alive with it.
-    """
-    cap = int(mask) + 2
-    device = keys.device
-    if stamp_occupied:
-        slot_key, slot_counts, occupied = _launch.carve_typed(
-            ((keys.dtype, cap), (wp.int32, cap), (wp.int32, cap)), device, zeroed=True
-        )
-    else:
-        slot_key = _launch.zeros(cap, dtype=keys.dtype, device=device)
-        slot_counts = _launch.zeros(cap, dtype=wp.int32, device=device)
-        occupied = None
+    mask = kernel_grouping.hash_table_mask(n)
+    # One slot past the table is the one key's that collides with the empty-slot sentinel; see
+    # ``hash_insert``. The counts are the caller's, so the keys' table is an allocation of its own.
+    slot_key = _launch.zeros(mask + 2, dtype=wp.int64, device=keys.device)
+    slot_counts = _launch.zeros(mask + 2, dtype=wp.int32, device=keys.device)
     _launch.launch(
-        kernel_grouping.HASH_INSERT[keys.dtype],
+        kernel_grouping.HASH_INSERT[wp.int64],
         dim=n,
-        inputs=[keys, slot_key, slot_counts, mask, occupied],
-        device=device,
+        inputs=[keys.view(wp.int64), slot_key, slot_counts, wp.int32(mask)],
+        device=keys.device,
     )
-    return slot_key, slot_counts, occupied
+    return slot_counts
 
 
 @overload
@@ -626,9 +490,8 @@ def unique_rows(
     """
     Find unique rows of a 2D Warp array (``numpy.unique`` along axis 0).
 
-    Each row is hashed with [`hash_rows`][ordito.grouping.hash_rows], then deduplicated via the
-    same open-addressing hash table as [`unique_1d`][ordito.grouping.unique_1d]. Unique rows are
-    returned in
+    Each row is hashed with [`hash_rows`][ordito.grouping.hash_rows], then deduplicated by one
+    radix sort as in [`unique_1d`][ordito.grouping.unique_1d]. Unique rows are returned in
     sorted hash-key order; the representative row for each key is the first input
     row in that equivalence class.
 
@@ -895,6 +758,11 @@ def _unique_sorted_runs(
     dtype = keys.dtype
     ranks, n_unique = _sorted_run_ranks(keys, order, n, end_bit)
     unique_values = _launch.empty(n_unique, dtype=dtype, device=device) if return_values else None
+    unique_keys = unique_values
+    if dtype in _FLOAT_KEY_BITS:
+        dtype = _FLOAT_KEY_BITS[dtype]
+        keys = keys.view(dtype)
+        unique_keys = None if unique_values is None else unique_values.view(dtype)
     inverse = _launch.empty(n, dtype=wp.int32, device=device) if return_inverse else None
     first = _launch.empty(n_unique, dtype=wp.int32, device=device) if return_first else None
     # Each run's first position stores its length in the emit pass itself, so the counts take no
@@ -903,7 +771,7 @@ def _unique_sorted_runs(
     _launch.launch(
         kernel_grouping.EMIT_SORTED_UNIQUE[dtype],
         dim=n,
-        inputs=[keys, order, ranks, unique_values, inverse, None, counts, first],
+        inputs=[keys, order, ranks, unique_keys, inverse, None, counts, first],
         device=device,
     )
     return unique_values, inverse, counts, first
@@ -921,6 +789,8 @@ def _sorted_run_ranks(
     """
     _launch.radix_sort_pairs(keys, order, count=n, end_bit=end_bit)
     ranks = _launch.view(order, n, 2 * n)
+    if keys.dtype in _FLOAT_KEY_BITS:
+        keys = keys.view(_FLOAT_KEY_BITS[keys.dtype])
     _launch.launch(
         kernel_grouping.MARK_SORTED_RUN_STARTS[keys.dtype],
         dim=n,

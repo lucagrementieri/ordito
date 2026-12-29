@@ -5551,9 +5551,8 @@ def mark_unique_edge_start_at(
 def mark_unique_edge_starts(
     sorted_keys: wp.array[wp.uint64], state: wp.array[wp.int32], out_starts: wp.array[wp.int32]
 ) -> None:
-    # Flag the first position of every run of equal keys among the live corners -- what
-    # ``grouping.unique_1d`` answers with a hash table, over sorted keys instead, and emitting
-    # ``int32`` so the scan that follows needs no cast. See ``mark_edge_pair_starts`` above for the
+    # Flag the first position of every run of equal keys among the live corners -- ``int32``
+    # flags, so the scan that follows needs no cast. See ``mark_edge_pair_starts`` above for the
     # one condition the two differ by.
     #
     # Not folded into the scan's chunk kernel (``scan_chunks_exclusive``) although the flags are an

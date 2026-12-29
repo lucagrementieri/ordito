@@ -3790,9 +3790,8 @@ class _DecimationBuffers:
         Group the live face corners into unique edges and build the pass's adjacency, readback-free.
 
         The same edges as [`_edge_incidence`][ordito.remesh._edge_incidence] -- and in the same
-        ascending-key order, which the lock keys depend on -- from one radix sort instead of
-        ``edges_unique``'s hash table, a compaction scan and a second sort; plus, from the same
-        launches, the per-vertex feature counts, the vertex-vertex and vertex-face CSRs and the
+        ascending-key order, which the lock keys depend on -- from one radix sort; plus, from the
+        same launches, the per-vertex feature counts, the vertex-vertex and vertex-face CSRs and the
         vertex quadrics, into the shared offset table ``_adjacency_offsets``, whose first
         ``n_vertices + 2`` entries index the vertex-vertex rows and whose remainder,
         ``face_offsets``, indexes the vertex-face rows.

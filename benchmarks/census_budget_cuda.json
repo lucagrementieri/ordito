@@ -2467,7 +2467,6 @@
   "counts": {
    "launch": 3,
    "alloc": 4,
-   "memset": 1,
    "d2h": 1,
    "scan": 1,
    "sort": 1

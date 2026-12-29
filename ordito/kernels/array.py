@@ -1126,46 +1126,6 @@ def binary_search_sorted_contains(values: wp.array[wp.Scalar], value: wp.Scalar)
     return index < n and values[index] == value
 
 
-@wp.kernel
-def map_sorted_inverse(
-    data: wp.array[wp.Scalar], sorted_unique: wp.array[wp.Scalar], out_inverse: wp.array[wp.int32]
-) -> None:
-    # ``numpy.unique(return_inverse=True)``: each element's position in the sorted unique output,
-    # which is ``searchsorted(sorted_unique, x, side="left")``. Every key searched for came out of
-    # that same unique set, so on an ordered dtype the left search lands on the exact slot and the
-    # equality below always holds.
-    #
-    # **The two lines that are not cosmetic are the ``side="left"`` search and the equality, and
-    # both are the ``NaN`` case.** Warp's float radix sort puts ``NaN`` last and every comparison
-    # against it is false, so a binary search whose midpoint lands in that tail is steered by a
-    # predicate that never fires. ``side="right"`` is steered *into* the tail and reports the last
-    # slot for every finite value -- a silent wrong answer on ``grouping.unique_1d``'s documented
-    # float path. ``side="left"`` is steered *away* from it and is correct for every finite value;
-    # what it then gets wrong is ``NaN`` itself, which lands at slot 0 -- and that is exactly what
-    # the equality catches, ``NaN`` comparing unequal to everything including itself, since the only
-    # slot a ``NaN`` can belong to is the last one.
-    i = wp.int32(wp.tid())
-    value = data[i]
-    n = wp.int32(sorted_unique.shape[0])
-    index = binary_search_index_left(sorted_unique, value)
-    if index >= n or sorted_unique[index] != value:
-        index = n - 1
-    out_inverse[i] = index
-
-
-# --- Sparse assembly: sorted keys to CSR ---------------------------------------------------
-#
-# ``warp.sparse.bsr_from_triplets`` sorts every triplet on a full-width key and allocates scratch
-# several times the matrix, which on a large mesh made the build most of an operator's cost. The
-# tree builds its CSR matrices from *keys* instead: a producer writes one ``uint64`` per entry
-# (``csr_key``: ``row * n_cols + col``, or the sentinel ``n_rows * n_cols`` for a slot that holds
-# nothing), ``radix_sort_pairs`` orders only the bits ``n_rows * n_cols`` needs, and the three
-# kernels below turn the sorted runs into ``offsets`` / ``columns`` plus each entry's first sorted
-# position, from which a caller-specific kernel forms the entry's value out of its contributors in
-# sorted -- that is, stable, producer -- order. A mesh operator writes its keys straight from the
-# faces, so no ``(row, col, value)`` arrays exist at all.
-
-
 @wp.func
 def csr_key(row: wp.int32, col: wp.int32, n_rows: wp.int32, n_cols: wp.int32) -> wp.uint64:
     """Row-major sort key of entry ``(row, col)``; the sentinel ``n_rows * n_cols`` if outside."""
@@ -1814,11 +1774,7 @@ _CSR_VALUE_DTYPES = (wp.float32, wp.float64, wp.int32, wp.mat22d)
 # ``isin_lookup_sorted``'s only caller is ``array.isin``, which raises on a non-integer dtype, so
 # its key surface stops at the integers.
 _KEY_DTYPES = (wp.int32, wp.int64, wp.uint32, wp.uint64)
-# ``map_sorted_inverse`` reaches further: its sole caller
-# ``grouping.unique_1d(return_inverse=True)`` launches it in ``odt.sortable_dtype(data.dtype)``, and
-# ``unique_1d`` accepts *any* scalar dtype -- its own docstring documents the float ``NaN`` slot
-# semantics for exactly this path. So the float rows are reachable public API, and omitting them
-# rebuilds this widely imported module on the first float call.
+# Every key dtype Warp's radix sort orders directly.
 _SORT_KEY_DTYPES = (*_KEY_DTYPES, wp.float32, wp.float64)
 
 
@@ -2196,7 +2152,6 @@ KEYS_AND_IDENTITY: OverloadTable
 ISIN_MARK_TABLE: OverloadTable
 ISIN_LOOKUP_MASK: OverloadTable
 ISIN_LOOKUP_SORTED: OverloadTable
-MAP_SORTED_INVERSE: OverloadTable
 SORT_ROWS_INSERTION: OverloadTable
 COO_KEYS_NONZERO: OverloadTable
 CSR_NONZERO_RUN_FLAGS: OverloadTable
@@ -2207,12 +2162,7 @@ CSR_FROM_COO_KEYS_SERIAL: OverloadTable
 def _register_overloads() -> None:
     """Instantiate every concrete overload of this module's generic kernels."""
     global ARANGE, ARANGE_AFFINE, ARANGE_REPEAT, SORT_PAIR_INDICES, KEYS_AND_IDENTITY
-    global \
-        ISIN_MARK_TABLE, \
-        ISIN_LOOKUP_MASK, \
-        ISIN_LOOKUP_SORTED, \
-        MAP_SORTED_INVERSE, \
-        SORT_ROWS_INSERTION
+    global ISIN_MARK_TABLE, ISIN_LOOKUP_MASK, ISIN_LOOKUP_SORTED, SORT_ROWS_INSERTION
     global COO_KEYS_NONZERO, CSR_NONZERO_RUN_FLAGS, CSR_FROM_FLAGGED_RUNS, CSR_FROM_COO_KEYS_SERIAL
     ARANGE = OverloadTable(arange, {d: [wp.array[d]] for d in _INDEX_DTYPES})
     ARANGE_AFFINE = OverloadTable(arange_affine, {d: [d, d, wp.array[d]] for d in _INDEX_DTYPES})
@@ -2235,10 +2185,6 @@ def _register_overloads() -> None:
     )
     ISIN_LOOKUP_SORTED = OverloadTable(
         isin_lookup_sorted, {d: [wp.array[d], wp.array[d], wp.array[wp.bool]] for d in _KEY_DTYPES}
-    )
-    MAP_SORTED_INVERSE = OverloadTable(
-        map_sorted_inverse,
-        {d: [wp.array[d], wp.array[d], wp.array[wp.int32]] for d in _SORT_KEY_DTYPES},
     )
     # ``sort_rows_insertion`` sorts a rank-2 table in place. Its only caller is ``array.sort_rows``,
     # so the set is that wrapper's annotation, ``Array2dInt32 | Array2dFloat32``. A ``wp.float64``

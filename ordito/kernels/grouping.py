@@ -120,12 +120,12 @@ def hash_slot(key: wp.Int, mask: wp.int32) -> wp.int32:
     # magnitude end to end on ``unique_rows``. A *random* cloud is flat either way, which is the
     # point: the fold costs nothing and only the structured key families were paying.
     #
-    # Probe count only -- no caller depends on the mapping: ``_unique_hash`` sorts the compacted
-    # keys afterwards, ``bfs_visited_insert`` uses the table as a set, and ``remesh``'s claim locks
-    # re-read the slot they wrote. A hash that mixes the high bits cannot also be a bijection on
-    # the low ones, so this gives up the old form's accidental collision-free behaviour on *dense
-    # consecutive* keys to stop degrading on every other family -- and that advantage was already
-    # gone once the ids were merely strided.
+    # Probe count only -- no caller depends on the mapping: ``hashed_occurrence_counts`` leaves its
+    # slots' order unspecified, ``bfs_visited_insert`` uses the table as a set, and ``remesh``'s
+    # claim locks re-read the slot they wrote. A hash that mixes the high bits cannot also be a
+    # bijection on the low ones, so this gives up the old form's accidental collision-free behaviour
+    # on *dense consecutive* keys to stop degrading on every other family -- and that advantage was
+    # already gone once the ids were merely strided.
     h = h ^ (h >> HASH_FOLD_SHIFT)
     return wp.int32(h & wp.uint64(mask))
 
@@ -407,56 +407,36 @@ def hash_insert(
     slot_key: wp.array[wp.Int],
     slot_counts: wp.array[wp.int32],
     mask: wp.int32,
-    out_occupied: wp.array[wp.int32],
 ) -> None:
     # `encode_key` reserves 0 as the empty-slot sentinel, so exactly one key -- the one that encodes
     # to 0, i.e. -1 -- can never be published in the table: its CAS would look like an untouched
     # slot. Since no bijection on the full integer range can avoid mapping *something* onto the
-    # sentinel, that key gets a dedicated slot one past the end of the table instead. Callers must
-    # therefore allocate `mask + 2` slots, and occupancy is stamped here rather than read back off
-    # `slot_key`, whose reserved slot keeps an untouched 0 and would otherwise look empty --
-    # `decode_key` turns that 0 straight back into -1, so compaction needs no special case either.
-    #
-    # `out_occupied` is a zero-filled 0/1 array, the dtype `wp.utils.array_scan` wants, so the scan
-    # of it gives the compaction's write positions directly. Every thread landing in a slot stores
-    # the same 1, which is why the unsynchronized store is benign; writing it here rather than in a
-    # second pass over the whole `mask + 2` table saves that pass, which is a real share of
-    # ``unique_1d`` since the table is several times the input. A caller that reads only the counts
-    # (``grouping.hashed_occurrence_counts``) passes a null descriptor and pays neither the table
-    # nor its scattered stores.
+    # sentinel, that key gets a dedicated slot one past the end of the table instead, so the table
+    # holds `mask + 2` slots.
     i = wp.int32(wp.tid())
     key = data[i]
     slot = mask + 1
     if encode_key(key) != empty_key(key):
         slot = hash_find_or_insert(key, slot_key, mask)
     wp.atomic_add(slot_counts, slot, wp.int32(1))
-    if out_occupied.shape[0] > 0:
-        out_occupied[slot] = wp.int32(1)
 
 
 @wp.kernel
-def compact_from_table(
-    slot_key: wp.array[wp.Int],
-    slot_counts: wp.array[wp.int32],
-    occupied_scan: wp.array[wp.int32],
-    out_keys: wp.array[wp.Int],
-    out_counts: wp.array[wp.int32],
+def float_keys_and_identity(
+    data: wp.array[wp.Float], out_keys: wp.array[wp.Float], out_order: wp.array[wp.int32]
 ) -> None:
-    # ``occupied_scan`` is ``hash_insert``'s 0/1 occupancy, scanned *in place* and inclusively, so
-    # a slot is occupied exactly where the scan steps and its compact position is the exclusive
-    # value (``array.scanned_count``) -- no second table-sized buffer for the scan, and the scan's
-    # last element reads ``n_unique`` outright.
-    #
-    # ``out_counts`` is the payload the radix sort pairs with the keys: the stable sort carries each
-    # key's count to its sorted position, so the counts come out in unique order with no identity
-    # permutation to sort and no gather by it afterwards. Only the leading ``n_unique`` entries of
-    # either buffer are written; the rest is the sort's double-buffer scratch, which it fills
-    # before reading.
-    h = wp.int32(wp.tid())
-    pos, occupied = kernel_array.scanned_count(occupied_scan, h)
-    if occupied != 0:
-        out_keys[pos] = decode_key(slot_key[h])
-        out_counts[pos] = slot_counts[h]
+    # ``array.keys_and_identity`` for floating-point values, with one bit pattern for each value
+    # ``numpy.unique`` tells apart: a negative zero is written as zero and every NaN as one NaN, so
+    # equal keys are equal bits and the runs of the sorted keys can be read as integers. The sort
+    # puts that NaN last.
+    i = wp.int32(wp.tid())
+    value = data[i]
+    if value == type(value)(0.0):
+        value = type(value)(0.0)
+    if wp.isnan(value):
+        value = wp.abs(type(value)(wp.nan))  # the literal's sign bit differs between the devices
+    out_keys[i] = value
+    out_order[i] = i
 
 
 @wp.kernel
@@ -730,13 +710,11 @@ def round_pack_vec3(
 # These take the caller's *key* dtype, and the two sets differ because the two call paths do.
 # ``mark_group_starts`` is reached from ``grouping.group``, which widens through
 # ``odt.sortable_dtype`` and is handed ``wp.uint64`` row hashes by ``hash_indices_rows`` -- so it
-# needs the full unsigned surface ``ordito.array``'s search kernels see. The open-addressing pair
-# does not: their only caller is ``grouping._unique_hash``, whose ``data_int`` parameter is typed
-# ``wp.array[wp.int32] | wp.array[wp.int64]`` because ``array.bitcast_to_int`` reinterprets every
-# key into one *signed* space before the table sees it. The unsigned rows were unreachable, and
-# the rule is to register what the wrapper's dispatch can reach.
+# needs the full unsigned surface ``ordito.array``'s search kernels see. The open-addressing
+# insert does not: its only caller, ``grouping.hashed_occurrence_counts``, reads its keys as
+# ``int64``.
 _KEY_DTYPES = (wp.int32, wp.int64, wp.uint32, wp.uint64)
-_TABLE_DTYPES = (wp.int32, wp.int64)
+_TABLE_DTYPES = (wp.int64,)
 
 
 # The concrete handles keyed by the caller's key dtype -- see
@@ -744,8 +722,8 @@ _TABLE_DTYPES = (wp.int32, wp.int64)
 # this module's own consumers, since each of them issues two or three generic launches.
 MARK_GROUP_STARTS: OverloadTable
 HASH_INSERT: OverloadTable
-COMPACT_FROM_TABLE: OverloadTable
 KEYS_AND_IDENTITY: OverloadTable
+FLOAT_KEYS_AND_IDENTITY: OverloadTable
 MARK_SORTED_RUN_STARTS: OverloadTable
 EMIT_SORTED_UNIQUE: OverloadTable
 EMIT_SORTED_UNIQUE_ROWS: OverloadTable
@@ -757,36 +735,24 @@ ROW_VECTOR_DTYPES = {2: wp.vec2i, 3: wp.vec3i, 4: wp.vec4i}
 
 def _register_overloads() -> None:
     """Instantiate every concrete overload of this module's generic kernels."""
-    global MARK_GROUP_STARTS, HASH_INSERT, COMPACT_FROM_TABLE
-    global KEYS_AND_IDENTITY, MARK_SORTED_RUN_STARTS, EMIT_SORTED_UNIQUE, EMIT_SORTED_UNIQUE_ROWS
+    global MARK_GROUP_STARTS, HASH_INSERT
+    global KEYS_AND_IDENTITY, FLOAT_KEYS_AND_IDENTITY
+    global MARK_SORTED_RUN_STARTS, EMIT_SORTED_UNIQUE, EMIT_SORTED_UNIQUE_ROWS
     MARK_GROUP_STARTS = OverloadTable(
         mark_group_starts,
         {d: [wp.array[d], wp.int32, wp.int32, wp.array[wp.int32]] for d in _KEY_DTYPES},
     )
     HASH_INSERT = OverloadTable(
         hash_insert,
-        {
-            d: [wp.array[d], wp.array[d], wp.array[wp.int32], wp.int32, wp.array[wp.int32]]
-            for d in _TABLE_DTYPES
-        },
-    )
-    # ``slot_key`` and ``out_keys`` carry the key dtype; every count buffer is int32.
-    COMPACT_FROM_TABLE = OverloadTable(
-        compact_from_table,
-        {
-            d: [
-                wp.array[d],
-                wp.array[wp.int32],
-                wp.array[wp.int32],
-                wp.array[d],
-                wp.array[wp.int32],
-            ]
-            for d in _TABLE_DTYPES
-        },
+        {d: [wp.array[d], wp.array[d], wp.array[wp.int32], wp.int32] for d in _TABLE_DTYPES},
     )
     # The sorted ``unique_1d``'s keys and identity: the shared library's table, which covers every
     # dtype Warp's radix sort orders directly.
     KEYS_AND_IDENTITY = kernel_array.KEYS_AND_IDENTITY
+    FLOAT_KEYS_AND_IDENTITY = OverloadTable(
+        float_keys_and_identity,
+        {d: [wp.array[d], wp.array[d], wp.array[wp.int32]] for d in (wp.float32, wp.float64)},
+    )
     MARK_SORTED_RUN_STARTS = OverloadTable(
         mark_sorted_run_starts, {d: [wp.array[d], wp.array[wp.int32]] for d in _KEY_DTYPES}
     )

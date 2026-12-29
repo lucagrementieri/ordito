@@ -253,7 +253,7 @@ def write_corner_component_rank(
 def count_component_roots(labels: wp.array[wp.int32], out_count: wp.array[wp.int32]) -> None:
     # The component count of an ``ecl_flatten`` labelling: every label is its component's smallest
     # node id, so a component is counted exactly once, at the node that names it. One conditional
-    # atomic per component replaces ``unique_1d`` over the labels (hash table, compaction, sort).
+    # atomic per component replaces ``unique_1d`` over the labels (a sort and a scan).
     v = wp.int32(wp.tid())
     if labels[v] == v:
         wp.atomic_add(out_count, 0, wp.int32(1))

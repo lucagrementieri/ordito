@@ -181,9 +181,8 @@ def test_unique_1d(bench_case: BenchCase, dtype: str) -> None:
     Sorted unique values of the edge inverse, with inverse and counts.
 
     Every interior edge's class id appears twice, so the input is ``3F`` keys and the output about
-    ``1.5F``. The two dtypes take the two algorithms: ``int32`` one radix sort of every value,
-    ``float32`` the hash table, whose inserts scale with the input and whose final sort with the
-    output. Ordito only: the test oracle is ``numpy.unique``, not a mesh library.
+    ``1.5F``. ``float32`` takes the same sort as ``int32`` after a pass that gives equal values one
+    bit pattern. Ordito only: the test oracle is ``numpy.unique``, not a mesh library.
     """
     inverse = _edge_inverse(bench_case) if dtype == "int32" else _edge_inverse_float32(bench_case)
     unique, inverse_out, counts = bench_case.run(
