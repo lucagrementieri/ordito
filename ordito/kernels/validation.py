@@ -1,7 +1,7 @@
 import warp as wp
 
 from ordito.constants import INT32_MAX_CONSTANT, TILE_1D
-from ordito.kernels.adjacency import edge_endpoints
+from ordito.kernels.adjacency import edge_endpoints, shared_edge_pair
 from ordito.kernels.algorithms.connected_components import (
     boruvka_hook_parent,
     ecl_hook_pair,
@@ -12,7 +12,7 @@ from ordito.kernels.algorithms.connected_components import (
     forest_root,
     parity_root_word,
 )
-from ordito.kernels.array import declare_block_dims, scanned_count
+from ordito.kernels.array import declare_block_dims
 from ordito.kernels.grouping import count_edge_key
 from ordito.kernels.halfedge import (
     halfedge_destination,
@@ -75,17 +75,16 @@ def pair_traversed_opposite(
 def emit_sorted_pair_winding(
     faces: wp.array[wp.int32],
     edges: wp.array2d[wp.int32],
-    inclusive: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
     order: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
     out_consistent: wp.array[wp.bool],
 ) -> None:
-    # ``adjacency.emit_sorted_face_pairs``' compaction over the scanned exact-pair starts, writing
-    # each pair's winding flag where that kernel writes its face pair, so no group table exists.
-    i = wp.int32(wp.tid())
-    row, count = scanned_count(inclusive, i)
-    if count == 0:
-        return
-    out_consistent[row] = pair_traversed_opposite(faces, edges, order[i], order[i + 1])
+    # ``adjacency.emit_sorted_face_pairs`` writing each pair's winding flag where that kernel
+    # writes its face pair, so no group table exists.
+    row, h0, h1 = shared_edge_pair(faces, starts, order, buckets, wp.int32(wp.tid()))
+    if row >= 0:
+        out_consistent[row] = pair_traversed_opposite(faces, edges, h0, h1)
 
 
 @wp.func

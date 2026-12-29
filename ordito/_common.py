@@ -777,10 +777,11 @@ def index_extrema(indices: odt.ArrayNdInt) -> tuple[int, int]:
     Exact wherever an index check acts -- a negative minimum, a non-negative maximum -- so a caller
     testing ``low < 0`` and ``high >= bound``, or taking ``high + 1`` as a bound once a negative
     is rejected, reads it as it would ``reduce.minmax``'s pair; a message quoting the range
-    re-measures with ``reduce.minmax`` on its error path. A contiguous ``wp.int32`` buffer of any
-    rank takes one launch of ``kernels/reduce.index_extrema`` into a zeroed two-slot buffer, with
-    neither ``minmax``'s seeded buffer and fill nor its dispatch; any other dtype or a strided
-    view takes ``reduce.minmax``, clamped the same way.
+    re-measures with ``reduce.minmax`` on its error path. A contiguous ``wp.int32`` CUDA buffer of
+    any rank takes one launch of ``kernels/reduce.index_extrema`` into a zeroed two-slot buffer,
+    with neither ``minmax``'s seeded buffer and fill nor its dispatch; any other dtype or a strided
+    view takes ``reduce.minmax``, clamped the same way. A host buffer is reduced where it lies, by
+    NumPy: 0.05-0.16x the kernel on 15 k to 2.6 M indices.
 
     Parameters
     ----------
@@ -792,23 +793,37 @@ def index_extrema(indices: odt.ArrayNdInt) -> tuple[int, int]:
     tuple[int, int]
         ``(min(0, minimum), max(0, maximum))``.
     """
+    if not wp.get_device(indices.device).is_cuda:
+        values = read_array(indices)  # a view, no copy
+        return min(int(values.min()), 0), max(int(values.max()), 0)
     if indices.dtype is not wp.int32 or not indices.is_contiguous:
         low, high = od.reduce.minmax(cast(odt.ScalarArray, indices))
         return min(int(low), 0), max(int(high), 0)
     flat = indices if indices.ndim == 1 else indices.flatten()
-    n = int(flat.size)
     device = flat.device
     out = _launch.zeros(2, dtype=wp.int32, device=device)
     _launch.launch_tiled(
         kernel_reduce.index_extrema,
-        dim=[kernel_reduce.blocks_1d(n)],
-        inputs=[flat, n, 0, out],
+        dim=[kernel_reduce.blocks_1d(flat.size)],
+        inputs=[flat, out],
         block_dim=TILE_1D,
         device=device,
     )
     # The pair is the answer.
     low, high = read_values(out, 0, 2)
     return int(low), int(high)
+
+
+def nonnegative_index_bound(faces: wp.array[wp.int32]) -> int | None:
+    """
+    One past the largest index of a non-empty ``faces``, or ``None`` if any is negative.
+
+    The vertex count a pairing of the halfedges goes by where the caller gave none: every
+    counting sort by vertex needs one, and a negative index has no bucket.
+    """
+    # Readback: the bound sizes the buckets.
+    low, high = index_extrema(faces)
+    return high + 1 if low >= 0 else None
 
 
 # Faces from which an edge-key set given no vertex count reads one back to home its keys by vertex
@@ -969,6 +984,7 @@ def bucket_sorted_edge_keys(
     n_vertices: int | None,
     keys: wp.array[wp.uint64],
     order: wp.array[wp.int32],
+    radix: int | None = None,
 ) -> bool:
     """
     Write the sorted edge keys of ``faces`` and their halfedges, or return ``False`` untouched.
@@ -976,15 +992,15 @@ def bucket_sorted_edge_keys(
     What ``kernels/adjacency.face_edge_keys_and_order`` and a radix sort leave in the leading halves
     of ``sort_buffers``' pair, from a counting sort by the edges' higher ends and a rank within
     each, on a large CUDA mesh. ``False`` where that would not pay or an index is not in
-    ``[0, n_vertices)``; the upper halves are scratch either way.
+    ``[0, n_vertices)``; the upper halves are scratch either way. A missing ``n_vertices`` is read
+    off ``faces``. The keys pack against ``radix``, ``n_vertices`` unless given.
     """
     n = faces.size // 3 * 3
-    if (
-        n < EDGE_BUCKETS_FROM_HALFEDGES
-        or n_vertices is None
-        or not 0 < n_vertices <= n - 3
-        or not wp.get_device(faces.device).is_cuda
-    ):
+    if n < EDGE_BUCKETS_FROM_HALFEDGES or not wp.get_device(faces.device).is_cuda:
+        return False
+    if n_vertices is None:
+        n_vertices = nonnegative_index_bound(faces)
+    if n_vertices is None or not 0 < n_vertices <= n - 3:
         return False
     # Imported on first use, so importing ``_common`` builds no adjacency kernels.
     from ordito.kernels import adjacency as kernel_adjacency
@@ -1000,7 +1016,7 @@ def bucket_sorted_edge_keys(
     _launch.launch(
         kernel_adjacency.bucketed_edge_ranks,
         dim=n,
-        inputs=[faces, ends, buckets, wp.uint64(n_vertices)],
+        inputs=[faces, ends, buckets, wp.uint64(radix or n_vertices)],
         outputs=[keys, order],
         device=device,
     )

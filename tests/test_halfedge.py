@@ -14,7 +14,6 @@ import warp as wp
 from meshlib import mrmeshpy as mm
 
 import ordito as od
-import ordito.typing as odt
 from ordito.kernels import halfedge as kernel_halfedge
 from tests.conftest import MESHES, OPEN_MESHES
 from tests.conversions import trimesh_to_meshlib, warp_empty
@@ -390,13 +389,13 @@ def test_unbounded_pairing_reads_its_vertex_bound(
     monkeypatch.setattr(od.halfedge, "_INFERRED_BOUND_FROM_HALFEDGES", 0)
     monkeypatch.setattr(od.halfedge, "_BUCKETED_MATES_FROM_HALFEDGES", 0)
     reductions: list[int] = []
-    index_extrema = od.halfedge.index_extrema
+    index_bound = od.halfedge.nonnegative_index_bound
 
-    def counted_index_extrema(array: odt.ArrayNdInt) -> tuple[int, int]:
-        reductions.append(array.size)
-        return index_extrema(array)
+    def counted_index_bound(faces: wp.array[wp.int32]) -> int | None:
+        reductions.append(faces.size)
+        return index_bound(faces)
 
-    monkeypatch.setattr(od.halfedge, "index_extrema", counted_index_extrema)
+    monkeypatch.setattr(od.halfedge, "nonnegative_index_bound", counted_index_bound)
     bucket_builds: list[int] = []
     edge_buckets = od.halfedge._edge_buckets  # pyright: ignore[reportPrivateUsage]
 

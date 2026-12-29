@@ -22,6 +22,12 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- Without `n_vertices`, `adjacency.face_adjacency`, `adjacency.face_adjacency_unshared`,
+  `adjacency.sorted_face_edge_keys`, `edges.edges_unique` and `validation.edge_winding_consistent_mask`
+  take 0.3 to 0.8 of the time on a CUDA device, and so do `adjacency.face_adjacency_angles`,
+  `adjacency.face_adjacency_projections` and `adjacency.face_adjacency_convex` given no adjacency.
+  Without the count the first two and the last read one small value back to the host. On the CPU the
+  calls that sort a mesh's edges take 0.6 to 0.95 of the time.
 - `levelset.function_level_set` takes a thirtieth to a fifth of the time on a CUDA device, and half on
   the CPU: nothing of it runs on the host any more. The mesh is the same, vertex for vertex.
 - Fixed the order in which `levelset.function_level_set`, the Booleans and `remesh.simplify` split

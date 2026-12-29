@@ -1,11 +1,11 @@
 {
  "benchmarks/test_adjacency.py::test_face_adjacency[sphere_small-ordito-cuda-inferred]": {
   "counts": {
-   "launch": 3,
-   "alloc": 2,
-   "d2h": 1,
-   "scan": 1,
-   "sort": 1
+   "launch": 5,
+   "alloc": 4,
+   "memset": 2,
+   "d2h": 2,
+   "scan": 2
   }
  },
  "benchmarks/test_adjacency.py::test_face_adjacency[sphere_small-ordito-cuda-known_nv]": {
@@ -25,38 +25,38 @@
  },
  "benchmarks/test_adjacency.py::test_face_adjacency_angles[sphere_small-ordito-cuda-normals]": {
   "counts": {
-   "launch": 3,
-   "alloc": 2,
+   "launch": 4,
+   "alloc": 3,
+   "memset": 1,
    "d2h": 1,
-   "scan": 1,
-   "sort": 1
+   "scan": 2
   }
  },
  "benchmarks/test_adjacency.py::test_face_adjacency_convex[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 2,
+   "launch": 4,
+   "alloc": 3,
+   "memset": 1,
    "d2h": 1,
-   "scan": 1,
-   "sort": 1
+   "scan": 2
   }
  },
  "benchmarks/test_adjacency.py::test_face_adjacency_projections[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 2,
+   "launch": 4,
+   "alloc": 3,
+   "memset": 1,
    "d2h": 1,
-   "scan": 1,
-   "sort": 1
+   "scan": 2
   }
  },
  "benchmarks/test_adjacency.py::test_face_adjacency_unshared[sphere_small-ordito-cuda-from_faces]": {
   "counts": {
-   "launch": 3,
-   "alloc": 2,
+   "launch": 4,
+   "alloc": 3,
+   "memset": 1,
    "d2h": 1,
-   "scan": 1,
-   "sort": 1
+   "scan": 2
   }
  },
  "benchmarks/test_adjacency.py::test_face_adjacency_unshared[sphere_small-ordito-cuda-tabled]": {
@@ -1801,12 +1801,11 @@
  },
  "benchmarks/test_edges.py::test_edges_unique_auto_n_vertices[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
-   "memset": 1,
+   "launch": 5,
+   "alloc": 5,
+   "memset": 2,
    "d2h": 2,
-   "scan": 1,
-   "sort": 1
+   "scan": 2
   }
  },
  "benchmarks/test_edges.py::test_edges_unique_inverse[sphere_small-ordito-cuda]": {
@@ -9585,11 +9584,11 @@
  },
  "benchmarks/test_validation.py::test_edge_winding_consistent_mask[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 3,
-   "alloc": 2,
-   "d2h": 1,
-   "scan": 1,
-   "sort": 1
+   "launch": 5,
+   "alloc": 4,
+   "memset": 2,
+   "d2h": 2,
+   "scan": 2
   }
  },
  "benchmarks/test_validation.py::test_face_defective_mask[saddle-ordito-cuda]": {

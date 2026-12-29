@@ -2021,6 +2021,8 @@ class _FlipTopology:
         self._n_faces = faces.size // 3
         self._n_corners = self._n_faces * 3
         self._n_vertices = n_vertices
+        # Not ``_launch.key_radix``: a new diagonal's claim slot hashes its key
+        # (``kernels/remesh.new_diagonal_claim_slot``), so another radix flips other edges first.
         self._radix = wp.uint64(n_vertices)
         # A key packs an edge as ``min + max * n_vertices``, so every key is below
         # ``n_vertices ** 2`` and the sort orders only that many low bits: the stable sort's
@@ -5367,7 +5369,7 @@ def _sorted_corner_edges(
     n = faces.size
     if keys is None:
         key_buffer, order = _launch.sort_buffers(n, wp.uint64, device)
-        base = n_vertices
+        base = _launch.key_radix(n_vertices)
         _launch.launch(
             kernel_adjacency.face_edge_keys_and_order,
             dim=n // 3,
@@ -6242,16 +6244,15 @@ def _vertex_scale_attribute(
     # buffers are double width, the upper halves its scratch; its payload is carried and never
     # read, so it is not initialized.
     keys, order = _launch.sort_buffers(n, wp.uint64, device)
-    base = wp.uint64(n_vertices)
+    radix = _launch.key_radix(n_vertices)
+    base = wp.uint64(radix)
     _launch.launch(
         kernel_remesh.scale_attribute_edge_keys,
         dim=n_faces,
         inputs=[faces, region, base, keys],
         device=device,
     )
-    _launch.radix_sort_pairs(
-        keys, order, count=n, end_bit=_launch.key_bits(2 * n_vertices * n_vertices)
-    )
+    _launch.radix_sort_pairs(keys, order, count=n, end_bit=_launch.key_bits(2 * radix * radix))
     # The sum and the valence share one zeroed buffer.
     sums = _launch.zeros(2 * n_vertices, dtype=wp.float32, device=device)
     total = odt.as_dense(sums[:n_vertices])

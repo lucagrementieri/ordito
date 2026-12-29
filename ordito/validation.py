@@ -19,7 +19,7 @@ from ordito._common import (
     require_same_device,
     require_valid_faces,
 )
-from ordito.adjacency import _sorted_pair_scan  # pyright: ignore[reportPrivateUsage]
+from ordito.adjacency import _shared_edge_pairs  # pyright: ignore[reportPrivateUsage]
 from ordito.config import is_deterministic
 from ordito.constants import TILE_1D
 from ordito.kernels import grouping as kernel_grouping
@@ -934,16 +934,16 @@ def edge_winding_consistent_mask(
     if n_faces == 0:
         return _launch.empty(0, dtype=wp.bool, device=device)
 
-    # The pairs are ``face_adjacency``'s: the keys come straight off ``faces`` into the sort, and
-    # each pair's flag is written by the run emit, so neither an edge table nor a group table is
-    # built; the kernel reads each directed edge from its face corner when ``edges`` is not given.
-    order, inclusive, n_pairs = _sorted_pair_scan(faces, None)
+    # The pairs are ``face_adjacency``'s, off the edge buckets or the sorted keys, and each pair's
+    # flag is written by the emit, so neither an edge table nor a group table is built; the kernel
+    # reads each directed edge from its face corner when ``edges`` is not given.
+    pairs, dim, n_pairs = _shared_edge_pairs(faces, None)
     consistent = _launch.empty(n_pairs, dtype=wp.bool, device=device)
     if n_pairs > 0:
         _launch.launch(
             kernel_validation.emit_sorted_pair_winding,
-            dim=inclusive.size,
-            inputs=[faces, edges, inclusive, order, consistent],
+            dim=dim,
+            inputs=[faces, edges, *pairs, consistent],
             device=device,
         )
     return consistent

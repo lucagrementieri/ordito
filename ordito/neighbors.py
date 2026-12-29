@@ -3208,16 +3208,15 @@ def _sorted_vertex_adjacency(
     keys, payload = _launch.sort_buffers(n_keys, wp.uint64, device)
     columns = _launch.empty(n_keys, dtype=wp.int32, device=device)
     offsets = _launch.empty(n_vertices + 1, dtype=wp.int32, device=device)
-    base = wp.uint64(n_vertices)
+    radix = _launch.key_radix(n_vertices)
+    base = wp.uint64(radix)
     _launch.launch(
         kernel_neighbors.directed_face_edge_keys,
         dim=n_keys // 6,
         inputs=[faces, base, keys],
         device=device,
     )
-    _launch.radix_sort_pairs(
-        keys, payload, count=n_keys, end_bit=_launch.key_bits(n_vertices * n_vertices)
-    )
+    _launch.radix_sort_pairs(keys, payload, count=n_keys, end_bit=_launch.key_bits(radix * radix))
     sorted_keys = odt.as_dense(keys[:n_keys])
     ranks = odt.as_dense(payload[n_keys:])
     _launch.launch(

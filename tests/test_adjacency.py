@@ -59,7 +59,7 @@ def test_face_adjacency_radix_is_invariant_to_an_oversized_base(
     """
     Class A: the edge grouping is unchanged by any base above ``max(faces)``.
 
-    ``_sorted_pair_scan`` asserts the partition is invariant to a sufficiently large radix,
+    ``_shared_edge_pairs`` asserts the partition is invariant to a sufficiently large radix,
     which is what lets a caller holding a vertex buffer with *unreferenced* vertices pass
     ``vertices.shape[0]`` rather than pay the ``reduce.minmax`` that infers ``max(faces) + 1``.
     """
@@ -1230,7 +1230,6 @@ def test_sorted_face_edge_keys_by_buckets(
     )
 
     monkeypatch.setattr(_common, "EDGE_BUCKETS_FROM_HALFEDGES", 0)
-    monkeypatch.setattr(od.edges, "EDGE_BUCKETS_FROM_HALFEDGES", 0)
     if case == "far":
         monkeypatch.setattr(_common, "_EDGE_BUCKETS_ORDERED_FROM_HALFEDGES", 0)
         faces_np = np.tile(faces_np, (4, 1))  # enough faces to sample a few
@@ -1296,6 +1295,12 @@ def test_unique_edges_by_buckets(monkeypatch: pytest.MonkeyPatch, device: str, c
                 *od.remesh._edges_unique(  # pyright: ignore[reportPrivateUsage]
                     faces_wp, n_vertices
                 ),
+                *od.edges.edges_unique(faces_wp, validate=False),
+                od.adjacency.face_adjacency(faces_wp),
+                od.adjacency.face_adjacency_unshared(faces_wp),
+                od.adjacency.face_adjacency_angles(vertices_wp, faces_wp),
+                od.adjacency.face_adjacency_projections(vertices_wp, faces_wp),
+                od.validation.edge_winding_consistent_mask(faces_wp),
             )
         ]
 

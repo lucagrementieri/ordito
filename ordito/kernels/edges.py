@@ -6,7 +6,6 @@ from ordito.kernels.adjacency import (
     edge_endpoints,
     write_edge_row,
     write_face_edge_keys,
-    write_face_edge_keys_and_order,
 )
 from ordito.kernels.array import declare_block_dims, sorted_run_start, unpack_edge_key
 from ordito.kernels.grouping import insert_face_edge_keys, store_sorted_run_length
@@ -119,24 +118,6 @@ def face_edge_keys_checked(
     code = face_index_range_code(faces, f, bound)
     if code > 0:
         wp.atomic_max(out_order, flag_slot, code)
-
-
-@wp.kernel
-def face_edge_keys_inferred(
-    faces: wp.array[wp.int32],
-    slot: wp.int32,
-    out_keys: wp.array[wp.uint64],
-    out_order: wp.array[wp.int32],
-) -> None:
-    # ``adjacency.face_edge_keys_and_order`` packed against the bound ``reduce.index_extrema``
-    # left in ``out_order[slot + 1]`` (one past the largest index), read on the device, so the
-    # launch is issued before the host has read that bound back and overlaps the readback's wait.
-    # A negative index makes the keys garbage; the host raises on it before the sort. The packing
-    # radix is the only difference from ``face_edge_keys_and_order``.
-    f = wp.int32(wp.tid())
-    write_face_edge_keys_and_order(
-        faces, f, wp.uint64(out_order[slot + 1]) + wp.uint64(1), out_keys, out_order
-    )
 
 
 @wp.func

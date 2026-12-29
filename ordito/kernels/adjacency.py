@@ -311,46 +311,48 @@ def edge_pairs_to_face_pairs(
     )
 
 
+@wp.func
+def shared_edge_pair(
+    faces: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    i: wp.int32,
+) -> tuple[wp.int32, wp.int32, wp.int32]:
+    # The adjacency row at position ``i`` of ``adjacency._shared_edge_pairs``' tables and the two
+    # halfedges on its edge, lower first, or row ``-1`` where no edge of exactly two starts there.
+    #
+    # Given ``buckets``, those of ``mark_bucketed_edges`` at ``exact`` two: ``starts`` their ends
+    # and ``order`` each one's first row. Without, the sorted halfedge keys: ``starts`` the in-place
+    # inclusive scan of the exact-pair starts (``grouping.mark_group_starts`` at length two), so a
+    # position starts a pair exactly where the scan steps and the exclusive offset is the pair's
+    # row -- ``grouping.emit_groups``' compaction. The rows are in ascending key order either way.
+    if buckets.shape[0] == 0:
+        row, count = scanned_count(starts, i)
+        if count == 0:
+            return -1, 0, 0
+        return row, order[i], order[i + 1]
+    if buckets[i][1] >= 0:
+        return -1, 0, 0
+    h, _low, _high, e, _count, mate = bucketed_edge(faces, starts, buckets, order, i)
+    return e, wp.min(h, mate), wp.max(h, mate)
+
+
 @wp.kernel
 def emit_sorted_face_pairs(
     faces: wp.array[wp.int32],
     edges_sorted: wp.array2d[wp.int32],
-    inclusive: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
     order: wp.array[wp.int32],
-    out_adjacency: wp.array2d[wp.int32],
-    out_edges: wp.array2d[wp.int32],
-) -> None:
-    # ``write_adjacency_row`` straight off the sorted halfedge keys, launched over the sorted
-    # positions with ``inclusive`` the in-place inclusive scan of the exact-pair starts
-    # (``grouping.mark_group_starts`` at length two): a position starts a pair exactly where the
-    # scan steps, and the exclusive offset is the pair's row -- ``grouping.emit_groups``'
-    # compaction, with the pair's faces and edge written in the same launch rather than from an
-    # intermediate ``(m, 2)`` group table.
-    i = wp.int32(wp.tid())
-    row, count = scanned_count(inclusive, i)
-    if count == 0:
-        return
-    write_adjacency_row(faces, edges_sorted, order[i], order[i + 1], row, out_adjacency, out_edges)
-
-
-@wp.kernel
-def emit_bucketed_face_pairs(
-    faces: wp.array[wp.int32],
-    edges_sorted: wp.array2d[wp.int32],
-    ends: wp.array[wp.int32],
     buckets: wp.array[wp.vec2i],
-    edges: wp.array[wp.int32],
     out_adjacency: wp.array2d[wp.int32],
     out_edges: wp.array2d[wp.int32],
 ) -> None:
-    # ``emit_sorted_face_pairs`` off the buckets of ``mark_bucketed_edges`` at ``exact`` two.
-    i = wp.int32(wp.tid())
-    if buckets[i][1] >= 0:
-        return
-    h, _low, _high, e, _count, mate = bucketed_edge(faces, ends, buckets, edges, i)
-    write_adjacency_row(
-        faces, edges_sorted, wp.min(h, mate), wp.max(h, mate), e, out_adjacency, out_edges
-    )
+    # ``write_adjacency_row`` a shared edge (``shared_edge_pair``), the pair's faces and edge
+    # written in the launch that compacts them rather than from an intermediate ``(m, 2)`` table.
+    row, h0, h1 = shared_edge_pair(faces, starts, order, buckets, wp.int32(wp.tid()))
+    if row >= 0:
+        write_adjacency_row(faces, edges_sorted, h0, h1, row, out_adjacency, out_edges)
 
 
 @wp.func
@@ -458,21 +460,19 @@ def edge_pair_topology(
 @wp.kernel
 def emit_sorted_unshared(
     faces: wp.array[wp.int32],
-    inclusive: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
     order: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
     out_unshared: wp.array2d[wp.int32],
 ) -> None:
     # Same answer as ``face_adjacency_unshared`` with no edge table and no adjacency table,
     # compacted off the sorted halfedge keys exactly as ``emit_sorted_face_pairs`` compacts the
     # pairs, so the rows align with ``face_adjacency``'s. Column order follows that kernel, which
     # emits the face pair ascending.
-    i = wp.int32(wp.tid())
-    row, count = scanned_count(inclusive, i)
-    if count == 0:
+    row, h0, h1 = shared_edge_pair(faces, starts, order, buckets, wp.int32(wp.tid()))
+    if row < 0:
         return
-    _shared_a, _shared_b, face_0, face_1, unshared_0, unshared_1 = edge_pair_topology(
-        faces, order[i], order[i + 1]
-    )
+    _shared_a, _shared_b, face_0, face_1, unshared_0, unshared_1 = edge_pair_topology(faces, h0, h1)
     if face_0 <= face_1:
         out_unshared[row, 0] = unshared_0
         out_unshared[row, 1] = unshared_1
@@ -505,20 +505,19 @@ def face_adjacency_angles(
 def emit_sorted_normal_angles(
     face_normals: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
-    inclusive: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
     order: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
     out_angles: wp.array[wp.float32],
 ) -> None:
     # ``face_adjacency_angles`` for a caller holding normals but no table: the pairs compacted off
     # the sorted halfedge keys as ``emit_sorted_face_pairs`` compacts them, lower face first, so
     # the rows align with ``face_adjacency``'s and no pair table is written. ``emit_sorted_angles``
-    # is the same emit forming the normals from the positions; ``faces`` is unread here and keeps
-    # the two signatures one (``adjacency._sorted_pair_values``).
-    i = wp.int32(wp.tid())
-    row, count = scanned_count(inclusive, i)
-    if count == 0:
+    # is the same emit forming the normals from the positions.
+    row, h0, h1 = shared_edge_pair(faces, starts, order, buckets, wp.int32(wp.tid()))
+    if row < 0:
         return
-    low, high = sorted_pair_faces(order[i], order[i + 1])
+    low, high = sorted_pair_faces(h0, h1)
     out_angles[row] = normal_pair_angle(face_normals, low, high)
 
 
@@ -698,8 +697,9 @@ def sorted_pair_normals_and_projection(
 def emit_sorted_projections(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
-    inclusive: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
     order: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
     tolerance: wp.float32,
     out_projections: wp.array[wp.float32],
     out_convex: wp.array[wp.bool],
@@ -707,12 +707,11 @@ def emit_sorted_projections(
     # ``face_adjacency_projections`` with no table supplied, compacted off the sorted halfedge keys
     # exactly as ``emit_sorted_face_pairs`` compacts the pairs, so the rows align with
     # ``face_adjacency``'s.
-    i = wp.int32(wp.tid())
-    row, count = scanned_count(inclusive, i)
-    if count == 0:
+    row, h0, h1 = shared_edge_pair(faces, starts, order, buckets, wp.int32(wp.tid()))
+    if row < 0:
         return
     _normal_low, _normal_high, projection = sorted_pair_normals_and_projection(
-        vertices, faces, order[i], order[i + 1]
+        vertices, faces, h0, h1
     )
     store_projection(row, projection, tolerance, out_projections, out_convex)
 
@@ -721,18 +720,18 @@ def emit_sorted_projections(
 def emit_sorted_angles(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
-    inclusive: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
     order: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
     out_angles: wp.array[wp.float32],
 ) -> None:
     # ``face_adjacency_angles`` with nothing supplied: ``vector_angle`` of the pair's two normals,
     # lower face first, as the table kernel reads them.
-    i = wp.int32(wp.tid())
-    row, count = scanned_count(inclusive, i)
-    if count == 0:
+    row, h0, h1 = shared_edge_pair(faces, starts, order, buckets, wp.int32(wp.tid()))
+    if row < 0:
         return
     normal_low, normal_high, _projection = sorted_pair_normals_and_projection(
-        vertices, faces, order[i], order[i + 1]
+        vertices, faces, h0, h1
     )
     out_angles[row] = vector_angle(normal_low, normal_high)
 

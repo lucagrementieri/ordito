@@ -31,6 +31,7 @@ from ordito import _launch
 from ordito._common import (
     bucket_sorted_edge_keys,
     bucket_unique_edges,
+    nonnegative_index_bound,
     require_same_device,
     scan_count,
 )
@@ -83,10 +84,10 @@ def face_adjacency(
     return_edges
         If ``True``, also return the shared vertex indices for each adjacency row.
     n_vertices
-        Optional vertex count, used as the row-hashing radix. It does not change the answer:
-        when ``None`` a fixed radix above every ``int32`` index packs the edges instead, in the
-        same order, so no reduction or host readback is needed either way. When given it must be
-        greater than every index in ``faces``; see the warning on
+        Optional vertex count, by which the edges are grouped. It does not change the answer:
+        when ``None`` one past the largest index is read off ``faces``, one small host readback
+        that a caller who knows the count can spare. When given it must be greater than every
+        index in ``faces``; see the warning on
         [`hash_indices_rows`][ordito.grouping.hash_indices_rows].
     edges_paired
         Promise that every undirected edge is shared by exactly two faces -- what
@@ -169,14 +170,9 @@ def face_adjacency(
         n_pairs = n // 2
         edge_groups = _launch.view(order, 0, n).reshape((n_pairs, 2))
         kernel, dim, sources = kernel_adjacency.edge_pairs_to_face_pairs, n_pairs, [edge_groups]
-    elif (bucketed := bucket_unique_edges(faces, n_vertices, exact=2)) is not None:
-        n_pairs = bucketed.n_edges
-        kernel, dim = kernel_adjacency.emit_bucketed_face_pairs, bucketed.buckets.size
-        sources = [bucketed.ends, bucketed.buckets, bucketed.edges]
     else:
-        order, inclusive, n_pairs = _sorted_pair_scan(faces, n_vertices)
-        kernel, dim = kernel_adjacency.emit_sorted_face_pairs, inclusive.size
-        sources = [inclusive, order]
+        pairs, dim, n_pairs = _shared_edge_pairs(faces, n_vertices)
+        kernel, sources = kernel_adjacency.emit_sorted_face_pairs, list(pairs)
     adjacency = odt.empty_2d((n_pairs, 2), wp.int32, device=device)
     adjacency_edges = odt.empty_2d((n_pairs, 2), wp.int32, device=device) if return_edges else None
     if n_pairs > 0:
@@ -259,27 +255,30 @@ def require_paired_adjacency(
         )
 
 
-def _sorted_pair_scan(
+def _shared_edge_pairs(
     faces: wp.array[wp.int32], n_vertices: int | None
-) -> tuple[wp.array[wp.int32], wp.array[wp.int32], int]:
+) -> tuple[tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.vec2i] | None], int, int]:
     """
-    Sort the ``3 * n_faces`` undirected halfedge keys and locate the runs of exactly two.
+    Locate the edges shared by exactly two faces, one adjacency row each, by ascending edge key.
 
-    Returns ``(order, inclusive, m)``: the sorting permutation's double-width buffer (sorted
-    position ``i`` is halfedge ``order[i]``, which belongs to face ``order[i] // 3``), the in-place
-    inclusive scan of the positions that start a run of exactly two equal keys -- one edge shared
-    by exactly two faces, i.e. one adjacency pair, whose row is the scan's exclusive offset at its
-    first position -- and the pair count ``m``, read back because it sizes the answer. The scan
-    lives in the payload buffer's upper half, which the sort leaves free.
+    Returns ``(tables, dim, m)``: the tables ``kernels/adjacency.shared_edge_pair`` finds a row and
+    its two halfedges in, the positions to launch over, and the row count ``m``, read back because
+    it sizes the answer. On a CUDA device they are the halfedges in the buckets of their higher
+    ends (``_common.bucket_unique_edges``); otherwise, and where the buckets will not do, the
+    sorted keys: the in-place inclusive scan of the positions starting a run of exactly two (in the
+    payload buffer's upper half, which the sort leaves free) and the sorting permutation, whose
+    position ``i`` is halfedge ``order[i]`` of face ``order[i] // 3``.
 
-    The keys hash the edge rows over the vertex-index range (the caller's ``n_vertices``, or
-    ``INDEX_RADIX_PAIR``); using ``n_faces`` as the base is wrong whenever the largest vertex
-    index is >= n_faces. The partition is invariant to any sufficiently large base, and the keys
-    come straight off ``faces`` in one launch, so the ``(3 * n_faces, 2)`` edge rows are never
-    written or read back; hashing those rows would give byte-identical keys, hence identical pair
-    order, for more work.
+    The rows do not depend on ``n_vertices``, any bound above every index: without one, it is
+    reduced from ``faces``, which costs less than sorting keys packed against
+    ``INDEX_RADIX_PAIR``. Neither form writes or reads back the ``(3 * n_faces, 2)`` edge rows.
     """
-    # Called where ``_common.bucket_unique_edges`` would not do, so neither would its buckets here.
+    n = faces.size // 3 * 3
+    if n_vertices is None:
+        n_vertices = nonnegative_index_bound(faces)
+    bucketed = bucket_unique_edges(faces, n_vertices, exact=2)
+    if bucketed is not None:
+        return (bucketed.ends, bucketed.edges, bucketed.buckets), n, bucketed.n_edges
     keys, order, n = _sorted_face_edge_buffers(faces, n_vertices, buckets=False)
     inclusive = _launch.view(order, n, 2 * n)
     _launch.launch(
@@ -289,7 +288,7 @@ def _sorted_pair_scan(
         device=faces.device,
     )
     # The pair count sizes the output, so it has to come back to the host.
-    return order, inclusive, scan_count(inclusive)
+    return (inclusive, order, None), n, scan_count(inclusive)
 
 
 def vertex_face_adjacency(
@@ -561,9 +560,9 @@ def face_adjacency_unshared(
         [`face_adjacency`][ordito.adjacency.face_adjacency] with ``return_edges=True``), or
         ``None``. Must be supplied together with ``face_adjacency`` or omitted with it.
     n_vertices
-        Optional vertex count used as the row-hashing radix, forwarded to
+        Optional vertex count by which the edges are grouped, as in
         [`face_adjacency`][ordito.adjacency.face_adjacency]. Ignored when the adjacency tables are
-        supplied. It does not change the answer; see that function's note.
+        supplied. It does not change the answer.
 
     Returns
     -------
@@ -618,8 +617,7 @@ def face_adjacency_unshared(
     if face_adjacency is None:
         m, dim, tables = 0, 0, ()
         if faces.size >= 3:
-            order, inclusive, m = _sorted_pair_scan(faces, n_vertices)
-            dim, tables = inclusive.size, (inclusive, order)
+            tables, dim, m = _shared_edge_pairs(faces, n_vertices)
         kernel = kernel_adjacency.emit_sorted_unshared
     else:
         assert face_adjacency_edges is not None
@@ -717,7 +715,7 @@ def face_adjacency_angles(
         return _launch.empty(0, dtype=wp.float32, device=device)
 
     if face_adjacency is None:
-        # The pairs come off the sorted halfedge keys, so no pair table is written; the normals
+        # The pairs come off the edges' buckets or keys, so no pair table is written; the normals
         # are read from ``face_normals`` or formed from the positions where they are read.
         if face_normals is None:
             kernel, table = kernel_adjacency.emit_sorted_angles, vertices
@@ -985,7 +983,7 @@ def _sorted_pair_values(
     after: tuple[object, ...] = (),
 ) -> wp.array[Any]:
     """
-    One value per adjacency row, emitted straight off the sorted halfedge keys.
+    One value per adjacency row, emitted straight off ``_shared_edge_pairs``' tables.
 
     The no-adjacency path of [`face_adjacency_angles`][ordito.adjacency.face_adjacency_angles],
     [`face_adjacency_projections`][ordito.adjacency.face_adjacency_projections] and
@@ -994,20 +992,16 @@ def _sorted_pair_values(
     the pair's faces in the thread, so the adjacency, shared-edge and unshared tables are never
     written. ``params`` precede the output and ``after`` follows it (a kernel with two optional
     outputs takes ``None`` for the other). Rows align with
-    [`face_adjacency`][ordito.adjacency.face_adjacency]'s, which sorts the same keys.
-    ``n_vertices`` is the keys' radix.
+    [`face_adjacency`][ordito.adjacency.face_adjacency]'s, which reads the same tables.
     """
     device = faces.device
     if faces.size // 3 == 0:
         return _launch.empty(0, dtype=dtype, device=device)
-    order, inclusive, m = _sorted_pair_scan(faces, n_vertices)
+    pairs, dim, m = _shared_edge_pairs(faces, n_vertices)
     out = _launch.empty(m, dtype=dtype, device=device)
     if m > 0:
         _launch.launch(
-            kernel,
-            dim=inclusive.size,
-            inputs=[table, faces, inclusive, order, *params, out, *after],
-            device=device,
+            kernel, dim=dim, inputs=[table, faces, *pairs, *params, out, *after], device=device
         )
     return out
 
@@ -1255,12 +1249,17 @@ def sorted_face_edge_keys(
     print(order.numpy().tolist())  # [0, 2, 1, 3, 4, 5]
     ```
     """
-    keys, order, n = _sorted_face_edge_buffers(faces, n_vertices)
+    radix = INDEX_RADIX_PAIR if n_vertices is None else n_vertices
+    keys, order, n = _sorted_face_edge_buffers(faces, n_vertices, radix=radix)
     return _launch.view(keys, 0, n), _launch.view(order, 0, n)
 
 
 def _sorted_face_edge_buffers(
-    faces: wp.array[wp.int32], n_vertices: int | None, *, buckets: bool = True
+    faces: wp.array[wp.int32],
+    n_vertices: int | None,
+    *,
+    buckets: bool = True,
+    radix: int | None = None,
 ) -> tuple[wp.array[wp.uint64], wp.array[wp.int32], int]:
     """
     Untrimmed sorted edge keys and permutation, as ``(keys, order, n)``.
@@ -1269,7 +1268,8 @@ def _sorted_face_edge_buffers(
     ``2 * n`` buffers, sorted in their leading halves. The upper halves are free scratch once
     the sort has run, which the internal callers borrow for a scan or a union-find forest instead
     of allocating one.
-    ``buckets=False`` is a caller ``_common.bucket_unique_edges`` has already turned away.
+    ``buckets=False`` is a caller ``_common.bucket_unique_edges`` has already turned away. The keys
+    pack against ``radix`` where their values matter, and else against one of this function's.
     """
     device = faces.device
     n = faces.size // 3 * 3
@@ -1278,19 +1278,17 @@ def _sorted_face_edge_buffers(
     # used. ``INDEX_RADIX_PAIR`` exceeds every ``int32`` reinterpreted as ``uint32``, which is what
     # ``pack_edge_key`` packs, so no reduction has to find the bound and no host readback
     # serialises the call.
-    if n_vertices is None:
-        radix = INDEX_RADIX_PAIR
-    elif n_vertices <= 0:
+    if n_vertices is not None and n_vertices <= 0:
         raise ValueError(f"n_vertices must be positive, got {n_vertices}")
-    else:
-        radix = n_vertices
+    if radix is None:
+        radix = INDEX_RADIX_PAIR if n_vertices is None else _launch.key_radix(n_vertices)
     # The keys and the identity payload are written straight into the leading halves of the radix
     # sort's double-width buffers in one launch, so no staging copy of every halfedge key is made
     # and the scratch halves are never filled; a known radix bounds the sorted bits.
     keys, order = _launch.sort_buffers(n, wp.uint64, device)
     if n == 0:
         return keys, order, 0
-    if buckets and bucket_sorted_edge_keys(faces, n_vertices, keys, order):
+    if buckets and bucket_sorted_edge_keys(faces, n_vertices, keys, order, radix):
         return keys, order, n
     _launch.launch(
         kernel_adjacency.face_edge_keys_and_order,

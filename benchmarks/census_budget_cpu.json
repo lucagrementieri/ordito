@@ -3,7 +3,7 @@
   "counts": {
    "launch": 3,
    "alloc": 2,
-   "readback": 1,
+   "readback": 2,
    "scan": 1,
    "sort": 1
   }
@@ -88,8 +88,8 @@
  },
  "benchmarks/test_adjacency.py::test_vertex_face_adjacency[fan_hub-ordito-cpu-inferred]": {
   "counts": {
-   "launch": 3,
-   "alloc": 2,
+   "launch": 2,
+   "alloc": 1,
    "readback": 1,
    "scan": 1
   }
@@ -103,8 +103,8 @@
  },
  "benchmarks/test_adjacency.py::test_vertex_face_adjacency[sphere_med-ordito-cpu-inferred]": {
   "counts": {
-   "launch": 3,
-   "alloc": 2,
+   "launch": 2,
+   "alloc": 1,
    "readback": 1,
    "scan": 1
   }
@@ -289,8 +289,6 @@
  },
  "benchmarks/test_array.py::test_index_bound[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 1,
-   "alloc": 1,
    "readback": 1
   }
  },
@@ -1703,8 +1701,8 @@
  },
  "benchmarks/test_edges.py::test_edges_unique_auto_n_vertices[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 3,
    "readback": 2,
    "scan": 1,
    "sort": 1
@@ -2259,8 +2257,8 @@
  },
  "benchmarks/test_grouping.py::test_group_int_rows[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 3,
+   "launch": 3,
+   "alloc": 2,
    "readback": 2,
    "scan": 1,
    "sort": 1
@@ -2268,15 +2266,15 @@
  },
  "benchmarks/test_grouping.py::test_hash_indices_rows[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2,
+   "launch": 1,
+   "alloc": 1,
    "readback": 1
   }
  },
  "benchmarks/test_grouping.py::test_hash_rows[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2,
+   "launch": 1,
+   "alloc": 1,
    "readback": 1
   }
  },
@@ -2325,8 +2323,8 @@
  },
  "benchmarks/test_grouping.py::test_unique_faces[sphere_small-ordito-cpu-allunique]": {
   "counts": {
-   "launch": 4,
-   "alloc": 3,
+   "launch": 3,
+   "alloc": 2,
    "readback": 2,
    "scan": 1,
    "sort": 1
@@ -2334,8 +2332,8 @@
  },
  "benchmarks/test_grouping.py::test_unique_faces[sphere_small-ordito-cpu-half]": {
   "counts": {
-   "launch": 4,
-   "alloc": 3,
+   "launch": 3,
+   "alloc": 2,
    "readback": 2,
    "scan": 1,
    "sort": 1
@@ -2343,8 +2341,8 @@
  },
  "benchmarks/test_grouping.py::test_unique_rows[sphere_med-ordito-cpu-allunique]": {
   "counts": {
-   "launch": 4,
-   "alloc": 3,
+   "launch": 3,
+   "alloc": 2,
    "readback": 2,
    "scan": 1,
    "sort": 1
@@ -2352,8 +2350,8 @@
  },
  "benchmarks/test_grouping.py::test_unique_rows[sphere_med-ordito-cpu-tenth]": {
   "counts": {
-   "launch": 4,
-   "alloc": 3,
+   "launch": 3,
+   "alloc": 2,
    "readback": 2,
    "scan": 1,
    "sort": 1
@@ -3772,8 +3770,8 @@
  },
  "benchmarks/test_laplacian.py::test_laplacian_inverse_distance[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 6,
+   "launch": 3,
+   "alloc": 5,
    "readback": 1,
    "sort": 1
   }
@@ -7176,8 +7174,8 @@
  },
  "benchmarks/test_remesh.py::test_subdivide_smooth[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 50,
-   "alloc": 80,
+   "launch": 49,
+   "alloc": 79,
    "h2h": 8,
    "readback": 12,
    "scan": 5,
@@ -7291,8 +7289,8 @@
  },
  "benchmarks/test_repair.py::test_make_solid[bunny-ordito-cpu]": {
   "counts": {
-   "launch": 56,
-   "alloc": 55,
+   "launch": 55,
+   "alloc": 54,
    "h2h": 3,
    "readback": 16,
    "scan": 7,
@@ -7301,8 +7299,8 @@
  },
  "benchmarks/test_repair.py::test_make_solid[bunny_decimated-ordito-cpu]": {
   "counts": {
-   "launch": 78,
-   "alloc": 67,
+   "launch": 77,
+   "alloc": 66,
    "h2h": 4,
    "readback": 21,
    "scan": 8,
@@ -8691,32 +8689,32 @@
  },
  "benchmarks/test_validation.py::test_edge_manifold_mask[fan_hub-ordito-cpu-boundary_ok]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 3,
    "readback": 1,
    "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_edge_manifold_mask[fan_hub-ordito-cpu-closed]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 3,
    "readback": 1,
    "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_edge_manifold_mask[sphere_med-ordito-cpu-boundary_ok]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 3,
    "readback": 1,
    "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_edge_manifold_mask[sphere_med-ordito-cpu-closed]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 3,
    "readback": 1,
    "sort": 1
   }
@@ -8725,7 +8723,7 @@
   "counts": {
    "launch": 3,
    "alloc": 2,
-   "readback": 1,
+   "readback": 2,
    "scan": 1,
    "sort": 1
   }
@@ -8790,16 +8788,16 @@
  },
  "benchmarks/test_validation.py::test_face_watertight_mask[sphere_med-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 3,
    "readback": 1,
    "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_face_watertight_mask[tangle_2-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 3,
    "readback": 1,
    "sort": 1
   }

@@ -882,6 +882,8 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
 - A hot unrolled walk over a 2-D array's columns reads them off a row base formed once (`kernels/clustering.row_coordinate`; `arr[i, c]` re-forms the address per element), on CUDA in 16-byte quads two rows a trip (`row_quad`, 0.24x); the CPU keeps scalar loads (quads spill).
 - Lanes appending to a few keyed lists walk the warp's keys in order, one ballot a key (`reduce.warp_min` + `array.append_slot_if`): 0.29x, against 0.47x for `__match_any_sync` peers.
 - Pack same-dtype quantities into one vector tile (`preserve_type=True`) for one barrier.
+- Pack `(minor, major)` sort keys against `_launch.key_radix(bound)`, a power of two, where the key
+  values are only compared or unpacked: the host sort 0.65-0.9x, CUDA indifferent.
 - Tuning constants are per-device (CUDA long strided slices, CPU short: `ITEMS_PER_SLICE_CUDA = 128`, `_CPU = 32`). Sweep both devices and more than two values.
 - Reproducibility costs 2-15 µs a launch or scan: over 10 % of a 15-100 µs call, which is why the setting can be switched off.
 

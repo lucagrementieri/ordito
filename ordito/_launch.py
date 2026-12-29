@@ -1233,6 +1233,18 @@ def key_bits(bound: int) -> int:
     return min(64, max(1, (bound - 1).bit_length()))
 
 
+def key_radix(bound: int) -> int:
+    """
+    Return the power of two from ``bound`` up, to pack a sort's ``(minor, major)`` keys against.
+
+    Keys only compared, or unpacked by the same radix, order alike by any radix from ``bound`` up.
+    By a power of two every sort digit is made of the indices' own bits, which neighbouring items
+    share, and the host sort scatters them in cache: 0.65-0.9x its time on the edge keys of 18 k to
+    438 k vertices, scrambled or not. CUDA's is indifferent.
+    """
+    return 1 << (bound - 1).bit_length()
+
+
 def radix_sort_pairs(
     keys: Any, values: Any, count: int, begin_bit: int = 0, end_bit: int | None = None
 ) -> None:

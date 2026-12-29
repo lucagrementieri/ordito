@@ -22,7 +22,7 @@ import warp as wp
 import ordito as od
 from ordito import _launch
 from ordito._common import (
-    index_extrema,
+    nonnegative_index_bound,
     note_long_rings,
     raise_twin_defects,
     read_scalar,
@@ -809,7 +809,7 @@ def _pair_sorted_halfedges(
     device = faces.device
     n_halfedges = faces.size // 3 * 3
     twins = _launch.empty(n_halfedges, dtype=wp.int32, device=device)
-    sorted_keys, key_order = od.adjacency.sorted_face_edge_keys(faces, n_vertices=n_vertices)
+    sorted_keys, key_order, _ = _sorted_face_edge_buffers(faces, n_vertices)
     _launch.launch(
         kernel_halfedge.pair_sorted_halfedges,
         dim=n_halfedges,
@@ -930,9 +930,7 @@ def _pairing_vertex_bound(
         or not _buckets_on(faces)
     ):
         return n_vertices
-    # Readback: the index range bounds the buckets, which a large mesh pairs through.
-    low, high = index_extrema(faces)
-    return high + 1 if low >= 0 else None
+    return nonnegative_index_bound(faces)
 
 
 def _require_twin_length(faces: wp.array[wp.int32], twins: wp.array[wp.int32]) -> int:

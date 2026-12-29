@@ -254,7 +254,7 @@ _PRIVATE_IMPORT_ALLOWLIST: dict[tuple[str, str], str] = {
         "first occurrence off the stable sort as unique_rows does, where unique_1d plus "
         "first_occurrence_indices pays a scatter pass and a filled buffer for it"
     ),
-    ("validation", "adjacency._sorted_pair_scan"): (
+    ("validation", "adjacency._shared_edge_pairs"): (
         "edge_winding_consistent_mask writes each pair's winding flag in the run emit; "
         "face_adjacency would store the pair table for a second launch to read"
     ),
