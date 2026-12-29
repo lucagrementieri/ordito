@@ -2068,7 +2068,7 @@ def csr_transpose(matrix: odt.BsrMatrix[odt.Block]) -> odt.BsrMatrix[odt.Block]:
     n_cols = int(matrix.ncol)
     count = int(matrix.nnz)
     device = matrix.values.device
-    if count == 0:
+    if count == 0 or n_rows == 0:
         return bsr_from_csr(
             n_cols,
             n_rows,
@@ -2083,7 +2083,7 @@ def csr_transpose(matrix: odt.BsrMatrix[odt.Block]) -> odt.BsrMatrix[odt.Block]:
     keys, order = csr_key_buffers(count, device)
     _launch.launch(
         kernel_array.csr_transposed_keys,
-        dim=n_rows + 1,
+        dim=n_rows,
         inputs=[
             matrix.offsets,
             matrix.columns,

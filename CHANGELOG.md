@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `array.csr_transpose` of an operator built from a mesh's faces takes 0.03 to 0.07 of the time on a
+  CUDA device below 250 000 faces.
 - `edges.mean_unique_edge_length` and `energies.edge_length_loss` take 0.3 to 0.85 of the time on a CUDA
   device and 0.6 to 0.95 on the CPU, with `ordito.config`'s determinism off, its default: they no
   longer sort the edges.

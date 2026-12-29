@@ -1159,6 +1159,44 @@ def test_csr_transpose(dtype: type, synced: bool, device: str) -> None:
         )
 
 
+@pytest.mark.parametrize("n_rows", [3, 64])
+def test_csr_transpose_ignores_a_long_capacity_tail(n_rows: int, device: str) -> None:
+    """
+    A matrix whose ``nnz`` counts many times its stored entries transposes to the stored ones alone.
+
+    Class A against NumPy's transpose. A mesh operator's ``columns`` and ``values`` can be twice as
+    long as its entries; the tail here holds coordinates that would be valid entries, so reading it
+    would show, and it is longer than the row count and no multiple of it.
+    """
+    rng = np.random.default_rng(3)
+    dense_np = np.where(rng.random((n_rows, 7)) < 0.4, rng.integers(1, 9, (n_rows, 7)), 0)
+    rows_np, cols_np = np.nonzero(dense_np)
+    n_entries = rows_np.size
+    offsets_np = np.zeros(n_rows + 1, np.int32)
+    offsets_np[1:] = np.cumsum((dense_np != 0).sum(axis=1))
+    columns_np = np.full(5 * n_entries + 1, 2, np.int32)
+    values_np = np.full(5 * n_entries + 1, 99.0, np.float32)
+    columns_np[:n_entries] = cols_np
+    values_np[:n_entries] = dense_np[rows_np, cols_np]
+    matrix_wp = od.array.bsr_from_csr(
+        n_rows,
+        7,
+        wp.array(offsets_np, dtype=wp.int32, device=device),
+        wp.array(columns_np, dtype=wp.int32, device=device),
+        wp.array(values_np, dtype=wp.float32, device=device),
+    )
+    transposed_wp = od.array.csr_transpose(matrix_wp)
+    assert transposed_wp.nnz_sync() == n_entries
+    result_np = np.zeros((7, n_rows))
+    bounds_np = transposed_wp.offsets.numpy()
+    for row in range(7):
+        entries = slice(bounds_np[row], bounds_np[row + 1])
+        result_np[row, transposed_wp.columns.numpy()[entries]] = transposed_wp.values.numpy()[
+            entries
+        ]
+    assert np.array_equal(result_np, dense_np.T)
+
+
 @pytest.mark.parity("index_sparse", "trimesh")
 @pytest.mark.parametrize("data", [None, np.arange(1, 13, dtype=np.int32)])
 def test_index_sparse(data: npt.NDArray[np.int32] | None, device: str):

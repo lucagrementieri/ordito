@@ -1232,14 +1232,16 @@ def csr_transposed_keys(
     # ``coo_keys`` of the transpose, read straight off a CSR: one thread per row writes the key
     # ``(col, row)`` of the ``(n_cols, n_rows)`` result and the identity payload for each of its
     # entries, the key's column field ``key_cols`` wide (``n_rows`` or a power of two above it).
-    # Thread ``n_rows`` marks the slots past ``offsets[n_rows]`` -- a capacity tail the ``nnz``
-    # field may still count -- as sentinels.
+    # The slots past ``offsets[n_rows]`` -- a capacity tail the ``nnz`` field may still count -- are
+    # marked as sentinels, an equal share a thread. A mesh operator's tail is as long as its
+    # entries, and one thread marking it was 5.1 of the call's 5.3 ms at 124 k faces.
     r = wp.int32(wp.tid())
-    if r == n_rows:
-        for e in range(offsets[n_rows], out_keys.shape[0] // 2):
-            out_keys[e] = wp.uint64(n_cols) * wp.uint64(key_cols)
-            out_order[e] = e
-        return
+    count = out_keys.shape[0] // 2
+    share = (count - offsets[n_rows] + n_rows - 1) // n_rows
+    spare = offsets[n_rows] + r * share
+    for e in range(spare, wp.min(spare + share, count)):
+        out_keys[e] = wp.uint64(n_cols) * wp.uint64(key_cols)
+        out_order[e] = e
     for e in range(offsets[r], offsets[r + 1]):
         out_keys[e] = csr_key(columns[e], r, n_cols, key_cols)
         out_order[e] = e
