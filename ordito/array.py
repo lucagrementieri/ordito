@@ -22,6 +22,7 @@ from ordito._common import (
     read_values,
     require_same_device,
     scan_count,
+    sort_row_keys,
 )
 from ordito.constants import ALLCLOSE_ATOL, ALLCLOSE_RTOL, TILE_1D
 from ordito.kernels import array as kernel_array
@@ -1697,7 +1698,8 @@ def csr_from_keys(
     only over the bits ``n_rows * n_cols`` needs), keeps each run of equal in-range keys as one
     entry and drops the sentinels. Entry ``e``'s contributors are the payloads
     ``order[starts[e] : starts[e + 1]]``, in the order the producer wrote them, so a value kernel
-    can form the entry's value deterministically. Nothing is read back to the host.
+    can form the entry's value deterministically. Large sorts on a CUDA device read a few flags back
+    to the host, so they cannot be recorded into a graph.
 
     Parameters
     ----------
@@ -1756,7 +1758,7 @@ def csr_from_keys(
     offsets = _launch.empty(n_rows + 1, dtype=wp.int32, device=device)
     columns = _launch.empty(count, dtype=wp.int32, device=device)
     sentinel = n_rows * n_cols
-    _launch.radix_sort_pairs(keys, order, count=count, end_bit=_launch.key_bits(sentinel + 1))
+    sort_row_keys(keys, order, count, n_rows, n_cols)
     # The entries' sorted positions live in the key buffer's upper half, sort scratch too: its
     # ``count`` 8-byte slots hold ``count + 1`` 4-byte ones. ``keys`` and ``order`` are one
     # allocation, which every caller holds while it reads ``starts`` beside ``order``, so the alias

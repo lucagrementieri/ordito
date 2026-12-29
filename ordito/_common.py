@@ -955,6 +955,143 @@ def scan_count(flags: wp.array[Any]) -> int:
     return int(read_scalar(flags))
 
 
+# Halfedges from which a CUDA mesh's edge keys are sorted by buckets, not by radix.
+EDGE_BUCKETS_FROM_HALFEDGES = 1 << 19
+
+# Halfedges past which the buckets leave the L2 cache, so that a mesh in no index order scatters
+# them slower than the radix sort streams its digits.
+_EDGE_BUCKETS_ORDERED_FROM_HALFEDGES = 1 << 23
+
+
+def bucket_sorted_edge_keys(
+    faces: wp.array[wp.int32],
+    n_vertices: int | None,
+    keys: wp.array[wp.uint64],
+    order: wp.array[wp.int32],
+) -> bool:
+    """
+    Write the sorted edge keys of ``faces`` and their halfedges, or return ``False`` untouched.
+
+    What ``kernels/adjacency.face_edge_keys_and_order`` and a radix sort leave in the leading halves
+    of ``sort_buffers``' pair, from a counting sort by the edges' higher ends and a rank within
+    each, on a large CUDA mesh. ``False`` where that would not pay or an index is not in
+    ``[0, n_vertices)``; the upper halves are scratch either way.
+    """
+    n = faces.size // 3 * 3
+    if (
+        n < EDGE_BUCKETS_FROM_HALFEDGES
+        or n_vertices is None
+        or not 0 < n_vertices <= n - 3
+        or not wp.get_device(faces.device).is_cuda
+    ):
+        return False
+    # Imported on first use, so importing ``_common`` builds no adjacency kernels.
+    from ordito.kernels import adjacency as kernel_adjacency
+
+    device = faces.device
+    counters = _launch.view(order, n, n + n_vertices + 3)
+    counters.zero_()
+    findings = _launch.view(counters, n_vertices + 1, n_vertices + 3)
+    _launch.launch(
+        kernel_adjacency.count_edge_buckets_by_end,
+        dim=n // 3,
+        inputs=[faces, n_vertices, counters, findings],
+        device=device,
+    )
+    # Readback: whether every bucket is short and every index in range, and, on a mesh past the
+    # cache, whether its faces follow its vertices' order.
+    unfit, far = read_values(findings, 0, 2)
+    sampled = n // 3 // int(kernel_adjacency.EDGE_ORDER_STRIDE)
+    if unfit or (n > _EDGE_BUCKETS_ORDERED_FROM_HALFEDGES and 4 * far > sampled):
+        return False
+    starts = _launch.view(counters, 1, n_vertices + 1)
+    _launch.array_scan(starts, out_array=starts, inclusive=True)
+    buckets = _launch.alias(keys, wp.vec2i, 8 * n, n)
+    _launch.launch(
+        kernel_adjacency.scatter_edges_by_end,
+        dim=n,
+        inputs=[faces, counters],
+        outputs=[buckets],
+        device=device,
+    )
+    _launch.launch(
+        kernel_adjacency.bucketed_edge_ranks,
+        dim=n,
+        inputs=[faces, counters, buckets, wp.uint64(n_vertices)],
+        outputs=[keys, order],
+        device=device,
+    )
+    return True
+
+
+def sort_row_keys(
+    keys: wp.array[wp.uint64], order: wp.array[wp.int32], count: int, n_rows: int, n_cols: int
+) -> None:
+    """
+    Sort ``count`` ``kernels/array.csr_key``s with their payload, as a radix sort does.
+
+    ``keys`` and ``order`` are ``sort_buffers``' pair. Many keys on a CUDA device, few to a row and
+    their payload ascending, take a counting sort by row and a rank within each.
+    """
+    if _rank_row_keys(keys, order, count, n_rows, n_cols):
+        return
+    _launch.radix_sort_pairs(
+        keys, order, count=count, end_bit=_launch.key_bits(n_rows * n_cols + 1)
+    )
+
+
+def _rank_row_keys(
+    keys: wp.array[wp.uint64], order: wp.array[wp.int32], count: int, n_rows: int, n_cols: int
+) -> bool:
+    """``sort_row_keys``' counting sort; ``False``, the keys untouched, where it does not pay."""
+    device = keys.device
+    if (
+        count < EDGE_BUCKETS_FROM_HALFEDGES
+        or not 0 < n_rows <= count - 4
+        or not wp.get_device(device).is_cuda
+    ):
+        return False
+    counters = _launch.view(order, count, count + n_rows + 4)
+    counters.zero_()
+    findings = _launch.view(counters, n_rows + 2, n_rows + 4)
+    _launch.launch(
+        kernel_array.count_keys_by_row,
+        dim=count,
+        inputs=[keys, order, count, n_rows, wp.uint64(n_cols), counters, findings],
+        device=device,
+    )
+    # Readback: the sentinels, whose order is arrival's, whether the rows and the payload will do,
+    # and, past the cache, whether the keys come in their rows' order.
+    sentinels, unfit, far = read_values(counters, n_rows + 1, 3)
+    if (
+        unfit
+        or (sentinels and is_deterministic())
+        or (
+            count > _EDGE_BUCKETS_ORDERED_FROM_HALFEDGES
+            and 4 * far > count // int(kernel_array.KEY_ROW_STRIDE)
+        )
+    ):
+        return False
+    starts = _launch.view(counters, 1, n_rows + 2)
+    _launch.array_scan(starts, out_array=starts, inclusive=True)
+    entries = _launch.alias(keys, wp.vec2i, 8 * count, count)
+    _launch.launch(
+        kernel_array.scatter_keys_by_row,
+        dim=count,
+        inputs=[keys, order, n_rows, wp.uint64(n_cols), counters],
+        outputs=[entries],
+        device=device,
+    )
+    _launch.launch(
+        kernel_array.sort_rows_of_keys,
+        dim=count,
+        inputs=[counters, entries, n_rows, wp.uint64(n_cols)],
+        outputs=[keys, order],
+        device=device,
+    )
+    return True
+
+
 def scan_count_checked(offsets: wp.array[wp.int32], what: str) -> int:
     """
     Scan the counts in ``offsets[1:-1]`` in place and return their total, refusing a wrapped scan.

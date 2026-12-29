@@ -20,6 +20,7 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
+from ordito import _common
 from ordito.constants import TOLERANCE_MOLLIFY
 from ordito.kernels import array as kernel_array
 from ordito.kernels import laplacian as kernel_laplacian
@@ -570,6 +571,13 @@ def test_laplacian_operators_match_pytorch3d(
     assert np.allclose(inverse_np, normalized_p3d, rtol=1e-5, atol=1e-7)
 
 
+def _force_pattern_build(monkeypatch: pytest.MonkeyPatch, threshold: int) -> None:
+    """Make every mesh take the directed pattern build (a huge ``threshold``) or the undirected."""
+    monkeypatch.setattr(od.laplacian, "_UNDIRECTED_PATTERN_FROM_FACES", threshold)
+    monkeypatch.setattr(od.laplacian, "_UNDIRECTED_PATTERN_FROM_FACES_CPU", threshold)
+
+
+@pytest.mark.parametrize("shape", ["sphere", "hub"])
 @pytest.mark.parametrize(
     "operator",
     [
@@ -581,7 +589,7 @@ def test_laplacian_operators_match_pytorch3d(
     ],
 )
 def test_mesh_operator_pattern_builds_agree(
-    operator: str, monkeypatch: pytest.MonkeyPatch, device: str
+    operator: str, shape: str, monkeypatch: pytest.MonkeyPatch, device: str
 ) -> None:
     """
     Ordito against ordito: the directed and undirected pattern builds give the same matrix.
@@ -589,12 +597,21 @@ def test_mesh_operator_pattern_builds_agree(
     ``_mesh_operator_pattern`` switches builds at ``_UNDIRECTED_PATTERN_FROM_FACES`` and every
     fixture here sits below it, so the threshold is forced each way. ``test_cotmatrix`` carries the
     igl oracle for the directed build; this pins the other to it bit for bit -- offsets, columns
-    and values. The mesh carries an unreferenced vertex and a degenerate face -- whose self-edge the
-    symmetric ``laplacian`` keeps as a diagonal entry, which the undirected build flags rather than
-    sorts -- except for the connection Laplacian, which requires an edge-manifold mesh.
+    and values -- with the large meshes' counting sort of the keys and without. The hub is on more
+    edges than a row orders in place, so its lower half takes the second sort. The mesh carries an
+    unreferenced vertex and a degenerate face -- whose self-edge the symmetric ``laplacian`` keeps
+    as a diagonal entry, which the undirected build flags rather than sorts -- except for the
+    connection Laplacian, which requires an edge-manifold mesh.
     """
     sphere = tm.creation.icosphere(3)
     vertices_np, faces_np = sphere.vertices, sphere.faces
+    if shape == "hub":
+        # A cone whose apex is the last vertex, so the higher end of every spoke.
+        rim_np = np.arange(300)
+        angles_np = rim_np * (2.0 * np.pi / 300)
+        rim_points_np = np.stack([np.cos(angles_np), np.sin(angles_np), 0.0 * angles_np], axis=1)
+        vertices_np = np.vstack([rim_points_np, [[0.0, 0.0, 1.0]]])
+        faces_np = np.stack([np.full(300, 300), rim_np, np.roll(rim_np, -1)], axis=1)
     if operator != "connection_laplacian":
         vertices_np = np.vstack([vertices_np, [[3.0, 3.0, 3.0]]])
         faces_np = np.vstack([faces_np, [[0, 0, 1]]])
@@ -605,8 +622,9 @@ def test_mesh_operator_pattern_builds_agree(
     }
     build = builds.get(operator) or getattr(od.laplacian, operator)
     arrays = []
-    for threshold in (10**12, 0):
-        monkeypatch.setattr(od.laplacian, "_UNDIRECTED_PATTERN_FROM_FACES", threshold)
+    for threshold, buckets_from in ((10**12, 10**12), (10**12, 0), (0, 10**12), (0, 0)):
+        _force_pattern_build(monkeypatch, threshold)
+        monkeypatch.setattr(_common, "EDGE_BUCKETS_FROM_HALFEDGES", buckets_from)
         matrix = build(vertices_wp, faces_wp)
         n_entries = matrix.nnz_sync()
         arrays.append(
@@ -616,10 +634,11 @@ def test_mesh_operator_pattern_builds_agree(
                 matrix.values.numpy()[:n_entries],
             )
         )
-    directed, undirected = arrays
+    directed = arrays[0]
     assert directed[0][-1] > vertices_np.shape[0]  # a real pattern, not an empty one
-    for directed_np, undirected_np in zip(directed, undirected, strict=True):
-        assert np.array_equal(directed_np, undirected_np)
+    for other in arrays[1:]:
+        for directed_np, other_np in zip(directed, other, strict=True):
+            assert np.array_equal(directed_np, other_np)
 
 
 @pytest.mark.parametrize(
@@ -720,7 +739,7 @@ def test_cotmatrix_entries_and_pattern(
     writes the weights in the pattern's key pass below ``_UNDIRECTED_PATTERN_FROM_FACES`` and in a
     pass of their own above it (both forced), to them bit for bit.
     """
-    monkeypatch.setattr(od.laplacian, "_UNDIRECTED_PATTERN_FROM_FACES", threshold)
+    _force_pattern_build(monkeypatch, threshold)
     mesh_tm, mesh_wp = sphere_irregular
     vertices, faces = mesh_wp.points, mesh_wp.indices
     lengths = od.edges.face_edge_lengths(vertices, faces) if intrinsic else None

@@ -814,6 +814,7 @@ def test_lscm_hessian_matches_igl(
     """
     if pattern_build == "undirected":
         monkeypatch.setattr(od.laplacian, "_UNDIRECTED_PATTERN_FROM_FACES", 0)
+        monkeypatch.setattr(od.laplacian, "_UNDIRECTED_PATTERN_FROM_FACES_CPU", 0)
     mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     hessian_igl = _lscm_q_igl(mesh_tm)
     # The boundary term is not vacuous here: ``-2A`` holds cross-quadrant entries.

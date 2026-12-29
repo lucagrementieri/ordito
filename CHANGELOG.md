@@ -22,6 +22,13 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `edges.edges_unique`, `adjacency.face_adjacency` and the other calls that sort a mesh's edges
+  take about two thirds of the time on a CUDA device from 170 000 faces, with the same output;
+  `adjacency.sorted_face_edge_keys` and `array.csr_from_keys` read a few flags back to the host
+  there.
+- `laplacian.cotmatrix`, `laplacian.laplacian(equal_weight=False)` and
+  `laplacian.mesh_operator_pattern` take 0.6 to 0.9 of the time on a CUDA device from 250 000 faces
+  and half to nine tenths of it on the CPU from 4 000, with the same matrix.
 - `reconstruction.resample_uniform(method="meshlab")` and
   `levelset.offset_mesh(method="meshlab")` take a seventh to four fifths of the time on a CUDA
   device for a mesh of at least two faces a lattice node, with the same mesh out.

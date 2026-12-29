@@ -1418,6 +1418,92 @@ def csr_out_of_range(
     return True
 
 
+# The most keys of a row ``sort_rows_of_keys`` ranks, each against all of its row: a longer one
+# keeps the radix sort.
+KEY_ROW_LIMIT = 128
+# Keys a sampled one of ``count_keys_by_row``'s test of the rows' order.
+KEY_ROW_STRIDE = 1024
+
+
+@wp.kernel
+def count_keys_by_row(
+    keys: wp.array[wp.uint64],
+    order: wp.array[wp.int32],
+    count: wp.int32,
+    n_rows: wp.int32,
+    n_cols: wp.uint64,
+    out_counts: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # The keys (``csr_key``) of every row, and of the sentinel as a row of its own, counted a slot
+    # late so that an inclusive scan from the second leaves the rows' starts. ``out_findings[0]``
+    # is set where ``sort_rows_of_keys`` would not give the radix sort's order: a row over
+    # ``KEY_ROW_LIMIT``, or a payload lower than the one before it. ``out_findings[1]`` counts
+    # the sampled keys whose next one is of a far row.
+    i = wp.int32(wp.tid())
+    row = wp.int32(keys[i] // n_cols)
+    before = wp.atomic_add(out_counts, wp.min(row, n_rows) + 1, 1)
+    if row < n_rows and before >= KEY_ROW_LIMIT:
+        out_findings[0] = 1
+    if i + 1 < count:
+        if order[i + 1] < order[i]:
+            out_findings[0] = 1
+        if i % KEY_ROW_STRIDE == 0:
+            if wp.abs(wp.int32(keys[i + 1] // n_cols) - row) > n_rows // 16:
+                wp.atomic_add(out_findings, 1, 1)
+
+
+@wp.kernel
+def scatter_keys_by_row(
+    keys: wp.array[wp.uint64],
+    order: wp.array[wp.int32],
+    n_rows: wp.int32,
+    n_cols: wp.uint64,
+    cursors: wp.array[wp.int32],
+    out_entries: wp.array[wp.vec2i],
+) -> None:
+    # Each key as ``(column, payload)`` among its row's, in any order. ``cursors`` holds the rows'
+    # starts and is advanced in place to their ends.
+    i = wp.int32(wp.tid())
+    row = wp.int32(keys[i] // n_cols)
+    column = wp.int32(keys[i] - wp.uint64(row) * n_cols)
+    out_entries[wp.atomic_add(cursors, wp.min(row, n_rows), 1)] = wp.vec2i(column, order[i])
+
+
+@wp.kernel
+def sort_rows_of_keys(
+    ends: wp.array[wp.int32],
+    entries: wp.array[wp.vec2i],
+    n_rows: wp.int32,
+    n_cols: wp.uint64,
+    out_keys: wp.array[wp.uint64],
+    out_order: wp.array[wp.int32],
+) -> None:
+    # Row ``t`` in the order a radix sort of the keys leaves it, each entry at its rank by
+    # ``(column, payload)``, equal ones apart by slot; and past the last row the sentinels, a thread
+    # each.
+    t = wp.int32(wp.tid())
+    if t >= ends[n_rows - 1]:
+        out_keys[t] = wp.uint64(n_rows) * n_cols
+        out_order[t] = entries[t][1]
+    if t >= n_rows:
+        return
+    start = wp.int32(0)
+    if t > 0:
+        start = ends[t - 1]
+    for slot in range(start, ends[t]):
+        entry = entries[slot]
+        place = start + 0
+        for other_slot in range(start, ends[t]):
+            other = entries[other_slot]
+            if other[0] != entry[0]:
+                place += wp.where(other[0] < entry[0], 1, 0)
+            elif other[1] < entry[1] or (other[1] == entry[1] and other_slot < slot):
+                place += 1
+        out_keys[place] = wp.uint64(t) * n_cols + wp.uint64(entry[0])
+        out_order[place] = entry[1]
+
+
 @wp.kernel
 def csr_run_flags(
     keys: wp.array[wp.uint64], sentinel: wp.uint64, out_flags: wp.array[wp.int32]

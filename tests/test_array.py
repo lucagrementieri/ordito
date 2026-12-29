@@ -895,6 +895,74 @@ def test_csr_from_keys_matches_scipy(device: str) -> None:
         assert np.all(np.diff(run_np) > 0)
 
 
+@pytest.mark.parametrize("case", ["plain", "sentinels", "repeated", "hub", "unordered", "far"])
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_csr_from_keys_by_rows(
+    monkeypatch: pytest.MonkeyPatch, device: str, case: str, deterministic: bool
+) -> None:
+    """
+    Ordito against ordito: many keys' counting sort gives the radix sort's pattern and payloads.
+
+    ``test_csr_from_keys_matches_scipy`` carries the oracle for the radix sort, whose few keys take
+    it, so the size gate is forced each way. ``repeated`` writes every payload twice, on one key
+    now and then. Sentinels in deterministic mode, whose own order is arrival's, a long row, a
+    payload out of order and keys far from their rows' order past the cache are the radix sort's.
+    """
+    if not wp.get_device(device).is_cuda:
+        pytest.skip("the CPU keeps the radix sort")
+    n_rows, n_cols, count = 700, 900, 9_000
+    rng = np.random.default_rng(37)
+    rows_np = rng.integers(0, n_rows, size=count)
+    cols_np = rng.integers(0, n_cols, size=count) // 60
+    payload_np = np.arange(count, dtype=np.int32)
+    if case == "hub":
+        rows_np[::40] = 3
+    keys_np = (rows_np * n_cols + cols_np).astype(np.uint64)
+    if case == "repeated":
+        payload_np //= 2
+        keys_np[1 : count // 2 : 2] = keys_np[: count // 2 : 2]
+    elif case == "unordered":
+        payload_np[[10, 4_000]] = payload_np[[4_000, 10]]
+    elif case == "sentinels":
+        keys_np[rng.random(count) < 0.1] = n_rows * n_cols
+
+    def buffers() -> tuple[wp.array[wp.uint64], wp.array[wp.int32]]:
+        keys_wp, order_wp = od.array.csr_key_buffers(count, device)
+        wp.copy(keys_wp, wp.array(keys_np, dtype=wp.uint64, device=device))
+        wp.copy(order_wp, wp.array(payload_np, dtype=wp.int32, device=device))
+        return keys_wp, order_wp
+
+    def pattern() -> tuple[np.ndarray, ...]:
+        keys_wp, order_wp = buffers()
+        offsets_wp, columns_wp, starts_wp = od.array.csr_from_keys(
+            keys_wp, order_wp, count, n_rows, n_cols
+        )
+        nnz = int(offsets_wp.numpy()[-1])
+        kept = int(np.count_nonzero(keys_np < n_rows * n_cols))
+        return (
+            offsets_wp.numpy(),
+            columns_wp.numpy()[:nnz],
+            starts_wp.numpy()[:nnz],
+            keys_wp.numpy()[:count],
+            order_wp.numpy()[: count if deterministic else kept],
+        )
+
+    with od.config.deterministic(deterministic):
+        radix = pattern()
+        monkeypatch.setattr(_common, "EDGE_BUCKETS_FROM_HALFEDGES", 0)
+        if case == "far":
+            monkeypatch.setattr(_common, "_EDGE_BUCKETS_ORDERED_FROM_HALFEDGES", 0)
+        ranked = _common._rank_row_keys(  # pyright: ignore[reportPrivateUsage]
+            *buffers(), count, n_rows, n_cols
+        )
+        taken = case in ("plain", "repeated") or (case == "sentinels" and not deterministic)
+        assert ranked == taken
+        counted = pattern()
+    assert 0 < radix[1].size < count
+    for radix_np, counted_np in zip(radix, counted, strict=True):
+        assert np.array_equal(radix_np, counted_np)
+
+
 @pytest.mark.parametrize("dtype", [wp.float32, wp.float64, wp.int32])
 def test_csr_from_triplets_matches_warp_sparse(dtype: type, device: str) -> None:
     """

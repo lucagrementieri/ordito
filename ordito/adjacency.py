@@ -28,7 +28,7 @@ import warp as wp
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import require_same_device, scan_count
+from ordito._common import bucket_sorted_edge_keys, require_same_device, scan_count
 from ordito.config import is_deterministic
 from ordito.constants import INDEX_RADIX_PAIR, TOLERANCE_MERGE_CONSTANT
 from ordito.kernels import adjacency as kernel_adjacency
@@ -1279,6 +1279,8 @@ def _sorted_face_edge_buffers(
     keys, order = _launch.sort_buffers(n, wp.uint64, device)
     if n == 0:
         return keys, order, 0
+    if bucket_sorted_edge_keys(faces, n_vertices, keys, order):
+        return keys, order, n
     _launch.launch(
         kernel_adjacency.face_edge_keys_and_order,
         dim=n // 3,

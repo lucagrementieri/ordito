@@ -42,7 +42,13 @@ import warp as wp
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import read_scalar, read_values, require_indices_below, require_same_device
+from ordito._common import (
+    read_scalar,
+    read_values,
+    require_indices_below,
+    require_same_device,
+    sort_row_keys,
+)
 from ordito.config import is_deterministic
 from ordito.constants import TILE_1D, TOLERANCE_MOLLIFY
 from ordito.edges import edges_unique, faces_to_edges
@@ -53,13 +59,14 @@ from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels import triangles as kernel_triangles
 from ordito.tangent_space import halfedge_transport_angles
 
-# Face count from which a mesh operator's pattern is built from undirected keys plus a 32-bit
-# second sort rather than one sort of directed keys (``_mesh_operator_pattern``). Both give the
-# identical matrix; the undirected build sorts less and holds less memory, for three more launches.
-# Measured on ``cotmatrix``: directed wins below ~0.5 M faces (undirected 0.55-0.59x at 16-82 k,
-# 0.78x at 328 k), undirected above (1.35x at 871 k and 28 M, 1.45x at 1.3 M), where it also holds
-# a fifth less memory.
-_UNDIRECTED_PATTERN_FROM_FACES = 500_000
+# Face count from which a mesh operator's pattern is built from undirected keys, each row's lower
+# half ordered in place, rather than from one sort of directed keys (``_mesh_operator_pattern``), on
+# CUDA and on the CPU. Both give the identical matrix; the undirected build sorts half the keys in
+# less memory, for five more launches and a readback. Measured on ``cotmatrix``, undirected against
+# directed: CUDA 1.25x at 82 k and 164 k faces, 0.8x at 328 k, 0.5x from 871 k on; CPU 1.5x at 320,
+# 0.9x at 5 k, 0.65x at 69 k.
+_UNDIRECTED_PATTERN_FROM_FACES = 250_000
+_UNDIRECTED_PATTERN_FROM_FACES_CPU = 4_000
 
 
 def face_gradients(
@@ -1235,10 +1242,10 @@ def _mesh_operator_pattern(
     self-edge, those of vertices a face references (an unreferenced vertex's row stays empty), or
     all. A self-edge always lands on its vertex's diagonal entry, whose value is the operator's.
 
-    Two builds give the identical pattern. Below ``_UNDIRECTED_PATTERN_FROM_FACES`` one sort of
-    ``6 * n_faces`` directed keys plus the diagonal slots is cheapest; above it one sort of the
-    ``3 * n_faces`` undirected keys plus a 32-bit sort of the unique edges does less sorting in less
-    memory, for three more launches.
+    Two builds give the identical pattern. Below ``_UNDIRECTED_PATTERN_FROM_FACES`` (``_CPU`` on
+    that device) one sort of ``6 * n_faces`` directed keys plus the diagonal slots is cheapest;
+    above it one sort of the ``3 * n_faces`` undirected keys, which leaves each row's upper half in
+    order, and a pass a row that orders its lower half do less sorting in less memory.
 
     ``cotangents``, when given, is ``(source, out_cot)``: ``cotmatrix_entries`` of the
     ``vertices`` ``source``, or ``cotmatrix_entries_intrinsic`` of the ``(n_faces, 3)`` edge
@@ -1246,7 +1253,12 @@ def _mesh_operator_pattern(
     """
     device = faces.device
     n_faces = faces.size // 3
-    directed = not halfedges and (n_faces < _UNDIRECTED_PATTERN_FROM_FACES or n_vertices == 0)
+    undirected_from = (
+        _UNDIRECTED_PATTERN_FROM_FACES
+        if wp.get_device(device).is_cuda
+        else _UNDIRECTED_PATTERN_FROM_FACES_CPU
+    )
+    directed = not halfedges and (n_faces < undirected_from or n_vertices == 0)
     intrinsic = cotangents is not None and cotangents[0].ndim == 2
     if cotangents is not None and not directed:
         source, out_cot = cotangents
@@ -1287,7 +1299,7 @@ def _mesh_operator_pattern(
             # The diagonal slots start as the sentinel: a vertex no face references stays out of
             # the pattern, so its row is empty, as ``cotmatrix``'s callers rely on.
             _launch.fill_(keys[6 * n_faces : count], n_vertices * n_vertices)
-        dim = max(n_faces, n_vertices) if mode == 2 else n_faces
+        dim = n_faces if mode == 0 else max(n_faces, n_vertices)
         if cotangents is not None:
             source, out_cot = cotangents
             table = (
@@ -1317,9 +1329,10 @@ def _mesh_operator_pattern(
     count = 3 * n_faces
     sentinel = n_vertices * n_vertices
     keys, order = od.array.csr_key_buffers(count, device)
-    # Rows: per-vertex upper-half count, lower-half count, referenced flag; then their scan.
-    tallies = _launch.zeros((3, n_vertices), dtype=wp.int32, device=device)
-    upper, lower, referenced = tallies[0], tallies[1], tallies[2]
+    # Rows: per-vertex upper-half count, lower-half count, referenced flag, and a cursor into the
+    # lower half; then the scan of the first three.
+    tallies = _launch.zeros((4, n_vertices), dtype=wp.int32, device=device)
+    upper, lower, referenced, cursors = tallies[0], tallies[1], tallies[2], tallies[3]
     mark = {"self": 2, "referenced": 1, "all": 3}[diagonal]
     _launch.launch(
         kernel_laplacian.mesh_edge_keys,
@@ -1327,40 +1340,43 @@ def _mesh_operator_pattern(
         inputs=[faces, wp.int32(n_vertices), wp.int32(mark), keys, order, referenced],
         device=device,
     )
-    _launch.radix_sort_pairs(keys, order, count=count, end_bit=_launch.key_bits(sentinel + 1))
-    # Scratch in the first sort's upper halves, free once it has run: the edge flags in the
-    # payload's, and the second sort's 32-bit keys in the key buffer's (``count`` 8-byte slots are
-    # exactly ``2 * count`` 4-byte ones). ``keys`` holds the storage, so the alias cannot outlive
-    # it.
-    flags = order[count:]
-    assert keys.ptr is not None  # a non-empty allocation
-    second_keys = wp.array(
-        ptr=keys.ptr + count * 8, dtype=wp.int32, shape=(2 * count,), device=device
-    )
-    second_order = _launch.empty(2 * count, dtype=wp.int32, device=device)
+    sort_row_keys(keys, order, count, n_vertices, n_vertices)
+    # Scratch in the sort's upper halves, free once it has run: the edge flags in the payload's,
+    # and in the key buffer's a hub's second sort's 32-bit keys (``count`` 8-byte slots are exactly
+    # ``2 * count`` 4-byte ones), whose first slot holds the hub flag until then.
+    flags = _launch.view(order, count, 2 * count)
+    second_keys = _launch.alias(keys, wp.int32, 8 * count, 2 * count)
+    long_half = _launch.view(second_keys, 0, 1)
+    long_half.zero_()
     _launch.launch(
         kernel_laplacian.mesh_edge_runs,
         dim=count,
         inputs=[
-            keys,
-            wp.uint64(sentinel),
-            wp.int32(n_vertices),
-            flags,
-            upper,
-            lower,
-            second_keys,
-            second_order,
+            keys, wp.uint64(sentinel), wp.int32(n_vertices), flags, upper, lower, long_half,
         ],
         device=device,
-    )
+    )  # fmt: skip
     _launch.array_scan(flags, out_array=flags, inclusive=True)
     # One exclusive scan of the three tally rows taken as one array places every part of every row
     # (``kernels/laplacian.mesh_row_start``); ``mesh_place_columns`` writes the offsets from it.
     before = _launch.empty((3, n_vertices), dtype=wp.int32, device=device)
-    _launch.array_scan(tallies.flatten(), out_array=before.flatten(), inclusive=False)
-    _launch.radix_sort_pairs(
-        second_keys, second_order, count=count, end_bit=_launch.key_bits(n_vertices + 1)
+    _launch.array_scan(
+        odt.as_dense(tallies[:3]).flatten(), out_array=before.flatten(), inclusive=False
     )
+    # Readback: whether a hub's lower half is too long to order in place, and sorts instead.
+    placed = not read_scalar(long_half, 0)
+    second_order = None
+    if not placed:
+        second_order = _launch.empty(2 * count, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_laplacian.mesh_second_keys,
+            dim=count,
+            inputs=[keys, wp.uint64(sentinel), wp.int32(n_vertices), second_keys, second_order],
+            device=device,
+        )
+        _launch.radix_sort_pairs(
+            second_keys, second_order, count=count, end_bit=_launch.key_bits(n_vertices + 1)
+        )
     capacity = 2 * count + n_vertices
     offsets = _launch.empty(n_vertices + 1, dtype=wp.int32, device=device)
     columns = _launch.empty(capacity, dtype=wp.int32, device=device)
@@ -1378,10 +1394,18 @@ def _mesh_operator_pattern(
             wp.int32(n_vertices),
             tallies,
             before,
+            cursors if placed else None,
         ],
         outputs=[offsets, columns, run_start],
         device=device,
     )
+    if placed:
+        _launch.launch(
+            kernel_laplacian.sort_mesh_lower_halves,
+            dim=n_vertices,
+            inputs=[tallies, before, columns, run_start],
+            device=device,
+        )
     return offsets, columns, run_start, keys, count, order
 
 
@@ -1394,7 +1418,7 @@ def _cotmatrix_entries_and_pattern(
     """
     [`cotmatrix_entries`][ordito.laplacian.cotmatrix_entries] and the ``"cotmatrix"`` pattern.
 
-    For an operator built from the faces alone: below ``_UNDIRECTED_PATTERN_FROM_FACES`` the
+    For an operator built from the faces alone: in the directed build (small meshes) the
     half-cotangents are written by the pattern's key pass, one launch over the faces for both.
     With ``edge_lengths`` the half-cotangents are
     [`cotmatrix_entries_intrinsic`][ordito.laplacian.cotmatrix_entries_intrinsic]'s of them.

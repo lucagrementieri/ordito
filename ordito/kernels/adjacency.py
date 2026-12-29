@@ -6,6 +6,7 @@ from ordito.kernels.array import (
     binary_search_index_left,
     declare_map_signatures,
     map_probe,
+    pack_directed_key,
     pack_edge_key,
     scanned_count,
 )
@@ -93,6 +94,78 @@ def edge_endpoints(faces: wp.array[wp.int32], edge_index: wp.int32) -> tuple[wp.
     # ``faces_to_edges(sorted=True)`` would have written there.
     a, b = halfedge_endpoints(faces, edge_index)
     return wp.min(a, b), wp.max(a, b)
+
+
+# The most edges of a bucket of ``bucketed_edge_ranks``, whose every entry reads all of its bucket:
+# a vertex with more keeps the radix sort.
+EDGE_BUCKET_LIMIT = 128
+# Faces a sampled one of ``count_edge_buckets_by_end``'s test of the index order.
+EDGE_ORDER_STRIDE = 1024
+
+
+@wp.kernel
+def count_edge_buckets_by_end(
+    faces: wp.array[wp.int32],
+    n_vertices: wp.int32,
+    out_counts: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # The sizes of ``bucketed_edge_ranks``' buckets, a vertex's the edges it is the higher end of,
+    # counted a slot late so that an inclusive scan from the second leaves the buckets' starts.
+    # ``out_findings[0]`` is set where the buckets will not do: an index outside
+    # ``[0, n_vertices)`` or a bucket over ``EDGE_BUCKET_LIMIT``. ``out_findings[1]`` counts the
+    # sampled faces whose next one lies far off in the index order.
+    f = wp.int32(wp.tid())
+    a, b, c = corner_triple(faces, f)
+    if wp.min(a, wp.min(b, c)) < 0 or wp.max(a, wp.max(b, c)) >= n_vertices:
+        out_findings[0] = 1
+        return
+    fullest = wp.atomic_add(out_counts, wp.max(a, b) + 1, 1)
+    fullest = wp.max(fullest, wp.atomic_add(out_counts, wp.max(b, c) + 1, 1))
+    fullest = wp.max(fullest, wp.atomic_add(out_counts, wp.max(c, a) + 1, 1))
+    if fullest >= EDGE_BUCKET_LIMIT:
+        out_findings[0] = 1
+    if f % EDGE_ORDER_STRIDE == 0 and 3 * f + 3 < faces.shape[0]:
+        if wp.abs(faces[3 * f + 3] - a) > n_vertices // 16:
+            wp.atomic_add(out_findings, 1, 1)
+
+
+@wp.kernel
+def scatter_edges_by_end(
+    faces: wp.array[wp.int32], cursors: wp.array[wp.int32], out_buckets: wp.array[wp.vec2i]
+) -> None:
+    # Each halfedge as ``(lower end, halfedge)`` in the bucket of its higher end, in any order.
+    # ``cursors`` holds the bucket starts and is advanced in place to their ends.
+    h = wp.int32(wp.tid())
+    low, high = edge_endpoints(faces, h)
+    out_buckets[wp.atomic_add(cursors, high, 1)] = wp.vec2i(low, h)
+
+
+@wp.kernel
+def bucketed_edge_ranks(
+    faces: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    base: wp.uint64,
+    out_keys: wp.array[wp.uint64],
+    out_order: wp.array[wp.int32],
+) -> None:
+    # ``face_edge_keys_and_order`` sorted as the radix sort leaves it: the key's high digit is the
+    # edge's higher end, so an entry's place is its bucket's start and its rank there by
+    # ``(lower end, halfedge)``. A thread an entry, not a bucket: 0.5x on ``dragon``.
+    entry = buckets[wp.int32(wp.tid())]
+    low = entry[0]
+    h = entry[1]
+    _low, high = edge_endpoints(faces, h)
+    place = wp.int32(0)
+    if high > 0:
+        place = ends[high - 1]
+    for slot in range(place, ends[high]):
+        other = buckets[slot]
+        if other[0] < low or (other[0] == low and other[1] < h):
+            place += 1
+    out_keys[place] = pack_directed_key(low, high, base)
+    out_order[place] = h
 
 
 @wp.func

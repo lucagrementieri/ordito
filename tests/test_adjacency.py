@@ -16,6 +16,7 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
+from ordito import _common, _launch
 from ordito.constants import TOLERANCE_MERGE
 from tests.comparisons import lexsort_rows, same_partition
 from tests.conftest import CLOSED_MESHES, MESHES
@@ -1188,3 +1189,62 @@ def test_sorted_face_edge_keys(
     )
     assert np.array_equal(order_wp.numpy(), order_np)
     assert np.array_equal(sorted_wp.numpy(), keys_np[order_np])
+
+
+def _hub_faces(n_spokes: int) -> np.ndarray:
+    """Return a closed fan's faces, their last vertex on every one."""
+    rim_np = np.arange(n_spokes)
+    return np.stack([np.full(n_spokes, n_spokes), rim_np, np.roll(rim_np, -1)], axis=1)
+
+
+@pytest.mark.parametrize("case", ["scrambled", "degenerate", "hub", "out_of_range", "far"])
+def test_sorted_face_edge_keys_by_buckets(
+    monkeypatch: pytest.MonkeyPatch, device: str, case: str
+) -> None:
+    """
+    Ordito against ordito: a large mesh's counting sort leaves the radix sort's keys and halfedges.
+
+    ``test_sorted_face_edge_keys`` carries the oracle for the radix sort, which every fixture is
+    small enough to take, so the size gate is forced each way. ``degenerate`` repeats faces and adds
+    self-edges and unreferenced vertices, where only the halfedge tells equal keys apart. A hub, an
+    index past the vertices, and a scrambled mesh past the cache are the radix sort's own.
+    """
+    if not wp.get_device(device).is_cuda:
+        pytest.skip("the CPU keeps the radix sort")
+    rng = np.random.default_rng(5)
+    faces_np = np.asarray(tm.creation.icosphere(3).faces)
+    n_vertices = int(faces_np.max()) + 1
+    if case == "hub":
+        faces_np = _hub_faces(300)
+        n_vertices = 301
+    elif case == "degenerate":
+        faces_np = np.vstack([faces_np, faces_np[:200], [[0, 0, 1], [2, 2, 2], [1, 0, 0]]])
+        n_vertices += 7
+    if case != "hub":
+        faces_np = rng.permutation(n_vertices)[faces_np][rng.permutation(len(faces_np))]
+    if case == "out_of_range":
+        faces_np[17, 1] = n_vertices
+    faces_wp = wp.array(faces_np.astype(np.int32).ravel(), dtype=wp.int32, device=device)
+    radix_keys_wp, radix_order_wp = od.adjacency.sorted_face_edge_keys(
+        faces_wp, n_vertices=n_vertices
+    )
+
+    monkeypatch.setattr(_common, "EDGE_BUCKETS_FROM_HALFEDGES", 0)
+    monkeypatch.setattr(od.edges, "EDGE_BUCKETS_FROM_HALFEDGES", 0)
+    if case == "far":
+        monkeypatch.setattr(_common, "_EDGE_BUCKETS_ORDERED_FROM_HALFEDGES", 0)
+        faces_np = np.tile(faces_np, (4, 1))  # enough faces to sample a few
+        faces_wp = wp.array(faces_np.astype(np.int32).ravel(), dtype=wp.int32, device=device)
+    keys_wp, order_wp = _launch.sort_buffers(faces_wp.size, wp.uint64, device)
+    bucketed = _common.bucket_sorted_edge_keys(faces_wp, n_vertices, keys_wp, order_wp)
+    assert bucketed == (case in ("scrambled", "degenerate"))
+    if case == "far":
+        return
+    # Whichever sort ran, the public answer is the same.
+    keys_wp, order_wp = od.adjacency.sorted_face_edge_keys(faces_wp, n_vertices=n_vertices)
+    assert np.array_equal(keys_wp.numpy(), radix_keys_wp.numpy())
+    assert np.array_equal(order_wp.numpy(), radix_order_wp.numpy())
+    if case != "out_of_range":
+        edges_wp, inverse_wp = od.edges.edges_unique(faces_wp)
+        edges_np = np.sort(faces_np[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+        assert np.array_equal(edges_wp.numpy()[inverse_wp.numpy()], edges_np)

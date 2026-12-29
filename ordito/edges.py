@@ -23,6 +23,8 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    EDGE_BUCKETS_FROM_HALFEDGES,
+    bucket_sorted_edge_keys,
     checked_index_bound,
     edge_key_vertex_bound,
     index_extrema,
@@ -399,7 +401,7 @@ def _unique_edges_from_faces(
     faces: wp.array[wp.int32], n_faces: int, radix: int | None, check: bool, return_counts: bool
 ) -> tuple[odt.Array2dInt32, wp.array[wp.int32], wp.array[wp.int32] | None]:
     """
-    ``(unique_edges, inverse)`` from one radix sort of every corner's packed edge key.
+    ``(unique_edges, inverse)`` from one sort of every corner's packed edge key.
 
     The unique edges are the runs of the sorted keys, so a run-start mark, an inclusive scan and
     one emit give exactly what ``grouping.unique_1d`` over the same keys returns -- ascending-key
@@ -495,14 +497,27 @@ def _sorted_face_edge_keys(
         )
         # The key pass packs against the bound on the device, so it is issued ahead of the read;
         # the bound sets the sort's key width, which only the host can hand it.
-        _launch.launch(
-            kernel_edges.face_edge_keys_inferred,
-            dim=n_faces,
-            inputs=[faces, n, keys, order],
-            device=device,
-        )
+        # The buckets write their own keys, so where they may serve the bound is read first.
+        if n < EDGE_BUCKETS_FROM_HALFEDGES:
+            _launch.launch(
+                kernel_edges.face_edge_keys_inferred,
+                dim=n_faces,
+                inputs=[faces, n, keys, order],
+                device=device,
+            )
         low, high = read_values(order, n, 2)
         radix = checked_index_bound(low, high, "edge indices")
+        if n >= EDGE_BUCKETS_FROM_HALFEDGES:
+            if bucket_sorted_edge_keys(faces, radix, keys, order):
+                return keys, order
+            _launch.launch(
+                kernel_adjacency.face_edge_keys_and_order,
+                dim=n_faces,
+                inputs=[faces, wp.uint64(radix), keys, order],
+                device=device,
+            )
+    elif bucket_sorted_edge_keys(faces, radix, keys, order):
+        return keys, order
     elif bound is None:
         _launch.launch(
             kernel_adjacency.face_edge_keys_and_order,

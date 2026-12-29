@@ -882,6 +882,13 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # bucket starts going in and is advanced to their ends, which the pairing kernel then reads as
     # bounds. The answer is ``out_buckets``.
     ("halfedge", "scatter_edge_buckets"): frozenset({"cursors"}),
+    # The same write head, of the counting sorts of edge keys and CSR keys by row.
+    ("adjacency", "scatter_edges_by_end"): frozenset({"cursors"}),
+    ("array", "scatter_keys_by_row"): frozenset({"cursors"}),
+    # The undirected operator pattern: ``cursors`` hands each row's lower-half slots out in any
+    # order, and the next kernel sorts those slots of the two output tables in place.
+    ("laplacian", "mesh_place_columns"): frozenset({"cursors"}),
+    ("laplacian", "sort_mesh_lower_halves"): frozenset({"columns", "run_start"}),
     # ``slim``'s chart moves in place by the accepted step: every kernel of the iteration reads it.
     ("parametrization", "slim_advance"): frozenset({"chart"}),
     # ``min_distance_sq`` is the farthest-point sampler's running distance-to-the-chosen-set:

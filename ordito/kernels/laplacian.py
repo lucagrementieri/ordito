@@ -4,6 +4,7 @@ import warp as wp
 
 from ordito.constants import TILE_1D
 from ordito.kernels.array import (
+    KEY_ROW_LIMIT,
     OverloadTable,
     append_slot_if,
     csr_key,
@@ -691,16 +692,20 @@ def store_operator_keys(
     # vertex a face references (1), or of every vertex (2). For 1 the caller fills the tail with the
     # sentinel first, so a vertex no face references keeps an empty row; every face writes the same
     # key into a shared vertex's slot, so the race is benign. For 2 the launch covers
-    # ``max(n_faces, n_vertices)`` threads and thread ``v`` writes vertex ``v``'s key. Both
-    # directions carry the corner slot ``3 * f + e`` as payload -- the convention
-    # ``mesh_edge_keys`` shares, so one value kernel serves both builds; it reads the direction off
-    # the row. A diagonal slot's payload is never read, so it is not written. A degenerate face's
+    # ``max(n_faces, n_vertices)`` threads and thread ``v`` writes vertex ``v``'s key; for 1 too,
+    # thread ``v`` writing the slot's payload. Both directions carry the corner slot ``3 * f + e``
+    # as payload -- the convention ``mesh_edge_keys`` shares, so one value kernel serves both
+    # builds; it reads the direction off the row. A diagonal slot's payload is never read; it is its
+    # own slot, so that the payloads ascend, which the counting sort asks of them
+    # (``_common.sort_row_keys``). A degenerate face's
     # self-edge keeps its keys and lands on the diagonal entry; each value kernel decides what that
     # means. This is thread ``t``'s share of the build.
     n_faces = faces.shape[0] // 3
     tail = 6 * n_faces
-    if diagonal == 2 and t < n_vertices:
-        out_keys[tail + t] = csr_key(t, t, n_vertices, n_vertices)
+    if diagonal != 0 and t < n_vertices:
+        out_order[tail + t] = tail + t
+        if diagonal == 2:
+            out_keys[tail + t] = csr_key(t, t, n_vertices, n_vertices)
     if t >= n_faces:
         return
     for e in range(3):
@@ -786,9 +791,11 @@ def mesh_halfedge_keys(
 # The *undirected* pattern build (large meshes) sorts one key per corner instead of two plus one per
 # vertex: a run of equal ``(min, max)`` keys is one unique edge, and in that order every row's
 # upper half -- the edges whose smaller endpoint it is -- is contiguous and sorted by column. The
-# lower half is the transpose, laid out by a second, stable sort of the unique edges by their larger
-# endpoint over 32-bit keys. Each row is ``[lower | diagonal | upper]``, and an entry's value comes
-# from its edge's run in the first sort, so both builds hand the value kernels the same thing.
+# lower half is the transpose: each unique edge takes the next slot of its larger endpoint's row and
+# the row, a few edges long, is then ordered in place. Only a hub's mesh lays it out by a second,
+# stable sort of the unique edges by that endpoint. Each row is ``[lower | diagonal | upper]``, and
+# an entry's value comes from its edge's run in the first sort, so both builds hand the value
+# kernels the same thing.
 
 
 @wp.kernel
@@ -834,23 +841,38 @@ def mesh_edge_runs(
     out_flags: wp.array[wp.int32],
     out_upper: wp.array[wp.int32],
     out_lower: wp.array[wp.int32],
-    out_second_keys: wp.array[wp.int32],
-    out_second_order: wp.array[wp.int32],
+    out_long: wp.array[wp.int32],
 ) -> None:
     # Over the sorted corner keys: each run start is one unique edge ``(lo, hi)``. Flag it (the
-    # flags' scan ranks the edges), count it into ``lo``'s upper half and ``hi``'s lower half, and
-    # key it by ``hi`` for the second sort, whose payload is its position here.
+    # flags' scan ranks the edges) and count it into ``lo``'s upper half and ``hi``'s lower half.
+    # ``out_long`` is set if a lower half is too long for ``sort_mesh_lower_halves``.
     i = wp.int32(wp.tid())
     flag = 0
-    second = n_vertices
     if csr_run_start(keys, i, sentinel):
         lo = wp.int32(keys[i] // wp.uint64(n_vertices))
         hi = wp.int32(keys[i] % wp.uint64(n_vertices))
         wp.atomic_add(out_upper, lo, 1)
-        wp.atomic_add(out_lower, hi, 1)
+        before = wp.atomic_add(out_lower, hi, 1)
+        if before >= KEY_ROW_LIMIT:
+            out_long[0] = 1
         flag = 1
-        second = hi
     out_flags[i] = flag
+
+
+@wp.kernel
+def mesh_second_keys(
+    keys: wp.array[wp.uint64],
+    sentinel: wp.uint64,
+    n_vertices: wp.int32,
+    out_second_keys: wp.array[wp.int32],
+    out_second_order: wp.array[wp.int32],
+) -> None:
+    # Each unique edge of the sorted corner keys keyed by its larger endpoint for the second sort,
+    # whose payload is its position here.
+    i = wp.int32(wp.tid())
+    second = n_vertices
+    if csr_run_start(keys, i, sentinel):
+        second = wp.int32(keys[i] % wp.uint64(n_vertices))
     out_second_keys[i] = second
     out_second_order[i] = i
 
@@ -876,6 +898,7 @@ def mesh_place_columns(
     n_vertices: wp.int32,
     tallies: wp.array2d[wp.int32],
     before: wp.array2d[wp.int32],
+    cursors: wp.array[wp.int32],
     out_offsets: wp.array[wp.int32],
     out_columns: wp.array[wp.int32],
     out_run_start: wp.array[wp.int32],
@@ -886,7 +909,9 @@ def mesh_place_columns(
     # row ``lo`` after the lower half and the diagonal, at its rank among the edges whose smaller
     # endpoint is ``lo`` -- its global rank less the edges of earlier rows.
     # As a sorted position of the second sort: edge ``(lo, hi)`` in row ``hi``, at its rank among
-    # the edges whose larger endpoint is ``hi`` -- stable, so in ascending ``lo``.
+    # the edges whose larger endpoint is ``hi`` -- stable, so in ascending ``lo``. With ``cursors``
+    # (a zero a vertex) there was no second sort: the edge takes its row ``hi``'s next slot, and
+    # ``sort_mesh_lower_halves`` puts each lower half in order.
     #
     # Past L2 this is ~3.5x a streaming pass over the same bytes (``lucy``: 5.1 against 1.5 ms;
     # ``dragon`` 0.036 ms, in L2), and not for the lower half's ``keys[i]`` gather (0.3 ms of it).
@@ -908,14 +933,44 @@ def mesh_place_columns(
             lo = wp.int32(keys[t] // wp.uint64(n_vertices))
             rank = inclusive[t] - 1 - before[0, lo]
             slot = mesh_row_start(before, lo) + tallies[1, lo] + tallies[2, lo] + rank
-            out_columns[slot] = wp.int32(keys[t] % wp.uint64(n_vertices))
+            hi = wp.int32(keys[t] % wp.uint64(n_vertices))
+            out_columns[slot] = hi
             out_run_start[slot] = t
-        hi = second_keys[t]
-        if hi < n_vertices:
-            i = second_order[t]
-            slot = mesh_row_start(before, hi) + t - (before[1, hi] - before[1, 0])
-            out_columns[slot] = wp.int32(keys[i] // wp.uint64(n_vertices))
-            out_run_start[slot] = i
+            if cursors:
+                slot = mesh_row_start(before, hi) + wp.atomic_add(cursors, hi, 1)
+                out_columns[slot] = lo
+                out_run_start[slot] = t
+        if not cursors:
+            row = second_keys[t]
+            if row < n_vertices:
+                i = second_order[t]
+                slot = mesh_row_start(before, row) + t - (before[1, row] - before[1, 0])
+                out_columns[slot] = wp.int32(keys[i] // wp.uint64(n_vertices))
+                out_run_start[slot] = i
+
+
+@wp.kernel
+def sort_mesh_lower_halves(
+    tallies: wp.array2d[wp.int32],
+    before: wp.array2d[wp.int32],
+    columns: wp.array[wp.int32],
+    run_start: wp.array[wp.int32],
+) -> None:
+    # Row ``r``'s lower half, placed in any order by ``mesh_place_columns``, in ascending column
+    # order: an insertion sort in place, the row being short (``mesh_edge_runs``' ``out_long``).
+    r = wp.int32(wp.tid())
+    start = mesh_row_start(before, r)
+    for slot in range(start + 1, start + tallies[1, r]):
+        column = columns[slot]
+        run = run_start[slot]
+        to = slot + 0
+        while to > start and columns[to - 1] > column:
+            columns[to] = columns[to - 1]
+            run_start[to] = run_start[to - 1]
+            to -= 1
+        if to != slot:
+            columns[to] = column
+            run_start[to] = run
 
 
 @wp.func
