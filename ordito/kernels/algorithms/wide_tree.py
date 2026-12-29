@@ -73,6 +73,8 @@ NODES_DONE = 4
 NODES_TAKEN = 5
 FACES_PLACED = 6
 COUNTS = 7
+# What ``FAILED`` holds, not 1, for a tree whose subtrees are not runs of its faces: cuBQL's.
+NOT_LINEAR = 2
 
 # The price of a step into a node, against that of a face's test, per unit of area. From half to
 # twice this ratio the trees trace alike.
@@ -127,7 +129,7 @@ _LIST = (
     + NODE_MAP
     + """
 if (paired) {
-    counts.data[FAILED] = 1;
+    counts.data[FAILED] = NOT_LINEAR;
     return;
 }
 const auto count_of = [&](int k) {
@@ -168,6 +170,7 @@ def _snippet(source: str) -> str:
         "TREELET": TREELET_FACES, "LISTED": LISTED, "TAKEN": TAKEN, "FAILED": FAILED,
         "NODES_LISTED": NODES_LISTED, "NODES_DONE": NODES_DONE, "NODES_TAKEN": NODES_TAKEN,
         "FACES_PLACED": FACES_PLACED, "FACES_AT": FACES_AT, "NODE_ROWS": NODE_ROWS,
+        "NOT_LINEAR": NOT_LINEAR,
     }  # fmt: skip
     return "".join(f"\n#define {k} {v}" for k, v in names.items()) + (
         "\n" + source + "".join(f"\n#undef {k}" for k in names) + "\n"

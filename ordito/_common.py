@@ -1828,8 +1828,9 @@ def widen_tree(mesh: wp.Mesh) -> wp.array[wp.vec4] | None:  # cuda only
     """
     Lay ``mesh``'s BVH out with eight children a node, its small subtrees built again.
 
-    See ``kernels/algorithms/wide_tree.py``. ``None`` where it cannot: a cuBQL tree, a mesh whose
-    extent is not finite or whose boxes coincide by the dozen.
+    See ``kernels/algorithms/wide_tree.py``. A cuBQL tree cannot be widened, so such a mesh gets a
+    default one first. ``None`` for a mesh whose extent is not finite or whose boxes coincide by
+    the dozen.
     """
     device = mesh.device
     n_faces = mesh.indices.size // 3
@@ -1871,6 +1872,9 @@ def widen_tree(mesh: wp.Mesh) -> wp.array[wp.vec4] | None:  # cuda only
     )
     # Read back: whether the tree was written decides which one the caller's rays walk.
     failed = int(read_scalar(counts, kernel_wide_tree.FAILED))
+    if failed == kernel_wide_tree.NOT_LINEAR:
+        del tree, wide
+        return widen_tree(wp.Mesh(points=mesh.points, indices=mesh.indices))
     return None if failed else wide
 
 

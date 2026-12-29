@@ -752,9 +752,10 @@ class Trimesh:
         Build `warp_mesh`'s geometry into a `warp.Mesh` whose BVH is built for tracing many rays.
 
         On a CUDA device it is built by Warp's cuBQL builder (``bvh_constructor="cubql"``), whose
-        tree returns the same hits as the default builder's and traces a ray bundle a little faster,
-        for a build that costs many times more. It therefore pays only on a mesh that will trace of
-        the order of a thousand rays a face or more over its life;
+        tree returns the same hits as the default builder's and traces single rays and small bundles
+        a little faster, for a build that costs many times more. It therefore pays only on a mesh
+        that will trace of the order of a thousand rays a face or more over its life, in calls of
+        fewer than about ten million rays: a larger bundle lays out a tree of its own;
         [`mesh_for_rays`][ordito.mesh.Trimesh.mesh_for_rays] chooses between the two automatically.
 
         Where cuBQL cannot help, this is `warp_mesh` itself, so no BVH is built twice: on the CPU

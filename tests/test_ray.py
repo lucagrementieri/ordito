@@ -125,8 +125,8 @@ def test_packed_tree_casts_as_warp(
     """
     _mesh_tm, fixture_wp = request.getfixturevalue(mesh_name)
     device = fixture_wp.device
-    if layout == 2 and (device.is_cpu or builder == "cubql"):
-        pytest.skip("the wide layout is CUDA's, and not made from a cuBQL tree")
+    if layout == 2 and device.is_cpu:
+        pytest.skip("the wide layout is CUDA's")
     if builder == "cubql" and (device.is_cpu or not wp.is_cubql_available()):
         builder = None  # the CPU device has no cuBQL builder and takes its default
     mesh_wp = wp.Mesh(
@@ -197,8 +197,8 @@ def test_ray_tree_widens_what_it_can(
     Not a library comparison: which layout a number of rays gets is ordito's own choice.
 
     A mesh with a vertex at infinity, or whose squared extent is past ``float32``, has no grid to
-    round to, and a cuBQL tree no runs of faces to build again; all keep the packed layout, however
-    many the rays.
+    round to, and keeps the packed layout however many the rays. A cuBQL tree has no runs of faces
+    to build again and is replaced.
     """
     _mesh_tm, fixture_wp = sphere_irregular
     device = wp.get_device(fixture_wp.device)
@@ -218,7 +218,7 @@ def test_ray_tree_widens_what_it_can(
     if device.is_cpu:
         assert (few, some, many) == (0, 0, 0)
     else:
-        assert (few, some, many) == (0, 1, 2 if case == "plain" else 1)
+        assert (few, some, many) == (0, 1, 2 if case in ("plain", "cubql") else 1)
 
 
 def test_intersects_location_ascends_under_the_deterministic_setting(
