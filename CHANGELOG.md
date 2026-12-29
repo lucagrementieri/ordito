@@ -22,6 +22,7 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `holes.stitch_smooth(method="meshlib")` takes 0.85 of the time on long rims.
 - Without `n_vertices`, `adjacency.face_adjacency`, `adjacency.face_adjacency_unshared`,
   `adjacency.sorted_face_edge_keys`, `edges.edges_unique` and `validation.edge_winding_consistent_mask`
   take 0.3 to 0.8 of the time on a CUDA device, and so do `adjacency.face_adjacency_angles`,

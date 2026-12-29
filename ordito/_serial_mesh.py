@@ -1970,6 +1970,8 @@ def _band_search_native(
     q.b_vert = wp.array(np.array([org[e] for e in b_map], dtype=np.int32), device="cpu")
     q.a_across = wp.array(across(a_map), device="cpu")
     q.b_across = wp.array(across(b_map), device="cpu")
+    q.a_normal = _host(np.empty((na, 3), dtype=np.float32), wp.vec3)
+    q.b_normal = _host(np.empty((nb, 3), dtype=np.float32), wp.vec3)
     q.metric = metric_id
     u = np.asarray(up if up is not None else (0.0, 0.0, 1.0), dtype=np.float32).astype(np.float64)
     length = float(np.sqrt(_lsq(u)))

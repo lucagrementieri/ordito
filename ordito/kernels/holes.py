@@ -4128,9 +4128,11 @@ def serial_band_solve(
 
 # The band search of ``method="meshlib"``'s stitch, natively: ``ordito._serial_mesh._band_search``
 # over its precomputed terms, a best-first search whose queue is the standard library's binary
-# heap sift for sift, so equal weights pop in the reference's order. The queue is the cost: forming
-# every state's metric terms on CUDA first took 4 ms off a 37 ms search of 513 x 513 states and as
-# much again to launch and read back (2026-12-28, declined).
+# heap sift for sift, so equal weights pop in the reference's order (on a symmetric pair of rims
+# most do tie, so no search without that heap gives its band). The queue is the cost, and its sifts
+# are native: over Warp's strided accesses the search took 1.1x. Forming every state's metric terms
+# on CUDA first took 4 ms off a 37 ms search of 513 x 513 states and as much again to launch and
+# read back (2026-12-28, declined).
 
 
 SERIAL_BAND_COMPLEX = 0
@@ -4149,6 +4151,9 @@ class BandSearch:
     b_vert: wp.array[wp.int32]
     a_across: wp.array[wp.int32]
     b_across: wp.array[wp.int32]
+    # Scratch: those triangles' unit normals.
+    a_normal: wp.array[wp.vec3]
+    b_normal: wp.array[wp.vec3]
     metric: wp.int32
     up: wp.vec3d
     # The band-closing edge term for a last step on loop k, after a first step on A (j = 0) or not.
@@ -4191,25 +4196,64 @@ def band_triangle(q: BandSearch, a: wp.int32, b: wp.int32, c: wp.int32) -> wp.fl
 
 
 @wp.func
-def band_edge(q: BandSearch, a: wp.int32, b: wp.int32, lft: wp.int32, rgt: wp.int32) -> wp.float64:
-    """Evaluate the complex band metric's term of edge ``a b`` between ``lft``, ``rgt``."""
+def band_normal(q: BandSearch, a: wp.int32, b: wp.int32, c: wp.int32) -> wp.vec3:
+    """Return the unit normal of triangle ``a b c``, its products formed about ``a``."""
     pa = q.points[a]
-    ab = q.points[b] - pa
-    norm_l = serial_normalized(wp.cross(q.points[lft] - pa, ab))
-    norm_r = serial_normalized(wp.cross(ab, q.points[rgt] - pa))
-    return (wp.float64(1.0) - wp.float64(ordered_dot(norm_l, norm_r))) * wp.float64(1e4)
+    return serial_normalized(wp.cross(q.points[b] - pa, q.points[c] - pa))
 
 
 @wp.func
-def band_sift_up(q: BandSearch, hole: wp.int32, item: wp.vec2d):
-    """Move ``item`` up from slot ``hole`` while its parent is heavier (the library's sift)."""
-    h = hole
-    parent = (h - 1) // 2
-    while h > 0 and q.heap[parent][0] > item[0]:
-        q.heap[h] = q.heap[parent]
-        h = parent
-        parent = (h - 1) // 2
-    q.heap[h] = item
+def band_fold(norm_l: wp.vec3, norm_r: wp.vec3) -> wp.float64:
+    """Evaluate the complex band metric's term of an edge between triangles of these normals."""
+    return (wp.float64(1.0) - wp.float64(ordered_dot(norm_l, norm_r))) * wp.float64(1e4)
+
+
+_BAND_SIFT_UP = """
+    int parent = (hole - 1) / 2;
+    while (hole > 0 && h[parent][0] > item[0]) {
+        h[hole] = h[parent];
+        hole = parent;
+        parent = (hole - 1) / 2;
+    }
+    h[hole] = item;
+"""
+
+_BAND_PUSH = f"""
+    wp::vec2d* h = heap.data;
+    wp::vec2d item(weight, double(state));
+    int hole = length;
+    {_BAND_SIFT_UP}
+"""
+
+_BAND_POP = f"""
+    wp::vec2d* h = heap.data;
+    wp::vec2d item = h[length];
+    h[length] = h[0];
+    int hole = 0;
+    int second = 0;
+    while (second < (length - 1) / 2) {{
+        second = 2 * (second + 1);
+        second -= h[second][0] > h[second - 1][0];
+        h[hole] = h[second];
+        hole = second;
+    }}
+    if ((length & 1) == 0 && second == (length - 2) / 2) {{
+        second = 2 * (second + 1);
+        h[hole] = h[second - 1];
+        hole = second - 1;
+    }}
+    {_BAND_SIFT_UP}
+"""
+
+
+@wp.func_native(_BAND_PUSH)
+def band_heap_push(
+    heap: wp.array[wp.vec2d], length: wp.int32, weight: wp.float64, state: wp.int32
+) -> None: ...
+
+
+@wp.func_native(_BAND_POP)
+def band_heap_pop(heap: wp.array[wp.vec2d], length: wp.int32) -> None: ...
 
 
 @wp.func
@@ -4219,29 +4263,13 @@ def band_push(q: BandSearch, w: wp.float64, s: wp.int32):
         q.status[1] = 1
         return
     q.status[0] = n + 1
-    band_sift_up(q, n, wp.vec2d(w, wp.float64(s)))
+    band_heap_push(q.heap, n, w, s)
 
 
 @wp.func
 def band_pop(q: BandSearch):
-    """Remove the lightest snapshot into slot ``status[0]``, as the library's pop_heap does."""
     last = q.status[0] - 1
-    value = q.heap[last]
-    q.heap[last] = q.heap[0]
-    length = last
-    hole = wp.int32(0)
-    second = wp.int32(0)
-    while second < (length - 1) // 2:
-        second = 2 * (second + 1)
-        # A selection, not a branch: which child is lighter is a coin toss.
-        second = second - wp.int32(q.heap[second][0] > q.heap[second - 1][0])
-        q.heap[hole] = q.heap[second]
-        hole = second
-    if (length & 1) == 0 and second == (length - 2) // 2:
-        second = 2 * (second + 1)
-        q.heap[hole] = q.heap[second - 1]
-        hole = second - 1
-    band_sift_up(q, hole, value)
+    band_heap_pop(q.heap, last)
     q.status[0] = last
 
 
@@ -4250,6 +4278,16 @@ def serial_band_search(q: BandSearch, start: wp.float64) -> None:
     """Search the band best first from ``(0, 0)`` to ``(na, nb)``, as ``_band_search`` does."""
     na = q.weight.shape[0] - 1
     nb = q.weight.shape[1] - 1
+    if q.metric == SERIAL_BAND_COMPLEX:
+        # The normals of the triangles outside both rims, by the rim edge a step passes.
+        for i in range(na):
+            if q.a_across[i] >= 0:
+                q.a_normal[i] = band_normal(q, q.a_vert[(i + 1) % na], q.a_across[i], q.a_vert[i])
+        for i in range(nb):
+            if q.b_across[i] >= 0:
+                q.b_normal[i] = band_normal(
+                    q, q.b_vert[(i - 1 + nb) % nb], q.b_across[i], q.b_vert[i]
+                )
     q.weight[0, 0] = start
     band_push(q, start, BAND_FROM_START)
     while q.status[0] > 0 and q.status[1] == 0:
@@ -4262,29 +4300,30 @@ def serial_band_search(q: BandSearch, start: wp.float64) -> None:
         if a == na and b == nb:
             break
         came = state % 4
+        a0 = q.a_vert[a % na]
+        b0 = q.b_vert[b % nb]
+        back_normal = wp.vec3()
+        if q.metric == SERIAL_BAND_COMPLEX and came != BAND_FROM_START:
+            back = wp.where(came == 0, q.a_vert[(a - 1 + na) % na], q.b_vert[(b - 1 + nb) % nb])
+            back_normal = band_normal(q, a0, back, b0)
         for k in range(2):
             xa = a + 1 - k
             xb = b + k
             skip = xa > na or xb > nb or (xa == na and xb == 0) or (xb == nb and xa == 0)
             if not skip:
-                a0 = q.a_vert[a % na]
-                b0 = q.b_vert[b % nb]
                 c = wp.where(k == 0, q.a_vert[(a + 1) % na], q.b_vert[(b + 1) % nb])
                 total = w + band_triangle(q, a0, b0, c)
                 if q.metric == SERIAL_BAND_COMPLEX:
                     if came != BAND_FROM_START:
-                        back = wp.where(
-                            came == 0, q.a_vert[(a - 1 + na) % na], q.b_vert[(b - 1 + nb) % nb]
-                        )
-                        total = total + band_edge(q, a0, b0, back, c)
+                        total = total + band_fold(back_normal, band_normal(q, a0, b0, c))
+                    # The fold over the rim edge passed, where a triangle lies across it.
                     if k == 0:
-                        op = q.a_across[a % na]
-                        if op >= 0:
-                            total = total + band_edge(q, c, a0, op, b0)
-                    else:
-                        op = q.b_across[(b + 1) % nb]
-                        if op >= 0:
-                            total = total + band_edge(q, b0, c, op, a0)
+                        if q.a_across[a % na] >= 0:
+                            total = total + band_fold(q.a_normal[a % na], band_normal(q, c, a0, b0))
+                    elif q.b_across[(b + 1) % nb] >= 0:
+                        total = total + band_fold(
+                            q.b_normal[(b + 1) % nb], band_normal(q, b0, c, a0)
+                        )
                 if total < q.weight[xa, xb]:
                     q.weight[xa, xb] = total
                     q.prev_a[xa, xb] = a
