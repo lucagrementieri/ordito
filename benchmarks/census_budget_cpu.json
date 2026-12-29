@@ -3821,7 +3821,7 @@
  },
  "benchmarks/test_laplacian.py::test_robust_laplacian[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 15,
+   "launch": 13,
    "alloc": 19,
    "h2h": 1,
    "readback": 4,
@@ -7019,7 +7019,7 @@
  },
  "benchmarks/test_remesh.py::test_intrinsic_delaunay[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 8,
+   "launch": 6,
    "alloc": 9,
    "h2h": 1,
    "readback": 2,

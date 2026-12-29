@@ -4560,78 +4560,66 @@ def intrinsic_delaunay(
     # into the buffer the loop flips in place and arms the claim table for the first round;
     # ``fixup_twin_remap`` re-arms it for every later one.
     twin = _launch.full(n_half, -1, dtype=wp.int32, device=device)
-    # Every other unfilled ``int32`` table of the loop in one allocation, and both masks in another.
-    # The remap, masks and count are cleared by every round's candidate pass before anything
-    # reads them.
+    # Every other ``int32`` table of the loop in one allocation. ``remap`` is read only where a
+    # round wrote it, and the face lists only up to the count read back.
     # The flipped faces are the caller's, so they are an allocation of their own.
     intrinsic_faces = _launch.empty(n_half, dtype=wp.int32, device=device)
-    face_claim, quad_rows, neighbor_rows, remap, count = _split_buffer(
-        _launch.empty(9 * n_half + n_faces + 1, dtype=wp.int32, device=device),
+    face_claim, flip_round, touched, spare, remap = _split_buffer(
+        _launch.empty(4 * n_faces + n_half, dtype=wp.int32, device=device),
         n_faces,
-        4 * n_half,
-        4 * n_half,
+        n_faces,
+        n_faces,
+        n_faces,
         n_half,
-        1,
     )
-    flip, no_remap = _split_buffer(
-        _launch.empty(2 * n_half, dtype=wp.bool, device=device), n_half, n_half
-    )
-    quad = odt.as_array2d(quad_rows.reshape((n_half, 4)), wp.int32)
-    neighbors = odt.as_array2d(neighbor_rows.reshape((n_half, 4)), wp.int32)
     _launch.launch(
         kernel_remesh.pair_intrinsic_twins,
         dim=n_half,
         inputs=[faces, od.halfedge.halfedge_mates(faces, n_vertices) if mates is None else mates],
-        outputs=[twin, intrinsic_faces, face_claim],
+        outputs=[twin, intrinsic_faces, face_claim, flip_round],
         device=device,
     )
 
     new_length = _launch.empty(n_half, dtype=wp.float32, device=device)
-
-    total = 0
-    for _ in range(max_iter):
-        # The per-iteration resets ride the launches next to their readers: ``remap`` /
-        # ``no_remap`` / ``count`` in the candidate pass, the claim table in the previous
-        # iteration's ``fixup_twin_remap``. The candidate pass also claims: independent-set
-        # selection over just the flipping pair -- that kernel's comment says why that is enough
-        # here, unlike the vertex-pair-keyed flip loops.
+    # The faces the running round has claimed, and the flips of every round so far.
+    counts = _launch.zeros(2, dtype=wp.int32, device=device)
+    active = None
+    n_active = n_faces
+    for round_index in range(max_iter):
+        # A round tests the edges of the faces the last one claimed (every face, the first time)
+        # and claims for the ones that must flip: independent-set selection over just the flipping
+        # pair -- the kernel's comment says why that is enough here, unlike the vertex-pair-keyed
+        # flip loops. Its claimed faces are the round's whole remaining work and the next round's
+        # list.
         _launch.launch(
             kernel_remesh.intrinsic_delaunay_candidates,
-            dim=n_half,
-            inputs=[intrinsic_faces, lengths, twin],
-            outputs=[flip, quad, new_length, neighbors, face_claim, remap, no_remap, count],
+            dim=3 * n_active,
+            inputs=[intrinsic_faces, lengths, twin, active],
+            outputs=[new_length, face_claim, touched, counts],
             device=device,
         )
+        # The stop test and the width of the round's other two launches; when nothing was claimed
+        # the total is final, so it comes in the same read.
+        n_active, total = (int(value) for value in read_values(counts, 0, 2))
+        if n_active == 0:
+            return intrinsic_faces, lengths, total
         _launch.launch(
             kernel_remesh.commit_intrinsic_flips,
-            dim=n_half,
-            inputs=[
-                flip,
-                quad,
-                neighbors,
-                face_claim,
-                new_length,
-                intrinsic_faces,
-                lengths,
-                twin,
-                remap,
-                no_remap,
-                count,
-            ],
+            dim=n_active,
+            inputs=[touched, face_claim, new_length, round_index, intrinsic_faces, lengths, twin],
+            outputs=[flip_round, remap, counts],
             device=device,
         )
         _launch.launch(
             kernel_remesh.fixup_twin_remap,
-            dim=n_half,
-            inputs=[remap, no_remap, twin],
+            dim=n_active,
+            inputs=[touched, flip_round, round_index, remap, twin],
             outputs=[face_claim],
             device=device,
         )
-        n = int(read_scalar(count, 0))
-        total += n
-        if n == 0:
-            break
-    return intrinsic_faces, lengths, total
+        active, touched, spare = touched, spare, touched
+    # The last round's flips have not been read yet.
+    return intrinsic_faces, lengths, int(read_scalar(counts, 1))
 
 
 @overload

@@ -4000,6 +4000,7 @@ def pair_intrinsic_twins(
     out_twin: wp.array[wp.int32],
     out_faces: wp.array[wp.int32],
     out_face_claim: wp.array[wp.int32],
+    out_flip_round: wp.array[wp.int32],
 ) -> None:
     # The *one* point in ``intrinsic_delaunay``'s loop where a vertex-pair key is trustworthy: the
     # caller's input is still a simplicial complex, so an edge carrying exactly two halfedges (a
@@ -4013,11 +4014,12 @@ def pair_intrinsic_twins(
     # writes both directions (the order the edge-key sort's stable runs held them in). Thread ``h``
     # also copies corner ``h`` into ``out_faces``, the face buffer the loop flips in place, and the
     # threads below ``n_faces`` arm the claim table for the loop's first round (``fixup_twin_remap``
-    # re-arms it for every later one).
+    # re-arms it for every later one) and mark every face as flipped in no round yet.
     h = wp.int32(wp.tid())
     out_faces[h] = faces[h]
     if h < out_face_claim.shape[0]:
         out_face_claim[h] = INT32_MAX_CONSTANT
+        out_flip_round[h] = -1
     mate = mates[h]
     if mate <= h:
         return
@@ -4032,24 +4034,62 @@ def pair_intrinsic_twins(
     out_twin[h1] = h0
 
 
+@wp.func
+def intrinsic_flip_corners(
+    faces: wp.array[wp.int32], h0: wp.int32, h1: wp.int32
+) -> tuple[wp.vec4i, wp.vec4i]:
+    # The quad ``(a, b, c, d)`` of the edge the twins ``h0 < h1`` share, ``a-c`` its diagonal, and
+    # the corners that hold ``a`` and ``c`` in the first face and then in the second, read by vertex
+    # label rather than by a fixed offset. ``a`` is ``-1`` where the edge cannot flip.
+    f0 = h0 // 3
+    f1 = h1 // 3
+    apex0 = faces[h0]
+    apex1 = faces[h1]
+    u, v = halfedge_endpoints(faces, halfedge_next(h0))
+    quad = _resolve_flip_quad(faces, f0, u, v, apex0, apex1)
+    corners = wp.vec4i(-1)
+    if quad[0] < 0 or quad[1] == quad[3]:
+        return wp.vec4i(-1), corners
+    corners = wp.vec4i(
+        local_corner(faces, f0, quad[0]),
+        local_corner(faces, f0, quad[2]),
+        local_corner(faces, f1, quad[0]),
+        local_corner(faces, f1, quad[2]),
+    )
+    if wp.min(corners) < 0:
+        return wp.vec4i(-1), corners
+    return quad, corners
+
+
+@wp.func
+def intrinsic_flip_sides(
+    edge_lengths: wp.array2d[wp.float32], f0: wp.int32, f1: wp.int32, corners: wp.vec4i
+) -> wp.vec4:
+    # Lengths of the quad's sides ``(d, a)``, ``(c, d)``, ``(a, b)``, ``(b, c)``, each read opposite
+    # the corner of ``intrinsic_flip_corners`` that faces it.
+    return wp.vec4(
+        edge_lengths[f0, corners[1]],
+        edge_lengths[f0, corners[0]],
+        edge_lengths[f1, corners[3]],
+        edge_lengths[f1, corners[2]],
+    )
+
+
 @wp.kernel
 def intrinsic_delaunay_candidates(
     faces: wp.array[wp.int32],
     edge_lengths: wp.array2d[wp.float32],
     twin: wp.array[wp.int32],
-    out_flip: wp.array[wp.bool],
-    out_quad: wp.array2d[wp.int32],
+    active: wp.array[wp.int32],
     out_new_length: wp.array[wp.float32],
-    out_neighbors: wp.array2d[wp.int32],
     out_face_claim: wp.array[wp.int32],
-    out_remap: wp.array[wp.int32],
-    out_no_remap: wp.array[wp.bool],
-    out_count: wp.array[wp.int32],
+    out_touched: wp.array[wp.int32],
+    out_counts: wp.array[wp.int32],
 ) -> None:
-    # Mark the interior edges that violate the local Delaunay condition, measure what the flipped
-    # edge would be -- both from edge lengths only, which is what makes the retriangulation
-    # intrinsic: no vertex moves, so the *surface* is unchanged and only its triangulation improves
-    # -- and claim the flip's two faces for the independent set ``commit_intrinsic_flips`` takes.
+    # Find the interior edges that violate the local Delaunay condition, from edge lengths only --
+    # which is what makes the retriangulation intrinsic: no vertex moves, so the *surface* is
+    # unchanged and only its triangulation improves -- and claim each one's two faces for the
+    # independent set ``commit_intrinsic_flips`` takes.
     #
     # Indexed per *halfedge* (``h = 3 * f + e``, the edge opposite corner ``e`` -- ``edge_lengths``'
     # own convention) and read through ``twin`` rather than a duplicate-edge-keyed adjacency table.
@@ -4058,107 +4098,73 @@ def intrinsic_delaunay_candidates(
     # two are simply two different halfedges and never collide. That is what lifts the limitation
     # ``remesh.intrinsic_delaunay``'s Notes used to describe -- see ``commit_intrinsic_flips`` for
     # the other half, maintaining ``twin`` across the flip this decides.
-    h = wp.int32(wp.tid())
-    out_flip[h] = False
-    out_new_length[h] = 0.0
-    # The three buffers ``commit_intrinsic_flips`` expects cleared are cleared here, before any
-    # exit: they are exactly this grid's length (``out_count`` aside), nothing in this kernel reads
-    # them, and the kernel that does is the next launch. ``out_face_claim`` cannot be: the claim
-    # below ``atomic_min``s into it from other threads of this same launch, so it arrives reset --
-    # by ``fixup_twin_remap`` of the previous iteration, and by the caller before the first.
-    out_remap[h] = INT32_MAX_CONSTANT
-    out_no_remap[h] = False
-    if h == 0:
-        out_count[0] = 0
-    h1 = twin[h]
-    if h1 < 0 or h1 <= h:
-        return  # boundary, or the mirror of a lower-indexed canonical candidate
-
-    f0 = h // 3
-    e0 = h % 3
+    #
+    # Launched over the sides of the faces ``active`` lists, every face when it is empty. An edge's
+    # verdict reads its two faces only, so after the first round the edges worth testing are those
+    # of the faces the previous round claimed: a face that flipped has new edges, and a claimed one
+    # that did not holds a candidate that lost. Every other edge was tested on the same values and
+    # passed.
+    #
+    # ``out_touched`` collects the claimed faces, each once: the thread whose claim finds the table
+    # unclaimed appends it. The flip's two faces are all it claims -- unlike the vertex-pair-keyed
+    # flip loops' shared ``claim_flips``, there is no new-edge hash to also claim, because two flips
+    # creating an edge with the same endpoint labels are no conflict at all (see above). The *other*
+    # four faces a commit touches (each one's twin pointer, not its connectivity) are handled
+    # without a lock, by ``fixup_twin_remap``.
+    side = wp.int32(wp.tid())
+    listed = active.shape[0] > 0
+    if listed:
+        side = active[side // 3] * 3 + side % 3
+    other = twin[side]
+    if other < 0 or (not listed and other <= side):
+        return  # boundary, or the mirror of an edge the other side's thread tests
+    h0 = wp.min(side, other)
+    h1 = wp.max(side, other)
+    f0 = h0 // 3
     f1 = h1 // 3
-    e1 = h1 % 3
-    apex0 = faces[f0 * 3 + e0]
-    apex1 = faces[f1 * 3 + e1]
-    u, v = halfedge_endpoints(faces, halfedge_next(h))
-    quad = _resolve_flip_quad(faces, f0, u, v, apex0, apex1)
-    first = quad[0]
-    if first < wp.int32(0) or quad[1] == quad[3]:
+    quad, corners = intrinsic_flip_corners(faces, h0, h1)
+    if quad[0] < 0:
         return
-    second = quad[2]
-
-    corner_f0_first = local_corner(faces, f0, first)
-    corner_f0_second = local_corner(faces, f0, second)
-    corner_f1_first = local_corner(faces, f1, first)
-    corner_f1_second = local_corner(faces, f1, second)
-    if corner_f0_first < 0 or corner_f0_second < 0:
-        return
-    if corner_f1_first < 0 or corner_f1_second < 0:
-        return
-
-    shared = edge_lengths[f0, e0]
-    first_apex0 = edge_lengths[f0, corner_f0_second]
-    second_apex0 = edge_lengths[f0, corner_f0_first]
-    first_apex1 = edge_lengths[f1, corner_f1_second]
-    second_apex1 = edge_lengths[f1, corner_f1_first]
-
+    shared = edge_lengths[f0, h0 % 3]
+    sides = intrinsic_flip_sides(edge_lengths, f0, f1, corners)
     # The Delaunay test: the two angles facing the shared edge sum past a straight angle exactly
     # when the edge's cotangent weight would go negative.
-    angle0 = law_of_cosines_angle(first_apex0, second_apex0, shared)
-    angle1 = law_of_cosines_angle(first_apex1, second_apex1, shared)
+    angle0 = law_of_cosines_angle(sides[0], sides[1], shared)
+    angle1 = law_of_cosines_angle(sides[2], sides[3], shared)
     if angle0 + angle1 <= wp.PI:
         return
-
     # Unfold both triangles about the shared edge and measure the other diagonal. The wedge angles
-    # at ``first`` add because the two triangles lie on opposite sides of the shared edge.
-    wedge0 = law_of_cosines_angle(shared, first_apex0, second_apex0)
-    wedge1 = law_of_cosines_angle(shared, first_apex1, second_apex1)
+    # at ``a`` add because the two triangles lie on opposite sides of the shared edge.
+    wedge0 = law_of_cosines_angle(shared, sides[0], sides[1])
+    wedge1 = law_of_cosines_angle(shared, sides[2], sides[3])
     total = wedge0 + wedge1
     flipped = (
-        first_apex0 * first_apex0
-        + first_apex1 * first_apex1
-        - (2.0 * first_apex0 * first_apex1 * wp.cos(total))
+        sides[0] * sides[0] + sides[2] * sides[2] - (2.0 * sides[0] * sides[2] * wp.cos(total))
     )
     if flipped <= TOLERANCE_ZERO_CONSTANT:
         return
-
-    out_quad[h, 0] = quad[0]
-    out_quad[h, 1] = quad[1]
-    out_quad[h, 2] = quad[2]
-    out_quad[h, 3] = quad[3]
-    # The pre-flip twin of each of the quad's four *other* edges, captured now because
-    # ``commit_intrinsic_flips`` must fix up both this face pair's own halfedges and each of these
-    # neighbors' twin pointer, and by then it is looking at whichever candidate won its own claim,
-    # not necessarily this one -- these are read once, while the mesh still agrees with ``quad``.
-    out_neighbors[h, 0] = twin[f1 * 3 + corner_f1_second]  # edge (a, b), opposite c in f1
-    out_neighbors[h, 1] = twin[f1 * 3 + corner_f1_first]  # edge (b, c), opposite a in f1
-    out_neighbors[h, 2] = twin[f0 * 3 + corner_f0_first]  # edge (c, d), opposite a in f0
-    out_neighbors[h, 3] = twin[f0 * 3 + corner_f0_second]  # edge (d, a), opposite c in f0
-    out_new_length[h] = wp.sqrt(flipped)
-    out_flip[h] = True
-    # The claim: only the flip's own two faces -- unlike the vertex-pair-keyed flip loops' shared
-    # ``claim_flips``, there is no new-edge hash to also claim, because two flips creating an edge
-    # with the same endpoint labels are no longer a conflict at all (see above). The *other* four
-    # faces a commit touches (each one's twin pointer, not its connectivity) are handled without a
-    # lock, by ``fixup_twin_remap``. It rides this kernel because the decision has this one exit;
-    # the vertex-pair-keyed engines decide at several, which is why theirs stays a launch.
-    wp.atomic_min(out_face_claim, f0, h)
-    wp.atomic_min(out_face_claim, f1, h)
+    # Handed on rather than formed again by the commit: beside other arithmetic the same expression
+    # rounds differently, which is enough to move later rounds' edges that sit on the bound. Where
+    # both sides of the edge are listed, both threads write the same value.
+    out_new_length[h0] = wp.sqrt(flipped)
+    if wp.atomic_min(out_face_claim, f0, h0) == INT32_MAX_CONSTANT:
+        out_touched[append_slot(out_counts, 0)] = f0
+    if wp.atomic_min(out_face_claim, f1, h0) == INT32_MAX_CONSTANT:
+        out_touched[append_slot(out_counts, 0)] = f1
 
 
 @wp.kernel
 def commit_intrinsic_flips(
-    flip: wp.array[wp.bool],
-    quad: wp.array2d[wp.int32],
-    neighbors: wp.array2d[wp.int32],
+    touched: wp.array[wp.int32],
     face_claim: wp.array[wp.int32],
     new_length: wp.array[wp.float32],
+    flip_round_index: wp.int32,
     faces: wp.array[wp.int32],
     edge_lengths: wp.array2d[wp.float32],
     twin: wp.array[wp.int32],
+    out_flip_round: wp.array[wp.int32],
     out_remap: wp.array[wp.int32],
-    out_no_remap: wp.array[wp.bool],
-    out_count: wp.array[wp.int32],
+    out_counts: wp.array[wp.int32],
 ) -> None:
     # Rewrites connectivity, edge lengths and this flip's own six halfedge slots in one launch, and
     # records how the *other* four -- the neighbors across the quad's non-diagonal edges -- are to
@@ -4168,120 +4174,96 @@ def commit_intrinsic_flips(
     # round: if it is, that flip's own commit is concurrently overwriting *its* three halfedge
     # slots, including the one this thread would otherwise read to learn "my new slot number" or
     # write to redirect it -- a genuine cross-thread race, not merely a stale value. So this thread
-    # writes only into cells it exclusively owns (its own two faces' six slots, all locked by the
-    # claim test below): ``twin[f0 * 3 + 1] = neighbors[h, 3]`` places the *pre-round*
-    # neighbor halfedge (captured back in ``intrinsic_delaunay_candidates``, before any commit in
-    # this round ran) as a placeholder, and ``out_remap[old_slot] = new_slot`` -- keyed by this
-    # face's own *old* slot number, also exclusively owned -- is what a neighbor reads, in
-    # ``fixup_twin_remap``, to learn that old slot became this one. Two such placeholders can point
-    # at each other (both across the same unaffected edge) and each is corrected by the *other*
-    # side's remap entry, independent of whether either, both, or neither side actually flipped.
+    # reads and writes only cells it exclusively owns (its own two faces' rows, locked by the claim
+    # test below): each of the four carried slots takes the *pre-round* neighbor halfedge as a
+    # placeholder, and ``out_remap[old_slot] = new_slot`` -- keyed by this face's own *old* slot
+    # number, also exclusively owned -- is what ``fixup_twin_remap`` reads on behalf of a neighbor
+    # to learn that old slot became this one.
     #
-    # A row commits once it won both its faces' claims: ``commit_flips_at``'s test minus the
-    # new-edge hash claim, which this engine checks at the end of ``intrinsic_delaunay_candidates``.
-    h = wp.int32(wp.tid())
-    if not flip[h]:
+    # Launched over the claimed faces: a flip is the thread of its lower halfedge's face, and it
+    # commits once it won both its faces' claims -- ``commit_flips_at``'s test minus the new-edge
+    # hash claim. Owning both rows, it resolves the quad again rather than reading it from a table
+    # of every halfedge's.
+    row = wp.int32(wp.tid())
+    if row == 0:
+        out_counts[0] = 0  # the next candidate pass appends from here
+    f0 = touched[row]
+    h = face_claim[f0]
+    if h // 3 != f0:
         return
-    f0 = h // 3
-    f1 = twin[h] // 3
-    if face_claim[f0] != h or face_claim[f1] != h:
+    h1 = twin[h]
+    f1 = h1 // 3
+    if face_claim[f1] != h:
         return
 
-    a = quad[h, 0]
-    b = quad[h, 1]
-    c = quad[h, 2]
-    d = quad[h, 3]
+    quad, corners = intrinsic_flip_corners(faces, h, h1)
+    sides = intrinsic_flip_sides(edge_lengths, f0, f1, corners)
     diagonal = new_length[h]
-
-    # ``faces`` still reads pre-flip here; the four other edges of the flip quad, read by vertex
-    # label (and so by which corner still holds it, not by a fixed offset) so this does not depend
-    # on which physical corner a vertex happens to occupy.
-    corner_f0_a = local_corner(faces, f0, a)
-    corner_f0_c = local_corner(faces, f0, c)
-    corner_f1_a = local_corner(faces, f1, a)
-    corner_f1_c = local_corner(faces, f1, c)
-    first_apex0 = edge_lengths[f0, corner_f0_c]  # edge (d, a)
-    second_apex0 = edge_lengths[f0, corner_f0_a]  # edge (c, d)
-    first_apex1 = edge_lengths[f1, corner_f1_c]  # edge (a, b)
-    second_apex1 = edge_lengths[f1, corner_f1_a]  # edge (b, c)
-    old_h_da = f0 * 3 + corner_f0_c
-    old_h_cd = f0 * 3 + corner_f0_a
-    old_h_ab = f1 * 3 + corner_f1_c
-    old_h_bc = f1 * 3 + corner_f1_a
+    old_da = f0 * 3 + corners[1]
+    old_cd = f0 * 3 + corners[0]
+    old_ab = f1 * 3 + corners[3]
+    old_bc = f1 * 3 + corners[2]
+    neighbors = wp.vec4i(twin[old_da], twin[old_cd], twin[old_ab], twin[old_bc])
 
     # The winding is ``write_flipped_quad``'s, shared with ``commit_flips``; what is intrinsic
     # here is the length table below it -- each new corner's opposite edge is either the new
-    # diagonal or one of the four edges just measured above.
-    write_flipped_quad(faces, f0, f1, a, b, c, d)
+    # diagonal or one of the quad's four sides.
+    write_flipped_quad(faces, f0, f1, quad[0], quad[1], quad[2], quad[3])
 
     edge_lengths[f0, 0] = diagonal
-    edge_lengths[f0, 1] = first_apex0
-    edge_lengths[f0, 2] = first_apex1
+    edge_lengths[f0, 1] = sides[0]
+    edge_lengths[f0, 2] = sides[2]
     edge_lengths[f1, 0] = diagonal
-    edge_lengths[f1, 1] = second_apex1
-    edge_lengths[f1, 2] = second_apex0
+    edge_lengths[f1, 1] = sides[3]
+    edge_lengths[f1, 2] = sides[1]
 
-    h_f0_diagonal = f0 * 3 + 0
-    h_f1_diagonal = f1 * 3 + 0
-    h_f0_da = f0 * 3 + 1
-    h_f0_ab = f0 * 3 + 2
-    h_f1_bc = f1 * 3 + 1
-    h_f1_cd = f1 * 3 + 2
+    twin[f0 * 3] = f1 * 3
+    twin[f1 * 3] = f0 * 3
+    twin[f0 * 3 + 1] = neighbors[0]
+    twin[f0 * 3 + 2] = neighbors[2]
+    twin[f1 * 3 + 1] = neighbors[3]
+    twin[f1 * 3 + 2] = neighbors[1]
 
-    twin[h_f0_diagonal] = h_f1_diagonal
-    twin[h_f1_diagonal] = h_f0_diagonal
-    twin[h_f0_da] = neighbors[h, 3]  # placeholder: this edge's pre-round neighbor
-    twin[h_f0_ab] = neighbors[h, 0]
-    twin[h_f1_bc] = neighbors[h, 1]
-    twin[h_f1_cd] = neighbors[h, 2]
-
-    out_remap[old_h_da] = h_f0_da
-    out_remap[old_h_cd] = h_f1_cd
-    out_remap[old_h_ab] = h_f0_ab
-    out_remap[old_h_bc] = h_f1_bc
-
-    # Only the new diagonal's own two halfedges must never go through ``fixup_twin_remap``: they
-    # already point at each other, freshly, and each other's index is also a face this same commit
-    # owns -- so the *lookup* ``remap[twin[h_f0_diagonal]]`` reads ``remap[h_f1_diagonal]``, a slot
-    # this same flip may separately have written for an unrelated carried-over edge (if the old
-    # corner arithmetic happened to land there), which would silently misapply to the diagonal. The
-    # four carried-over cells just written above (``h_f0_da`` etc.) are not exempted: each of their
-    # placeholder values names a genuinely *different* face's row, so the same collision cannot
-    # arise, and they need exactly the same fixup an untouched face's cell would if that other face
-    # also flipped this round.
-    out_no_remap[h_f0_diagonal] = True
-    out_no_remap[h_f1_diagonal] = True
-    append_slot(out_count, 0)
+    out_remap[old_da] = f0 * 3 + 1
+    out_remap[old_ab] = f0 * 3 + 2
+    out_remap[old_bc] = f1 * 3 + 1
+    out_remap[old_cd] = f1 * 3 + 2
+    out_flip_round[f0] = flip_round_index
+    out_flip_round[f1] = flip_round_index
+    append_slot(out_counts, 1)
 
 
 @wp.kernel
 def fixup_twin_remap(
+    touched: wp.array[wp.int32],
+    flip_round: wp.array[wp.int32],
+    flip_round_index: wp.int32,
     remap: wp.array[wp.int32],
-    no_remap: wp.array[wp.bool],
     twin: wp.array[wp.int32],
     out_face_claim: wp.array[wp.int32],
 ) -> None:
-    # The other half of ``commit_intrinsic_flips``'s deferred neighbor fixup: every halfedge except
-    # this round's two brand-new diagonal cells (``no_remap``, set only there) asks whether its twin
-    # pointer's target moved this round. For a halfedge whose own face did not flip, the pointer is
-    # exactly what it was before the round started, so this is safe whether or not the *target* face
-    # flipped: ``remap`` is keyed by each flipped face's own old slot, which is where the answer
-    # lives if it flipped, and stays at the sentinel (leaving ``twin`` unchanged) if it did not.
+    # The other half of ``commit_intrinsic_flips``'s deferred neighbor fixup, over the faces the
+    # round claimed. A face that flipped holds the pre-round neighbor of each of its four carried
+    # sides (slots 1 and 2 of its two faces; slot 0 is the new diagonal, already right): where that
+    # neighbor's face flipped as well, ``remap`` names the slot the side moved to, and the
+    # neighbor's own thread corrects the other direction; where it did not, its pointer still names
+    # this side's old slot, and this thread, the only one across that side, redirects it.
     #
-    # Also re-arms the next round's face-claim table (one entry per face, a third of this grid),
-    # which nothing here reads: its reader, ``intrinsic_delaunay_candidates``, claims into it from
-    # every thread and so cannot reset it itself.
-    h = wp.int32(wp.tid())
-    if h < out_face_claim.shape[0]:
-        out_face_claim[h] = INT32_MAX_CONSTANT
-    if no_remap[h]:
+    # Also re-arms the claims of the faces that were claimed, which nothing here reads: their
+    # reader, ``intrinsic_delaunay_candidates``, claims from every thread and so cannot.
+    f = touched[wp.int32(wp.tid())]
+    out_face_claim[f] = INT32_MAX_CONSTANT
+    if flip_round[f] != flip_round_index:
         return
-    target = twin[h]
-    if target < 0:
-        return
-    remapped = remap[target]
-    if remapped != INT32_MAX_CONSTANT:
-        twin[h] = remapped
+    for k in range(1, 3):
+        side = f * 3 + k
+        neighbor = twin[side]
+        if neighbor < 0:
+            continue
+        if flip_round[neighbor // 3] == flip_round_index:
+            twin[side] = remap[neighbor]
+        else:
+            twin[neighbor] = side
 
 
 @wp.func

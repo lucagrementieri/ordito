@@ -4188,9 +4188,9 @@
  },
  "benchmarks/test_laplacian.py::test_robust_laplacian[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 13,
+   "launch": 11,
    "alloc": 16,
-   "memset": 5,
+   "memset": 6,
    "d2h": 3,
    "scan": 1,
    "sort": 2
@@ -7743,9 +7743,9 @@
  },
  "benchmarks/test_remesh.py::test_intrinsic_delaunay[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 8,
+   "launch": 6,
    "alloc": 9,
-   "memset": 2,
+   "memset": 3,
    "d2h": 2,
    "sort": 1
   }
@@ -7767,7 +7767,7 @@
    "alloc": 86,
    "memset": 53,
    "h2d": 3,
-   "d2h": 52,
+   "d2h": 51,
    "scan": 67,
    "sort": 23
   },

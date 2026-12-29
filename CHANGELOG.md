@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `remesh.intrinsic_delaunay` takes half to 0.8 of the time on a CUDA device and a twentieth to a
+  quarter of it on the CPU, in 0.6 of the device memory, with the same triangulation;
+  `laplacian.robust_laplacian` gains with it.
 - `equality.faces_equal` takes a fifth to two fifths of the time on a CUDA device and about half on
   the CPU, `equality.partitions_equal` a seventh to a quarter with labels below the item count,
   `equality.rows_equal` 0.3 to 0.8 and `equality.canonical_faces` half to nine tenths;
