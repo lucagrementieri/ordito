@@ -44,6 +44,7 @@ from ordito._common import (
     closest_faces_in_runs,
     crop_to_overlap,
     lattice_signed_distance,
+    mesh_id,
     mesh_lattice_signed_distance,
     offsets_buffer,
     point_tree,
@@ -54,6 +55,7 @@ from ordito._common import (
     scan_count,
     search_order,
     search_order_and_spread,
+    searched_mesh,
     searches_face_runs,
     signed_distance_in_runs,
     vertices_box,
@@ -314,19 +316,17 @@ def closest_point_on_mesh(
     order, spread = search_order_and_spread(points, n_faces)
     if mesh is None:
         require_nonempty_mesh(faces, "closest_point_on_mesh")
-        # The mesh aliases the caller's buffers and is discarded here, so it needs no copy.
-        mesh = wp.Mesh(points=vertices, indices=faces)
     if max_dist is None:
         max_dist = math.inf
 
-    tree = point_tree(mesh, m)
+    mesh, tree = searched_mesh(vertices, faces, mesh, m)
     seeds = closest_face_seeds((mesh, tree, points, order), max_dist=max_dist)
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
     _launch.launch(
         kernel_proximity.closest_point_on_mesh,
         dim=m * lanes,
         inputs=[
-            mesh.id,
+            mesh_id(mesh),
             tree,
             points,
             wp.float32(max_dist),
@@ -1080,7 +1080,7 @@ def signed_distance_on_mesh(
     if (
         mesh is None
         and sign_mode != "winding"
-        and searches_face_runs(m, n_faces, device, casts_rays=sign_mode == "parity")
+        and searches_face_runs(m, n_faces, device, sign=sign_mode)
     ):
         return signed_distance_in_runs(
             vertices,
@@ -1102,11 +1102,32 @@ def signed_distance_on_mesh(
         )
     # The order is chosen before the mesh is built, so the read it may take waits on no build.
     order, spread = search_order_and_spread(points, n_faces)
-    mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
     if max_dist is None:
         max_dist = math.inf
     out_distance = _launch.empty(m, dtype=wp.float32, device=device)
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
+    if sign_mode == "parity":
+        if mesh is None:
+            require_nonempty_mesh(faces, "signed_distance_on_mesh")
+        mesh, tree = searched_mesh(vertices, faces, mesh, m)
+        _launch.launch(
+            kernel_proximity.signed_distance_on_mesh,
+            dim=m * lanes,
+            inputs=[
+                mesh_id(mesh),
+                tree,
+                points,
+                wp.float32(max_dist),
+                wp.int32(n_sample),
+                wp.float32(perturbation_scale),
+                order,
+                wp.int32(lanes),
+                out_distance,
+            ],
+            device=device,
+        )
+        return out_distance
+    mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
     if sign_mode == "winding":
         _launch.launch(
             kernel_proximity.signed_distance_on_mesh_winding,
@@ -1124,33 +1145,15 @@ def signed_distance_on_mesh(
             device=device,
         )
         return out_distance
-    tree = point_tree(mesh, m)
-    if sign_mode == "pseudonormal":
-        _launch.launch(
-            kernel_proximity.signed_distance_on_mesh_pseudonormal,
-            dim=m * lanes,
-            inputs=[
-                mesh.id,
-                tree,
-                points,
-                wp.float32(max_dist),
-                order,
-                wp.int32(lanes),
-                out_distance,
-            ],
-            device=device,
-        )
-        return out_distance
+    # The pseudonormal gathers the faces about a feature with a box query, so it keeps its mesh.
     _launch.launch(
-        kernel_proximity.signed_distance_on_mesh,
+        kernel_proximity.signed_distance_on_mesh_pseudonormal,
         dim=m * lanes,
         inputs=[
             mesh.id,
-            tree,
+            point_tree(mesh, m),
             points,
             wp.float32(max_dist),
-            wp.int32(n_sample),
-            wp.float32(perturbation_scale),
             order,
             wp.int32(lanes),
             out_distance,
@@ -1918,15 +1921,14 @@ def containing_faces_2d(
         device=device,
     )
     require_nonempty_mesh(faces, "containing_faces_2d")
-    # Both buffers are local to this call (``lifted`` is built above), so no copy is needed.
-    mesh = wp.Mesh(points=lifted, indices=faces)
+    mesh, tree = searched_mesh(lifted, faces, None, m)
     out_face = _launch.empty(m, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_proximity.face_containing_point_2d,
         dim=m,
         inputs=[
-            mesh.id,
-            point_tree(mesh, m),
+            mesh_id(mesh),
+            tree,
             vertices,
             faces,
             points,

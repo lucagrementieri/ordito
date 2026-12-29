@@ -40,12 +40,13 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     ball_grid_cell_width,
-    point_tree,
+    mesh_id,
     require_nonempty_mesh,
     require_same_device,
     scan_count,
     scan_count_checked,
     search_order,
+    searched_mesh,
     tiled_ball_walk,
     warp_ball_order,
 )
@@ -536,8 +537,7 @@ def transfer_onto_vertices(
     )
     if mesh is None:
         require_nonempty_mesh(source_faces, "transfer_onto_vertices")
-        # The mesh aliases the caller's buffers and is discarded here, so it needs no copy.
-        mesh = wp.Mesh(points=source_vertices, indices=source_faces)
+    mesh, tree = searched_mesh(source_vertices, source_faces, mesh, n_target)
     distance = _launch.empty(n_target, dtype=wp.float32, device=device)
     lanes = _launch.walk_lanes(n_target, device)
     _launch.launch(
@@ -547,8 +547,8 @@ def transfer_onto_vertices(
             source_vertices,
             source_faces,
             source_values,
-            mesh.id,
-            point_tree(mesh, n_target),
+            mesh_id(mesh),
+            tree,
             target_vertices,
             wp.float32(math.inf if max_dist is None else max_dist),
             order,

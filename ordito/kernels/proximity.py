@@ -16,6 +16,8 @@ from ordito.kernels.algorithms.packed_tree import (
     packed_tree_closest,
     packed_tree_closest_alone,
     packed_tree_face,
+    searched_corner,
+    searched_position,
 )
 from ordito.kernels.array import (
     CURVE_HILBERT,
@@ -231,7 +233,7 @@ def closest_point_query_barycentric(
     # claim only a shared function can keep true.
     face, u, v = closest_face(mesh_id, tree, p, max_dist)
     if face >= 0:
-        closest = wp.mesh_eval_position(mesh_id, face, u, v)
+        closest = searched_position(mesh_id, tree, face, u, v)
         return closest, wp.length(p - closest), face, wp.vec3(u, v, wp.float32(1.0) - u - v)
     return p, max_dist, wp.int32(-1), wp.vec3(0.0, 0.0, 0.0)
 
@@ -300,15 +302,17 @@ _SEED_SLACK_COORDINATE = wp.float32(4.8e-7)
 
 
 @wp.func
-def face_bound(mesh_id: wp.uint64, face: wp.int32, p: wp.vec3) -> wp.float32:
+def face_bound(
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], face: wp.int32, p: wp.vec3
+) -> wp.float32:
     # An upper bound on ``p``'s distance to the mesh: its distance to a point of ``face``, with
     # slack; infinite for a negative face. Any point of the face bounds the answer, so the nearest
     # one is only approximated: the plane's barycentric projection, clamped into the face.
     if face < 0:
         return wp.float32(wp.inf)
-    a = wp.mesh_get_point(mesh_id, 3 * face)
-    ab = wp.mesh_get_point(mesh_id, 3 * face + 1) - a
-    ac = wp.mesh_get_point(mesh_id, 3 * face + 2) - a
+    a = searched_corner(mesh_id, tree, 3 * face)
+    ab = searched_corner(mesh_id, tree, 3 * face + 1) - a
+    ac = searched_corner(mesh_id, tree, 3 * face + 2) - a
     ap = p - a
     d_bb = wp.dot(ab, ab)
     d_bc = wp.dot(ab, ac)
@@ -324,12 +328,16 @@ def face_bound(mesh_id: wp.uint64, face: wp.int32, p: wp.vec3) -> wp.float32:
 
 @wp.func
 def seed_bound(
-    mesh_id: wp.uint64, seeds: wp.array[wp.int32], slot: wp.int32, p: wp.vec3
+    mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    seeds: wp.array[wp.int32],
+    slot: wp.int32,
+    p: wp.vec3,
 ) -> wp.float32:
     # ``face_bound`` of the seed face at ``slot``, infinite when there are no seeds.
     if seeds.shape[0] == 0:
         return wp.float32(wp.inf)
-    return face_bound(mesh_id, seeds[slot], p)
+    return face_bound(mesh_id, tree, seeds[slot], p)
 
 
 @wp.func
@@ -601,7 +609,7 @@ def closest_point_on_mesh(
     p, i = query_point(points, order, tid)
     bound = wp.float32(wp.inf)
     if tid >= 0:
-        bound = seed_bound(mesh_id, seeds, tid // CLOSEST_FACE_SEED_STRIDE, p)
+        bound = seed_bound(mesh_id, tree, seeds, tid // CLOSEST_FACE_SEED_STRIDE, p)
     closest, distance, face, weights = closest_point_query_within_barycentric(
         mesh_id, tree, p, bound, max_dist
     )
@@ -879,7 +887,7 @@ def closest_faces_both_ways(
     if idle:
         p = no_point()
     else:
-        bound = seed_bound(mesh_id, seeds, seed_slot(first_points.shape[0], tid), p)
+        bound = seed_bound(mesh_id, tree, seeds, seed_slot(first_points.shape[0], tid), p)
     _closest, distance, face = closest_point_query_within(
         mesh_id, tree, p, bound, wp.float32(wp.inf)
     )
@@ -1488,28 +1496,10 @@ def normals_at_closest_faces_computed(
 
 
 @wp.func
-def signed_distance_from_query(
-    mesh_id: wp.uint64,
-    p: wp.vec3,
-    result: wp.bool,
-    face: wp.int32,
-    u: wp.float32,
-    v: wp.float32,
-    sign: wp.float32,
-    max_dist: wp.float32,
-) -> wp.float32:
-    # Closest-point evaluation and signing shared by both signed-distance kernels: a miss reports
-    # the cutoff, a point inside the merge tolerance of the surface stays positive (the sign is not
-    # meaningful there), and everything else takes the sign the query returned.
-    #
-    # The query struct itself cannot be the parameter -- ``mesh_query_point_sign_parity`` and
-    # ``mesh_query_point_sign_winding_number`` return different types -- so the fields the tail
-    # reads are passed individually. The two *heads* stay separate kernels on purpose: their
-    # builtins take different parameters and the winding one carries a precondition its caller
-    # chose, which a runtime selector would hide.
-    if not result:
-        return max_dist
-    closest = wp.mesh_eval_position(mesh_id, face, u, v)
+def signed_distance_to(p: wp.vec3, closest: wp.vec3, sign: wp.float32) -> wp.float32:
+    # The tail every signed-distance kernel shares once it has the closest point: within the merge
+    # tolerance of the surface the distance stays positive (the sign is not meaningful there), and
+    # everywhere else it takes ``sign``. A miss is the caller's, which reports its cutoff.
     dist = wp.length(p - closest)
     if dist <= TOLERANCE_MERGE_CONSTANT:
         return dist
@@ -1759,13 +1749,12 @@ def signed_distance_parity(
     # closest face exactly as ``mesh_query_point_no_sign`` does and then votes on every hit; the
     # vote decides nothing on a miss or inside the band, and stops once its majority is decided.
     face, u, v = closest_face(mesh_id, tree, p, max_dist)
-    distance = signed_distance_from_query(
-        mesh_id, p, face >= 0, face, u, v, wp.float32(1.0), max_dist
-    )
-    if face >= 0:
-        if distance > TOLERANCE_MERGE_CONSTANT:
-            if inside_parity_vote(mesh_id, tree, p, n_sample, perturbation_scale):
-                return -distance
+    if face < 0:
+        return max_dist
+    distance = signed_distance_to(p, searched_position(mesh_id, tree, face, u, v), wp.float32(1.0))
+    if distance > TOLERANCE_MERGE_CONSTANT:
+        if inside_parity_vote(mesh_id, tree, p, n_sample, perturbation_scale):
+            return -distance
     return distance
 
 
@@ -1880,13 +1869,18 @@ def closest_face_lattice_seeds(
 
 @wp.func
 def lattice_seed_bound(
-    mesh_id: wp.uint64, seeds: wp.array3d[wp.int32], node: wp.vec3i, p: wp.vec3
+    mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    seeds: wp.array3d[wp.int32],
+    node: wp.vec3i,
+    p: wp.vec3,
 ) -> wp.float32:
     # ``seed_bound`` of a lattice node ``p`` by its cell's seed face; infinite without seeds.
     if seeds.shape[0] == 0:
         return FLOAT32_INF_CONSTANT
     return face_bound(
         mesh_id,
+        tree,
         seeds[
             node[0] // LATTICE_SEED_STRIDE,
             node[1] // LATTICE_SEED_STRIDE,
@@ -1937,7 +1931,7 @@ def signed_distance_on_lattice(
     )
     bound = FLOAT32_INF_CONSTANT + wp.float32(0.0)
     if holds:
-        bound = lattice_seed_bound(mesh_id, seeds, node, p)
+        bound = lattice_seed_bound(mesh_id, tree, seeds, node, p)
     # The loop runs once, and a second time on a missed bound.
     distance = bound
     searching = wp.bool(True)
@@ -1960,15 +1954,16 @@ def signed_distance_winding(
     winding_threshold: wp.float32,
 ) -> wp.float32:
     # Only the sign differs from ``signed_distance_parity``; the closest-point and tolerance-band
-    # handling is the shared ``signed_distance_from_query``. ``mesh_id`` MUST come from a
+    # handling is the shared ``signed_distance_to``. ``mesh_id`` MUST come from a
     # ``wp.Mesh`` built with ``support_winding_number=True`` -- otherwise this builtin silently
     # falls back to ray parity (warp/native/mesh.h:1348).
     query = wp.mesh_query_point_sign_winding_number(
         mesh_id, p, max_dist, accuracy, winding_threshold
     )
-    return signed_distance_from_query(
-        mesh_id, p, query.result, query.face, query.u, query.v, query.sign, max_dist
-    )
+    if not query.result:
+        return max_dist
+    closest = wp.mesh_eval_position(mesh_id, query.face, query.u, query.v)
+    return signed_distance_to(p, closest, query.sign)
 
 
 @wp.kernel
@@ -2041,7 +2036,7 @@ def signed_distance_on_lattice_winding(
     if not lattice_holds(out_distance, node):
         return
     p = lattice_position(lower, step, node[0], node[1], node[2])
-    bound = lattice_seed_bound(mesh_id, seeds, node, p)
+    bound = lattice_seed_bound(mesh_id, tree, seeds, node, p)
     # The loop runs once, and a second time on a missed bound.
     distance = bound
     searching = wp.bool(True)
@@ -2162,12 +2157,11 @@ def signed_distance_on_mesh_pseudonormal(
     face, u, v = closest_face(mesh_id, tree, p, max_dist)
     if i < 0:
         return
-    distance = signed_distance_from_query(
-        mesh_id, p, face >= 0, face, u, v, wp.float32(1.0), max_dist
-    )
+    distance = max_dist
     if face >= 0:
+        closest = searched_position(mesh_id, tree, face, u, v)
+        distance = signed_distance_to(p, closest, wp.float32(1.0))
         if distance > TOLERANCE_MERGE_CONSTANT:
-            closest = wp.mesh_eval_position(mesh_id, face, u, v)
             weights = wp.vec3(u, v, wp.float32(1.0) - u - v)
             normal = closest_feature_pseudonormal(mesh_id, face, weights)
             if wp.dot(p - closest, normal) < wp.float32(0.0):

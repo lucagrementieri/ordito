@@ -114,12 +114,11 @@ def transfer_onto_vertices(
     # distance is promoted to ``inf``: ``wp.mesh_query_point_no_sign`` reports ``max_dist`` there,
     # which is indistinguishable from a genuine hit at exactly that range.
     #
-    # The wrapper's mesh is Warp's default build (an LBVH on CUDA, leaf size 4), which is about
-    # half the call from bunny to lucy. Declined, build plus query against it on CUDA: leaf sizes
-    # 1, 2 and 8 0.98-1.05x on sphere_med, bunny and dragon; the SAH, median and cuBQL builders
-    # query 0.4-0.9x as long but build 10-300x as long (dragon: 0.70 ms LBVH, 16-400 ms the
-    # others). A zero-filled value buffer in place of an empty one written on a miss costs ~3 us
-    # of a ~190 us small call (the mesh build ~150 us): not taken.
+    # Where the wrapper builds a ``wp.Mesh`` for this search (the CPU), it is Warp's default build.
+    # Declined on CUDA, before ``_common.linear_tree`` replaced it there, build plus query: leaf
+    # sizes 1, 2 and 8 0.98-1.05x on sphere_med, bunny and dragon; the SAH, median and cuBQL
+    # builders query 0.4-0.9x as long but build 10-300x as long. A zero-filled value buffer in place
+    # of an empty one written on a miss costs ~3 us of a ~190 us small call: not taken.
     #
     # Thread ``t`` answers target vertex ``order[t]`` (``_common.search_order``, the order
     # ``proximity.closest_point_on_mesh`` takes; index order for ``None``).

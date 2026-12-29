@@ -44,12 +44,13 @@ from ordito import _launch
 from ordito._common import (
     closest_face_seeds,
     closest_faces_in_runs,
-    point_tree,
+    mesh_id,
     prefers_tiled_reduction,
     read_array,
     read_values,
     require_same_device,
     search_order_and_spread,
+    searched_mesh,
     searches_face_runs,
     slice_count,
 )
@@ -1539,15 +1540,11 @@ def _closest_both_ways(
     if not single_directional:
         order_b, spread_b = search_order_and_spread(vertices_b, faces_a.size // 3)
         spread = min(spread, spread_b)
-    if mesh_b is None:
-        mesh_b = wp.Mesh(points=vertices_b, indices=faces_b)
+    mesh_b, tree_b = searched_mesh(vertices_b, faces_b, mesh_b, n_a)
     # A directed call launches over ``vertices_a`` alone, so the second pair is never read.
-    tree_b = point_tree(mesh_b, n_a)
     second_mesh, second_tree, second_points = mesh_b, tree_b, vertices_b
     if not single_directional:
-        if mesh_a is None:
-            mesh_a = wp.Mesh(points=vertices_a, indices=faces_a)
-        second_mesh, second_tree = mesh_a, point_tree(mesh_a, n_rows - n_a)
+        second_mesh, second_tree = searched_mesh(vertices_a, faces_a, mesh_a, n_rows - n_a)
     first = (mesh_b, tree_b, vertices_a, order_a)
     seeds = closest_face_seeds(
         first, None if single_directional else (second_mesh, second_tree, second_points, order_b)
@@ -1557,10 +1554,10 @@ def _closest_both_ways(
         kernel_proximity.closest_faces_both_ways,
         dim=n_rows * lanes,
         inputs=[
-            mesh_b.id,
+            mesh_id(mesh_b),
             tree_b,
             vertices_a,
-            second_mesh.id,
+            mesh_id(second_mesh),
             second_tree,
             second_points,
             order_a,
@@ -1627,16 +1624,15 @@ def _closest_and_nearest(
     # no build.
     order_points, spread_points = search_order_and_spread(points, faces.size // 3)
     order_vertices, spread_vertices = search_order_and_spread(vertices, points.size)
-    if mesh is None:
-        mesh = wp.Mesh(points=vertices, indices=faces)
+    mesh, mesh_tree = searched_mesh(vertices, faces, mesh, n)
     tree = od.neighbors.bvh_from_points(points, leaf_size=1)
     lanes = _launch.walk_lanes(n_rows, device, tree_items=min(spread_points, spread_vertices))
     _launch.launch(
         kernel_proximity.closest_faces_and_nearest_points,
         dim=n_rows * lanes,
         inputs=[
-            mesh.id,
-            point_tree(mesh, n),
+            mesh_id(mesh),
+            mesh_tree,
             points,
             tree.id,
             vertices,

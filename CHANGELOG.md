@@ -22,6 +22,12 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- On a CUDA device, a call that searches a mesh for closest points and is handed no `wp.Mesh` builds
+  a lighter tree in its place: `interpolation.transfer_onto_vertices` takes a fifth to 0.85 of the
+  time, `proximity.signed_distance_on_mesh` with parity signs 0.6 to 0.95 and
+  `proximity.signed_distance_grid`, `levelset.offset_mesh`, `proximity.containing_faces_2d` and
+  `registration.icp` up to a quarter less. Of several equally near faces another may be named, and
+  distances agree to rounding.
 - `points.fit_line` returns the line's direction for points exactly on a line; for most directions
   it returned a zero vector.
 - `grouping.unique_1d` returns one zero and one `NaN`, last, for floating-point values that hold

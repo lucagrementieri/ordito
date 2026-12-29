@@ -51,6 +51,7 @@ from ordito._common import (
     face_runs,
     lattice_searches_runs,
     lattice_signed_distance,
+    mesh_id,
     mesh_lattice_signed_distance,
     offsets_buffer,
     point_tree,
@@ -60,6 +61,7 @@ from ordito._common import (
     require_same_device,
     scan_count,
     scatter_normal_sums,
+    searched_mesh,
 )
 from ordito._solid import (
     RELATIVE_PRECISION,
@@ -1139,7 +1141,7 @@ def _winding_band_field(
     )
     zeroed = _launch.zeros(3 * n_nodes + 2, dtype=wp.int32, device=device)
     runs_shape = (shape[0], shape[1], shape[2] * kernel_proximity.RUN_FACES)
-    mesh, runs = None, None
+    mesh, tree, runs = None, None, None
     if lattice_searches_runs(n_nodes, n_faces, device, capped=True):
         runs = face_runs(vertices, faces)
         _launch.launch(
@@ -1149,7 +1151,8 @@ def _winding_band_field(
             device=device,
         )
     else:
-        mesh = wp.Mesh(points=vertices, indices=faces)
+        # Most nodes are past the cap and stop near the root.
+        mesh, tree = searched_mesh(vertices, faces, None, n_nodes // 8)
         # Few nodes take a warp's lanes each (``dragon`` and ``lucy`` at 64 cells a diagonal, eight
         # against one: 0.72-0.91x); from 300 000 nodes they lose, but for two on a large tree
         # (0.82x).
@@ -1162,16 +1165,7 @@ def _winding_band_field(
         _launch.launch(
             kernel_levelset.capped_distance,
             dim=kernel_array.lattice_brick_dims(shape, lanes),
-            inputs=[
-                mesh.id,
-                # Most nodes are past the cap and stop near the root.
-                point_tree(mesh, n_nodes // 8),
-                lower,
-                step,
-                wp.float32(cap),
-                wp.int32(lanes),
-                distance,
-            ],
+            inputs=[mesh_id(mesh), tree, lower, step, wp.float32(cap), wp.int32(lanes), distance],
             device=device,
         )
 
@@ -1260,11 +1254,10 @@ def _winding_band_field(
             device=device,
         )
         return field
-    assert mesh is not None
     _launch.launch(
         kernel_levelset.resolve_crossing_endpoints,
         dim=shape,
-        inputs=[mesh.id, *resolved],
+        inputs=[mesh_id(mesh), tree, *resolved],
         device=device,
     )
     return field

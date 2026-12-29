@@ -5,6 +5,7 @@ from warp.geometry import IsoSurfaceMarchingCubes
 
 from ordito.constants import FLOAT32_INF_CONSTANT, TOLERANCE_MERGE, TOLERANCE_MERGE_CONSTANT
 from ordito.kernels import array as kernel_array
+from ordito.kernels.algorithms.packed_tree import packed_tree_closest_alone, searched_position
 from ordito.kernels.array import (
     CURVE_HILBERT,
     OverloadTable,
@@ -23,6 +24,7 @@ from ordito.kernels.halfedge import halfedge_endpoints, mate_halfedge
 from ordito.kernels.normals import accumulated_row_normal
 from ordito.kernels.proximity import (
     RUN_FACES,
+    closest_face_by,
     closest_offset_d,
     closest_point_query,
     closest_point_query_within,
@@ -959,7 +961,7 @@ def capped_distance(
 
 @wp.func
 def signed_value(d: wp.float32, winding: wp.float32) -> wp.float32:
-    # ``proximity.signed_distance_from_query``'s tail: positive within the merge tolerance of the
+    # ``proximity.signed_distance_to``'s tail: positive within the merge tolerance of the
     # surface, else negative inside (winding above 1/2).
     return wp.where(d <= TOLERANCE_MERGE_CONSTANT, d, wp.where(winding > 0.5, -d, d))
 
@@ -1011,6 +1013,7 @@ def ends_crossing_past_cap(
 @wp.kernel
 def resolve_crossing_endpoints(
     mesh: wp.uint64,
+    tree: wp.array[wp.vec4],
     lower: wp.vec3,
     step: wp.vec3,
     cap: wp.float32,
@@ -1028,8 +1031,8 @@ def resolve_crossing_endpoints(
     d = distance[i, j, k]
     if ends_crossing_past_cap(distance, winding, i, j, k, cap, iso):
         p = lattice_position(lower, step, i, j, k)
-        query = wp.mesh_query_point_no_sign(mesh, p, FLOAT32_INF_CONSTANT)
-        d = wp.length(p - wp.mesh_eval_position(mesh, query.face, query.u, query.v))
+        face, u, v = closest_face_by(packed_tree_closest_alone, mesh, tree, p, FLOAT32_INF_CONSTANT)
+        d = wp.length(p - searched_position(mesh, tree, face, u, v))
     out_field[i, j, k] = signed_value(d, winding[i, j, k])
 
 

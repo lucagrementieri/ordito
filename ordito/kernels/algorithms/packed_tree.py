@@ -31,7 +31,9 @@ the default one up to a million faces, where Warp's takes 0.6-0.8x.
 
 import warp as wp
 
-from ordito.kernels.array import declare_block_dims
+from ordito.kernels.array import CURVE_MORTON, declare_block_dims, morton_frame, point_curve_code
+from ordito.kernels.predicates import triangle_aabb
+from ordito.kernels.triangles import face_vertices
 
 wp.set_module_options({"enable_backward": False})
 
@@ -51,16 +53,38 @@ TREELET_LEAF = 3
 TREELET_THREADS = 1 << 16
 TREELET_BLOCK = 128
 
-# What both build snippets read. ``padded`` boxes, a ray's, are grown by an ulp and by 1e-9 of the
-# mesh's extent: a ray running along a face of a box it starts on (a direction with a zero, from a
-# vertex) otherwise leaves that slab at distance zero, short of what the box holds. A closest-point
-# walk takes the boxes as they are, whose distances decide the order it meets equally near faces in.
-_BUILD_HEAD = """
+# What every build writes alike: a face's three rows at ``at``, and in row 0, beside the root's
+# reference, where the mesh's positions and indices are (``searched_corner``).
+_STORE = """
+const auto bits = [](int k) { return wp::cast<float, int>(k); };
+const auto store_face = [&](wp::vec4* at, const wp::vec3* p, int face, bool last) {
+    const wp::vec3 ab = p[1] - p[0], ac = p[2] - p[0], bc = p[2] - p[1];
+    const bool sliver
+        = wp::length(wp::cross(ab, ac)) / (wp::dot(ab, ab) + wp::dot(ac, ac) + wp::dot(bc, bc))
+        < 1.0e-6f;
+    const float tags[3] = { bits(face), bits(last), bits(sliver) };
+    for (int c = 0; c < 3; ++c)
+        at[c] = wp::vec4(p[c][0], p[c][1], p[c][2], tags[c]);
+};
+const auto keep_mesh = [](wp::vec4* tree, const wp::vec3* points, const int* indices) {
+    uint64_t* const at = (uint64_t*)(tree + 1);
+    at[0] = (uint64_t)points;
+    at[1] = (uint64_t)indices;
+};
+"""
+
+# What both snippets that copy a ``wp.Mesh``'s tree read. ``padded`` boxes, a ray's, are grown by an
+# ulp and by 1e-9 of the mesh's extent: a ray running along a face of a box it starts on (a
+# direction with a zero, from a vertex) otherwise leaves that slab at distance zero, short of what
+# the box holds. A closest-point walk takes the boxes as they are, whose distances decide the order
+# it meets equally near faces in.
+_BUILD_HEAD = (
+    _STORE
+    + """
 const wp::Mesh& mesh = *(const wp::Mesh*)mesh_id;
 const wp::BVH& bvh = mesh.bvh;
 const auto lower_of = [&](int k) { return wp::bvh_load_node(bvh.node_lowers, k); };
 const auto upper_of = [&](int k) { return wp::bvh_load_node(bvh.node_uppers, k); };
-const auto bits = [](int k) { return wp::cast<float, int>(k); };
 const int faces_at = 4 * mesh.num_tris;
 const int root = *bvh.root;
 const wp::BVHPackedNodeHalf root_lower = lower_of(root), root_upper = upper_of(root);
@@ -73,15 +97,10 @@ const auto write_face = [&](int slot, int face, bool last) {
     wp::vec3 p[3];
     for (int c = 0; c < 3; ++c)
         p[c] = mesh.points.data[mesh.indices.data[3 * face + c]];
-    const wp::vec3 ab = p[1] - p[0], ac = p[2] - p[0], bc = p[2] - p[1];
-    const bool sliver
-        = wp::length(wp::cross(ab, ac)) / (wp::dot(ab, ab) + wp::dot(ac, ac) + wp::dot(bc, bc))
-        < 1.0e-6f;
-    const float tags[3] = { bits(face), bits(last), bits(sliver) };
-    for (int c = 0; c < 3; ++c)
-        out_tree.data[faces_at + 3 * slot + c] = wp::vec4(p[c][0], p[c][1], p[c][2], tags[c]);
+    store_face(out_tree.data + faces_at + 3 * slot, p, face, last);
 };
 """
+)
 
 # Node ``i`` of ``mesh_id``'s tree, if it is one a walk opens: its row, and the faces of the
 # children that are leaves. A node's row is
@@ -144,8 +163,10 @@ const auto refer = [&](int k) {
         write_face(slot, bvh.primitive_indices[slot], slot + 1 == end);
     return ~(faces_at + 3 * first);
 };
-if (i == 0)
+if (i == 0) {
     out_tree.data[0] = wp::vec4(bits(refer(root)), 0.0f, 0.0f, 0.0f);
+    keep_mesh(out_tree.data, mesh.points.data, mesh.indices.data);
+}
 // A linear tree fills every node and leaves ``num_nodes`` unset; a top-down one fills a prefix.
 const int count = linear ? bvh.max_nodes : wp::min(bvh.num_nodes, bvh.max_nodes);
 if (i >= count || (paired && i == 1))
@@ -190,6 +211,167 @@ def build_packed_tree(
     write_packed_tree_node(
         mesh_id, wp.int32(wp.tid()), padded, treelet_faces, treelets, treelet_counts, out_tree
     )
+
+
+# The tree over a mesh's faces with no ``wp.Mesh`` built (CUDA): Karras' linear BVH, over the Morton
+# codes of the faces' box centres, in one bottom-up pass (Apetrei 2014) that writes the layout
+# above. The parent of a range is the split beside it whose two codes differ in the lower bit, and
+# splits between equal codes are told apart by their positions; a node's row being its right child's
+# first face, a range knows its parent's row, writes its half of it and leaves its other end in
+# ``ends`` (zeroed), and the second child to arrive climbs on with the box of both. The last face of
+# a leaf is marked by the thread that makes a node over it.
+#
+# 2026-12-29, RTX 5090, a ``wp.Mesh`` built and copied / this: 5 k faces 0.19 / 0.12 ms, 82 k 0.23 /
+# 0.16, 0.87 M 0.81 / 0.34, 1.1 M 1.05 / 0.41, 28 M 30.7 / 6.8. Closest-point walks over it, against
+# the copied tree: 0.96-1.02x to a million faces, 0.75-0.85x on ``lucy``, whose equal codes Warp's
+# builder orders poorly. Hilbert codes were 0.96-1.04x; face centroids in place of box centres
+# 1.02-1.10x; leaves of 1, 2, 3 and 6 faces 1.23, 1.07, 1.06 and 1.0x of 4's.
+LINEAR_LEAF = 4
+
+_LINEAR = (
+    _STORE
+    + """
+#if defined(__CUDA_ARCH__)
+const int n = faces.shape[0] / 3;
+wp::vec4* const tree = out_tree.data;
+wp::vec4* const rows = tree + 4 * n;
+const int face = order.data[i];
+wp::vec3 p[3];
+for (int c = 0; c < 3; ++c)
+    p[c] = vertices.data[faces.data[3 * face + c]];
+store_face(rows + 3 * i, p, face, false);
+if (i == 0)
+    keep_mesh(tree, vertices.data, faces.data);
+const auto close_leaf = [&](int last) { ((int*)(rows + 3 * last + 1))[3] = 1; };
+// How high positions ``k`` and ``k + 1`` part; past either end, higher than any.
+const auto parting = [&](int k) -> uint64_t {
+    if (k < 0 || k >= n - 1)
+        return ~uint64_t(0);
+    const uint32_t apart = keys.data[k] ^ keys.data[k + 1];
+    return apart != 0 ? uint64_t(apart) << 32 : uint64_t(uint32_t(k ^ (k + 1)));
+};
+wp::vec3 lower = wp::min(p[0], wp::min(p[1], p[2])), upper = wp::max(p[0], wp::max(p[1], p[2]));
+int first = i, last = i, row = -1;
+uint64_t before = parting(i - 1), after = parting(i);
+while (true) {
+    const bool leaf = last - first < LEAF;
+    const int reference = leaf ? ~(4 * n + 3 * first) : row;
+    if (first == 0 && last == n - 1) {
+        if (leaf)
+            close_leaf(last);
+        tree[0] = wp::vec4(bits(reference), 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    const bool left = after < before;
+    row = left ? last + 1 : first;
+    float4* const node = (float4*)(tree + 4 * row);
+    node[left ? 0 : 1] = make_float4(lower[0], upper[0], lower[1], upper[1]);
+    ((float2*)(node + 2))[left ? 0 : 1] = make_float2(lower[2], upper[2]);
+    ((int*)(node + 3))[left ? 0 : 1] = reference;
+    __threadfence();
+    const int other = atomicExch(ends.data + row, (left ? first : last) + 1) - 1;
+    if (other < 0)
+        return;
+    __threadfence();
+    (left ? last : first) = other;
+    if (last - first >= LEAF) {
+        if (row - first <= LEAF)
+            close_leaf(row - 1);
+        if (last - row < LEAF)
+            close_leaf(last);
+    }
+    const float4 xy = __ldcg(node + (left ? 1 : 0)), z = __ldcg(node + 2);
+    lower = wp::min(lower, wp::vec3(xy.x, xy.z, left ? z.z : z.x));
+    upper = wp::max(upper, wp::vec3(xy.y, xy.w, left ? z.w : z.y));
+    if (left)
+        after = parting(last);
+    else
+        before = parting(first - 1);
+}
+#endif
+"""
+).replace("LEAF", str(LINEAR_LEAF))
+
+
+@wp.func_native(_LINEAR)
+def climb_linear_tree(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    keys: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    i: wp.int32,
+    ends: wp.array[wp.int32],
+    out_tree: wp.array[wp.vec4],
+) -> None: ...
+
+
+@wp.kernel
+def linear_tree_keys(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    corners: wp.array[wp.float32],
+    out_keys: wp.array[wp.int32],
+    out_order: wp.array[wp.int32],
+) -> None:
+    # dim == n_faces: the Morton code of each face's box centre over the vertices' box
+    # (``_common.vertices_box``) and the face, into the radix sort's double-width buffers.
+    f = wp.int32(wp.tid())
+    lower, inv_extent = morton_frame(corners)
+    a, b, c = face_vertices(vertices, faces, f)
+    face_lower, face_upper = triangle_aabb(a, b, c)
+    out_keys[f] = point_curve_code(
+        wp.float32(0.5) * (face_lower + face_upper), lower, inv_extent, CURVE_MORTON
+    )
+    out_order[f] = f
+
+
+@wp.kernel
+def build_linear_tree(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    keys: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    out_tree: wp.array[wp.vec4],
+) -> None:
+    # dim == n_faces, ``keys`` sorted with ``order``.
+    climb_linear_tree(vertices, faces, keys, order, wp.int32(wp.tid()), ends, out_tree)
+
+
+# A corner's position and a point of a face, of the mesh a closest-point walk just searched: the one
+# ``tree`` was made of, whose arrays must still be alive, or ``mesh_id`` where ``tree`` is ``None``.
+# So a kernel handed a tree reads no ``wp.Mesh``, and its caller may have none.
+_SEARCHED = """
+const wp::vec3* points;
+const int* indices;
+if (tree.data) {
+    const uint64_t* const at = (const uint64_t*)(tree.data + 1);
+    points = (const wp::vec3*)at[0];
+    indices = (const int*)at[1];
+} else {
+    const wp::Mesh& mesh = *(const wp::Mesh*)mesh_id;
+    points = mesh.points.data;
+    indices = mesh.indices.data;
+}
+"""
+
+
+@wp.func_native(_SEARCHED + "return points[indices[corner]];")
+def searched_corner(mesh_id: wp.uint64, tree: wp.array[wp.vec4], corner: wp.int32) -> wp.vec3: ...
+
+
+@wp.func_native(
+    _SEARCHED
+    + """
+const wp::vec3 p = points[indices[3 * face]];
+const wp::vec3 q = points[indices[3 * face + 1]];
+const wp::vec3 r = points[indices[3 * face + 2]];
+return p * u + q * v + r * (1.0f - u - v);
+"""
+)
+def searched_position(
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], face: wp.int32, u: wp.float32, v: wp.float32
+) -> wp.vec3: ...
 
 
 # The subtree over the ``count`` faces from ``first`` of the tree's order, built again from the top
@@ -356,11 +538,17 @@ def rebuild_treelets(
         taken = wp.atomic_add(treelet_counts, 1, 1)
 
 
+# The most nodes a walk holds: a level of the tree can leave it one. Warp's builders stop at 32, a
+# linear tree at the 30 bits of its codes and those of its faces' positions.
+WALK_DEPTH = "\nconstexpr int TREE_DEPTH = 64;"
+
 # The walk, ``{found}`` saying what a hit nearer than ``best`` does and ``{result}`` what the end
 # of the walk returns. A component of the direction under 1e-20 is taken as 1e-20: the slabs' margin
 # then puts their ends 1e11 extents away. A ray that is not finite hits nothing (its slab tests
 # would open every box).
-_WALK = """
+_WALK = (
+    WALK_DEPTH
+    + """
 #if defined(__CUDA_ARCH__)
 const auto load = [](const wp::vec4* at) {{ return __ldg((const float4*)at); }};
 #else
@@ -391,7 +579,7 @@ if (direction[kz] < 0.0f) {{
 const float sx = direction[kx] / direction[kz];
 const float sy = direction[ky] / direction[kz];
 const float sz = 1.0f / direction[kz];
-int stack[BVH_QUERY_STACK_SIZE];
+int stack[TREE_DEPTH];
 int held = 0;
 int node = reference(load(tree.data).x);
 while (true) {{
@@ -471,6 +659,7 @@ while (true) {{
     node = stack[--held];
 }}
 """
+)
 
 
 # Whether the ray hits a face nearer than ``max_t``: ``wp.mesh_query_ray_anyhit``.
@@ -545,7 +734,9 @@ def packed_tree_face(hit: wp.vec4) -> wp.int32:
 SHARE_ROUND = 16
 SHARE_LANES = 8
 
-_TREE_READS = """
+_TREE_READS = (
+    WALK_DEPTH
+    + """
 #if defined(__CUDA_ARCH__)
 const auto load = [](const wp::vec4* at) { return __ldg((const float4*)at); };
 const auto greater = [](float a, float b) { return fmaxf(a, b); };
@@ -587,14 +778,15 @@ const auto test_leaf = [&](int leaf, const wp::vec3& q, auto take) {
     }
 };
 """
+)
 
 _CLOSEST_HEAD = (
     _TREE_READS
     + """
 float best = max_dist * max_dist;
 wp::vec4 nearest(-1.0f, 0.0f, 0.0f, 0.0f);
-int stack[BVH_QUERY_STACK_SIZE];
-float stack_sq[BVH_QUERY_STACK_SIZE];
+int stack[TREE_DEPTH];
+float stack_sq[TREE_DEPTH];
 int held = 0;
 int node = wp::isfinite(wp::dot(p, p)) ? reference(load(tree.data).x) : DONE;
 const auto next_held = [&]() {
@@ -659,7 +851,7 @@ while (walking) {
     unsigned long long found_place = 0ull;
     // The subtrees it is to walk, ``low`` the one waiting longest. A place's low six bits are
     // the bit its next level takes.
-    constexpr int ROOM = BVH_QUERY_STACK_SIZE + 8;
+    constexpr int ROOM = TREE_DEPTH + 8;
     int work[ROOM];
     float work_sq[ROOM];
     unsigned long long work_place[ROOM];
@@ -815,7 +1007,7 @@ near_faces_t = wp.types.vector(length=NEAR_FACES + 2, dtype=wp.int32)
 _NEAR_HEAD = (
     _TREE_READS
     + """
-constexpr int DONE_ROOM = BVH_QUERY_STACK_SIZE + 8;
+constexpr int DONE_ROOM = TREE_DEPTH + 8;
 struct Near {
     int face[NEAR_FACES];
     float least[NEAR_FACES];
@@ -877,8 +1069,8 @@ float reached = max_dist;
 Near own;
 own.count = 0;
 own.full = false;
-int stack[BVH_QUERY_STACK_SIZE];
-float stack_sq[BVH_QUERY_STACK_SIZE];
+int stack[TREE_DEPTH];
+float stack_sq[TREE_DEPTH];
 int held = 0;
 int node = wp::isfinite(wp::dot(p, p)) ? reference(load(tree.data).x) : DONE;
 // One node or leaf of the walk, and the next to visit.

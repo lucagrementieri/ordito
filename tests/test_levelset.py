@@ -1560,10 +1560,17 @@ def test_signed_distance_level_set_winding_lattice_is_the_sampled_lattice(
     a band-capped closest-point search signed by the exact winding number counted along lattice
     columns, Warp's own sign only where the two could differ -- must reproduce it exactly: the
     same vertex and face buffers, at an outward, a zero and an inward level, on every topology the
-    method treats differently, and with each settling stage forced in turn.
+    method treats differently, and with each settling stage forced in turn. Both search the same
+    tree here, a ``wp.Mesh``'s: over the one the lattice builds for itself on CUDA, two faces
+    equally near a node (``mobius``) are an ulp apart.
     """
     mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    monkeypatch.setattr(
+        od.levelset,
+        "searched_mesh",
+        lambda _vertices, _faces, _mesh, n: (mesh_wp, _common.point_tree(mesh_wp, n)),
+    )
     if constant is not None:
         monkeypatch.setattr(od.levelset, constant, value)
     spacing = float(mesh_tm.scale) / 40.0

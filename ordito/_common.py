@@ -23,7 +23,7 @@ import warnings
 import weakref
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
-from typing import Any, NamedTuple, TypeVar, cast
+from typing import Any, Literal, NamedTuple, TypeVar, cast
 
 import numpy as np
 import warp as wp
@@ -1569,8 +1569,11 @@ def _set_overlap_lattice(pair: Any, region: np.ndarray, margin: float, n_faces: 
 CLOSEST_FACE_SEED_MIN_QUERIES_CUDA = 1 << 22
 
 
-# One mesh searched: it, its ``point_tree``, the queries and their ``search_order``.
-SearchSide = tuple[wp.Mesh, wp.array[wp.vec4] | None, wp.array[wp.vec3], wp.array[wp.int32] | None]
+# One mesh searched: it and its ``point_tree`` (``searched_mesh``), the queries and their
+# ``search_order``.
+SearchSide = tuple[
+    wp.Mesh | None, wp.array[wp.vec4] | None, wp.array[wp.vec3], wp.array[wp.int32] | None
+]
 
 
 def closest_face_seeds(
@@ -1579,8 +1582,8 @@ def closest_face_seeds(
     """
     Return the closest faces a large closest-face launch bounds its queries by, or ``None``.
 
-    Each side is ``(mesh, tree, queries, order)``, ``tree`` from
-    [`point_tree`][ordito._common.point_tree] and ``order`` from
+    Each side is ``(mesh, tree, queries, order)``, the first two from
+    [`searched_mesh`][ordito._common.searched_mesh] and ``order`` from
     [`search_order`][ordito._common.search_order]. Consecutive queries in that order are close, so
     the closest face of one is a tight bound on the distance of the others, which the search then
     prunes with from its first node. The kernels taking the result
@@ -1606,10 +1609,10 @@ def closest_face_seeds(
         kernel_proximity.closest_face_seeds,
         dim=n_seeds,
         inputs=[
-            mesh.id,
+            mesh_id(mesh),
             tree,
             points,
-            second_mesh.id,
+            mesh_id(second_mesh),
             second_tree,
             second_points,
             order,
@@ -1623,29 +1626,28 @@ def closest_face_seeds(
 
 
 # The most queries of a mesh with no tree yet that search ``kernels/proximity.face_run_boxes``' tree
-# on CUDA rather than build a ``wp.Mesh``: this many, or one to so many faces.
+# on CUDA rather than build one, by the sign they take: a count, or one query to so many faces up to
+# a second count.
 #
-# 2026-12-28, RTX 5090, the call new/old by the query count (1, 10 000, 100 000, 1 M), queries a
-# tenth of the diagonal off the surface: 5 k faces 0.63, 0.33, 0.20, 0.43x, 82 k 0.51, 0.22 (5.2 ->
-# 1.1 ms), 0.19, 0.16x, ``dragon`` 0.21, 0.21, 0.39, 0.79x, ``lucy`` 0.14, 0.13 (58 -> 7.4 ms),
-# 0.18, 0.52x. Queries 1e-3 of the diagonal off, whose walks are short in either tree: 0.61, 0.66,
-# 1.5, 6.3x at 5 k faces, 0.69, 0.79, 1.5, 5.1x at 82 k, 0.26, 0.25, 0.53, 2.2x on ``dragon``, 0.14,
-# 0.14, 0.18, 0.49x on ``lucy``. The gate is where the second kind stops gaining; the first goes on
-# gaining past it, but nothing here knows which kind it was handed. ``metrics``' mesh distances:
-# under it, a cloud against a mesh 0.15-0.98x, two meshes of 5 k and 16 k faces 0.31-0.79x, both
-# ways or one; past it, a coincident pair of 70 k-82 k faces 0.9-1.1x and a shifted one 0.15-0.5x.
-_FACE_RUNS_QUERIES = 1 << 15
-_FACE_RUNS_FACES_PER_QUERY = 4
-
-# The same for queries that also cast ``signed_distance_on_mesh``'s parity rays, three or more each,
-# whose walks a ``wp.Mesh`` launch packs 32 to a warp. 2026-12-28, runs / a mesh built and laid out
-# (``point_tree``), at 500, 2 000, 5 000, 8 000 and 20 000 queries: far ones on ``sphere_small``
-# 0.68, 0.84, 0.89, 0.96, 1.35x, ``sphere_med`` 0.86, 1.20, 1.15, 1.29, 1.38x, ``dragon`` 0.36,
-# 0.43, 0.47, 0.57, 0.84x, near ones 0.61, 0.78, 1.18, 1.40, 2.61x, 0.68, 0.85, 1.21, 1.42, 2.56x
-# and 0.34, 0.45, 0.61, 0.81, 1.51x; ``lucy`` 0.14-0.24x, at 100 000 0.30x and 0.57x, at 290 000
-# 0.72x and 1.19x. Pseudonormals cost little beside the search and take the gate above.
-_FACE_RUNS_PARITY_QUERIES = 1 << 12
-_FACE_RUNS_PARITY_FACES_PER_QUERY = 128
+# With no sign, against ``linear_tree`` (2026-12-29, RTX 5090, ``closest_point_on_mesh``, runs /
+# tree at 500, 2 000, 8 000 and 32 000 queries a tenth of the diagonal off the surface): 5 k faces
+# 0.95, 0.97, 0.93, 0.95x, 82 k 1.04, 1.06, 1.11, 0.86x, ``dragon`` 0.93, 0.73, 0.72, 0.72x (0.83x
+# at 64 000, 1.21x at 128 000), ``lucy`` 0.85, 0.81, 0.79, 0.72x (2.0x at 500 000). Queries 1e-3 of
+# the diagonal off, whose walks are short in either tree: 0.97, 0.99, 1.08, 1.47x, 1.00, 1.03, 1.12,
+# 1.45x, 0.58, 0.60, 0.60, 0.75x (1.03x, 1.49x) and 0.66, 0.66, 0.67, 0.70x (1.13x).
+#
+# With parity's rays, three or more a query, whose walks a packed tree's launch puts 32 to a warp:
+# far queries, as above, 0.81, 0.96, 1.52, 3.1x, 0.80, 1.07, 1.56, 2.3x, 0.64, 0.63, 0.94, 1.8x and
+# 0.84, 0.77, 0.78, 0.75x.
+#
+# A pseudonormal costs little beside the search but needs a ``wp.Mesh`` where the runs are not
+# taken, so it keeps the gate the plain search had over one (2026-12-28): near queries at 10 000 and
+# 100 000 0.66, 1.5x on 5 k faces, 0.79, 1.5x on 82 k, 0.25, 0.53x on ``dragon``.
+_FACE_RUNS_GATES: dict[str | None, tuple[int, int, int]] = {
+    None: (1 << 12, 16, 1 << 19),
+    "parity": (1 << 11, 128, 1 << 19),
+    "pseudonormal": (1 << 15, 4, 1 << 23),
+}
 
 
 # Rays from which a CUDA call lays the mesh's tree out for them (``ray_tree``): these, and one to so
@@ -1706,6 +1708,68 @@ def point_tree(mesh: wp.Mesh, n_queries: int, repeats: int = 1) -> wp.array[wp.v
     return pack_tree(mesh, padded=False, rebuilt=False)
 
 
+def searched_mesh(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    mesh: wp.Mesh | None,
+    n_queries: int,
+    repeats: int = 1,
+) -> tuple[wp.Mesh | None, wp.array[wp.vec4] | None]:
+    """
+    Return ``(mesh, tree)`` for closest-point searches of a mesh that may have no ``wp.Mesh`` yet.
+
+    With ``mesh`` given, it and its [`point_tree`][ordito._common.point_tree]. Without it, on CUDA,
+    a tree built straight from the faces and no mesh, in a quarter to three fifths of the time a
+    ``wp.Mesh`` and its copy take; its walks name another of several equally near faces than Warp's
+    at times. A kernel takes both, ``mesh`` as [`mesh_id`][ordito._common.mesh_id] gives it, and
+    must read the mesh through ``kernels/algorithms/packed_tree.searched_corner`` and
+    ``searched_position``, or not at all. ``faces`` must not be empty.
+    """
+    if mesh is None and wp.get_device(faces.device).is_cuda:
+        return None, linear_tree(vertices, faces)
+    if mesh is None:
+        # The mesh aliases the caller's buffers and lives for one call, so it needs no copy.
+        mesh = wp.Mesh(points=vertices, indices=faces)
+    return mesh, point_tree(mesh, n_queries, repeats)
+
+
+def mesh_id(mesh: wp.Mesh | None) -> wp.uint64:
+    """Return ``mesh``'s id, null for ``None``."""
+    return wp.uint64(0 if mesh is None else mesh.id)
+
+
+def linear_tree(  # cuda only
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
+) -> wp.array[wp.vec4]:
+    """
+    Build [`point_tree`][ordito._common.point_tree]'s layout over faces with no ``wp.Mesh``.
+
+    It refers to both arrays, which must outlive it.
+    """
+    device = faces.device
+    n_faces = faces.size // 3
+    keys, order = _launch.sort_buffers(n_faces, wp.int32, device)
+    _launch.launch(
+        kernel_packed_tree.linear_tree_keys,
+        dim=n_faces,
+        inputs=[vertices, faces, vertices_box(vertices)],
+        outputs=[keys, order],
+        device=device,
+    )
+    _launch.radix_sort_pairs(keys, order, count=n_faces, end_bit=30)
+    rows = kernel_packed_tree.NODE_ROWS + kernel_packed_tree.FACE_ROWS
+    tree = _launch.empty(rows * n_faces, dtype=wp.vec4, device=device)
+    ends = _launch.zeros(n_faces, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_packed_tree.build_linear_tree,
+        dim=n_faces,
+        inputs=[vertices, faces, keys, order, ends],
+        outputs=[tree],
+        device=device,
+    )
+    return tree
+
+
 def vote_tree(mesh: wp.Mesh, n_points: int) -> wp.array[wp.vec4] | None:
     """[`point_tree`][ordito._common.point_tree] for ``n_points`` parity votes and no search."""
     n_faces = mesh.indices.size // 3
@@ -1751,12 +1815,15 @@ def pack_tree(mesh: wp.Mesh, *, padded: bool, rebuilt: bool) -> wp.array[wp.vec4
 
 
 def searches_face_runs(
-    n_queries: int, n_faces: int, device: wp.DeviceLike, *, casts_rays: bool = False
+    n_queries: int,
+    n_faces: int,
+    device: wp.DeviceLike,
+    *,
+    sign: Literal["parity", "pseudonormal"] | None = None,
 ) -> bool:
-    """Whether ``n_queries`` closest-face searches repay face runs, not a ``wp.Mesh``."""
-    few = max(_FACE_RUNS_QUERIES, n_faces // _FACE_RUNS_FACES_PER_QUERY)
-    if casts_rays:
-        few = max(_FACE_RUNS_PARITY_QUERIES, n_faces // _FACE_RUNS_PARITY_FACES_PER_QUERY)
+    """Whether ``n_queries`` closest-face searches, signed by ``sign``, repay face runs."""
+    few, faces_per_query, most = _FACE_RUNS_GATES[sign]
+    few = max(few, min(n_faces // faces_per_query, most))
     return n_queries <= few and wp.get_device(device).is_cuda
 
 
@@ -1896,24 +1963,23 @@ _LATTICE_SEED_MIN_NODES_CUDA = 1 << 18
 _LATTICE_SEED_MIN_FACES = 1 << 19
 
 
-# Faces a lattice node from which a lattice repays no ``wp.Mesh`` of its own: a parity-signed one
-# searches runs of faces (``face_runs``), a warp a node. Runs / mesh and lattice, 2026-12-29:
-# ``dragon`` 0.39x at 10 000 nodes, 0.70x at 32 000, 0.95x at 74 000, 1.4x at 139 000;
-# ``happy_buddha`` 0.33x at 8 000, 0.95x at 61 000, 1.3x at 114 000; ``lucy`` 0.14x at 4 000, 0.51x
-# at 460 000, 0.70x at 880 000, 0.97x at 1.9 M; ``bunny`` 1.05x at 5 400.
+# Faces a lattice node from which a lattice repays no tree of its own: a parity-signed one searches
+# runs of faces (``face_runs``), a warp a node. Runs / ``linear_tree`` and lattice, 2026-12-29, by
+# faces a node: ``dragon`` 0.95x at 141, 1.07x at 95, 1.20x at 65; ``happy_buddha`` 0.74x at 449,
+# 0.87x at 198; ``lucy`` 0.83x at 3 000, 0.92x at 803, 1.41x at 125.
 #
 # Searches capped near the surface (``levelset._winding_band_field``, the whole field) keep the runs
 # ahead to a node a face: ``lucy`` 0.28x to 460 000 nodes, 0.39x at 3.6 M, 0.87x at 26 M; ``dragon``
 # 0.70x to 236 000, 0.91x at 550 000, 1.6x at 1.8 M; ``sphere_med`` (82 k faces) 0.97x at 91 000,
 # 1.4x at 301 000; ``tangle_torus`` (164 k) 0.61-0.67x to 268 000, 1.2x at 615 000.
-_LATTICE_RUNS_FACES_PER_NODE = 16
+_LATTICE_RUNS_FACES_PER_NODE = 256
 
 
 def lattice_searches_runs(
     n_nodes: int, n_faces: int, device: wp.DeviceLike, *, capped: bool = False
 ) -> bool:
     """
-    Whether a lattice of closest-face searches repays ``face_runs``, not a ``wp.Mesh``.
+    Whether a lattice of closest-face searches repays ``face_runs``, not a tree of its own.
 
     ``capped`` for searches that stop a few cells from the surface, which most nodes do at once.
     """
@@ -1943,6 +2009,11 @@ def mesh_lattice_signed_distance(
             (int(kernel_proximity.PARITY_SAMPLES), float(kernel_proximity.PARITY_PERTURBATION)),
         )
         return odt.as_array3d(field.reshape(shape), wp.float32)
+    if sign_mode == "parity":
+        mesh, tree = searched_mesh(vertices, faces, None, n_nodes)
+        return _lattice_signed_distance(
+            (mesh, tree), faces.size // 3, shape, bounds, sign_mode, device
+        )
     # The mesh aliases the caller's buffers and is dropped here, so it needs no copy.
     mesh = wp.Mesh(points=vertices, indices=faces, support_winding_number=sign_mode == "winding")
     return lattice_signed_distance(mesh, shape, bounds, sign_mode)
@@ -1999,11 +2070,24 @@ def lattice_signed_distance(
     [`signed_distance_on_mesh`][ordito.proximity.signed_distance_on_mesh]'s value at the nodes
     [`grid_points`][ordito.voxels.grid_points] stores, at its default sampling parameters.
     """
+    tree = None if sign_mode == "winding" else point_tree(mesh, shape[0] * shape[1] * shape[2])
+    n_faces = mesh.indices.size // 3
+    return _lattice_signed_distance((mesh, tree), n_faces, shape, bounds, sign_mode, mesh.device)
+
+
+def _lattice_signed_distance(
+    searched: tuple[wp.Mesh | None, wp.array[wp.vec4] | None],
+    n_faces: int,
+    shape: tuple[int, int, int],
+    bounds: tuple[wp.vec3, wp.vec3],
+    sign_mode: str,
+    device: wp.DeviceLike,
+) -> odt.Array3dFloat32:
+    """``lattice_signed_distance`` of ``searched_mesh``'s pair, which winding needs the mesh of."""
     # Imported on first use, so importing ``_common`` builds no proximity kernels.
     from ordito.kernels import proximity as kernel_proximity
 
-    device = mesh.device
-    n_faces = mesh.indices.size // 3
+    mesh, tree = searched
     n_nodes = shape[0] * shape[1] * shape[2]
     lower, step = kernel_array.lattice_lower_and_step(shape, bounds)
     seed_shape = (0, 0, 0)
@@ -2015,13 +2099,12 @@ def lattice_signed_distance(
         stride = kernel_proximity.LATTICE_SEED_STRIDE
         seed_shape = (-(-shape[0] // stride), -(-shape[1] // stride), -(-shape[2] // stride))
     seeds = odt.empty_3d(seed_shape, wp.int32, device=device)
-    tree = None if sign_mode == "winding" else point_tree(mesh, n_nodes)
     if seeds.size > 0:
         lanes = _launch.walk_lanes(seeds.size, device, _LATTICE_WALK_THREADS, tree_items=n_faces)
         _launch.launch(
             kernel_proximity.closest_face_lattice_seeds,
             dim=(seed_shape[0], seed_shape[1], seed_shape[2] * lanes),
-            inputs=[mesh.id, tree, lower, step, wp.vec3i(*shape), wp.int32(lanes)],
+            inputs=[mesh_id(mesh), tree, lower, step, wp.vec3i(*shape), wp.int32(lanes)],
             outputs=[seeds],
             device=device,
         )
@@ -2032,7 +2115,7 @@ def lattice_signed_distance(
     _launch.launch(
         kernel_proximity.signed_distance_lattice_kernel(sign_mode),
         dim=kernel_array.lattice_brick_dims(shape, lanes),
-        inputs=[mesh.id, tree, lower, step, seeds, wp.int32(lanes), field],
+        inputs=[mesh_id(mesh), tree, lower, step, seeds, wp.int32(lanes), field],
         device=device,
     )
     return field

@@ -574,12 +574,14 @@ def test_searches_over_the_point_tree_match_warps_walk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    Ordito against ordito: every caller of ``point_tree`` answers the same with it and without.
+    Ordito against ordito: every closest-point caller answers the same over each tree it may take.
 
-    To rounding, with the tree forced both ways (the compiler may fuse what a kernel computes after
-    the search differently for the two): what is under test is that each wrapper lays out the tree
-    of the mesh it searches and that each kernel reads it, not the searches themselves, whose
-    library comparisons are beside each function's own tests.
+    Warp's own (``None``), its copy (``pack_tree``) and, where the wrapper may be handed no mesh and
+    the device is CUDA, the one built from the faces (``linear_tree``), whose kernel has no mesh to
+    read; ``icp_point_to_plane`` fits planes of the faces named, so it always has one. To rounding
+    (the compiler may fuse what a kernel computes after the search differently): what is under test
+    is that each wrapper lays out the tree of the mesh it searches and that each kernel reads it,
+    not the searches themselves, whose library comparisons are beside each function's own tests.
     """
     _mesh_tm, mesh_wp = torus_irregular
     device = mesh_wp.device
@@ -637,32 +639,109 @@ def test_searches_over_the_point_tree_match_warps_walk(
     owner = _common if module == "_common" else getattr(od, module)
     built: list[int] = []
 
-    def forced(mesh: wp.Mesh, n_queries: int, _repeats: int = 1) -> wp.array[wp.vec4]:
+    def copied(mesh: wp.Mesh, n_queries: int, _repeats: int = 1) -> wp.array[wp.vec4]:
         built.append(n_queries)
         return _common.pack_tree(mesh, padded=False, rebuilt=False)
 
-    monkeypatch.setattr(owner, "point_tree", lambda *_: None)
+    def searched(tree: Callable[..., wp.array[wp.vec4] | None]) -> Callable[..., Any]:
+        def pair(
+            vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], mesh: wp.Mesh | None, *n: int
+        ) -> tuple[wp.Mesh | None, wp.array[wp.vec4] | None]:
+            mesh = mesh if mesh is not None else wp.Mesh(points=vertices, indices=faces)
+            return mesh, tree(mesh, *n)
+
+        return pair
+
+    def linear(
+        vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], _mesh: wp.Mesh | None, *n: int
+    ) -> tuple[wp.Mesh | None, wp.array[wp.vec4] | None]:
+        built.append(n[0])
+        return None, _common.linear_tree(vertices, faces)
+
+    monkeypatch.setattr(owner, "point_tree", lambda *_: None, raising=False)
+    monkeypatch.setattr(owner, "searched_mesh", searched(lambda *_: None), raising=False)
     plain = [field.numpy() for field in measured()]
-    monkeypatch.setattr(owner, "point_tree", forced)
-    packed = [field.numpy() for field in measured()]
+    monkeypatch.setattr(owner, "point_tree", copied, raising=False)
+    monkeypatch.setattr(owner, "searched_mesh", searched(copied), raising=False)
+    answers = [[field.numpy() for field in measured()]]
     assert built
+    if wp.get_device(device).is_cuda and measure not in (
+        "normals",
+        "pseudonormal",
+        "lattice",
+        "thickness",
+        "icp_point_to_plane",
+    ):
+        built.clear()
+        monkeypatch.setattr(owner, "searched_mesh", linear, raising=False)
+        answers.append([field.numpy() for field in measured()])
+        assert built
     assert min(built) > 0
-    for plain_np, packed_np in zip(plain, packed, strict=True):
-        assert np.ptp(plain_np[np.isfinite(plain_np)]) > 1e-3  # non-vacuity: the answer varies
-        assert np.allclose(plain_np, packed_np, rtol=1e-6, atol=1e-6, equal_nan=True)
+    for answer in answers:
+        for plain_np, packed_np in zip(plain, answer, strict=True):
+            assert np.ptp(plain_np[np.isfinite(plain_np)]) > 1e-3  # non-vacuity: the answer varies
+            assert np.allclose(plain_np, packed_np, rtol=1e-6, atol=1e-6, equal_nan=True)
 
 
-@pytest.mark.parametrize("max_dist", [None, 0.2])
-@pytest.mark.parametrize("n_faces", [1, 31, 32, 33, 1023, 1024, 1025, 32769])
-def test_closest_point_in_runs_matches_igl(
-    device: str, monkeypatch: pytest.MonkeyPatch, n_faces: int, max_dist: float | None
+@pytest.mark.parametrize("case", ["ladder", "stacked", "flat", "line"])
+def test_linear_tree_of_awkward_faces_matches_igl(
+    device: str, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """
-    Class A: distances against igl's AABB tree, at the face counts where the run tree changes shape.
+    Class A: distances against igl's AABB tree where the faces' codes make the tree a hard one.
 
-    A run is 32 faces and a level 32 runs, a mesh below 1 024 faces keeps its own order, and
-    32 769 faces have a third level. A lost child, a level's wrong first box or a box missing a face
-    leaves some query with a farther face. The CPU answers from a ``wp.Mesh``.
+    ``ladder`` parts one face from the rest at each of the thirty bits of a code and has 4 096 in
+    the last cell, so walks that start there hold more nodes than Warp's builders allow a tree to be
+    deep; every face of ``stacked`` but one has the same code; ``flat`` and ``line`` have axes with
+    no extent. The CPU answers from a ``wp.Mesh``.
+    """
+    rng = np.random.default_rng(43)
+    small = 1e-4 * np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]])
+    if case == "ladder":
+        cells = np.zeros((31, 3))
+        for bit in range(30):
+            cells[bit, 2 - bit % 3] = 2.0 ** (bit // 3)
+        cells[30] = 1023.0
+        crowd = rng.uniform(0.0, 1e-3, size=(4096, 3))
+        centers_np = np.concatenate([(cells + 0.5 * (cells > 0)) / 1023.0, crowd])
+    elif case == "stacked":
+        centers_np = np.concatenate([np.full((700, 3), 0.25), [[1.0, 1.0, 1.0]]])
+    else:
+        centers_np = rng.uniform(size=(1500, 3)) * ([1, 1, 0] if case == "flat" else [1, 0, 0])
+        small[:, 2] = 0.0
+    corners_np = (centers_np[:, None] + small).astype(np.float32)
+    if case == "line":
+        corners_np[:, :, 1:] = small[:, 1:]
+    vertices_np = corners_np.reshape(-1, 3)
+    faces_np = np.arange(len(vertices_np), dtype=np.int32).reshape(-1, 3)
+    near = centers_np[rng.integers(0, len(centers_np), 400)] + rng.normal(scale=3e-3, size=(400, 3))
+    points_np = np.concatenate([near, rng.normal(scale=1.0, size=(200, 3)), np.zeros((8, 3))])
+    points_np = points_np.astype(np.float32)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    monkeypatch.setattr(od.proximity, "searches_face_runs", lambda *_: False)
+    distance = od.proximity.closest_point_on_mesh(
+        vertices_wp, faces_wp, points_to_warp(points_np, device)
+    )[1]
+    squared_igl, _, _ = igl.point_mesh_squared_distance(
+        points_np.astype(np.float64), vertices_np.astype(np.float64), faces_np
+    )
+    assert np.ptp(squared_igl) > 1e-3
+    assert np.allclose(distance.numpy(), np.sqrt(squared_igl), rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("linear", [False, True], ids=["runs", "linear"])
+@pytest.mark.parametrize("max_dist", [None, 0.2])
+@pytest.mark.parametrize("n_faces", [1, 4, 5, 31, 32, 33, 1023, 1024, 1025, 32769])
+def test_closest_point_with_no_mesh_matches_igl(
+    device: str, monkeypatch: pytest.MonkeyPatch, n_faces: int, max_dist: float | None, linear: bool
+) -> None:
+    """
+    Class A: distances against igl's AABB tree, at the face counts where a tree changes shape.
+
+    The linear tree is one leaf up to four faces, then a node. A run is 32 faces and a level 32
+    runs, a mesh below 1 024 faces keeps its own order, and 32 769 faces have a third level. A lost
+    child, a level's wrong first box or a box missing a face leaves some query with a farther face.
+    The CPU answers from a ``wp.Mesh``.
     """
     vertices, all_faces = od.creation.icosphere(6, device=device)
     # Every other face is a neighbour's, and the runs of the smaller counts are far apart.
@@ -678,10 +757,12 @@ def test_closest_point_in_runs_matches_igl(
     points_wp = points_to_warp(points_np, device)
 
     def refuse(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("a few queries build no wp.Mesh")
+        raise AssertionError("these queries build no wp.Mesh")
 
     if wp.get_device(device).is_cuda:
         monkeypatch.setattr(wp, "Mesh", refuse)
+    if linear:
+        monkeypatch.setattr(od.proximity, "searches_face_runs", lambda *_: False)
     closest, distance, face, weights = od.proximity.closest_point_on_mesh(
         vertices_wp, faces_wp, points_wp, max_dist=max_dist, return_barycentric=True
     )
@@ -2514,15 +2595,20 @@ def test_signed_distance_grid_equals_sampled_lattice(
     returned box, and ``signed_distance_on_mesh`` at those points. Exact equality pins the node
     arithmetic and the default parameters, with samples on both sides of the surface. ``seeded``
     drops the gates below which no cell seeds bound the searches (CUDA only). The lattice is no
-    whole number of the bricks it is launched by, so a node the padding swallowed would differ.
+    whole number of the bricks it is launched by, so a node the padding swallowed would differ. The
+    winding pair is handed one mesh: left to build their own, the grid walks a ``wp.Mesh`` and the
+    points another tree, and two faces equally near a node are an ulp apart.
     """
     if seeded:
         monkeypatch.setattr(_common, "_LATTICE_SEED_MIN_NODES_CUDA", 0)
         monkeypatch.setattr(_common, "_LATTICE_SEED_MIN_FACES", 0)
     mesh_tm, mesh_wp = sphere_irregular
     vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    held = None
+    if sign_mode == "winding":
+        held = wp.Mesh(points=vertices_wp, indices=faces_wp, support_winding_number=True)
     field_wp, (lower, upper) = od.proximity.signed_distance_grid(
-        vertices_wp, faces_wp, voxel_size, sign_mode=sign_mode
+        vertices_wp, faces_wp, voxel_size, sign_mode=sign_mode, mesh=held
     )
     bricks = zip(field_wp.shape, kernel_array.LATTICE_BRICK, strict=True)
     assert any(n % brick != 0 for n, brick in bricks)
@@ -2531,7 +2617,7 @@ def test_signed_distance_grid_equals_sampled_lattice(
     assert np.allclose(odt.vec3_floats(lower), mesh_lower_np - 2 * spacing, atol=1e-6)
     samples_wp = od.voxels.grid_points(field_wp.shape, bounds=(lower, upper), device=mesh_wp.device)
     distances_wp = od.proximity.signed_distance_on_mesh(
-        vertices_wp, faces_wp, samples_wp, sign_mode=sign_mode
+        vertices_wp, faces_wp, samples_wp, sign_mode=sign_mode, mesh=held
     )
     field_np = field_wp.numpy()
     assert np.array_equal(field_np.ravel(), distances_wp.numpy())

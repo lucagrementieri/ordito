@@ -3814,9 +3814,10 @@
  },
  "benchmarks/test_interpolation.py::test_transfer_onto_vertices[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 3,
-   "memset": 1
+   "launch": 4,
+   "alloc": 6,
+   "memset": 3,
+   "sort": 1
   }
  },
  "benchmarks/test_interpolation.py::test_transfer_through_index[sphere_small-ordito-cuda]": {
@@ -4266,32 +4267,32 @@
  },
  "benchmarks/test_levelset.py::test_offset_mesh[sphere_small-ordito-cuda-128]": {
   "counts": {
-   "launch": 13,
-   "alloc": 13,
-   "memset": 4,
+   "launch": 15,
+   "alloc": 16,
+   "memset": 6,
    "d2h": 4,
    "scan": 2,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_levelset.py::test_offset_mesh[sphere_small-ordito-cuda-256]": {
   "counts": {
-   "launch": 14,
-   "alloc": 15,
-   "memset": 5,
+   "launch": 16,
+   "alloc": 18,
+   "memset": 7,
    "d2h": 5,
    "scan": 3,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_levelset.py::test_offset_mesh[sphere_small-ordito-cuda-64]": {
   "counts": {
-   "launch": 13,
-   "alloc": 13,
-   "memset": 4,
+   "launch": 15,
+   "alloc": 16,
+   "memset": 6,
    "d2h": 4,
    "scan": 2,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_levelset.py::test_offset_mesh_meshlab[sphere_small-ordito-cuda-128]": {
@@ -4314,58 +4315,60 @@
  },
  "benchmarks/test_levelset.py::test_offset_mesh_meshlib[sphere_small-ordito-cuda-128]": {
   "counts": {
-   "launch": 14,
-   "alloc": 14,
-   "memset": 4,
+   "launch": 16,
+   "alloc": 17,
+   "memset": 6,
    "d2h": 4,
    "scan": 2,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_levelset.py::test_offset_mesh_meshlib[sphere_small-ordito-cuda-64]": {
   "counts": {
-   "launch": 14,
-   "alloc": 14,
-   "memset": 4,
+   "launch": 16,
+   "alloc": 17,
+   "memset": 6,
    "d2h": 4,
    "scan": 2,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_grid[sphere_small-ordito-cuda-128]": {
   "counts": {
-   "launch": 3,
-   "alloc": 3,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 6,
+   "memset": 3,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_grid[sphere_small-ordito-cuda-64]": {
   "counts": {
-   "launch": 3,
-   "alloc": 3,
-   "memset": 1,
-   "d2h": 1
+   "launch": 5,
+   "alloc": 6,
+   "memset": 3,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_level_set[sphere_small-ordito-cuda-128]": {
   "counts": {
-   "launch": 12,
-   "alloc": 12,
-   "memset": 3,
+   "launch": 14,
+   "alloc": 15,
+   "memset": 5,
    "d2h": 3,
    "scan": 2,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_level_set[sphere_small-ordito-cuda-64]": {
   "counts": {
-   "launch": 12,
-   "alloc": 12,
-   "memset": 3,
+   "launch": 14,
+   "alloc": 15,
+   "memset": 5,
    "d2h": 3,
    "scan": 2,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_levelset.py::test_thicken_mesh[sphere_small-ordito-cuda]": {
@@ -7005,23 +7008,26 @@
  },
  "benchmarks/test_proximity.py::test_containing_faces_2d[ordito-cuda-lattice240]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "memset": 1
+   "launch": 5,
+   "alloc": 7,
+   "memset": 3,
+   "sort": 1
   }
  },
  "benchmarks/test_proximity.py::test_containing_faces_2d[ordito-cuda-lattice26]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "memset": 1
+   "launch": 5,
+   "alloc": 7,
+   "memset": 3,
+   "sort": 1
   }
  },
  "benchmarks/test_proximity.py::test_containing_faces_2d[ordito-cuda-lattice80]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "memset": 1
+   "launch": 5,
+   "alloc": 7,
+   "memset": 3,
+   "sort": 1
   }
  },
  "benchmarks/test_proximity.py::test_mesh_to_mesh_distance[sphere_small-ordito-cuda-far]": {
@@ -7065,8 +7071,10 @@
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh[sphere_small-ordito-cuda-parity]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2
+   "launch": 4,
+   "alloc": 5,
+   "memset": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh[sphere_small-ordito-cuda-pseudonormal]": {
@@ -7242,22 +7250,22 @@
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cuda-0.01]": {
   "counts": {
-   "launch": 32,
-   "alloc": 33,
-   "memset": 8,
+   "launch": 34,
+   "alloc": 36,
+   "memset": 10,
    "d2h": 9,
    "scan": 6,
-   "sort": 3
+   "sort": 4
   }
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cuda-0.02]": {
   "counts": {
-   "launch": 30,
-   "alloc": 32,
-   "memset": 7,
+   "launch": 32,
+   "alloc": 35,
+   "memset": 9,
    "d2h": 8,
    "scan": 6,
-   "sort": 3
+   "sort": 4
   }
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform_meshlab[sphere_small-ordito-cuda-0.01]": {
@@ -7534,11 +7542,12 @@
  },
  "benchmarks/test_registration.py::test_icp_mesh[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 8,
-   "alloc": 4,
-   "memset": 1,
+   "launch": 10,
+   "alloc": 7,
+   "memset": 3,
    "h2d": 1,
-   "d2h": 1
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_registration.py::test_icp_mesh_pyvista[sphere_small-ordito-cuda]": {
@@ -8017,12 +8026,12 @@
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cuda-voxel]": {
   "counts": {
-   "launch": 16,
-   "alloc": 15,
-   "memset": 6,
+   "launch": 18,
+   "alloc": 18,
+   "memset": 8,
    "d2h": 6,
    "scan": 2,
-   "sort": 1
+   "sort": 2
   }
  },
  "benchmarks/test_repair.py::test_flatten_degree3_vertices[sphere_small-ordito-cuda]": {

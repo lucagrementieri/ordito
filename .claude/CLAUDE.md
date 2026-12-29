@@ -971,6 +971,10 @@ the helper or site named before building anything similar.
   The build is a sixth of `wp.Mesh`'s and the walk 5-7x shorter for far queries; thousands of near ones
   a mesh this shape wastes the lanes of. Try it wherever few long walks hold a launch. A lattice takes
   it to a node a face where its searches are capped (`levelset._winding_band_field`, 0.3-0.9x).
+- **More searches of a mesh handed no `wp.Mesh` still build none**: Morton keys of the box centres, one
+  sort and one bottom-up pass that writes the packed rows itself (`_common.linear_tree`; `lucy` 31 -> 7
+  ms, `dragon` 0.81 -> 0.34; whole calls 0.22-0.95x). A kernel takes the tree with a null mesh id, so it
+  must not touch Warp's mesh; one whose answer depends on the face named among ties keeps `wp.Mesh`.
 - **A solve whose every entry is wanted to its own size runs by overlapping patches**, a block a
   patch, `float32` inside against a `float64` residual (`kernels/algorithms/patch_relaxation.py`; the
   heat diffusions, 0.31-0.89x); a row already settled enters its patch's right-hand side as zero, and

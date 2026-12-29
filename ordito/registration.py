@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Literal, TypeVar, cast, overload
+from typing import Literal, NamedTuple, TypeVar, cast, overload
 
 import numpy as np
 import warp as wp
@@ -13,7 +13,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     launch_radix_select,
-    point_tree,
+    mesh_id,
     radix_select_scratch,
     read_scalar,
     read_values,
@@ -21,6 +21,7 @@ from ordito._common import (
     require_nonempty_mesh,
     require_same_device,
     search_order,
+    searched_mesh,
 )
 from ordito.constants import TILE_1D
 from ordito.kernels import array as kernel_array
@@ -646,12 +647,14 @@ def icp(
     if max_iterations <= 0:
         _apply_transform(a, total, transformed)
         return total, transformed, math.inf
-    mesh, query_max, cloud_tree = _resolve_icp_target(
-        target_vertices, target_faces, "icp", target_index
+    is_mesh = _is_mesh_target(target_faces)
+    if method == "pyvista" and target_index is None and target_faces is not None and is_mesh:
+        # Each landmark's match is searched again in ``float64``, down a ``wp.Mesh``'s own tree. It
+        # aliases the caller's buffers.
+        target_index = wp.Mesh(points=target_vertices, indices=target_faces)
+    target = _resolve_icp_target(
+        target_vertices, target_faces, "icp", target_index, (n, max_iterations)
     )
-    search_index = mesh if mesh is not None else cloud_tree
-    assert search_index is not None
-    tree = None if mesh is None else point_tree(mesh, n, max_iterations)
     if method == "pyvista":
         # VTK's landmarks: every ``n // 100``-th point while ``n > 100``, so between 100 and 199 of
         # them, few enough for the whole loop to run as one block: one launch and one readback.
@@ -663,10 +666,10 @@ def icp(
             kernel_registration.landmark_icp,
             dim=1,
             inputs=[
-                search_index.id,
-                tree,
+                target.id,
+                target.tree,
                 target_vertices,
-                isinstance(search_index, wp.Bvh),
+                target.is_cloud,
                 a,
                 landmark_step,
                 landmark_count,
@@ -709,16 +712,16 @@ def icp(
     state = _launch.view(state_and_ticket, 0, words)
     ticket = _launch.view(state_and_ticket, words, words + 1)
 
-    order = _icp_order(a, target_vertices, mesh is not None)
+    order = _icp_order(a, target_vertices, not target.is_cloud)
     lanes = _launch.walk_lanes(n, device)
     search_inputs = [
-        search_index.id,
-        tree,
+        target.id,
+        target.tree,
         target_vertices,
         a,
         total,
-        mesh is None,
-        wp.float32(query_max),
+        target.is_cloud,
+        wp.float32(target.query_max),
         wp.float32(max_distance if max_distance is not None else 0.0),
         order,
         wp.int32(lanes),
@@ -755,12 +758,12 @@ def icp(
             inputs=[
                 int(max_iterations > 1),
                 blocks,
-                search_index.id,
-                tree,
+                target.id,
+                target.tree,
                 target_vertices,
                 a,
-                mesh is None,
-                wp.float32(query_max),
+                target.is_cloud,
+                wp.float32(target.query_max),
                 wp.float32(max_distance if max_distance is not None else 0.0),
                 order,
                 reflection,
@@ -1074,8 +1077,12 @@ def icp_point_to_plane(
     initial_matrix = _resolve_initial(initial, device)
     current = _launch.empty(n, dtype=wp.vec3, device=device)
 
-    mesh, query_max, cloud_tree = _resolve_icp_target(
-        target_vertices, target_faces, "icp_point_to_plane", target_index
+    if target_index is None and target_faces is not None and is_mesh:
+        # The step is fitted to the matched face's plane, so which of several equally near faces is
+        # named shows in it: Warp's, as with a mesh handed in. It aliases the caller's buffers.
+        target_index = wp.Mesh(points=target_vertices, indices=target_faces)
+    target = _resolve_icp_target(
+        target_vertices, target_faces, "icp_point_to_plane", target_index, (n, max_iterations)
     )
     face_normals: wp.array[wp.vec3] | None = None
     if is_mesh and target_face_normals is not None:
@@ -1125,17 +1132,14 @@ def icp_point_to_plane(
     #
     # Measure this kind of change with ``threshold=-inf``, or the reading is fiction: with the
     # convergence break live the two arms stop at *different* iterations.
-    normal_table = face_normals if mesh is not None else target_normals
+    normal_table = target_normals if target.is_cloud else face_normals
     assert normal_table is not None
-    search_index = mesh if mesh is not None else cloud_tree
-    assert search_index is not None
-    tree = None if mesh is None else point_tree(mesh, n, max_iterations)
     lanes = _launch.walk_lanes(n, device)
-    search_target = [search_index.id, tree, target_vertices]
+    search_target = [target.id, target.tree, target_vertices]
     search_options = [
-        mesh is None,
-        wp.float32(query_max),
-        _icp_order(a, target_vertices, mesh is not None),
+        target.is_cloud,
+        wp.float32(target.query_max),
+        _icp_order(a, target_vertices, not target.is_cloud),
     ]
     search_outputs = [current, closest, distance, triangle_id]
 
@@ -1471,17 +1475,30 @@ def _resolve_initial(
     return _launch.array(host, dtype=wp.mat44, device=device)
 
 
+class _IcpTarget(NamedTuple):
+    """The search state of an ICP target, the same through every round."""
+
+    id: wp.uint64
+    """The mesh's or the point tree's id; null for a mesh searched by ``tree`` alone."""
+    tree: wp.array[wp.vec4] | None
+    """[`searched_mesh`][ordito._common.searched_mesh]'s tree of a mesh target."""
+    query_max: float
+    """The search radius of a mesh target."""
+    is_cloud: bool
+    """Whether the search is for the nearest vertex and not the closest point of a face."""
+    held: wp.Mesh | wp.Bvh | None
+    """What ``id`` names, kept alive."""
+
+
 def _resolve_icp_target(
     target_vertices: wp.array[wp.vec3],
     target_faces: wp.array[wp.int32] | None,
     caller: str,
     target_index: wp.Mesh | wp.Bvh | None,
-) -> tuple[wp.Mesh | None, float, wp.Bvh | None]:
+    searches: tuple[int, int],
+) -> _IcpTarget:
     """
     Build the loop-invariant search state for whichever target kind was supplied.
-
-    A mesh target gets a ``wp.Mesh`` and a query radius; a point-cloud target gets the point tree
-    of [`_target_tree`][ordito.registration._target_tree]. Exactly one of the two is non-``None``.
 
     Parameters
     ----------
@@ -1492,12 +1509,15 @@ def _resolve_icp_target(
     caller
         Calling function's name, for ``require_nonempty_mesh``'s error message.
     target_index
-        The caller's prebuilt search structure, returned in place of a new one when given.
+        The caller's prebuilt search structure, used in place of a new one when given.
+    searches
+        Points a round searches from, and rounds at most.
 
     Returns
     -------
-    tuple[wp.Mesh | None, float, wp.Bvh | None]
-        ``(mesh, query_max, cloud_tree)``.
+    _IcpTarget
+        The faces' tree for a mesh target, the point tree of
+        [`_target_tree`][ordito.registration._target_tree] for a point cloud.
 
     Raises
     ------
@@ -1511,8 +1531,8 @@ def _resolve_icp_target(
                 f"{caller}: target_index must be a wp.Bvh over target_vertices for a point-cloud "
                 f"target, got {type(target_index).__name__}"
             )
-        tree = target_index if target_index is not None else _target_tree(target_vertices)
-        return None, 0.0, tree
+        cloud = target_index if target_index is not None else _target_tree(target_vertices)
+        return _IcpTarget(wp.uint64(cloud.id), None, 0.0, True, cloud)
 
     assert target_faces is not None
     require_nonempty_mesh(target_faces, caller)
@@ -1521,11 +1541,10 @@ def _resolve_icp_target(
             f"{caller}: target_index must be a wp.Mesh over the target for a mesh target, got "
             f"{type(target_index).__name__}"
         )
-    # The mesh aliases the caller's buffers and is discarded here, so it needs no copy.
-    mesh = target_index if target_index is not None else wp.Mesh(target_vertices, target_faces)
+    mesh, tree = searched_mesh(target_vertices, target_faces, target_index, *searches)
     # An unbounded closest-point query: the correspondence gate is ``max_distance``, applied to
     # the distance the query returns, so the query itself needs no radius.
-    return mesh, math.inf, None
+    return _IcpTarget(mesh_id(mesh), tree, math.inf, False, mesh)
 
 
 def _target_tree(target_vertices: wp.array[wp.vec3]) -> wp.Bvh:
