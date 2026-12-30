@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `remesh.isotropic_remesh` takes 0.7 of the time on a CUDA device on meshes of about a million faces
+  and 0.8-0.9 on smaller scans and on the CPU, with the same results.
 - `remesh.flip_to_delaunay` takes 0.4-0.45 of the time on a CUDA device on scanned meshes from 870 000
   faces on, `remesh.flip_by_objective` 0.7-0.8, and `remesh.subdivide_region_to_size` 0.7 on such a
   mesh; on the CPU the first and last take 0.8. The results are the same, and a 28 M-face mesh needs

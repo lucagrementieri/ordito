@@ -4048,6 +4048,109 @@ def remapped_corner_triple(
     return i0, i1, i2, i0 != i1 and i1 != i2 and i0 != i2
 
 
+@wp.func
+def _valence_excess_sq(
+    valence: wp.array[wp.int32], boundary_vertex: wp.array[wp.bool], v: wp.int32, change: wp.int32
+) -> wp.int32:
+    # How much the squared deviation of vertex ``v``'s valence from its target -- 4 on the
+    # boundary, 6 in the interior -- grows when the valence changes by ``change``, which is 1 or -1.
+    excess = valence[v] - wp.where(boundary_vertex[v], 4, 6)
+    return 2 * change * excess + 1
+
+
+@wp.func
+def _valence_flip_wanted(
+    valence: wp.array[wp.int32],
+    boundary_vertex: wp.array[wp.bool],
+    a: wp.int32,
+    b: wp.int32,
+    c: wp.int32,
+    d: wp.int32,
+) -> wp.bool:
+    # Whether replacing the diagonal ``a-c`` by ``b-d`` lowers the summed squared deviation of the
+    # four valences from their targets.
+    return (
+        _valence_excess_sq(valence, boundary_vertex, a, -1)
+        + _valence_excess_sq(valence, boundary_vertex, b, 1)
+        + _valence_excess_sq(valence, boundary_vertex, c, -1)
+        + _valence_excess_sq(valence, boundary_vertex, d, 1)
+    ) < 0
+
+
+@wp.func
+def _aspect_ratio_f32(p: wp.vec3, q: wp.vec3, r: wp.vec3) -> tuple[wp.float32, wp.float32]:
+    # ``triangle_aspect_ratio`` in ``float32`` and a relative bound on its distance from the
+    # ``float64`` value; the bound is ``inf`` where ``_delone_triangle_f32`` may not decide. The
+    # ratio is ``D P / (4 F)`` of the circumdiameter ``D``, the perimeter ``P`` and ``F``, twice the
+    # area. ``D`` carries half ``D ** 2``'s bound and ``F`` less than the other half, so that bound
+    # covers both; the slack covers the perimeter (2.5 roundings a side, 2 for the sum) and the six
+    # operations left.
+    cross, diameter_sq, error, kappa = _delone_triangle_f32(p, q, r)
+    if kappa > DELONE_FILTER_MAX_KAPPA:
+        return wp.float32(0.0), float_inf(kappa)
+    perimeter = wp.length(q - p) + wp.length(r - p) + wp.length(r - q)
+    ratio = wp.sqrt(diameter_sq) * perimeter / (wp.float32(4.0) * wp.length(cross))
+    return ratio, error + wp.float32(16.0) * DELONE_FILTER_U
+
+
+@wp.func
+def _flip_worsens_aspect_f32(a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3) -> wp.int32:
+    # Whether the worse aspect ratio of the two faces a flip makes, ``(a, b, d)`` and
+    # ``(c, d, b)``, exceeds the worse of the two it replaces, in ``float64``, where ``float32``
+    # proves it: ``1`` it does, ``-1`` it does not, ``0`` undecided.
+    r_abd, e_abd = _aspect_ratio_f32(a, b, d)
+    r_cdb, e_cdb = _aspect_ratio_f32(c, d, b)
+    r_acd, e_acd = _aspect_ratio_f32(a, c, d)
+    r_cab, e_cab = _aspect_ratio_f32(c, a, b)
+    error = wp.max(wp.max(e_abd, e_cdb), wp.max(e_acd, e_cab))
+    if not (error < wp.float32(0.25)):
+        return wp.int32(0)
+    after = wp.max(r_abd, r_cdb)
+    before = wp.max(r_acd, r_cab)
+    # Two intervals ``ratio (1 -+ error)`` apart, the spare factor covering the products' rounding
+    # and the bound being relative to the ``float64`` value.
+    gap = wp.float32(3.0) * error * wp.max(after, before)
+    if after - before > gap:
+        return wp.int32(1)
+    return wp.where(before - after > gap, wp.int32(-1), wp.int32(0))
+
+
+@wp.func
+def _flip_keeps_shape(
+    vertices: wp.array[wp.vec3], a: wp.int32, b: wp.int32, c: wp.int32, d: wp.int32
+) -> wp.bool:
+    # Whether the quad is convex and its flip makes no worse triangle than the two it has: the
+    # ``float64`` tests, which run only where ``float32`` does not prove their answers. Convexity
+    # makes the flip *legal* but says nothing about the shape of what it produces, and the valence
+    # objective is blind to geometry: on a graded mesh it will happily turn two slivers into two
+    # worse ones, which in float32 lands on exactly-zero area. ``delone_flip_candidates`` has its
+    # own deviation and aspect gates; this is the equivalent for the valence objective.
+    pa = vertices[a]
+    pb = vertices[b]
+    pc = vertices[c]
+    pd = vertices[d]
+    convexity = _quad_convexity_f32(pa, pb, pc, pd)
+    if convexity < 0:
+        return False
+    worsens = _flip_worsens_aspect_f32(pa, pb, pc, pd)
+    if worsens > 0:
+        return False
+    if convexity > 0 and worsens < 0:
+        return True
+    ap, bp, cp, dp = flip_quad_positions_d(vertices, a, b, c, d)
+    if convexity == 0 and not is_unfold_quadrangle_convex(ap, bp, cp, dp):
+        return False
+    # ``triangle_aspect_ratio`` is circumradius / 2 * inradius and returns +inf for a degenerate
+    # triangle, so the two tests below read as "never create a degenerate triangle" and "never make
+    # the worse of the pair worse". Post-flip faces are (a, b, d) and (c, d, b) -- see commit_flips.
+    aspect_after = wp.max(triangle_aspect_ratio(ap, bp, dp), triangle_aspect_ratio(cp, dp, bp))
+    if not wp.isfinite(aspect_after):
+        return False
+    return aspect_after <= wp.max(
+        triangle_aspect_ratio(ap, cp, dp), triangle_aspect_ratio(cp, ap, bp)
+    )
+
+
 @wp.kernel
 def valence_flip_candidates(
     round_state: wp.array[wp.int32],
@@ -4072,62 +4175,26 @@ def valence_flip_candidates(
     out_flip[k] = wp.bool(False)
     f0 = adjacency[k, 0]
     f1 = adjacency[k, 1]
+    a, b, c, d = _resolve_flip_quad_shape(faces, adjacency_edges, unshared, k, f0)
+    if a < 0:
+        return
+    # Four pure tests a flip must pass, the cheapest first: the integer objective turns most rows
+    # away before any arithmetic, and ``float32`` settles the shape of nearly all the rest, so few
+    # warps wait on ``float64``. (The objective first with the shape left to ``float64`` was flat:
+    # the rows it lets through are few but sit in most warps.)
+    if not _valence_flip_wanted(valence, boundary_vertex, a, b, c, d):
+        return
+    if not _flip_keeps_shape(vertices, a, b, c, d):
+        return
     # Never flip a feature edge (sharp dihedral between the two incident faces), by the angle
     # ``is_feature_edge`` takes: ``face_pair_angle``, the atan2 form; two coplanar faces across an
     # edge is the common case here and is exactly where ``acos(dot)`` loses its digits, and this
     # is a *branch*, so the lost digits change a flip decision rather than a printed number.
     if face_pair_angle(vertices, faces, f0, f1) > feature_angle:
         return
-    a, b, c, d = _resolve_flip_quad_shape(faces, adjacency_edges, unshared, k, f0)
-    if a < 0:
-        return
-    # **Deciding on the integer valence objective first** and running the ``float64`` convexity
-    # and shape guards only for a flip it wants (the reordering that halved the Delone and
-    # objective kernels) is measured and declined: the same mask, 0.97-1.03x this kernel's device
-    # time over ``isotropic_remesh`` on ``saddle_graded`` and ``bunny_decimated`` (2026-11-11).
-    # Its cost is the quad's loads, not the guards.
-    ap, bp, cp, dp = flip_quad_positions_d(vertices, a, b, c, d)
-    if not is_unfold_quadrangle_convex(ap, bp, cp, dp):
-        return
-    # Shape guard. Convexity makes the flip *legal* but says nothing about the shape of what it
-    # produces, and the valence objective below is blind to geometry: on a graded mesh it will
-    # happily turn two slivers into two worse ones, which in float32 lands on exactly-zero area.
-    # ``delone_flip_candidates`` has its own deviation and aspect gates; this is the equivalent for
-    # the valence objective.
-    #
-    # ``triangle_aspect_ratio`` is circumradius / 2 * inradius and returns +inf for a degenerate
-    # triangle, so the two tests below read as "never create a degenerate triangle" and "never make
-    # the worse of the pair worse". Post-flip faces are (a, b, d) and (c, d, b) -- see commit_flips.
-    aspect_after = wp.max(triangle_aspect_ratio(ap, bp, dp), triangle_aspect_ratio(cp, dp, bp))
-    if not wp.isfinite(aspect_after):
-        return
-    if aspect_after > wp.max(triangle_aspect_ratio(ap, cp, dp), triangle_aspect_ratio(cp, ap, bp)):
-        return
-    # Target valence: 4 on the boundary, 6 in the interior.
-    ta = wp.where(boundary_vertex[a], 4, 6)
-    tb = wp.where(boundary_vertex[b], 4, 6)
-    tc = wp.where(boundary_vertex[c], 4, 6)
-    td = wp.where(boundary_vertex[d], 4, 6)
-    va = valence[a]
-    vb = valence[b]
-    vc = valence[c]
-    vd = valence[d]
-    before = (
-        (va - ta) * (va - ta)
-        + (vb - tb) * (vb - tb)
-        + (vc - tc) * (vc - tc)
-        + (vd - td) * (vd - td)
+    out_flip[k] = admit_flip_quad(
+        sorted_edge_keys, changed_edges, changed_mask, key_base, k, a, b, c, d, out_quad
     )
-    after = (
-        (va - 1 - ta) * (va - 1 - ta)
-        + (vb + 1 - tb) * (vb + 1 - tb)
-        + (vc - 1 - tc) * (vc - 1 - tc)
-        + (vd + 1 - td) * (vd + 1 - td)
-    )
-    if after < before:
-        out_flip[k] = admit_flip_quad(
-            sorted_edge_keys, changed_edges, changed_mask, key_base, k, a, b, c, d, out_quad
-        )
 
 
 @wp.kernel

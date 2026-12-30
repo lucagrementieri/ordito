@@ -3429,6 +3429,34 @@ def _probe_delone_verdicts(
     out_convex[i, 1] = wp.where(convex, 1, -1)  # pyright: ignore[reportIndexIssue]
 
 
+@wp.kernel  # pyright: ignore[reportUntypedFunctionDecorator]  # wp.kernel has no return annotation
+def _probe_aspect_verdicts(points: wp.array[wp.vec3], out_worsens: wp.array2d[wp.int32]) -> None:
+    # Quad ``i`` is points ``4 i .. 4 i + 3``: whether its flip makes a worse triangle than the two
+    # it has, filtered, then in ``float64`` as ``valence_flip_candidates`` forms it.
+    i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    a = wp.int32(4 * i)  # pyright: ignore[reportArgumentType]
+    b = wp.int32(a + 1)
+    c = wp.int32(a + 2)
+    d = wp.int32(a + 3)
+    out_worsens[i, 0] = kernel_remesh._flip_worsens_aspect_f32(  # pyright: ignore[reportIndexIssue]
+        points[a],  # pyright: ignore[reportArgumentType]
+        points[b],  # pyright: ignore[reportArgumentType]
+        points[c],  # pyright: ignore[reportArgumentType]
+        points[d],  # pyright: ignore[reportArgumentType]
+    )
+    ap, bp, cp, dp = kernel_remesh.flip_quad_positions_d(points, a, b, c, d)
+    after = wp.max(
+        kernel_predicates.triangle_aspect_ratio(ap, bp, dp),
+        kernel_predicates.triangle_aspect_ratio(cp, dp, bp),
+    )
+    before = wp.max(
+        kernel_predicates.triangle_aspect_ratio(ap, cp, dp),
+        kernel_predicates.triangle_aspect_ratio(cp, ap, bp),
+    )
+    worse = not wp.isfinite(after) or after > before  # pyright: ignore[reportOperatorIssue]
+    out_worsens[i, 1] = wp.where(worse, 1, -1)  # pyright: ignore[reportIndexIssue]
+
+
 def test_delone_float32_filter_never_contradicts_float64(device: str) -> None:
     """
     Ordito against ordito: the ``float32`` Delone filters decide only what ``float64`` decides.
@@ -3438,8 +3466,9 @@ def test_delone_float32_filter_never_contradicts_float64(device: str) -> None:
     the hard kinds: random, near-cocircular down to a ``1e-9`` perturbation (where the two metrics
     tie), folded about the diagonal, needles to the condition gate, folds at the pocket threshold,
     and all of them scaled from ``1e-6`` to ``1e5`` and moved off the origin. Shrinking the
-    constants about 64-fold makes decided quads disagree; the filter must also decide most of the
-    easy kinds and none of the exactly cocircular ones, or it is not a filter.
+    constants about 64-fold (the aspect gap 150-fold) makes decided quads disagree; the filter must
+    also decide most of the easy kinds and none of the exactly cocircular ones, or it is not a
+    filter.
     """
     rng = np.random.default_rng(20261111)
     n = 20_000
@@ -3518,6 +3547,29 @@ def test_delone_float32_filter_never_contradicts_float64(device: str) -> None:
     assert np.array_equal(convex_np[convexity_decided, 0], convex_np[convexity_decided, 1])
     assert convexity_decided[:n].mean() > 0.9
     assert set(np.unique(convex_np[:n, 0]).tolist()) >= {-1, 1}
+
+    # So does the aspect filter. A rectangle ties, its two diagonals making congruent triangles, so
+    # an exact one stays open and one turned and rounded to ``float32`` lands beside the tie.
+    sides = np.stack([np.ones(n), 10.0 ** rng.uniform(0.0, 2.0, n), np.zeros(n)], -1)[:, None]
+    corners = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], dtype=np.float64)
+    turns, _ = np.linalg.qr(rng.normal(size=(n, 3, 3)))
+    turned = np.einsum("nij,nkj->nki", turns, corners * sides)
+    exact = corners * 2.0 ** rng.integers(-8, 8, (n, 1, 1))
+    aspect_quads_np = np.concatenate([quads_np, turned, exact]).astype(np.float32)
+    worsens = wp.zeros((aspect_quads_np.shape[0], 2), dtype=wp.int32, device=device)
+    wp.launch(
+        _probe_aspect_verdicts,
+        dim=aspect_quads_np.shape[0],
+        inputs=[wp.array(aspect_quads_np.reshape(-1, 3), dtype=wp.vec3, device=device), worsens],
+        device=device,
+    )
+    worsens_np = worsens.numpy()
+    aspect_decided = worsens_np[:, 0] != 0
+    assert np.array_equal(worsens_np[aspect_decided, 0], worsens_np[aspect_decided, 1])
+    assert aspect_decided[:n].mean() > 0.9
+    assert (worsens_np[:n, 0] == 1).mean() > 0.1
+    assert (worsens_np[:n, 0] == -1).mean() > 0.1
+    assert aspect_decided[-2 * n :].mean() < 0.01
 
 
 @wp.kernel  # pyright: ignore[reportUntypedFunctionDecorator]  # wp.kernel has no return annotation
