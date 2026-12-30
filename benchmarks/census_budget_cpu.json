@@ -5526,11 +5526,11 @@
  },
  "benchmarks/test_parametrization.py::test_harmonic[hemisphere-ordito-cpu-2]": {
   "counts": {
-   "launch": 126,
-   "alloc": 54,
+   "launch": 125,
+   "alloc": 53,
    "readback": 6,
    "scan": 22,
-   "sort": 20
+   "sort": 19
   }
  },
  "benchmarks/test_parametrization.py::test_harmonic[saddle_small-ordito-cpu-1]": {
@@ -5544,11 +5544,11 @@
  },
  "benchmarks/test_parametrization.py::test_harmonic[saddle_small-ordito-cpu-2]": {
   "counts": {
-   "launch": 112,
-   "alloc": 54,
+   "launch": 111,
+   "alloc": 53,
    "readback": 6,
    "scan": 20,
-   "sort": 18
+   "sort": 17
   }
  },
  "benchmarks/test_parametrization.py::test_harmonic_conditioning[saddle-ordito-cpu]": {

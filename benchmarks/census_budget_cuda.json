@@ -6082,13 +6082,13 @@
  },
  "benchmarks/test_parametrization.py::test_harmonic[hemisphere-ordito-cuda-2]": {
   "counts": {
-   "launch": 419,
-   "alloc": 53,
-   "memset": 20,
+   "launch": 417,
+   "alloc": 52,
+   "memset": 21,
    "d2h": 7,
    "sync": 2,
-   "scan": 22,
-   "sort": 20
+   "scan": 21,
+   "sort": 19
   }
  },
  "benchmarks/test_parametrization.py::test_harmonic[saddle_small-ordito-cuda-1]": {
@@ -6104,13 +6104,13 @@
  },
  "benchmarks/test_parametrization.py::test_harmonic[saddle_small-ordito-cuda-2]": {
   "counts": {
-   "launch": 292,
-   "alloc": 53,
-   "memset": 20,
+   "launch": 290,
+   "alloc": 52,
+   "memset": 21,
    "d2h": 7,
    "sync": 2,
-   "scan": 20,
-   "sort": 18
+   "scan": 19,
+   "sort": 17
   }
  },
  "benchmarks/test_parametrization.py::test_harmonic_conditioning[saddle-ordito-cuda]": {

@@ -56,6 +56,7 @@ from ordito._common import (
     scan_count,
     scan_count_checked,
     sum_unique_edge_lengths,
+    summed_rows,
 )
 from ordito.config import is_deterministic
 from ordito.constants import INT32_MAX
@@ -65,6 +66,7 @@ from ordito.kernels import energies as kernel_energies
 from ordito.kernels import laplacian as kernel_laplacian
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import scatter as kernel_scatter
+from ordito.kernels.algorithms import row_products as kernel_row_products
 from ordito.laplacian import (
     MeshOperatorPattern,
     cotmatrix_entries,
@@ -494,10 +496,10 @@ def k_harmonic(
     operator; the two are related (``harmonic`` minimizes this form with the boundary pinned) but
     they are not interchangeable.
 
-    Each power is assembled by one triplet pass over matching CSR rows —
-    ``(A M^-1 B)_ij = sum_t A_ti M_t^-1 B_tj`` with both operands symmetric — followed by a single
-    [`csr_from_coo_keys`][ordito.array.csr_from_coo_keys], so the product is built without
-    ``warp.sparse.bsr_mm``.
+    Each power is ``(A M^-1 B)_ij = sum_t A_ti M_t^-1 B_tj`` with both operands symmetric, summed a
+    row at a time with no contribution stored, so the call needs little more memory than the
+    operator it returns. Small operators, and those with a vertex of very many neighbours, are
+    assembled from the sorted products instead, to the same entries.
 
     Parameters
     ----------
@@ -593,6 +595,12 @@ def k_harmonic(
     return operator
 
 
+# Rows from which a sandwich is summed a row a thread: below, one launch waits for its longest row
+# about as long as the triplets take to sort (1.05x and 1.25x at 2 562 rows for ``k`` of 2 and 3,
+# 0.87x and 0.80x at 17 689).
+_SANDWICH_ROWS_FROM = 1 << 12
+
+
 def _diagonal_sandwich(
     a: odt.BsrMatrix[wp.Float],
     inverse_mass: wp.array[wp.Float],
@@ -602,16 +610,17 @@ def _diagonal_sandwich(
     mass: odt.ArrayNdFloat | None = None,
 ) -> odt.BsrMatrix[wp.Float]:
     """
-    Assemble ``sign * A diag(inverse_mass) B`` for symmetric ``A``, ``B`` by one triplet pass.
+    Assemble ``sign * A diag(inverse_mass) B`` for symmetric ``A``, ``B``.
 
     Given ``mass``, ``inverse_mass`` is written here, as ``mass``'s ``reciprocal_or_zero``, by
     the count pass that first reads it.
 
-    Row ``t`` of the product is the outer product of ``A``'s and ``B``'s rows ``t`` scaled by the
-    diagonal weight, so the whole product is one count kernel, one scan, one emission kernel and a
-    single ``array.csr_from_coo_keys``, built without ``warp.sparse.bsr_mm``. ``bsr_mm(bsr_mm(a,
-    bsr_diag(inverse_mass)), b)`` is an equivalent construction, but this path avoids materializing
-    an intermediate diagonal matrix and its scratch.
+    From ``_SANDWICH_ROWS_FROM`` rows each row is summed by its own thread (``_sandwich_by_rows``).
+    Below, and where that hands the product back, the triplets are sorted: row ``t`` of ``A`` and
+    ``B`` gives their outer product scaled by the diagonal weight, so the whole product is one count
+    kernel, one scan, one emission kernel and a single ``array.csr_from_coo_keys``.
+    ``bsr_mm(bsr_mm(a, bsr_diag(inverse_mass)), b)`` is an equivalent construction, which would
+    materialize an intermediate diagonal matrix and its scratch.
     """
     n_rows = int(a.nrow)
     device = inverse_mass.device
@@ -633,6 +642,10 @@ def _diagonal_sandwich(
             outputs=[counts, None if mass is None else inverse_mass],
             device=device,
         )
+        if n_rows >= _SANDWICH_ROWS_FROM:
+            product = _sandwich_by_rows(a, inverse_mass, b, sign)
+            if product is not None:
+                return product
         n_triplets = scan_count_checked(segment_offsets, "the operator")
 
     dtype = a.values.dtype
@@ -661,6 +674,38 @@ def _diagonal_sandwich(
             device=device,
         )
     return od.array.csr_from_coo_keys(n_rows, n_rows, keys, order, vals)
+
+
+def _sandwich_by_rows(
+    a: odt.BsrMatrix[wp.Float],
+    inverse_mass: wp.array[wp.Float],
+    b: odt.BsrMatrix[wp.Float],
+    sign: float,
+) -> odt.BsrMatrix[wp.Float] | None:
+    """
+    ``_diagonal_sandwich`` by ``_common.summed_rows``, or ``None`` where the triplets are due.
+
+    Row ``i`` of ``A`` stands for its column ``i``, which it equals.
+    """
+    terms_type, kernels = kernel_row_products.SANDWICH[a.values.dtype]
+    terms = terms_type()
+    terms.a_offsets, terms.a_columns, terms.a_values = a.offsets, a.columns, a.values
+    terms.b_offsets, terms.b_columns, terms.b_values = b.offsets, b.columns, b.values
+    terms.weights = inverse_mass
+    terms.sign = a.values.dtype(sign)
+    # A thread holds the columns of a two-ring at ``k == 2`` and of a three-ring past it, and the
+    # entries grow by about 2.7 and 2 times.
+    slots = kernel_row_products.ROW_SLOTS[1] if a is b else kernel_row_products.ROW_SLOTS[2]
+    return summed_rows(
+        kernels,
+        slots,
+        terms,
+        int(a.nrow),
+        int(a.nrow),
+        3 * int(a.nnz),
+        INT32_MAX,
+        inverse_mass.device,
+    )
 
 
 def hessian_energy(

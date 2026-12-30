@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `energies.k_harmonic` assembles the biharmonic operator in 0.3-0.65 of the time from 40 000
+  vertices on, and the triharmonic one in 0.35-0.7, on both devices. It holds little more memory than
+  the operator it returns, so a 14 M-vertex mesh now fits a 32 GB card.
 - `linalg.multigrid_preconditioner` builds its hierarchy in 0.3 of the time on a 14 M-vertex mesh and
   0.7 on a 400 000-vertex one, in a fraction of the memory, and in 0.6 on the CPU. The hierarchy is
   the same to the last bit.

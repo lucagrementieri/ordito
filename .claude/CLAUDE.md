@@ -1114,9 +1114,9 @@ the helper or site named before building anything similar.
   `1 << 19` entries on CUDA): count a row, scan, scatter `(column, value)`, order each row in place,
   merge only if a column repeats. A row of up to 16 is loaded whole into registers, ordered by a
   transposition network and stored whole: 0.3x of an insertion, whose every load waits on the last.
-- **A sparse product is summed a row a thread, with no contribution stored** (`kernels/algorithms/
-  row_products.py`, the multigrid setup 0.3x on `lucy` in a quarter of the memory, 0.6x on the CPU,
-  bit-identical): columns searched in registers, values in the thread's own memory, rows staged in a
+- **A sparse product is summed a row a thread, with no contribution stored** (`_common.summed_rows`,
+  `kernels/algorithms/row_products.py`; the multigrid setup 0.3x on `lucy` in a quarter of the memory,
+  `k_harmonic` 0.35-0.85x, 0.35-0.7x on the CPU, bit-identical): columns searched in registers, values in the thread's own memory, rows staged in a
   pool and gathered. Rows too wide go on a list a warp each takes, or the whole product back to the
   keys, whichever the counted contributions say. A vector read through a `wp.ref` is copied whole at
   every read (5x here): keep such a loop in the kernel.

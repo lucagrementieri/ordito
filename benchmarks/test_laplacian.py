@@ -32,10 +32,7 @@ The operator family (``k_harmonic``, ``hessian_energy``, ``curved_hessian_energy
 ``crouzeix_raviart_*``) is igl-referenced throughout and sits on the **scale** axis rather than the
 scan sweep: ``igl::crouzeix_raviart_*`` and ``igl::orient_halfedges`` (inside
 ``curved_hessian_energy``) assume edge-manifold input — igl asserts it, ordito documents it as
-undefined -- and the scan meshes are not. Two structural notes on those rows: ordito assembles
-``k_harmonic`` by a triplet pass per power instead of ``bsr_mm``, which is about twice ``bsr_mm``'s
-speed through the middle of the axis while ``bsr_mm`` wins at the top of it on CUDA, so this row's
-margin is the one that would move first; and ``hessian_energy``'s
+undefined -- and the scan meshes are not. A structural note on those rows: ``hessian_energy``'s
 per-vertex work is quadratic in valence, which is harmless on the uniform-valence spheres but would
 dominate on ``fan_hub``. Every group's margin grows with size, from single digits at the small end
 to one or two orders of magnitude at the large one -- except ``crouzeix_raviart_massmatrix``, whose

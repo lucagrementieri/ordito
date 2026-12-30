@@ -13,16 +13,16 @@ skip a contribution that is exactly zero and drop an entry whose sum cancels to 
 A row of more distinct columns than its kernel holds (``ROW_SLOTS``) goes on a list, which a warp a
 row takes, holding up to ``WIDE_ROW_SLOTS`` of them (one thread a row on the CPU device). A row
 wider still, or a list whose walks would last longer than a sort, sends the product back to the keys
-(``linalg._row_products``, which asks ``*_ROW_TERMS`` first).
+(``_common.summed_rows``, which asks ``*_ROW_TERMS`` first).
 """
 
-from typing import Any
+from typing import Any, NamedTuple
 
 import warp as wp
 
 from ordito.constants import INT32_MAX_CONSTANT
 from ordito.kernels.algorithms.multigrid import smoothed_contribution
-from ordito.kernels.array import CSR_LONG_ROW_ENTRIES, append_slot_if
+from ordito.kernels.array import CSR_LONG_ROW_ENTRIES, OverloadTable, append_slot_if
 from ordito.kernels.reduce import (
     warp_active_lanes,
     warp_ballot,
@@ -35,7 +35,7 @@ from ordito.kernels.reduce import (
 # Distinct columns a thread's row holds, by kernel: an operator's prolongator and the product with
 # it stay under the first (0.0002 of the rows past it on ``lucy``'s second level), a coarse operator
 # under the second.
-ROW_SLOTS = (16, 32)
+ROW_SLOTS = (16, 32, 64)
 
 # Every search of a row's columns is unrolled, so the columns stay in registers.
 wp.set_module_options({"enable_backward": False, "max_unroll": max(ROW_SLOTS) + 1})
@@ -146,12 +146,49 @@ def reserve_pool_run(tally: wp.array[wp.int32], thread: wp.int32, count: wp.int3
     return warp_broadcast(lanes, base, 31) + through - count
 
 
+class RowProductKernels(NamedTuple):
+    """A product's kernels, and the scalar type of its entries (``_common.summed_rows``)."""
+
+    rows: dict[int, wp.Kernel]
+    """Every row's, by the columns a thread holds."""
+    row_terms: wp.Kernel
+    """The count of the contributions."""
+    wide_rows: dict[int, wp.Kernel]
+    """The listed rows', by the threads a row takes: a warp on CUDA, one on the CPU device."""
+    dtype: Any
+
+
+def _product_kernels(
+    source: tuple[str, Any, wp.Function, wp.Function, wp.Function],
+    slots: tuple[int, ...],
+    dtype: Any = wp.float64,
+    prune: bool = True,
+) -> RowProductKernels:
+    """Return the kernels of ``source``; ``prune`` drops exactly zero contributions and sums."""
+    return RowProductKernels(
+        {held: _row_kernel(*source, held, dtype, prune) for held in slots},
+        _terms_kernel(*source[:4]),
+        {
+            lanes: _wide_kernel(*source, lanes, WIDE_ROW_SLOTS // lanes, dtype, prune)
+            for lanes in (WIDE_LANES, 1)
+        },
+        dtype,
+    )
+
+
 def _row_kernel(
-    name: str, terms_type: Any, row: wp.Function, run: wp.Function, term: wp.Function, slots: int
+    name: str,
+    terms_type: Any,
+    row: wp.Function,
+    run: wp.Function,
+    term: wp.Function,
+    slots: int,
+    dtype: Any = wp.float64,
+    prune: bool = True,
 ) -> wp.Kernel:
     """Return the kernel summing a product's rows, ``slots`` columns a thread."""
     columns_type = wp.types.vector(length=slots, dtype=wp.int32)
-    values_type = wp.types.vector(length=slots, dtype=wp.float64)
+    values_type = wp.types.vector(length=slots, dtype=dtype)
 
     def _rows(
         terms: terms_type,
@@ -161,7 +198,7 @@ def _row_kernel(
         out_starts: wp.array[wp.int32],
         out_listed: wp.array[wp.int32],
         out_pool_columns: wp.array[wp.int32],
-        out_pool_values: wp.array[wp.float64],
+        out_pool_values: wp.array[dtype],
     ) -> None:
         # Row ``i``'s sums by column, in the order the columns are met; then those kept, in the
         # columns' order, to a run of the pool. The columns are searched whole in registers and the
@@ -183,7 +220,7 @@ def _row_kernel(
             begin, end, factor = run(terms, i, e)
             for q in range(begin, end):
                 column, value = term(terms, q, factor)
-                if value != wp.float64(0.0):
+                if not prune or value != dtype(0.0):
                     slot = wp.int32(n)
                     for s in range(slots):
                         slot = wp.where(columns[s] == column, s, slot)
@@ -205,7 +242,7 @@ def _row_kernel(
         # A dropped entry's column, and an empty slot's, is past every other.
         kept = wp.int32(0)
         for s in range(slots):
-            if s < n and values[s] != wp.float64(0.0):
+            if s < n and (not prune or values[s] != dtype(0.0)):
                 kept += 1
             else:
                 columns[s] = INT32_MAX_CONSTANT
@@ -237,10 +274,12 @@ def _wide_kernel(
     term: wp.Function,
     lanes: int,
     slots: int,
+    dtype: Any = wp.float64,
+    prune: bool = True,
 ) -> wp.Kernel:
     """Return the listed rows' kernel, ``lanes`` threads of ``slots`` columns a row."""
     columns_type = wp.types.vector(length=slots, dtype=wp.int32)
-    values_type = wp.types.vector(length=slots, dtype=wp.float64)
+    values_type = wp.types.vector(length=slots, dtype=dtype)
     capacity = lanes * slots
 
     def _wide_rows(
@@ -250,7 +289,7 @@ def _wide_kernel(
         out_counts: wp.array[wp.int32],
         out_starts: wp.array[wp.int32],
         out_pool_columns: wp.array[wp.int32],
-        out_pool_values: wp.array[wp.float64],
+        out_pool_values: wp.array[dtype],
     ) -> None:
         # The rows' kernel with row ``i``'s ``m``-th column met held by lane ``m % lanes``: every
         # lane walks every contribution and searches its own columns, and one ballot says whether
@@ -268,7 +307,7 @@ def _wide_kernel(
             begin, end, factor = run(terms, i, e)
             for q in range(begin, end):
                 column, value = term(terms, q, factor)
-                if value == wp.float64(0.0):
+                if prune and value == dtype(0.0):
                     continue
                 slot = wp.int32(-1)
                 for s in range(slots):
@@ -291,7 +330,7 @@ def _wide_kernel(
             return
         kept = wp.int32(0)
         for s in range(slots):
-            if columns[s] >= 0 and values[s] != wp.float64(0.0):
+            if columns[s] >= 0 and (not prune or values[s] != dtype(0.0)):
                 kept += 1
             else:
                 columns[s] = INT32_MAX_CONSTANT
@@ -323,9 +362,7 @@ def _wide_kernel(
     return wp.kernel(_wide_rows, name=f"{name}_wide_rows{lanes}")
 
 
-def _terms_kernel(
-    name: str, terms_type: Any, row: wp.Function, run: wp.Function, _term: wp.Function
-) -> wp.Kernel:
+def _terms_kernel(name: str, terms_type: Any, row: wp.Function, run: wp.Function) -> wp.Kernel:
     """Return the kernel counting a product's contributions, once ``_row_kernel``'s has run."""
 
     def _row_terms(
@@ -357,9 +394,9 @@ def gather_rows(
     offsets: wp.array[wp.int32],
     starts: wp.array[wp.int32],
     pool_columns: wp.array[wp.int32],
-    pool_values: wp.array[wp.float64],
+    pool_values: wp.array[wp.Float],
     out_columns: wp.array[wp.int32],
-    out_values: wp.array[wp.float64],
+    out_values: wp.array[wp.Float],
 ) -> None:
     # Each row's run of the pool, to its place among the rows.
     i = wp.int32(wp.tid())
@@ -372,17 +409,70 @@ def gather_rows(
 _PRODUCT = ("product", ProductTerms, product_row, product_run, product_term)
 _PROLONGATOR = ("prolongator", ProlongatorTerms, prolongator_row, prolongator_run, prolongator_term)
 
-# The kernels by the columns a thread holds.
-PRODUCT_ROWS = {slots: _row_kernel(*_PRODUCT, slots) for slots in ROW_SLOTS}
-PROLONGATOR_ROWS = {ROW_SLOTS[0]: _row_kernel(*_PROLONGATOR, ROW_SLOTS[0])}
+PRODUCT = _product_kernels(_PRODUCT, ROW_SLOTS[:2])
+PROLONGATOR = _product_kernels(_PROLONGATOR, ROW_SLOTS[:1])
 
-PRODUCT_ROW_TERMS = _terms_kernel(*_PRODUCT)
-PROLONGATOR_ROW_TERMS = _terms_kernel(*_PROLONGATOR)
 
-# And the listed rows', by the threads a row takes: a warp on CUDA, one on the CPU device.
-PRODUCT_WIDE_ROWS = {
-    lanes: _wide_kernel(*_PRODUCT, lanes, WIDE_ROW_SLOTS // lanes) for lanes in (WIDE_LANES, 1)
-}
-PROLONGATOR_WIDE_ROWS = {
-    lanes: _wide_kernel(*_PROLONGATOR, lanes, WIDE_ROW_SLOTS // lanes) for lanes in (WIDE_LANES, 1)
-}
+def _sandwich(dtype: Any) -> tuple[Any, RowProductKernels]:
+    """Return the struct and the kernels of ``sign * A diag(d) B`` over ``dtype`` entries."""
+
+    class SandwichTerms:
+        a_offsets: wp.array[wp.int32]
+        a_columns: wp.array[wp.int32]
+        a_values: wp.array[dtype]
+        weights: wp.array[dtype]
+        b_offsets: wp.array[wp.int32]
+        b_columns: wp.array[wp.int32]
+        b_values: wp.array[dtype]
+        sign: dtype
+
+    suffix = "f32" if dtype == wp.float32 else "f64"
+    SandwichTerms.__name__ = SandwichTerms.__qualname__ = f"SandwichTerms{suffix}"
+    terms_type = wp.struct(SandwichTerms)
+
+    def _row(terms: terms_type, i: wp.int32) -> tuple[wp.int32, wp.int32]:
+        return terms.a_offsets[i], terms.a_offsets[i + 1]
+
+    def _run(terms: terms_type, i: wp.int32, e: wp.int32) -> tuple[wp.int32, wp.int32, dtype]:
+        # A killed row's weight is zero, and it emits nothing.
+        t = terms.a_columns[e]
+        weight = terms.weights[t]
+        if not (weight > dtype(0.0)):
+            return 0, 0, weight
+        return terms.b_offsets[t], terms.b_offsets[t + 1], terms.a_values[e] * weight
+
+    def _term(terms: terms_type, q: wp.int32, factor: dtype) -> tuple[wp.int32, dtype]:
+        return terms.b_columns[q], factor * (terms.sign * terms.b_values[q])
+
+    name = f"sandwich_{suffix}"
+    source = (
+        name,
+        terms_type,
+        wp.func(_row, name=f"{name}_row"),
+        wp.func(_run, name=f"{name}_run"),
+        wp.func(_term, name=f"{name}_term"),
+    )
+    return terms_type, _product_kernels(source, ROW_SLOTS[1:], dtype, prune=False)
+
+
+# ``energies.k_harmonic``'s product by the operator's scalar type. Row ``i`` of ``A`` stands for its
+# column ``i``: both operands are symmetric.
+SANDWICH = {dtype: _sandwich(dtype) for dtype in (wp.float32, wp.float64)}
+
+GATHER_ROWS: OverloadTable
+
+
+def _register_overloads() -> None:
+    """Instantiate every concrete overload of this module's generic kernels."""
+    global GATHER_ROWS
+    i32 = wp.array[wp.int32]
+    GATHER_ROWS = OverloadTable(
+        gather_rows,
+        {
+            dtype: [i32, i32, i32, wp.array[dtype], i32, wp.array[dtype]]
+            for dtype in (wp.float32, wp.float64)
+        },
+    )
+
+
+_register_overloads()

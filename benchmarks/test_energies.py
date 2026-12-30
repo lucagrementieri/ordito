@@ -182,7 +182,7 @@ def test_k_harmonic(bench_case: BenchCase) -> None:
 
     Both sides consume cached, prebuilt inputs — the matrices *are* the function's arguments in
     both APIs — so the row times only the composition: igl's two Eigen sparse products against
-    ordito's counted-and-emitted triplet pass plus one ``bsr_from_triplets``.
+    ordito's one thread a row (and, below a few thousand rows, a sort of the products' triplets).
     """
     n_vertices = bench_case.n_vertices
     if bench_case.kind == "ordito":

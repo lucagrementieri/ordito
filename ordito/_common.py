@@ -23,7 +23,7 @@ import warnings
 import weakref
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
-from typing import Any, Literal, NamedTuple, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, cast
 
 import numpy as np
 import warp as wp
@@ -32,7 +32,7 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito.config import is_deterministic
-from ordito.constants import ITEMS_PER_SLICE_CPU, ITEMS_PER_SLICE_CUDA, TILE_1D
+from ordito.constants import INT32_MAX, ITEMS_PER_SLICE_CPU, ITEMS_PER_SLICE_CUDA, TILE_1D
 from ordito.kernels import array as kernel_array
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import reduce as kernel_reduce
@@ -40,6 +40,9 @@ from ordito.kernels.algorithms import box_runs as kernel_box_runs
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
 from ordito.kernels.algorithms import packed_tree as kernel_packed_tree
 from ordito.kernels.algorithms import wide_tree as kernel_wide_tree
+
+if TYPE_CHECKING:
+    from ordito.kernels.algorithms.row_products import RowProductKernels
 
 T = TypeVar("T")
 
@@ -1278,6 +1281,115 @@ def _rank_row_keys(
 # less, and one of eight million faces or more pays 1.06-1.16x: the counting pass that finds it so.
 _CSR_BY_ROWS_FROM_ENTRIES = 1 << 19
 _CSR_BY_ROWS_MEAN_ROW = 8
+
+
+# When a product's rows too wide for one thread are walked a warp each (``_wide_rows_pay``): none of
+# them longer than this many contributions, or than this share of the product's, and from this many
+# contributions in all wherever they are not a few among many.
+_WIDE_ROW_TERMS = 1 << 14
+_WIDE_ROW_SHARE = 1000
+_WIDE_ROWS_FROM_TERMS = 12_000_000
+
+
+def summed_rows(
+    kernels: RowProductKernels,
+    slots: int,
+    terms: object,
+    n_rows: int,
+    n_cols: int,
+    pool_slots: int,
+    budget: int,
+    device: wp.DeviceLike,
+) -> odt.BsrMatrix[Any] | None:
+    """
+    Sum each row of a sparse product in the thread that walks it.
+
+    ``kernels`` are the product's of ``kernels/algorithms/row_products``, ``slots`` the columns a
+    thread holds, ``terms`` the struct they walk, and ``pool_slots`` a guess at the entries of the
+    result: a product of more is formed twice. The entries are the keyed assembly's bit for bit, its
+    arrays exactly sized. ``None`` where the listed rows are the keys': one is too wide for their
+    pass, the contributions number more than ``budget``, or ``_wide_rows_pay`` says so.
+    """
+    from ordito.kernels.algorithms import row_products as kernel_row_products
+
+    if n_rows * slots > INT32_MAX:
+        # The pool's cursor could wrap; the listed rows' share is under ``budget``.
+        return None
+    pool_slots = min(pool_slots, n_rows * slots)
+    lanes = kernel_row_products.WIDE_LANES if wp.get_device(device).is_cuda else 1
+    counts, listed, starts = _launch.carve(wp.int32, (n_rows, n_rows, n_rows), device)
+    while True:
+        # The row bounds, then the tally.
+        offsets = _launch.zeros(
+            n_rows + 1 + kernel_row_products.TALLY_SIZE, dtype=wp.int32, device=device
+        )
+        bounds = _launch.view(offsets, 1, n_rows + 1)
+        tally = _launch.view(offsets, n_rows + 1, n_rows + 1 + kernel_row_products.TALLY_SIZE)
+        pool_columns, pool_values = _launch.carve_typed(
+            ((wp.int32, pool_slots), (kernels.dtype, pool_slots)), device
+        )
+        _launch.launch(
+            kernels.rows[slots],
+            dim=_launch.whole_blocks(n_rows, 32),
+            inputs=[terms, wp.int32(n_rows), tally],
+            outputs=[counts, starts, listed, pool_columns, pool_values],
+            device=device,
+        )
+        _launch.array_scan(counts, out_array=bounds, inclusive=True)
+        # Readback: the count sizes the matrix, and the list's length the listed rows' launch.
+        nnz, n_listed, _, _ = read_values(offsets, n_rows, 1 + kernel_row_products.TALLY_SIZE)
+        if n_listed:
+            counted = _launch.zeros(kernel_row_products.TERMS_SIZE, dtype=wp.int64, device=device)
+            _launch.launch(
+                kernels.row_terms,
+                dim=n_rows,
+                inputs=[terms, starts],
+                outputs=[counted],
+                device=device,
+            )
+            # Readback: whether the listed rows are walked or left to the keys.
+            total, total_listed, longest = read_values(counted, 0, kernel_row_products.TERMS_SIZE)
+            if total > budget or (lanes > 1 and not _wide_rows_pay(total, total_listed, longest)):
+                return None
+            _launch.launch(
+                kernels.wide_rows[lanes],
+                dim=n_listed * lanes,
+                inputs=[terms, listed, tally],
+                outputs=[counts, starts, pool_columns, pool_values],
+                device=device,
+            )
+            _launch.array_scan(counts, out_array=bounds, inclusive=True)
+            # Readback: the count with the listed rows' entries, and whether one is the keys'.
+            nnz, _, _, too_wide = read_values(offsets, n_rows, 1 + kernel_row_products.TALLY_SIZE)
+            if too_wide:
+                return None
+        if nnz <= pool_slots:
+            break
+        pool_slots = nnz
+    columns, values = _launch.carve_typed(((wp.int32, nnz), (kernels.dtype, nnz)), device)
+    row_offsets = _launch.view(offsets, 0, n_rows + 1)
+    _launch.launch(
+        kernel_row_products.GATHER_ROWS[kernels.dtype],
+        dim=n_rows,
+        inputs=[row_offsets, starts, pool_columns, pool_values],
+        outputs=[columns, values],
+        device=device,
+    )
+    return od.array.bsr_from_csr(n_rows, n_cols, row_offsets, columns, values, nnz=nnz)
+
+
+def _wide_rows_pay(total: int, listed: int, longest: int) -> bool:
+    """
+    Whether a product's listed rows are walked by a warp each, or the whole of it sorted by key.
+
+    A warp takes about 0.3 us a contribution, so its longest row bounds the launch, and a sort about
+    0.3 ns, or 0.2 ns while the keys stay in cache, where the walks only pay as a few rows' among
+    many. Over the products of 5 hierarchies (dragon, lucy; whole, and with 50 % and 1 % of the
+    vertices pinned at random) the choice is within 0.4 ms of the faster, or 0.1x.
+    """
+    if longest > min(total // _WIDE_ROW_SHARE, _WIDE_ROW_TERMS):
+        return False
+    return total >= _WIDE_ROWS_FROM_TERMS or 8 * listed <= total
 
 
 def csr_by_rows(

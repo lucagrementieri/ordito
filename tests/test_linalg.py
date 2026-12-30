@@ -2585,7 +2585,7 @@ def test_sparse_product_rows_match_scipy(
     open), empty rows included. The entry guess is far too low, which must cost a second pass
     and no entry.
     """
-    monkeypatch.setattr(od.linalg, "_wide_rows_pay", lambda *_: True)
+    monkeypatch.setattr(od._common, "_wide_rows_pay", lambda *_: True)
     rng = np.random.default_rng(7)
     a_np = _random_csr(rng, (500, 400), rng.integers(0, 9, 500))
     widths_np = rng.integers(0, 5, 400)
@@ -2611,7 +2611,7 @@ def test_sparse_product_rows_match_scipy(
 
 def test_sparse_product_leaves_rows_to_the_keys(device: str) -> None:
     """
-    Not a library comparison: which products ``_row_products`` hands back is ordito's own choice.
+    Not a library comparison: which products ``summed_rows`` hands back is ordito's own choice.
 
     One row of 600 distinct columns is wider than a warp's row, and one of 40 is listed but over a
     budget of no contributions: both must come back ``None`` rather than short of entries.
@@ -2653,19 +2653,19 @@ def test_multigrid_row_products_are_the_keyed_ones(
         vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
     matrix = od.heat.heat_operators(vertices_wp, faces_wp)[2]
     monkeypatch.setattr(od.linalg, "_MULTIGRID_ROW_PRODUCT_ROWS", 0)
-    monkeypatch.setattr(od.linalg, "_wide_rows_pay", lambda *_: True)
+    monkeypatch.setattr(od._common, "_wide_rows_pay", lambda *_: True)
     formed: list[bool] = []
-    row_products = od.linalg._row_products
+    row_products = od.linalg.summed_rows
 
     def recording(*args: Any) -> Any:
         product = row_products(*args)
         formed.append(product is not None)
         return product
 
-    monkeypatch.setattr(od.linalg, "_row_products", recording)
+    monkeypatch.setattr(od.linalg, "summed_rows", recording)
     rows = od.linalg._multigrid_hierarchy(matrix, 0)
     assert any(formed)
-    monkeypatch.setattr(od.linalg, "_row_products", lambda *_: None)
+    monkeypatch.setattr(od.linalg, "summed_rows", lambda *_: None)
     keyed = od.linalg._multigrid_hierarchy(matrix, 0)
     assert rows is not None
     assert keyed is not None

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable
-from typing import Literal
+from typing import Any, Literal
 
 import igl
 import numpy as np
@@ -395,6 +395,65 @@ def test_k_harmonic_identity_mass_and_power_guard(
     assert q_f32_wp.dtype == np.float64
     scale = abs(q_f64_wp).max()
     assert sparse_allclose(q_f32_wp, q_f64_wp, rtol=1e-6, atol=1e-6 * scale)
+
+
+@pytest.mark.parametrize("dtype", [wp.float32, wp.float64])
+@pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular", "hub"])
+def test_k_harmonic_rows_match_the_triplets(
+    request: pytest.FixtureRequest,
+    device: str,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_name: str,
+    dtype: type,
+) -> None:
+    """
+    Ordito against ordito: a power summed a row a thread is the one summed off sorted triplets.
+
+    The triplets carry the oracle (igl's operator, above). At ``k == 2`` both sum an entry's
+    contributions in one order and the Laplacian is symmetric to the last bit, so the entries are
+    compared exactly; the third power is symmetric to rounding only. A few masses are zero, whose
+    rows must contribute nothing, and the hub's apex row goes back to the triplets.
+    """
+    if mesh_name == "hub":
+        # A cone's apex meets every one of its rim's 1 500 vertices.
+        rim_np = np.arange(1500)
+        angles_np = 2 * np.pi * rim_np / rim_np.size
+        vertices_np = np.stack([np.cos(angles_np), np.sin(angles_np), 0 * angles_np], axis=1)
+        vertices_wp, faces_wp = numpy_to_warp(
+            np.concatenate([vertices_np, [[0.0, 0.0, 0.3]]]),
+            np.stack([rim_np, np.roll(rim_np, -1), np.full(rim_np.size, rim_np.size)], axis=1),
+            device,
+        )
+    else:
+        _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+        vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    laplacian = od.laplacian.cotmatrix(vertices_wp, faces_wp, dtype=dtype)
+    mass_np = od.laplacian.mass_matrix_entries(vertices_wp, faces_wp, dtype=dtype).numpy()
+    mass_np[::97] = 0.0
+    mass = wp.array(mass_np, dtype=dtype, device=device)
+    monkeypatch.setattr(od._common, "_wide_rows_pay", lambda *_: True)
+    formed: list[bool] = []
+    by_rows = od.energies.summed_rows
+
+    def recording(*args: Any) -> Any:
+        product = by_rows(*args)
+        formed.append(product is not None)
+        return product
+
+    monkeypatch.setattr(od.energies, "summed_rows", recording)
+    for k in (2, 3):
+        monkeypatch.setattr(od.energies, "_SANDWICH_ROWS_FROM", 0)
+        rows = bsr_to_csr(od.energies.k_harmonic(laplacian, mass, k=k))
+        monkeypatch.setattr(od.energies, "_SANDWICH_ROWS_FROM", 1 << 30)
+        triplets = bsr_to_csr(od.energies.k_harmonic(laplacian, mass, k=k))
+        assert np.array_equal(rows.indptr, triplets.indptr)
+        assert np.array_equal(rows.indices, triplets.indices)
+        if k == 2:
+            assert np.array_equal(rows.data, triplets.data)
+        else:
+            atol = 8 * np.finfo(rows.dtype).eps * np.abs(triplets.data).max()
+            assert np.allclose(rows.data, triplets.data, rtol=0.0, atol=atol)
+    assert formed == [mesh_name != "hub"] * 3
 
 
 _HESSIAN_ENERGIES = {
