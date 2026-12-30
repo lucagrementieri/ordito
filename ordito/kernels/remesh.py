@@ -3474,6 +3474,37 @@ def collapse_joins_opposite_sheets(
 
 
 @wp.func
+def vertex_sheet_exact(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    vertex_face_offsets: wp.array[wp.int32],
+    vertex_faces: wp.array[wp.int32],
+    v: wp.int32,
+) -> wp.vec3d:
+    # ``move_fold_and_sheet``'s ``sheet`` at ``v`` up to a positive factor, the same whatever the
+    # order of the row. Each term is rounded to a grid ``2**-28`` of the row's largest component,
+    # so the ``float64`` additions are exact for any row under ``2**24`` faces.
+    largest = wp.float32(0.0)
+    for slot in range(vertex_face_offsets[v], vertex_face_offsets[v + 1]):
+        i0, i1, i2 = corner_triple(faces, vertex_faces[slot])
+        area = wp.cross(vertices[i1] - vertices[i0], vertices[i2] - vertices[i0])
+        largest = wp.max(largest, wp.max(wp.abs(area)))
+    sheet = wp.vec3d()
+    if not (largest > wp.float32(0.0)):
+        return sheet
+    scale = wp.float64(268435456.0) / wp.float64(largest)
+    for slot in range(vertex_face_offsets[v], vertex_face_offsets[v + 1]):
+        i0, i1, i2 = corner_triple(faces, vertex_faces[slot])
+        area = wp.cross(vertices[i1] - vertices[i0], vertices[i2] - vertices[i0])
+        sheet += wp.vec3d(
+            wp.rint(wp.float64(area[0]) * scale),
+            wp.rint(wp.float64(area[1]) * scale),
+            wp.rint(wp.float64(area[2]) * scale),
+        )
+    return sheet
+
+
+@wp.func
 def collapse_fold_and_sheets(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -3482,11 +3513,16 @@ def collapse_fold_and_sheets(
     s: wp.int32,
     r: wp.int32,
     p: wp.vec3,
+    exact: wp.int32,
 ) -> tuple[wp.bool, wp.bool]:
     # ``(folds, joins_opposite_sheets)`` for an edge collapse welding ``r`` onto ``s`` at ``p``:
     # both endpoints move to ``p``, so both directions of ``move_fold_and_sheet`` are walked,
     # unconditionally -- even under a pinned placement, where ``s`` stays put and its half of the
     # fold test is a no-op. A fold short-circuits, since the collapse is rejected either way.
+    #
+    # The two sheets are summed in the order the rows hold their faces, which a pass fills in
+    # arrival order, and only the sign of their product is read: near zero it is that order's.
+    # ``exact`` (the deterministic setting) sums them order-free instead (``vertex_sheet_exact``).
     folds, sheet_r, welded_quality = move_fold_and_sheet(
         vertices, faces, vertex_face_offsets, vertex_faces, r, s, p
     )
@@ -3497,6 +3533,12 @@ def collapse_fold_and_sheets(
     )
     if folds:
         return True, False
+    if exact != 0:
+        if welded_quality < COLLAPSE_SLIVER_QUALITY:
+            return False, False
+        exact_r = vertex_sheet_exact(vertices, faces, vertex_face_offsets, vertex_faces, r)
+        exact_s = vertex_sheet_exact(vertices, faces, vertex_face_offsets, vertex_faces, s)
+        return False, wp.dot(exact_r, exact_s) < wp.float64(0.0)
     return False, collapse_joins_opposite_sheets(sheet_r, sheet_s, welded_quality)
 
 
@@ -3801,7 +3843,7 @@ def collapse_candidates_at(
     # rejecting a collapse early removes more downstream work than the vertex-face CSR costs.
     if check_folds:
         folds, _joins = collapse_fold_and_sheets(
-            vertices, faces, vertex_face_offsets, vertex_faces, s, r, p
+            vertices, faces, vertex_face_offsets, vertex_faces, s, r, p, wp.int32(0)
         )
         if folds:
             return
@@ -6505,6 +6547,7 @@ def quadric_collapse_candidate_at(
     vertex_faces: wp.array[wp.int32],
     state: wp.array[wp.int32],
     min_quality: wp.float32,
+    exact: wp.int32,
     k: wp.int32,
     out_survivor: wp.array[wp.int32],
     out_removed: wp.array[wp.int32],
@@ -6570,7 +6613,7 @@ def quadric_collapse_candidate_at(
 
     # The fold veto and the thin-part veto (``collapse_joins_opposite_sheets``), from one walk.
     folds, joins_sheets = collapse_fold_and_sheets(
-        vertices, faces, vertex_face_offsets, vertex_faces, s, r, target
+        vertices, faces, vertex_face_offsets, vertex_faces, s, r, target, exact
     )
     if folds or joins_sheets:
         return
@@ -6638,6 +6681,56 @@ def quadric_collapse_candidates(
         vertex_faces,
         state,
         min_quality,
+        wp.int32(0),
+        k,
+        out_survivor,
+        out_removed,
+        out_pos,
+        out_sort_keys,
+        out_sort_order,
+        out_lock_key,
+    )
+
+
+@wp.kernel
+def quadric_collapse_candidates_exact(
+    unique_edges: wp.array2d[wp.int32],
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    quadrics: wp.array[SymmetricQuadric],
+    feature_count: wp.array[wp.int32],
+    edge_face_count: wp.array[wp.int32],
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    vertex_face_offsets: wp.array[wp.int32],
+    vertex_faces: wp.array[wp.int32],
+    state: wp.array[wp.int32],
+    min_quality: wp.float32,
+    out_survivor: wp.array[wp.int32],
+    out_removed: wp.array[wp.int32],
+    out_pos: wp.array[wp.vec3],
+    out_sort_keys: wp.array[wp.float32],
+    out_sort_order: wp.array[wp.int32],
+    out_lock_key: wp.array[wp.int64],
+) -> None:
+    # ``quadric_collapse_candidates`` for ``ordito.config``'s deterministic setting: the thin-part
+    # veto reads order-free sums (``collapse_fold_and_sheets``). A kernel of its own because the
+    # branch inside the other changed how its arithmetic contracts, and so its answers.
+    k = wp.int32(wp.tid())
+    quadric_collapse_candidate_at(
+        unique_edges,
+        vertices,
+        faces,
+        quadrics,
+        feature_count,
+        edge_face_count,
+        offsets,
+        columns,
+        vertex_face_offsets,
+        vertex_faces,
+        state,
+        min_quality,
+        wp.int32(1),
         k,
         out_survivor,
         out_removed,
@@ -6785,6 +6878,7 @@ def quadric_pass_head(
                 out_adjacency,
                 state,
                 min_quality,
+                wp.int32(0),
                 k,
                 candidates,
                 removed,

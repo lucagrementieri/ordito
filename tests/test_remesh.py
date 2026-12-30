@@ -2255,6 +2255,79 @@ def test_quadric_decimate_is_reproducible(device: str, target_ratio: float) -> N
     assert outputs[1:] == outputs[:-1]
 
 
+@wp.kernel  # pyright: ignore[reportUntypedFunctionDecorator]  # wp.kernel has no return annotation
+def _probe_joined_sheets(
+    points: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    offsets: wp.array[wp.int32],
+    rows: wp.array[wp.int32],
+    exact: wp.int32,
+    out_joins: wp.array[wp.bool],
+) -> None:
+    # Pair ``i`` collapses vertex ``2 i + 1`` onto vertex ``2 i``, both at the origin and staying.
+    i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    s = wp.int32(2 * i)  # pyright: ignore[reportArgumentType]
+    r = wp.int32(s + 1)
+    _folds, joins = kernel_remesh.collapse_fold_and_sheets(
+        points, faces, offsets, rows, s, r, wp.vec3(), exact
+    )
+    out_joins[i] = joins  # pyright: ignore[reportIndexIssue]
+
+
+def test_quadric_decimate_opposite_sheet_veto_ignores_row_order(device: str) -> None:
+    """
+    Ordito against ordito: the thin-part veto repeats whatever order a row holds its faces in.
+
+    A pass fills its vertex-face rows in arrival order, and the veto reads the sign of the product
+    of two area sums over them. Every pair here is two fans of six faces whose sums are orthogonal
+    up to rounding, the second fan being the first turned a quarter about an axis normal to its
+    sum, so a sum in row order takes either sign as the rows are shuffled: the assertion on the
+    plain form says the pairs are that hard. ``bunny_decimated`` at 0.1 of its faces returned four
+    different meshes in 40 CUDA runs that way with the deterministic setting on.
+
+    **Bug class excluded:** an arrival-order float sum behind a branch of the decimation pass.
+    """
+    rng = np.random.default_rng(20261230)
+    n, k = 4_000, 6
+    rims = rng.uniform(-1.0, 1.0, (n, k, 2, 3))
+    sums = np.cross(rims[:, :, 0], rims[:, :, 1]).sum(axis=1)
+    sums /= np.linalg.norm(sums, axis=1, keepdims=True)
+    axes = np.cross(sums, rng.normal(size=(n, 3)))
+    axes = (axes / np.linalg.norm(axes, axis=1, keepdims=True))[:, None, None]
+    turned = np.cross(axes, rims) + axes * (axes * rims).sum(axis=-1, keepdims=True)
+    # Vertices ``2 i`` and ``2 i + 1`` are the pair, at the origin; the rims follow.
+    rims_np = np.stack([rims, turned], axis=1).reshape(-1, 3)
+    points_np = np.concatenate([np.zeros((2 * n, 3)), rims_np]).astype(np.float32)
+    rim_ids = 2 * n + np.arange(rims_np.shape[0]).reshape(2 * n, k, 2)
+    centres = np.broadcast_to(np.arange(2 * n)[:, None, None], (2 * n, k, 1))
+    faces_np = np.concatenate([centres, rim_ids], axis=2).reshape(-1, 3).astype(np.int32)
+    offsets_np = np.arange(0, 2 * n * k + 1, k, dtype=np.int32)
+    points = wp.array(points_np, dtype=wp.vec3, device=device)
+    faces = wp.array(faces_np.ravel(), dtype=wp.int32, device=device)
+    offsets = wp.array(offsets_np, dtype=wp.int32, device=device)
+
+    def verdicts(exact: int) -> np.ndarray:
+        shuffled = []
+        for _ in range(6):
+            rows_np = rng.permuted(np.arange(2 * n * k).reshape(-1, k), axis=1).astype(np.int32)
+            joins = wp.zeros(n, dtype=wp.bool, device=device)
+            rows = wp.array(rows_np.ravel(), dtype=wp.int32, device=device)
+            wp.launch(
+                _probe_joined_sheets,
+                dim=n,
+                inputs=[points, faces, offsets, rows, exact, joins],
+                device=device,
+            )
+            shuffled.append(joins.numpy())
+        return np.stack(shuffled)
+
+    exact_np = verdicts(1)
+    assert np.array_equal(exact_np, np.broadcast_to(exact_np[0], exact_np.shape))
+    assert 0.2 < exact_np[0].mean() < 0.8
+    plain_np = verdicts(0)
+    assert (plain_np != plain_np[0]).any(axis=0).mean() > 0.05
+
+
 @pytest.mark.parametrize("feature", ["hub", "branching_rim"])
 def test_quadric_decimate_sums_hub_and_branching_rim_quadrics_reproducibly(
     device: str, feature: Literal["hub", "branching_rim"]

@@ -104,6 +104,9 @@ A kernel whose lanes cooperate (`wp.tile_sum` / `tile_min` / `tile_max`, a `wp.t
 - A vector or matrix group sum shares one exponent across its components, so a small component beside a large one is lost; components of unrelated scale sum as scalar groups (slot `group * n + c`).
 - Never add a per-call `deterministic` keyword or thread the mode through signatures.
 - **A reproducibility fix is gated on the setting, never unconditional.** Off, the code is the fast arrival-order path it was (same kernels, launches, allocations, dtypes). "Costs nothing measurable" does not justify making it unconditional. A reproducibility test claims the on mode only.
+- An exact form whose branch sits inside the off-mode kernel can change that kernel's FMA contraction,
+  and so its answers: compare the off mode's outputs with the old ones, and give the exact form a
+  kernel of its own where they move (`kernels/remesh.quadric_collapse_candidates_exact`).
 - **Determinism is the requirement, not a particular summation order.** Matching another form's order, or the CPU's, is never a reason to keep a slow shape; compare against a reference at tolerance.
 - Keep a site's existing form where §14 prices it faster.
 

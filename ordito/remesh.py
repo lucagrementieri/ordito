@@ -3084,12 +3084,12 @@ def quadric_decimate(
       retract.
     - **The output is reproducible run to run on either device**: each vertex quadric is summed
       over its faces in a fixed order, so every cost, every tie between equal costs and every
-      placement repeats. Two sums are the exception on CUDA with
+      placement repeats. Three sums are the exception on CUDA with
       [`is_deterministic`][ordito.config.is_deterministic] off: a vertex with more than 64
-      incident faces and one where three or more boundary edges meet take whatever order the
-      pass's atomics produced. With it on those two are summed in a fixed order too, so the
-      whole output repeats. The CPU and CUDA devices need not agree with each other: the GPU
-      contracts floating-point expressions differently.
+      incident faces, one where three or more boundary edges meet, and the facing directions the
+      thin-part rule compares take whatever order the pass's atomics produced. With it on those
+      three repeat too, and so does the whole output. The CPU and CUDA devices need not agree with
+      each other: the GPU contracts floating-point expressions differently.
 
     Examples
     --------
@@ -3616,7 +3616,9 @@ class _DecimationBuffers:
             )
         if not scored:
             _launch.launch(
-                kernel_remesh.quadric_collapse_candidates,
+                kernel_remesh.quadric_collapse_candidates_exact
+                if self._exact
+                else kernel_remesh.quadric_collapse_candidates,
                 dim=self.n_edges,
                 inputs=[
                     self._unique_edges,

@@ -24,6 +24,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 - `remesh.quadric_decimate` takes 0.9 of the time on a CUDA device on a 28 M-face mesh, with the same
   results.
+- `remesh.quadric_decimate` with `config.set_deterministic(True)` returns the same mesh on every run on
+  a CUDA device. The rule that keeps thin parts apart still summed face directions in arrival order,
+  so a mesh with folded or thin regions could come out in a few different versions.
 - `remesh.isotropic_remesh` takes 0.7 of the time on a CUDA device on meshes of about a million faces
   and 0.8-0.9 on smaller scans and on the CPU, with the same results.
 - `remesh.flip_to_delaunay` takes 0.4-0.45 of the time on a CUDA device on scanned meshes from 870 000
