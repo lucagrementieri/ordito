@@ -281,6 +281,19 @@ def test_alias_reads_the_source_bytes(device: str) -> None:
     assert not buffer.numpy()[[0, 1, 3]].any()
 
 
+def test_component_view_strides_a_vector_array(device: str) -> None:
+    """``component_view`` is one component of each entry, read and written in place."""
+    rows_np = np.arange(12, dtype=np.int32).reshape(4, 3)
+    rows = wp.array(rows_np, dtype=wp.vec3i, device=device)
+    column = _launch.component_view(rows, 1)
+    assert column.size == 4
+    assert not column.is_contiguous
+    assert np.array_equal(column.numpy(), rows_np[:, 1])
+    wp.copy(column, wp.array([-1, -2, -3, -4], dtype=wp.int32, device=device))
+    rows_np[:, 1] = [-1, -2, -3, -4]
+    assert np.array_equal(rows.numpy(), rows_np)
+
+
 @pytest.mark.parametrize("inclusive", [True, False])
 @pytest.mark.parametrize("dtype", [np.int32, np.float64])
 def test_array_scan_matches_warp(device: str, inclusive: bool, dtype: type) -> None:

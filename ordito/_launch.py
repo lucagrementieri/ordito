@@ -1854,6 +1854,22 @@ def view_as(src: wp.array[Any], dtype: type[DType]) -> wp.array[DType]:
     return alias(s, dtype, 0, s.size * _type_size(s.dtype) // _type_size(dtype))
 
 
+def component_view(src: wp.array[Any], component: int) -> wp.array[Any]:
+    """
+    Component ``component`` of each entry of a contiguous 1-D vector array, a strided view.
+
+    For a kernel function over a scalar table (``kernels/array.or_counted_bit``'s counts) whose
+    table is one component of a vector the caller scans as one.
+    """
+    s: Any = src
+    assert s.is_contiguous
+    assert s.ndim == 1
+    dtype = s.dtype._wp_scalar_type_
+    arr = _stamp_view(s, dtype, _type_size(s.dtype), component * _type_size(dtype), s.size)
+    arr.is_contiguous = False
+    return arr
+
+
 def _stamp_view(s: Any, dtype: Any, itemsize: int, byte_start: int, count: int) -> Any:
     """``count`` contiguous ``dtype`` elements of ``s`` from ``byte_start``, ``s`` their owner."""
     arr = _new_array(_ARRAY)

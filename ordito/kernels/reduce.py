@@ -999,6 +999,18 @@ return 0;
 #endif
 """
 
+# The lanes below this one whose ``flag`` holds, and those of the whole warp: what a pass over a
+# dense 1-D domain adds to its warp's rank (or stores for it) in place of a flag a thread. Every
+# lane of the warp must reach it. A thread is its own warp on the CPU device.
+_WARP_FLAG_RANK = """
+#if defined(__CUDA_ARCH__)
+const unsigned flagged = __ballot_sync(0xffffffffu, flag);
+return wp::vec2i(__popc(flagged & ((1u << (threadIdx.x & 31u)) - 1u)), __popc(flagged));
+#else
+return wp::vec2i(0, flag ? 1 : 0);
+#endif
+"""
+
 _WARP_LOWEST_LANE = """
 #if defined(__CUDA_ARCH__)
 return __ffs((unsigned)lanes) - 1;
@@ -1026,6 +1038,10 @@ def warp_ballot(lanes: wp.int32, flag: wp.int32) -> wp.int32: ...
 
 @wp.func_native(_WARP_LANE_RANK)
 def warp_lane_rank(lanes: wp.int32) -> wp.int32: ...
+
+
+@wp.func_native(_WARP_FLAG_RANK)
+def warp_flag_rank(flag: wp.bool) -> wp.vec2i: ...
 
 
 @wp.func_native(_WARP_LOWEST_LANE)

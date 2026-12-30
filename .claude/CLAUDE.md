@@ -1149,6 +1149,11 @@ the helper or site named before building anything similar.
   group of 32-bit slots read in one load, its rare overflow hashed apart (0.4x of 64-bit probes).
 - A crowded count histogram pools a warp's peers (`reduce.peer_counted_add`).
 - **Per-class compaction:** scan a one-hot `wp.vec{K}i` (or a `vec2i` of `(flag, count)`); `_launch.array_scan` routes `int32` vectors of 3+ components to a tile scan where it wins.
+- **A compaction whose decision is cheap to form keeps no flag an item**: the first pass stores its
+  counts a warp of 32 (`kernels/reduce.warp_flag_rank`), the emit decides again and ranks each item
+  within its warp, and flags a vertex are bits with a rank a word (`kernels/intersection.
+  classify_clip_faces`; the plane slice 7.9 -> 1.1 ms on `lucy`, byte-identical, one kernel on both
+  devices). It pays at every size where the flags were a vector.
 - **Fixed-order group sums:** never a stable sort plus one thread per run on huge groups; chunk long runs or use the exact fixed-point sum. The shared exact group sum wins on few hot groups and loses on many; the sites that keep their own form (exact `float32` into `float64` atomics, `arap`'s sorted run walk, the Poisson chunked splat, the cluster heavy-run sum) carry the decline.
 - Off-mode pooling: peers only on keys hot across the launch (§2.2). Per-vertex float scatters pool a warp's peers (`kernels/scatter.peer_summed_add*`) only where the kernel's work is the scatter; edge slots lose.
 - A float group sum over a few dense groups hot across the launch keeps its slots in copies (`kernels/reduce.copy_slot`; `spectral.assign_clusters`, 16 copies: one copy cost 1.8x off and 5.1x on with scrambled keys); reproducible on, since each copy's exact sum is. Not for labels over `[0, n_faces)`: the face-sized copies' zeroing and reads lost (`repair`, `selection`).

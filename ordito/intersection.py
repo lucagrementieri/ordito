@@ -2912,7 +2912,7 @@ def _clip_with_sources(
     ``with_provenance``, else ``None``: the emit writes each output vertex's row (a copy, or its
     crossing's edge at the crossing's parameter) and each face's source face.
 
-    One classifying launch writes every flag one inclusive scan needs to rank the kept faces within
+    One classifying launch writes the counts one inclusive scan needs to rank the kept faces within
     their class, the crossing points and the referenced input vertices
     (``kernels/intersection.classify_clip_faces``); one small readback sizes the output, and one
     launch writes it whole (``emit_clip_faces``). The cap keeps every input vertex and every
@@ -2922,25 +2922,28 @@ def _clip_with_sources(
     n_vertices = vertices.size
     n_faces = faces.size // 3
     plane_normal, plane_origin = (wp.vec3(), wp.vec3()) if plane is None else plane
-    # The vertex flags are marks into zeros; without them every entry is written whole.
+    # One entry a warp of faces, a warp being a face on the CPU device, and one a word of the kept
+    # vertices' bits, whose marks take zeros.
     rank_type = kernel_intersections.ClipRanks
+    warp_faces = 32 if wp.get_device(device).is_cuda else 1
+    n_groups = -(-n_faces // warp_faces)
+    kept_words = kept_counts = None
     if merge_crossings:
-        ranks = _launch.empty(n_faces, dtype=rank_type, device=device)
+        ranks = _launch.empty(n_groups, dtype=rank_type, device=device)
     else:
-        ranks = _launch.zeros(max(n_faces, n_vertices), dtype=rank_type, device=device)
+        n_words = (n_vertices + 31) // 32
+        n_entries = max(n_groups, n_words)
+        width = kernel_intersections.CLIP_RANKS
+        buffer = _launch.zeros(width * n_entries + n_words, dtype=wp.int32, device=device)
+        ranks = _launch.alias(buffer, rank_type, 0, n_entries)
+        kept_words = _launch.alias(buffer, wp.uint32, 4 * width * n_entries, n_words)
+        kept_counts = _launch.component_view(ranks, kernel_intersections.CLIP_KEPT_VERTEX)
+    level = [vertices, faces, vertex_dots, plane_normal, plane_origin, plane is not None]
     _launch.launch(
         kernel_intersections.classify_clip_faces,
         dim=n_faces,
-        inputs=[
-            vertices,
-            faces,
-            vertex_dots,
-            plane_normal,
-            plane_origin,
-            plane is not None,
-            merge_crossings,
-            ranks,
-        ],
+        inputs=[*level, warp_faces],
+        outputs=[ranks, kept_words, kept_counts],
         device=device,
     )
     _launch.array_scan(ranks, out_array=ranks, inclusive=True)
@@ -2974,16 +2977,14 @@ def _clip_with_sources(
         kernel_intersections.emit_clip_faces,
         dim=max(n_faces, n_vertices),
         inputs=[
-            vertices,
-            faces,
-            vertex_dots,
-            plane_normal,
-            plane_origin,
+            *level,
+            warp_faces,
             ranks,
+            kept_words,
+            kept_counts,
             n_in,
             n_quad,
             n_kept,
-            not merge_crossings,
             out_vertices,
             out_faces.reshape((n_rows, 3)),
             sources,

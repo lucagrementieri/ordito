@@ -3827,16 +3827,16 @@
  },
  "benchmarks/test_intersection.py::test_clip_mesh_with_field[sphere_small-ordito-cuda-False]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 3,
    "memset": 1,
    "d2h": 1
   }
  },
  "benchmarks/test_intersection.py::test_clip_mesh_with_field[sphere_small-ordito-cuda-True]": {
   "counts": {
-   "launch": 24,
-   "alloc": 27,
+   "launch": 23,
+   "alloc": 26,
    "memset": 9,
    "d2d": 4,
    "d2h": 8,
@@ -4013,8 +4013,8 @@
  },
  "benchmarks/test_intersection.py::test_slice_mesh_with_plane[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 3,
+   "alloc": 3,
    "memset": 1,
    "d2h": 1
   }

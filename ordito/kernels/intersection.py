@@ -17,7 +17,7 @@ from ordito.kernels.array import (
 )
 from ordito.kernels.halfedge import halfedge_endpoints
 from ordito.kernels.predicates import point_plane_dot, triangles_intersect, vec3_equal
-from ordito.kernels.reduce import block_sum
+from ordito.kernels.reduce import block_sum, warp_flag_rank
 from ordito.kernels.remesh import write_split_children
 
 wp.set_module_options({"enable_backward": False})
@@ -901,16 +901,18 @@ def on_plane_face_side(
     return is_below, area <= TOLERANCE_ZERO_CONSTANT
 
 
-# The clip's flags, one ``ClipRanks`` vector per entry: entry ``f`` holds face ``f``'s one-hot
-# kept class (components 0 to 2, class ``c`` at ``c - 1``) and its crossing-point count when it is
-# cut to a triangle (component 3), and -- when the input vertices are compacted -- entry ``v``
-# holds input vertex ``v``'s referenced flag (component 4). One inclusive scan of it ranks every
-# kept face within its class, every crossing point among its class's and every kept vertex, and
-# its last entry holds all five totals, so a single readback sizes the output and one launch
-# (``emit_clip_faces``) writes it.
+# The clip's counts, one ``ClipRanks`` vector per entry. Entry ``g`` holds the ``g``-th warp of
+# faces' kept faces of each class (components 0 to 2, class ``c`` at ``c - 1``) and the crossing
+# points of those cut to a triangle (component 3); and, when the input vertices are compacted, the
+# referenced vertices of word ``g`` of a bitmask (component 4). One inclusive scan of it ranks every
+# warp, its last entry holds all five totals, so a single readback sizes the output, and one launch
+# (``emit_clip_faces``) classifies the faces again, ranks each within its warp
+# (``reduce.warp_flag_rank``) and writes it. A vector of flags a face and a vertex was 20 bytes each
+# to write, scan and read at random by every corner. The CPU device's warp is one face.
 CLIP_CROSSINGS = 3
 CLIP_KEPT_VERTEX = 4
-ClipRanks = wp.types.vector(length=5, dtype=wp.int32)
+CLIP_RANKS = 5
+ClipRanks = wp.types.vector(length=CLIP_RANKS, dtype=wp.int32)
 
 
 @wp.func
@@ -932,6 +934,67 @@ def tri_cut_level_corner(s0: wp.int32, s1: wp.int32, s2: wp.int32) -> wp.int32:
     return corner
 
 
+@wp.func
+def clip_face_class(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    plane_normal: wp.vec3,
+    resolve_on_plane: wp.bool,
+    f: wp.int32,
+    s0: wp.int32,
+    s1: wp.int32,
+    s2: wp.int32,
+) -> wp.int32:
+    # Face ``f``'s ``SLICE_CLASS_*`` in the clip, from its corners' signs. ``resolve_on_plane`` is
+    # the plane clip's tie-break for a face lying in the plane, kept when its own normal opposes
+    # ``plane_normal``; a field has no orientation to compare, so without it such a face is dropped.
+    # A face lying in the level set also satisfies the "wholly inside" test (both sums are zero),
+    # so it has to be tested first: its side is decided from its normal, not from its vertices.
+    signs_sum = s0 + s1 + s2
+    signs_asum = wp.abs(s0) + wp.abs(s1) + wp.abs(s2)
+    face_class = SLICE_CLASS_DROP
+    if signs_asum == wp.int32(0):
+        if resolve_on_plane:
+            is_below, degenerate = on_plane_face_side(vertices, faces, plane_normal, f)
+            if is_below and not degenerate:
+                face_class = SLICE_CLASS_INSIDE
+    elif signs_sum == -signs_asum:
+        face_class = SLICE_CLASS_INSIDE
+    elif signs_asum >= wp.int32(2) and wp.abs(signs_sum) <= wp.int32(1):
+        if signs_sum < wp.int32(0):
+            face_class = SLICE_CLASS_CUT_QUAD
+        else:
+            face_class = SLICE_CLASS_CUT_TRI
+    return face_class
+
+
+@wp.func
+def clip_ranks_in_warp(
+    face_class: wp.int32, single_crossing: wp.bool
+) -> tuple[ClipRanks, ClipRanks]:
+    # What the lanes below this one hold of ``ClipRanks``' four face counts, and the whole warp.
+    # A triangle cut has two crossing points, one with ``single_crossing``.
+    below = ClipRanks()
+    total = ClipRanks()
+    for c in range(SLICE_CLASSES):
+        rank = warp_flag_rank(face_class == c + 1)
+        below[c] = rank[0]
+        total[c] = rank[1]
+    single = warp_flag_rank(face_class == SLICE_CLASS_CUT_TRI and single_crossing)
+    below[CLIP_CROSSINGS] = 2 * below[SLICE_CLASS_CUT_TRI - 1] - single[0]
+    total[CLIP_CROSSINGS] = 2 * total[SLICE_CLASS_CUT_TRI - 1] - single[1]
+    return below, total
+
+
+@wp.func
+def mark_kept_vertex(
+    words: wp.array[wp.uint32], word_counts: wp.array[wp.int32], v: wp.int32, kept: wp.bool
+) -> None:
+    # Vertex ``v``'s referenced bit. Most are found set by an earlier face.
+    if kept and not kernel_array.bit_is_set(words, v):
+        kernel_array.or_counted_bit(words, word_counts, v, True)
+
+
 @wp.kernel
 def classify_clip_faces(
     vertices: wp.array[wp.vec3],
@@ -940,66 +1003,33 @@ def classify_clip_faces(
     plane_normal: wp.vec3,
     plane_origin: wp.vec3,
     resolve_on_plane: wp.bool,
-    keep_all_crossings: wp.bool,
-    out_flags: wp.array[ClipRanks],
+    warp_faces: wp.int32,
+    out_ranks: wp.array[ClipRanks],
+    out_kept_words: wp.array[wp.uint32],
+    out_kept_counts: wp.array[wp.int32],
 ) -> None:
-    # One thread per face writes every flag the clip's single scan reads (``ClipRanks``): its
-    # class's, its crossing-point count when it is cut to a triangle -- two, or one when a corner
-    # on the level set stands in for the other (``tri_cut_level_corner``), unless
-    # ``keep_all_crossings`` keeps both for the cap's exact merge -- and, without
-    # ``keep_all_crossings`` (the vertices compacted, ``out_flags`` zeroed by the caller), a 1 at
-    # every input vertex the kept face references: its corners on the kept side or on the level
-    # set, which is all three for a kept face and exactly the corners the cut triangles reuse.
-    # The face's own components are stored one by one there, since other threads mark the vertex
-    # component of the same entries; with ``keep_all_crossings`` the entry is written whole.
-    # ``resolve_on_plane`` is the plane clip's tie-break for a face lying in the plane, kept when
-    # its own normal opposes ``plane_normal``; a field has no orientation to compare, so without it
-    # such a face is dropped.
+    # One thread per face; its warp stores its counts (``ClipRanks``). A triangle cut has two
+    # crossing points, or one when a corner on the level set stands in for the other
+    # (``tri_cut_level_corner``). Compacting the vertices (``out_kept_words``, zeroed, with
+    # ``out_kept_counts`` a view of ``out_ranks``' component 4), a kept face also marks every input
+    # vertex it references: its corners on the kept side or on the level set, which is all three for
+    # a kept face and exactly the corners the cut triangles reuse. Without them every crossing is
+    # kept, for the cap's exact merge.
     f = wp.int32(wp.tid())
     s0, s1, s2 = level_set_signs_at(vertices, faces, vertex_dots, plane_normal, plane_origin, f)
-    # A face lying in the level set also satisfies the "wholly inside" test (both sums are zero),
-    # so it has to be tested first: its side is decided from its normal, not from its vertices,
-    # and only the plane clip has one (``ON_PLANE``, resolved below).
-    signs_sum = s0 + s1 + s2
-    signs_asum = wp.abs(s0) + wp.abs(s1) + wp.abs(s2)
-    face_class = SLICE_CLASS_DROP
-    if signs_asum == wp.int32(0):
-        face_class = SLICE_CLASS_ON_PLANE
-    elif signs_sum == -signs_asum:
-        face_class = SLICE_CLASS_INSIDE
-    elif signs_asum >= wp.int32(2) and wp.abs(signs_sum) <= wp.int32(1):
-        if signs_sum < wp.int32(0):
-            face_class = SLICE_CLASS_CUT_QUAD
-        else:
-            face_class = SLICE_CLASS_CUT_TRI
-    if face_class == SLICE_CLASS_ON_PLANE:
-        face_class = SLICE_CLASS_DROP
-        if resolve_on_plane:
-            is_below, degenerate = on_plane_face_side(vertices, faces, plane_normal, f)
-            if is_below and not degenerate:
-                face_class = SLICE_CLASS_INSIDE
-    crossings = wp.int32(0)
-    if face_class == SLICE_CLASS_CUT_TRI:
-        crossings = wp.int32(2)
-        if not keep_all_crossings and tri_cut_level_corner(s0, s1, s2) >= wp.int32(0):
-            crossings = wp.int32(1)
-    flags = ClipRanks()
-    for c in range(SLICE_CLASSES):
-        flags[c] = wp.where(face_class == c + 1, wp.int32(1), wp.int32(0))
-    flags[CLIP_CROSSINGS] = crossings
-    if keep_all_crossings:
-        out_flags[f] = flags
-        return
-    for c in range(CLIP_KEPT_VERTEX):
-        out_flags[f][c] = flags[c]
-    if face_class != SLICE_CLASS_DROP:
+    compact = out_kept_words.shape[0] > 0
+    face_class = clip_face_class(vertices, faces, plane_normal, resolve_on_plane, f, s0, s1, s2)
+    single = compact and tri_cut_level_corner(s0, s1, s2) >= wp.int32(0)
+    _, total = clip_ranks_in_warp(face_class, single)
+    if f % warp_faces == 0:
+        for c in range(CLIP_KEPT_VERTEX):
+            out_ranks[f // warp_faces][c] = total[c]
+    if compact:
+        kept = face_class != SLICE_CLASS_DROP
         i0, i1, i2 = kernel_triangles.corner_triple(faces, f)
-        if s0 <= SLICE_SIGN_ON_PLANE:
-            out_flags[i0][CLIP_KEPT_VERTEX] = wp.int32(1)
-        if s1 <= SLICE_SIGN_ON_PLANE:
-            out_flags[i1][CLIP_KEPT_VERTEX] = wp.int32(1)
-        if s2 <= SLICE_SIGN_ON_PLANE:
-            out_flags[i2][CLIP_KEPT_VERTEX] = wp.int32(1)
+        mark_kept_vertex(out_kept_words, out_kept_counts, i0, kept and s0 <= SLICE_SIGN_ON_PLANE)
+        mark_kept_vertex(out_kept_words, out_kept_counts, i1, kept and s1 <= SLICE_SIGN_ON_PLANE)
+        mark_kept_vertex(out_kept_words, out_kept_counts, i2, kept and s2 <= SLICE_SIGN_ON_PLANE)
 
 
 @wp.func
@@ -1061,11 +1091,13 @@ def write_provenance_row(
 
 
 @wp.func
-def clip_vertex_index(ranks: wp.array[ClipRanks], compact: wp.bool, v: wp.int32) -> wp.int32:
+def clip_vertex_index(
+    kept_words: wp.array[wp.uint32], kept_ranks: wp.array[wp.int32], v: wp.int32
+) -> wp.int32:
     # Input vertex ``v``'s index in the clip's output: its rank among the referenced vertices when
     # they are compacted, else ``v`` itself (the cap keeps every input vertex addressable).
-    if compact:
-        return ranks[v][CLIP_KEPT_VERTEX] - wp.int32(1)
+    if kept_words.shape[0] > 0:
+        return kernel_array.bit_rank(kept_words, kept_ranks, v)
     return v
 
 
@@ -1114,11 +1146,14 @@ def emit_clip_faces(
     vertex_dots: wp.array[wp.float32],
     plane_normal: wp.vec3,
     plane_origin: wp.vec3,
+    resolve_on_plane: wp.bool,
+    warp_faces: wp.int32,
     ranks: wp.array[ClipRanks],
+    kept_words: wp.array[wp.uint32],
+    kept_ranks: wp.array[wp.int32],
     n_inside: wp.int32,
     n_quad: wp.int32,
     crossing_base: wp.int32,
-    compact: wp.bool,
     out_vertices: wp.array[wp.vec3],
     out_faces: wp.array2d[wp.int32],
     out_sources: wp.array2d[wp.int32],
@@ -1126,30 +1161,26 @@ def emit_clip_faces(
     out_face_index: wp.array[wp.int32],
 ) -> None:
     # The whole clip output in one launch over ``max(n_faces, n_vertices)`` threads, from
-    # ``classify_clip_faces``' flags scanned in place: thread ``t`` writes input vertex ``t`` at its
-    # rank (``compact``) or at ``t``, and face ``t`` by its class -- an inside face at its rank, its
-    # corners renumbered; a quad cut as two triangles and a triangle cut as one after all inside
-    # faces, each with its crossing points after the input vertices (from ``crossing_base``), quads
-    # before triangles. Without ``compact`` every crossing is written and a triangle cut's corner
-    # on the level set leaves one unreferenced, for the cap's exact merge to compact.
+    # ``classify_clip_faces``' counts scanned in place: thread ``t`` writes input vertex ``t`` at
+    # its rank (compacting, with ``kept_words``) or at ``t``, and face ``t`` by its class -- an
+    # inside face at its rank, its corners renumbered; a quad cut as two triangles and a triangle
+    # cut as one after all inside faces, each with its crossing points after the input vertices
+    # (from ``crossing_base``), quads before triangles. Not compacting, every crossing is written
+    # and a triangle cut's corner on the level set leaves one unreferenced, for the cap's exact
+    # merge to compact.
     # ``out_vertices`` is empty when the caller keeps the input buffer itself (the cap with
     # nothing crossed). ``out_sources``, ``out_weights`` and ``out_face_index`` are the
     # provenance's rows and face map, ``None`` without it: an output vertex's row (a copied input
     # vertex, or a crossing's edge, ``write_provenance_row``) and each output face's source face.
     t = wp.int32(wp.tid())
     n_faces = faces.shape[0] // 3
-    # Entry ``t``'s exclusive ranks (``start``) and own flags, for vertex ``t`` and face ``t`` both.
-    start = ClipRanks()
-    if t > 0 and t < ranks.shape[0]:
-        start = ranks[t - 1]
-    own = ClipRanks()
-    if t < ranks.shape[0]:
-        own = ranks[t] - start
+    compact = kept_words.shape[0] > 0
     with_rows = out_sources.shape[0] > 0
     if t < vertices.shape[0] and out_vertices.shape[0] > 0:
         slot = t
         if compact:
-            slot = wp.where(own[CLIP_KEPT_VERTEX] != 0, start[CLIP_KEPT_VERTEX], wp.int32(-1))
+            rank, kept = kernel_array.bit_slot(kept_words, kept_ranks, t)
+            slot = wp.where(kept, rank, wp.int32(-1))
         if slot >= 0:
             out_vertices[slot] = vertices[t]
             if with_rows:
@@ -1162,29 +1193,34 @@ def emit_clip_faces(
                     wp.float32(1.0),
                     wp.float32(0.0),
                 )
-    if t >= n_faces:
+    # Every lane of the warp takes its rank, those past the last face as dropped ones.
+    f = wp.min(t, n_faces - 1)
+    s0, s1, s2 = level_set_signs_at(vertices, faces, vertex_dots, plane_normal, plane_origin, f)
+    face_class = clip_face_class(vertices, faces, plane_normal, resolve_on_plane, f, s0, s1, s2)
+    face_class = wp.where(t < n_faces, face_class, SLICE_CLASS_DROP)
+    level_corner = tri_cut_level_corner(s0, s1, s2)
+    start, _ = clip_ranks_in_warp(face_class, compact and level_corner >= wp.int32(0))
+    if face_class == SLICE_CLASS_DROP:
         return
+    if t >= warp_faces:
+        start += ranks[t // warp_faces - 1]
     i0, i1, i2 = kernel_triangles.corner_triple(faces, t)
-    if own[SLICE_CLASS_INSIDE - 1] != 0:
+    if face_class == SLICE_CLASS_INSIDE:
         row = start[SLICE_CLASS_INSIDE - 1]
-        out_faces[row, 0] = clip_vertex_index(ranks, compact, i0)
-        out_faces[row, 1] = clip_vertex_index(ranks, compact, i1)
-        out_faces[row, 2] = clip_vertex_index(ranks, compact, i2)
+        out_faces[row, 0] = clip_vertex_index(kept_words, kept_ranks, i0)
+        out_faces[row, 1] = clip_vertex_index(kept_words, kept_ranks, i1)
+        out_faces[row, 2] = clip_vertex_index(kept_words, kept_ranks, i2)
         if out_face_index.shape[0] > 0:
             out_face_index[row] = t
         return
-    # A dropped face reads its corner signs before it finds it writes nothing; returning first
-    # was bit-identical and 0.99-1.01x on a 13 M-face clip through the middle (2026-11-01):
-    # declined, the launch is bound by the faces it writes.
     base = t * wp.int32(3)
-    s0, s1, s2 = level_set_signs_at(vertices, faces, vertex_dots, plane_normal, plane_origin, t)
-    if own[SLICE_CLASS_CUT_QUAD - 1] != 0:
+    if face_class == SLICE_CLASS_CUT_QUAD:
         q = start[SLICE_CLASS_CUT_QUAD - 1]
         outside = find_corner_with_sign(s0, s1, s2, SLICE_SIGN_OUTSIDE)
         corner_a = (outside + wp.int32(1)) % wp.int32(3)
         corner_b = (outside + wp.int32(2)) % wp.int32(3)
-        v_a = clip_vertex_index(ranks, compact, faces[base + corner_a])
-        v_b = clip_vertex_index(ranks, compact, faces[base + corner_b])
+        v_a = clip_vertex_index(kept_words, kept_ranks, faces[base + corner_a])
+        v_b = clip_vertex_index(kept_words, kept_ranks, faces[base + corner_b])
         slot = crossing_base + wp.int32(2) * q
         new_0 = write_clip_crossing(
             vertices,
@@ -1224,17 +1260,14 @@ def emit_clip_faces(
             out_face_index[out_row] = t
             out_face_index[out_row + wp.int32(1)] = t
         return
-    if own[SLICE_CLASS_CUT_TRI - 1] == 0:
-        return
     k = start[SLICE_CLASS_CUT_TRI - 1]
     slot = crossing_base + wp.int32(2) * n_quad + start[CLIP_CROSSINGS]
     inside_corner = find_corner_with_sign(s0, s1, s2, SLICE_SIGN_INSIDE)
     corner_b = (inside_corner + wp.int32(2)) % wp.int32(3)
-    level_corner = tri_cut_level_corner(s0, s1, s2)
     # The corner stays one triangle, so a triangle cut writes one row. A corner on the level set is
     # reused as it is, and the crossing on its edge is written only when every crossing is kept.
     out_row = n_inside + wp.int32(2) * n_quad + k
-    out_faces[out_row, 0] = clip_vertex_index(ranks, compact, faces[base + inside_corner])
+    out_faces[out_row, 0] = clip_vertex_index(kept_words, kept_ranks, faces[base + inside_corner])
     if out_face_index.shape[0] > 0:
         out_face_index[out_row] = t
     if level_corner < wp.int32(0) or not compact:
@@ -1284,9 +1317,11 @@ def emit_clip_faces(
             out_sources,
             out_weights,
         )
-        out_faces[out_row, 2] = clip_vertex_index(ranks, compact, faces[base + corner_b])
+        out_faces[out_row, 2] = clip_vertex_index(kept_words, kept_ranks, faces[base + corner_b])
     else:
-        out_faces[out_row, 1] = clip_vertex_index(ranks, compact, faces[base + level_corner])
+        out_faces[out_row, 1] = clip_vertex_index(
+            kept_words, kept_ranks, faces[base + level_corner]
+        )
         out_faces[out_row, 2] = write_clip_crossing(
             vertices,
             faces,

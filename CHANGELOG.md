@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `intersection.slice_mesh_with_plane` and `intersection.clip_mesh_with_field` take 0.15 of the time
+  on a CUDA device on a 28 M-face mesh and 0.75 on an 870 000-face one, in a fraction of the scratch
+  memory, with the same results.
 - `laplacian.laplacian` with `edges=` takes 0.2-0.8 of the time on a CUDA device from 250 000 edges
   on, and `grouping.group_int_rows` of pairs and `edges.edges_unique` with `edges_sorted=` 0.8 from
   half a million rows, with the same results.
