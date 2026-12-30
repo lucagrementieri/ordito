@@ -469,19 +469,21 @@ def test_k_harmonic_rows_match_the_triplets(
 
 @pytest.mark.parametrize("dtype", [wp.float32, wp.float64])
 @pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular", "hub"])
+@pytest.mark.parametrize("function", ["hessian_energy", "curved_hessian_energy"])
 def test_hessian_energy_rows_match_the_keyed_pattern(
     request: pytest.FixtureRequest,
     device: str,
     monkeypatch: pytest.MonkeyPatch,
     mesh_name: str,
     dtype: type,
+    function: str,
 ) -> None:
     """
     Ordito against ordito: the energy summed a row a thread is the one formed an entry a thread.
 
-    The entry pass carries the oracle (igl's operator, below). Both sum an entry's vertices in one
-    order, so the two agree to rounding, and the operator is symmetric to the last bit. The hubs'
-    rows go back to the keys.
+    The entry pass carries the oracle (igl's operators, below), and the two agree to rounding. Both
+    forms of ``hessian_energy`` sum an entry's vertices in one order, so that operator is symmetric
+    to the last bit. The hubs' rows go back to the keys.
     """
     vertices_wp, faces_wp = _rows_test_mesh(request, mesh_name, device)
     monkeypatch.setattr(od._common, "_wide_rows_pay", lambda *_: True)
@@ -495,15 +497,16 @@ def test_hessian_energy_rows_match_the_keyed_pattern(
 
     monkeypatch.setattr(od.energies, "summed_rows", recording)
     monkeypatch.setattr(od.energies, "_SANDWICH_ROWS_FROM", 0)
-    rows = bsr_to_csr(od.energies.hessian_energy(vertices_wp, faces_wp, dtype))
+    rows = bsr_to_csr(getattr(od.energies, function)(vertices_wp, faces_wp, dtype))
     assert formed == [mesh_name != "hub"]
     monkeypatch.setattr(od.energies, "_SANDWICH_ROWS_FROM", 1 << 30)
-    entries = bsr_to_csr(od.energies.hessian_energy(vertices_wp, faces_wp, dtype))
+    entries = bsr_to_csr(getattr(od.energies, function)(vertices_wp, faces_wp, dtype))
     assert np.array_equal(rows.indptr, entries.indptr)
     assert np.array_equal(rows.indices, entries.indices)
     atol = 8 * np.finfo(rows.dtype).eps * np.abs(entries.data).max()
     assert np.allclose(rows.data, entries.data, rtol=0.0, atol=atol)
-    assert np.array_equal(rows.data, rows.T.tocsr().sorted_indices().data)
+    if function == "hessian_energy":
+        assert np.array_equal(rows.data, rows.T.tocsr().sorted_indices().data)
 
 
 _HESSIAN_ENERGIES = {

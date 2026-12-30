@@ -32,6 +32,7 @@ from ordito.kernels.reduce import (
     warp_lanes_sum,
     warp_lowest_lane,
 )
+from ordito.kernels.triangles import known_local_corner
 
 # Distinct columns a thread's row holds, by kernel: an operator's prolongator and the product with
 # it stay under the first (0.0002 of the rows past it on ``lucy``'s second level), a coarse operator
@@ -221,7 +222,7 @@ def _row_kernel(
             begin, end, factor = run(terms, i, e)
             for q in range(begin, end):
                 column, value = term(terms, q, factor)
-                if not prune or value != dtype(0.0):
+                if column >= 0 and (not prune or value != dtype(0.0)):
                     slot = wp.int32(n)
                     for s in range(slots):
                         slot = wp.where(columns[s] == column, s, slot)
@@ -308,7 +309,7 @@ def _wide_kernel(
             begin, end, factor = run(terms, i, e)
             for q in range(begin, end):
                 column, value = term(terms, q, factor)
-                if prune and value == dtype(0.0):
+                if column < 0 or (prune and value == dtype(0.0)):
                     continue
                 slot = wp.int32(-1)
                 for s in range(slots):
@@ -537,6 +538,59 @@ def hessian_term(
 # ``energies.hessian_energy``'s operator.
 HESSIAN = _product_kernels(
     ("hessian", HessianTerms, hessian_row, hessian_run, hessian_term), ROW_SLOTS[1:2], prune=False
+)
+
+
+@wp.struct
+class CurvedTerms:
+    """
+    The curved Hessian's 6x6 face blocks over their stars, and what leads a vertex to them.
+
+    ``kernels/energies.curved_hessian_face_blocks`` writes ``star`` (six vertices a face, ``-1``
+    where one is missing) and ``blocks`` (row ``p`` of face ``f``'s block at ``6 (p n_faces + f)``).
+    """
+
+    offsets: wp.array[wp.int32]
+    vertex_faces: wp.array[wp.int32]
+    faces: wp.array[wp.int32]
+    face_edges: wp.array[wp.int32]
+    edge_halfedges: wp.array2d[wp.int32]
+    star: wp.array[wp.int32]
+    blocks: wp.array[wp.float64]
+
+
+@wp.func
+def curved_row(terms: CurvedTerms, i: wp.int32) -> tuple[wp.int32, wp.int32]:
+    # Two faces a corner at ``i``: its own, and the one across the edge opposite it.
+    return 2 * terms.offsets[i], 2 * terms.offsets[i + 1]
+
+
+@wp.func
+def curved_run(terms: CurvedTerms, i: wp.int32, e: wp.int32) -> tuple[wp.int32, wp.int32, wp.int32]:
+    # Row ``p`` of a face's block, ``p`` the place of ``i`` in its star: a corner, or the apex
+    # across the edge ``p - 3`` (``kernels/energies.curved_face_star``).
+    f = terms.vertex_faces[e >> 1]
+    p = known_local_corner(terms.faces, f, i)
+    if (e & 1) == 1:
+        edge = terms.face_edges[f * 3 + (p + 1) % 3]
+        h = terms.edge_halfedges[edge, 0]
+        if h // 3 == f:
+            h = terms.edge_halfedges[edge, 1]
+        if h < 0:
+            return 0, 0, 0
+        f = h // 3
+        p = 3 + (h + 2) % 3
+    return 6 * f, 6 * f + 6, p * (2 * terms.faces.shape[0])
+
+
+@wp.func
+def curved_term(terms: CurvedTerms, q: wp.int32, factor: wp.int32) -> tuple[wp.int32, wp.float64]:
+    return terms.star[q], terms.blocks[factor + q]
+
+
+# ``energies.curved_hessian_energy``'s operator.
+CURVED_HESSIAN = _product_kernels(
+    ("curved", CurvedTerms, curved_row, curved_run, curved_term), ROW_SLOTS[1:2], prune=False
 )
 
 GATHER_ROWS: OverloadTable

@@ -1181,15 +1181,18 @@ def curved_hessian_face_blocks(
     par: wp.array2d[wp.float64],
     perp: wp.array2d[wp.float64],
     edge_vertex_slots: wp.array2d[wp.int32],
+    by_row: wp.int32,
     out_blocks: wp.array[wp.float64],
+    out_star: wp.array[wp.int32],
 ) -> None:
     # Face ``f``'s share of ``Q = D^T Mi (L + K) Mi D`` over its star (``curved_face_star``):
     # ``W^T (B W)``, with ``W`` its three edges' gradient rows on the star and ``B`` the
     # face's ``(L + K)`` block between them, each edge pair's 2x2 weighted by both edges' inverse
-    # masses. Entry ``(p, q)`` is written at slot ``(6 p + q) n_faces + f``, the payload of the key
-    # ``curved_hessian_keys`` wrote for that pair, for ``curved_hessian_values`` to sum over each
-    # entry's run; a degenerate face, and a pair with a missing apex, writes nothing (its keys
-    # were the sentinel).
+    # masses. If ``by_row``, the block goes row by row and its star beside it, for
+    # ``row_products.CURVED_HESSIAN``. Else entry ``(p, q)`` is written at slot
+    # ``(6 p + q) n_faces + f``, the payload of the key ``curved_hessian_keys`` wrote for it, for
+    # ``curved_hessian_values`` to sum over each entry's run; a degenerate face, and a pair with a
+    # missing apex, writes nothing there (its keys were the sentinel).
     #
     # Replaced: each of the 144 vertex-slot pairs' sandwiched contributions added into the block at
     # its vertices' runtime places in the star, about 1 300 ``float64`` operations a face into a
@@ -1199,6 +1202,9 @@ def curved_hessian_face_blocks(
     # degenerate face contributes nothing.
     l2_0, l2_1, l2_2, dbl_area = triangle_geometry_f64(vertices, faces, f)
     if dbl_area <= wp.float64(0.0):
+        if by_row != 0:
+            for p in range(6):
+                out_star[f * 6 + p] = -1
         return
     # l2_0/l2_1/l2_2: column e opposite corner e (the igl intrinsic convention).
     # Curvature ingredients per corner c: scaledKappa(F(f,c)) * theta(f,c), the scaled kappa formed
@@ -1264,6 +1270,12 @@ def curved_hessian_face_blocks(
     block = wp.transpose(rows) @ (weighted @ rows)
     star = curved_face_star(faces, inverse, edge_halfedges, edge_vertex_slots, f)
     n_faces = faces.shape[0] // 3
+    if by_row != 0:
+        for p in range(6):
+            out_star[f * 6 + p] = star[p]
+            for q in range(6):
+                out_blocks[(p * n_faces + f) * 6 + q] = block[p, q]
+        return
     for p in range(6):
         for q in range(6):
             if star[p] >= 0 and star[q] >= 0:

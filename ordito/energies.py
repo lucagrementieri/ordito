@@ -595,7 +595,7 @@ def k_harmonic(
     return operator
 
 
-# Rows from which a sandwich, and ``hessian_energy``'s operator, is summed a row a thread: below,
+# Rows from which a sandwich, and the Hessian energies' operators, are summed a row a thread: below,
 # one launch waits for its longest row about as long as the triplets take to sort (1.05x and 1.25x
 # at 2 562 rows for ``k`` of 2 and 3, 0.87x and 0.80x at 17 689).
 _SANDWICH_ROWS_FROM = 1 << 12
@@ -985,6 +985,10 @@ def _hessian_blocks(
     return blocks
 
 
+# Room a row of the curved Hessian is given in the pool: 19 entries at a vertex of valence 6.
+_CURVED_HESSIAN_MEAN_ROW = 24
+
+
 def curved_hessian_energy(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -1149,6 +1153,49 @@ def curved_hessian_energy(
         device=device,
     )
 
+    block_inputs = [
+        vertices,
+        faces,
+        inverse,
+        angles,
+        angle_sums,
+        mass,
+        edge_halfedges,
+        par,
+        perp,
+        vertex_slots,
+    ]
+    if n_vertices >= _SANDWICH_ROWS_FROM:
+        # Each row summed in one thread, over the blocks of the faces whose star holds its vertex.
+        terms = kernel_row_products.CurvedTerms()
+        terms.vertex_faces, terms.offsets = od.adjacency.vertex_face_adjacency(
+            faces, n_vertices=n_vertices
+        )
+        terms.faces, terms.face_edges, terms.edge_halfedges = faces, inverse, edge_halfedges
+        terms.blocks, terms.star = _launch.carve_typed(
+            ((wp.float64, 36 * n_faces), (wp.int32, 6 * n_faces)), device
+        )
+        _launch.launch(
+            kernel_energies.curved_hessian_face_blocks,
+            dim=n_faces,
+            inputs=[*block_inputs, wp.int32(1), terms.blocks, terms.star],
+            device=device,
+        )
+        operator = summed_rows(
+            kernel_row_products.CURVED_HESSIAN,
+            kernel_row_products.ROW_SLOTS[1],
+            terms,
+            n_vertices,
+            n_vertices,
+            _CURVED_HESSIAN_MEAN_ROW * n_vertices,
+            INT32_MAX,
+            device,
+            dtype,
+        )
+        if operator is not None:
+            return operator
+        del terms
+
     # The pattern first: 36 keys a face, the pairs of the vertices its edges' gradient rows touch,
     # sorted into the rows; each face's 6x6 block then lands in the sorted keys' lower half, which
     # nothing reads again, at its keys' payloads, and an entry sums its run of them.
@@ -1185,19 +1232,7 @@ def curved_hessian_energy(
         _launch.launch(
             kernel_energies.curved_hessian_face_blocks,
             dim=n_faces,
-            inputs=[
-                vertices,
-                faces,
-                inverse,
-                angles,
-                angle_sums,
-                mass,
-                edge_halfedges,
-                par,
-                perp,
-                vertex_slots,
-                blocks,
-            ],
+            inputs=[*block_inputs, wp.int32(0), blocks, None],
             device=device,
         )
         _launch.launch(
