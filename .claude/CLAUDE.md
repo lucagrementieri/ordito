@@ -1118,6 +1118,9 @@ the helper or site named before building anything similar.
   corner_rings.py`, `cotmatrix` 0.3-0.8x from 65 k faces in half the memory, bit-identical): list the
   corners by vertex, order their neighbours in registers, count, scan, write columns and values in
   one pass. The module raises `max_unroll` to the row's width: a register loop left dynamic is 9x.
+  The reusable pattern is the same pass (0.5-0.8x), and so are the operators read off it (0.75x):
+  its contributors lie in the entries' order, so a run ends at the next one's start and no key is
+  kept.
 - **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
   0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
   bucket. The CPU keeps the sort (2-4x).

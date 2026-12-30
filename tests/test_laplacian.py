@@ -775,6 +775,73 @@ def test_mesh_operator_pattern_builds_agree(
             assert np.array_equal(directed_np, other_np)
 
 
+@pytest.mark.parametrize("mesh_name", ["sphere_irregular", "torus_irregular_holes", "soup", "hub"])
+def test_mesh_operator_pattern_from_corner_rings_serves_its_operators(
+    mesh_name: str, device: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: every reader of a pattern gets the same from the rings' as the keys'.
+
+    The rings' pattern has no keys: an entry's contributors end where the next entry's start. The
+    readers are the row kernels of the operators, the rim test of the least squares conformal energy
+    and the edge multiplicities of the heat method's time step; the keys' pattern is what the oracle
+    tests of each compare.
+    """
+    if mesh_name in ("soup", "hub"):
+        vertices_wp, faces_wp = numpy_to_warp(*_ring_mesh(mesh_name), device)
+    else:
+        mesh_wp = request.getfixturevalue(mesh_name)[1]
+        vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    n_vertices = vertices_wp.size
+    by_rings = wp.get_device(vertices_wp.device).is_cuda and mesh_name != "hub"
+
+    def read(
+        operator: Literal["cotmatrix", "laplacian_symmetric", "laplacian_directed"],
+    ) -> list[np.ndarray]:
+        pattern = od.laplacian.mesh_operator_pattern(faces_wp, n_vertices, operator=operator)
+        matrices: list[odt.BsrMatrix[Any]]
+        if operator == "laplacian_directed":
+            matrices = [od.laplacian.laplacian(vertices_wp, faces_wp, pattern=pattern)]
+        elif operator == "laplacian_symmetric":
+            matrices = [
+                od.laplacian.laplacian(vertices_wp, faces_wp, equal_weight=False, pattern=pattern)
+            ]
+        else:
+            matrices = [
+                od.laplacian.cotmatrix(vertices_wp, faces_wp, pattern=pattern),
+                od.energies.lscm_hessian(vertices_wp, faces_wp, pattern=pattern),
+            ]
+            if mesh_name == "sphere_irregular":
+                matrices.append(
+                    od.laplacian.connection_laplacian(vertices_wp, faces_wp, pattern=pattern)
+                )
+        arrays = [np.array([pattern.keys is None])]
+        for matrix in matrices:
+            n_entries = matrix.nnz_sync()
+            arrays += [
+                matrix.offsets.numpy(),
+                matrix.columns.numpy()[:n_entries],
+                matrix.values.numpy()[:n_entries],
+            ]
+        if operator == "cotmatrix":
+            sums = od.heat._edge_length_sums(  # pyright: ignore[reportPrivateUsage]
+                vertices_wp, pattern, "face_edges"
+            )
+            arrays.append(sums.numpy())
+        return arrays
+
+    for operator in ("cotmatrix", "laplacian_symmetric", "laplacian_directed"):
+        monkeypatch.setattr(od.laplacian, "_CORNER_RINGS_FROM_FACES", 10**12)
+        keyed = read(operator)
+        monkeypatch.setattr(od.laplacian, "_CORNER_RINGS_FROM_FACES", 0)
+        ringed = read(operator)
+        assert not keyed[0][0]
+        assert ringed[0][0] == by_rings
+        assert keyed[1][-1] > n_vertices // 2  # a real pattern, not an empty one
+        for keyed_np, ringed_np in zip(keyed[1:], ringed[1:], strict=True):
+            assert np.array_equal(ringed_np, keyed_np, equal_nan=ringed_np.dtype.kind == "f")
+
+
 @pytest.mark.parametrize(
     "operator", ["cotmatrix", "connection_laplacian", "laplacian_symmetric", "laplacian_directed"]
 )

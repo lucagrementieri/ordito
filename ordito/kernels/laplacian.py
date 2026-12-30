@@ -976,6 +976,18 @@ def sort_mesh_lower_halves(
 
 
 @wp.func
+def pattern_run_end(
+    k: wp.int32, run_start: wp.array[wp.int32], keys: wp.array[wp.uint64], count: wp.int32
+) -> wp.int32:
+    """One past the last contributor of entry ``k`` of a mesh operator pattern."""
+    # A pattern with no keys has its runs in the entries' order, each ending at the next one's start
+    # (``algorithms/corner_rings.ring_pattern_rows``).
+    if not keys:
+        return run_start[k + 1]
+    return sorted_run_end(keys, run_start[k], count)
+
+
+@wp.func
 def cotmatrix_offdiagonal(
     k: wp.int32,
     run_start: wp.array[wp.int32],
@@ -991,7 +1003,7 @@ def cotmatrix_offdiagonal(
     # once to ``zero``'s precision, whatever the entries' own. The row walk of ``cotmatrix_rows``
     # and of ``kernels/heat.heat_system_rows``, which forms the heat system from the same entries.
     value = zero
-    for p in range(run_start[k], sorted_run_end(keys, run_start[k], count)):
+    for p in range(run_start[k], pattern_run_end(k, run_start, keys, count)):
         q = order[p]
         value += type(zero)(cot_entries[q // 3, q % 3])
     return value
@@ -1203,7 +1215,7 @@ def umbrella_entry(
         if c == i:
             value += w
     else:
-        for _p in range(run_start[k], sorted_run_end(keys, run_start[k], count)):
+        for _p in range(run_start[k], pattern_run_end(k, run_start, keys, count)):
             value += w
     return value
 
@@ -1314,7 +1326,7 @@ def pattern_row_on_rim_lanes(
     first, stride = warp_walk(lanes)
     for k in range(offsets[i] + first, offsets[i + 1], stride):
         if columns[k] != i:
-            if sorted_run_end(keys, run_start[k], count) - run_start[k] == 1:
+            if pattern_run_end(k, run_start, keys, count) - run_start[k] == 1:
                 rim = True
     if lanes != 0:
         rim = warp_ballot(lanes, wp.where(rim, 1, 0)) != 0
@@ -1360,7 +1372,7 @@ def face_weighted_row(
         if columns[k] == i:
             value = wp.where(rim, type(value)(2.0), type(value)(1.0))
         else:
-            faces_on_edge = sorted_run_end(keys, run_start[k], count) - run_start[k]
+            faces_on_edge = pattern_run_end(k, run_start, keys, count) - run_start[k]
             if not rim:
                 value = type(value)(faces_on_edge)
             elif faces_on_edge == 1:
@@ -1467,7 +1479,7 @@ def connection_offdiagonal(
     # ``kernels/heat.vector_heat_system_rows``, which forms the vector heat system from the same
     # entries.
     value = wp.mat22d()
-    for p in range(run_start[k], sorted_run_end(keys, run_start[k], count)):
+    for p in range(run_start[k], pattern_run_end(k, run_start, keys, count)):
         q = order[p]
         h = (q // 3) * 3 + (q % 3 + 1) % 3
         w = wp.float64(cot_entries[q // 3, q % 3])

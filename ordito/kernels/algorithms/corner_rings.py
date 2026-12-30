@@ -447,6 +447,117 @@ def ring_umbrella_long_rows(
         out_values[at] = out_values[at] / divisor
 
 
+@wp.func
+def ring_first_slot(corner_start: wp.int32, kind: wp.int32) -> wp.int32:
+    # Where a row's contributors start in the pattern's table: a slot a corner and side its operator
+    # takes.
+    return wp.where(kind == RING_UMBRELLA_DIRECTED, corner_start, 2 * corner_start)
+
+
+@wp.func
+def ring_contributor(third: wp.int32, kind: wp.int32) -> wp.int32:
+    # What the pattern's table holds for a word: the corner opposite the edge or, for the directed
+    # umbrella, the halfedge itself.
+    return wp.where(kind == RING_UMBRELLA_DIRECTED, third - third % 3 + (third % 3 + 1) % 3, third)
+
+
+@wp.func
+def ring_pattern_kind(kind: wp.int32) -> wp.int32:
+    # The operator whose words a pattern's row takes: a self-edge's are the diagonal's run, so that
+    # the entries' runs tile the table.
+    return wp.where(kind == RING_UMBRELLA_DIRECTED, RING_UMBRELLA_DIRECTED, RING_UMBRELLA)
+
+
+@wp.kernel
+def ring_pattern_rows(
+    corner_offsets: wp.array[wp.int32],
+    corners: wp.array[wp.int32],
+    faces: wp.array[wp.int32],
+    kind: wp.int32,
+    offsets: wp.array[wp.int32],
+    out_columns: wp.array[wp.int32],
+    out_run_start: wp.array[wp.int32],
+    out_order: wp.array[wp.int32],
+) -> None:
+    # The rows of a reusable pattern (``laplacian.MeshOperatorPattern``): each entry's column, where
+    # its run of contributors starts in ``out_order``, and the runs, a row's sorted words. An
+    # entry's run ends where the next one's starts, the last one's at the table's end.
+    i = wp.int32(wp.tid())
+    start = corner_offsets[i]
+    n = corner_offsets[i + 1] - start
+    at = offsets[i]
+    first = ring_first_slot(start, kind)
+    if i + 2 == offsets.shape[0]:
+        out_run_start[offsets[i + 1]] = first + ring_first_slot(n, kind)
+    if n > RING_CORNERS:
+        return
+    if n == 0:
+        if at < offsets[i + 1]:
+            out_columns[at] = i
+            out_run_start[at] = first
+        return
+    words = ring_words(faces, corners, start, n, i, ring_pattern_kind(kind))
+    placed = wp.bool(kind > RING_LAST_WITH_DIAGONAL)
+    column = wp.int32(-1)
+    for k in range(2 * RING_CORNERS + 1):
+        word = words[wp.min(k, 2 * RING_CORNERS - 1)]
+        following = wp.where(k < 2 * RING_CORNERS, ring_column(word), INT32_MAX_CONSTANT)
+        if following != column:
+            if not placed and following >= i:
+                placed = True
+                if following > i:
+                    out_columns[at] = i
+                    out_run_start[at] = first + wp.min(k, ring_first_slot(n, kind))
+                    at += 1
+            if following != INT32_MAX_CONSTANT:
+                out_columns[at] = following
+                out_run_start[at] = first + k
+                at += 1
+            column = following
+        if following != INT32_MAX_CONSTANT:
+            out_order[first + k] = ring_contributor(wp.int32(word & wp.uint64(0xFFFFFFFF)), kind)
+
+
+@wp.kernel
+def ring_pattern_long_rows(
+    corner_offsets: wp.array[wp.int32],
+    corners: wp.array[wp.int32],
+    faces: wp.array[wp.int32],
+    kind: wp.int32,
+    offsets: wp.array[wp.int32],
+    out_columns: wp.array[wp.int32],
+    out_run_start: wp.array[wp.int32],
+    out_order: wp.array[wp.int32],
+) -> None:
+    # ``ring_pattern_rows`` for the rows its registers do not hold.
+    i = wp.int32(wp.tid())
+    start = corner_offsets[i]
+    n = corner_offsets[i + 1] - start
+    if n <= RING_CORNERS:
+        return
+    sort_segment(corner_offsets, corners, i)
+    words = ring_pattern_kind(kind)
+    p = ring_first_slot(start, kind)
+    placed = wp.bool(kind > RING_LAST_WITH_DIAGONAL)
+    column = wp.int32(-1)
+    for at in range(offsets[i], offsets[i + 1]):
+        following = next_ring_column(faces, corners, start, n, i, words, column)
+        out_run_start[at] = p
+        if not placed and following >= i:
+            placed = True
+            if following > i:
+                out_columns[at] = i
+                continue
+        column = following
+        out_columns[at] = column
+        for k in range(start, start + n):
+            for side in range(2):
+                neighbor, third = ring_neighbor(faces, corners[k], side)
+                if neighbor == column and ring_side_counts(neighbor, i, side, words):
+                    out_order[p] = ring_contributor(third, kind)
+                    p += 1
+
+
 RING_COTMATRIX_ROWS: OverloadTable
 RING_COTMATRIX_LONG_ROWS: OverloadTable
 RING_UMBRELLA_ROWS: OverloadTable

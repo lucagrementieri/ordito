@@ -1469,7 +1469,10 @@ def lscm_boundary_side(
     if c == r:
         return 0
     p = run_start[e]
-    if p + 1 < n_keys:
+    if not keys:
+        if run_start[e + 1] > p + 1:
+            return 0
+    elif p + 1 < n_keys:
         if keys[p + 1] == keys[p]:
             return 0
     corner = order[p]

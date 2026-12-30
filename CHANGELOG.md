@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `laplacian.mesh_operator_pattern` and `laplacian.cotmatrix_entries_and_pattern` take 0.5 to 0.8 of the
+  time on a CUDA device from 65 000 faces on, and so in part do their callers: `heat.heat_operators`,
+  `energies.laplacian_smoothing_loss`, `energies.lscm_hessian`, `laplacian.robust_laplacian`. A pattern
+  of that size makes one small host readback and has no `keys`: the field is `None`, and an entry's
+  contributors end where the next entry's start. Operators over a held pattern take 0.75 of the time.
 - `laplacian.cotmatrix`, `laplacian.laplacian`, `laplacian.graph_laplacian` and
   `laplacian.face_weighted_laplacian`, given no `pattern`, take 0.3 to 0.85 of the time on a CUDA device
   from 65 000 faces on, in about half the memory. They give the same matrices, and make one small host

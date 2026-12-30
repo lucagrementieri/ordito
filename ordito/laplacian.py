@@ -74,7 +74,8 @@ _UNDIRECTED_PATTERN_FROM_FACES_CPU = 4_000
 # (``_operator_from_corner_rings``). New/old of ``cotmatrix`` / ``laplacian`` /
 # ``graph_laplacian`` / ``face_weighted_laplacian``: 0.80 / 1.01 / 0.83 / 0.76 at 82 k faces, 0.54 /
 # 0.78 / 0.51 / 0.50 at 328 k, 0.56 / 0.83 / 0.61 / 0.54 on ``dragon``, 0.33 / 0.43 / 0.34 / 0.29 on
-# ``lucy``. Below, 0.84 to 1.04, which is not worth the one readback.
+# ``lucy``. Below, 0.84 to 1.04, which is not worth the one readback. A pattern alone
+# (``_pattern_from_corner_rings``): 0.80, 0.60, 0.81, 0.49, and 0.75 to 1.0 where it is read.
 _CORNER_RINGS_FROM_FACES = 1 << 16
 
 # Corners past which the rings leave the L2 cache. The directed umbrella of a mesh in no index order
@@ -525,7 +526,7 @@ def cotmatrix(
         built = _cotmatrix_from_corner_rings(faces, n_vertices, cot_entries, dtype)
         if built is not None:
             return built
-        pattern = mesh_operator_pattern(faces, n_vertices)
+        pattern = _named_operator_pattern(faces, n_vertices, "cotmatrix", rings=False)
     _, _, offsets, columns, run_start, keys, count, order = pattern
     values = _launch.empty(columns.size, dtype=dtype, device=device)
     _launch.launch(
@@ -1102,14 +1103,25 @@ class MeshOperatorPattern(NamedTuple):
     """Sorted column of each entry, per row; ``offsets[-1]`` are written, and a small mesh's
     buffer may be longer."""
     run_start: wp.array[wp.int32]
-    """Each entry's first position in the sorted ``keys``."""
-    keys: wp.array[wp.uint64]
-    """The sorted entry keys; an entry's contributors are its run of equal keys."""
+    """Each entry's first position in ``order``."""
+    keys: wp.array[wp.uint64] | None
+    """The sorted entry keys, an entry's contributors its run of equal keys; ``None`` where an
+    entry's run ends at the next entry's ``run_start``, which then has ``offsets[-1] + 1``."""
     n_keys: int
-    """The number of sorted keys."""
+    """The number of contributors in ``order``."""
     order: wp.array[wp.int32]
-    """Each sorted key's corner slot ``3 * f + e`` (the corner opposite the edge), or halfedge."""
+    """Each contributor's corner slot ``3 * f + e`` (the corner opposite the edge), or halfedge."""
 
+
+# ``MeshOperatorPattern`` from ``offsets`` on.
+_PatternTables = tuple[
+    wp.array[wp.int32],
+    wp.array[wp.int32],
+    wp.array[wp.int32],
+    wp.array[wp.uint64] | None,
+    int,
+    wp.array[wp.int32],
+]
 
 # ``mesh_operator_pattern``'s menu, mapped to ``_mesh_operator_pattern``'s build switches.
 _PATTERN_BUILDS: dict[str, tuple[bool, Literal["self", "referenced", "all"]]] = {
@@ -1183,9 +1195,16 @@ def mesh_operator_pattern(
     """
     if operator not in _PATTERN_BUILDS:
         raise ValueError(f"operator must be one of {list(_PATTERN_BUILDS)}, got {operator!r}")
+    return _named_operator_pattern(faces, n_vertices, operator)
+
+
+def _named_operator_pattern(
+    faces: wp.array[wp.int32], n_vertices: int, operator: str, *, rings: bool = True
+) -> MeshOperatorPattern:
+    """``mesh_operator_pattern``; ``rings=False`` where the corner rings were turned down."""
     halfedges, diagonal = _PATTERN_BUILDS[operator]
     offsets, columns, run_start, keys, count, order = _mesh_operator_pattern(
-        faces, n_vertices, halfedges=halfedges, diagonal=diagonal
+        faces, n_vertices, halfedges=halfedges, diagonal=diagonal, rings=rings
     )
     return MeshOperatorPattern(
         operator, n_vertices, offsets, columns, run_start, keys, count, order
@@ -1267,14 +1286,8 @@ def _mesh_operator_pattern(
     halfedges: bool = False,
     diagonal: Literal["self", "referenced", "all"] = "referenced",
     cotangents: tuple[wp.array[wp.vec3] | odt.Array2dFloat32, odt.Array2dFloat] | None = None,
-) -> tuple[
-    wp.array[wp.int32],
-    wp.array[wp.int32],
-    wp.array[wp.int32],
-    wp.array[wp.uint64],
-    int,
-    wp.array[wp.int32],
-]:
+    rings: bool = True,
+) -> _PatternTables:
     """
     Build a vertex operator's sparsity on ``faces``, with each entry's contributing corners.
 
@@ -1291,7 +1304,9 @@ def _mesh_operator_pattern(
     self-edge, those of vertices a face references (an unreferenced vertex's row stays empty), or
     all. A self-edge always lands on its vertex's diagonal entry, whose value is the operator's.
 
-    Two builds give the identical pattern. Below ``_UNDIRECTED_PATTERN_FROM_FACES`` (``_CPU`` on
+    On CUDA a large mesh's comes from its corner rings, unsorted (``_pattern_from_corner_rings``;
+    ``rings=False`` where they were turned down already): it has no ``keys``. Else two builds give
+    the identical pattern. Below ``_UNDIRECTED_PATTERN_FROM_FACES`` (``_CPU`` on
     that device) one sort of ``6 * n_faces`` directed keys plus the diagonal slots is cheapest;
     above it one sort of the ``3 * n_faces`` undirected keys, which leaves each row's upper half in
     order, and a pass a row that orders its lower half do less sorting in less memory.
@@ -1307,7 +1322,8 @@ def _mesh_operator_pattern(
         if wp.get_device(device).is_cuda
         else _UNDIRECTED_PATTERN_FROM_FACES_CPU
     )
-    directed = not halfedges and (n_faces < undirected_from or n_vertices == 0)
+    ringed = _pattern_from_corner_rings(faces, n_vertices, halfedges, diagonal) if rings else None
+    directed = ringed is None and not halfedges and (n_faces < undirected_from or n_vertices == 0)
     intrinsic = cotangents is not None and cotangents[0].ndim == 2
     if cotangents is not None and not directed:
         source, out_cot = cotangents
@@ -1325,6 +1341,8 @@ def _mesh_operator_pattern(
                 inputs=[source, faces, wp.int32(0), out_cot],
                 device=device,
             )
+    if ringed is not None:
+        return ringed
     if halfedges:
         count = 3 * n_faces
         keys, order = od.array.csr_key_buffers(count, device)
@@ -1466,6 +1484,47 @@ def _mesh_operator_pattern(
             device=device,
         )
     return offsets, columns, run_start, keys, count, order
+
+
+def _pattern_from_corner_rings(
+    faces: wp.array[wp.int32],
+    n_vertices: int,
+    halfedges: bool,
+    diagonal: Literal["self", "referenced", "all"],
+) -> _PatternTables | None:
+    """
+    ``_mesh_operator_pattern`` from each vertex's own corners, or ``None`` where the keys are due.
+
+    The entries' runs of contributors lie in the entries' order, so the pattern needs no keys:
+    ``run_start`` has one more element, and an entry's run ends at the next one's start.
+    """
+    operator = kernel_corner_rings.RING_UMBRELLA_DIRECTED
+    if not halfedges:
+        operator = {
+            "self": kernel_corner_rings.RING_UMBRELLA,
+            "referenced": kernel_corner_rings.RING_COTMATRIX,
+            "all": kernel_corner_rings.RING_GRAPH,
+        }[diagonal]
+    found = _corner_rings(faces, n_vertices, operator)
+    if found is None:
+        return None
+    passes, corner_offsets, corners, offsets, n_entries = found
+    device = faces.device
+    count = faces.size if halfedges else 2 * faces.size
+    columns = _launch.empty(n_entries, dtype=wp.int32, device=device)
+    run_start = _launch.empty(n_entries + 1, dtype=wp.int32, device=device)
+    order = _launch.empty(count, dtype=wp.int32, device=device)
+    for long in passes:
+        _launch.launch(
+            kernel_corner_rings.ring_pattern_long_rows
+            if long
+            else kernel_corner_rings.ring_pattern_rows,
+            dim=n_vertices,
+            inputs=[corner_offsets, corners, faces, wp.int32(operator), offsets],
+            outputs=[columns, run_start, order],
+            device=device,
+        )
+    return offsets, columns, run_start, None, count, order
 
 
 def _cotmatrix_entries_and_pattern(
@@ -1757,7 +1816,7 @@ def laplacian(
             )
             if built is not None:
                 return built
-            pattern = mesh_operator_pattern(faces, n_vertices, operator=operator)
+            pattern = _named_operator_pattern(faces, n_vertices, operator, rings=False)
         _, _, offsets, columns, run_start, keys, count, _ = pattern
         values = _launch.empty(columns.size, dtype=dtype, device=device)
         _launch.launch(
@@ -1912,7 +1971,9 @@ def face_weighted_laplacian(
         return built
     # The cotangent operator's pattern: an edge's run of sorted keys holds one key per face on it,
     # which is the weight, and every referenced vertex has its diagonal slot.
-    offsets, columns, run_start, keys, count, _ = _mesh_operator_pattern(faces, n_vertices)
+    offsets, columns, run_start, keys, count, _ = _mesh_operator_pattern(
+        faces, n_vertices, rings=False
+    )
     values = _launch.empty(columns.size, dtype=dtype, device=device)
     _launch.launch(
         kernel_laplacian.FACE_WEIGHTED_LAPLACIAN_ROWS[dtype],
@@ -1998,7 +2059,9 @@ def graph_laplacian(
     # ``A - diag(deg)`` with ``A`` the unit-weight adjacency of ``igl::adjacency_matrix``: the mesh
     # pattern with every vertex's diagonal (an unreferenced vertex keeps a zero one), and one row
     # kernel writing the ones and minus their count.
-    offsets, columns, _, _, _, _ = _mesh_operator_pattern(faces, n_vertices, diagonal="all")
+    offsets, columns, _, _, _, _ = _mesh_operator_pattern(
+        faces, n_vertices, diagonal="all", rings=False
+    )
     values = _launch.empty(columns.size, dtype=dtype, device=device)
     _launch.launch(
         kernel_laplacian.GRAPH_LAPLACIAN_ROWS[dtype],
@@ -2056,9 +2119,32 @@ def _operator_from_corner_rings(
     Build a vertex operator from each vertex's own corners, or ``None`` where the keys are due.
 
     ``launch_rows(long, (corner_offsets, corners, offsets), (columns, values))`` launches the
-    operator's row kernel of ``kernels/algorithms/corner_rings.py``, or its long rows'. On CUDA,
-    from ``_CORNER_RINGS_FROM_FACES``; a vertex of more than ``RING_LONG_CORNERS`` corners sends
-    the mesh to the sorted keys (``_mesh_operator_pattern``), whose matrix this is bit for bit.
+    operator's row kernel of ``kernels/algorithms/corner_rings.py``, or its long rows'.
+    """
+    rings = _corner_rings(faces, n_vertices, operator)
+    if rings is None:
+        return None
+    passes, corner_offsets, corners, offsets, n_entries = rings
+    columns = _launch.empty(n_entries, dtype=wp.int32, device=faces.device)
+    values = _launch.empty(n_entries, dtype=dtype, device=faces.device)
+    for long in passes:
+        launch_rows(long, (corner_offsets, corners, offsets), (columns, values))
+    return od.array.bsr_from_csr(n_vertices, n_vertices, offsets, columns, values)
+
+
+def _corner_rings(
+    faces: wp.array[wp.int32], n_vertices: int, operator: int
+) -> (
+    tuple[tuple[bool, ...], wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32], int] | None
+):
+    """
+    List each vertex's corners and lay out an operator's rows, or ``None`` where the keys are due.
+
+    Returns ``(passes, corner_offsets, corners, offsets, n_entries)``: whether each launch the
+    row kernels take is the long rows', the corners by vertex and the operator's row bounds. On
+    CUDA, from ``_CORNER_RINGS_FROM_FACES``; a vertex of more than ``RING_LONG_CORNERS`` corners
+    sends the mesh to the sorted keys (``_mesh_operator_pattern``), whose rows these are bit for
+    bit.
     """
     device = faces.device
     if not _corner_rings_fit(faces):
@@ -2109,15 +2195,11 @@ def _operator_from_corner_rings(
     if too_long:
         return None
     offsets = _launch.view(scanned, 0, n_vertices + 1)
-    columns = _launch.empty(n_entries, dtype=wp.int32, device=device)
-    values = _launch.empty(n_entries, dtype=dtype, device=device)
-    for long in (False, True) if long_rows else (False,):
-        launch_rows(long, (corner_offsets, corners, offsets), (columns, values))
-    return od.array.bsr_from_csr(n_vertices, n_vertices, offsets, columns, values)
+    return (False, True) if long_rows else (False,), corner_offsets, corners, offsets, n_entries
 
 
 def _corner_rings_fit(faces: wp.array[wp.int32]) -> bool:
-    """Whether ``_operator_from_corner_rings`` tries a mesh of this size on this device."""
+    """Whether ``_corner_rings`` tries a mesh of this size on this device."""
     return faces.size >= 3 * _CORNER_RINGS_FROM_FACES and wp.get_device(faces.device).is_cuda
 
 

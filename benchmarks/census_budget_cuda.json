@@ -2081,8 +2081,8 @@
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cuda-1]": {
   "counts": {
-   "launch": 73,
-   "alloc": 28,
+   "launch": 71,
+   "alloc": 31,
    "memset": 17,
    "d2d": 1,
    "d2h": 14,
@@ -2092,8 +2092,8 @@
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cuda-4096]": {
   "counts": {
-   "launch": 90,
-   "alloc": 43,
+   "launch": 88,
+   "alloc": 46,
    "memset": 20,
    "d2d": 2,
    "h2d": 1,
@@ -2104,8 +2104,8 @@
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cuda-64]": {
   "counts": {
-   "launch": 73,
-   "alloc": 28,
+   "launch": 71,
+   "alloc": 31,
    "memset": 17,
    "d2d": 1,
    "d2h": 14,
@@ -2715,8 +2715,8 @@
  },
  "benchmarks/test_heat.py::test_heat_signed_distance[sphere_med-ordito-cuda-band]": {
   "counts": {
-   "launch": 63,
-   "alloc": 37,
+   "launch": 61,
+   "alloc": 40,
    "memset": 13,
    "d2d": 1,
    "d2h": 9,
@@ -2726,8 +2726,8 @@
  },
  "benchmarks/test_heat.py::test_heat_signed_distance[sphere_med-ordito-cuda-ring]": {
   "counts": {
-   "launch": 83,
-   "alloc": 37,
+   "launch": 81,
+   "alloc": 40,
    "memset": 13,
    "d2d": 1,
    "d2h": 14,
@@ -2759,8 +2759,8 @@
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_constraint[sphere_med-ordito-cuda-none]": {
   "counts": {
-   "launch": 82,
-   "alloc": 33,
+   "launch": 80,
+   "alloc": 36,
    "memset": 13,
    "d2d": 1,
    "d2h": 14,
@@ -2770,8 +2770,8 @@
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_constraint[sphere_med-ordito-cuda-zero_set]": {
   "counts": {
-   "launch": 83,
-   "alloc": 37,
+   "launch": 81,
+   "alloc": 40,
    "memset": 13,
    "d2d": 1,
    "d2h": 14,
@@ -2781,8 +2781,8 @@
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_potpourri3d[sphere_med-ordito-cuda-band]": {
   "counts": {
-   "launch": 77,
-   "alloc": 38,
+   "launch": 75,
+   "alloc": 41,
    "memset": 17,
    "d2d": 1,
    "d2h": 11,
@@ -2792,8 +2792,8 @@
  },
  "benchmarks/test_heat.py::test_heat_signed_distance_potpourri3d[sphere_med-ordito-cuda-ring]": {
   "counts": {
-   "launch": 109,
-   "alloc": 38,
+   "launch": 107,
+   "alloc": 41,
    "memset": 17,
    "d2d": 1,
    "d2h": 19,

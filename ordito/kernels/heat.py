@@ -35,7 +35,6 @@ from ordito.kernels.array import (
     map_probe,
     next_up,
     offset_owner,
-    sorted_run_end,
     to_vec2,
     to_vec2d,
     to_vec3,
@@ -47,6 +46,7 @@ from ordito.kernels.laplacian import (
     connection_offdiagonal,
     cotmatrix_offdiagonal,
     pattern_row_on_rim,
+    pattern_run_end,
     store_half_cotangents,
     store_half_cotangents_float64,
 )
@@ -161,7 +161,7 @@ def upper_edge_sums(
         if column > row:
             weight = wp.float64(1.0)
             if face_edges != 0:
-                weight = wp.float64(sorted_run_end(keys, run_start[entry], count))
+                weight = wp.float64(pattern_run_end(entry, run_start, keys, count))
                 weight -= wp.float64(run_start[entry])
             sums += wp.vec2d(
                 weight * wp.float64(wp.length(vertices[column] - vertices[row])), weight
