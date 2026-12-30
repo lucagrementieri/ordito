@@ -2365,8 +2365,87 @@ def _shared_nearest_row_kernel(row_size: int):
     )  # fmt: skip
 
 
+# Reaches a warp tries for ``k = 1``, and the cells of a box past which it does not walk it: what is
+# left goes to the list. At 512 / 1 024 / 2 048 cells a jittered ``lucy`` took 6.0 / 6.5 / 6.9 ms
+# and a jittered cube of 4 M points, whose cells hold a point or none, 9.5 / 2.1 / 2.1; two or four
+# reaches were par or slower.
+SHARED_NEAREST_POINT_REACHES = wp.int32(3)
+SHARED_NEAREST_POINT_GROWTH = wp.float32(2.0)
+SHARED_NEAREST_POINT_MAX_CELLS = wp.int32(1 << 10)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def shared_nearest_point(
+    points: wp.array[wp.vec3],
+    queries: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    _k: wp.int32,
+    query_max_radius: wp.float32,
+    row_radii: wp.array[wp.float32],
+    initial_radius: wp.float32,
+    min_bound: wp.vec3,
+    max_bound: wp.vec3,
+    start_mode: wp.int32,
+    start_histogram: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    out_left_count: wp.array[wp.int32],
+    out_left: wp.array[wp.int32],
+    out_indices: wp.array2d[wp.int32],
+    out_distances: wp.array2d[wp.float32],
+) -> None:
+    # ``_shared_nearest_row_kernel``'s ``k = 1``: a running least needs no marks and no second look
+    # at a point, so the box streams through the small buffer of ``warp_ball_fill`` and holds any
+    # number of points. A warp grows its reach while a lane is not certified, about those lanes'
+    # queries only.
+    lane, asks, tid = warp_ball_item(wp.int32(wp.tid()), queries.shape[0], order)
+    q = queries[tid]
+    max_radius = row_max_radius(query_max_radius, row_radii, tid)
+    r_hard = wp.min(max_radius, complete_radius(q, min_bound, max_bound))
+    widest = -warp_min_vec3(wp.vec3(-r_hard), asks)[0]
+    reach = START_MARGIN * initial_radius
+    if start_mode == START_SCALED:
+        reach = sampled_start_scale(start_histogram) * initial_radius
+    reach = wp.min(reach, widest)
+    left = wp.bool(asks)
+    least_sq = wp.float32(FLOAT32_INF_CONSTANT) + wp.float32(0.0)
+    nearest = wp.int32(-1)
+    for _attempt in range(SHARED_NEAREST_POINT_REACHES):
+        if warp_ballot(-1, wp.int32(left)) == 0:
+            break
+        box = warp_ball_box(grid_id, q, reach, left)
+        if box.cells <= SHARED_NEAREST_POINT_MAX_CELLS:
+            base, head = wp.int32(0), wp.int32(0)
+            while base < box.cells:
+                held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
+                for t in range(held):
+                    p, j = shared_ball_point(t)
+                    d_sq = wp.length_sq(p - q)
+                    nearest = wp.where(d_sq < least_sq, j, nearest)
+                    least_sq = wp.min(least_sq, d_sq)
+                sync_block()
+            if left:
+                distance = wp.sqrt(least_sq)
+                if distance <= wp.min(reach, r_hard) or reach >= r_hard:
+                    left = wp.bool(False)
+        # Once each of them has met a point, the farthest one met is far enough for all.
+        met = -warp_min_vec3(wp.vec3(-wp.sqrt(least_sq)), left)[0]
+        grown = reach * SHARED_NEAREST_POINT_GROWTH
+        reach = wp.min(
+            wp.where(met < FLOAT32_INF_CONSTANT, met * wp.float32(1.00001), grown), widest
+        )
+    if asks:
+        if left:
+            out_left[append_slot(out_left_count, 0)] = tid
+        else:
+            distance = wp.sqrt(least_sq)
+            inside = nearest >= 0 and distance <= max_radius
+            out_indices[tid, 0] = wp.where(inside, nearest, -1)
+            out_distances[tid, 0] = wp.where(inside, distance, FLOAT32_INF_CONSTANT)
+
+
 _SHARED_NEAREST_ROW_KERNELS = {
-    row_size: _shared_nearest_row_kernel(row_size) for row_size in KNN_ROW_BUCKETS
+    row_size: _shared_nearest_row_kernel(row_size) if row_size > 1 else shared_nearest_point
+    for row_size in KNN_ROW_BUCKETS
 }
 
 

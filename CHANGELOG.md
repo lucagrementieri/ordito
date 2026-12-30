@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `neighbors.query_nearest(k=1)` and `neighbors.mutual_nearest` take 0.4-0.7 of the time on a CUDA
+  device between clouds of two million points and more that lie near each other, and with them the
+  cloud and mesh distances of `metrics` that search one. Which of several equally near points is
+  named may differ.
 - `energies.hessian_energy` and `energies.curved_hessian_energy` take 0.5-0.8 of the time from
   40 000 vertices on, on both devices, and less memory. Their entries agree with the previous ones
   to rounding.

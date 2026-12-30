@@ -145,7 +145,9 @@ _NEAREST_LEAF_SIZE_LARGE = 64
 # dragon (437 k) and 0.50-0.52x on it scrambled, 0.81-0.88x at 0.5-1 M (happy_buddha, a lucy
 # stride), then 1.05-1.08x at 2 M and 1.26x on lucy (14 M), where the tree's build alone is the
 # grid's whole call. ``mutual_nearest`` against a jittered copy: 0.67-0.75x up to 36 k points and
-# on scrambled dragon, 0.94x on dragon, at par at 1-2 M, 1.16x on lucy.
+# on scrambled dragon, 0.94x on dragon, at par at 1-2 M, 1.16x on lucy. Since the grid answers
+# ``k = 1`` a warp at a time (2026-12-30, ``_KNN_SHARED_FROM``) grid / descent of one search is
+# 1.1-1.8x below 200 k points, 0.97-1.2x at 0.4-1 M, 0.65x at 2 M and 0.41x on lucy: same gate.
 _DESCENT_MAX_POINTS_CUDA = 1 << 20
 # The CPU's self-query gate: descent / grid 0.51-0.54x at 8 k points, 0.72-0.78x at 36 k,
 # 0.74-0.85x on scrambled dragon, 0.77-0.80x on happy_buddha (543 k), then 1.04-1.10x at 1 M and
@@ -186,19 +188,31 @@ _KNN_ORDER_ALWAYS_QUERIES_CUDA = 1 << 18
 #     438 k  1.59/0.90/0.75     1.67/1.11/1.02     2.39/1.84/5.05     4.83/4.11/17.2
 #     2 M    8.15/2.35/2.91     9.67/3.13/3.73     15.8/7.04/18.4     30.5/16.3/61.2
 #
-# ``k = 1`` takes the point tree's descent past the runs' queries (``_DESCENT_MAX_POINTS_CUDA``).
+# ``k = 1`` takes the point tree's descent past the runs' queries, up to
+# ``_DESCENT_MAX_POINTS_CUDA`` points, and the shared pass past them (a fold of its own,
+# ``kernel_neighbors.shared_nearest_point``). Jittered queries by the jitter in spacings, call, ms,
+# descent / shared: ``lucy`` 0.1 14.5/5.9, 3 17/8.6, 10 25/18, 60 87/56; 2 M points 2.05/1.28,
+# 2.6/2.05, 3.8/3.1, 10.4/8.3. Against the walk 0.7x at 2 M, 1.05x at 1 M, 1.4x at 164 k.
 # Kept loss: queries about five spacings off a cloud of millions at ``k`` 4-12, where the shared
 # pass certifies next to nothing and the runs then answer it all (``lucy``, ``k = 8``, 71 -> 96 ms).
 _KNN_RUNS_TO = ((6, 1 << 17), (2, 1 << 16), (1, 1 << 14))
-_KNN_SHARED_FROM = ((8, 1 << 17), (2, 3 << 19))
+_KNN_SHARED_FROM = ((8, 1 << 17), (2, 3 << 19), (1, 1 << 20))
 # Points a query from which neighbouring queries no longer share enough of them, and from which the
 # grid over all of them costs more than it saves.
 _KNN_POINTS_PER_QUERY = 4
 # The shared pass leaves the rows it cannot certify, 5 % of ``lucy``'s at ``k = 30``, to the runs,
 # but at the fewest neighbours to the grid's walk while they are this small a share of the queries:
 # on ``lucy`` at ``k = 2`` the walk is over before the runs' boxes are taken (13.7 ms against 16.2).
-_KNN_WALK_LEFT_K = 4
-_KNN_WALK_LEFT_SHARE = 1 / 16
+# At ``k = 1`` only a few boxes too wide to gather are left near a cloud, and rows off it, which the
+# walk is slow at: 64 ms against 37 for 4 % of ``lucy``'s.
+_KNN_WALK_LEFT_SHARES = ((1, 1 / 1024), (4, 1 / 16))
+
+# Share of the sampled queries with no point within the initial radius above which a ``k = 1``
+# search past ``_KNN_SHARED_FROM`` descends the point tree after all. A cloud and its copy 2 % of
+# the diagonal off leave 0.94-0.96 of them, 10 % 0.99, and lost 1.2-1.7x to the descent; a jitter of
+# 60 spacings leaves 0.92-0.94 and gains 0.65-0.8x. Descending for the rows the pass leaves instead
+# was slower than the runs at every share.
+_KNN_FAR_SHARE = 15 / 16
 
 # Points below which their runs keep the points' own order: the sort costs more than its boxes save.
 _RUNS_ORDER_POINTS_FROM = 1 << 10
@@ -1720,15 +1734,16 @@ def query_nearest(
         # the tree; a caller's tree is searched with whatever leaves it has.
         # The order is chosen before the tree is built, so the read it may take waits on no build.
         order, spread = search_order_and_spread(queries, points.size)
-        tree = resolved if resolved is not None else bvh_from_points(points, leaf_size=1)
-        lanes = _launch.walk_lanes(m, device, tree_items=spread)
-        _launch.launch(
-            kernel_neighbors.query_nearest_via_bvh,
-            dim=m * lanes,
-            inputs=[tree.id, points, queries, wp.float32(bound), row_radii, order, wp.int32(lanes)],
-            outputs=[neighbor_indices, neighbor_distances],
-            device=device,
-            block_dim=kernel_neighbors.descent_block_dim(m, device),
+        _descend_to_nearest(
+            points,
+            cast("wp.Bvh | None", resolved),
+            queries,
+            bound,
+            row_radii,
+            order,
+            spread,
+            neighbor_indices,
+            neighbor_distances,
         )
         return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
 
@@ -1738,7 +1753,7 @@ def query_nearest(
     shares = (
         is_cuda
         and kind == "hashgrid"
-        and 1 < k <= min(kernel_neighbors.KNN_ROW_BUCKETS[-1], n - 1)
+        and k <= min(kernel_neighbors.KNN_ROW_BUCKETS[-1], n - 1)
         and m >= n // _KNN_POINTS_PER_QUERY
         and m >= _from_least_k(_KNN_SHARED_FROM, k)
     )
@@ -1817,7 +1832,8 @@ def query_nearest(
     # takes the deferral counters' zeroed buffer, after them.
     sample = (
         estimated
-        and 1 < k <= kernel_neighbors.KNN_ROW_BUCKETS[-1]
+        and (1 < k or shares)
+        and k <= kernel_neighbors.KNN_ROW_BUCKETS[-1]
         and m >= _KNN_START_SAMPLE_MIN_QUERIES
     )
     deferred = None
@@ -1843,6 +1859,25 @@ def query_nearest(
             ],
             device=device,
         )
+        # Queries off the cloud leave their warps nothing to share: one small read of the sample
+        # spares them the pass, which would be a quarter of the call.
+        if (
+            k == 1
+            and unconfigured
+            and read_array(start_histogram)[-1] > _KNN_FAR_SHARE * sample_rows
+        ):
+            _descend_to_nearest(
+                points,
+                None,
+                queries,
+                bound,
+                row_radii,
+                order,
+                0,
+                neighbor_indices,
+                neighbor_distances,
+            )
+            return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
     elif defer:
         deferred = _launch.zeros(counters, dtype=wp.int32, device=device)
     start_mode = (
@@ -1880,7 +1915,8 @@ def query_nearest(
         if n_left == 0:
             return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
         left = _launch.view(left, 0, n_left)
-        if k > _KNN_WALK_LEFT_K or n_left > _KNN_WALK_LEFT_SHARE * m:
+        walk_share = next((most for to_k, most in _KNN_WALK_LEFT_SHARES if k <= to_k), 0.0)
+        if n_left > walk_share * m:
             # The queries' order is the points' own when they are the same points.
             _nearest_in_runs(
                 points,
@@ -1935,6 +1971,46 @@ def query_nearest(
             neighbor_distances,
         )
     return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+
+
+def _descend_to_nearest(
+    points: wp.array[wp.vec3],
+    tree: wp.Bvh | None,
+    queries: wp.array[wp.vec3],
+    max_radius: float,
+    row_radii: wp.array[wp.float32] | None,
+    order: wp.array[wp.int32] | None,
+    spread: int,
+    neighbor_indices: odt.Array2dInt32,
+    neighbor_distances: odt.Array2dFloat32,
+) -> None:
+    """
+    Answer a ``k = 1`` search by the point tree's descent, the queries taken in ``order``.
+
+    ``tree`` is built over ``points`` when not supplied, with one point a leaf. ``order`` and
+    ``spread`` are ``search_order_and_spread``'s.
+    """
+    device = points.device
+    if tree is None:
+        tree = bvh_from_points(points, leaf_size=1)
+    m = queries.size
+    lanes = _launch.walk_lanes(m, device, tree_items=spread)
+    _launch.launch(
+        kernel_neighbors.query_nearest_via_bvh,
+        dim=m * lanes,
+        inputs=[
+            tree.id,
+            points,
+            queries,
+            wp.float32(max_radius),
+            row_radii,
+            order,
+            wp.int32(lanes),
+        ],
+        outputs=[neighbor_indices, neighbor_distances],
+        device=device,
+        block_dim=kernel_neighbors.descent_block_dim(m, device),
+    )
 
 
 def _from_least_k(gates: tuple[tuple[int, int], ...], k: int) -> int:

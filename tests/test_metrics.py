@@ -384,11 +384,10 @@ def _pairing(
     return vertices_np[vertices_np[:, 0] < 0.0], jittered_np
 
 
-# Which search the backward half takes on each pairing: the seeded hash grid (``backend`` left at
-# its default) when the forward answer is small against the cloud's spacing and covers nearly every
-# query, the closest-point descent (``"bvh"``) otherwise -- ``partial`` is the pairing whose small
-# forward answer the coverage test rejects. The forward half is the descent every time.
-_BACKWARD_BACKEND = {"coincident": None, "displaced": "bvh", "partial": "bvh"}
+# Whether the backward half takes the hash grid seeded by the forward answer, when that is small
+# against the cloud's spacing and covers nearly every query, or an unseeded search -- ``partial`` is
+# the pairing whose small forward answer the coverage test rejects. The forward half never is.
+_BACKWARD_SEEDED = {"coincident": True, "displaced": False, "partial": False}
 
 
 @pytest.mark.parametrize("pairing", ["coincident", "displaced", "partial"])
@@ -417,11 +416,11 @@ def test_chamfer_points_to_points_matches_kdtree_on_either_backward_search(
     distance_yx_np = KDTree(x_np).query(y_np)[0]
     assert np.ptp(distance_yx_np) > 1e-5  # not a constant answer (7.4)
 
-    backends: list[object] = []
+    seeded: list[bool] = []
     query_nearest = cast("Callable[..., object]", od.neighbors.query_nearest)
 
     def spy(*args: object, **kwargs: object):
-        backends.append(kwargs.get("backend"))
+        seeded.append("initial_radius" in kwargs)
         return query_nearest(*args, **kwargs)
 
     monkeypatch.setattr(od.neighbors, "query_nearest", spy)
@@ -432,7 +431,7 @@ def test_chamfer_points_to_points_matches_kdtree_on_either_backward_search(
         squared=True,
     )
     chooses = not size_gate and wp.get_device(device).is_cuda
-    assert backends == (["bvh", _BACKWARD_BACKEND[pairing]] if chooses else [])
+    assert seeded == ([False, _BACKWARD_SEEDED[pairing]] if chooses else [])
     assert np.allclose(np.sqrt(forward_wp.numpy()), distance_xy_np, rtol=1e-5, atol=1e-6)
     assert np.allclose(np.sqrt(backward_wp.numpy()), distance_yx_np, rtol=1e-5, atol=1e-6)
 

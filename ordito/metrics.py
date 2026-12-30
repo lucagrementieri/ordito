@@ -1335,16 +1335,16 @@ def _nearest(
     """
     Every query's nearest point: the ``k = 1`` search each direction of a cloud pair runs.
 
-    Under ``backend="bvh"`` [`query_nearest`][ordito.neighbors.query_nearest] answers ``k = 1``
-    with a nearest-point descent of a point tree, whose cost does not depend on how far the two
-    clouds sit apart and which needs no search radius -- so neither the cloud's
-    bounding box and density estimate nor the forward answer's largest distance (the hash grid's
-    seed for the backward half) is reduced and read back. The distances are the hash grid's to the
-    bit. It is the faster of the two from coincident clouds to clouds several spacings apart, with
-    one exception: a coincident pair of clouds of several hundred thousand points, where building
-    the tree costs more than the grid's walk.
+    A nearest-point descent of a point tree, whose cost does not depend on how far the two clouds
+    sit apart and which needs no search radius -- so neither the cloud's bounding box and density
+    estimate nor the forward answer's largest distance (the hash grid's seed for the backward half)
+    is reduced and read back. On CUDA the choice is left to
+    [`query_nearest`][ordito.neighbors.query_nearest], which descends below about a million points
+    and past them searches near clouds a warp at a time over a grid. The distances are the same to
+    the bit.
     """
-    return od.neighbors.query_nearest(points, queries, k=1, backend="bvh")
+    backend = None if wp.get_device(points.device).is_cuda else "bvh"
+    return od.neighbors.query_nearest(points, queries, k=1, backend=backend)
 
 
 def _nearest_both_ways(

@@ -1930,7 +1930,7 @@ def test_query_nearest_in_runs(device: str, k: int, monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize("sampled", [False, True])
-@pytest.mark.parametrize("k", [2, 9, 16, 30, 33, 64])
+@pytest.mark.parametrize("k", [1, 2, 9, 16, 30, 33, 64])
 def test_query_nearest_by_shared_neighborhoods(
     device: str, k: int, sampled: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1957,7 +1957,7 @@ def test_query_nearest_by_shared_neighborhoods(
 
         return capturing_launch
 
-    monkeypatch.setattr(od.neighbors, "_KNN_SHARED_FROM", ((2, 1),))
+    monkeypatch.setattr(od.neighbors, "_KNN_SHARED_FROM", ((1, 1),))
     if sampled:
         monkeypatch.setattr(od.neighbors, "_KNN_START_SAMPLE_MIN_QUERIES", 1)
     monkeypatch.setattr(_launch, "launch", capturing(_launch.launch))
@@ -1976,6 +1976,40 @@ def test_query_nearest_by_shared_neighborhoods(
                 if dense and max_radius is math.inf:
                     assert left < 0.7 * len(queries_np)
             _assert_rows_equal_the_bvhs(points_np, queries_np, k, max_radius, rows, device)
+
+
+def test_query_nearest_descends_for_a_large_cloud_off_the_points(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Class A, against SciPy's k-d tree: near and far query sets past the shared pass's gate.
+
+    The gates are lowered to reach the choice on a small cloud. On CUDA the far set takes the point
+    tree's descent and the near one does not, which is what the counted trees check.
+    """
+    monkeypatch.setattr(od.neighbors, "_KNN_SHARED_FROM", ((1, 1),))
+    monkeypatch.setattr(od.neighbors, "_KNN_RUNS_TO", ((1, 0),))
+    monkeypatch.setattr(od.neighbors, "_KNN_START_SAMPLE_MIN_QUERIES", 1)
+    monkeypatch.setattr(od.neighbors, "_nearest_descends", lambda *_args: False)
+    trees: list[object] = []
+    real_tree = od.neighbors.bvh_from_points
+
+    def counting_tree(*args: Any, **kwargs: Any) -> wp.Bvh:
+        trees.append(args)
+        return real_tree(*args, **kwargs)
+
+    monkeypatch.setattr(od.neighbors, "bvh_from_points", counting_tree)
+    rng = np.random.default_rng(43)
+    points_np = rng.random((6000, 3), dtype=np.float32)
+    points_wp = points_to_warp(points_np, device)
+    for offset, descends in ((0.001, 0), (5.0, 1)):
+        queries_np = (points_np + np.float32(offset)).astype(np.float32)
+        trees.clear()
+        _, distances_wp = od.neighbors.query_nearest(points_wp, points_to_warp(queries_np, device))
+        if wp.get_device(device).is_cuda:
+            assert len(trees) == descends
+        distances_np, _ = KDTree(points_np).query(queries_np)
+        assert np.allclose(distances_wp.numpy().ravel(), distances_np, rtol=1e-5, atol=1e-5)
 
 
 @pytest.mark.parametrize("backend", ["bvh", "hashgrid"])

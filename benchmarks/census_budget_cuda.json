@@ -5282,9 +5282,11 @@
  },
  "benchmarks/test_metrics.py::test_chamfer_points_to_points[sphere_small-ordito-cuda-oneway]": {
   "counts": {
-   "launch": 3,
-   "alloc": 3,
-   "d2h": 1
+   "launch": 6,
+   "alloc": 8,
+   "memset": 2,
+   "d2h": 1,
+   "sort": 1
   }
  },
  "benchmarks/test_metrics.py::test_chamfer_points_to_points[sphere_small-ordito-cuda-symmetric]": {
@@ -5303,9 +5305,10 @@
  },
  "benchmarks/test_metrics.py::test_chamfer_points_to_points_loss[sphere_small-ordito-cuda-oneway]": {
   "counts": {
-   "launch": 3,
-   "alloc": 3,
-   "memset": 5
+   "launch": 6,
+   "alloc": 8,
+   "memset": 7,
+   "sort": 1
   }
  },
  "benchmarks/test_metrics.py::test_chamfer_points_to_points_loss[sphere_small-ordito-cuda-symmetric]": {
