@@ -305,11 +305,12 @@ Modelled on: [PyMeshLab](https://pymeshlab.readthedocs.io/en/latest/filter_list.
 
 A spindle torus, whose tube radius exceeds its ring radius, passes through itself around its
 axis. [`face_self_intersecting_mask`][ordito.validation.face_self_intersecting_mask] finds
-the triangles that cross a non-adjacent one (red).
-[`fix_self_intersections`][ordito.repair.fix_self_intersections] removes them in one of two
-ways: `"local"` cuts out the intersecting faces plus a ring around them and refills the
-holes, keeping the rest of the mesh as it was; `"voxel"` rebuilds the whole surface as the
-zero level set of its signed distance field. The cross-sections through the axis show what
+the triangles that cross another one (red).
+[`fix_self_intersections`][ordito.repair.fix_self_intersections] removes them. `"local"` cuts
+out the intersecting faces plus a ring around them and refills the holes, keeping the rest of
+the mesh as it was; `"voxel"` rebuilds the whole surface as the zero level set of its signed
+distance field. A third method, `"relax"`, only moves vertices: it suits shallow folds, not a
+tube that passes through itself. The cross-sections through the axis show what
 changed: the lens-shaped core where the tube overlaps itself has winding number 0, so it is
 a cavity, and both repairs keep it as one, bounded by a surface that no longer crosses the
 outer shell (the local repair leaves it as a separate inner shell, the voxel rebuild lets
@@ -333,7 +334,7 @@ for method in ("local", "voxel"):
 
 ```text title="Output"
 self-intersecting faces: 384 of 9216
-local: 9852 faces, 0 still intersecting
+local: 9672 faces, 0 still intersecting
 voxel: 54484 faces, 0 still intersecting
 ```
 

@@ -1585,12 +1585,13 @@ def fill_smooth(
         ``"parallel"`` (default) fills, refines and smooths every hole together, in batches of
         conflict-free splits on the device; it is the default because it returns in a small
         fraction of the serial path's time. ``"meshlib"`` reproduces that library's hole patching
-        exactly, for a caller whose answer must equal it: one hole at a time in the order of their
-        lowest rim edge, each triangulated by its sub-sampled interval DP, then split longest edge
-        first from one priority queue (ties to the higher edge id in its numbering of the mesh),
-        each split followed by Delaunay flips around the new vertex, then smoothed. It runs on the
-        host, one split after another, so its cost grows with the splits; ``max_edge_splits`` is a
-        budget per hole, and it takes only ``refine="max_edge"``.
+        exactly, as of its release 3.2 (3.0 triangulates the same holes differently), for a caller
+        whose answer must equal it: one hole at a time in the order of their lowest rim edge, each
+        triangulated by its sub-sampled interval DP, then split longest edge first from one priority
+        queue (ties to the higher edge id in its numbering of the mesh), each split followed by
+        Delaunay flips around the new vertex, then smoothed. It runs on the host, one split after
+        another, so its cost grows with the splits; ``max_edge_splits`` is a budget per hole, and it
+        takes only ``refine="max_edge"``.
     return_patch
         When ``True``, also return a length-``n_out_faces`` ``wp.bool`` mask of the patch faces.
     n_vertices
@@ -1672,7 +1673,7 @@ def fill_smooth(
     loops = od.boundary.boundary_loops(vertices, faces)
     print([loop.size for loop in loops])  # [16, 6]
     filled_vertices, filled_faces = od.holes.fill_smooth(vertices, faces)
-    print(vertices.shape, filled_vertices.shape)  # (146,) (198,)
+    print(vertices.shape, filled_vertices.shape)  # (146,) (195,)
     print(od.validation.is_watertight(filled_vertices, filled_faces))  # True
     ```
     """
@@ -2022,7 +2023,7 @@ def refill_region(
     new_vertices, new_faces, patch = od.holes.refill_region(
         vertices, faces, region, return_patch=True
     )
-    print(new_faces.shape[0] // 3, int(patch.numpy().sum()))  # 380 96
+    print(new_faces.shape[0] // 3, int(patch.numpy().sum()))  # 374 90
     print(od.validation.is_watertight(new_vertices, new_faces))  # True
     ```
     """
@@ -3247,9 +3248,9 @@ def stitch_smooth(
     vertices, faces = od.holes.stitch_smooth(
         top_vertices, top_faces, bottom_vertices, bottom_faces, max_edge=0.25
     )
-    print(vertices.shape)  # (650,)
+    print(vertices.shape)  # (342,)
     print(od.validation.is_watertight(vertices, faces))  # True
-    print(f"{od.measures.volume(vertices, faces):.2f}")  # 4.53
+    print(f"{od.measures.volume(vertices, faces):.2f}")  # 4.23
     ```
     """
     require_same_device(

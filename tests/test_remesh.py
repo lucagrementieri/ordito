@@ -35,6 +35,7 @@ from tests.comparisons import (
     canonical_winding,
     hausdorff_surface_two_sided,
     lexsort_rows,
+    open_edge_count,
     trimesh_outline_loops,
     undirected_edges,
 )
@@ -1389,8 +1390,15 @@ def test_subdivide_region_to_size_scoped_flips_match_the_whole_mesh(
 
 @pytest.mark.parametrize(
     "keywords",
-    [{}, {"delaunay": False}, {"max_splits": 40}, {"return_edges": True}, {"max_iter": 0}],
-    ids=["flips", "splits", "budget", "edges", "stopped"],
+    [
+        {},
+        {"delaunay": False},
+        {"max_splits": 40},
+        {"return_edges": True},
+        {"max_iter": 0},
+        {"longest_first": True, "max_iter": 60},
+    ],
+    ids=["flips", "splits", "budget", "edges", "stopped", "longest_first"],
 )
 @pytest.mark.parametrize("share", [0.02, 0.9])
 def test_subdivide_region_to_size_listed_edges_match_the_grouping(
@@ -1437,6 +1445,77 @@ def test_subdivide_region_to_size_listed_edges_match_the_grouping(
     monkeypatch.setattr(od.remesh, "_listed_long_region_edges", lambda *_args: None)
     for listed_np, grouped_np in zip(listed, run(), strict=True):
         assert np.array_equal(listed_np, grouped_np)
+
+
+@pytest.mark.parametrize("max_splits", [None, 256])
+def test_subdivide_region_to_size_longest_first_refines_a_fan_without_slivers(
+    device: str, max_splits: int | None
+) -> None:
+    """
+    ``longest_first`` refines a fan of thin triangles without slivers; the default does not.
+
+    Not a library comparison: MeshLib's queue splits one edge at a time, so no mesh of its own is
+    the expected answer; ``fill_smooth(method="meshlib")`` is compared with it instead. The input is
+    a hole's triangulation at its worst, a disk fanned from one rim vertex. Cutting both long sides
+    of every triangle at once leaves over 400 slivers of aspect above 10; cutting each face once a
+    pass leaves none, and a budget then goes to the longest edges in few passes. The disk's area and
+    its rim are the input's, and the provenance describes the result.
+    """
+    n = 128
+    angle_np = 2.0 * np.pi * np.arange(n) / n
+    vertices_np = np.stack([np.cos(angle_np), np.sin(angle_np), np.zeros(n)], axis=1)
+    faces_np = np.stack([np.zeros(n - 2), np.arange(1, n - 1), np.arange(2, n)], axis=1)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np.astype(np.int32), device)
+    region_wp = wp.full(n - 2, value=True, dtype=wp.bool, device=device)
+    # Just over the rim's edges, so only the inside is split.
+    max_edge = 2.0 * np.pi / n
+
+    def refine(longest_first: bool) -> tuple[np.ndarray, np.ndarray]:
+        new_vertices_wp, new_faces_wp, _, provenance = od.remesh.subdivide_region_to_size(
+            vertices_wp,
+            faces_wp,
+            region_wp,
+            max_edge,
+            # A spent budget takes 6 passes; 11 where nearly equal lengths do not tie.
+            max_iter=60 if max_splits is None else 8,
+            max_splits=max_splits,
+            longest_first=longest_first,
+            return_provenance=True,
+        )
+        # A flipped face keeps the source of the slot it took.
+        assert_provenance_describes(
+            provenance,
+            vertices_wp,
+            faces_wp,
+            new_vertices_wp,
+            new_faces_wp,
+            faces_inside_sources=False,
+        )
+        new_vertices_np = new_vertices_wp.numpy()
+        new_faces_np = new_faces_wp.numpy().reshape(-1, 3)
+        assert open_edge_count(new_faces_np) == n
+        area = _surface_area(new_vertices_np, new_faces_np)
+        assert np.allclose(area, _surface_area(vertices_np, faces_np.astype(np.int32)), rtol=1e-4)
+        return new_vertices_np, new_faces_np
+
+    def slivers(mesh_np: tuple[np.ndarray, np.ndarray]) -> int:
+        corners_np = mesh_np[0][mesh_np[1]]
+        sides_np = np.linalg.norm(corners_np - np.roll(corners_np, -1, axis=1), axis=2)
+        doubled_np = np.linalg.norm(
+            np.cross(corners_np[:, 1] - corners_np[:, 0], corners_np[:, 2] - corners_np[:, 0]),
+            axis=1,
+        )
+        return int((sides_np.max(axis=1) ** 2 > 10.0 * doubled_np).sum())
+
+    plain, longest = refine(False), refine(True)
+    assert slivers(plain) > 400
+    assert slivers(longest) == 0
+    if max_splits is None:
+        assert _max_edge_length(*longest) <= max_edge * (1.0 + 1e-5)
+        assert 3 * longest[0].shape[0] < plain[0].shape[0]
+    else:
+        assert longest[0].shape[0] == plain[0].shape[0] == n + max_splits
+        assert 1.5 * _max_edge_length(*longest) < _max_edge_length(*plain)
 
 
 def test_flip_region_scoped_sees_edges_outside_the_region(

@@ -30,6 +30,9 @@ from the one matching its tag — so prose sections do not belong between them.
   smooth hole fill. `max_expand` and `max_iter` now default to `None`, each method's own default.
 - `repair.fix_self_intersections(method="local")` and `holes.refill_region` keep the mesh's own
   boundary open where the refilled region touches it, instead of closing it over.
+- `holes.fill_smooth`, `holes.refill_region` and the smooth stitch split a patch's longest edges
+  first. Patches have few thin triangles, lie closer to `method="meshlib"`'s and cross themselves less
+  often. `remesh.subdivide_region_to_size` takes this as `longest_first=True`.
 - `proximity.winding_number` takes 0.04-0.35 of the time on a CUDA device and 0.15-0.25 on the CPU, and
   a hundredth on a 28 M-face mesh with a million points. It counts the crossings of one ray and adds
   the solid angles of the mesh's boundary, so its results are closer to the exact sum than before,

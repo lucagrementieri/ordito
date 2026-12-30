@@ -3053,12 +3053,12 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[holes_many-ordito-cpu-refined]": {
   "counts": {
-   "launch": 57,
-   "alloc": 48,
+   "launch": 80,
+   "alloc": 68,
    "h2h": 2,
-   "readback": 15,
-   "scan": 12,
-   "sort": 4
+   "readback": 24,
+   "scan": 18,
+   "sort": 6
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth[rim_short-ordito-cpu-dp_only]": {
@@ -3073,12 +3073,12 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[rim_short-ordito-cpu-refined]": {
   "counts": {
-   "launch": 236,
-   "alloc": 54,
+   "launch": 217,
+   "alloc": 94,
    "h2h": 2,
-   "readback": 73,
-   "scan": 14,
-   "sort": 7
+   "readback": 69,
+   "scan": 26,
+   "sort": 11
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[rim_short-ordito-cpu]": {
@@ -3099,42 +3099,42 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cpu-derived]": {
   "counts": {
-   "launch": 60,
-   "alloc": 51,
+   "launch": 70,
+   "alloc": 59,
    "h2h": 2,
-   "readback": 15,
-   "scan": 13,
+   "readback": 19,
+   "scan": 15,
    "sort": 5
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cpu-explicit]": {
   "counts": {
-   "launch": 60,
-   "alloc": 51,
+   "launch": 70,
+   "alloc": 59,
    "h2h": 2,
-   "readback": 14,
-   "scan": 13,
+   "readback": 18,
+   "scan": 15,
    "sort": 5
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_many-ordito-cpu-derived]": {
   "counts": {
-   "launch": 57,
-   "alloc": 48,
+   "launch": 80,
+   "alloc": 68,
    "h2h": 2,
-   "readback": 15,
-   "scan": 12,
-   "sort": 4
+   "readback": 24,
+   "scan": 18,
+   "sort": 6
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_many-ordito-cpu-explicit]": {
   "counts": {
-   "launch": 57,
-   "alloc": 48,
+   "launch": 80,
+   "alloc": 68,
    "h2h": 2,
-   "readback": 14,
-   "scan": 12,
-   "sort": 4
+   "readback": 23,
+   "scan": 18,
+   "sort": 6
   }
  },
  "benchmarks/test_holes.py::test_fillable_loop_mask[saddle_small-ordito-cpu]": {
@@ -3176,22 +3176,22 @@
  },
  "benchmarks/test_holes.py::test_refill_region[sphere_small-ordito-cpu-dp_only]": {
   "counts": {
-   "launch": 17,
-   "alloc": 19,
+   "launch": 18,
+   "alloc": 20,
    "h2h": 3,
-   "readback": 6,
+   "readback": 8,
    "scan": 2,
    "sort": 3
   }
  },
  "benchmarks/test_holes.py::test_refill_region[sphere_small-ordito-cpu-refined]": {
   "counts": {
-   "launch": 143,
-   "alloc": 97,
+   "launch": 380,
+   "alloc": 287,
    "h2h": 3,
-   "readback": 44,
-   "scan": 26,
-   "sort": 13
+   "readback": 138,
+   "scan": 84,
+   "sort": 34
   }
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[saddle_small-ordito-cpu]": {
@@ -3249,12 +3249,12 @@
  },
  "benchmarks/test_holes.py::test_stitch_smooth[rim_short-ordito-cpu]": {
   "counts": {
-   "launch": 75,
-   "alloc": 61,
+   "launch": 196,
+   "alloc": 103,
    "h2h": 3,
-   "readback": 16,
-   "scan": 14,
-   "sort": 8
+   "readback": 59,
+   "scan": 27,
+   "sort": 13
   }
  },
  "benchmarks/test_holes.py::test_stitch_smooth_meshlib[rim_short-ordito-cpu]": {
@@ -7248,12 +7248,22 @@
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cpu-local]": {
   "counts": {
-   "launch": 134,
-   "alloc": 86,
+   "launch": 268,
+   "alloc": 177,
    "h2h": 3,
-   "readback": 39,
-   "scan": 19,
-   "sort": 9
+   "readback": 91,
+   "scan": 46,
+   "sort": 19
+  }
+ },
+ "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cpu-relax]": {
+  "counts": {
+   "launch": 18,
+   "alloc": 17,
+   "h2h": 1,
+   "readback": 3,
+   "scan": 2,
+   "sort": 1
   }
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cpu-voxel]": {
@@ -8244,20 +8254,20 @@
  },
  "benchmarks/test_smoothing.py::test_refine_and_smooth_region[hemisphere-ordito-cpu]": {
   "counts": {
-   "launch": 215,
-   "alloc": 56,
-   "readback": 65,
-   "scan": 17,
-   "sort": 7
+   "launch": 241,
+   "alloc": 130,
+   "readback": 78,
+   "scan": 39,
+   "sort": 14
   }
  },
  "benchmarks/test_smoothing.py::test_refine_and_smooth_region[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 262,
-   "alloc": 68,
-   "readback": 81,
-   "scan": 21,
-   "sort": 9
+   "launch": 348,
+   "alloc": 178,
+   "readback": 116,
+   "scan": 54,
+   "sort": 20
   }
  },
  "benchmarks/test_smoothing.py::test_relax_approx[sphere_small-ordito-cpu]": {

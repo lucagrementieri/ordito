@@ -5414,6 +5414,7 @@ def subdivide_region_to_size(
     max_angle_change: float | None = math.pi / 6.0,
     max_deviation: float | None = None,
     *,
+    longest_first: bool = False,
     return_edges: Literal[False] = False,
     return_provenance: Literal[False] = False,
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32], wp.array[wp.bool]]: ...
@@ -5429,6 +5430,7 @@ def subdivide_region_to_size(
     max_angle_change: float | None = math.pi / 6.0,
     max_deviation: float | None = None,
     *,
+    longest_first: bool = False,
     return_edges: Literal[True],
     return_provenance: Literal[False] = False,
 ) -> tuple[
@@ -5446,6 +5448,7 @@ def subdivide_region_to_size(
     max_angle_change: float | None = math.pi / 6.0,
     max_deviation: float | None = None,
     *,
+    longest_first: bool = False,
     return_edges: Literal[False] = False,
     return_provenance: Literal[True],
 ) -> tuple[
@@ -5463,6 +5466,7 @@ def subdivide_region_to_size(
     max_angle_change: float | None = math.pi / 6.0,
     max_deviation: float | None = None,
     *,
+    longest_first: bool = False,
     return_edges: Literal[True],
     return_provenance: Literal[True],
 ) -> tuple[
@@ -5484,6 +5488,7 @@ def subdivide_region_to_size(
     max_angle_change: float | None = math.pi / 6.0,
     max_deviation: float | None = None,
     *,
+    longest_first: bool = False,
     return_edges: bool = False,
     return_provenance: bool = False,
 ) -> (
@@ -5523,7 +5528,9 @@ def subdivide_region_to_size(
 
     Where a sequential implementation would drive this from a longest-edge-first priority queue,
     splitting is done in parallel passes; ``max_splits`` is honoured as a soft budget by keeping
-    only the longest eligible edges of the pass that would exceed it.
+    only the longest eligible edges of the pass that would exceed it. A pass splits every long edge,
+    which grades a region of even triangles well. ``longest_first`` follows the queue's order more
+    closely, for a region of long thin ones such as a new hole's triangulation.
 
     Parameters
     ----------
@@ -5547,6 +5554,13 @@ def subdivide_region_to_size(
         the gate.
     max_deviation
         Surface-deviation gate for the flip pass. ``None`` disables it.
+    longest_first
+        When ``True``, a pass splits only the edges that are the longest of every region face beside
+        them and over half the region's longest, so a face is cut once and the flips see it before
+        it is cut again. Lengths within a fifth of each other count as equal, one of them picked at
+        random but the same in every run. Thin triangles then give far fewer slivers, and a
+        ``max_splits`` budget goes to the longest edges, for more and smaller passes: raise
+        ``max_iter`` with it.
     return_edges
         Also return the [`edges_unique`][ordito.edges.edges_unique] pair of ``new_faces``, which
         the passes already hold the sort for, so a caller about to group the result's edges need
@@ -5671,6 +5685,10 @@ def subdivide_region_to_size(
             if max_splits is None:
                 raise ValueError("max_iter exceeded!")
             break
+        if longest_first:
+            split_bits, n_long = _keep_longest_of_faces(
+                current_vertices, region_flags, split_edge_rows, corner_edge, long_mask
+            )
 
         if max_splits is not None:
             remaining = max_splits - splits_done
@@ -5972,12 +5990,77 @@ def _keep_longest_edges(
         outputs=[long_mask],
         device=device,
     )
-    n_words = (m + 31) // 32
+    return _ranked_mask_bits(long_mask)
+
+
+def _keep_longest_of_faces(
+    vertices: wp.array[wp.vec3],
+    region_flags: wp.array[wp.int32],
+    unique_edges: odt.Array2dInt32,
+    corner_edge: wp.array[wp.int32],
+    long_mask: wp.array[wp.bool],
+) -> tuple[tuple[wp.array[wp.uint32], wp.array[wp.int32]], int]:
+    """
+    Keep the long edges that are the longest of every region face beside them, in place.
+
+    Those no longer than half the longest go too (``_LONGEST_FIRST_SHARE``). Returns the ranked
+    bitmask of what is left and its count. Nearly equal lengths tie (``_LONGEST_FIRST_STEPS``) and a
+    hash settles them; some edge of the longest step always wins, so a pass always splits.
+    """
+    device = vertices.device
+    m = int(unique_edges.shape[0])
+    lengths = _launch.empty(m, dtype=wp.float32, device=device)
+    _launch.launch(
+        kernel_remesh.long_edge_lengths,
+        dim=m,
+        inputs=[vertices, unique_edges, long_mask],
+        outputs=[lengths],
+        device=device,
+    )
+    # The longest edge sets the pass's bar.
+    bar = _LONGEST_FIRST_SHARE * float(od.reduce.max(lengths))
+    _launch.launch(
+        kernel_remesh.keep_longest_of_faces,
+        dim=region_flags.size,
+        inputs=[
+            region_flags,
+            corner_edge,
+            unique_edges,
+            lengths,
+            wp.float32(bar),
+            wp.float32(_LONGEST_FIRST_STEPS),
+        ],
+        outputs=[long_mask],
+        device=device,
+    )
+    # The count sizes the split and is what the budget spends.
+    return _ranked_mask_bits(long_mask), od.reduce.sum(long_mask)
+
+
+# ``_keep_longest_of_faces``: the share of the longest edge an edge must exceed to be split in the
+# same pass. Hole patches of 1 000 splits took 17 passes at most at 0.5, 23 at 0.7 and 36 at 0.85
+# for the same patches; without a bar (10 passes) the budget ran out with edges of 1.46 left where
+# 0.5 left 0.62.
+_LONGEST_FIRST_SHARE = 0.5
+# ``_keep_longest_of_faces``: length steps an octave, within which two edges tie. Without ties two
+# 512-vertex rims took 21 passes, as a fan's lengths rise slowly to a few peaks; 4 with 2, 4 or 8
+# steps. Hole patches of 1 000 splits: 14 passes without, 12 at 4 and 8, 13-14 at 2, 17 at 1, all as
+# close to the serial result.
+_LONGEST_FIRST_STEPS = 4.0
+
+
+def _ranked_mask_bits(mask: wp.array[wp.bool]) -> tuple[wp.array[wp.uint32], wp.array[wp.int32]]:
+    """Return the ranked bitmask of ``mask`` (``kernels/array.mask_ballot_bits``)."""
+    device = mask.device
+    n_words = (mask.size + 31) // 32
     kept = _launch.zeros(2 * n_words, dtype=wp.int32, device=device)
     words = _launch.view_as(_launch.view(kept, 0, n_words), wp.uint32)
     word_ranks = _launch.view(kept, n_words, 2 * n_words)
     _launch.launch(
-        kernel_array.mask_ballot_bits, dim=m, inputs=[long_mask, words, word_ranks], device=device
+        kernel_array.mask_ballot_bits,
+        dim=mask.size,
+        inputs=[mask, words, word_ranks],
+        device=device,
     )
     _launch.array_scan(word_ranks, word_ranks, inclusive=True)
     return words, word_ranks

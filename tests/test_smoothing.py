@@ -3359,7 +3359,7 @@ def _patch_to_refine(device: str):
 
 def test_refine_and_smooth_region_without_curvature_is_just_the_subdivision(device: str) -> None:
     """
-    Class A: ``smooth_curvature=False`` returns ``subdivide_region_to_size``'s output bit for bit.
+    Class A: ``smooth_curvature=False`` returns the longest-first subdivision bit for bit.
 
     That early return is the branch its two callers take when smoothing is off, so the claim worth
     pinning is that nothing else happens on the way -- all three returns compare equal with
@@ -3378,7 +3378,13 @@ def test_refine_and_smooth_region_without_curvature_is_just_the_subdivision(devi
         **_REFINE_KWARGS,
     )
     subdivided_wp, subdivided_faces_wp, subdivided_patch_wp = od.remesh.subdivide_region_to_size(
-        vertices_wp, faces_wp, patch_wp, max_edge=max_edge, max_splits=3, max_angle_change=0.5
+        vertices_wp,
+        faces_wp,
+        patch_wp,
+        max_edge=max_edge,
+        max_splits=3,
+        max_angle_change=0.5,
+        longest_first=True,
     )
 
     assert refined_wp.size > n_vertices_before
@@ -3408,7 +3414,13 @@ def test_refine_and_smooth_region_moves_only_the_vertices_subdivision_added(devi
         **_REFINE_KWARGS,
     )
     subdivided_wp, subdivided_faces_wp, _subdivided_patch_wp = od.remesh.subdivide_region_to_size(
-        vertices_wp, faces_wp, patch_wp, max_edge=max_edge, max_splits=3, max_angle_change=0.5
+        vertices_wp,
+        faces_wp,
+        patch_wp,
+        max_edge=max_edge,
+        max_splits=3,
+        max_angle_change=0.5,
+        longest_first=True,
     )
 
     # Smoothing moves positions only: the connectivity is the subdivision's.
@@ -3463,7 +3475,8 @@ def test_refine_and_smooth_region_reports_provenance(device: str) -> None:
             new_vertices_wp,
             new_faces_wp,
             positions_reproduce=not smooth,
-            faces_inside_sources=not smooth,
+            # The splits' flips leave faces in the slots of the ones they replace.
+            faces_inside_sources=False,
         )
         carried_np = provenance.vertex_values(vertices_wp).numpy()
         assert np.allclose(carried_np[:n_vertices_before], vertices_wp.numpy())
@@ -3496,7 +3509,13 @@ def test_refine_and_smooth_region_natural_smoothing_stays_near_the_seam(device: 
         edge_weights="cotan",
     )
     subdivided_wp, subdivided_faces_wp, subdivided_patch_wp = od.remesh.subdivide_region_to_size(
-        vertices_wp, faces_wp, patch_wp, max_edge=max_edge, max_splits=3, max_angle_change=0.5
+        vertices_wp,
+        faces_wp,
+        patch_wp,
+        max_edge=max_edge,
+        max_splits=3,
+        max_angle_change=0.5,
+        longest_first=True,
     )
     faces_np = subdivided_faces_wp.numpy().reshape(-1, 3)
     assert np.array_equal(smoothed_faces_wp.numpy().reshape(-1, 3), faces_np)

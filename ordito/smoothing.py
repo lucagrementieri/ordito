@@ -3604,6 +3604,8 @@ def refine_and_smooth_region(
                 max_edge=max_edge,
                 max_splits=max_edge_splits,
                 max_angle_change=max_angle_change_after_flip,
+                max_iter=_LONGEST_FIRST_PASSES,
+                longest_first=True,
                 return_edges=True,
                 return_provenance=True,
             )
@@ -3616,6 +3618,8 @@ def refine_and_smooth_region(
                 max_edge=max_edge,
                 max_splits=max_edge_splits,
                 max_angle_change=max_angle_change_after_flip,
+                max_iter=_LONGEST_FIRST_PASSES,
+                longest_first=True,
                 return_edges=True,
             )
             vertices, faces, patch_face_mask, unique_edges, inverse = refined
@@ -3629,6 +3633,8 @@ def refine_and_smooth_region(
                 max_edge=max_edge,
                 max_splits=max_edge_splits,
                 max_angle_change=max_angle_change_after_flip,
+                max_iter=_LONGEST_FIRST_PASSES,
+                longest_first=True,
                 return_provenance=True,
             )
         else:
@@ -3639,6 +3645,8 @@ def refine_and_smooth_region(
                 max_edge=max_edge,
                 max_splits=max_edge_splits,
                 max_angle_change=max_angle_change_after_flip,
+                max_iter=_LONGEST_FIRST_PASSES,
+                longest_first=True,
             )
     else:
         raise ValueError(f"unknown refine {refine!r}, expected 'max_edge' or 'density'")
@@ -3697,6 +3705,11 @@ def refine_and_smooth_region(
                 vertices = _solve_region_smooth(vertices, faces, free2, region, edge_weights)
 
     return _with_provenance(vertices, faces, patch_face_mask, provenance)
+
+
+# ``refine_and_smooth_region``'s cap on longest-first splitting passes: a hole's patch took at most
+# 17 to spend 1 000 splits.
+_LONGEST_FIRST_PASSES = 100
 
 
 def _with_provenance(

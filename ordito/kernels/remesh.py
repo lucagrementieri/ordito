@@ -1235,6 +1235,62 @@ def keep_longest_edges(
     out_mask[sorted_edges[i]] = i < remaining
 
 
+@wp.kernel
+def long_edge_lengths(
+    vertices: wp.array[wp.vec3],
+    unique_edges: wp.array2d[wp.int32],
+    long_mask: wp.array[wp.bool],
+    out_lengths: wp.array[wp.float32],
+) -> None:
+    # Each flagged edge's length and zero for the rest, for ``keep_longest_of_faces``.
+    e = wp.int32(wp.tid())
+    length = wp.float32(0.0)
+    if long_mask[e]:
+        length = edge_row_length(vertices, unique_edges[e, 0], unique_edges[e, 1])
+    out_lengths[e] = length
+
+
+@wp.kernel
+def keep_longest_of_faces(
+    region_flags: wp.array[wp.int32],
+    corner_edge: wp.array[wp.int32],
+    unique_edges: wp.array2d[wp.int32],
+    lengths: wp.array[wp.float32],
+    bar: wp.float32,
+    steps_per_octave: wp.float32,
+    out_mask: wp.array[wp.bool],
+) -> None:
+    # A region face clears its long edges but the longest, and that one too where it is no longer
+    # than ``bar``: an edge stays flagged where every region face beside it agrees. A face decides
+    # from the edges alone, so the clears are idempotent and in any order. A hole's triangulation
+    # is a fan of thin triangles with two long sides each, and cutting both in one pass leaves a
+    # third sliver between two.
+    # Lengths of one step (``steps_per_octave``) tie, and a hash of the edge's vertices settles it:
+    # along a fan each length is a little over the last, and only its few peaks would be kept.
+    f = wp.int32(wp.tid())
+    if region_flags[f] == 0:
+        return
+    best = wp.int32(-1)
+    best_step = wp.float32(0.0)
+    best_hash = wp.uint32(0)
+    for k in range(3):
+        e = corner_edge[3 * f + k]
+        if lengths[e] == 0.0:
+            continue
+        step = wp.floor(wp.log2(lengths[e]) * steps_per_octave)
+        hashed = lowbias32(wp.uint32(unique_edges[e, 0]) + lowbias32(wp.uint32(unique_edges[e, 1])))
+        # Rows ascend with their vertices, so the row settles two equal hashes for good.
+        wins = hashed > best_hash or (hashed == best_hash and e > best)
+        if best < 0 or step > best_step or (step == best_step and wins):
+            best = e
+            best_step = step
+            best_hash = hashed
+    for k in range(3):
+        e = corner_edge[3 * f + k]
+        if lengths[e] > 0.0 and (e != best or lengths[best] <= bar):
+            out_mask[e] = False
+
+
 # ---------------------------------------------------------------------------
 # Region-restricted density refinement (Liepa 2003, section 3)
 # ---------------------------------------------------------------------------
