@@ -6415,20 +6415,18 @@
  },
  "benchmarks/test_proximity.py::test_winding_number[sphere_small-ordito-cpu-100000]": {
   "counts": {
-   "launch": 10,
-   "alloc": 8,
+   "launch": 6,
+   "alloc": 4,
    "readback": 1,
-   "scan": 1,
-   "sort": 2
+   "scan": 1
   }
  },
  "benchmarks/test_proximity.py::test_winding_number[sphere_small-ordito-cpu-10000]": {
   "counts": {
-   "launch": 10,
-   "alloc": 8,
+   "launch": 6,
+   "alloc": 4,
    "readback": 1,
-   "scan": 1,
-   "sort": 2
+   "scan": 1
   }
  },
  "benchmarks/test_proximity.py::test_winding_number_serial[sphere_small-ordito-cpu]": {

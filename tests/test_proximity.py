@@ -32,6 +32,7 @@ from ordito import _common, _launch
 from ordito.constants import TOLERANCE_MERGE
 from ordito.kernels import array as kernel_array
 from ordito.kernels import proximity as kernel_proximity
+from ordito.kernels.algorithms import ray_winding as kernel_ray_winding
 from ordito.kernels.predicates import triangle_triangle_distance_sq, triangles_farther_than
 from tests.conversions import (
     mesh_igl,
@@ -2202,7 +2203,7 @@ def test_signed_distance_on_mesh_winding_split_is_the_one_walk_s(
     signed: list[np.ndarray] = []
     for split in (True, False):
         if not split:
-            monkeypatch.setattr(od.proximity, "_WINDING_SPLIT_BELOW_QUERIES", 0)
+            monkeypatch.setattr(od.proximity, "_WINDING_SPLIT_ACCURACY", math.inf)
         signed.append(
             od.proximity.signed_distance_on_mesh(
                 vertices_wp,
@@ -2670,20 +2671,18 @@ def test_signed_distance_grid_equals_sampled_lattice(
     assert field_np.min() < 0.0 < field_np.max()
 
 
-def _force_winding_tree(monkeypatch: pytest.MonkeyPatch, *, enabled: bool) -> None:
-    """Move ``winding_number``'s size gate so every call takes (or skips) the patch hierarchy."""
-    threshold = 0 if enabled else 2**62
+def _force_winding_rays(monkeypatch: pytest.MonkeyPatch, *, enabled: bool) -> None:
+    """Move ``winding_number``'s size gate so every call goes by rays, or by the sum."""
     for name in (
-        "WINDING_TREE_FROM_PAIRS_CUDA",
-        "WINDING_TREE_FROM_QUERIES_CUDA",
-        "WINDING_TREE_FROM_PAIRS_CPU",
-        "WINDING_TREE_FROM_QUERIES_CPU",
+        "_WINDING_RAYS_FROM_QUERIES",
+        "_WINDING_RAYS_FROM_PAIRS_CUDA",
+        "_WINDING_RAYS_FROM_PAIRS_CPU",
     ):
-        monkeypatch.setattr(kernel_proximity, name, threshold)
+        monkeypatch.setattr(od.proximity, name, 0 if enabled else 2**62)
 
 
 @pytest.mark.parametrize("mesh_name", ["sphere_irregular_hollow", "saddle_graded"])
-@pytest.mark.parametrize("path", ["serial", "tiled", "tree"])
+@pytest.mark.parametrize("path", ["serial", "tiled", "rays"])
 @pytest.mark.parity("winding_number", "igl")
 @pytest.mark.parity(
     "winding_number_serial",
@@ -2700,13 +2699,13 @@ def test_winding_number_random(
     """
     Class A: the generalized winding number against ``igl.winding_number``, on all three paths.
 
-    Parametrized over the path so the serial sum, the tiled sum and the patch hierarchy are each
+    Parametrized over the path so the serial sum, the tiled sum and the ray crossings are each
     held to the same reference rather than to each other -- 200 queries spanning inside, outside
     and near-surface. The size gate is moved so each arm takes its own path at this size.
     """
     mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     query_np = _random_queries_np()
-    _force_winding_tree(monkeypatch, enabled=path == "tree")
+    _force_winding_rays(monkeypatch, enabled=path == "rays")
 
     winding_igl = igl.winding_number(*mesh_igl(mesh_tm), query_np)
     query_wp = points_to_warp(query_np, mesh_wp.device)
@@ -2794,100 +2793,159 @@ def _winding_soup(mesh_tm: tm.Trimesh, seed: int) -> tuple[np.ndarray, np.ndarra
     "mesh_name", ["sphere_irregular_hollow", "saddle_graded", "mobius", "boy_surface"]
 )
 @pytest.mark.parametrize("soup", [False, True], ids=["mesh", "soup"])
-def test_winding_number_tree_matches_the_direct_sum(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mesh_name: str, soup: bool
+@pytest.mark.parametrize("wide_faces", [False, True], ids=["cells", "wide"])
+@pytest.mark.parity("winding_number", "igl")
+def test_winding_number_by_rays_matches_igl(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_name: str,
+    soup: bool,
+    wide_faces: bool,
 ) -> None:
     """
-    Ordito against ordito: the patch hierarchy against the serial exact sum, near the surface.
+    Class A: crossings and boundary strips against ``igl.winding_number``, where they are hardest.
 
-    The serial sum carries the oracle (``test_winding_number_random``); this pins the hierarchy to
-    it where the hierarchy has the most to get wrong -- queries a hundredth to a ten-thousandth of
-    the diagonal off the surface, which sit just outside many patches' regions -- on closed, open
-    and non-orientable fixtures, and on a soup of each with flipped, duplicated, degenerate and
-    non-manifold fin faces, whose boundary chains do not cancel. A fan identity applied where it
-    does not hold is off by a whole turn, not by rounding, so the 1e-5 bar separates the two. The
-    result is also bit-identical between two calls: the hierarchy sums in fixed point.
+    Queries a hundredth to a ten-thousandth of the diagonal off the surface, and at the mesh's own
+    vertices, on closed, open and non-orientable fixtures and on a soup of each with flipped,
+    duplicated, degenerate and non-manifold fin faces, whose edges do not cancel (no vertices for
+    the soups, whose fins pass through some). A crossing missed, or a strip dropped, is off by a
+    whole turn or a solid angle, not by rounding. The reference sums the same ``float32`` positions
+    in ``float64``, and the bar is three times the worst error, 5.9e-7; the serial ``float32`` sum
+    is off by 9e-6. ``wide`` lists every face for the launch that shares a face's queries among
+    threads. The result is also bit-identical between two calls.
     """
     mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     device = mesh_wp.device
+    query_np = _near_surface_queries_np(mesh_tm, 600, seed=11)
     if soup:
         vertices_wp, faces_wp = numpy_to_warp(*_winding_soup(mesh_tm, seed=7), device)
     else:
         vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
-    query_wp = points_to_warp(_near_surface_queries_np(mesh_tm, 600, seed=11), device)
-
-    serial_wp = od.proximity.winding_number(vertices_wp, faces_wp, query_wp, tiled=False)
-    _force_winding_tree(monkeypatch, enabled=True)
-    tree_wp = od.proximity.winding_number(vertices_wp, faces_wp, query_wp)
-    again_wp = od.proximity.winding_number(vertices_wp, faces_wp, query_wp)
-
-    serial_np = serial_wp.numpy()
-    assert np.ptp(serial_np) > 0.5  # non-vacuity: both sides of the surface are queried
-    assert np.allclose(tree_wp.numpy(), serial_np, rtol=0.0, atol=1e-5)
-    assert np.array_equal(tree_wp.numpy(), again_wp.numpy())
-
-
-def test_winding_number_tree_fans_from_inside_the_patch_region(
-    device: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Ordito against ordito: the closing fan's apex must lie in the region the query is outside of.
-
-    One planar triangle ``x + y + z = 1`` spanning the unit box, finely subdivided, so the root
-    patch keeps a fan over its 192-edge boundary. Its box is the unit box, but its 14-DOP has the
-    diagonal slab pinned to ``x + y + z = 1``, so a query on the box diagonal at ``x + y + z =
-    1.35`` is inside the box and outside the region. An apex at the box centre (``x + y + z =
-    1.5``) lies outside that region: patch plus fan is then a closed surface enclosing the query,
-    and the answer is off by exactly one turn. The apex the hierarchy uses -- the mean of the
-    patch's corners -- lies on the triangle.
-    """
-    subdivisions = 64
-    rows = [(i, j) for i in range(subdivisions + 1) for j in range(subdivisions + 1 - i)]
-    index = {ij: k for k, ij in enumerate(rows)}
-    barycentric_np = (
-        np.array([(i, j, subdivisions - i - j) for i, j in rows], dtype=np.float64) / subdivisions
-    )
-    faces_np = []
-    for i, j in rows:
-        if i + j < subdivisions:
-            faces_np.append((index[i, j], index[i + 1, j], index[i, j + 1]))
-        if i + j < subdivisions - 1:
-            faces_np.append((index[i + 1, j], index[i + 1, j + 1], index[i, j + 1]))
-    vertices_wp, faces_wp = numpy_to_warp(barycentric_np, np.array(faces_np), device)
-    diagonal_np = np.linspace(0.05, 0.95, 37)[:, None] * np.ones(3)
-    rng = np.random.default_rng(5)
-    query_np = np.vstack([diagonal_np, rng.random((200, 3))])
+        query_np = np.vstack([query_np, mesh_tm.vertices[:200]])
     query_wp = points_to_warp(query_np, device)
 
-    serial_np = od.proximity.winding_number(vertices_wp, faces_wp, query_wp, tiled=False).numpy()
-    _force_winding_tree(monkeypatch, enabled=True)
-    tree_np = od.proximity.winding_number(vertices_wp, faces_wp, query_wp).numpy()
+    _force_winding_rays(monkeypatch, enabled=True)
+    if wide_faces:
+        monkeypatch.setattr(kernel_ray_winding, "WIDE_FACE_CELLS", 0)
+    rays_wp = od.proximity.winding_number(vertices_wp, faces_wp, query_wp)
+    again_wp = od.proximity.winding_number(vertices_wp, faces_wp, query_wp)
 
-    assert len(faces_np) == subdivisions**2
-    assert np.abs(serial_np).max() > 0.1  # non-vacuity: the triangle subtends a real angle
-    assert np.allclose(tree_np, serial_np, rtol=0.0, atol=1e-5)
+    winding_igl = igl.winding_number(
+        vertices_wp.numpy().astype(np.float64),
+        faces_wp.numpy().reshape(-1, 3).astype(np.int64),
+        query_wp.numpy().astype(np.float64),
+    )
+    assert np.ptp(winding_igl) > 0.5  # non-vacuity: both sides of the surface are queried
+    assert np.allclose(rays_wp.numpy(), np.asarray(winding_igl).ravel(), rtol=0.0, atol=2e-6)
+    assert np.array_equal(rays_wp.numpy(), again_wp.numpy())
 
 
-@pytest.mark.parametrize("path", ["tiled", "tree"])
+@pytest.mark.parametrize("faces_kept", ["all", "holes", "holes_flipped"])
+@pytest.mark.parity("winding_number", "igl")
+def test_winding_number_of_queries_in_line_with_the_vertices(
+    device: str, monkeypatch: pytest.MonkeyPatch, faces_kept: str
+) -> None:
+    """
+    Class A: rays through vertices and along edges, on a lattice, against ``igl.winding_number``.
+
+    A box whose sides are grids, and queries on a lattice of the same spacing: every ray runs
+    through a vertex, along the edges of the sides, or both, where a crossing counted by strict or
+    by closed inequalities alone is counted for no face about the vertex or for several. With faces
+    missing and flipped the same rays run through the ends of the boundary's strips, whose angle
+    jumps by a turn there. **Mutation probes, measured:** a tied edge given one side whichever way
+    it runs fails all three cases, and a strip whose end is on the ray given the formula of the
+    others the two open ones.
+    """
+    mesh_tm = tm.creation.box(extents=(2.0, 2.0, 2.0))
+    for _ in range(3):
+        mesh_tm = mesh_tm.subdivide()
+    vertices_np = np.asarray(mesh_tm.vertices)
+    faces_np = np.asarray(mesh_tm.faces)
+    rng = np.random.default_rng(3)
+    if faces_kept != "all":
+        faces_np = faces_np[rng.random(len(faces_np)) < 0.7]
+    if faces_kept == "holes_flipped":
+        flipped = rng.random(len(faces_np)) < 0.3
+        faces_np = np.where(flipped[:, None], faces_np[:, ::-1], faces_np)
+    ticks = np.arange(-1.5, 1.51, 0.25)
+    lattice_np = np.stack(np.meshgrid(ticks, ticks, ticks), axis=-1).reshape(-1, 3)
+    lattice_np = lattice_np[np.abs(lattice_np).max(axis=1) != 1.0]  # off the surface
+
+    _force_winding_rays(monkeypatch, enabled=True)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    query_wp = points_to_warp(lattice_np, device)
+    winding_wp = od.proximity.winding_number(vertices_wp, faces_wp, query_wp)
+    winding_igl = igl.winding_number(vertices_np, faces_np.astype(np.int64), lattice_np)
+    assert np.ptp(winding_igl) > 0.5
+    assert np.allclose(winding_wp.numpy(), np.asarray(winding_igl).ravel(), rtol=0.0, atol=1e-5)
+
+
+def test_winding_number_of_triangles_that_share_no_vertex(
+    sphere_irregular_cap: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: an unwelded mesh has the welded one's numbers, loose ones theirs.
+
+    The unwelded cap's edges cancel by position, so its answers are the welded cap's bit for bit. A
+    tenth of its triangles, which touch nowhere, have more open edges than faces and go to the sum
+    unless the deterministic setting holds; both agree with the serial sum.
+    """
+    mesh_tm, mesh_wp = sphere_irregular_cap
+    device = mesh_wp.device
+    corners_np = np.asarray(mesh_tm.triangles).reshape(-1, 3)
+    loose_np = np.arange(len(corners_np)).reshape(-1, 3)
+    query_wp = points_to_warp(_near_surface_queries_np(mesh_tm, 300, seed=5), device)
+    _force_winding_rays(monkeypatch, enabled=True)
+    welded_np = od.proximity.winding_number(mesh_wp.points, mesh_wp.indices, query_wp).numpy()
+    unwelded_wp = numpy_to_warp(corners_np, loose_np, device)
+    assert np.ptp(welded_np) > 0.5
+    assert np.array_equal(od.proximity.winding_number(*unwelded_wp, query_wp).numpy(), welded_np)
+
+    sparse_wp = numpy_to_warp(corners_np, loose_np[::10], device)
+    serial_np = od.proximity.winding_number(*sparse_wp, query_wp, tiled=False).numpy()
+    for exact in (True, False):
+        with od.deterministic(exact):
+            sparse_np = od.proximity.winding_number(*sparse_wp, query_wp).numpy()
+        assert np.allclose(sparse_np, serial_np, rtol=0.0, atol=1e-5)
+
+
+def test_winding_number_of_queries_that_are_not_finite(
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not a library comparison: NaN at a query that is not finite, and no other answer moved."""
+    mesh_tm, mesh_wp = sphere_irregular
+    query_np = _queries_in_bounds_np(mesh_tm, 300, seed=8).astype(np.float32)
+    _force_winding_rays(monkeypatch, enabled=True)
+    clean_wp = od.proximity.winding_number(
+        mesh_wp.points, mesh_wp.indices, points_to_warp(query_np, mesh_wp.device)
+    )
+    query_np[::4] = [0.0, np.inf, 0.0]
+    query_np[2::4] = np.nan
+    winding_np = od.proximity.winding_number(
+        mesh_wp.points, mesh_wp.indices, points_to_warp(query_np, mesh_wp.device)
+    ).numpy()
+    assert np.ptp(clean_wp.numpy()[1::2]) > 0.5
+    assert np.isnan(winding_np[::2]).all()
+    assert np.array_equal(winding_np[1::2], clean_wp.numpy()[1::2])
+
+
+@pytest.mark.parametrize("path", ["tiled", "rays"])
 def test_winding_number_lane_paths_match_igl_on_the_cpu(
     monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
     """
-    Class A: the two ``launch_tiled`` paths on the CPU device the ``device`` fixture never reaches.
+    Class A: the paths that split work across threads, on the CPU the ``device`` fixture may miss.
 
-    ``wp.launch_tiled`` executes exactly one lane per block on Warp 1.20's CPU backend -- the lane
-    index from ``wp.tid()`` is always 0. The tiled sum used to perform a block-wide ``wp.tile_sum``
-    there, which summed one face per 64-face tile and returned a winding number off by up to 0.99,
-    i.e. a whole turn; it is lane-free now. The patch hierarchy's walk splits each patch's work by
-    ``wp.block_dim()``: one lane on the CPU device, which must then cover every fan edge and face
-    itself, where a lane partition that ignored the block width would sum a fraction of them. The
+    The tiled sum used to perform a block-wide ``wp.tile_sum``, which on the CPU device's one lane
+    a block summed one face per 64-face tile and returned a winding number off by up to 0.99; it is
+    lane-free now. The rays give the CPU no list of wide faces and one slice of the boundary. The
     CUDA paths are held to igl by ``test_winding_number_random``.
     """
     kernel_device = "cpu"
     mesh_tm = tm.creation.icosphere(subdivisions=3)
     mesh_wp = trimesh_to_warp(mesh_tm, kernel_device)
     query_np = _near_surface_queries_np(mesh_tm, 200, seed=43)
-    _force_winding_tree(monkeypatch, enabled=path == "tree")
+    _force_winding_rays(monkeypatch, enabled=path == "rays")
 
     winding_igl = igl.winding_number(*mesh_igl(mesh_tm), query_np)
     query_wp = points_to_warp(query_np, kernel_device)

@@ -145,11 +145,11 @@ def _query_points_ml(bench_case: BenchCase, count: int = _N_QUERIES) -> mm.std_v
 @pytest.mark.parametrize("n_queries", _N_QUERIES_SWEEP)
 def test_winding_number(bench_case: BenchCase, n_queries: int) -> None:
     """
-    Exact winding number: ordito's hierarchy and igl's direct sum agree to float rounding.
+    Exact winding number: ordito's ray crossings and igl's direct sum agree to float rounding.
 
     igl's row is ``O(queries x faces)``; ordito's sums every face directly only while the product
-    is small, and above it walks a patch hierarchy whose per-query cost grows with roughly the
-    square root of the face count, plus a build linear in it. So both sizes are swept -- the mesh
+    is small, and above it is one pass over the faces plus the queries times the boundary edges
+    (``kernels/algorithms/ray_winding``). So both sizes are swept -- the mesh
     by the registry and the query count here -- and the references stop at ``happy_buddha`` (and
     at ``bunny`` for the wide query sweep) while ordito's row runs to ``lucy``.
 
@@ -512,12 +512,10 @@ def test_signed_distance_on_mesh(
     """
     The three sign modes, on the same closest-point query.
 
-    ``"winding"`` walks the BVH accumulating solid angle (Barnes-Hut, ``accuracy=2.0``) instead of
-    casting 5 perturbed parity rays, and needs a ``wp.Mesh`` carrying the per-node solid-angle
-    expansion -- so the ``wp.Mesh`` build inside the timed region differs between the two, which is
-    intentional: it is part of what the mode costs. Both include that build because
-    ``signed_distance_on_mesh`` constructs its own mesh, so there is no way for a caller to hoist
-    it.
+    ``"winding"`` signs by the exact winding number (``winding_number``'s own method) instead of
+    casting 5 perturbed parity rays, and hands the points it leaves near the threshold to Warp's
+    Barnes-Hut walk (``accuracy=2.0``), whose ``wp.Mesh`` carries a per-node solid-angle expansion.
+    Every row includes the build of what it searches, which is part of what the mode costs.
 
     ``"pseudonormal"`` signs by the closest feature's pseudonormal in the query itself, one AABB
     walk over the faces sharing the feature where the closest point is an edge or vertex, so it

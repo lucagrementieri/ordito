@@ -1152,6 +1152,12 @@ the helper or site named before building anything similar.
 - **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
   0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
   bucket. The CPU keeps the sort (2-4x).
+- **Many queries against a mesh along one direction bin the queries, not the faces**
+  (`kernels/algorithms/ray_winding.py`; `winding_number` 0.01-0.35x, the hierarchy it replaced
+  deleted): a grid of about a cell a query, and one pass over the faces looking their cells up, with
+  no tree, no sort and nothing stored a face. An exact quantity over any soup is crossings plus a
+  term a boundary edge, and the boundary is the vertices whose signed edge hashes do not sum to
+  zero, not a pairing.
 - **Comparing two collections up to order needs no sort**: bucket one side and let the other's items
   each claim an equal one there (`kernels/equality.claim_canonical_rows`, `claim_rows`, 0.2-0.8x); two
   labellings compare through a representative a label (`check_representatives`, 0.13x).

@@ -1022,9 +1022,10 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``slot_sources`` is in place: a replacement reads its fan face's source and writes its own.
     ("repair", "emit_degree3_replacement"): frozenset({"cursor", "slot_sources"}),
     ("repair", "emit_straighten_faces"): frozenset({"cursor"}),
-    # The winding tree's merge tickets: each parent's arrival count, cleared by its second arrival,
-    # so the zeroed cursors ``fill_cap_edges`` takes next can be lent for them.
-    ("proximity", "winding_tree_nodes"): frozenset({"tickets"}),
+    # ``offsets`` is in place: each cell's start, moved to its end as its queries take their slots.
+    ("algorithms.ray_winding", "fill_ray_cells"): frozenset({"offsets"}),
+    # ``units`` accumulates in place, unless one thread has a query's whole sum.
+    ("algorithms.ray_winding", "sum_open_strips"): frozenset({"units"}),
     ("grouping", "hash_insert"): frozenset({"slot_counts"}),
     # The deterministic orientation's Boruvka rounds (``face_flip_mask``, ``face_orientation_bits``)
     # carry their forest across launches: ``parents`` is the component forest each round hooks and

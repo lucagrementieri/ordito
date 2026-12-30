@@ -66,8 +66,7 @@ def climb_run_boxes(
     out_uppers: wp.array[wp.vec3],
 ) -> None:
     # Write the box of ``run``, then of every run above it: the last of a node's children to draw
-    # its ticket (``tickets`` is zeroed) takes the box of them all and climbs on, as in
-    # ``winding_tree_nodes``.
+    # its ticket (``tickets`` is zeroed) takes the box of them all and climbs on.
     firsts, counts, top = run_levels(n_items)
     k = run + 0
     lower = run_lower + wp.vec3(0.0)

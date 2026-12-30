@@ -48,6 +48,7 @@ from ordito._common import (
     mesh_lattice_signed_distance,
     offsets_buffer,
     point_tree,
+    read_array,
     read_scalar,
     read_values,
     require_nonempty_mesh,
@@ -58,12 +59,13 @@ from ordito._common import (
     searched_mesh,
     searches_face_runs,
     signed_distance_in_runs,
-    vertices_box,
 )
-from ordito.constants import INT64_MAX, TILE_1D
+from ordito.config import is_deterministic
+from ordito.constants import INT32_MAX, INT64_MAX, TILE_1D
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels import reduce as kernel_reduce
+from ordito.kernels.algorithms import ray_winding as kernel_ray_winding
 
 # Elements per thread for the two *per-query* lane-free reductions here (solid-angle sum, packed
 # support argmax). Unlike a global reduction, these have one accumulator per query, so the query
@@ -78,17 +80,31 @@ ITEMS_PER_QUERY_SLICE = 128
 QUERY_SLICE_FILL_THREADS = 1 << 15
 QUERY_SLICE_MIN = 32
 
+# ``_winding_number_by_rays``: cells across its grid of queries, about one cell a query, and the
+# threads that share the strips of its open edges and its wide faces, no strip slice shorter than
+# the last.
+_RAY_GRID_MIN_CELLS = 8
+_RAY_GRID_MAX_CELLS = 1 << 11
+_RAY_SLICE_THREADS = 1 << 17
+_RAY_STRIPS_PER_SLICE = 64
+
+# Queries, and queries times faces, from which ``winding_number`` goes by rays and not by a sum over
+# the triangles. Level (2026-12-30) at 2.5e7 pairs on 5 000 faces and 1.2e7 from 16 000 to 0.87 M,
+# and at six queries on ``lucy``; on the CPU, whose sum is two orders slower a pair, at 1.5e4 to
+# 6e4 pairs and two or three queries.
+_WINDING_RAYS_FROM_QUERIES = 6
+_WINDING_RAYS_FROM_PAIRS_CUDA = 1 << 24
+_WINDING_RAYS_FROM_PAIRS_CPU = 1 << 15
+
 # On CUDA a winding-signed distance is found as the closest distance and the exact winding number,
-# each on its own tree (``_signed_distance_by_winding``), at the accuracy
-# ``kernels/proximity.WINDING_DOUBT`` was measured at or a finer one, and below this many points,
-# where Warp's one walk finds both (2026-12-29, split / one walk with its build): 0.13-0.9x from 10
-# to 130 000 points on meshes of 80 faces to 28 M, ``lucy`` 0.3x; 1.0-1.4x at 262 000 near points,
-# 1.4-2.3x at a million. Beside a mesh the caller holds only while its faces are fewer than the
-# last: 0.25-1.1x to 164 000 faces (1.4-1.8x at 2 000 near points of a few meshes), but 0.8-2x on
-# ``dragon`` and 1.3-20x on ``lucy``, whose winding tree is then the whole cost.
+# each by its own method (``_signed_distance_by_winding``), at the accuracy
+# ``kernels/proximity.WINDING_DOUBT`` was measured at or a finer one. Against Warp's one walk, which
+# finds both (2026-12-30, split / one walk with its build): 0.08-0.4x at a million points on meshes
+# of 5 000 faces to 28 M. Beside a mesh the caller holds, 0.07-1.0x, but 1.2-2.4x on ``lucy`` below
+# 10 000 near points, where the pass over the faces is most of the call: from a point in so many
+# faces.
 _WINDING_SPLIT_ACCURACY = 2.0
-_WINDING_SPLIT_BELOW_QUERIES = 1 << 18
-_WINDING_SPLIT_BELOW_HELD_FACES = 1 << 18
+_WINDING_SPLIT_HELD_FACES_PER_QUERY = 1 << 13
 
 # Fallback first search radius for
 # [`closest_point_on_edges`][ordito.proximity.closest_point_on_edges], as a fraction of the
@@ -1091,8 +1107,7 @@ def signed_distance_on_mesh(
         )
     if (
         sign_mode == "winding"
-        and m < _WINDING_SPLIT_BELOW_QUERIES
-        and (mesh is None or n_faces < _WINDING_SPLIT_BELOW_HELD_FACES)
+        and (mesh is None or m >= n_faces // _WINDING_SPLIT_HELD_FACES_PER_QUERY)
         and accuracy >= _WINDING_SPLIT_ACCURACY
         and wp.get_device(device).is_cuda
     ):
@@ -1175,7 +1190,7 @@ def _signed_distance_by_winding(  # cuda only
     """
     ``signed_distance_on_mesh(sign_mode="winding")`` with no solid-angle BVH where none is needed.
 
-    The closest distances and the exact winding numbers are found apart, each on its own tree. A
+    The closest distances and the exact winding numbers are found apart. A
     point whose number lies within ``kernels/proximity.WINDING_DOUBT`` of the threshold takes Warp's
     answer.
     """
@@ -1466,16 +1481,15 @@ def winding_number(
     closed, consistently oriented watertight mesh, interior points have
     winding number near ``1`` and exterior points near ``0``.
 
-    The answer is the exact sum, not an approximation of it, on every path; the paths differ only
-    in how much of it they evaluate triangle by triangle and in their float32 rounding. Once the
-    queries times the faces is large, the faces are grouped into a hierarchy of spatially coherent
-    patches, and a patch whose bounding region does not hold the query contributes the solid angle
-    of a fan closing its boundary instead of its triangles: patch and fan together form a closed
-    surface, whose winding number vanishes outside the region, so the fan's solid angle is the
-    patch's exactly (Jacobson, Kavan and Sorkine-Hornung 2013). That holds for any triangle soup --
-    open, non-manifold or inconsistently wound -- and it lets a query visit roughly the square root
-    of the face count rather than every face. That path sums in fixed point, so it returns the same
-    bits on every run.
+    The answer is the exact sum, not an approximation of it. Few queries on a small mesh are summed
+    triangle by triangle. Otherwise the mesh is closed by strips running from its boundary edges
+    to infinity, and the number is found as the signed crossings of one ray, a whole number, plus
+    the solid angles of the strips. The cost is one pass over the faces and the queries times the
+    boundary edges, whatever the mesh: closed, open, non-manifold, inconsistently wound, or with
+    the vertices of its faces never merged. That path returns the same bits on every run.
+
+    A point exactly on the surface is in the jump between two values and may get either; at a mesh
+    vertex the faces that meet there add nothing.
 
     Parameters
     ----------
@@ -1486,14 +1500,13 @@ def winding_number(
     points
         ``(m,)`` query positions in space.
     tiled
-        When ``True`` (default), sum in parallel: through the patch hierarchy above, or, while
-        the queries times the faces is small, with the face list partitioned across threads -- one
-        thread per ``(query, face slice)`` walks a strided slice of
-        [`ITEMS_PER_QUERY_SLICE`][ordito.proximity.ITEMS_PER_QUERY_SLICE] faces and accumulates
-        one ``wp.atomic_add`` per slice, so that sum's order is nondeterministic and the result can
-        differ in the last float32 digits between runs. When ``False``, each query thread loops
-        over all faces serially -- orders of magnitude slower on large meshes, but the fixed
-        left-to-right summation makes it the exact-sum reference.
+        When ``True`` (default), find the numbers as above. The sum over the triangles then takes
+        one thread per ``(query, face slice)``, each walking a strided slice of about
+        [`ITEMS_PER_QUERY_SLICE`][ordito.proximity.ITEMS_PER_QUERY_SLICE] faces and adding it with
+        one ``wp.atomic_add``, so that sum's order is nondeterministic and the result can differ in
+        the last float32 digits between runs. When ``False``, each query thread loops over all
+        faces serially -- orders of magnitude slower on large meshes, but the fixed left-to-right
+        summation makes it the exact-sum reference.
 
     Returns
     -------
@@ -1530,19 +1543,12 @@ def winding_number(
     if n_faces == 0:
         return _launch.zeros(n_queries, dtype=wp.float32, device=device)
     if tiled:
-        # The hierarchy answers from per-device query and pair counts.
-        if wp.get_device(device).is_cuda:
-            from_pairs, from_queries = (
-                kernel_proximity.WINDING_TREE_FROM_PAIRS_CUDA,
-                kernel_proximity.WINDING_TREE_FROM_QUERIES_CUDA,
-            )
-        else:
-            from_pairs, from_queries = (
-                kernel_proximity.WINDING_TREE_FROM_PAIRS_CPU,
-                kernel_proximity.WINDING_TREE_FROM_QUERIES_CPU,
-            )
-        if n_queries >= from_queries and n_queries * n_faces >= from_pairs:
-            return _winding_number_tree(vertices, faces, points)
+        on_cuda = wp.get_device(device).is_cuda
+        from_pairs = _WINDING_RAYS_FROM_PAIRS_CUDA if on_cuda else _WINDING_RAYS_FROM_PAIRS_CPU
+        if n_queries >= _WINDING_RAYS_FROM_QUERIES and n_queries * n_faces >= from_pairs:
+            by_rays = _winding_number_by_rays(vertices, faces, points)
+            if by_rays is not None:
+                return by_rays
 
     out_winding = (
         _launch.zeros(n_queries, dtype=wp.float32, device=device)
@@ -1582,132 +1588,145 @@ def winding_number(
     return out_winding
 
 
-def _winding_number_tree(
+def _winding_number_by_rays(
     vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], points: wp.array[wp.vec3]
-) -> wp.array[wp.float32]:
+) -> wp.array[wp.float32] | None:
     """
-    ``(m,)`` exact winding numbers through the patch hierarchy (``kernels/proximity.py``).
+    ``(m,)`` exact winding numbers by crossings and open edges (``kernels/algorithms/ray_winding``).
 
-    Builds the implicit tree over the faces (corners in Hilbert order, per-node 14-DOP, face range
-    and corner sum, every node in one launch), the boundary of every node that keeps a cap, then
-    walks it with one block per query.
+    ``None`` where a mesh has more open edges than faces, whose sum is the shorter: loose triangles.
     """
-    device = points.device
+    device = wp.get_device(points.device)
+    n_queries = points.size
     n_faces = faces.size // 3
-    leaf_faces = kernel_proximity.WINDING_TREE_LEAF_FACES
-    depth = max(1, math.ceil(math.log2(-(-n_faces // leaf_faces))))
-    n_leaves = 1 << depth
-    n_nodes = 2 * n_leaves
-
-    corners_box = vertices_box(vertices)
-    # The halfedge pairing first: the scratch it frees on return goes back to the memory pool,
-    # where the tables below take it up again. Allocated after it, the tables would grow the pool,
-    # and the readback below, which synchronizes, would hand that scratch back to the driver.
-    mates = od.halfedge.halfedge_mates(faces, vertices.size)
-    # The sort's keys and payload in an allocation of their own, kept past that readback and then
-    # dropped, so the cap buffers sized by it reuse their memory; the build's other tables in one
-    # allocation and the two zeroed edge counters in another, all living as long as this call.
-    keys, order = _launch.carve(wp.int32, [2 * n_faces, 2 * n_faces], device)
-    (rank, count, first, cap_offsets, corners, lower, upper, slab_lower, slab_upper, corner_sum) = (
-        _launch.carve_typed(
-            (
-                (wp.int32, n_faces),
-                (wp.int32, n_nodes),
-                (wp.int32, n_nodes),
-                (wp.int32, n_nodes + 1),
-                (wp.vec3, 3 * n_faces),
-                (wp.vec3, n_nodes),
-                (wp.vec3, n_nodes),
-                (wp.vec4, n_nodes),
-                (wp.vec4, n_nodes),
-                (wp.vec3d, n_nodes),
-            ),
-            device,
-        )
+    cells = min(max(math.isqrt(n_queries), _RAY_GRID_MIN_CELLS), _RAY_GRID_MAX_CELLS)
+    offsets, counts, open_count, hashes, units = _launch.carve_typed(
+        (
+            (wp.int32, cells * cells + 2),
+            (wp.int32, 2),
+            (wp.int32, 1),
+            (wp.int64, vertices.size),
+            (wp.int64, n_queries),
+        ),
+        device,
+        zeroed=True,
     )
-    perimeter, fill = _launch.carve(wp.int32, [n_nodes, n_nodes], device, zeroed=True)
+    cell, queries, wide_faces, edges = _launch.carve_typed(
+        (
+            (wp.int32, n_queries),
+            (wp.vec4, n_queries),
+            (wp.int32, min(n_faces, kernel_ray_winding.WIDE_FACES_MAX)),
+            (wp.vec2i, min(3 * n_faces, kernel_ray_winding.OPEN_EDGES_FIRST)),
+        ),
+        device,
+    )
+    boxes = _launch.full(12, math.inf, dtype=wp.float32, device=device)
     _launch.launch(
-        kernel_proximity.face_curve_keys,
+        kernel_reduce.minmax_vec3_pair_chunked,
+        dim=kernel_reduce.chunks_1d(vertices.size) + kernel_reduce.chunks_1d(n_queries),
+        inputs=[vertices, points, wp.int32(1), boxes],
+        device=device,
+    )
+    _launch.launch(
+        kernel_ray_winding.count_ray_cells,
+        dim=n_queries,
+        inputs=[points, boxes, wp.int32(cells), cell, offsets],
+        device=device,
+    )
+    _launch.array_scan(offsets, out_array=offsets, inclusive=True)
+    _launch.launch(
+        kernel_ray_winding.fill_ray_cells,
+        dim=n_queries,
+        inputs=[points, boxes, cell, offsets, queries],
+        device=device,
+    )
+    # One thread runs the CPU device's launch whatever its shape, so no face is too wide for it.
+    wide_cells = kernel_ray_winding.WIDE_FACE_CELLS if device.is_cuda else INT32_MAX
+    _launch.launch(
+        kernel_ray_winding.cross_faces,
         dim=n_faces,
-        inputs=[vertices, faces, corners_box, keys, order],
-        device=device,
-    )
-    _launch.radix_sort_pairs(keys, order, count=n_faces, end_bit=30)
-    _launch.launch(
-        kernel_proximity.winding_sorted_faces,
-        dim=n_faces,
-        inputs=[vertices, faces, order, corners, rank],
-        device=device,
-    )
-    # Every node in one launch, a thread a leaf climbing by tickets; ``fill`` lends its zeroed
-    # slots as the tickets and gets them back zeroed.
-    nodes = [lower, upper, slab_lower, slab_upper, corner_sum, count, first]
-    _launch.launch(
-        kernel_proximity.winding_tree_nodes,
-        dim=n_leaves,
-        inputs=[corners, wp.int32(leaf_faces), wp.int32(n_leaves), *nodes, fill],
-        device=device,
-    )
-
-    cap_levels = [mates, rank, wp.int32(leaf_faces), wp.int32(depth)]
-    _launch.launch(
-        kernel_proximity.count_cap_edges,
-        dim=3 * n_faces,
-        inputs=[faces, *cap_levels, perimeter],
-        device=device,
-    )
-    _launch.launch(
-        kernel_proximity.cap_edge_counts,
-        dim=n_nodes,
-        inputs=[wp.int32(n_leaves), perimeter, count, cap_offsets],
-        device=device,
-    )
-    # One readback: the cap edges' total sizes their buffers, and only the device knows it.
-    n_cap_edges = scan_count(_launch.view(cap_offsets, 1, cap_offsets.size))
-    del keys, order
-    cap_start, cap_end = _launch.carve(wp.vec3, [max(n_cap_edges, 1), max(n_cap_edges, 1)], device)
-    _launch.launch(
-        kernel_proximity.fill_cap_edges,
-        dim=3 * n_faces,
         inputs=[
             vertices,
             faces,
-            *cap_levels,
-            perimeter,
-            count,
-            cap_offsets,
-            cap_start,
-            cap_end,
-            fill,
+            boxes,
+            wp.int32(cells),
+            offsets,
+            queries,
+            wp.int32(wide_cells),
+            hashes,
+            units,
+            counts,
+            wide_faces,
         ],
         device=device,
     )
-
-    fixed_point_bits = min(
-        kernel_proximity.WINDING_FIXED_POINT_MAX_BITS, 61 - math.ceil(math.log2(n_faces))
-    )
-    out_winding = _launch.empty(points.size, dtype=wp.float32, device=device)
-    _launch.launch_tiled(
-        kernel_proximity.winding_number_tree,
-        dim=[points.size],
-        inputs=[
-            corners,
-            wp.int32(n_leaves),
-            *nodes[:5],
-            count,
-            first,
-            perimeter,
-            cap_offsets,
-            cap_start,
-            cap_end,
-            wp.float32(2.0**fixed_point_bits),
-            wp.float64(1.0 / (2.0**fixed_point_bits * 2.0 * math.pi)),
-            points,
-            out_winding,
-        ],
-        block_dim=kernel_proximity.WINDING_TREE_BLOCK_DIM,
+    _launch.launch(
+        kernel_ray_winding.list_open_edges,
+        dim=n_faces,
+        inputs=[faces, hashes, counts, edges],
         device=device,
     )
+    # Only the device knows how many edges do not cancel at their vertices, which sizes what
+    # follows, and how many faces are too wide.
+    n_edges, n_wide = (int(count) for count in read_array(counts))
+    if n_wide > 0:
+        n_wide = min(n_wide, wide_faces.size)
+        slices = max(1, min(n_queries, _RAY_SLICE_THREADS // n_wide))
+        _launch.launch(
+            kernel_ray_winding.cross_wide_faces,
+            dim=(n_wide, slices),
+            inputs=[vertices, faces, wide_faces, offsets, queries, wp.int32(slices), units],
+            device=device,
+        )
+    out_winding = _launch.empty(n_queries, dtype=wp.float32, device=device)
+    slices = 0
+    if n_edges > 0:
+        if n_edges > edges.size:
+            edges = _launch.empty(n_edges, dtype=wp.vec2i, device=device)
+            _launch.zero_(counts)
+            _launch.launch(
+                kernel_ray_winding.list_open_edges,
+                dim=n_faces,
+                inputs=[faces, hashes, counts, edges],
+                device=device,
+            )
+        edges = _launch.view(edges, 0, n_edges)
+        table = _launch.zeros(1 << (4 * n_edges).bit_length(), dtype=wp.int64, device=device)
+        start, end = _launch.carve(wp.vec3, [n_edges, n_edges], device)
+        _launch.launch(
+            kernel_ray_winding.tally_open_edges,
+            dim=n_edges,
+            inputs=[vertices, edges, table],
+            device=device,
+        )
+        _launch.launch(
+            kernel_ray_winding.keep_open_edges,
+            dim=n_edges,
+            inputs=[vertices, edges, table, open_count, start, end],
+            device=device,
+        )
+        # Most of a mesh's edges listed is a mesh never welded or loose triangles, and only the
+        # count of those that did not cancel tells which.
+        if n_edges > n_faces and not is_deterministic():
+            n_edges = int(read_scalar(open_count))
+            if n_edges > n_faces:
+                return None
+        slices = 1
+        if device.is_cuda:
+            slices = max(1, min(n_edges // _RAY_STRIPS_PER_SLICE, _RAY_SLICE_THREADS // n_queries))
+        _launch.launch(
+            kernel_ray_winding.sum_open_strips,
+            dim=(n_queries, slices),
+            inputs=[start, end, open_count, wp.int32(slices), points, boxes, units, out_winding],
+            device=device,
+        )
+    if slices != 1:
+        _launch.launch(
+            kernel_ray_winding.winding_turns,
+            dim=n_queries,
+            inputs=[units, points, out_winding],
+            device=device,
+        )
     return out_winding
 
 

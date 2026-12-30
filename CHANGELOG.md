@@ -22,6 +22,13 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `proximity.winding_number` takes 0.04-0.35 of the time on a CUDA device and 0.15-0.25 on the CPU, and
+  a hundredth on a 28 M-face mesh with a million points. It counts the crossings of one ray and adds
+  the solid angles of the mesh's boundary, so its results are closer to the exact sum than before,
+  and a closed mesh gives whole numbers. A point exactly on a face gets the value of one side.
+- `proximity.signed_distance_on_mesh(sign_mode="winding")` takes 0.07-0.5 of the time on a CUDA device
+  for 100 000 points and more, and 0.3-0.8 for a few thousand, with the same signs. That now includes
+  calls with more than a quarter million points or a mesh of the caller's.
 - `remesh.quadric_decimate` takes 0.9 of the time on a CUDA device on a 28 M-face mesh, with the same
   results.
 - `remesh.quadric_decimate` with `config.set_deterministic(True)` returns the same mesh on every run on
