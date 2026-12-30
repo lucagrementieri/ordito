@@ -3104,6 +3104,50 @@ return flag != 0
 def append_slot_if(counter: wp.array[wp.int32], index: wp.int32, flag: wp.int32) -> wp.int32: ...
 
 
+# ``append_slot`` for a whole block: the first of ``count`` (0-3) consecutive slots for each thread,
+# with one ``atomicAdd`` a block. **Every thread of the block must call it**, those with nothing to
+# append too: it holds barriers, so a caller decides first and appends in one place. One address
+# takes ~0.7 atomics a ns whatever asks, so a launch of tens of millions of threads that appends
+# from most warps is bound by them (``remesh.intrinsic_delaunay_candidates``). The last block of a
+# launch may be short, its missing threads never started: the first barrier counts the others.
+_APPEND_BLOCK_SLOTS = """
+#if defined(__CUDA_ARCH__)
+static __shared__ int warp_slots[32];
+static __shared__ int base;
+const unsigned below = (1u << (threadIdx.x & 31u)) - 1u;
+const int warp = threadIdx.x >> 5;
+const unsigned ones = __ballot_sync(0xffffffffu, count & 1);
+const unsigned twos = __ballot_sync(0xffffffffu, count & 2);
+if ((threadIdx.x & 31u) == 0u)
+    warp_slots[warp] = __popc(ones) + 2 * __popc(twos);
+const int n_warps = (__syncthreads_count(1) + 31) >> 5;
+if (threadIdx.x == 0u) {
+    int total = 0;
+    for (int w = 0; w < n_warps; ++w) {
+        const int slots = warp_slots[w];
+        warp_slots[w] = total;
+        total += slots;
+    }
+    if (total > 0)
+        base = wp::atomic_add(
+            wp::data_at_byte_offset(counter, wp::byte_offset(counter, index)), total);
+}
+__syncthreads();
+return base + warp_slots[warp] + __popc(ones & below) + 2 * __popc(twos & below);
+#else
+return count > 0
+    ? wp::atomic_add(wp::data_at_byte_offset(counter, wp::byte_offset(counter, index)), count)
+    : 0;
+#endif
+"""
+
+
+@wp.func_native(_APPEND_BLOCK_SLOTS)
+def append_block_slots(
+    counter: wp.array[wp.int32], index: wp.int32, count: wp.int32
+) -> wp.int32: ...
+
+
 @wp.func
 def walk_item(thread: wp.int32, lanes: wp.int32) -> wp.int32:
     # The item a thread of a launch of ``lanes`` threads an item works on, ``-1`` for the idle

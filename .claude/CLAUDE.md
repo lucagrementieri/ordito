@@ -875,7 +875,9 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
 - `wp.tile_sum(wp.tile(x))[0]` is a block-wide barrier (~0.13 µs at 32 lanes, ~0.35 µs at 64-128).
 - A single-address atomic serializes the launch: lane partition, `wp.tile_sum`, one guarded commit per block at `kernel_reduce.blocks_1d(n)`. Do not convert a conditional atomic.
 - A CG round's cost is its block count, not its mat-vec (`CG_CSR_TARGET_BLOCKS = 512`, `CG_TARGET_BLOCKS = 2048` for the `float32` Poisson bands); re-probe at an upgrade.
-- An append-only list whose order decides nothing takes `kernels/array.append_slot`; a read before `atomic_min` (`array.atomic_min_unless_below`) pays only where many threads hit one slot.
+- An append-only list whose order decides nothing takes `kernels/array.append_slot`; where most warps
+  of a launch past a few million threads append, `append_block_slots`, one atomic a block (one
+  address takes ~0.7 atomics a ns: 7.7 of a 9 ms launch); a read before `atomic_min` (`array.atomic_min_unless_below`) pays only where many threads hit one slot.
 - **`float64` runs at 1/64 of the `float32` rate**: put a `float32` filter with a rigorous bound ahead of a latency-bound chain (`predicates.orient3d_filtered_f32`); take constant divisions out of a wide integrand's loop (`reduce.store_folded_sum`); table a long row's `float64` transcendentals across the device first. A ring sum of `float32` terms stays `float32`, taken relative to the ring's own vertex: a `float64` accumulator alone doubled a ring kernel (`kernels/smoothing.equal_area_position`, `ring_push`).
 - A fused term sum's fold width follows its term's latency: a dependent-load term takes a narrower `TermSum` (`tiles_per_block`), a fold over CSR rows `kernels/reduce.spanned_blocks_1d`.
 - A tile kernel whose reduced extent is under one tile loses ~49x; clamp with `reduce.block_chunk`.

@@ -18,6 +18,7 @@ import warp.sparse as wps
 import ordito as od
 import ordito.typing as odt
 from ordito import _common, _launch
+from ordito.kernels import array as kernel_array
 from tests.conversions import bsr_to_dense, points_to_warp, scipy_to_bsr, warp_empty
 
 DType = TypeVar("DType")
@@ -2177,6 +2178,52 @@ def test_search_order_orders_only_scrambled_queries(
     monkeypatch.setattr(_common, "SEARCH_ORDER_ALWAYS_QUERIES_CUDA", 0)
     assert (_common.search_order(helix_wp) is not None) == wp.get_device(device).is_cuda
     assert _common.search_order(helix_wp, always_queries_cuda=1 << 13) is None
+
+
+def _append_by_blocks(
+    counts: wp.array[wp.int32], out_counter: wp.array[wp.int32], out_items: wp.array[wp.int32]
+) -> None:
+    # Each thread appends its index ``counts[i]`` times.
+    i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    slot = kernel_array.append_block_slots(out_counter, 1, counts[i])
+    for k in range(counts[i]):  # pyright: ignore[reportArgumentType]
+        out_items[slot + k] = i  # pyright: ignore[reportIndexIssue]
+
+
+@pytest.mark.parametrize("n", [1, 31, 33, 256, 257, 1000, 4096])
+@pytest.mark.parametrize("wanted", ["none", "mixed", "all"])
+def test_append_block_slots_hands_out_each_slot_once(device: str, n: int, wanted: str) -> None:
+    """
+    Not a library comparison: a list appended to a block at a time holds every item, once a count.
+
+    The widths leave the launch's last block, and that block's last warp, short, whose missing
+    threads must not be waited for nor counted. Mutation probe: summing all eight warps' counts of
+    a short block reads those a former block left and skips slots.
+    """
+    rng = np.random.default_rng(n)
+    counts_np = {
+        "none": np.zeros(n, np.int32),
+        "mixed": rng.integers(0, 4, n, dtype=np.int32),
+        "all": np.full(n, 3, np.int32),
+    }[wanted]
+    total = int(counts_np.sum())
+    kernel = wp.kernel(_append_by_blocks, module="unique")
+    counter = wp.zeros(2, dtype=wp.int32, device=device)
+    items = wp.full(3 * n, -1, dtype=wp.int32, device=device)
+    wp.launch(
+        kernel,
+        dim=n,
+        inputs=[wp.array(counts_np, dtype=wp.int32, device=device)],
+        outputs=[counter, items],
+        device=device,
+    )
+    assert np.array_equal(counter.numpy(), [0, total])
+    items_np = items.numpy()
+    assert np.array_equal(np.sort(items_np[:total]), np.repeat(np.arange(n), counts_np))
+    assert np.all(items_np[total:] == -1)
+    # A thread's slots are consecutive.
+    starts = np.flatnonzero(np.diff(items_np[:total], prepend=-1))
+    assert len(starts) == np.count_nonzero(counts_np)
 
 
 def test_cross_device_inputs_are_rejected() -> None:

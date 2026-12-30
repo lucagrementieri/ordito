@@ -131,7 +131,7 @@ from the one matching its tag — so prose sections do not belong between them.
 - `equality.triangles_allclose` takes a tenth to a half of the time on a CUDA device,
   `equality.points_allclose` an eighth to three fifths and `equality.meshes_allclose` a fifth to six
   tenths; on the CPU a fifth to nine tenths. The answers are unchanged.
-- `remesh.intrinsic_delaunay` takes half to 0.8 of the time on a CUDA device and a twentieth to a
+- `remesh.intrinsic_delaunay` takes 0.35 to 0.8 of the time on a CUDA device and a twentieth to a
   quarter of it on the CPU, in 0.6 of the device memory, with the same triangulation;
   `laplacian.robust_laplacian` gains with it.
 - `equality.faces_equal` takes a fifth to two fifths of the time on a CUDA device and about half on

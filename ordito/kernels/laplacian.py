@@ -6,7 +6,7 @@ from ordito.constants import TILE_1D
 from ordito.kernels.array import (
     KEY_ROW_LIMIT,
     OverloadTable,
-    append_slot_if,
+    append_block_slots,
     claim_row_slot,
     csr_key,
     csr_row_long,
@@ -445,12 +445,13 @@ def list_rounding_faces(
     faces: wp.array[wp.int32], flags: wp.array[wp.int32], out_listed: wp.array[wp.int32]
 ) -> None:
     # The faces touching a flagged row, appended from ``out_listed[1]`` with their count in
-    # ``out_listed[0]`` (zeroed by ``flag_rounding_rows``), one atomic a warp. Their order is the
+    # ``out_listed[0]`` (zeroed by ``flag_rounding_rows``), one atomic a block. Their order is the
     # arrival order, which neither commit of ``add_intrinsic_rounding_rows`` reads: CUDA's
     # arrival-order atomics take any order, the exact group sum is the same in all.
     f = wp.int32(wp.tid())
-    slot = append_slot_if(out_listed, 0, touches_flagged_row(faces, flags, f))
-    if slot >= 0:
+    listed = touches_flagged_row(faces, flags, f) != 0
+    slot = append_block_slots(out_listed, 0, wp.int32(listed))
+    if listed:
         out_listed[slot + 1] = f
 
 

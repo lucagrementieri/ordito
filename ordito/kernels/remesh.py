@@ -31,6 +31,7 @@ from ordito.kernels.array import (
     LOOP_CONDITION,
     LOOP_ROUND,
     OverloadTable,
+    append_block_slots,
     append_slot,
     append_slot_if,
     binary_search_sorted_contains,
@@ -4183,6 +4184,36 @@ def intrinsic_flip_sides(
     )
 
 
+@wp.func
+def intrinsic_flip_length(
+    faces: wp.array[wp.int32], edge_lengths: wp.array2d[wp.float32], h0: wp.int32, h1: wp.int32
+) -> wp.float32:
+    # The length of the diagonal that the edge of the twins ``h0 < h1`` flips to, zero where it is
+    # locally Delaunay already or cannot flip.
+    f0 = h0 // 3
+    f1 = h1 // 3
+    quad, corners = intrinsic_flip_corners(faces, h0, h1)
+    if quad[0] < 0:
+        return wp.float32(0.0)
+    shared = edge_lengths[f0, h0 % 3]
+    sides = intrinsic_flip_sides(edge_lengths, f0, f1, corners)
+    # The Delaunay test: the two angles facing the shared edge sum past a straight angle exactly
+    # when the edge's cotangent weight would go negative.
+    angle0 = law_of_cosines_angle(sides[0], sides[1], shared)
+    angle1 = law_of_cosines_angle(sides[2], sides[3], shared)
+    if angle0 + angle1 <= wp.PI:
+        return wp.float32(0.0)
+    # Unfold both triangles about the shared edge and measure the other diagonal. The wedge angles
+    # at ``a`` add because the two triangles lie on opposite sides of the shared edge.
+    wedge0 = law_of_cosines_angle(shared, sides[0], sides[1])
+    wedge1 = law_of_cosines_angle(shared, sides[2], sides[3])
+    total = wedge0 + wedge1
+    flipped = (
+        sides[0] * sides[0] + sides[2] * sides[2] - (2.0 * sides[0] * sides[2] * wp.cos(total))
+    )
+    return wp.where(flipped <= TOLERANCE_ZERO_CONSTANT, wp.float32(0.0), wp.sqrt(flipped))
+
+
 @wp.kernel
 def intrinsic_delaunay_candidates(
     faces: wp.array[wp.int32],
@@ -4214,51 +4245,42 @@ def intrinsic_delaunay_candidates(
     # passed.
     #
     # ``out_touched`` collects the claimed faces, each once: the thread whose claim finds the table
-    # unclaimed appends it. The flip's two faces are all it claims -- unlike the vertex-pair-keyed
-    # flip loops' shared ``claim_flips``, there is no new-edge hash to also claim, because two flips
-    # creating an edge with the same endpoint labels are no conflict at all (see above). The *other*
-    # four faces a commit touches (each one's twin pointer, not its connectivity) are handled
-    # without a lock, by ``fixup_twin_remap``.
+    # unclaimed appends it, a block's threads together (``append_block_slots``: on a 28 M-face scan
+    # the first round claims 13.4 M, and an atomic a warp was 7.7 of the launch's 9 ms). The flip's
+    # two faces are all it claims -- unlike the vertex-pair-keyed flip loops' shared
+    # ``claim_flips``, there is no new-edge hash to also claim, because two flips creating an edge
+    # with the same endpoint labels are no conflict at all (see above). The *other* four faces a
+    # commit touches (each one's twin pointer, not its connectivity) are handled without a lock, by
+    # ``fixup_twin_remap``.
     side = wp.int32(wp.tid())
     listed = active.shape[0] > 0
     if listed:
         side = active[side // 3] * 3 + side % 3
     other = twin[side]
-    if other < 0 or (not listed and other <= side):
-        return  # boundary, or the mirror of an edge the other side's thread tests
-    h0 = wp.min(side, other)
-    h1 = wp.max(side, other)
-    f0 = h0 // 3
-    f1 = h1 // 3
-    quad, corners = intrinsic_flip_corners(faces, h0, h1)
-    if quad[0] < 0:
-        return
-    shared = edge_lengths[f0, h0 % 3]
-    sides = intrinsic_flip_sides(edge_lengths, f0, f1, corners)
-    # The Delaunay test: the two angles facing the shared edge sum past a straight angle exactly
-    # when the edge's cotangent weight would go negative.
-    angle0 = law_of_cosines_angle(sides[0], sides[1], shared)
-    angle1 = law_of_cosines_angle(sides[2], sides[3], shared)
-    if angle0 + angle1 <= wp.PI:
-        return
-    # Unfold both triangles about the shared edge and measure the other diagonal. The wedge angles
-    # at ``a`` add because the two triangles lie on opposite sides of the shared edge.
-    wedge0 = law_of_cosines_angle(shared, sides[0], sides[1])
-    wedge1 = law_of_cosines_angle(shared, sides[2], sides[3])
-    total = wedge0 + wedge1
-    flipped = (
-        sides[0] * sides[0] + sides[2] * sides[2] - (2.0 * sides[0] * sides[2] * wp.cos(total))
-    )
-    if flipped <= TOLERANCE_ZERO_CONSTANT:
-        return
-    # Handed on rather than formed again by the commit: beside other arithmetic the same expression
-    # rounds differently, which is enough to move later rounds' edges that sit on the bound. Where
-    # both sides of the edge are listed, both threads write the same value.
-    out_new_length[h0] = wp.sqrt(flipped)
-    if wp.atomic_min(out_face_claim, f0, h0) == INT32_MAX_CONSTANT:
-        out_touched[append_slot(out_counts, 0)] = f0
-    if wp.atomic_min(out_face_claim, f1, h0) == INT32_MAX_CONSTANT:
-        out_touched[append_slot(out_counts, 0)] = f1
+    f0 = wp.int32(-1)
+    f1 = wp.int32(-1)
+    # Not a boundary edge, nor the mirror of one the other side's thread tests.
+    if other >= 0 and (listed or other > side):
+        h0 = wp.min(side, other)
+        flipped = intrinsic_flip_length(faces, edge_lengths, h0, wp.max(side, other))
+        if flipped > 0.0:
+            # Handed on rather than formed again by the commit: beside other arithmetic the same
+            # expression rounds differently, which is enough to move later rounds' edges that sit
+            # on the bound. Where both sides of the edge are listed, both threads write the same
+            # value.
+            out_new_length[h0] = flipped
+            f0 = side // 3
+            f1 = other // 3
+            if wp.atomic_min(out_face_claim, f0, h0) != INT32_MAX_CONSTANT:
+                f0 = -1
+            if wp.atomic_min(out_face_claim, f1, h0) != INT32_MAX_CONSTANT:
+                f1 = -1
+    slot = append_block_slots(out_counts, 0, wp.int32(f0 >= 0) + wp.int32(f1 >= 0))
+    if f0 >= 0:
+        out_touched[slot] = f0
+        slot += 1
+    if f1 >= 0:
+        out_touched[slot] = f1
 
 
 @wp.kernel
