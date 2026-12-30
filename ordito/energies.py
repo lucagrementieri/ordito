@@ -595,9 +595,9 @@ def k_harmonic(
     return operator
 
 
-# Rows from which a sandwich is summed a row a thread: below, one launch waits for its longest row
-# about as long as the triplets take to sort (1.05x and 1.25x at 2 562 rows for ``k`` of 2 and 3,
-# 0.87x and 0.80x at 17 689).
+# Rows from which a sandwich, and ``hessian_energy``'s operator, is summed a row a thread: below,
+# one launch waits for its longest row about as long as the triplets take to sort (1.05x and 1.25x
+# at 2 562 rows for ``k`` of 2 and 3, 0.87x and 0.80x at 17 689).
 _SANDWICH_ROWS_FROM = 1 << 12
 
 
@@ -852,10 +852,38 @@ def hessian_energy(
     )
     # The mass lives on as its inverse.
     del mass, corner_mass
-    # The pattern first: one key per pair of an active vertex's star vertices, sorted into the
-    # rows; the values are then formed an entry a thread from the stacked Hessian's 3x3 blocks
-    # (``kernels/energies.hessian_energy_values``), so no triplet is stored.
     n_keys = scan_count_checked(segment_offsets, "the operator")
+    if n_vertices >= _SANDWICH_ROWS_FROM:
+        # Each row summed in one thread, over the stacked Hessian's 3x3 blocks by row.
+        terms = kernel_row_products.HessianTerms()
+        terms.offsets, terms.columns = ring_offsets, ring_columns
+        terms.inv_mass = inverse_mass
+        terms.blocks = _hessian_blocks(
+            vertices,
+            faces,
+            (vf_indices, vf_offsets),
+            inverse_mass,
+            ring_offsets,
+            ring_columns,
+            by_row=True,
+        )
+        operator = summed_rows(
+            kernel_row_products.HESSIAN,
+            kernel_row_products.ROW_SLOTS[1],
+            terms,
+            n_vertices,
+            n_vertices,
+            3 * ring_columns.size,
+            INT32_MAX,
+            device,
+            dtype,
+        )
+        if operator is not None:
+            return operator
+        del terms
+    # The pattern first: one key per pair of an active vertex's star vertices, sorted into the
+    # rows; the values are then formed an entry a thread from the blocks
+    # (``kernels/energies.hessian_energy_values``), so no triplet is stored.
     keys, order = od.array.csr_key_buffers(n_keys, device)
     if n_keys > 0:
         # A thread a key on CUDA, a vertex on the CPU (``kernels/energies.hessian_energy_keys``).
@@ -886,42 +914,9 @@ def hessian_energy(
     del keys, order, key_columns, _starts
     values = _launch.empty(n_entries, dtype=dtype, device=device)
     if n_entries > 0:
-        # The per-face gradients and areas, written whole: one allocation, after the sort.
-        gradient_entries, areas = _launch.carve(
-            wp.float64, (9 * n_faces, n_faces), device, zeroed=False
-        )
-        gradients = gradient_entries.reshape((3 * n_faces, 3)).view(wp.vec3d)
-        _launch.launch(
-            kernel_energies.hessian_face_terms,
-            dim=n_faces,
-            inputs=[
-                vertices,
-                faces,
-                kernel_energies.HESSIAN_FACE_GRADIENTS,
-                gradients,
-                areas,
-                None,
-                None,
-            ],
-            device=device,
-        )
         # An entry ``(i, j)`` pairs the blocks of the vertices both rings hold.
-        blocks = _launch.empty(ring_columns.size, dtype=wp.mat33d, device=device)
-        _launch.launch(
-            kernel_energies.hessian_energy_blocks,
-            dim=ring_columns.size,
-            inputs=[
-                faces,
-                vf_offsets,
-                vf_indices,
-                gradients,
-                areas,
-                inverse_mass,
-                ring_offsets,
-                ring_columns,
-                blocks,
-            ],
-            device=device,
+        blocks = _hessian_blocks(
+            vertices, faces, (vf_indices, vf_offsets), inverse_mass, ring_offsets, ring_columns
         )
         _launch.launch(
             kernel_energies.HESSIAN_ENERGY_VALUES[dtype],
@@ -930,6 +925,64 @@ def hessian_energy(
             device=device,
         )
     return od.array.bsr_from_csr(n_vertices, n_vertices, offsets, columns, values, nnz=n_entries)
+
+
+def _hessian_blocks(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    vertex_faces: tuple[wp.array[wp.int32], wp.array[wp.int32]],
+    inverse_mass: wp.array[wp.float64],
+    ring_offsets: wp.array[wp.int32],
+    ring_columns: wp.array[wp.int32],
+    *,
+    by_row: bool = False,
+) -> wp.array[wp.mat33d]:
+    """
+    Return the stacked Hessian's 3x3 blocks over the closed one-ring pattern.
+
+    Block ``M_kr`` is stored at the pattern's entry ``(k, r)`` if ``by_row``, else at ``(r, k)``.
+    """
+    device = faces.device
+    n_faces = faces.size // 3
+    # The per-face gradients and areas, written whole: one allocation.
+    gradient_entries, areas = _launch.carve(
+        wp.float64, (9 * n_faces, n_faces), device, zeroed=False
+    )
+    gradients = gradient_entries.reshape((3 * n_faces, 3)).view(wp.vec3d)
+    _launch.launch(
+        kernel_energies.hessian_face_terms,
+        dim=n_faces,
+        inputs=[
+            vertices,
+            faces,
+            kernel_energies.HESSIAN_FACE_GRADIENTS,
+            gradients,
+            areas,
+            None,
+            None,
+        ],
+        device=device,
+    )
+    blocks = _launch.empty(ring_columns.size, dtype=wp.mat33d, device=device)
+    vf_indices, vf_offsets = vertex_faces
+    _launch.launch(
+        kernel_energies.hessian_energy_blocks,
+        dim=ring_columns.size,
+        inputs=[
+            faces,
+            vf_offsets,
+            vf_indices,
+            gradients,
+            areas,
+            inverse_mass,
+            ring_offsets,
+            ring_columns,
+            wp.int32(by_row),
+            blocks,
+        ],
+        device=device,
+    )
+    return blocks
 
 
 def curved_hessian_energy(

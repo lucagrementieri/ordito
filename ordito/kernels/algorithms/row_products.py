@@ -30,6 +30,7 @@ from ordito.kernels.reduce import (
     warp_inclusive_sum,
     warp_lane_rank,
     warp_lanes_sum,
+    warp_lowest_lane,
 )
 
 # Distinct columns a thread's row holds, by kernel: an operator's prolongator and the product with
@@ -394,16 +395,38 @@ def gather_rows(
     offsets: wp.array[wp.int32],
     starts: wp.array[wp.int32],
     pool_columns: wp.array[wp.int32],
-    pool_values: wp.array[wp.Float],
+    pool_values: wp.array[Any],
+    n_rows: wp.int32,
+    lanes: wp.int32,
     out_columns: wp.array[wp.int32],
-    out_values: wp.array[wp.Float],
+    out_values: wp.array[Any],
 ) -> None:
-    # Each row's run of the pool, to its place among the rows.
+    # Each row's run of the pool, to its place among the rows. ``lanes`` rows (a warp's; one on the
+    # CPU device) staged by one warp lie side by side in the pool too, but for the listed ones, so
+    # the warp copies a stretch of rows at a time, an entry a lane. A row a thread read each line of
+    # the pool once an entry, evicted in between: 1.3 ms on ``dragon``'s ``hessian_energy`` for 9 M
+    # entries.
     i = wp.int32(wp.tid())
-    at = offsets[i]
-    for k in range(offsets[i + 1] - at):
-        out_columns[at + k] = pool_columns[starts[i] + k]
-        out_values[at + k] = pool_values[starts[i] + k]
+    lane = i % lanes
+    first = i - lane
+    breaks = wp.int32(0)
+    if i < n_rows:
+        breaks = 1
+        if lane > 0 and starts[i] == starts[i - 1] + (offsets[i] - offsets[i - 1]):
+            breaks = 0
+    if lanes > 1:
+        breaks = warp_ballot(_WHOLE_WARP, breaks)
+    while breaks != 0:
+        row = first + warp_lowest_lane(breaks)
+        breaks = breaks & (breaks - 1)
+        last = first + lanes
+        if breaks != 0:
+            last = first + warp_lowest_lane(breaks)
+        at = offsets[row]
+        source = starts[row] - at
+        for e in range(at + lane, offsets[wp.min(last, n_rows)], lanes):
+            out_columns[e] = pool_columns[source + e]
+            out_values[e] = type(out_values[0])(pool_values[source + e])
 
 
 _PRODUCT = ("product", ProductTerms, product_row, product_run, product_term)
@@ -459,6 +482,63 @@ def _sandwich(dtype: Any) -> tuple[Any, RowProductKernels]:
 # column ``i``: both operands are symmetric.
 SANDWICH = {dtype: _sandwich(dtype) for dtype in (wp.float32, wp.float64)}
 
+
+@wp.struct
+class HessianTerms:
+    """
+    The stacked Hessian's 3x3 blocks ``M_kr`` by row ``k``, over the closed one-rings.
+
+    ``kernels/energies.hessian_energy_blocks`` writes them, and ``inv_mass`` weights the rows.
+    """
+
+    offsets: wp.array[wp.int32]
+    columns: wp.array[wp.int32]
+    blocks: wp.array[wp.mat33d]
+    inv_mass: wp.array[wp.float64]
+
+
+@wp.struct
+class HessianFactor:
+    """Row ``k``'s block at the summed row's vertex, and its weight."""
+
+    block: wp.mat33d
+    weight: wp.float64
+
+
+@wp.func
+def hessian_row(terms: HessianTerms, i: wp.int32) -> tuple[wp.int32, wp.int32]:
+    return terms.offsets[i], terms.offsets[i + 1]
+
+
+@wp.func
+def hessian_run(
+    terms: HessianTerms, i: wp.int32, e: wp.int32
+) -> tuple[wp.int32, wp.int32, HessianFactor]:
+    # ``Q_ij = sum_k Minv_k <M_ki, M_kj>``: vertex ``k`` of ``i``'s ring pairs its block at ``i``
+    # with every block of its row. A killed ``k`` (zero inverse mass) emits nothing.
+    k = terms.columns[e]
+    factor = HessianFactor()
+    factor.weight = terms.inv_mass[k]
+    if not (factor.weight > wp.float64(0.0)):
+        return 0, 0, factor
+    begin = terms.offsets[k]
+    end = terms.offsets[k + 1]
+    factor.block = terms.blocks[wp.lower_bound(terms.columns, begin, end, i)]
+    return begin, end, factor
+
+
+@wp.func
+def hessian_term(
+    terms: HessianTerms, q: wp.int32, factor: HessianFactor
+) -> tuple[wp.int32, wp.float64]:
+    return terms.columns[q], factor.weight * wp.ddot(factor.block, terms.blocks[q])
+
+
+# ``energies.hessian_energy``'s operator.
+HESSIAN = _product_kernels(
+    ("hessian", HessianTerms, hessian_row, hessian_run, hessian_term), ROW_SLOTS[1:2], prune=False
+)
+
 GATHER_ROWS: OverloadTable
 
 
@@ -469,8 +549,21 @@ def _register_overloads() -> None:
     GATHER_ROWS = OverloadTable(
         gather_rows,
         {
-            dtype: [i32, i32, i32, wp.array[dtype], i32, wp.array[dtype]]
-            for dtype in (wp.float32, wp.float64)
+            (pooled, stored): [
+                i32,
+                i32,
+                i32,
+                wp.array[pooled],
+                wp.int32,
+                wp.int32,
+                i32,
+                wp.array[stored],
+            ]
+            for pooled, stored in (
+                (wp.float32, wp.float32),
+                (wp.float64, wp.float64),
+                (wp.float64, wp.float32),
+            )
         },
     )
 

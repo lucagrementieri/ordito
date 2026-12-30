@@ -1307,13 +1307,15 @@ def summed_rows(
     pool_slots: int,
     budget: int,
     device: wp.DeviceLike,
+    dtype: Any = None,
 ) -> odt.BsrMatrix[Any] | None:
     """
     Sum each row of a sparse product in the thread that walks it.
 
     ``kernels`` are the product's of ``kernels/algorithms/row_products``, ``slots`` the columns a
     thread holds, ``terms`` the struct they walk, and ``pool_slots`` a guess at the entries of the
-    result: a product of more is formed twice. The entries are the keyed assembly's bit for bit, its
+    result: a product of more is formed twice. The entries are stored as ``dtype`` where that is not
+    the type they are summed in. They are the keyed assembly's bit for bit, its
     arrays exactly sized. ``None`` where the listed rows are the keys': one is too wide for their
     pass, the contributions number more than ``budget``, or ``_wide_rows_pay`` says so.
     """
@@ -1373,12 +1375,14 @@ def summed_rows(
         if nnz <= pool_slots:
             break
         pool_slots = nnz
-    columns, values = _launch.carve_typed(((wp.int32, nnz), (kernels.dtype, nnz)), device)
+    if dtype is None:
+        dtype = kernels.dtype
+    columns, values = _launch.carve_typed(((wp.int32, nnz), (dtype, nnz)), device)
     row_offsets = _launch.view(offsets, 0, n_rows + 1)
     _launch.launch(
-        kernel_row_products.GATHER_ROWS[kernels.dtype],
-        dim=n_rows,
-        inputs=[row_offsets, starts, pool_columns, pool_values],
+        kernel_row_products.GATHER_ROWS[kernels.dtype, dtype],
+        dim=_launch.whole_blocks(n_rows, lanes),
+        inputs=[row_offsets, starts, pool_columns, pool_values, wp.int32(n_rows), wp.int32(lanes)],
         outputs=[columns, values],
         device=device,
     )

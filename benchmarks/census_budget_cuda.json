@@ -5895,13 +5895,13 @@
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_components[hemisphere-ordito-cuda]": {
   "counts": {
-   "launch": 652,
+   "launch": 649,
    "alloc": 76,
-   "memset": 37,
-   "d2h": 14,
+   "memset": 36,
+   "d2h": 13,
    "sync": 2,
-   "scan": 25,
-   "sort": 20
+   "scan": 24,
+   "sort": 21
   }
  },
  "benchmarks/test_parametrization.py::test_arap_parametrization_components[saddle_small-ordito-cuda]": {

@@ -821,21 +821,28 @@ def hessian_energy_blocks(
     inv_mass: wp.array[wp.float64],
     ring_offsets: wp.array[wp.int32],
     ring_columns: wp.array[wp.int32],
+    by_row: wp.int32,
     out_blocks: wp.array[wp.mat33d],
 ) -> None:
     # The stacked Hessian's 3x3 block at row ``k``, column ``r``:
     # ``M_kr = sum_{f ni k, r} A_f g_fk (x) g_fr``, ``g_fc`` corner ``c``'s hat-function gradient
     # in face ``f``, over ``k``'s vertex-face row (a face listed once a corner at ``k``) and every
-    # corner of ``f`` at ``r``. One thread an entry of the closed one-ring pattern (row ``r``,
-    # column ``k``), stored there; a killed ``k`` (zero inverse mass) is never read and not
-    # written. The one-ring's columns are a capacity: a thread past its entries returns.
+    # corner of ``f`` at ``r``. One thread an entry of the closed one-ring pattern, a symmetric one:
+    # stored at row ``k``, column ``r`` if ``by_row`` (for ``row_products.HESSIAN``), else at row
+    # ``r``, column ``k`` (for ``hessian_energy_values``). A killed ``k`` (zero inverse mass) is
+    # never read and not written. The one-ring's columns are a capacity: a thread past its entries
+    # returns.
     p = wp.int32(wp.tid())
     if p >= ring_offsets[ring_offsets.shape[0] - 1]:
         return
     k = ring_columns[p]
-    if not (inv_mass[k] > wp.float64(0.0)):
+    if by_row == 0 and not (inv_mass[k] > wp.float64(0.0)):
         return
     r = offset_owner(ring_offsets, p)
+    if by_row != 0:
+        k, r = r, k
+        if not (inv_mass[k] > wp.float64(0.0)):
+            return
     zero = wp.float64(0.0)
     block = wp.mat33d(zero, zero, zero, zero, zero, zero, zero, zero, zero)
     for a in range(vf_offsets[k], vf_offsets[k + 1]):

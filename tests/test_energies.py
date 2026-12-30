@@ -397,6 +397,29 @@ def test_k_harmonic_identity_mass_and_power_guard(
     assert sparse_allclose(q_f32_wp, q_f64_wp, rtol=1e-6, atol=1e-6 * scale)
 
 
+def _rows_test_mesh(
+    request: pytest.FixtureRequest, mesh_name: str, device: str
+) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
+    """Return a fixture's mesh, or for ``"hub"`` a double cone whose apexes meet 1 500 vertices."""
+    if mesh_name != "hub":
+        _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+        return mesh_wp.points, mesh_wp.indices
+    rim_np = np.arange(1500)
+    next_np = np.roll(rim_np, -1)
+    angles_np = 2 * np.pi * rim_np / rim_np.size
+    vertices_np = np.stack([np.cos(angles_np), np.sin(angles_np), 0 * angles_np], axis=1)
+    return numpy_to_warp(
+        np.concatenate([vertices_np, [[0.0, 0.0, 0.3], [0.0, 0.0, -0.3]]]),
+        np.concatenate(
+            [
+                np.stack([rim_np, next_np, np.full(1500, 1500)], axis=1),
+                np.stack([next_np, rim_np, np.full(1500, 1501)], axis=1),
+            ]
+        ),
+        device,
+    )
+
+
 @pytest.mark.parametrize("dtype", [wp.float32, wp.float64])
 @pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular", "hub"])
 def test_k_harmonic_rows_match_the_triplets(
@@ -414,19 +437,7 @@ def test_k_harmonic_rows_match_the_triplets(
     compared exactly; the third power is symmetric to rounding only. A few masses are zero, whose
     rows must contribute nothing, and the hub's apex row goes back to the triplets.
     """
-    if mesh_name == "hub":
-        # A cone's apex meets every one of its rim's 1 500 vertices.
-        rim_np = np.arange(1500)
-        angles_np = 2 * np.pi * rim_np / rim_np.size
-        vertices_np = np.stack([np.cos(angles_np), np.sin(angles_np), 0 * angles_np], axis=1)
-        vertices_wp, faces_wp = numpy_to_warp(
-            np.concatenate([vertices_np, [[0.0, 0.0, 0.3]]]),
-            np.stack([rim_np, np.roll(rim_np, -1), np.full(rim_np.size, rim_np.size)], axis=1),
-            device,
-        )
-    else:
-        _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
-        vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    vertices_wp, faces_wp = _rows_test_mesh(request, mesh_name, device)
     laplacian = od.laplacian.cotmatrix(vertices_wp, faces_wp, dtype=dtype)
     mass_np = od.laplacian.mass_matrix_entries(vertices_wp, faces_wp, dtype=dtype).numpy()
     mass_np[::97] = 0.0
@@ -454,6 +465,45 @@ def test_k_harmonic_rows_match_the_triplets(
             atol = 8 * np.finfo(rows.dtype).eps * np.abs(triplets.data).max()
             assert np.allclose(rows.data, triplets.data, rtol=0.0, atol=atol)
     assert formed == [mesh_name != "hub"] * 3
+
+
+@pytest.mark.parametrize("dtype", [wp.float32, wp.float64])
+@pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular", "hub"])
+def test_hessian_energy_rows_match_the_keyed_pattern(
+    request: pytest.FixtureRequest,
+    device: str,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_name: str,
+    dtype: type,
+) -> None:
+    """
+    Ordito against ordito: the energy summed a row a thread is the one formed an entry a thread.
+
+    The entry pass carries the oracle (igl's operator, below). Both sum an entry's vertices in one
+    order, so the two agree to rounding, and the operator is symmetric to the last bit. The hubs'
+    rows go back to the keys.
+    """
+    vertices_wp, faces_wp = _rows_test_mesh(request, mesh_name, device)
+    monkeypatch.setattr(od._common, "_wide_rows_pay", lambda *_: True)
+    formed: list[bool] = []
+    by_rows = od.energies.summed_rows
+
+    def recording(*args: Any) -> Any:
+        product = by_rows(*args)
+        formed.append(product is not None)
+        return product
+
+    monkeypatch.setattr(od.energies, "summed_rows", recording)
+    monkeypatch.setattr(od.energies, "_SANDWICH_ROWS_FROM", 0)
+    rows = bsr_to_csr(od.energies.hessian_energy(vertices_wp, faces_wp, dtype))
+    assert formed == [mesh_name != "hub"]
+    monkeypatch.setattr(od.energies, "_SANDWICH_ROWS_FROM", 1 << 30)
+    entries = bsr_to_csr(od.energies.hessian_energy(vertices_wp, faces_wp, dtype))
+    assert np.array_equal(rows.indptr, entries.indptr)
+    assert np.array_equal(rows.indices, entries.indices)
+    atol = 8 * np.finfo(rows.dtype).eps * np.abs(entries.data).max()
+    assert np.allclose(rows.data, entries.data, rtol=0.0, atol=atol)
+    assert np.array_equal(rows.data, rows.T.tocsr().sorted_indices().data)
 
 
 _HESSIAN_ENERGIES = {

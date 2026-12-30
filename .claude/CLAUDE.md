@@ -1116,10 +1116,13 @@ the helper or site named before building anything similar.
   transposition network and stored whole: 0.3x of an insertion, whose every load waits on the last.
 - **A sparse product is summed a row a thread, with no contribution stored** (`_common.summed_rows`,
   `kernels/algorithms/row_products.py`; the multigrid setup 0.3x on `lucy` in a quarter of the memory,
-  `k_harmonic` 0.35-0.85x, 0.35-0.7x on the CPU, bit-identical): columns searched in registers, values in the thread's own memory, rows staged in a
-  pool and gathered. Rows too wide go on a list a warp each takes, or the whole product back to the
-  keys, whichever the counted contributions say. A vector read through a `wp.ref` is copied whole at
-  every read (5x here): keep such a loop in the kernel.
+  `k_harmonic` 0.2-0.85x and `hessian_energy` 0.5-0.8x on both devices): columns searched in
+  registers, values in the thread's own memory, rows staged in a pool and gathered. Rows too wide go
+  on a list a warp each takes, or the whole product back to the keys, whichever the counted
+  contributions say. A vector read through a `wp.ref` is copied whole at every read (5x here): keep
+  such a loop in the kernel.
+- **Rows one warp staged side by side are copied out by the warp, an entry a lane over the whole
+  stretch** (`row_products.gather_rows`, 1.3 -> 0.16 ms for 9 M entries), not a row a lane.
 - **A vertex operator's rows are formed from the vertex's own corners** (`kernels/algorithms/
   corner_rings.py`, `cotmatrix` 0.3-0.8x from 65 k faces in half the memory, bit-identical): list the
   corners by vertex, order their neighbours in registers, count, scan, write columns and values in
