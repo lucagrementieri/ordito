@@ -237,6 +237,10 @@ _MARCH_HOP_THREADS = 1 << 16
 # many rows fits, and ``solve_spd_settled`` asks a larger one's analysis before iterating: past the
 # budget it marches at once (``kernels/linalg.py``'s march section prices it).
 _FACTOR_ROW_BYTES = 8192
+# And bytes a row below every one measured, so that a larger operator is past the budget with no
+# analysis (124 ms on ``lucy``): a tube eight vertices around needs 1.2 KiB a row at 2.2 M rows, one
+# of 128 3.0, spheres of 164 k to 2.6 M vertices 3.7 to 4.7.
+_FACTOR_ROW_BYTES_LEAST = 1024
 
 # Rounds a solve holding a fallback factorization (``solve_spd_columns(factorization=...)``, which
 # every ``min_quad_with_fixed`` solve does) iterates before it stops and factors instead: the rent
@@ -2494,11 +2498,12 @@ class OperatorFactorization:
         Nothing is factored. An operator whose size says it may need more than
         [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET] is measured by its
         analysis alone ([`factorization_nbytes`][ordito.cholesky.factorization_nbytes]) the
-        first time, and the verdict is kept until
+        first time, unless it has so many rows that it needs more whatever its structure, and the
+        verdict is kept until
         [`release`][ordito.linalg.OperatorFactorization.release]; one found too large is
         [`refused`][ordito.linalg.OperatorFactorization.refused] as ``factor`` would have been.
-        [`solve_spd_settled`][ordito.linalg.solve_spd_settled] asks it before iterating, and
-        marches an operator that is.
+        [`solve_spd_settled`][ordito.linalg.solve_spd_settled] asks it before iterating over the
+        whole operator, and marches one that is.
 
         Returns
         -------
@@ -2515,6 +2520,9 @@ class OperatorFactorization:
             width = 2 if blocks else 1
             if not _could_exceed_budget(int(self._matrix.nrow) * width, width):
                 return False
+            if _surely_exceeds_budget(int(self._matrix.nrow) * width):
+                self._fits, self._refused = False, True
+                return True
             scalar = (
                 od.array.scalar_expansion(self._matrix)
                 if blocks
@@ -2635,18 +2643,19 @@ def solve_spd_settled(
     ``factorization`` that already holds one is solved by directly, with no iteration.
 
     An operator too large to factor (over
-    [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET]) is marched instead, with
-    no iteration first: solved a band at a time outward from the right-hand side's support, each
-    band by conjugate gradient with the values already finished as its boundary data and scaled
-    so its front is of order one, keeping the entries it resolves. Each entry matches a direct
-    solve's to about ``1e-6`` of the largest entry around it (a ``wp.mat22d`` operator's through
-    its scalar expansion, so a vector to about that much of itself), at any depth below the peak,
-    and on such an operator the march costs less than the settled iteration, whether that
-    iteration would pass its check or not. Whether the operator is too large is asked of its
-    analysis alone ([`exceeds_budget`][ordito.linalg.OperatorFactorization.exceeds_budget]) when
-    its size says it may be, the verdict kept in ``factorization``; an operator found too large
-    only when its rejected iterate's fallback is refused is marched then. One that is not positive
-    definite returns its settled iterate as it is.
+    [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET]) and not solved by its
+    patches is marched instead, without the settled iteration: solved a band at a time outward from
+    the right-hand side's support, each band by conjugate gradient with the values already finished
+    as its boundary data and scaled so its front is of order one, keeping the entries it resolves.
+    Each entry matches a direct solve's to about ``1e-6`` of the largest entry around it (a
+    ``wp.mat22d`` operator's through its scalar expansion, so a vector to about that much of
+    itself), at any depth below the peak, and on such an operator the march costs less than the
+    settled iteration, whether that iteration would pass its check or not. Whether the operator is
+    too large is asked of its analysis alone
+    ([`exceeds_budget`][ordito.linalg.OperatorFactorization.exceeds_budget]) when its size says it
+    may be, the verdict kept in ``factorization``; an operator found too large only when its
+    rejected iterate's fallback is refused is marched then. One that is not positive definite
+    returns its settled iterate as it is.
 
     Parameters
     ----------
@@ -2770,15 +2779,23 @@ def solve_spd_settled(
     holder = factorization
     if holder is None and _could_exceed_budget(int(scalar.nrow), width):
         holder = OperatorFactorization(matrix)
-    if holder is not None and holder.exceeds_budget():
-        # Past the budget the march costs less than the settled iteration, whether the iterate
-        # would pass its check or not: march at once.
-        rounds = _march_columns(scalar, rhs_flat, solution_flat, n_columns, scalar_rows=width == 1)
-        return _launch.full(1, rounds, dtype=wp.int32, device=rhs.device)
     if holder is not None:
-        relaxed = _relax_in_patches(holder, scalar, rhs_flat, solution_flat, n_columns)
+        # The patches first: an operator they solve needs no analysis of whether its factorization
+        # fits. One that is surely too large is marched as cheaply or cheaper (2026-12-30, the
+        # patches forced: ``icosphere(9)`` 236 ms against 120, ``icosphere(10)`` and ``lucy`` never
+        # settle), and one already found so has failed them.
+        relaxed = None
+        if not holder.refused and not _surely_exceeds_budget(int(scalar.nrow)):
+            relaxed = _relax_in_patches(holder, scalar, rhs_flat, solution_flat, n_columns)
         if relaxed is not None and relaxed > 0:
             return _launch.full(1, relaxed, dtype=wp.int32, device=rhs.device)
+        if holder.exceeds_budget():
+            # Past the budget the march costs less than the settled iteration, whether the iterate
+            # would pass its check or not: march at once.
+            rounds = _march_columns(
+                scalar, rhs_flat, solution_flat, n_columns, scalar_rows=width == 1
+            )
+            return _launch.full(1, rounds, dtype=wp.int32, device=rhs.device)
         if relaxed == 0:
             # Patches this hard to solve are an operator whose settled iterate fails its check:
             # factor it without running one.
@@ -2978,6 +2995,11 @@ def _could_exceed_budget(n_rows: int, width: int) -> bool:
     are each coupled to twice as many.
     """
     return n_rows * width * _FACTOR_ROW_BYTES > od.cholesky.CHOLESKY_MEMORY_BUDGET
+
+
+def _surely_exceeds_budget(n_rows: int) -> bool:
+    """Whether an operator of ``n_rows`` scalar rows needs more than the factorization budget."""
+    return n_rows * _FACTOR_ROW_BYTES_LEAST > od.cholesky.CHOLESKY_MEMORY_BUDGET
 
 
 def _march_columns(
