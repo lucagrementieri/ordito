@@ -3292,11 +3292,11 @@ def test_flip_topology_incremental_state_matches_a_fresh_build(
     Ordito against ordito: the flip loop's maintained topology against a rebuild of its output.
 
     After the first flipping round the loop stops regrouping and keeps its rows, halfedge maps and
-    duplicate-edge set current through each commit. Whatever state it ends in must describe the
+    changed edges current through each commit. Whatever state it ends in must describe the
     faces it ends with exactly as a fresh build of them does: the same rows (as a set -- the
     maintained ones keep their slots rather than ascending key order), each row's halfedges on its
-    own two faces, every halfedge mapped to the row of its edge, and the key set holding exactly
-    the current edges. ``flip_budget=7`` forces the tombstone rebuild mid-loop.
+    own two faces, every halfedge mapped to the row of its edge, and the last sort amended by the
+    changed edges holding exactly the current edges. ``flip_budget=7`` forces the rebuild mid-loop.
     """
     mesh_tm, mesh_wp = sphere_irregular
     device = mesh_wp.device
@@ -3313,14 +3313,14 @@ def test_flip_topology_incremental_state_matches_a_fresh_build(
         topology._flip_budget = flip_budget
     flips = od.remesh._flip_region_faces(vertices, faces, region, None, None, 50, topology)
     assert flips > 200
-    assert topology.incremental
+    assert topology.active_changed_mask >= 0
     halfedge_row = topology.halfedge_row
     row_halfedges = topology.row_halfedges
     assert halfedge_row is not None
     assert row_halfedges is not None
 
     fresh = od.remesh._FlipTopology(faces, n_vertices)
-    fresh.rebuild(incremental=True)
+    fresh.rebuild()
 
     def rows(t: od.remesh._FlipTopology) -> np.ndarray:
         return np.hstack([t.adjacency.numpy(), t.adjacency_edges.numpy(), t.unshared.numpy()])
@@ -3352,16 +3352,26 @@ def test_flip_topology_incremental_state_matches_a_fresh_build(
     assert fresh_halfedge_row is not None
     assert np.array_equal(mapped, fresh_halfedge_row.numpy())
 
-    slots = topology.edge_set.numpy()
-    live = slots[(slots != 0) & (slots != np.uint64(0xFFFFFFFFFFFFFFFF))] - np.uint64(1)
-    assert np.array_equal(np.sort(live), np.unique(fresh.sorted_keys.numpy()))
+    # The last sort's keys as the changed edges amend them: a slot is the key plus one, its top bit
+    # set for an edge that is gone.
+    slots = topology.changed_edges.numpy()
+    slots = slots[slots != 0]
+    absent = np.uint64(1 << 63)
+    gone = (slots & absent) != 0
+    assert 0 < gone.sum() < gone.size
+    changed = (slots & ~absent) - np.uint64(1)
+    assert np.unique(changed).size == changed.size
+    kept = np.setdiff1d(topology.sorted_keys.numpy(), changed[gone])
+    assert np.array_equal(np.union1d(kept, changed[~gone]), np.unique(fresh.sorted_keys.numpy()))
 
 
 @wp.kernel  # pyright: ignore[reportUntypedFunctionDecorator]  # wp.kernel has no return annotation
-def _probe_delone_verdicts(points: wp.array[wp.vec3], out_verdicts: wp.array[wp.int32]) -> None:
+def _probe_delone_verdicts(
+    points: wp.array[wp.vec3], out_verdicts: wp.array[wp.int32], out_convex: wp.array2d[wp.int32]
+) -> None:
     # Quad ``i`` is points ``4 i .. 4 i + 3``; its filtered circumcircle verdict goes to ``4 i``,
     # its ``float64`` one (as ``delone_flip_candidates`` forms it) to ``4 i + 1``, the angle
-    # filter's keep (``1``) to ``4 i + 2`` and the ``float64`` angle verdict to ``4 i + 3``.
+    # test's two to ``4 i + 2`` and ``4 i + 3``, and the convexity test's to ``out_convex``.
     # Warp's stubs type kernel scalars and array elements loosely, hence the per-line ignores.
     i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
     a = wp.int32(4 * i)  # pyright: ignore[reportArgumentType]
@@ -3374,7 +3384,7 @@ def _probe_delone_verdicts(points: wp.array[wp.vec3], out_verdicts: wp.array[wp.
         points[c],  # pyright: ignore[reportArgumentType]
         points[d],  # pyright: ignore[reportArgumentType]
     )
-    angle_keep = kernel_remesh._delone_angle_keep_f32(
+    filtered_angle = kernel_remesh._delone_angle_verdict_f32(
         points[a],  # pyright: ignore[reportArgumentType]
         points[b],  # pyright: ignore[reportArgumentType]
         points[c],  # pyright: ignore[reportArgumentType]
@@ -3407,8 +3417,16 @@ def _probe_delone_verdicts(points: wp.array[wp.vec3], out_verdicts: wp.array[wp.
     )
     out_verdicts[4 * i] = filtered  # pyright: ignore[reportIndexIssue]
     out_verdicts[4 * i + 1] = exact  # pyright: ignore[reportIndexIssue, reportOperatorIssue]
-    out_verdicts[4 * i + 2] = wp.where(angle_keep, 1, 0)  # pyright: ignore[reportIndexIssue, reportOperatorIssue]
+    out_verdicts[4 * i + 2] = filtered_angle  # pyright: ignore[reportIndexIssue, reportOperatorIssue]
     out_verdicts[4 * i + 3] = exact_angle  # pyright: ignore[reportIndexIssue, reportOperatorIssue]
+    out_convex[i, 0] = kernel_remesh._quad_convexity_f32(  # pyright: ignore[reportIndexIssue]
+        points[a],  # pyright: ignore[reportArgumentType]
+        points[b],  # pyright: ignore[reportArgumentType]
+        points[c],  # pyright: ignore[reportArgumentType]
+        points[d],  # pyright: ignore[reportArgumentType]
+    )
+    convex = kernel_predicates.is_unfold_quadrangle_convex(ap, bp, cp, dp)
+    out_convex[i, 1] = wp.where(convex, 1, -1)  # pyright: ignore[reportIndexIssue]
 
 
 def test_delone_float32_filter_never_contradicts_float64(device: str) -> None:
@@ -3464,10 +3482,11 @@ def test_delone_float32_filter_never_contradicts_float64(device: str) -> None:
     quads_np = np.concatenate(shapes + scaled).astype(np.float32)
 
     verdicts = wp.zeros(4 * quads_np.shape[0], dtype=wp.int32, device=device)
+    convex = wp.zeros((quads_np.shape[0], 2), dtype=wp.int32, device=device)
     wp.launch(
         _probe_delone_verdicts,
         dim=quads_np.shape[0],
-        inputs=[wp.array(quads_np.reshape(-1, 3), dtype=wp.vec3, device=device), verdicts],
+        inputs=[wp.array(quads_np.reshape(-1, 3), dtype=wp.vec3, device=device), verdicts, convex],
         device=device,
     )
     verdicts_np = verdicts.numpy().reshape(-1, 4)
@@ -3482,12 +3501,83 @@ def test_delone_float32_filter_never_contradicts_float64(device: str) -> None:
     assert decided[:n].mean() > 0.5
     assert not decided[n : 2 * n].any()
 
-    # The angle test's filter proves only a keep, and every keep it proves is ``float64``'s.
-    angle_kept = verdicts_np[:, 2] == 1
-    assert np.all(verdicts_np[angle_kept, 3] == int(kernel_remesh.DELONE_KEEP))
-    flips = verdicts_np[:, 3] != int(kernel_remesh.DELONE_KEEP)
-    assert flips.any()  # non-vacuity: the hard kinds include flips the filter must leave alone
-    assert angle_kept[:n].mean() > 0.1  # and it decides a share of random quads
+    # The angle test's filter likewise, and a flip it proves needs no convexity test: the quad is
+    # convex. The hard kinds include quads it must leave alone.
+    angle_np, exact_angle_np = verdicts_np[:, 2], verdicts_np[:, 3]
+    angle_decided = angle_np != int(kernel_remesh.DELONE_UNDECIDED)
+    assert np.array_equal(angle_np[angle_decided], exact_angle_np[angle_decided])
+    angle_flips = angle_np == int(kernel_remesh.DELONE_FLIP_UNLESS_TURNED)
+    convex_np = convex.numpy()
+    assert np.all(convex_np[angle_flips, 1] == 1)
+    assert angle_flips[:n].mean() > 0.1
+    assert (angle_np[:n] == int(kernel_remesh.DELONE_KEEP)).mean() > 0.1
+    assert angle_decided[n : 2 * n].mean() < 0.01
+
+    # The convexity filter decides most random quads, both ways.
+    convexity_decided = convex_np[:, 0] != 0
+    assert np.array_equal(convex_np[convexity_decided, 0], convex_np[convexity_decided, 1])
+    assert convexity_decided[:n].mean() > 0.9
+    assert set(np.unique(convex_np[:n, 0]).tolist()) >= {-1, 1}
+
+
+@wp.kernel  # pyright: ignore[reportUntypedFunctionDecorator]  # wp.kernel has no return annotation
+def _probe_planar_signs(points: wp.array[wp.vec2], out_signs: wp.array2d[wp.int32]) -> None:
+    # Quad ``i`` is points ``4 i .. 4 i + 3``.
+    i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    first = wp.int32(4 * i)  # pyright: ignore[reportArgumentType]
+    a = points[first]
+    b = points[first + 1]
+    c = points[first + 2]
+    d = points[first + 3]
+    out_signs[i, 0] = kernel_predicates.orient2d_certified_f32(a, b, c)  # pyright: ignore[reportIndexIssue, reportArgumentType]
+    out_signs[i, 1] = kernel_predicates.incircle_certified_f32(a, b, c, d)  # pyright: ignore[reportIndexIssue, reportArgumentType]
+
+
+def test_planar_float32_filters_never_contradict_float64(device: str) -> None:
+    """
+    Ordito against ordito's formula in NumPy ``float64``: the signs the planar filters certify.
+
+    ``delaunay_triangulation``'s flips take them in place of the ``float64`` tests, so a wrong one
+    is a wrong flip. The points are random, near-collinear and near-cocircular down to ties, on a
+    unit square, far from the origin, and at scales whose products underflow or overflow
+    ``float32``, where the filters must abstain rather than guess.
+    """
+    rng = np.random.default_rng(20261230)
+    n = 20_000
+    angles = rng.uniform(0.0, 2.0 * np.pi, (n, 4))
+    circle = np.stack([np.cos(angles), np.sin(angles)], -1)
+    line = rng.uniform(-1.0, 1.0, (n, 4, 1)) * np.array([1.0, 0.7])
+    shapes = [rng.uniform(-1.0, 1.0, (n, 4, 2)), circle, line]
+    shapes += [shape + rng.normal(scale=1e-6, size=shape.shape) for shape in (circle, line)]
+    shapes += [shape * 1e-3 + 1.0 for shape in shapes[:3]]
+    shapes += [shapes[0] * 1e-12, shapes[0] * 1e12]
+    points_np = np.concatenate(shapes).astype(np.float32)
+
+    signs = wp.zeros((points_np.shape[0], 2), dtype=wp.int32, device=device)
+    wp.launch(
+        _probe_planar_signs,
+        dim=points_np.shape[0],
+        inputs=[wp.array(points_np.reshape(-1, 2), dtype=wp.vec2, device=device), signs],
+        device=device,
+    )
+    a, b, c, d = np.moveaxis(points_np.astype(np.float64), 1, 0)
+
+    def cross(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+        return u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+
+    a_d, b_d, c_d = a - d, b - d, c - d
+    incircle = (
+        (a_d**2).sum(1) * cross(b_d, c_d)
+        + (b_d**2).sum(1) * cross(c_d, a_d)
+        + (c_d**2).sum(1) * cross(a_d, b_d)
+    )
+    for column, exact in ((0, cross(b - a, c - a)), (1, incircle)):
+        certified = signs.numpy()[:, column]
+        decided = certified != 0
+        assert np.array_equal(certified[decided], np.sign(exact[decided]))
+        assert decided[:n].mean() > 0.95
+        assert set(np.unique(certified[:n]).tolist()) >= {-1, 1}
+    assert not signs.numpy()[-2 * n :, 1].any()
 
 
 def test_flip_loop_builds_inside_the_loop_keep_the_result(
@@ -3516,7 +3606,7 @@ def test_flip_loop_builds_inside_the_loop_keep_the_result(
         self._flip_budget = 50
 
     def counted_rebuild(self: Any, *args: Any, **kwargs: Any) -> int:
-        builds.append(int(kwargs.get("incremental", False) and not kwargs.get("read_count", True)))
+        builds.append(int(not kwargs.get("read_count", True)))
         return original_rebuild(self, *args, **kwargs)
 
     monkeypatch.setattr(flip_topology, "__init__", small_budget)

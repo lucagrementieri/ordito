@@ -3357,14 +3357,14 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[rim_short-ordito-cuda-refined]": {
   "counts": {
-   "launch": 118,
+   "launch": 112,
    "alloc": 60,
-   "memset": 30,
+   "memset": 27,
    "d2d": 1,
    "h2d": 1,
-   "d2h": 48,
-   "scan": 17,
-   "sort": 9
+   "d2h": 38,
+   "scan": 15,
+   "sort": 7
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[rim_short-ordito-cuda]": {
@@ -7219,13 +7219,13 @@
  },
  "benchmarks/test_reconstruction.py::test_delaunay_triangulation[ordito-cuda-20000]": {
   "counts": {
-   "launch": 35,
+   "launch": 29,
    "alloc": 13,
-   "memset": 8,
+   "memset": 4,
    "h2d": 1,
    "d2h": 21,
-   "scan": 3,
-   "sort": 4
+   "scan": 1,
+   "sort": 2
   }
  },
  "benchmarks/test_reconstruction.py::test_delaunay_triangulation[ordito-cuda-2000]": {
@@ -7234,7 +7234,7 @@
    "alloc": 13,
    "memset": 4,
    "h2d": 1,
-   "d2h": 19,
+   "d2h": 14,
    "scan": 1,
    "sort": 2
   }

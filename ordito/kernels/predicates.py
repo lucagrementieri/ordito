@@ -1552,6 +1552,46 @@ def orient2d_sign(
     return sign
 
 
+# Shewchuk's ``ccwerrboundA`` and ``iccerrboundA`` in ``float32``, tripled like the others.
+ORIENT2D_FILTER_BOUND_F32 = wp.float32(9.1 * 2.0**-24)
+INCIRCLE_FILTER_BOUND_F32 = wp.float32(30.1 * 2.0**-24)
+
+
+@wp.func
+def orient2d_certified_f32(a: wp.vec2, b: wp.vec2, c: wp.vec2) -> wp.int32:
+    # The sign of ``(b - a) x (c - a)`` where ``float32`` proves it, else ``0``.
+    left = (b[0] - a[0]) * (c[1] - a[1])
+    right = (b[1] - a[1]) * (c[0] - a[0])
+    permanent = wp.abs(left) + wp.abs(right)
+    return _float32_certified(left - right, permanent, ORIENT2D_FILTER_BOUND_F32 * permanent)
+
+
+@wp.func
+def incircle_certified_f32(a: wp.vec2, b: wp.vec2, c: wp.vec2, d: wp.vec2) -> wp.int32:
+    # The sign of the determinant with rows ``(p - d, |p - d|^2)`` for ``p = a, b, c`` -- positive
+    # where ``d`` lies inside the circle through counterclockwise ``a, b, c`` -- where ``float32``
+    # proves it, else ``0``.
+    ad = a - d
+    bd = b - d
+    cd = c - d
+    bc_left = bd[0] * cd[1]
+    bc_right = bd[1] * cd[0]
+    ca_left = cd[0] * ad[1]
+    ca_right = cd[1] * ad[0]
+    ab_left = ad[0] * bd[1]
+    ab_right = ad[1] * bd[0]
+    a_sq = wp.length_sq(ad)
+    b_sq = wp.length_sq(bd)
+    c_sq = wp.length_sq(cd)
+    det = a_sq * (bc_left - bc_right) + b_sq * (ca_left - ca_right) + c_sq * (ab_left - ab_right)
+    permanent = (
+        a_sq * (wp.abs(bc_left) + wp.abs(bc_right))
+        + b_sq * (wp.abs(ca_left) + wp.abs(ca_right))
+        + c_sq * (wp.abs(ab_left) + wp.abs(ab_right))
+    )
+    return _float32_certified(det, permanent, INCIRCLE_FILTER_BOUND_F32 * permanent)
+
+
 # -- exact predicates with symbolic perturbation (Manifold's ``boolean3.cpp``, ``shared.h``) -------
 # Whether a vertex, edge or face of one closed mesh lies beyond one of another, a tie broken by a
 # symbolic perturbation along the vertex and face normals, so that every crossing is decided

@@ -65,12 +65,11 @@ from ordito.kernels.array import (
 )
 from ordito.kernels.edges import edge_row_length, emit_sorted_unique_edge
 from ordito.kernels.grouping import (
-    hash_find,
-    hash_find_or_insert,
+    edge_state,
     hash_slot,
     hash_slot_words3,
-    key_set_remove,
     next_slot,
+    set_edge_state,
     sorted_run_of_length,
 )
 from ordito.kernels.halfedge import halfedge_endpoints, halfedge_next, halfedge_prev, next3
@@ -79,11 +78,13 @@ from ordito.kernels.predicates import (
     delone_metrics,
     dihedral_angle,
     float_inf,
+    incircle_certified_f32,
     is_unfold_quadrangle_convex,
     law_of_cosines_angle,
     linalg_dot,
     mincircle_diameter_sq,
     orient2d,
+    orient2d_certified_f32,
     project_out_normal,
     segment_segment_distance_sq,
     triangle_aspect_ratio,
@@ -149,7 +150,10 @@ COLLAPSE_STATE_SIZE = 4
 FLIP_TOTAL = wp.int32(0)
 FLIP_IDLE = wp.int32(1)
 FLIP_SNAPSHOT = wp.int32(2)
-FLIP_ROUND_STATE_SIZE = 3
+# The rows ``list_delone_flip_rows`` left for ``decide_delone_flip_rows`` this round; the commit
+# that ends the round clears it.
+FLIP_LISTED = wp.int32(3)
+FLIP_ROUND_STATE_SIZE = 4
 
 
 @wp.func
@@ -1644,9 +1648,7 @@ def mark_edge_pair_starts(
     sorted_keys: wp.array[wp.uint64],
     order: wp.array[wp.int32],
     n: wp.int32,
-    edge_set_mask: wp.int32,
     base: wp.uint64,
-    edge_set: wp.array[wp.uint64],
     out_starts: wp.array[wp.int32],
     out_halfedge_row: wp.array[wp.int32],
     out_valence: wp.array[wp.int32],
@@ -1661,11 +1663,9 @@ def mark_edge_pair_starts(
     # that one takes every run whatever its length, because the decimation pass wants all unique
     # edges where a flip pass wants only the manifold-interior ones.
     #
-    # The pass also seeds the flip loop's other two structures: every halfedge starts with no row
-    # (``out_halfedge_row`` given; ``emit_flip_topology`` then writes the interior ones), and on an
-    # incremental build (``edge_set_mask >= 0``) every run -- every undirected edge, whatever its
-    # multiplicity -- goes into the zeroed duplicate-edge set. A non-empty
-    # ``out_valence`` (zeroed by the caller) gets every vertex's degree from the same runs
+    # Every halfedge also starts with no row (``out_halfedge_row`` given; ``emit_flip_topology``
+    # then writes the interior ones). A non-empty ``out_valence`` (zeroed by the caller) gets every
+    # vertex's degree from the same runs
     # (``scatter.add_edge_valence``), which the valence flip objective reads, and a non-empty
     # ``out_boundary_vertex`` (zeroed) both endpoints of every run of exactly one -- a boundary
     # edge, the feature counts' rule (one incident face) read off the sort, by plain stores of one
@@ -1677,11 +1677,8 @@ def mark_edge_pair_starts(
         out_boundary_vertex[hi] = True
     if out_halfedge_row.shape[0] > 0:
         out_halfedge_row[order[i]] = -1
-    if sorted_run_start(sorted_keys, i):
-        if edge_set_mask >= 0:
-            hash_find_or_insert(sorted_keys[i], edge_set, edge_set_mask)
-        if out_valence.shape[0] > 0:
-            add_edge_valence(sorted_keys, i, base, out_valence)
+    if out_valence.shape[0] > 0 and sorted_run_start(sorted_keys, i):
+        add_edge_valence(sorted_keys, i, base, out_valence)
     out_starts[i] = wp.where(sorted_run_of_length(sorted_keys, n, i, 2), wp.int32(1), wp.int32(0))
 
 
@@ -1766,64 +1763,13 @@ def new_diagonal_claim_slot(
 
 
 @wp.func
-def refresh_flip_row(
-    faces: wp.array[wp.int32],
-    row_halfedges: wp.array2d[wp.int32],
-    flip: wp.array[wp.bool],
-    quad: wp.array2d[wp.int32],
-    key_base: wp.uint64,
-    edge_claim_mask: wp.int32,
-    k: wp.int32,
-    rewrite: wp.bool,
-    out_adjacency: wp.array2d[wp.int32],
-    out_adjacency_edges: wp.array2d[wp.int32],
-    out_unshared: wp.array2d[wp.int32],
-    out_face_claim: wp.array[wp.uint64],
-    out_edge_claim: wp.array[wp.uint64],
-) -> None:
-    # Row ``k`` of the flip tables again, when ``rewrite`` says it may have moved
-    # (``flip_row_moved``), from the halfedges ``commit_flips`` kept current: the row
-    # ``emit_flip_topology`` would write after a full regroup, except that each edge keeps the row
-    # it had instead of moving to its new key's rank -- which the flip loop does not depend on,
-    # since ``claim_flips`` ranks candidates by key rather than by row.
-    #
-    # Also re-arms the next round's two claim tables, which this round's commit was the last to
-    # read and the next round's candidates never read: a candidate's row resets the three slots
-    # its claim wrote (``claim_flips_at``: its two faces, read off the row before it is rewritten,
-    # and its new diagonal's slot), which are the only slots the round moved off the unclaimed
-    # key. Filling both tables whole instead wrote 16 bytes a face and 32 a row each round, most
-    # of a refresh on a large mesh with a small region.
-    if k >= row_halfedges.shape[0]:
-        return
-    if flip[k]:
-        out_face_claim[out_adjacency[k, 0]] = UINT64_MAX_CONSTANT
-        out_face_claim[out_adjacency[k, 1]] = UINT64_MAX_CONSTANT
-        out_edge_claim[new_diagonal_claim_slot(quad, key_base, edge_claim_mask, k)] = (
-            UINT64_MAX_CONSTANT
-        )
-    if not rewrite:
-        return
-    write_flip_row(
-        faces,
-        row_halfedges[k, 0],
-        row_halfedges[k, 1],
-        k,
-        out_adjacency,
-        out_adjacency_edges,
-        out_unshared,
-    )
-
-
-@wp.func
-def flip_row_moved(
-    settled: wp.array[wp.int32], row_halfedges: wp.array2d[wp.int32], k: wp.int32
-) -> wp.bool:
+def flip_row_moved(settled: wp.array[wp.int32], k: wp.int32) -> wp.bool:
     # Whether this round's commits may have moved row ``k``: every row a commit moves (each row
     # with a halfedge in the two faces it rewrites) leaves the commit unsettled
     # (``clear_moved_flip_rows``), so a settled row reads what it read. An unsettled row that did
     # not move is rewritten as it was, which is harmless. With no states (empty ``settled``) every
     # row is rewritten.
-    if settled.shape[0] == 0 or k >= row_halfedges.shape[0]:
+    if settled.shape[0] == 0:
         return True
     return settled[k] == 0
 
@@ -1838,14 +1784,28 @@ def refresh_flip_rows(
     key_base: wp.uint64,
     edge_claim_mask: wp.int32,
     settled: wp.array[wp.int32],
+    changed_edges: wp.array[wp.uint64],
+    changed_mask: wp.int32,
     out_adjacency: wp.array2d[wp.int32],
     out_adjacency_edges: wp.array2d[wp.int32],
     out_unshared: wp.array2d[wp.int32],
     out_face_claim: wp.array[wp.uint64],
     out_edge_claim: wp.array[wp.uint64],
 ) -> None:
-    # Every row of an incremental flip round, one thread a row. ``adopt_flip_edge_set`` below is
-    # the same refresh launched over the halfedges, for the round that first builds the key set.
+    # The flip tables after a round, one thread a row: each row that may have moved
+    # (``flip_row_moved``) again, from the halfedges ``commit_flips`` kept current. It is the row
+    # ``emit_flip_topology`` would write after a full regroup, except that each edge keeps the row
+    # it had instead of moving to its new key's rank -- which the flip loop does not depend on,
+    # since ``claim_flips`` ranks candidates by key rather than by row.
+    #
+    # A candidate's row also re-arms the next round's two claim tables, which this round's commit
+    # was the last to read and the next round's candidates never read: it resets the three slots
+    # its claim wrote (``claim_flips_at``: its two faces, read off the row before it is rewritten,
+    # and its new diagonal's slot), which are the only slots the round moved off the unclaimed
+    # key. Filling both tables whole instead wrote 16 bytes a face and 32 a row each round, most
+    # of a refresh on a large mesh with a small region. And where the candidate committed -- its
+    # row's edge is another one now -- it records the edge that went and the edge that came in
+    # ``changed_edges``, for the duplicate-edge guard (``edge_exists``).
     #
     # The refresh is the last launch of a round, so thread 0 also closes it: the rounds go idle if
     # this one committed nothing (``FLIP_IDLE``), and the total is kept for the next one's test.
@@ -1862,68 +1822,32 @@ def refresh_flip_rows(
         idle = total == round_state[FLIP_SNAPSHOT]
         round_state[FLIP_IDLE] = wp.where(idle, wp.int32(1), wp.int32(0))
         round_state[FLIP_SNAPSHOT] = total
-    refresh_flip_row(
+    candidate = flip[k]
+    if candidate:
+        out_face_claim[out_adjacency[k, 0]] = UINT64_MAX_CONSTANT
+        out_face_claim[out_adjacency[k, 1]] = UINT64_MAX_CONSTANT
+        out_edge_claim[new_diagonal_claim_slot(quad, key_base, edge_claim_mask, k)] = (
+            UINT64_MAX_CONSTANT
+        )
+    if not flip_row_moved(settled, k):
+        return
+    old_a = out_adjacency_edges[k, 0]
+    old_b = out_adjacency_edges[k, 1]
+    write_flip_row(
         faces,
-        row_halfedges,
-        flip,
-        quad,
-        key_base,
-        edge_claim_mask,
+        row_halfedges[k, 0],
+        row_halfedges[k, 1],
         k,
-        flip_row_moved(settled, row_halfedges, k),
         out_adjacency,
         out_adjacency_edges,
         out_unshared,
-        out_face_claim,
-        out_edge_claim,
     )
-
-
-@wp.kernel
-def adopt_flip_edge_set(
-    faces: wp.array[wp.int32],
-    halfedge_row: wp.array[wp.int32],
-    row_halfedges: wp.array2d[wp.int32],
-    flip: wp.array[wp.bool],
-    quad: wp.array2d[wp.int32],
-    base: wp.uint64,
-    edge_claim_mask: wp.int32,
-    edge_set_mask: wp.int32,
-    edge_set: wp.array[wp.uint64],
-    out_adjacency: wp.array2d[wp.int32],
-    out_adjacency_edges: wp.array2d[wp.int32],
-    out_unshared: wp.array2d[wp.int32],
-    out_face_claim: wp.array[wp.uint64],
-    out_edge_claim: wp.array[wp.uint64],
-) -> None:
-    # The incremental state after a plain build's first flipping round, without the regroup that
-    # would rebuild it (a key launch, a radix sort, a mark, a scan and an emit): the plain build
-    # already kept the halfedge <-> row maps and the round's commit moved them, so only the
-    # duplicate-edge set is new. One thread per halfedge inserts the current key of every edge
-    # once -- an interior row's from its first halfedge, any other halfedge's (a boundary or
-    # non-manifold edge, ``halfedge_row == -1``) from itself, duplicates merged by the insert --
-    # which is the set ``mark_edge_pair_starts`` seeds from a fresh sort's runs. The same threads
-    # then refresh the rows as ``refresh_flip_rows`` does; there are more halfedges than rows.
-    h = wp.int32(wp.tid())
-    row = halfedge_row[h]
-    if row < 0 or row_halfedges[row, 0] == h:
-        u, v = halfedge_endpoints(faces, h)
-        hash_find_or_insert(pack_edge_key(u, v, base), edge_set, edge_set_mask)
-    refresh_flip_row(
-        faces,
-        row_halfedges,
-        flip,
-        quad,
-        base,
-        edge_claim_mask,
-        h,
-        True,
-        out_adjacency,
-        out_adjacency_edges,
-        out_unshared,
-        out_face_claim,
-        out_edge_claim,
-    )
+    if candidate:
+        new_a = out_adjacency_edges[k, 0]
+        new_b = out_adjacency_edges[k, 1]
+        if new_a != old_a or new_b != old_b:
+            set_edge_state(old_a, old_b, key_base, False, changed_edges, changed_mask)
+            set_edge_state(new_a, new_b, key_base, True, changed_edges, changed_mask)
 
 
 @wp.func
@@ -1946,18 +1870,22 @@ def _resolve_flip_quad(
 
 
 @wp.func
-def edge_key_exists(
+def edge_exists(
     sorted_edge_keys: wp.array[wp.uint64],
-    edge_set: wp.array[wp.uint64],
-    edge_set_mask: wp.int32,
-    key: wp.uint64,
+    changed_edges: wp.array[wp.uint64],
+    changed_mask: wp.int32,
+    key_base: wp.uint64,
+    i: wp.int32,
+    j: wp.int32,
 ) -> wp.bool:
-    # Is ``key`` an edge of the current triangulation? Two spellings of one set, chosen by a
-    # warp-uniform selector: the flip loop's sorted keys while a build's sort is still current
-    # (``edge_set_mask < 0``), its hashed key set once a flip has committed and made the sort stale.
-    if edge_set_mask < 0:
-        return binary_search_sorted_contains(sorted_edge_keys, key)
-    return hash_find(key, edge_set, edge_set_mask) >= 0
+    # Is ``(i, j)`` an edge of the current triangulation? What the flips since the last sort made
+    # of it (``refresh_flip_rows``), else whether that sort holds it. ``changed_mask < 0`` while the
+    # sort is current.
+    if changed_mask >= 0:
+        state = edge_state(i, j, key_base, changed_edges, changed_mask)
+        if state >= 0:
+            return state == 1
+    return binary_search_sorted_contains(sorted_edge_keys, pack_edge_key(i, j, key_base))
 
 
 @wp.func
@@ -2026,8 +1954,8 @@ def _resolve_flip_quad_shape(
 @wp.func
 def admit_flip_quad(
     sorted_edge_keys: wp.array[wp.uint64],
-    edge_set: wp.array[wp.uint64],
-    edge_set_mask: wp.int32,
+    changed_edges: wp.array[wp.uint64],
+    changed_mask: wp.int32,
     key_base: wp.uint64,
     k: wp.int32,
     a: wp.int32,
@@ -2040,7 +1968,7 @@ def admit_flip_quad(
     # diagonal ``b-d`` is not yet an edge, and so the flip may proceed. An admitted quad is written
     # to ``out_quad[k]``, which claim and commit read only for rows whose ``out_flip`` is set. Both
     # tests are pure, so running this one second changes no row's verdict.
-    if edge_key_exists(sorted_edge_keys, edge_set, edge_set_mask, pack_edge_key(b, d, key_base)):
+    if edge_exists(sorted_edge_keys, changed_edges, changed_mask, key_base, b, d):
         return False
     out_quad[k, 0] = a
     out_quad[k, 1] = b
@@ -2176,47 +2104,143 @@ def _delone_verdict_filtered_f32(a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3)
     return DELONE_UNDECIDED
 
 
-# ``_delone_angle_keep_f32``'s margin on a ``float32`` dot product, in units of ``u``: each edge
+# ``_angle_pair_side_f32``'s margin on a ``float32`` dot product, in units of ``u``: each edge
 # difference rounds once (``2 u`` on the products), the three-term dot accumulates ``3 u`` of
 # ``sum |u_i v_i| <= |u| |v|``, so a dot is within ``5 u |u| |v|`` of its value; doubled.
 DELONE_FILTER_ANGLE = wp.float32(10.0)
 
 
 @wp.func
-def _delone_angle_keep_f32(a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3) -> wp.bool:
-    # Whether ``float32`` arithmetic with rigorous bounds proves ``_delone_angle_verdict_d``'s
-    # KEEP: the two faces certainly meet unfolded (``_filtered_not_pocket_f32``, so the verdict
-    # never flips out of a pocket) and the angles ``beta`` at ``b`` and ``delta`` at ``d``,
-    # opposite ``a-c``, certainly sum below pi. With each angle's dot ``p`` and cross length ``q``
-    # (``|u| |v|`` times its cosine and sine), ``p_b q_d + p_d q_b`` is ``|u_b| |v_b| |u_d| |v_d|
-    # sin(beta + delta)``, positive exactly when the sum is below pi. Each ``q`` is a face's
-    # cross product, relative error ``DELONE_FILTER_CROSS u kappa``; each ``p`` is within
-    # ``DELONE_FILTER_ANGLE u |u| |v|``; the products' own roundings are folded into the 1.25.
-    # ``False`` leaves the quad to ``float64``.
+def _angle_pair_side_f32(
+    u1: wp.vec3,
+    v1: wp.vec3,
+    q1: wp.float32,
+    kappa1: wp.float32,
+    u2: wp.vec3,
+    v2: wp.vec3,
+    q2: wp.float32,
+    kappa2: wp.float32,
+    margin: wp.float32,
+) -> wp.int32:
+    # Which side of pi the angles between ``u1, v1`` and between ``u2, v2``, each a triangle's,
+    # certainly sum to in ``float32`` arithmetic with rigorous bounds: ``1`` below it, ``-1`` past
+    # it, each with a sine of over ``margin`` to spare, ``0`` where the bounds do not say. ``q``
+    # and ``kappa`` are the triangles' cross product lengths and conditions
+    # (``_delone_triangle_f32``), within its gate.
+    #
+    # With each angle's dot ``p`` and cross length ``q`` (``|u| |v|`` times its cosine and sine),
+    # ``p1 q2 + p2 q1`` is ``|u1| |v1| |u2| |v2|`` times the sine of the sum, positive exactly when
+    # the sum is below pi. Each ``q`` has relative error ``DELONE_FILTER_CROSS u kappa``; each ``p``
+    # is within ``DELONE_FILTER_ANGLE u |u| |v|``; the products' own roundings are folded into the
+    # 1.25.
+    p1 = wp.dot(u1, v1)
+    p2 = wp.dot(u2, v2)
+    sides1 = wp.length(u1) * wp.length(v1)
+    sides2 = wp.length(u2) * wp.length(v2)
+    total = p1 * q2 + p2 * q1
+    bound = DELONE_FILTER_U * (
+        wp.float32(1.25)
+        * (
+            DELONE_FILTER_ANGLE * (sides1 * q2 + sides2 * q1)
+            + DELONE_FILTER_CROSS * (kappa2 * wp.abs(p1) * q2 + kappa1 * wp.abs(p2) * q1)
+        )
+        + wp.float32(4.0) * wp.abs(total)
+    )
+    bound += margin * sides1 * sides2
+    if total > bound:
+        return wp.int32(1)
+    return wp.where(total < -bound, wp.int32(-1), wp.int32(0))
+
+
+@wp.func
+def _delone_angle_verdict_f32(a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3) -> wp.int32:
+    # ``_delone_angle_verdict_d``'s answer where ``float32`` proves it, ``DELONE_UNDECIDED``
+    # elsewhere: the two faces certainly meet unfolded (``_filtered_not_pocket_f32``, so the verdict
+    # never flips out of a pocket) and the angles at ``b`` and ``d``, opposite ``a-c``, certainly
+    # sum below pi (a keep) or past it (a flip, where the two new faces certainly meet unfolded
+    # too). The margin is ten times ``DELONE_ANGLE_EPS``.
+    #
+    # A proven flip's quad is certainly convex as well (``is_unfold_quadrangle_convex``): unfolded,
+    # its angles at ``a`` and ``c`` make up two pi with those two, so they sum below pi, and each
+    # stays below it by the other, at least about ``1 / kappa``.
     c_abc, _m_abc, _r_abc, k_abc = _delone_triangle_f32(a, b, c)
     c_acd, _m_acd, _r_acd, k_acd = _delone_triangle_f32(a, c, d)
     if wp.max(k_abc, k_acd) > DELONE_FILTER_MAX_KAPPA:
-        return False
+        return DELONE_UNDECIDED
     if not _filtered_not_pocket_f32(c_abc, k_abc, c_acd, k_acd):
-        return False
-    ub = a - b
-    vb = c - b
-    ud = a - d
-    vd = c - d
-    p_b = wp.dot(ub, vb)
-    p_d = wp.dot(ud, vd)
-    q_b = wp.length(c_abc)
-    q_d = wp.length(c_acd)
-    dot_error = DELONE_FILTER_ANGLE * DELONE_FILTER_U
-    q_error_b = DELONE_FILTER_CROSS * DELONE_FILTER_U * k_abc
-    q_error_d = DELONE_FILTER_CROSS * DELONE_FILTER_U * k_acd
-    total = p_b * q_d + p_d * q_b
-    bound = (
-        dot_error * (wp.length(ub) * wp.length(vb) * q_d + wp.length(ud) * wp.length(vd) * q_b)
-        + q_error_d * wp.abs(p_b) * q_d
-        + q_error_b * wp.abs(p_d) * q_b
+        return DELONE_UNDECIDED
+    side = _angle_pair_side_f32(
+        a - b,
+        c - b,
+        wp.length(c_abc),
+        k_abc,
+        a - d,
+        c - d,
+        wp.length(c_acd),
+        k_acd,
+        wp.float32(1.0e-9),
     )
-    return total > wp.float32(1.25) * bound + wp.float32(4.0) * DELONE_FILTER_U * wp.abs(total)
+    if side > 0:
+        return DELONE_KEEP
+    if side == 0:
+        return DELONE_UNDECIDED
+    c_abd, _m_abd, _r_abd, k_abd = _delone_triangle_f32(a, b, d)
+    c_dbc, _m_dbc, _r_dbc, k_dbc = _delone_triangle_f32(d, b, c)
+    if wp.max(k_abd, k_dbc) > DELONE_FILTER_MAX_KAPPA:
+        return DELONE_UNDECIDED
+    if not _filtered_not_pocket_f32(c_abd, k_abd, c_dbc, k_dbc):
+        return DELONE_UNDECIDED
+    return DELONE_FLIP_UNLESS_TURNED
+
+
+@wp.func
+def _quad_convexity_f32(a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3) -> wp.int32:
+    # ``is_unfold_quadrangle_convex``'s ``float64`` answer where ``float32`` proves it: ``1``
+    # convex, ``-1`` not, ``0`` undecided. Unfolded, the quad is convex exactly when its angles at
+    # both ends of the diagonal ``a-c`` are below pi. The margin covers the ``float64`` test's own
+    # error, whose cross product at ``c`` rounds against the quad's size: within the condition gate
+    # a side is at least ``1 / kappa`` of that, so at most about ``3e-8`` of the two sides' product.
+    c_abc, _m_abc, _r_abc, k_abc = _delone_triangle_f32(a, b, c)
+    c_acd, _m_acd, _r_acd, k_acd = _delone_triangle_f32(a, c, d)
+    if wp.max(k_abc, k_acd) > DELONE_FILTER_MAX_KAPPA:
+        return wp.int32(0)
+    q_abc = wp.length(c_abc)
+    q_acd = wp.length(c_acd)
+    margin = wp.float32(1.0e-6)
+    ac = c - a
+    ca = a - c
+    at_a = _angle_pair_side_f32(b - a, ac, q_abc, k_abc, d - a, ac, q_acd, k_acd, margin)
+    at_c = _angle_pair_side_f32(b - c, ca, q_abc, k_abc, d - c, ca, q_acd, k_acd, margin)
+    return wp.min(at_a, at_c)
+
+
+@wp.func
+def flip_quad_is_convex(
+    vertices: wp.array[wp.vec3], a: wp.int32, b: wp.int32, c: wp.int32, d: wp.int32
+) -> wp.bool:
+    # ``is_unfold_quadrangle_convex`` of a flip quad in ``float64``, which runs only where
+    # ``float32`` does not prove the answer.
+    convexity = _quad_convexity_f32(vertices[a], vertices[b], vertices[c], vertices[d])
+    if convexity != 0:
+        return convexity > 0
+    ap, bp, cp, dp = flip_quad_positions_d(vertices, a, b, c, d)
+    return is_unfold_quadrangle_convex(ap, bp, cp, dp)
+
+
+@wp.func
+def _delone_filtered_verdict(
+    vertices: wp.array[wp.vec3],
+    a: wp.int32,
+    b: wp.int32,
+    c: wp.int32,
+    d: wp.int32,
+    criterion: wp.int32,
+) -> wp.int32:
+    # What ``float32`` proves of quad ``(a, b, c, d)``'s verdict under ``criterion``:
+    # ``DELONE_UNDECIDED`` where ``float64`` must decide.
+    if criterion == DELONE_CRITERION_CIRCUMCIRCLE:
+        return _delone_verdict_filtered_f32(vertices[a], vertices[b], vertices[c], vertices[d])
+    return _delone_angle_verdict_f32(vertices[a], vertices[b], vertices[c], vertices[d])
 
 
 @wp.func
@@ -2226,23 +2250,23 @@ def _delone_flip_wanted(
     b: wp.int32,
     c: wp.int32,
     d: wp.int32,
+    filtered: wp.int32,
     max_angle_change: wp.float32,
     max_deviation_sq: wp.float32,
     critical_aspect: wp.float32,
     criterion: wp.int32,
 ) -> wp.bool:
-    # ``delone_flip_candidates``' verdict on the resolved quad ``(a, b, c, d)`` under
-    # ``criterion``. The circumcircle test takes the ``float32`` filter's verdict where it proves
-    # it and ``float64``'s elsewhere -- the same verdict either way; the angle test's filter proves
-    # only a keep (``_delone_angle_keep_f32``). Only the verdict differs between the two: the
-    # gates and the convexity test after it are shared.
-    verdict = DELONE_UNDECIDED
-    if criterion == DELONE_CRITERION_CIRCUMCIRCLE:
-        verdict = _delone_verdict_filtered_f32(vertices[a], vertices[b], vertices[c], vertices[d])
-        if verdict == DELONE_KEEP:
-            return False
-    elif _delone_angle_keep_f32(vertices[a], vertices[b], vertices[c], vertices[d]):
-        return False
+    # The verdict on the resolved quad ``(a, b, c, d)`` under ``criterion``, given what
+    # ``_delone_filtered_verdict`` proved of it, which is not a keep: ``float64`` decides what it
+    # left undecided -- the same verdict either way. Only the verdict differs between the two
+    # criteria: the gates and the convexity test after it are shared, and a flip the angle filter
+    # proved has passed the last already.
+    verdict = filtered
+    ungated = max_deviation_sq >= F32_LARGE and wp.float64(max_angle_change) >= (
+        NO_ANGLE_CHANGE_LIMIT
+    )
+    if ungated and criterion == DELONE_CRITERION_ANGLE and filtered == DELONE_FLIP_UNLESS_TURNED:
+        return True
     ap, bp, cp, dp = flip_quad_positions_d(vertices, a, b, c, d)
     n_abc = triangle_normal(ap, bp, cp)
     n_acd = triangle_normal(ap, cp, dp)
@@ -2319,8 +2343,8 @@ def scatter_ring_faces(
     write_corner_triple(out_faces, index[i], a, b, c)
 
 
-@wp.kernel
-def delone_flip_candidates(
+@wp.func
+def _open_delone_row(
     round_state: wp.array[wp.int32],
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -2328,27 +2352,25 @@ def delone_flip_candidates(
     adjacency_edges: wp.array2d[wp.int32],
     unshared: wp.array2d[wp.int32],
     region_flags: wp.array[wp.int32],
-    sorted_edge_keys: wp.array[wp.uint64],
-    edge_set: wp.array[wp.uint64],
-    edge_set_mask: wp.int32,
-    key_base: wp.uint64,
-    max_angle_change: wp.float32,
-    max_deviation_sq: wp.float32,
-    critical_aspect: wp.float32,
     criterion: wp.int32,
     carried_flags: wp.array[wp.int32],
+    k: wp.int32,
     settled: wp.array[wp.int32],
     out_flip: wp.array[wp.bool],
-    out_quad: wp.array2d[wp.int32],
-) -> None:
+) -> tuple[wp.vec4i, wp.int32]:
+    # The part of row ``k``'s Delone test that needs no ``float64``: the row's quad
+    # ``(a, b, c, d)`` and its filtered verdict where ``_decide_delone_row`` must decide, ``a < 0``
+    # where the row is settled, cannot flip or certainly keeps its diagonal, its state and
+    # ``out_flip`` then written.
+    #
     # ``carried_flags`` is the region flags as the split before this loop left them, read below;
     # ``None`` (empty) for a loop no such split precedes.
-    k = wp.int32(wp.tid())
+    closed = wp.vec4i(-1, -1, -1, -1)
     if flip_round_idle(round_state):
-        return
+        return closed, DELONE_KEEP
     out_flip[k] = wp.bool(False)
     if flip_row_settled(round_state, settled, k):
-        return
+        return closed, DELONE_KEEP
     # Row ``k``'s verdict was settled before this flip loop began when, in its first round (a zero
     # flip total), both its faces carry ``REGION_FLIP_SETTLED`` in ``carried_flags``. Such a face is
     # one the split before this loop left unchanged, every row of which was a final "no" when the
@@ -2359,22 +2381,252 @@ def delone_flip_candidates(
             carried_flags[adjacency[k, 1]] & REGION_FLIP_SETTLED
         ) != 0:
             settle_flip_row(round_state, settled, wp.bool(False), k)
-            return
+            return closed, DELONE_KEEP
     a, b, c, d = _resolve_flip_quad_in_region(
         faces, adjacency, adjacency_edges, unshared, region_flags, k
     )
-    wanted = wp.bool(False)
-    admitted = wp.bool(False)
+    filtered = DELONE_KEEP
     if a >= 0:
-        wanted = _delone_flip_wanted(
-            vertices, a, b, c, d, max_angle_change, max_deviation_sq, critical_aspect, criterion
+        filtered = _delone_filtered_verdict(vertices, a, b, c, d, criterion)
+    if filtered == DELONE_KEEP:
+        settle_flip_row(round_state, settled, wp.bool(False), k)
+        return closed, DELONE_KEEP
+    return wp.vec4i(a, b, c, d), filtered
+
+
+@wp.func
+def _decide_delone_row(
+    round_state: wp.array[wp.int32],
+    vertices: wp.array[wp.vec3],
+    sorted_edge_keys: wp.array[wp.uint64],
+    changed_edges: wp.array[wp.uint64],
+    changed_mask: wp.int32,
+    key_base: wp.uint64,
+    max_angle_change: wp.float32,
+    max_deviation_sq: wp.float32,
+    critical_aspect: wp.float32,
+    criterion: wp.int32,
+    k: wp.int32,
+    quad: wp.vec4i,
+    filtered: wp.int32,
+    settled: wp.array[wp.int32],
+    out_flip: wp.array[wp.bool],
+    out_quad: wp.array2d[wp.int32],
+):
+    # Finish the row ``_open_delone_row`` left open, in ``float64``.
+    a = quad[0]
+    b = quad[1]
+    c = quad[2]
+    d = quad[3]
+    wanted = _delone_flip_wanted(
+        vertices,
+        a,
+        b,
+        c,
+        d,
+        filtered,
+        max_angle_change,
+        max_deviation_sq,
+        critical_aspect,
+        criterion,
+    )
+    if wanted:
+        out_flip[k] = admit_flip_quad(
+            sorted_edge_keys, changed_edges, changed_mask, key_base, k, a, b, c, d, out_quad
         )
-        if wanted:
-            admitted = admit_flip_quad(
-                sorted_edge_keys, edge_set, edge_set_mask, key_base, k, a, b, c, d, out_quad
-            )
-    out_flip[k] = admitted
     settle_flip_row(round_state, settled, wanted, k)
+
+
+@wp.kernel
+def delone_flip_candidates(
+    round_state: wp.array[wp.int32],
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    adjacency: wp.array2d[wp.int32],
+    adjacency_edges: wp.array2d[wp.int32],
+    unshared: wp.array2d[wp.int32],
+    region_flags: wp.array[wp.int32],
+    sorted_edge_keys: wp.array[wp.uint64],
+    changed_edges: wp.array[wp.uint64],
+    changed_mask: wp.int32,
+    key_base: wp.uint64,
+    max_angle_change: wp.float32,
+    max_deviation_sq: wp.float32,
+    critical_aspect: wp.float32,
+    criterion: wp.int32,
+    carried_flags: wp.array[wp.int32],
+    settled: wp.array[wp.int32],
+    out_flip: wp.array[wp.bool],
+    out_quad: wp.array2d[wp.int32],
+) -> None:
+    # A row a thread, decided in place: the CPU's form, and the small loops' on CUDA.
+    # ``list_delone_flip_rows`` and ``decide_delone_flip_rows`` do the same in two launches.
+    k = wp.int32(wp.tid())
+    quad, filtered = _open_delone_row(
+        round_state,
+        vertices,
+        faces,
+        adjacency,
+        adjacency_edges,
+        unshared,
+        region_flags,
+        criterion,
+        carried_flags,
+        k,
+        settled,
+        out_flip,
+    )
+    if quad[0] >= 0:
+        _decide_delone_row(
+            round_state,
+            vertices,
+            sorted_edge_keys,
+            changed_edges,
+            changed_mask,
+            key_base,
+            max_angle_change,
+            max_deviation_sq,
+            critical_aspect,
+            criterion,
+            k,
+            quad,
+            filtered,
+            settled,
+            out_flip,
+            out_quad,
+        )
+
+
+@wp.kernel
+def list_delone_flip_rows(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    adjacency: wp.array2d[wp.int32],
+    adjacency_edges: wp.array2d[wp.int32],
+    unshared: wp.array2d[wp.int32],
+    region_flags: wp.array[wp.int32],
+    criterion: wp.int32,
+    carried_flags: wp.array[wp.int32],
+    round_state: wp.array[wp.int32],
+    settled: wp.array[wp.int32],
+    out_flip: wp.array[wp.bool],
+    out_listed: wp.array[wp.int32],
+) -> None:
+    # ``delone_flip_candidates``' ``float32`` part, the rows it leaves open listed for
+    # ``decide_delone_flip_rows``. A warp takes as long over one such row as over 32, and they are
+    # few but everywhere: 17 % of the rows and 96 % of the warps in a scan's first round, 2-5 % and
+    # 50-77 % in its second.
+    k = wp.int32(wp.tid())
+    quad, _filtered = _open_delone_row(
+        round_state,
+        vertices,
+        faces,
+        adjacency,
+        adjacency_edges,
+        unshared,
+        region_flags,
+        criterion,
+        carried_flags,
+        k,
+        settled,
+        out_flip,
+    )
+    is_open = wp.where(quad[0] >= 0, wp.int32(1), wp.int32(0))
+    slot = append_block_slots(round_state, FLIP_LISTED, is_open)
+    if is_open != 0:
+        out_listed[slot] = k
+
+
+@wp.kernel
+def decide_delone_flip_rows(
+    round_state: wp.array[wp.int32],
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    adjacency: wp.array2d[wp.int32],
+    adjacency_edges: wp.array2d[wp.int32],
+    unshared: wp.array2d[wp.int32],
+    sorted_edge_keys: wp.array[wp.uint64],
+    changed_edges: wp.array[wp.uint64],
+    changed_mask: wp.int32,
+    key_base: wp.uint64,
+    max_angle_change: wp.float32,
+    max_deviation_sq: wp.float32,
+    critical_aspect: wp.float32,
+    criterion: wp.int32,
+    listed: wp.array[wp.int32],
+    settled: wp.array[wp.int32],
+    out_flip: wp.array[wp.bool],
+    out_quad: wp.array2d[wp.int32],
+) -> None:
+    # The rows ``list_delone_flip_rows`` listed, a thread each; launched over every row, since the
+    # count stays on the device. What the listing formed of a row is formed again here: a few
+    # ``float32`` operations beside the ``float64`` that decides it.
+    i = wp.int32(wp.tid())
+    if i >= round_state[FLIP_LISTED]:
+        return
+    k = listed[i]
+    a, b, c, d = _resolve_flip_quad_shape(faces, adjacency_edges, unshared, k, adjacency[k, 0])
+    _decide_delone_row(
+        round_state,
+        vertices,
+        sorted_edge_keys,
+        changed_edges,
+        changed_mask,
+        key_base,
+        max_angle_change,
+        max_deviation_sq,
+        critical_aspect,
+        criterion,
+        k,
+        wp.vec4i(a, b, c, d),
+        _delone_filtered_verdict(vertices, a, b, c, d, criterion),
+        settled,
+        out_flip,
+        out_quad,
+    )
+
+
+@wp.func
+def _incircle_flip_wanted(
+    points: wp.array[wp.vec2], a: wp.int32, b: wp.int32, c: wp.int32, d: wp.int32
+) -> wp.bool:
+    # ``incircle_flip_candidates``' verdict on the resolved quad: the ``float64`` one, which runs
+    # only where ``float32`` does not prove it. Post-flip triangles (a, b, d) and (d, b, c) must
+    # both be positively oriented (convex quad); then, f0 = (a, c, d) being CCW, flip iff the
+    # opposite apex b lies inside its circumcircle: the incircle determinant is positive.
+    pa = points[a]
+    pb = points[b]
+    pc = points[c]
+    pd = points[d]
+    turn_a = orient2d_certified_f32(pa, pb, pd)
+    turn_c = orient2d_certified_f32(pd, pb, pc)
+    if turn_a < 0 or turn_c < 0:
+        return False
+    inside = incircle_certified_f32(pa, pc, pd, pb)
+    if inside < 0:
+        return False
+    if turn_a > 0 and turn_c > 0 and inside > 0:
+        return True
+    ap = to_vec2d(pa)
+    bp = to_vec2d(pb)
+    cp = to_vec2d(pc)
+    dp = to_vec2d(pd)
+    if orient2d(ap, bp, dp) <= wp.float64(0.0) or orient2d(dp, bp, cp) <= wp.float64(0.0):
+        return False
+    # Kept expanded in components (as in ``predicates.orient2d``) because the term order is what
+    # makes the sign reliable near cocircularity; only the squared radii go through ``length_sq``.
+    ab = ap - bp
+    cb = cp - bp
+    db = dp - bp
+    a2 = wp.length_sq(ab)
+    c2 = wp.length_sq(cb)
+    d2 = wp.length_sq(db)
+    incircle = (
+        ab[0] * (cb[1] * d2 - c2 * db[1])
+        - ab[1] * (cb[0] * d2 - c2 * db[0])
+        + a2 * (cb[0] * db[1] - cb[1] * db[0])
+    )
+    return incircle > wp.float64(0.0)
 
 
 @wp.kernel
@@ -2386,8 +2638,8 @@ def incircle_flip_candidates(
     adjacency_edges: wp.array2d[wp.int32],
     unshared: wp.array2d[wp.int32],
     sorted_edge_keys: wp.array[wp.uint64],
-    edge_set: wp.array[wp.uint64],
-    edge_set_mask: wp.int32,
+    changed_edges: wp.array[wp.uint64],
+    changed_mask: wp.int32,
     key_base: wp.uint64,
     settled: wp.array[wp.int32],
     out_flip: wp.array[wp.bool],
@@ -2404,31 +2656,10 @@ def incircle_flip_candidates(
     wanted = wp.bool(False)
     admitted = wp.bool(False)
     if a >= 0:
-        ap = to_vec2d(points[a])
-        bp = to_vec2d(points[b])
-        cp = to_vec2d(points[c])
-        dp = to_vec2d(points[d])
-        # Post-flip triangles (a, b, d) and (d, b, c) must both be positively oriented (convex
-        # quad); then, f0 = (a, c, d) being CCW, flip iff the opposite apex b lies inside its
-        # circumcircle: the incircle determinant below is positive. It is kept expanded in
-        # components (as in ``predicates.orient2d``) because the term order is what makes the sign
-        # reliable near cocircularity; only the squared radii go through ``length_sq``.
-        if not (orient2d(ap, bp, dp) <= wp.float64(0.0) or orient2d(dp, bp, cp) <= wp.float64(0.0)):
-            ab = ap - bp
-            cb = cp - bp
-            db = dp - bp
-            a2 = wp.length_sq(ab)
-            c2 = wp.length_sq(cb)
-            d2 = wp.length_sq(db)
-            incircle = (
-                ab[0] * (cb[1] * d2 - c2 * db[1])
-                - ab[1] * (cb[0] * d2 - c2 * db[0])
-                + a2 * (cb[0] * db[1] - cb[1] * db[0])
-            )
-            wanted = incircle > wp.float64(0.0)
+        wanted = _incircle_flip_wanted(points, a, b, c, d)
         if wanted:
             admitted = admit_flip_quad(
-                sorted_edge_keys, edge_set, edge_set_mask, key_base, k, a, b, c, d, out_quad
+                sorted_edge_keys, changed_edges, changed_mask, key_base, k, a, b, c, d, out_quad
             )
     out_flip[k] = admitted
     settle_flip_row(round_state, settled, wanted, k)
@@ -2584,10 +2815,8 @@ def commit_flips_at(
     edge_claim: wp.array[wp.uint64],
     edge_claim_mask: wp.int32,
     key_base: wp.uint64,
-    edge_set_mask: wp.int32,
     row_halfedges: wp.array2d[wp.int32],
     halfedge_row: wp.array[wp.int32],
-    edge_set: wp.array[wp.uint64],
     valence: wp.array[wp.int32],
     k: wp.int32,
     settled: wp.array[wp.int32],
@@ -2596,11 +2825,9 @@ def commit_flips_at(
 ):
     # Commit the winning flips, and keep the loop's state describing the new faces: the halfedge
     # <-> row maps every build keeps (so ``refresh_flip_rows`` can rebuild every row without a
-    # regroup),
-    # the duplicate-edge set once it exists (``edge_set_mask >= 0``; the old diagonal out, the new
-    # one in -- it cannot already be there,
-    # or the candidate guard would have rejected the flip, and the edge claim stops two flips
-    # creating it) and, when given, the vertex valences the diagonal moves between.
+    # regroup) and, when given, the vertex valences the diagonal moves between. The new diagonal is
+    # not yet an edge, or the candidate guard would have rejected the flip, and the edge claim
+    # stops two flips creating it.
     #
     # The quad is ``(a, b, c, d)`` with ``f0`` traversing ``a -> c`` and apex ``d``, ``f1``
     # traversing ``c -> a`` and apex ``b`` (``_resolve_flip_quad``); ``write_flipped_quad`` turns
@@ -2656,9 +2883,6 @@ def commit_flips_at(
     move_row_halfedge(row_halfedges, row_cd, old_cd, f1 * 3 + 0)
     move_row_halfedge(row_halfedges, row_bc, old_bc, f1 * 3 + 2)
 
-    if edge_set_mask >= 0:
-        key_set_remove(pack_edge_key(a, c, key_base), edge_set, edge_set_mask)
-        hash_find_or_insert(pack_edge_key(b, d, key_base), edge_set, edge_set_mask)
     # ``valence`` is passed as ``None`` (a null descriptor, shape 0) when the loop tracks none.
     if valence.shape[0] > 0:
         wp.atomic_sub(valence, a, 1)
@@ -2679,17 +2903,18 @@ def commit_flips(
     edge_claim: wp.array[wp.uint64],
     edge_claim_mask: wp.int32,
     key_base: wp.uint64,
-    edge_set_mask: wp.int32,
     row_halfedges: wp.array2d[wp.int32],
     halfedge_row: wp.array[wp.int32],
-    edge_set: wp.array[wp.uint64],
     valence: wp.array[wp.int32],
     settled: wp.array[wp.int32],
     out_faces: wp.array[wp.int32],
     out_count: wp.array[wp.int32],
 ) -> None:
-    # ``commit_flips_at`` a thread a row.
+    # ``commit_flips_at`` a thread a row. Thread 0 also empties the round's list of rows for the
+    # next (``FLIP_LISTED``), which nothing reads once the candidates are marked.
     k = wp.int32(wp.tid())
+    if k == 0:
+        out_count[FLIP_LISTED] = 0
     commit_flips_at(
         flip,
         quad,
@@ -2699,10 +2924,8 @@ def commit_flips(
         edge_claim,
         edge_claim_mask,
         key_base,
-        edge_set_mask,
         row_halfedges,
         halfedge_row,
-        edge_set,
         valence,
         k,
         settled,
@@ -2719,13 +2942,11 @@ def claim_and_commit_flips(
     adjacency_edges: wp.array2d[wp.int32],
     edge_claim_mask: wp.int32,
     key_base: wp.uint64,
-    edge_set_mask: wp.int32,
     rows: wp.int32,
     face_claim: wp.array[wp.uint64],
     edge_claim: wp.array[wp.uint64],
     row_halfedges: wp.array2d[wp.int32],
     halfedge_row: wp.array[wp.int32],
-    edge_set: wp.array[wp.uint64],
     valence: wp.array[wp.int32],
     settled: wp.array[wp.int32],
     out_faces: wp.array[wp.int32],
@@ -2757,10 +2978,8 @@ def claim_and_commit_flips(
             edge_claim,
             edge_claim_mask,
             key_base,
-            edge_set_mask,
             row_halfedges,
             halfedge_row,
-            edge_set,
             valence,
             k,
             settled,
@@ -3838,8 +4057,8 @@ def valence_flip_candidates(
     adjacency_edges: wp.array2d[wp.int32],
     unshared: wp.array2d[wp.int32],
     sorted_edge_keys: wp.array[wp.uint64],
-    edge_set: wp.array[wp.uint64],
-    edge_set_mask: wp.int32,
+    changed_edges: wp.array[wp.uint64],
+    changed_mask: wp.int32,
     key_base: wp.uint64,
     valence: wp.array[wp.int32],
     boundary_vertex: wp.array[wp.bool],
@@ -3907,7 +4126,7 @@ def valence_flip_candidates(
     )
     if after < before:
         out_flip[k] = admit_flip_quad(
-            sorted_edge_keys, edge_set, edge_set_mask, key_base, k, a, b, c, d, out_quad
+            sorted_edge_keys, changed_edges, changed_mask, key_base, k, a, b, c, d, out_quad
         )
 
 
@@ -5247,12 +5466,10 @@ def _objective_flip_wanted(
         if not (new_score > old_score * (1.0 + OBJECTIVE_EPS)):
             return False
 
-    # A non-convex quad has no valid flip: the new diagonal would fall outside it. The objective
-    # above stays in float32, and only this test needs the promoted corners, which is what
-    # ``flip_quad_positions_d`` names; it is a pure test a flip must also pass, so it runs only for
-    # a flip the objective wants: the same mask in either order.
-    apd, bpd, cpd, dpd = flip_quad_positions_d(vertices, a, b, c, d)
-    return is_unfold_quadrangle_convex(apd, bpd, cpd, dpd)
+    # A non-convex quad has no valid flip: the new diagonal would fall outside it. A pure test a
+    # flip must also pass, and the only one that may need ``float64``, so it runs only for a flip
+    # the objective wants: the same mask in either order.
+    return flip_quad_is_convex(vertices, a, b, c, d)
 
 
 @wp.kernel
@@ -5265,8 +5482,8 @@ def objective_flip_candidates(
     unshared: wp.array2d[wp.int32],
     region_flags: wp.array[wp.int32],
     sorted_edge_keys: wp.array[wp.uint64],
-    edge_set: wp.array[wp.uint64],
-    edge_set_mask: wp.int32,
+    changed_edges: wp.array[wp.uint64],
+    changed_mask: wp.int32,
     key_base: wp.uint64,
     objective: wp.int32,
     metric: wp.int32,
@@ -5301,7 +5518,7 @@ def objective_flip_candidates(
         )
         if wanted:
             admitted = admit_flip_quad(
-                sorted_edge_keys, edge_set, edge_set_mask, key_base, k, a, b, c, d, out_quad
+                sorted_edge_keys, changed_edges, changed_mask, key_base, k, a, b, c, d, out_quad
             )
     out_flip[k] = admitted
     settle_flip_row(round_state, settled, wanted, k)

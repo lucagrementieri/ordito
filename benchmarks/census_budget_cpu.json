@@ -3073,12 +3073,12 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[rim_short-ordito-cpu-refined]": {
   "counts": {
-   "launch": 242,
+   "launch": 236,
    "alloc": 54,
    "h2h": 2,
    "readback": 73,
-   "scan": 16,
-   "sort": 9
+   "scan": 14,
+   "sort": 7
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[rim_short-ordito-cpu]": {
@@ -6544,11 +6544,11 @@
  },
  "benchmarks/test_reconstruction.py::test_delaunay_triangulation[ordito-cpu-20000]": {
   "counts": {
-   "launch": 118,
+   "launch": 112,
    "alloc": 10,
    "readback": 38,
-   "scan": 3,
-   "sort": 4
+   "scan": 1,
+   "sort": 2
   }
  },
  "benchmarks/test_reconstruction.py::test_delaunay_triangulation[ordito-cpu-2000]": {

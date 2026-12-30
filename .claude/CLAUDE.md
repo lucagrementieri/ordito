@@ -1026,6 +1026,9 @@ the helper or site named before building anything similar.
   0.76x; `ray.contains_points` through `_common.vote_tree`).
 - **A tree walk pops in one place, after its leaf**, not wherever a node has no near child: 0.7-0.8x
   of the tangent spheres (`kernels/algorithms/packed_tree.py`, `_CLOSEST_ALONE`).
+- **The rows a `float32` filter leaves to `float64` get a launch of their own** past `1 << 18` rows
+  (`kernels/remesh.list_delone_flip_rows`, `append_block_slots`; `flip_to_delaunay` 0.4x): 5-17 % of
+  the rows sat in 77-96 % of the warps. Then certify the other answer in `float32` too.
 - **A costly walk that few of a launch's items take is launched over those items**, by an index they
   already have (a vertex's least halfedge) before a compaction (`kernels/remesh.distribute_tangents`,
   a halfedge -> a vertex: 7.9 -> 1.5 ms).

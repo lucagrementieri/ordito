@@ -89,12 +89,13 @@ _LaunchCandidates = Callable[
         odt.Array2dInt32,  # adjacency_edges (m, 2)
         odt.Array2dInt32,  # unshared (m, 2)
         "wp.array[wp.uint64]",  # sorted edge keys of the last build
-        "wp.array[wp.uint64]",  # edge-key set (grouping.hash_find_or_insert table)
-        "wp.int32",  # edge-key set mask, -1 while the sorted keys are current
+        "wp.array[wp.uint64]",  # states of the edges flipped since (_FlipTopology.changed_edges)
+        "wp.int32",  # that table's mask, -1 while the sorted keys are current
         "wp.uint64",  # key base (n_vertices)
         "wp.array[wp.bool]",  # out_flip (m,)
         odt.Array2dInt32,  # out_quad (m, 4)
         "wp.array[wp.int32]",  # settled rows (_FlipTopology.settled)
+        "wp.array[wp.int32] | None",  # scratch for a list of rows (_FlipTopology.listed)
     ],
     None,
 ]
@@ -166,10 +167,14 @@ _FLIP_CAPTURE_FROM_ROUND = 5
 # fixpoint does no work (``kernel_remesh.FLIP_IDLE``), but its launches still start a thread a row:
 # about 6 us a round up to 60 k rows, 10 at 600 k and 27 on dragon's 1.3 M, against about 7-12 us
 # a readback saves, so only a loop below the gate gains by batching. The
-# batch is also capped so that the flips it could commit stay within the duplicate-edge set's
+# batch is also capped so that the flips it could commit stay within the changed edges' table's
 # budget (``_FlipTopology.flips_left``), which the host checks at each readback.
 _FLIP_REPLAYS_PER_READ = 4
 _FLIP_BATCH_ROWS = 1 << 18
+# From this many interior edges on CUDA, a Delone candidate pass lists the rows ``float32`` cannot
+# decide and gives them a launch of their own (``kernel_remesh.list_delone_flip_rows``). Below
+# it the second launch costs the 10 us it saves.
+_FLIP_LISTED_FROM_ROWS = 1 << 18
 # A region flip pass over a mesh of at least this many faces runs on the faces with a corner in
 # the region only when they are at most ``1 / _SCOPED_FLIP_MAX_SHARE`` of the mesh
 # (``_flip_region``): its rounds then scan the patch's rows, not every row of the mesh, at the
@@ -1509,12 +1514,13 @@ def _valence_flip_pass(
         adjacency_edges: odt.Array2dInt32,
         unshared: odt.Array2dInt32,
         sorted_keys: wp.array[wp.uint64],
-        edge_set: wp.array[wp.uint64],
-        edge_set_mask: wp.int32,
+        changed_edges: wp.array[wp.uint64],
+        changed_mask: wp.int32,
         key_base: wp.uint64,
         out_flip: wp.array[wp.bool],
         out_quad: odt.Array2dInt32,
         _settled: wp.array[wp.int32],
+        _listed: wp.array[wp.int32] | None,
     ) -> None:
         _launch.launch(
             kernel_remesh.valence_flip_candidates,
@@ -1527,8 +1533,8 @@ def _valence_flip_pass(
                 adjacency_edges,
                 unshared,
                 sorted_keys,
-                edge_set,
-                edge_set_mask,
+                changed_edges,
+                changed_mask,
                 key_base,
                 valence,
                 boundary_vertex,
@@ -1699,17 +1705,16 @@ def _flip_interior_edges(
 
     ``faces`` is mutated in place. Each iteration lets ``launch_candidates`` mark flippable edges
     (predicate-specific) and commits a conflict-free subset (no two committed flips touch a shared
-    face or create the same new edge). The first flipping round is followed by the seeding of
-    ``_FlipTopology``'s duplicate-edge set; that round and every later one refreshes the adjacency
-    rows from the halfedge maps the commit kept current instead of regrouping. Returns the total
-    number of flips performed. The winding rewrite matches ``igl::flip_edge``.
+    face or create the same new edge), then refreshes the adjacency rows from the halfedge maps
+    the commit kept current instead of regrouping. Returns the total number of flips performed.
+    The winding rewrite matches ``igl::flip_edge``.
 
-    ``launch_candidates(round_state, adjacency, adjacency_edges, unshared, sorted_keys, edge_set,
-    edge_set_mask, key_base, out_flip, out_quad)`` receives the loop's round state, whose idle slot
-    its kernel must test first (``kernel_remesh.flip_round_idle``), the current rows and the
-    current edge keys for the duplicate-edge guard, which ``kernel_remesh.edge_key_exists`` reads:
-    the last build's sorted keys while ``edge_set_mask`` is ``-1``, and the hashed set once a flip
-    has made the sort stale.
+    ``launch_candidates(round_state, adjacency, adjacency_edges, unshared, sorted_keys,
+    changed_edges, changed_mask, key_base, out_flip, out_quad, settled, listed)`` receives the
+    loop's round state, whose idle slot its kernel must test first
+    (``kernel_remesh.flip_round_idle``), the current rows and, for the duplicate-edge guard
+    (``kernel_remesh.edge_exists``), the last sort's keys and the edges changed since
+    (``changed_mask`` is ``-1`` while none have).
     ``valence``, when given, is a per-vertex buffer the loop seeds with each vertex's unique-edge
     count and keeps current across flips, for a predicate that reads it.
 
@@ -1751,12 +1756,13 @@ def _flip_interior_edges(
             topology.adjacency_edges,
             topology.unshared,
             topology.sorted_keys,
-            topology.edge_set,
-            wp.int32(topology.active_edge_set_mask),
+            topology.changed_edges,
+            wp.int32(topology.active_changed_mask),
             key_base,
             topology.flip,
             topology.quad,
             topology.settled,
+            topology.listed,
         )
         # Independent-set selection: a flip commits only if it wins both incident faces and the
         # hashed slot of its new edge (prevents two disjoint flips creating the same edge).
@@ -1788,13 +1794,11 @@ def _flip_interior_edges(
                     topology.adjacency_edges,
                     wp.int32(topology.edge_claim_mask),
                     key_base,
-                    wp.int32(topology.active_edge_set_mask),
                     wp.int32(m),
                     topology.face_claim,
                     topology.edge_claim,
                     topology.row_halfedges,
                     topology.halfedge_row,
-                    topology.edge_set,
                     valence,
                     topology.settled,
                 ],
@@ -1832,10 +1836,8 @@ def _flip_interior_edges(
                 topology.edge_claim,
                 wp.int32(topology.edge_claim_mask),
                 key_base,
-                wp.int32(topology.active_edge_set_mask),
                 topology.row_halfedges,
                 topology.halfedge_row,
-                topology.edge_set,
                 valence,
                 topology.settled,
                 faces,
@@ -1844,7 +1846,7 @@ def _flip_interior_edges(
             device=device,
         )
         topology.claims_armed = False
-        # The commit kept the halfedge <-> row maps, the duplicate-edge set and the valences
+        # The commit kept the halfedge <-> row maps and the valences
         # current, so the rows are rebuilt in place from them: one launch over the rows instead of
         # a whole-mesh regroup (a key launch, a radix sort, a mark, a scan and an emit). An issued
         # round leaves it to the caller, which refreshes only if something flipped.
@@ -1875,7 +1877,7 @@ def _flip_interior_edges(
             # buffer's contents change -- so a long call records one round and replays it, and a
             # round costs one graph launch rather than a dozen launches' worth of Python. Replayed
             # from the host, which reads the count every few rounds: it is what tells
-            # ``topology.flipped`` when the duplicate-edge set's tombstones call for a rebuild.
+            # ``topology.flipped`` when the changed edges' table calls for a rebuild.
             # The claim tables are armed before recording, so the recorded round -- whose refresh
             # re-arms them -- carries no fill.
             topology.arm_claims()
@@ -1895,15 +1897,8 @@ def _flip_interior_edges(
             if n == 0:
                 topology.at_fixpoint = True
                 break
-            if topology.incremental:
-                topology.refresh(count)
-                topology.flipped(n)
-            else:
-                # A plain build's first flipping round seeds the duplicate-edge set the later
-                # rounds -- the recorded ones -- run on, from the halfedge maps every build keeps
-                # and the round's commit moved, and refreshes the rows in the same launch. A call
-                # that flips at most once never pays for it.
-                topology.adopt_edge_set()
+            topology.refresh(count)
+            topology.flipped(n)
             continue
         # The total and the idle flag in one read: an idle batch ended at the fixpoint, possibly
         # after flipping in its first rounds.
@@ -1928,23 +1923,20 @@ class _FlipTopology:
 
     A build is one key launch, one radix sort, a run-length mark, a scan and a single emit that
     writes the adjacency pairs, their shared-edge endpoints, the opposite apexes and the two
-    halfedges of each row in both directions together. An *incremental* build also seeds the set
-    of every edge key, and from then on a flip round never regroups: ``commit_flips`` moves the
-    halfedges of the rows a flip touched, swaps the old diagonal's key for the new one in the set,
-    and ``refresh`` rewrites every row from its halfedges in one launch. The flip loop starts
-    plain, and after its first flipping round ``adopt_edge_set`` seeds the set from the halfedges
-    that round's commit kept current, so a call that flips at most once pays for none of it and
-    none regroups to start the incremental rounds.
+    halfedges of each row in both directions together. A flip round never regroups:
+    ``commit_flips`` moves the halfedges of the rows a flip touched, and ``refresh`` rewrites those
+    rows from them and records the edges that went and came in one launch. The sorted keys and
+    those changes together say which edges exist, so nothing holds the whole edge set twice.
 
     Each edge keeps its row, so the rows stop being in ascending key order after the first
-    incremental flip -- which no consumer depends on, since the independent-set claims rank
+    flip -- which no consumer depends on, since the independent-set claims rank
     candidates by *key* (``kernel_remesh.flip_priority``) and the smallest key was exactly the
     smallest row index of a fresh build. The loop is therefore byte-identical to one that regroups
     every round. ``edges_unique`` needs the sort itself and re-sorts once if a flip made it stale.
 
-    The key set is a ``grouping.hash_find_or_insert`` table with tombstone deletes, sized at twice
-    the corner count. A delete never frees a slot, so ``flipped`` rebuilds everything once the flips
-    since the last build could have filled it past three quarters.
+    The changed edges are a ``grouping.set_edge_state`` table with a slot for each edge that ever
+    changed since the sort, so ``flipped`` rebuilds everything once the flips since could have
+    filled it past three quarters.
 
     [`intrinsic_delaunay`][ordito.remesh.intrinsic_delaunay] uses this class for exactly one
     build: its input is still a simplicial complex at that point, so the vertex-pair key this class
@@ -1963,11 +1955,12 @@ class _FlipTopology:
     sorted_keys : wp.array[wp.uint64]
         Length ``3 * n_faces`` ascending undirected-edge keys as of the last build -- stale once a
         flip commits (``edges_unique`` re-sorts first).
-    edge_set : wp.array[wp.uint64]
-        Every current undirected edge key, as a ``grouping.hash_find_or_insert`` set, for the
-        candidate predicates' duplicate-edge guard once an incremental build seeded it.
-    edge_set_mask : int
-        Power-of-two mask for ``edge_set`` slots.
+    changed_edges : wp.array[wp.uint64]
+        Whether each edge the flips since the last sort removed or created exists now, for the
+        candidate predicates' duplicate-edge guard, which finds every other edge in
+        ``sorted_keys``.
+    changed_mask : int
+        Power-of-two mask for ``changed_edges`` slots.
     adjacency : odt.Array2dInt32
         ``(m, 2)`` ascending face pairs sharing an interior edge.
     adjacency_edges : odt.Array2dInt32
@@ -2001,6 +1994,9 @@ class _FlipTopology:
         Whether the last ``_flip_interior_edges`` call over this topology ended on a round that
         flipped nothing, so that a call with the same predicate over the same faces and vertices
         would flip nothing either.
+    listed : wp.array[wp.int32] | None
+        Length ``m`` scratch for a predicate that lists rows for a second launch, dead between two
+        candidate passes; ``None`` where a loop is too small for one, and on the CPU.
     valence : wp.array[wp.int32] | None
         Per-vertex unique-edge count a build seeds and ``commit_flips`` keeps current, when the
         loop's caller asked for one.
@@ -2048,8 +2044,7 @@ class _FlipTopology:
             self._n_faces,
             _claim_table(n // 2),
         )
-        # The order, the pair starts and their ranks, then the halfedge -> row map an incremental
-        # build adopts (carved here so adopting it allocates nothing).
+        # The order, the pair starts and their ranks, then the halfedge -> row map.
         n_valence = n_vertices if valence_slots else 0
         self._order, self._starts, self._ranks, self._halfedge_row_store, valence_store = (
             _split_buffer(
@@ -2068,23 +2063,23 @@ class _FlipTopology:
         # a commit spends them.
         self.claims_armed = False
         self.at_fixpoint = False
-        # The halfedge maps are carved above and adopted by the first build; the key set is
-        # allocated when the topology first turns incremental.
-        self.incremental = False
+        # The halfedge maps are carved above and adopted by the first build; the changed edges'
+        # table is allocated by the first refresh.
         self.halfedge_row: wp.array[wp.int32] | None = None
         self.row_halfedges: odt.Array2dInt32 | None = None
+        # The states of the edges the flips since the last sort removed and created: two slots a
+        # flip, a budget that keeps the table under three-quarters full, and room for several
+        # flips a face. A mesh that large is a scan, flipping a fraction of its edges.
         table = 1
-        while table < 2 * n:
+        while table < (4 * n if n // 2 < _FLIP_BATCH_ROWS else 2 * self._n_faces):
             table <<= 1
-        self._edge_set_table = table
-        # Until an incremental build seeds it, ``edge_set`` stands in with a buffer of the right
-        # dtype that no thread reads (the guard takes the sorted keys while the mask is ``-1``).
-        self.edge_set = self._keys
-        self.edge_set_mask = table - 1
-        # Unique edges at a build are at most ``n``, and each flip spends one empty slot, so
-        # ``table * 3 // 4 - n`` flips keep the set under three-quarters full.
-        self._flip_budget = max(0, table * 3 // 4 - n)
-        self._flips_since_build = 0
+        # Until a flip is recorded, ``changed_edges`` stands in with a buffer of the right dtype
+        # that no thread reads (the guard reads the sorted keys alone while the mask is ``-1``).
+        self.changed_edges = self._keys
+        self._changed_table: wp.array[wp.uint64] | None = None
+        self.changed_mask = table - 1
+        self._flip_budget = table * 3 // 8
+        self._flips_since_sort = 0
         self._sorted_stale = False
         self.valence: wp.array[wp.int32] | None = None
         # A zeroed per-vertex mask a build marks the boundary vertices in, when the caller asked.
@@ -2098,7 +2093,7 @@ class _FlipTopology:
         """Interior-edge row count of the last build (``0`` before one)."""
         return self._rows
 
-    def rebuild(self, *, read_count: bool = True, incremental: bool = False) -> int:
+    def rebuild(self, *, read_count: bool = True) -> int:
         """
         Build every table from the face buffer, and return the interior-edge row count.
 
@@ -2106,34 +2101,23 @@ class _FlipTopology:
         for the candidate, claim and commit kernels. ``read_count=False`` skips the one readback,
         for a rebuild of a face buffer whose row count is already known (a flip loop's), and
         returns the known count. Every build keeps the halfedge <-> row maps a flip round keeps
-        current; ``incremental=True`` also seeds the duplicate-edge set, and the topology stays
-        incremental from then on.
+        current.
 
         **It is whole-mesh, not region-scoped**: ``_flip_region_faces`` builds over the whole mesh
         even though only edges with *both* faces in the region are flippable, because the
-        duplicate-edge set must hold every edge -- a flip's new edge may already exist outside the
-        region.
+        duplicate-edge guard must see every edge -- a flip's new edge may already exist outside
+        the region.
         """
         n = self._n_corners
         self._sort()
         self.built = True
-        self._flips_since_build = 0
         self.halfedge_row = self._halfedge_row_store
-        if self.incremental or incremental:
-            self._arm_edge_set()
         if self.valence is not None:
             _launch.zero_(self.valence)
         _launch.launch(
             kernel_remesh.mark_edge_pair_starts,
             dim=n,
-            inputs=[
-                self._keys,
-                self._order,
-                wp.int32(n),
-                wp.int32(self.active_edge_set_mask),
-                self._radix,
-                self.edge_set,
-            ],
+            inputs=[self._keys, self._order, wp.int32(n), self._radix],
             outputs=[self._starts, self.halfedge_row, self.valence, self.boundary_vertex],
             device=self._device,
         )
@@ -2183,14 +2167,19 @@ class _FlipTopology:
         )
         _launch.radix_sort_pairs(self._keys, self._order, count=n, end_bit=self._key_bits)
         self._sorted_stale = False
+        self._flips_since_sort = 0
 
     def refresh(self, round_state: wp.array[wp.int32]) -> None:
         """
         Rewrite the rows the round's commits moved, from the halfedges they kept, in one launch.
 
-        The same launch re-arms both claim tables for the next round. ``round_state`` is the flip
-        loop's (``kernel_remesh.FLIP_ROUND_STATE_SIZE``), whose idle slot gates the launch.
+        The same launch re-arms both claim tables for the next round and records the edges the
+        flips removed and created, in a table the first refresh after a sort hands an empty.
+        ``round_state`` is the flip loop's (``kernel_remesh.FLIP_ROUND_STATE_SIZE``), whose idle
+        slot gates the launch.
         """
+        if not self._sorted_stale:
+            self._clear_changed_edges()
         _launch.launch(
             kernel_remesh.refresh_flip_rows,
             dim=self._rows,
@@ -2203,6 +2192,8 @@ class _FlipTopology:
                 self._radix,
                 wp.int32(self.edge_claim_mask),
                 self.settled,
+                self.changed_edges,
+                wp.int32(self.changed_mask),
                 self.adjacency,
                 self.adjacency_edges,
                 self.unshared,
@@ -2213,50 +2204,16 @@ class _FlipTopology:
         )
         self.claims_armed = True
 
-    def adopt_edge_set(self) -> None:
-        """
-        Seed the duplicate-edge set from the current halfedges and refresh every row, in one launch.
-
-        For the round after a plain build's first flipping round: its commit kept the halfedge
-        maps current, so the set of the faces as they are now is the only incremental state
-        missing, and the topology is incremental from then on. Like ``refresh``, it re-arms both
-        claim tables.
-        """
-        self._arm_edge_set()
-        self._flips_since_build = 0
-        self._sorted_stale = True
-        _launch.launch(
-            kernel_remesh.adopt_flip_edge_set,
-            dim=self._n_corners,
-            inputs=[
-                self._faces,
-                self.halfedge_row,
-                self.row_halfedges,
-                self.flip,
-                self.quad,
-                self._radix,
-                wp.int32(self.edge_claim_mask),
-                wp.int32(self.edge_set_mask),
-                self.edge_set,
-                self.adjacency,
-                self.adjacency_edges,
-                self.unshared,
-                self.face_claim,
-                self.edge_claim,
-            ],
-            device=self._device,
-        )
-        self.claims_armed = True
-
-    def _arm_edge_set(self) -> None:
-        """Hand the topology an empty duplicate-edge set, allocating it the first time."""
-        if self.incremental:
-            _launch.zero_(self.edge_set)
-        else:
-            self.edge_set = _launch.zeros(
-                self._edge_set_table, dtype=wp.uint64, device=self._device
+    def _clear_changed_edges(self) -> None:
+        """Empty the changed edges' table, allocating it the first time, and turn the sort stale."""
+        if self._changed_table is None:
+            self._changed_table = _launch.zeros(
+                self.changed_mask + 1, dtype=wp.uint64, device=self._device
             )
-            self.incremental = True
+            self.changed_edges = self._changed_table
+        else:
+            _launch.zero_(self._changed_table)
+        self._sorted_stale = True
 
     def arm_claims(self) -> None:
         """Fill both claim tables with the unclaimed key, unless a refresh already did."""
@@ -2266,26 +2223,24 @@ class _FlipTopology:
             self.claims_armed = True
 
     @property
-    def active_edge_set_mask(self) -> int:
-        """``edge_set_mask`` once an incremental build seeded the key set, else ``-1``."""
-        return self.edge_set_mask if self.incremental else -1
+    def active_changed_mask(self) -> int:
+        """``changed_mask`` once a flip made the sort stale, else ``-1``."""
+        return self.changed_mask if self._sorted_stale else -1
 
     def flips_left(self) -> int:
-        """Flips the duplicate-edge set can still take before ``flipped`` rebuilds it."""
-        return max(self._flip_budget - self._flips_since_build, 0)
+        """Flips the changed edges' table can still take before ``flipped`` rebuilds."""
+        return max(self._flip_budget - self._flips_since_sort, 0)
 
     def flipped(self, count: int) -> None:
         """
-        Record ``count`` committed flips, rebuilding once the key set's tombstones call for it.
+        Record ``count`` committed flips, rebuilding once the changed edges could crowd their table.
 
-        A flip makes the sort stale (``edges_unique`` re-sorts), and a plain build's first flipping
-        round is followed by the incremental build the loop runs from then on. Once the flips since
-        the last build could have filled the key set past three quarters, everything is rebuilt.
+        The rebuild leaves the table empty and in use, as the recorded round reads it.
         """
-        self._sorted_stale = True
-        self._flips_since_build += count
-        if self._flips_since_build > self._flip_budget:
-            self.rebuild(read_count=False, incremental=True)
+        self._flips_since_sort += count
+        if self._flips_since_sort > self._flip_budget:
+            self.rebuild(read_count=False)
+            self._clear_changed_edges()
             # A build renumbers the rows, so their settled verdicts go.
             _launch.zero_(_launch.view(self.settled, 0, self._rows))
 
@@ -2311,7 +2266,7 @@ class _FlipTopology:
         then. Reuses the pair-start scratch, which only a build reads. Requires a build.
         """
         if self._sorted_stale:
-            # Only the sort is stale: the rows, the halfedge maps and the key set were kept current.
+            # Only the sort is stale: the rows and the halfedge maps were kept current.
             self._sort()
         n = self._n_corners
         _launch.launch(
@@ -2360,6 +2315,12 @@ class _FlipTopology:
         self.edge_claim = _launch.view(self._edge_claim_store, 0, table)
         self.edge_claim_mask = table - 1
         self.claims_armed = False
+        # The build's ranks are dead once its rows are emitted, until the next build.
+        self.listed = (
+            odt.as_dense(self._ranks[:m])
+            if wp.get_device(self._device).is_cuda and m >= _FLIP_LISTED_FROM_ROWS
+            else None
+        )
 
 
 def _claim_table(rows: int) -> int:
@@ -4185,53 +4146,14 @@ def flip_to_delaunay(
     ```
     """
     require_same_device(vertices=vertices, faces=faces, region=region)
-    device = faces.device
     setup = _flip_setup(faces, region, vertices.size)
     if setup is None:
         return _launch.clone(faces)
     out_faces, n_vertices, region_flags = setup
-    mac, mdsq, car = _flip_gates(max_angle_change, max_deviation, critical_aspect_ratio)
-
-    def launch(
-        round_state: wp.array[wp.int32],
-        adjacency: odt.Array2dInt32,
-        adjacency_edges: odt.Array2dInt32,
-        unshared: odt.Array2dInt32,
-        sorted_keys: wp.array[wp.uint64],
-        edge_set: wp.array[wp.uint64],
-        edge_set_mask: wp.int32,
-        key_base: wp.uint64,
-        out_flip: wp.array[wp.bool],
-        out_quad: odt.Array2dInt32,
-        settled: wp.array[wp.int32],
-    ) -> None:
-        _launch.launch(
-            kernel_remesh.delone_flip_candidates,
-            dim=int(adjacency.shape[0]),
-            inputs=[
-                round_state,
-                vertices,
-                out_faces,
-                adjacency,
-                adjacency_edges,
-                unshared,
-                region_flags,
-                sorted_keys,
-                edge_set,
-                edge_set_mask,
-                key_base,
-                mac,
-                mdsq,
-                car,
-                kernel_remesh.DELONE_CRITERION_ANGLE,
-                None,
-                settled,
-                out_flip,
-                out_quad,
-            ],
-            device=device,
-        )
-
+    gates = _flip_gates(max_angle_change, max_deviation, critical_aspect_ratio)
+    launch = _delone_candidates(
+        vertices, out_faces, region_flags, gates, kernel_remesh.DELONE_CRITERION_ANGLE
+    )
     _flip_interior_edges(out_faces, n_vertices, launch, max_iter)
     return out_faces
 
@@ -4378,12 +4300,13 @@ def flip_by_objective(
         adjacency_edges: odt.Array2dInt32,
         unshared: odt.Array2dInt32,
         sorted_keys: wp.array[wp.uint64],
-        edge_set: wp.array[wp.uint64],
-        edge_set_mask: wp.int32,
+        changed_edges: wp.array[wp.uint64],
+        changed_mask: wp.int32,
         key_base: wp.uint64,
         out_flip: wp.array[wp.bool],
         out_quad: odt.Array2dInt32,
         settled: wp.array[wp.int32],
+        _listed: wp.array[wp.int32] | None,
     ) -> None:
         _launch.launch(
             kernel_remesh.objective_flip_candidates,
@@ -4397,8 +4320,8 @@ def flip_by_objective(
                 unshared,
                 region_flags,
                 sorted_keys,
-                edge_set,
-                edge_set_mask,
+                changed_edges,
+                changed_mask,
                 key_base,
                 objective_flag,
                 metric_flag,
@@ -7027,9 +6950,34 @@ def _flip_region_faces(
     verdicts stand (``kernel_remesh.emit_size_faces_settling``), for the pass's first round to
     settle their rows untested.
     """
+    gates = _flip_gates(max_angle_change, max_deviation, critical_aspect_ratio)
+    launch = _delone_candidates(
+        vertices,
+        faces,
+        region_flags,
+        gates,
+        kernel_remesh.DELONE_CRITERION_CIRCUMCIRCLE,
+        carried_flags,
+    )
+    return _flip_interior_edges(faces, vertices.size, launch, max_iter, topology)
+
+
+def _delone_candidates(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    region_flags: wp.array[wp.int32] | None,
+    gates: tuple[wp.float32, wp.float32, wp.float32],
+    criterion: wp.int32,
+    carried_flags: wp.array[wp.int32] | None = None,
+) -> _LaunchCandidates:
+    """
+    Delone candidate pass over ``faces``, for ``_flip_interior_edges``.
+
+    ``gates`` is ``_flip_gates``' triple and ``criterion`` a ``kernel_remesh.DELONE_CRITERION_*``.
+    Where the loop lends its ``listed`` scratch, the rows ``float32`` cannot decide are listed and
+    decided by a second launch; the marks are the same either way.
+    """
     device = faces.device
-    n_vertices = vertices.size
-    mac, mdsq, car = _flip_gates(max_angle_change, max_deviation, critical_aspect_ratio)
 
     def launch(
         round_state: wp.array[wp.int32],
@@ -7037,33 +6985,67 @@ def _flip_region_faces(
         adjacency_edges: odt.Array2dInt32,
         unshared: odt.Array2dInt32,
         sorted_keys: wp.array[wp.uint64],
-        edge_set: wp.array[wp.uint64],
-        edge_set_mask: wp.int32,
+        changed_edges: wp.array[wp.uint64],
+        changed_mask: wp.int32,
         key_base: wp.uint64,
         out_flip: wp.array[wp.bool],
         out_quad: odt.Array2dInt32,
         settled: wp.array[wp.int32],
+        listed: wp.array[wp.int32] | None,
     ) -> None:
+        rows = [adjacency, adjacency_edges, unshared]
+        guard = [sorted_keys, changed_edges, changed_mask, key_base]
+        m = int(adjacency.shape[0])
+        if listed is None:
+            _launch.launch(
+                kernel_remesh.delone_flip_candidates,
+                dim=m,
+                inputs=[
+                    round_state,
+                    vertices,
+                    faces,
+                    *rows,
+                    region_flags,
+                    *guard,
+                    *gates,
+                    criterion,
+                    carried_flags,
+                    settled,
+                    out_flip,
+                    out_quad,
+                ],
+                device=device,
+            )
+            return
         _launch.launch(
-            kernel_remesh.delone_flip_candidates,
-            dim=int(adjacency.shape[0]),
+            kernel_remesh.list_delone_flip_rows,
+            dim=m,
+            inputs=[
+                vertices,
+                faces,
+                *rows,
+                region_flags,
+                criterion,
+                carried_flags,
+                round_state,
+                settled,
+                out_flip,
+                listed,
+            ],
+            device=device,
+        )
+        _launch.launch(
+            kernel_remesh.decide_delone_flip_rows,
+            dim=m,
             inputs=[
                 round_state,
                 vertices,
                 faces,
-                adjacency,
-                adjacency_edges,
-                unshared,
-                region_flags,
-                sorted_keys,
-                edge_set,
-                edge_set_mask,
-                key_base,
-                mac,
-                mdsq,
-                car,
-                kernel_remesh.DELONE_CRITERION_CIRCUMCIRCLE,
-                carried_flags,
+                *rows,
+                *guard,
+                *gates,
+                criterion,
+                listed,
                 settled,
                 out_flip,
                 out_quad,
@@ -7071,7 +7053,7 @@ def _flip_region_faces(
             device=device,
         )
 
-    return _flip_interior_edges(faces, n_vertices, launch, max_iter, topology)
+    return launch
 
 
 def _flip_gates(

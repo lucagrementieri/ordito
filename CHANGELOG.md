@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `remesh.flip_to_delaunay` takes 0.4-0.45 of the time on a CUDA device on scanned meshes from 870 000
+  faces on, `remesh.flip_by_objective` 0.7-0.8, and `remesh.subdivide_region_to_size` 0.7 on such a
+  mesh; on the CPU the first and last take 0.8. The results are the same, and a 28 M-face mesh needs
+  1.5 GB less.
 - `heat.transport_tangent_vectors`, `heat.log_map` and `heat.PointCloudHeatSolver`'s transport take
   0.8-0.85 of the time on a CUDA device on meshes and clouds of about 100 000 to 250 000 vertices.
 - Refining a small region of a large mesh takes less of the time on a CUDA device, with the same

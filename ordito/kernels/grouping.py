@@ -473,20 +473,85 @@ def hash_find(key: wp.Int, slot_key: wp.array[wp.Int], mask: wp.int32) -> wp.int
     return h
 
 
-# A deleted slot of a ``hash_find_or_insert`` table used as a *set* with removal: never ``0`` (the
-# empty sentinel) and never an encoded key, since ``encode_key`` of every non-negative ``int64`` key
-# stays below it. ``hash_find`` probes past it and ``hash_find_or_insert`` claims only empty slots,
-# so an insert racing a removal in one launch is safe; the cost is that tombstones only accumulate,
-# and the owner rebuilds the table before they fill it.
-KEY_SET_TOMBSTONE = wp.uint64(0xFFFFFFFFFFFFFFFF)
+# The top bit of a slot of an ``edge_state`` table: the edge is *absent* from the set the table
+# amends. Keys stay below ``2**62`` (two ``int32`` indices).
+EDGE_STATE_ABSENT = wp.uint64(1 << 63)
 
 
 @wp.func
-def key_set_remove(key: wp.uint64, slot_key: wp.array[wp.uint64], mask: wp.int32) -> None:
-    """Delete ``key`` from a ``hash_find_or_insert`` set, leaving a tombstone; absent is a no-op."""
-    h = hash_find(key, slot_key, mask)
-    if h >= 0:
-        slot_key[h] = KEY_SET_TOMBSTONE
+def edge_state_probe(
+    slot: wp.int32, probe: wp.int32, stored: wp.uint64, mask: wp.int32
+) -> wp.int32:
+    # The slot after ``slot`` on an edge's walk of an ``edge_state`` table: the next one, except
+    # that the walk leaves its lower vertex's neighbourhood for a hashed home once, so a hub's edges
+    # do not queue behind one another.
+    if probe + 1 == EDGE_KEY_LOCAL_PROBES:
+        return hash_slot(stored, mask)
+    return next_slot(slot, mask)
+
+
+@wp.func
+def edge_state_home(lo: wp.int32, stored: wp.uint64, base: wp.uint64, mask: wp.int32) -> wp.int32:
+    # Where that walk starts: at the slots of the edge's lower vertex, so edges near one another in
+    # the mesh share cache lines.
+    per = wp.int32((wp.uint32(mask) + wp.uint32(1)) // wp.uint32(base))
+    if per == 0:
+        return hash_slot(stored, mask)
+    return lo * per
+
+
+@wp.func
+def set_edge_state(
+    i: wp.int32,
+    j: wp.int32,
+    base: wp.uint64,
+    present: wp.bool,
+    table: wp.array[wp.uint64],
+    mask: wp.int32,
+) -> None:
+    """
+    Record in a zeroed table that edge ``(i, j)`` is now in a set, or no longer in it.
+
+    The table amends a set held elsewhere (a sorted key buffer): it need only have room for the
+    edges that changed, each of which keeps one slot however often its state does. No two threads
+    of a launch may set one edge.
+    """
+    stored = pack_edge_key(i, j, base) + wp.uint64(1)
+    value = wp.where(present, stored, stored | EDGE_STATE_ABSENT)
+    h = edge_state_home(wp.min(i, j), stored, base, mask)
+    probe = wp.int32(0)
+    while True:
+        held = table[h]
+        if held == wp.uint64(0):
+            held = wp.atomic_cas(table, h, wp.uint64(0), value)
+            if held == wp.uint64(0):
+                return
+        if (held & ~EDGE_STATE_ABSENT) == stored:
+            table[h] = value
+            return
+        h = edge_state_probe(h, probe, stored, mask)
+        probe += 1
+
+
+@wp.func
+def edge_state(
+    i: wp.int32, j: wp.int32, base: wp.uint64, table: wp.array[wp.uint64], mask: wp.int32
+) -> wp.int32:
+    """``1`` / ``0`` where ``set_edge_state`` last put the edge in or out, ``-1`` if never."""
+    stored = pack_edge_key(i, j, base) + wp.uint64(1)
+    h = edge_state_home(wp.min(i, j), stored, base, mask)
+    probe = wp.int32(0)
+    held = table[h]
+    while held != wp.uint64(0) and (held & ~EDGE_STATE_ABSENT) != stored:
+        h = edge_state_probe(h, probe, stored, mask)
+        probe += 1
+        held = table[h]
+    state = wp.int32(-1)
+    if held == stored:
+        state = wp.int32(1)
+    elif held != wp.uint64(0):
+        state = wp.int32(0)
+    return state
 
 
 @wp.kernel
