@@ -1248,7 +1248,6 @@ def scatter_free_positions(
 @wp.kernel
 def volume_rescale_parameters(
     volume_current: wp.array[wp.float64],
-    anchor_volume: wp.array[wp.float64],
     anchor_moments: wp.array[wp.float64],
     state: wp.array[wp.float64],
 ) -> None:
@@ -1256,9 +1255,8 @@ def volume_rescale_parameters(
     Form the volume constraint's scale and centre once on the device, for a whole pass.
 
     ``state`` is ``[scale, centre x 3]``, written here from the anchor and the current volume. The
-    anchor is read where its block commits left it, in slot 0 of each buffer: the signed volume of
-    the input in ``float64`` (``measures.volume``'s kernel) in ``anchor_volume[0]`` and the first
-    four of ``measures.moments``' integrals of its ``float32`` copy in ``anchor_moments[0:4]``. The
+    anchor is read where its block commits left it: the first four of ``measures.moments``'
+    integrals of the input in ``anchor_moments[0:4]``, of which the first is its signed volume. The
     centre is formed the way ``measures.moments`` forms it on the host -- first moment over volume
     in ``float64``, rounded to ``float32``, ``NaN`` for a zero volume -- and stays the *initial*
     one on every pass, as ``trimesh.smoothing.filter_laplacian`` rescales about that fixed point.
@@ -1274,7 +1272,7 @@ def volume_rescale_parameters(
     current = volume_current[0]
     scale = wp.float64(0.0)
     if current != wp.float64(0.0):
-        ratio = anchor_volume[0] / current
+        ratio = anchor_moments[0] / current
         if ratio > wp.float64(0.0):
             scale = wp.pow(ratio, wp.float64(1.0) / wp.float64(3.0))
     state[0] = scale

@@ -391,7 +391,7 @@ def filter_laplacian(
         if not volume_constraint:
             _gauss_seidel_sweeps(positions, stencil, factor, iterations)
             return _as_vec3(positions)
-        constraint = _anchored_volume_constraint(positions, vertices, faces)
+        constraint = _anchor_volume(_volume_constraint(faces, device), vertices)
         out = _launch.empty(n, dtype=wp.vec3, device=device)
         # Every sweep runs the first one's schedule, so the later ones issue its waves and read
         # nothing. Recording it costs the first sweep's waves 5-14 %, so a single sweep does not.
@@ -428,9 +428,9 @@ def filter_laplacian(
     # The *initial* volume and centre of mass, captured once here rather than inside the loop --
     # see ``kernel_smoothing.volume_rescale_parameters`` for why the rescale has to stay anchored to
     # this one fixed point rather than the mesh's current (already-moved) centre of mass.
-    constraint = (
-        _anchored_volume_constraint(positions, vertices, faces) if volume_constraint else None
-    )
+    constraint = None
+    if volume_constraint:
+        constraint = _anchor_volume(_volume_constraint(faces, device), vertices)
 
     if steps is not None:
         # ``(1 + lamb) I - lamb L`` is strictly diagonally dominant for a row-stochastic ``L``, so
@@ -837,7 +837,7 @@ def inflate(
     def relax(constraint: _VolumeConstraint, anchor: wp.array[wp.vec3]) -> _VolumeConstraint:
         # One ``filter_laplacian`` pass of ``wide`` (``anchor`` widened) into ``positions``: the
         # constraint anchored to it, one diffusion pass, rescaled and narrowed as it is written.
-        constraint = _anchor_volume(constraint, wide, anchor)
+        constraint = _anchor_volume(constraint, anchor)
         _diffuse_pass(operator, coeff, wide, diffused)
         _apply_volume_constraint(constraint, diffused, out=positions)
         return constraint
@@ -2662,33 +2662,29 @@ class _VolumeConstraint(NamedTuple):
     """
     ``filter_laplacian``'s volume constraint, held on the device: nothing is read back.
 
-    ``_anchor_volume`` captures the input's signed volume
-    (``measures.volume``'s kernel on the ``float64`` positions) and the first four of
-    ``measures.moments``' integrals (of the ``float32`` copy, the centre's source), each into the
-    first slots of its own block-commit buffer, where they stay;
-    ``_apply_volume_constraint`` sums the current volume
+    ``_anchor_volume`` captures the first four of ``measures.moments``' integrals of the input, its
+    signed volume and first moment, into the first slots of their block-commit buffer, where they
+    stay; ``_apply_volume_constraint`` sums the current volume
     with ``_signed_volume_into``, forms the scale and the fixed initial centre once into ``state``
     (``kernel_smoothing.volume_rescale_parameters``) and rescales. The arithmetic is the host
     version's -- the same reductions and the same centre rounding -- so the answer is too.
 
-    Both commit buffers are allocated once and re-anchored in place: a reproducible commit
+    The commit buffer is allocated once and re-anchored in place: a reproducible commit
     overwrites its result slots and resets its own ticket. The atomic one (determinism off when
-    the constraint was built) adds into its slots, so ``pools`` holds ``anchors`` sets of them,
+    the constraint was built) adds into its slots, so ``pool`` holds ``anchors`` sets of them,
     zeroed once, and each anchor takes the next; only an anchor past those clears its slots first.
-    ``volume`` and ``moments`` are the current anchor's slots, ``anchors`` the anchors taken.
+    ``moments`` is the current anchor's slots, ``anchors`` the anchors taken.
     """
 
     faces: wp.array[wp.int32]
     device: wp.DeviceLike
     n_faces: int
     chunk_faces: int
-    volume_blocks: int
     moment_blocks: int
-    volume: wp.array[wp.float64]
     moments: wp.array[wp.float64]
     state: wp.array[wp.float64]
     current: wp.array[wp.float64]
-    pools: tuple[wp.array[wp.float64], wp.array[wp.float64]] | None
+    pool: wp.array[wp.float64] | None
     anchors: int
 
 
@@ -2698,76 +2694,47 @@ def _volume_constraint(
     """Allocate an unanchored constraint over ``faces``, room for ``anchors`` atomic anchors."""
     n_faces = faces.size // 3
     chunk_faces = kernel_measures.moment_chunk_faces(n_faces)
-    volume_blocks = kernel_reduce.blocks_1d(n_faces)
     moment_blocks = -(-n_faces // chunk_faces)
-    # One zeroed allocation: the anchor's two commit buffers (zeroed, so a constraint over no
-    # faces reads a zero anchor: no rescale), the rescale state and the current volume's
-    # fixed-order buffer (``_signed_volume_into``, whose ticket starts at zero).
-    pools = None
-    current_size = _signed_volume_size(n_faces)
-    if is_deterministic():
-        volume_size = _launch.block_partials_size(volume_blocks, 1)
+    # One zeroed allocation: the anchor's commit buffer (zeroed, so a constraint over no faces
+    # reads a zero anchor: no rescale), the rescale state and the current volume's fixed-order
+    # buffer (``_signed_volume_into``, whose ticket starts at zero).
+    reproducible = is_deterministic()
+    moment_size = 4 * anchors
+    if reproducible:
         moment_size = _launch.block_partials_size(moment_blocks, 4)
-        volume, moments, state, current = _launch.carve(
-            wp.float64, (volume_size, moment_size, 4, current_size), device, zeroed=True
-        )
-    else:
-        volumes, moment_pool, state, current = _launch.carve(
-            wp.float64, (anchors, 4 * anchors, 4, current_size), device, zeroed=True
-        )
-        pools = (volumes, moment_pool)
-        volume = _launch.view(volumes, 0, 1)
-        moments = _launch.view(moment_pool, 0, 4)
+    moments, state, current = _launch.carve(
+        wp.float64, (moment_size, 4, _signed_volume_size(n_faces)), device, zeroed=True
+    )
     return _VolumeConstraint(
         faces,
         device,
         n_faces,
         chunk_faces,
-        volume_blocks,
         moment_blocks,
-        volume,
-        moments,
+        moments if reproducible else _launch.view(moments, 0, 4),
         state,
         current,
-        pools,
+        None if reproducible else moments,
         0,
     )
 
 
-def _anchored_volume_constraint(
-    positions: wp.array[wp.vec3d], vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
-) -> _VolumeConstraint:
-    """Build a constraint anchored to ``positions`` (its ``float32`` copy ``vertices``)."""
-    return _anchor_volume(_volume_constraint(faces, positions.device), positions, vertices)
-
-
-def _anchor_volume(
-    constraint: _VolumeConstraint, positions: wp.array[wp.vec3d], vertices: wp.array[wp.vec3]
-) -> _VolumeConstraint:
-    """Return ``constraint`` anchored to the volume of ``positions`` and centre of ``vertices``."""
+def _anchor_volume(constraint: _VolumeConstraint, vertices: wp.array[wp.vec3]) -> _VolumeConstraint:
+    """Return ``constraint`` anchored to the volume and centre of mass of ``vertices``."""
     if constraint.n_faces == 0:
         return constraint
-    volume, moments = constraint.volume, constraint.moments
-    if constraint.pools is not None and constraint.anchors > 0:
+    moments = constraint.moments
+    if constraint.pool is not None and constraint.anchors > 0:
         # The atomic commit adds into its result slots (the reproducible one overwrites them):
         # the next unused set, or the last set cleared once every set has been used.
-        volumes, moment_pool = constraint.pools
-        k = constraint.anchors
-        if k < volumes.size:
-            volume = _launch.view(volumes, k, k + 1)
-            moments = _launch.view(moment_pool, 4 * k, 4 * k + 4)
+        k = 4 * constraint.anchors
+        if k < constraint.pool.size:
+            moments = _launch.view(constraint.pool, k, k + 4)
         else:
-            _launch.zero_(volume)
             _launch.zero_(moments)
-    # Both sums are fixed-order block partials, so the anchor (and the rescale it sets) repeats
-    # bit for bit on CUDA while determinism is on.
-    _launch.launch_tiled(
-        kernel_measures.MESH_SIGNED_VOLUME[wp.vec3d],
-        dim=[constraint.volume_blocks],
-        inputs=[positions, constraint.faces, 1, volume],
-        block_dim=TILE_1D,
-        device=constraint.device,
-    )
+    # Fixed-order block partials, so the anchor (and the rescale it sets) repeats bit for bit on
+    # CUDA while determinism is on. The volume is the integrals' first, so it takes no pass of its
+    # own.
     _launch.launch_tiled(
         kernel_measures.centroid_integrals,
         dim=[constraint.moment_blocks],
@@ -2775,7 +2742,7 @@ def _anchor_volume(
         block_dim=TILE_1D,
         device=constraint.device,
     )
-    return constraint._replace(volume=volume, moments=moments, anchors=constraint.anchors + 1)
+    return constraint._replace(moments=moments, anchors=constraint.anchors + 1)
 
 
 def _apply_volume_constraint(
@@ -2790,7 +2757,7 @@ def _apply_volume_constraint(
     _launch.launch(
         kernel_smoothing.volume_rescale_parameters,
         dim=1,
-        inputs=[constraint.current, constraint.volume, constraint.moments, constraint.state],
+        inputs=[constraint.current, constraint.moments, constraint.state],
         device=device,
     )
     if out is None:
