@@ -91,6 +91,7 @@ from ordito.kernels import array as kernel_array
 from ordito.kernels import boundary as kernel_boundary
 from ordito.kernels import holes as kernel_holes
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
+from ordito.selection import _delete_region_loops  # pyright: ignore[reportPrivateUsage]
 
 
 class _LoopTables(NamedTuple):
@@ -1924,9 +1925,10 @@ def refill_region(
     smoothed to match its surroundings.
 
     Only the rims the deletion **opened** are filled. An input that already had a boundary keeps it,
-    which is what makes this usable on an open mesh at all --
-    [`ordito.selection.delete_region_keep_boundary`][ordito.selection.delete_region_keep_boundary]
-    is where that distinction is drawn.
+    which is what makes this usable on an open mesh at all. A region that reaches that boundary is
+    refilled within its own outline, so the rim it held stays in place: every rim vertex is kept,
+    and refinement only adds vertices along the rim's edges. Only a region that holds a whole rim
+    moves it: the boundary is then where the region ended.
 
     Parameters
     ----------
@@ -2052,17 +2054,28 @@ def refill_region(
             result, faces.device, vertices.size, n_faces, return_patch, return_provenance
         )
 
-    deleted = None
-    if return_provenance:
-        kept_vertices, kept_faces, new_loops, deleted = od.selection.delete_region_keep_boundary(
-            vertices, faces, face_mask, return_provenance=True
-        )
-    else:
-        kept_vertices, kept_faces, new_loops = od.selection.delete_region_keep_boundary(
-            vertices, faces, face_mask
-        )
+    face_index: list[wp.array[wp.int32]] | None = [] if return_provenance else None
+    touches_rim: list[bool] = []
+    kept_vertices, kept_faces, _, _, new_loops, vertex_index = _delete_region_loops(
+        vertices, faces, face_mask, host_bounds=True, face_index=face_index, touches_rim=touches_rim
+    )
+    assert new_loops is not None
     device = faces.device
     n_kept_faces = kept_faces.size // 3
+    if any(touches_rim):
+        # A region on the mesh's boundary is refilled within its own outline, whose rim vertices
+        # the deletion dropped: back to the input's vertices, which the outline indexes.
+        outlines_np = _region_outlines(vertices, faces, face_mask, new_loops, vertex_index)
+        new_loops = []
+        if outlines_np:
+            kept_vertices, kept_faces, new_loops, vertex_index = _with_outline_vertices(
+                vertices, od.array.gather(vertex_index, kept_faces), outlines_np
+            )
+    deleted = None
+    if face_index is not None:
+        deleted = od.interpolation.Provenance(
+            vertex_index, face_index[0], None, vertices.size, faces.size // 3
+        )
     if not new_loops:
         empty = _patch_mask(n_kept_faces, n_kept_faces, device)
         return _patched_result(kept_vertices, kept_faces, empty, return_patch, deleted)
@@ -2103,6 +2116,95 @@ def refill_region(
         return_patch,
         filled,
     )
+
+
+def _region_outlines(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    face_mask: wp.array[wp.bool],
+    opened_loops: list[wp.array[wp.int32]],
+    kept_index: wp.array[wp.int32],
+) -> list[np.ndarray]:
+    """
+    Loops to fill where a deleted region reached the mesh's boundary, in the input's vertices.
+
+    They are the region's own outline, wound as the surviving mesh's holes are, so the part of the
+    rim it held is put back rather than closed over. A loop that was a whole rim of the mesh is not
+    filled, and the region then ends at the longest other loop of its piece, which stays open in
+    its place.
+
+    ``opened_loops`` are the surviving mesh's loops the deletion opened and ``kept_index`` its
+    vertices' input indices. A region's outline is short beside the mesh, so what follows the trace
+    is on the host.
+    """
+    n_vertices = vertices.size
+    cut_vertices, cut_faces, cut = od.selection.submesh_from_face_mask(
+        vertices, faces, face_mask, return_provenance=True
+    )
+    assert cut.vertex_index is not None
+    flat, offsets = od.boundary.boundary_loops_with_offsets(cut_vertices, cut_faces)
+    if flat.size == 0:
+        return []
+    # The loops, and the edges the survivor holds beside them, decide on the host what is filled.
+    flat_np = read_array(od.array.gather(cut.vertex_index, flat)).astype(np.int64)
+    offsets_np = read_array(offsets)
+    opened, opened_offsets = od.array.pack_1d_arrays(opened_loops)
+    opened_np = read_array(od.array.gather(kept_index, opened)).astype(np.int64)
+    held_np = _loop_edge_keys(opened_np, read_array(opened_offsets), n_vertices)
+    on_cut_np = np.isin(_loop_edge_keys(flat_np, offsets_np, n_vertices), held_np)
+    loops_np = np.split(flat_np, offsets_np[1:-1])
+    is_cut_np = np.logical_or.reduceat(on_cut_np, offsets_np[:-1])
+    fill_np = is_cut_np.copy()
+    if not is_cut_np.all():
+        labels = od.graph.connected_component_labels_from_edges(
+            od.edges.faces_to_edges(cut_faces), cut_vertices.size
+        )
+        heads = od.array.gather(flat, odt.as_dense(offsets[: offsets_np.size - 1]))
+        piece_np = read_array(od.array.gather(labels, heads))
+        sizes_np = np.diff(offsets_np)
+        for whole in np.flatnonzero(~is_cut_np):
+            others = np.flatnonzero(fill_np & (piece_np == piece_np[whole]))
+            if others.size:
+                fill_np[others[np.argmax(sizes_np[others])]] = False
+    return [loop_np[::-1] for loop_np, fill in zip(loops_np, fill_np, strict=True) if fill]
+
+
+def _loop_edge_keys(flat_np: np.ndarray, offsets_np: np.ndarray, n_vertices: int) -> np.ndarray:
+    """Undirected key of every edge of packed loops: entry ``i`` and the next around its loop."""
+    after_np = np.arange(1, flat_np.size + 1)
+    after_np[offsets_np[1:] - 1] = offsets_np[:-1]
+    ends_np = flat_np[after_np]
+    return np.minimum(flat_np, ends_np) * n_vertices + np.maximum(flat_np, ends_np)
+
+
+def _with_outline_vertices(
+    vertices: wp.array[wp.vec3], kept_faces: wp.array[wp.int32], outlines_np: list[np.ndarray]
+) -> tuple[wp.array[wp.vec3], wp.array[wp.int32], list[wp.array[wp.int32]], wp.array[wp.int32]]:
+    """
+    Compact a mesh to the vertices its faces or the loops to be filled reference.
+
+    ``kept_faces`` and ``outlines_np`` index ``vertices``. Returns the compact vertices, the faces
+    and loops into them, and each one's index in ``vertices``.
+    """
+    # The loops ride behind the faces, repeated to a whole number of triples, so one compaction
+    # numbers both.
+    outline_np = np.concatenate(outlines_np)
+    padded_np = np.resize(outline_np, 3 * -(-outline_np.size // 3)).astype(np.int32)
+    padded = wp.array(padded_np, dtype=wp.int32, device=vertices.device)
+    n_kept = kept_faces.size
+    referenced = _launch.empty(n_kept + padded.size, dtype=wp.int32, device=vertices.device)
+    if n_kept:
+        _launch.copy(referenced, kept_faces, count=n_kept)
+    _launch.copy(referenced, padded, dest_offset=n_kept)
+    compact, numbered, _remap, provenance = od.repair.remove_unreferenced_vertices(
+        vertices, referenced, return_provenance=True
+    )
+    ends_np = n_kept + np.cumsum([loop_np.size for loop_np in outlines_np])
+    loops = [
+        odt.as_dense(numbered[int(end) - loop_np.size : int(end)])
+        for loop_np, end in zip(outlines_np, ends_np, strict=True)
+    ]
+    return compact, odt.as_dense(numbered[:n_kept]), loops, provenance.vertex_index
 
 
 @overload

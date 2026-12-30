@@ -3590,6 +3590,30 @@ def ring_push_forces(
         )
 
 
+@wp.kernel
+def relax_front(
+    positions: wp.array[wp.vec3],
+    front: wp.array[wp.uint8],
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    force: wp.float32,
+    out_positions: wp.array[wp.vec3],
+) -> None:
+    # One uniform relaxation step of the vertices a front reached (``front[v] != 0``), the rest
+    # copied. A boundary vertex steps like any other, inward as well as along the rim: averaged
+    # over its two rim neighbours alone it took 11 steps where this takes 3, and left one folded
+    # rim of 24 folded (``repair._relax_crossings``).
+    vertex = wp.int32(wp.tid())
+    current = positions[vertex]
+    if front[vertex] == wp.uint8(0):
+        out_positions[vertex] = current
+        return
+    begin = offsets[vertex]
+    end = offsets[vertex + 1]
+    total = ring_offset_sum(positions, columns, begin, end, current)
+    out_positions[vertex] = current + total * (force / wp.float32(wp.max(end - begin, 1)))
+
+
 @wp.func
 def region_push_sum(
     region: wp.array[wp.bool],

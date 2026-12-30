@@ -215,6 +215,10 @@ _PRIVATE_IMPORT_ALLOWLIST: dict[tuple[str, str], str] = {
         "a string-to-kernel-flag table, for face_quality's metric argument, so remesh's objective "
         "names cannot drift from triangles.face_quality's"
     ),
+    ("holes", "selection._delete_region_loops"): (
+        "the region refill needs the deletion's own finding of whether the region reached the "
+        "mesh's boundary, which the public deletion does not return"
+    ),
     ("repair", "selection._compact_marked_submesh"): (
         "remove_small_components, collapse_small_triangles and remove_folded_faces decide each "
         "face's fate in the submesh extraction's own marking pass; submesh_from_face_mask would "

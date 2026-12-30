@@ -90,6 +90,7 @@ from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import repair as kernel_repair
 from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels import selection as kernel_selection
+from ordito.kernels import smoothing as kernel_smoothing
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
 from ordito.remesh import (
     _collapse_pass,  # pyright: ignore[reportPrivateUsage]
@@ -4347,9 +4348,9 @@ def fix_self_intersections(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     *,
-    method: Literal["local", "voxel"] = "local",
-    max_expand: int = 1,
-    max_iter: int = 3,
+    method: Literal["local", "relax", "voxel"] = "local",
+    max_expand: int | None = None,
+    max_iter: int | None = None,
     voxel_size: float | None = None,
     return_provenance: Literal[False] = False,
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]: ...
@@ -4358,9 +4359,9 @@ def fix_self_intersections(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     *,
-    method: Literal["local", "voxel"] = "local",
-    max_expand: int = 1,
-    max_iter: int = 3,
+    method: Literal["local", "relax", "voxel"] = "local",
+    max_expand: int | None = None,
+    max_iter: int | None = None,
     voxel_size: float | None = None,
     return_provenance: Literal[True],
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.int32], od.interpolation.Provenance]: ...
@@ -4368,9 +4369,9 @@ def fix_self_intersections(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     *,
-    method: Literal["local", "voxel"] = "local",
-    max_expand: int = 1,
-    max_iter: int = 3,
+    method: Literal["local", "relax", "voxel"] = "local",
+    max_expand: int | None = None,
+    max_iter: int | None = None,
     voxel_size: float | None = None,
     return_provenance: bool = False,
 ) -> (
@@ -4378,21 +4379,25 @@ def fix_self_intersections(
     | tuple[wp.array[wp.vec3], wp.array[wp.int32], od.interpolation.Provenance]
 ):
     """
-
-    Remove a mesh's self-intersections, either locally or by rebuilding it.
+    Remove a mesh's self-intersections by patching, by relaxing or by rebuilding it.
 
     [`ordito.validation.face_self_intersecting_mask`][ordito.validation.face_self_intersecting_mask]
-    detects a self-intersection; this is the repair, in the two forms that exist:
+    detects a self-intersection; this is the repair, in three forms:
 
     - ``"local"`` cuts the trouble out and rebuilds it. The intersecting faces are dilated by
       ``max_expand`` rings, that region is deleted, and the rims it opens are refilled by the
       minimum-weight patch -- so the surface away from the intersection is **untouched**. Iterated,
-      because a patch can intersect something itself.
+      because a patch can intersect something itself. The mesh's own boundary stays open and stays
+      where it is, so a fold that lies in the boundary itself is not cleared.
+    - ``"relax"`` moves vertices and changes nothing else: the corners of the intersecting faces
+      step toward the average of their neighbours, with rings around them where that is not
+      enough, until nothing intersects. The mesh's boundary moves with them, drawing in a little
+      where it was folded. The faces, and so the topology, are the input's. It is the one for folds
+      and shallow crossings, above all those in a boundary.
     - ``"voxel"`` rebuilds the whole surface as the zero level set of its own signed distance field.
       A level set cannot self-intersect, so this always terminates and resamples everything --
       including the parts that were fine. Read the qualification in the Notes: the level set is
       clean, its *triangulation* can still carry an artifact at an ambiguous marching-cubes cell.
-
 
     Parameters
     ----------
@@ -4401,13 +4406,17 @@ def fix_self_intersections(
     faces
         ``(3 * n_faces,)`` flat triangle index buffer.
     method
-        ``"local"`` (default) to cut and refill, ``"voxel"`` to rebuild through a distance field.
+        ``"local"`` (default) to cut and refill, ``"relax"`` to smooth the intersecting vertices
+        apart, ``"voxel"`` to rebuild through a distance field.
     max_expand
-        Rings of faces added around each intersecting face before deleting, in the ``"local"``
-        method. Larger takes more surface with it and is likelier to succeed in one pass.
+        Rings of faces added around each intersecting face. Under ``"local"`` they are deleted with
+        it: larger takes more surface and is likelier to succeed in one pass. Under ``"relax"`` it
+        is the most rings that move: none do at first, and one more every fourth step that leaves
+        intersections. ``None`` is 1 for ``"local"`` and 2 for ``"relax"``.
     max_iter
-        Cap on cut-and-refill passes. The loop also stops as soon as nothing intersects. Raising it
-        does **not** help a deep interpenetration and inflates the mesh; see the Notes.
+        Cap on cut-and-refill passes or relaxation steps, ``None`` for 3 and 60. Either loop also
+        stops as soon as nothing intersects. Raising it does **not** help a deep interpenetration,
+        and under ``"local"`` it inflates the mesh; see the Notes.
     voxel_size
         Lattice spacing for the ``"voxel"`` method. ``None`` uses 1/128 of the bounding-box
         diagonal.
@@ -4424,22 +4433,25 @@ def fix_self_intersections(
     provenance : Provenance
         Only when ``return_provenance`` is ``True``. Under ``"local"``, the cut-and-refill passes'
         provenances chained, as [`refill_region`][ordito.holes.refill_region] reports them: what
-        survives every cut is its own source and the patches' faces have none. Under ``"voxel"``
-        nothing of the input survives, so no vertex or face has a source (``-1``).
+        survives every cut is its own source and the patches' faces have none. Under ``"relax"``
+        every vertex and face is its own source. Under ``"voxel"`` nothing of the input survives,
+        so no vertex or face has a source (``-1``).
 
     Raises
     ------
     ValueError
-        If ``method`` is not ``"local"`` or ``"voxel"``, ``max_expand`` is negative, or ``max_iter``
-        is less than 1.
+        If ``method`` is not ``"local"``, ``"relax"`` or ``"voxel"``, ``max_expand`` is negative,
+        or ``max_iter`` is less than 1.
     RuntimeError
         If ``vertices`` and ``faces`` are not all on one device.
 
     Notes
     -----
-    **Success is not guaranteed by either method, and neither is asserted.** For ``"local"``: a
-    region whose rim cannot be triangulated without crossing something, or one that grows to swallow
-    the mesh, leaves intersections behind; the loop stops at ``max_iter`` and returns what it has.
+    **Success is not guaranteed by any method, and none is asserted.** For ``"relax"``: pieces that
+    truly pass through each other are not smoothed apart, and the step that left the fewest
+    intersecting faces is returned. For ``"local"``: a region whose rim cannot be triangulated
+    without crossing something, or one that grows to swallow the mesh, leaves intersections behind;
+    the loop stops at ``max_iter`` and returns what it has.
     For ``"voxel"``: the level set is clean, but marching cubes can emit a touching or non-manifold
     pair at an ambiguous cell, and that is resolution-dependent -- a finer lattice can introduce a
     handful of such faces where a coarser one has none. Check with
@@ -4461,9 +4473,10 @@ def fix_self_intersections(
     nondeterminism, so that variation is not a regression. Do not raise ``max_iter`` hoping for
     convergence on a deep interpenetration; the answer is ``"voxel"``.
 
-    The two methods differ in what they preserve, not in quality. ``"local"`` keeps the input's
-    triangulation everywhere it did not cut, so a per-vertex attribute survives outside the patch;
-    ``"voxel"`` keeps nothing but the shape, and its accuracy is the lattice's.
+    The methods differ in what they preserve, not in quality. ``"relax"`` keeps every face and
+    index; ``"local"`` keeps the input's triangulation everywhere it did not cut, so a per-vertex
+    attribute survives outside the patch; ``"voxel"`` keeps nothing but the shape, and its accuracy
+    is the lattice's.
 
     See Also
     --------
@@ -4494,6 +4507,25 @@ def fix_self_intersections(
     print(od.validation.is_watertight(clean_vertices, clean_faces))  # True
     ```
 
+    A sheet whose boundary vertices were jittered until it folds over itself is relaxed, its faces
+    unchanged:
+
+    ```python
+    import numpy as np
+    import warp as wp
+
+    import ordito as od
+
+    vertices, faces = od.creation.grid(count=(16, 16))
+    positions = vertices.numpy()
+    rim = np.abs(positions[:, :2]).max(axis=1) > 0.499
+    positions[rim] += np.random.default_rng(0).normal(0.0, 1 / 15, (rim.sum(), 3))
+    folded = wp.array(positions, dtype=wp.vec3)
+    print(od.validation.is_self_intersecting(wp.Mesh(points=folded, indices=faces)))  # True
+    flat, _ = od.repair.fix_self_intersections(folded, faces, method="relax")
+    print(od.validation.is_self_intersecting(wp.Mesh(points=flat, indices=faces)))  # False
+    ```
+
     Two interpenetrating spheres need the ``"voxel"`` rebuild, which merges them into one shell:
 
     ```python
@@ -4517,8 +4549,12 @@ def fix_self_intersections(
     ```
     """
     require_same_device(vertices=vertices, faces=faces)
-    if method not in ("local", "voxel"):
-        raise ValueError(f"method must be 'local' or 'voxel', got {method!r}")
+    if method not in ("local", "relax", "voxel"):
+        raise ValueError(f"method must be 'local', 'relax' or 'voxel', got {method!r}")
+    if max_expand is None:
+        max_expand = 2 if method == "relax" else 1
+    if max_iter is None:
+        max_iter = 60 if method == "relax" else 3
     if max_expand < 0:
         raise ValueError("max_expand must be non-negative")
     if max_iter < 1:
@@ -4546,6 +4582,10 @@ def fix_self_intersections(
             faces.size // 3,
         )
         return new_vertices, new_faces, provenance
+
+    if method == "relax":
+        relaxed = _relax_crossings(vertices, faces, max_expand, max_iter)
+        return _unchanged(relaxed, _launch.clone(faces), return_provenance)
 
     # The input buffers are only read until the first refill replaces them, so the copy a clean
     # input is owed is taken here rather than paid on every pass.
@@ -4606,6 +4646,56 @@ def _cut_and_refill(
     return current_vertices, current_faces
 
 
+def _relax_crossings(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], max_expand: int, max_iter: int
+) -> wp.array[wp.vec3]:
+    """
+    [`fix_self_intersections`][ordito.repair.fix_self_intersections]' ``"relax"`` steps.
+
+    Returns the positions, a copy of ``vertices`` when nothing intersects.
+    """
+    device = vertices.device
+    n_vertices = vertices.size
+    current = best = vertices
+    fewest = -1
+    columns = offsets = None
+    for step in range(max_iter + 1):
+        crossing = _face_self_intersecting_mask(current, faces)
+        # The count decides whether to stop and which step to return.
+        n_crossing = od.reduce.sum(crossing)
+        if fewest < 0 or n_crossing < fewest:
+            best, fewest = current, n_crossing
+        if n_crossing == 0 or step == max_iter:
+            break
+        if columns is None:
+            # Built once, for a mesh that needs it. Sorted rows: each ring is summed in row order.
+            edges = od.edges.edges_unique(faces, n_vertices=n_vertices, validate=False)[0]
+            columns, offsets = od.graph.edges_to_neighbor_lists(
+                n_vertices, edges, validate=False, sort_rows=True
+            )
+        hops = min(step // _RELAX_STEPS_PER_RING, max_expand)
+        front = _vertex_front(faces, crossing, hops, n_vertices)
+        relaxed = _launch.empty(n_vertices, dtype=wp.vec3, device=device)
+        _launch.launch(
+            kernel_smoothing.relax_front,
+            dim=n_vertices,
+            inputs=[current, front, offsets, columns, wp.float32(_RELAX_FORCE)],
+            outputs=[relaxed],
+            device=device,
+        )
+        current = relaxed
+    return _launch.clone(vertices) if best is vertices else best
+
+
+# ``_relax_crossings``: the fraction of the way to its neighbours' average a vertex steps, and the
+# steps before one more ring moves. On 24 scanned shells folded along their rims (hundreds of
+# crossing faces each, edges of about 0.3) every mesh came out clean, in 3 steps in the median and
+# 41 at most, no point of the old surface farther than 0.1 from the new one; 8 steps a ring took up
+# to 54.
+_RELAX_FORCE = 0.5
+_RELAX_STEPS_PER_RING = 4
+
+
 def _dilate_face_mask(
     faces: wp.array[wp.int32],
     face_mask: wp.array[wp.bool],
@@ -4652,10 +4742,30 @@ def _dilate_face_mask(
     device = faces.device
     n_faces = faces.size // 3
 
+    # Nothing is compacted and nothing is read back: the faces' selection is read off the vertices'
+    # codes once, at the end.
+    front = _vertex_front(faces, face_mask, hops, n_vertices)
+    grown = _launch.empty(n_faces, dtype=wp.bool, device=device)
+    _launch.launch(
+        kernel_repair.face_mask_from_vertex_front_flag_unselected,
+        dim=n_faces,
+        inputs=[faces, front, stamp],
+        outputs=[grown, state],
+        device=device,
+    )
+    return grown
+
+
+def _vertex_front(
+    faces: wp.array[wp.int32], face_mask: wp.array[wp.bool], hops: int, n_vertices: int
+) -> wp.array[wp.uint8]:
+    """``(n_vertices,)`` codes, nonzero within ``hops`` face rings of a selected face's corners."""
+    device = faces.device
+    n_faces = faces.size // 3
     # Nothing is compacted and nothing is read back. Each vertex holds one byte, 0 until a round
     # reaches it, and every hop is one launch growing it in place
     # (``kernels/selection.spread_face_front``), where a boolean vertex mask needs a lookup into a
-    # face mask and a separate corner marking. The faces' selection is read off it once, at the end.
+    # face mask and a separate corner marking.
     front = _launch.zeros(n_vertices, dtype=wp.uint8, device=device)
     _launch.launch(
         kernel_selection.vertex_front_from_face_mask,
@@ -4679,15 +4789,7 @@ def _dilate_face_mask(
                 inputs=[faces, hop, front],
                 device=device,
             )
-    grown = _launch.empty(n_faces, dtype=wp.bool, device=device)
-    _launch.launch(
-        kernel_repair.face_mask_from_vertex_front_flag_unselected,
-        dim=n_faces,
-        inputs=[faces, front, stamp],
-        outputs=[grown, state],
-        device=device,
-    )
-    return grown
+    return front
 
 
 def remove_tunnels(

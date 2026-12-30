@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Literal, overload
 
+import numpy as np
 import warp as wp
 
 import ordito as od
@@ -21,6 +22,7 @@ from ordito.constants import INDEX_RADIX_PAIR
 from ordito.grouping import _sorted_run_ranks  # pyright: ignore[reportPrivateUsage]
 from ordito.halfedge import halfedge_twins, require_matching_twins
 from ordito.kernels import grouping as kernel_grouping
+from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import selection as kernel_selection
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
 
@@ -1285,6 +1287,7 @@ def _delete_region_loops(
     *,
     host_bounds: bool,
     face_index: list[wp.array[wp.int32]] | None = None,
+    touches_rim: list[bool] | None = None,
 ) -> tuple[
     wp.array[wp.vec3],
     wp.array[wp.int32],
@@ -1305,6 +1308,10 @@ def _delete_region_loops(
     ``views`` is ``None``. Both forms share the classification, so they cannot disagree about
     which loops are new. ``index`` is each surviving vertex's input vertex, and a ``face_index``
     list receives each surviving face's input face (``_submesh_from_mask``).
+
+    A ``touches_rim`` list receives whether the region reaches the input's own boundary, by an edge
+    or a vertex, where some loop it opened does (nothing where it opened none): a new loop then
+    runs along the old rim as well, or the region held a whole rim. It takes ``host_bounds``.
     """
     require_same_device(vertices=vertices, faces=faces, face_mask=face_mask)
     device = vertices.device
@@ -1368,12 +1375,28 @@ def _delete_region_loops(
     deleted_keys = odt.as_dense(key_buffer[:n_deleted_keys])
 
     kept_counts = _launch.empty(n_loops, dtype=wp.vec3i, device=device)
+    # Behind each loop's count of opened edges, the edges of the region's outline.
+    opened = None
+    if touches_rim is not None:
+        opened = _launch.zeros(n_loops + 1, dtype=wp.int32, device=device)
     _launch.launch_tiled(
         kernel_selection.loops_are_input_rims,
         dim=[n_loops],
-        inputs=[flat_loops, loop_offsets, vertex_index, deleted_keys, base, kept_counts],
+        inputs=[flat_loops, loop_offsets, vertex_index, deleted_keys, base, kept_counts, opened],
         device=device,
     )
+    if touches_rim is not None and opened is not None:
+        _launch.launch_tiled(
+            kernel_selection.count_unpaired_keys,
+            dim=[kernel_reduce.blocks_1d(n_deleted_keys)],
+            inputs=[deleted_keys, opened],
+            device=device,
+        )
+        # Decides the host's next step: a region clear of the rim opens loops made only of its
+        # outline's edges, and all of them.
+        opened_np, sizes_np = read_array(opened), np.diff(read_array(loop_offsets))
+        mixed_np = (opened_np[:-1] > 0) & (opened_np[:-1] < sizes_np)
+        touches_rim.append(bool(mixed_np.any()) or int(opened_np[:-1].sum()) != int(opened_np[-1]))
     if host_bounds:
         # The list form's one readback: each loop's verdict and extent, from which its views are
         # cut straight out of the traced loops -- no scan and no compaction.

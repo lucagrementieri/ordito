@@ -4164,6 +4164,101 @@ def test_fix_self_intersections_voxel_rebuilds(
     assert after_pmf == int(after_np.sum())
 
 
+def _sheet_folded_at_its_rim() -> tuple[np.ndarray, np.ndarray]:
+    """Build a wavy open sheet, its rim jittered by about an edge length so it folds over itself."""
+    count = 24
+    vertices_wp, faces_wp = od.creation.grid((count, count), device="cpu")
+    vertices_np = vertices_wp.numpy().astype(np.float32)
+    vertices_np[:, 2] = 0.05 * np.sin(5.0 * vertices_np[:, 0]) * np.cos(4.0 * vertices_np[:, 1])
+    rim_np = np.abs(vertices_np[:, :2]).max(axis=1) > 0.4999
+    jitter_np = np.random.default_rng(0).normal(0.0, 1.0 / (count - 1), (rim_np.sum(), 3))
+    vertices_np[rim_np] += jitter_np.astype(np.float32)
+    return vertices_np, faces_wp.numpy()
+
+
+def test_fix_self_intersections_relax_opens_a_folded_rim(device: str) -> None:
+    """
+    Class A on the post-condition, through MeshLib's detector beside ordito's.
+
+    No reference relaxes this way: MeshLib's own relaxation subdivides the mesh first, so its
+    vertices are not the input's. What is claimed is the contract. The folds are gone by both
+    detectors, the faces are untouched, and only vertices within two rings of a crossing face
+    moved, none by more than two edge lengths.
+    """
+    vertices_np, faces_np = _sheet_folded_at_its_rim()
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np.reshape(-1, 3), device)
+    before_wp = od.validation.face_self_intersecting_mask(vertices_wp, faces_wp)
+    n_before = int(before_wp.numpy().sum())
+    assert n_before > 50
+    assert _self_intersecting_count_ml(vertices_wp, faces_wp) == n_before
+
+    new_vertices_wp, new_faces_wp, provenance = od.repair.fix_self_intersections(
+        vertices_wp, faces_wp, method="relax", return_provenance=True
+    )
+    assert (
+        not od.validation.face_self_intersecting_mask(new_vertices_wp, new_faces_wp).numpy().any()
+    )
+    assert _self_intersecting_count_ml(new_vertices_wp, new_faces_wp) == 0
+    assert np.array_equal(new_faces_wp.numpy(), faces_np)
+    assert np.array_equal(provenance.vertex_index.numpy(), np.arange(vertices_np.shape[0]))
+    assert np.array_equal(provenance.face_index.numpy(), np.arange(faces_np.size // 3))
+
+    near_np = np.zeros(vertices_np.shape[0], dtype=bool)
+    near_np[faces_np.reshape(-1, 3)[before_wp.numpy()]] = True
+    for _ in range(2):
+        near_np[faces_np.reshape(-1, 3)[near_np[faces_np.reshape(-1, 3)].any(axis=1)]] = True
+    moved_np = np.linalg.norm(new_vertices_wp.numpy() - vertices_np, axis=1)
+    assert not near_np.all()
+    assert (moved_np[~near_np] == 0.0).all()
+    assert 0.0 < moved_np.max() < 3.0 / 23  # the jitter's three deviations
+
+
+def test_fix_self_intersections_relax_returns_its_best_step(device: str) -> None:
+    """
+    Not a library comparison: where relaxation cannot succeed, no step worse than the input returns.
+
+    Two spheres that pass through each other are not smoothed apart. The result has no more
+    crossing faces than the input, and a clean input comes back as an unchanged copy.
+    """
+    sphere_vertices_wp, sphere_faces_wp = od.creation.icosphere(subdivisions=2, device=device)
+    sphere_np, faces_np = sphere_vertices_wp.numpy(), sphere_faces_wp.numpy()
+    vertices_wp, faces_wp = numpy_to_warp(
+        np.vstack([sphere_np, sphere_np + np.array([1.0, 0.1, 0.0])]),
+        np.concatenate([faces_np, faces_np + sphere_vertices_wp.size]).reshape(-1, 3),
+        device,
+    )
+    n_before = int(od.validation.face_self_intersecting_mask(vertices_wp, faces_wp).numpy().sum())
+    new_vertices_wp, _ = od.repair.fix_self_intersections(
+        vertices_wp, faces_wp, method="relax", max_iter=5
+    )
+    n_after = od.validation.face_self_intersecting_mask(new_vertices_wp, faces_wp).numpy().sum()
+    assert 0 < n_after <= n_before
+
+    clean_vertices_wp, _ = od.repair.fix_self_intersections(
+        sphere_vertices_wp, sphere_faces_wp, method="relax"
+    )
+    assert clean_vertices_wp.ptr != sphere_vertices_wp.ptr
+    assert np.array_equal(clean_vertices_wp.numpy(), sphere_np)
+
+
+def test_fix_self_intersections_local_keeps_the_boundary_open(device: str) -> None:
+    """
+    Not a library comparison: no reference cuts and refills; a repair leaves an open mesh open.
+
+    The folds lie in the sheet's one boundary loop. Every vertex of it is still a boundary vertex
+    of the result, in one loop, at its own position, where closing over the cut would drop them.
+    """
+    vertices_np, faces_np = _sheet_folded_at_its_rim()
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np.reshape(-1, 3), device)
+    (rim_wp,) = od.boundary.boundary_loops(vertices_wp, faces_wp)
+    new_vertices_wp, new_faces_wp = od.repair.fix_self_intersections(vertices_wp, faces_wp)
+    (new_rim_wp,) = od.boundary.boundary_loops(new_vertices_wp, new_faces_wp)
+    rim = {tuple(row) for row in vertices_np[rim_wp.numpy()].tolist()}
+    new_rim = {tuple(row) for row in new_vertices_wp.numpy()[new_rim_wp.numpy()].tolist()}
+    assert len(rim) == 4 * 23
+    assert rim <= new_rim
+
+
 def test_fix_self_intersections_leaves_a_mesh_it_would_cut_away_whole(device: str) -> None:
     """
     Not a library comparison: a cut that would take every face is refused, the mesh kept as it is.
@@ -4214,7 +4309,7 @@ def test_fix_self_intersections_is_reproducible_when_deterministic(device: str) 
         assert np.array_equal(again_vertices_wp.numpy(), fixed_vertices_np)
 
 
-@pytest.mark.parametrize("method", ["local", "voxel"])
+@pytest.mark.parametrize("method", ["local", "voxel"])  # "relax": in its own test
 def test_fix_self_intersections_reports_provenance(
     torus_self_intersecting: tuple[tm.Trimesh, wp.Mesh], method: str
 ) -> None:

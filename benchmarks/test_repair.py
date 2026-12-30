@@ -1225,17 +1225,22 @@ def test_remove_folded_faces(bench_case: BenchCase) -> None:
 @pytest.mark.benchmark(group="fix_self_intersections")
 @pytest.mark.benchaxis("tangle")
 @pytest.mark.benchlibs("ordito", "meshlib")
-@pytest.mark.parametrize("method", ["local", "voxel"])
-def test_fix_self_intersections(bench_case: BenchCase, method: Literal["local", "voxel"]) -> None:
+@pytest.mark.parametrize("method", ["local", "relax", "voxel"])
+def test_fix_self_intersections(
+    bench_case: BenchCase, method: Literal["local", "relax", "voxel"]
+) -> None:
     """
     Repair a genuine self-intersection, by cutting-and-refilling or by rebuilding.
 
-    The two methods are different costs of different kinds and the parametrize keeps them
+    The methods are different costs of different kinds and the parametrize keeps them
     attributable. ``local`` is a detect-dilate-delete-refill loop whose cost is the *damage*: the
     detector runs on the whole mesh but the DP runs on the rims, so it tracks the intersecting band
     rather than the face count. ``voxel`` is a signed distance field plus a marching pass, so its
     cost is the *lattice* and it does not care what was wrong -- visible in its output, which is the
-    same face count from a 20x-larger input.
+    same face count from a 20x-larger input. ``relax`` is the detector and one vertex launch a step;
+    this torus is not one of the shallow folds it is for, so its row is the cost of all its steps.
+    MeshLib's default settings are its relaxation, which subdivides first, so its ``local`` and
+    ``relax`` cells time one call.
 
     Why the ``tangle`` axis and not two welded spheres
     --------------------------------------------------
@@ -1298,7 +1303,8 @@ def test_fix_self_intersections(bench_case: BenchCase, method: Literal["local", 
     )
     assert fixed_faces.size > 0
     assert fixed_vertices.size > 0
-    assert fixed_faces.size // 3 != n_faces_in
+    # ``relax`` moves vertices only.
+    assert (fixed_faces.size // 3 == n_faces_in) == (method == "relax")
 
 
 @pytest.mark.benchmark(group="collapse_small_triangles")

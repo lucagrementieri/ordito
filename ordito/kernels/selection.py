@@ -20,7 +20,13 @@ from ordito.kernels.array import (
     store_counted_ballot_bit,
 )
 from ordito.kernels.halfedge import halfedge_endpoints, mate_halfedge
-from ordito.kernels.reduce import GroupSumPass, block_max, read_group_sum
+from ordito.kernels.reduce import (
+    GroupSumPass,
+    block_chunk_1d,
+    block_sum,
+    commit_block_total,
+    read_group_sum,
+)
 from ordito.kernels.scatter import ARRIVAL_POOL_PEERS, mark_corners, scatter_add
 from ordito.kernels.triangles import corner_triple, face_normals_and_area, write_corner_triple
 
@@ -909,6 +915,7 @@ def loops_are_input_rims(
     deleted_edge_keys: wp.array[wp.uint64],
     base: wp.uint64,
     out_kept_counts: wp.array[wp.vec3i],
+    out_opened: wp.array[wp.int32],
 ) -> None:
     # Per loop: was *every* one of its edges already a boundary edge of the input mesh? A loop for
     # which that holds is the input's own rim surfacing in the submesh rather than a rim the
@@ -948,17 +955,41 @@ def loops_are_input_rims(
         a = to_input[flat_loops[start + k]]
         b = to_input[flat_loops[start + (k + 1) % size]]
         if binary_search_sorted_contains(deleted_edge_keys, pack_edge_key(a, b, base)):
-            opened = wp.int32(1)
-            break
-    opened = block_max(opened)
+            opened += 1
+            if out_opened.shape[0] == 0:
+                break
+    opened = block_sum(opened)
     if lane != 0:
         return
+    # ``out_opened``, where given, takes how many of the loop's edges the deletion opened, which
+    # is the one reader that needs every search (``count_unpaired_keys``).
+    if out_opened.shape[0] > 0:
+        out_opened[ell] = opened
+    opened = wp.min(opened, 1)
     # ``(1, size, start)`` for a loop the deletion opened and ``(0, 0, start)`` for the input's
     # own rim. Read as it is, that is every kept loop's extent in ``flat_loops``, which is all the
     # list form needs to cut its views; scanned in place, the first two components give every kept
     # loop its rank and the end of its run in the packed output (``compact_kept_loops``), and the
     # tail sizes it. The scanned third component is never read.
     out_kept_counts[ell] = wp.vec3i(opened, opened * size, start)
+
+
+@wp.kernel
+def count_unpaired_keys(sorted_keys: wp.array[wp.uint64], out_count: wp.array[wp.int32]) -> None:
+    # Keys of a sorted table that occur once, added into ``out_count``'s last entry: over a deleted
+    # region's edge keys, its outline's edges. Each is an edge the deletion opened, and so in some
+    # loop of ``loops_are_input_rims``, unless it lay on the input's own boundary.
+    block, lane = wp.tid()
+    n = sorted_keys.shape[0]
+    offset, count = block_chunk_1d(n, block)
+    single = wp.int32(0)
+    for k in range(lane, count, wp.block_dim()):
+        i = offset + k
+        key = sorted_keys[i]
+        before = i > 0 and sorted_keys[wp.max(i - 1, 0)] == key
+        after = i + 1 < n and sorted_keys[wp.min(i + 1, n - 1)] == key
+        single += wp.where(before or after, 0, 1)
+    commit_block_total(lane, single, out_count, out_count.shape[0] - 1)
 
 
 @wp.kernel

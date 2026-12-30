@@ -2668,6 +2668,65 @@ def _triangle_set(corners: np.ndarray) -> set[tuple[tuple[float, ...], ...]]:
     }
 
 
+@pytest.mark.parametrize("triangulate_only", [True, False])
+def test_refill_region_at_the_rim_keeps_the_rim(device: str, triangulate_only: bool) -> None:
+    """
+    Not a library comparison: MeshLib's deletion moves the boundary; this pins that ours does not.
+
+    A region on a sheet's border is refilled within its own outline: the border is one loop through
+    every vertex it had, at the same positions, and the area is the flat sheet's. A second region
+    that holds a whole rim of an annulus leaves that rim behind and is open where it ended.
+    """
+    count = 9
+    vertices_wp, faces_wp = od.creation.grid((count, count), device=device)
+    vertices_np, faces_np = vertices_wp.numpy(), faces_wp.numpy().reshape(-1, 3)
+    centers_np = vertices_np[faces_np].mean(axis=1)
+    corner_np = (centers_np[:, 0] < -0.2) & (centers_np[:, 1] < 0.1)
+    region_wp = wp.array(corner_np, dtype=wp.bool, device=device)
+    new_vertices_wp, new_faces_wp, patch_wp, provenance = od.holes.refill_region(
+        vertices_wp,
+        faces_wp,
+        region_wp,
+        triangulate_only=triangulate_only,
+        return_patch=True,
+        return_provenance=True,
+    )
+    (rim_wp,) = od.boundary.boundary_loops(vertices_wp, faces_wp)
+    (new_rim_wp,) = od.boundary.boundary_loops(new_vertices_wp, new_faces_wp)
+    rim = {tuple(row) for row in vertices_np[rim_wp.numpy()].tolist()}
+    new_rim = {tuple(row) for row in new_vertices_wp.numpy()[new_rim_wp.numpy()].tolist()}
+    assert len(rim) == 4 * (count - 1)
+    assert new_rim == rim if triangulate_only else new_rim >= rim
+    areas_wp = od.triangles.face_normals_and_areas(new_vertices_wp, new_faces_wp)[1]
+    assert np.isclose(areas_wp.numpy().sum(), 1.0, atol=1e-5)
+    assert patch_wp.numpy().any()
+    assert_provenance_describes(
+        provenance,
+        vertices_wp,
+        faces_wp,
+        new_vertices_wp,
+        new_faces_wp,
+        positions_reproduce=triangulate_only,  # smoothing moves the vertices refinement adds
+        faces_inside_sources=triangulate_only,
+        sourceless=True,
+    )
+    # Refinement splits a kept face beside the patch, so its source can repeat.
+    kept_sources_np = np.unique(provenance.face_index.numpy()[~patch_wp.numpy()])
+    assert np.array_equal(kept_sources_np, np.flatnonzero(~corner_np))
+
+    hole_np = np.abs(centers_np[:, :2]).max(axis=1) < 0.13
+    ring_np = (np.abs(centers_np[:, :2]).max(axis=1) < 0.26)[~hole_np]
+    new_vertices_wp, new_faces_wp = od.holes.refill_region(
+        vertices_wp,
+        wp.array(faces_np[~hole_np].ravel(), dtype=wp.int32, device=device),
+        wp.array(ring_np, dtype=wp.bool, device=device),
+        triangulate_only=triangulate_only,
+    )
+    loops_wp = od.boundary.boundary_loops(new_vertices_wp, new_faces_wp)
+    assert sorted(loop.size for loop in loops_wp) == [16, 4 * (count - 1)]
+    assert new_faces_wp.size // 3 == int((~hole_np).sum() - ring_np.sum())
+
+
 def test_refill_region_leaves_an_untouched_mesh_alone(
     saddle_graded: tuple[tm.Trimesh, wp.Mesh],
 ) -> None:
