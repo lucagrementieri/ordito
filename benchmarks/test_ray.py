@@ -475,8 +475,10 @@ def test_contains_points(bench_case: BenchCase) -> None:
     """
     Inside/outside by ray parity over a few jittered directions: the crossing count is the work.
 
-    Each point casts ``n_sample`` rays and counts every crossing along them, so like
-    ``longest_ray`` it cannot stop at the first hit and belongs on the depth axis.
+    Each point of the references casts its rays and counts every crossing along them, so like
+    ``longest_ray`` it cannot stop at the first hit and belongs on the depth axis. Ordito counts one
+    ray a point in a pass over the faces from a size on (``_common.inside_by_crossings``), and casts
+    the rays below it.
 
     pyvista's ``select_interior_points`` is the same predicate (``tests/test_ray.py`` compares it
     point for point) and casts its rays serially through a VTK cell locator, three rounds.

@@ -1157,7 +1157,9 @@ the helper or site named before building anything similar.
   deleted): a grid of about a cell a query, and one pass over the faces looking their cells up, with
   no tree, no sort and nothing stored a face. An exact quantity over any soup is crossings plus a
   term a boundary edge, and the boundary is the vertices whose signed edge hashes do not sum to
-  zero, not a pairing.
+  zero, not a pairing. A parity vote over fixed rays is the same pass
+  (`_common.inside_by_crossings`, `contains_points` 0.05-0.5x): two rays differ by the open edges
+  through the wedge between them.
 - **Comparing two collections up to order needs no sort**: bucket one side and let the other's items
   each claim an equal one there (`kernels/equality.claim_canonical_rows`, `claim_rows`, 0.2-0.8x); two
   labellings compare through a representative a label (`check_representatives`, 0.13x).

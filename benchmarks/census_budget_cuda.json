@@ -4996,14 +4996,20 @@
  },
  "benchmarks/test_mesh.py::test_contains[shells_8-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2
+   "launch": 6,
+   "alloc": 5,
+   "memset": 2,
+   "d2h": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_mesh.py::test_contains[sphere_med-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2
+   "launch": 6,
+   "alloc": 5,
+   "memset": 2,
+   "d2h": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_mesh.py::test_edges_sorted[sphere_small-ordito-cuda-cold]": {
@@ -7112,14 +7118,20 @@
  },
  "benchmarks/test_ray.py::test_contains_points[shells_8-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2
+   "launch": 6,
+   "alloc": 5,
+   "memset": 2,
+   "d2h": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_ray.py::test_contains_points[sphere_med-ordito-cuda]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2
+   "launch": 6,
+   "alloc": 5,
+   "memset": 2,
+   "d2h": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_ray.py::test_first_hits[shells_8-ordito-cuda-False]": {

@@ -634,6 +634,9 @@ _KERNEL_WRITE_CALLS = frozenset(
         "atomic_max",
         "atomic_cas",
         "atomic_exch",
+        "atomic_and",
+        "atomic_or",
+        "atomic_xor",
         "tile_store",
         "tile_atomic_add",
     }
@@ -1031,6 +1034,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("algorithms.ray_winding", "fill_ray_cells"): frozenset({"offsets"}),
     # ``units`` accumulates in place, unless one thread has a query's whole sum.
     ("algorithms.ray_winding", "sum_open_strips"): frozenset({"units"}),
+    # The rays that disagree gather in ``flips``, unless one thread has a point's whole vote.
+    ("algorithms.ray_winding", "flip_votes"): frozenset({"flips"}),
     ("grouping", "hash_insert"): frozenset({"slot_counts"}),
     # The deterministic orientation's Boruvka rounds (``face_flip_mask``, ``face_orientation_bits``)
     # carry their forest across launches: ``parents`` is the component forest each round hooks and

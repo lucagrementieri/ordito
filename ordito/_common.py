@@ -2147,6 +2147,252 @@ def vote_tree(mesh: wp.Mesh, n_points: int) -> wp.array[wp.vec4] | None:
     return pack_tree(mesh, padded=False)
 
 
+# ``ray_crossings``: cells across its grid of queries, about one cell a query, and the threads that
+# share its wide faces.
+_RAY_GRID_MIN_CELLS = 8
+_RAY_GRID_MAX_CELLS = 1 << 11
+_RAY_SLICE_THREADS = 1 << 17
+# Listed edges a thread of ``inside_by_crossings`` takes, at least.
+_RAY_EDGES_PER_SLICE = 64
+
+# When ``inside_by_crossings`` answers a parity vote. Crossings / rays through the tree of a held
+# mesh, RTX 5090, 2026-12-30, near the surface and in the box: closed meshes at 100, 10 000 and 1 M
+# points ``sphere_large`` 0.36-0.67, 0.27-0.33 and 0.05-0.07x, ``dragon`` 0.31-0.51, 0.33 and
+# 0.08x, ``sphere_small`` 1.03, 0.83-0.91 and 0.76-0.83x, 1.2x at 1 000: from ``2**26`` points
+# times faces. ``lucy``, whose pass over the faces is 1.8 ms, 1.35-2.4x to 1 000 points, 0.8-0.95x
+# at 10 000, 0.25x at 1 M: from a point in 4 096 faces. On the CPU 0.3x at 1 000 points and 0.05x at
+# 100 000 on ``sphere_small``, 0.19-0.25x at 10 000 on ``sphere_med``, 0.84-1.2x there on
+# ``dragon``, and up to 500x for ten points.
+_CROSSINGS_MIN_PAIRS_CUDA = 1 << 26
+_CROSSINGS_FACES_PER_POINT_CUDA = 1 << 12
+_CROSSINGS_MIN_POINTS_CPU = 1 << 8
+_CROSSINGS_FACES_PER_POINT_CPU = 1 << 6
+# Listed edges, and those times the points, past which the open edges between the rays cost more
+# than the vote: 0.33x at 1 M points with 629 edges listed (``bunny``) and 1.6-2.4x with 1 578
+# (``saddle_graded``), which is level at 10 000. One CPU thread tests them all in turn, 15x the
+# vote with those 1 578 before ``beside_cone`` was there to reject most, so its limit is a guess.
+_CROSSINGS_MAX_EDGES_CUDA = 1 << 10
+_CROSSINGS_MAX_EDGES_CPU = 1 << 7
+_CROSSINGS_EDGE_PAIRS_CUDA = 1 << 28
+
+
+class RayCrossings(NamedTuple):
+    """
+    What [`ray_crossings`][ordito._common.ray_crossings] found.
+
+    Attributes
+    ----------
+    units
+        ``(m,)`` signed crossings of each query's ray, a turn each in ``ray_winding``'s units.
+    boxes
+        ``(12,)`` the boxes of the vertices and of the queries, as
+        ``kernels/reduce.minmax_vec3_pair_chunked`` leaves them.
+    edges
+        ``(k,)`` the halfedges homed at a vertex whose edges do not all cancel by index.
+    """
+
+    units: wp.array[wp.int64]
+    boxes: wp.array[wp.float32]
+    edges: wp.array[wp.vec2i]
+
+
+def ray_crossings(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], points: wp.array[wp.vec3]
+) -> RayCrossings:
+    """
+    Return the exact crossings of a ray a query with a mesh (``kernels/algorithms/ray_winding``).
+
+    One pass over the faces, with no tree, which also finds the edges that do not cancel.
+    """
+    from ordito.kernels.algorithms import ray_winding as kernel_ray_winding
+
+    device = wp.get_device(points.device)
+    n_queries = points.size
+    n_faces = faces.size // 3
+    cells = min(max(math.isqrt(n_queries), _RAY_GRID_MIN_CELLS), _RAY_GRID_MAX_CELLS)
+    offsets, counts, hashes, units = _launch.carve_typed(
+        (
+            (wp.int32, cells * cells + 2),
+            (wp.int32, 2),
+            (wp.int64, vertices.size),
+            (wp.int64, n_queries),
+        ),
+        device,
+        zeroed=True,
+    )
+    cell, queries, wide_faces, edges = _launch.carve_typed(
+        (
+            (wp.int32, n_queries),
+            (wp.vec4, n_queries),
+            (wp.int32, min(n_faces, kernel_ray_winding.WIDE_FACES_MAX)),
+            (wp.vec2i, min(3 * n_faces, kernel_ray_winding.OPEN_EDGES_FIRST)),
+        ),
+        device,
+    )
+    boxes = _launch.full(12, math.inf, dtype=wp.float32, device=device)
+    _launch.launch(
+        kernel_reduce.minmax_vec3_pair_chunked,
+        dim=kernel_reduce.chunks_1d(vertices.size) + kernel_reduce.chunks_1d(n_queries),
+        inputs=[vertices, points, wp.int32(1), boxes],
+        device=device,
+    )
+    _launch.launch(
+        kernel_ray_winding.count_ray_cells,
+        dim=n_queries,
+        inputs=[points, boxes, wp.int32(cells), cell, offsets],
+        device=device,
+    )
+    _launch.array_scan(offsets, out_array=offsets, inclusive=True)
+    _launch.launch(
+        kernel_ray_winding.fill_ray_cells,
+        dim=n_queries,
+        inputs=[points, boxes, cell, offsets, queries],
+        device=device,
+    )
+    # One thread runs the CPU device's launch whatever its shape, so no face is too wide for it.
+    wide_cells = kernel_ray_winding.WIDE_FACE_CELLS if device.is_cuda else INT32_MAX
+    _launch.launch(
+        kernel_ray_winding.cross_faces,
+        dim=n_faces,
+        inputs=[
+            vertices,
+            faces,
+            boxes,
+            wp.int32(cells),
+            offsets,
+            queries,
+            wp.int32(wide_cells),
+            hashes,
+            units,
+            counts,
+            wide_faces,
+        ],
+        device=device,
+    )
+    _launch.launch(
+        kernel_ray_winding.list_open_edges,
+        dim=n_faces,
+        inputs=[faces, hashes, counts, edges],
+        device=device,
+    )
+    # Only the device knows how many edges do not cancel at their vertices, which sizes what
+    # follows, and how many faces are too wide.
+    n_edges, n_wide = (int(count) for count in read_array(counts))
+    if n_wide > 0:
+        n_wide = min(n_wide, wide_faces.size)
+        slices = max(1, min(n_queries, _RAY_SLICE_THREADS // n_wide))
+        _launch.launch(
+            kernel_ray_winding.cross_wide_faces,
+            dim=(n_wide, slices),
+            inputs=[vertices, faces, wide_faces, offsets, queries, wp.int32(slices), units],
+            device=device,
+        )
+    if n_edges > edges.size:
+        edges = _launch.empty(n_edges, dtype=wp.vec2i, device=device)
+        _launch.zero_(counts)
+        _launch.launch(
+            kernel_ray_winding.list_open_edges,
+            dim=n_faces,
+            inputs=[faces, hashes, counts, edges],
+            device=device,
+        )
+    return RayCrossings(units, boxes, _launch.view(edges, 0, n_edges))
+
+
+def inside_by_crossings(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    points: wp.array[wp.vec3],
+    n_sample: int,
+    perturbation_scale: float,
+) -> wp.array[wp.bool] | None:
+    """
+    ``(m,)`` flags of the parity vote (``kernels/proximity.inside_parity_vote``), with no tree.
+
+    One exact ray a point is counted in one pass over the faces. On a mesh whose every edge, by
+    position, has an even number of faces, every ray of the vote agrees with it; on any other, a
+    voting ray differs from it by the open edges between the two.
+
+    ``None`` where casting the rays is the shorter: few points, or many open edges.
+    """
+    device = wp.get_device(points.device)
+    m = points.size
+    n_faces = faces.size // 3
+    if device.is_cuda:
+        few = max(
+            _CROSSINGS_MIN_PAIRS_CUDA // max(n_faces, 1), n_faces // _CROSSINGS_FACES_PER_POINT_CUDA
+        )
+    else:
+        few = _CROSSINGS_MIN_POINTS_CPU + n_faces // _CROSSINGS_FACES_PER_POINT_CPU
+    # A bit a voting ray.
+    if m < few or not 1 <= n_sample <= 32:
+        return None
+    from ordito.kernels.algorithms import ray_winding as kernel_ray_winding
+
+    units, boxes, edges = ray_crossings(vertices, faces, points)
+    many = _CROSSINGS_MAX_EDGES_CPU
+    if device.is_cuda:
+        many = max(_CROSSINGS_MAX_EDGES_CUDA, _CROSSINGS_EDGE_PAIRS_CUDA // m)
+    if edges.size > many:
+        return None
+    out_inside = _launch.empty(m, dtype=wp.bool, device=device)
+    slices = 0
+    flips = None
+    if edges.size > 0:
+        table = _launch.zeros(1 << (4 * edges.size).bit_length(), dtype=wp.int64, device=device)
+        open_count = _launch.zeros(1, dtype=wp.int32, device=device)
+        start, end = _launch.carve(wp.vec3, [edges.size, edges.size], device)
+        _launch.launch(
+            kernel_ray_winding.pair_open_edges,
+            dim=edges.size,
+            inputs=[vertices, edges, table],
+            device=device,
+        )
+        _launch.launch(
+            kernel_ray_winding.keep_open_edges,
+            dim=edges.size,
+            inputs=[vertices, edges, table, open_count, start, end],
+            device=device,
+        )
+        directions = _launch.empty(n_sample, dtype=wp.vec3, device=device)
+        _launch.launch(
+            kernel_ray_winding.vote_directions,
+            dim=n_sample,
+            inputs=[wp.float32(perturbation_scale), directions],
+            device=device,
+        )
+        slices = 1
+        if device.is_cuda:
+            slices = max(1, min(edges.size // _RAY_EDGES_PER_SLICE, _RAY_SLICE_THREADS // m))
+        if slices > 1:
+            flips = _launch.zeros(m, dtype=wp.uint32, device=device)
+        _launch.launch(
+            kernel_ray_winding.flip_votes,
+            dim=(m, slices),
+            inputs=[
+                start,
+                end,
+                open_count,
+                wp.int32(slices),
+                points,
+                boxes,
+                directions,
+                units,
+                flips,
+                out_inside,
+            ],
+            device=device,
+        )
+    if slices != 1:
+        _launch.launch(
+            kernel_ray_winding.count_votes,
+            dim=m,
+            inputs=[units, flips, wp.int32(n_sample), points, boxes, out_inside],
+            device=device,
+        )
+    return out_inside
+
+
 def pack_tree(mesh: wp.Mesh, *, padded: bool) -> wp.array[wp.vec4]:
     """
     Copy ``mesh``'s BVH and its faces in the tree's order into one buffer laid out for walks.

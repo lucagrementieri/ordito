@@ -8,6 +8,7 @@ import warp as wp
 
 from ordito import _launch
 from ordito._common import (
+    inside_by_crossings,
     offsets_buffer,
     ray_tree,
     read_scalar,
@@ -541,11 +542,11 @@ def contains_points(
     """
     Test whether query points lie inside a closed mesh (ray parity sign).
 
-    Casts the perturbed rays of ``wp.mesh_query_point_sign_parity``'s parity vote on the mesh
-    BVH, the same vote that signs
-    [`signed_distance_on_mesh`][ordito.proximity.signed_distance_on_mesh], and stops casting once
-    the majority is decided. Points outside the mesh axis-aligned bounding box are rejected
-    without a parity test.
+    Takes the parity vote of ``wp.mesh_query_point_sign_parity``'s perturbed rays, the same vote
+    that signs [`signed_distance_on_mesh`][ordito.proximity.signed_distance_on_mesh]. A few points
+    cast the rays on the mesh BVH until the majority is decided; many count one exact ray a point
+    in a single pass over the faces, and the open edges that make a voting ray differ from it.
+    Points outside the mesh axis-aligned bounding box are rejected without a parity test.
 
     Ordito mesh queries use **Warp's SDF sign convention** (outside positive,
     inside negative). A point is classified as inside when its signed distance
@@ -621,8 +622,12 @@ def contains_points(
     n = points.size
     if n == 0:
         return _launch.empty(0, dtype=wp.bool, device=points.device)
-    # The kernel reads the mesh's box off its BVH root for the box rejection and for the query
-    # cap, its diagonal, so the call reads nothing back.
+    out_contains = inside_by_crossings(
+        mesh.points, mesh.indices, points, n_sample, perturbation_scale
+    )
+    if out_contains is not None:
+        return out_contains
+    # The kernel reads the mesh's box off its BVH root for the box rejection.
     out_contains = _launch.empty(n, dtype=wp.bool, device=points.device)
     lanes = _launch.walk_lanes(n, points.device)
     _launch.launch(

@@ -48,7 +48,7 @@ from ordito._common import (
     mesh_lattice_signed_distance,
     offsets_buffer,
     point_tree,
-    read_array,
+    ray_crossings,
     read_scalar,
     read_values,
     require_nonempty_mesh,
@@ -61,7 +61,7 @@ from ordito._common import (
     signed_distance_in_runs,
 )
 from ordito.config import is_deterministic
-from ordito.constants import INT32_MAX, INT64_MAX, TILE_1D
+from ordito.constants import INT64_MAX, TILE_1D
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels import reduce as kernel_reduce
@@ -80,11 +80,8 @@ ITEMS_PER_QUERY_SLICE = 128
 QUERY_SLICE_FILL_THREADS = 1 << 15
 QUERY_SLICE_MIN = 32
 
-# ``_winding_number_by_rays``: cells across its grid of queries, about one cell a query, and the
-# threads that share the strips of its open edges and its wide faces, no strip slice shorter than
-# the last.
-_RAY_GRID_MIN_CELLS = 8
-_RAY_GRID_MAX_CELLS = 1 << 11
+# The threads that share the strips of ``_winding_number_by_rays``' open edges, and the fewest
+# strips a thread takes.
 _RAY_SLICE_THREADS = 1 << 17
 _RAY_STRIPS_PER_SLICE = 64
 
@@ -1599,99 +1596,13 @@ def _winding_number_by_rays(
     device = wp.get_device(points.device)
     n_queries = points.size
     n_faces = faces.size // 3
-    cells = min(max(math.isqrt(n_queries), _RAY_GRID_MIN_CELLS), _RAY_GRID_MAX_CELLS)
-    offsets, counts, open_count, hashes, units = _launch.carve_typed(
-        (
-            (wp.int32, cells * cells + 2),
-            (wp.int32, 2),
-            (wp.int32, 1),
-            (wp.int64, vertices.size),
-            (wp.int64, n_queries),
-        ),
-        device,
-        zeroed=True,
-    )
-    cell, queries, wide_faces, edges = _launch.carve_typed(
-        (
-            (wp.int32, n_queries),
-            (wp.vec4, n_queries),
-            (wp.int32, min(n_faces, kernel_ray_winding.WIDE_FACES_MAX)),
-            (wp.vec2i, min(3 * n_faces, kernel_ray_winding.OPEN_EDGES_FIRST)),
-        ),
-        device,
-    )
-    boxes = _launch.full(12, math.inf, dtype=wp.float32, device=device)
-    _launch.launch(
-        kernel_reduce.minmax_vec3_pair_chunked,
-        dim=kernel_reduce.chunks_1d(vertices.size) + kernel_reduce.chunks_1d(n_queries),
-        inputs=[vertices, points, wp.int32(1), boxes],
-        device=device,
-    )
-    _launch.launch(
-        kernel_ray_winding.count_ray_cells,
-        dim=n_queries,
-        inputs=[points, boxes, wp.int32(cells), cell, offsets],
-        device=device,
-    )
-    _launch.array_scan(offsets, out_array=offsets, inclusive=True)
-    _launch.launch(
-        kernel_ray_winding.fill_ray_cells,
-        dim=n_queries,
-        inputs=[points, boxes, cell, offsets, queries],
-        device=device,
-    )
-    # One thread runs the CPU device's launch whatever its shape, so no face is too wide for it.
-    wide_cells = kernel_ray_winding.WIDE_FACE_CELLS if device.is_cuda else INT32_MAX
-    _launch.launch(
-        kernel_ray_winding.cross_faces,
-        dim=n_faces,
-        inputs=[
-            vertices,
-            faces,
-            boxes,
-            wp.int32(cells),
-            offsets,
-            queries,
-            wp.int32(wide_cells),
-            hashes,
-            units,
-            counts,
-            wide_faces,
-        ],
-        device=device,
-    )
-    _launch.launch(
-        kernel_ray_winding.list_open_edges,
-        dim=n_faces,
-        inputs=[faces, hashes, counts, edges],
-        device=device,
-    )
-    # Only the device knows how many edges do not cancel at their vertices, which sizes what
-    # follows, and how many faces are too wide.
-    n_edges, n_wide = (int(count) for count in read_array(counts))
-    if n_wide > 0:
-        n_wide = min(n_wide, wide_faces.size)
-        slices = max(1, min(n_queries, _RAY_SLICE_THREADS // n_wide))
-        _launch.launch(
-            kernel_ray_winding.cross_wide_faces,
-            dim=(n_wide, slices),
-            inputs=[vertices, faces, wide_faces, offsets, queries, wp.int32(slices), units],
-            device=device,
-        )
+    units, boxes, edges = ray_crossings(vertices, faces, points)
+    n_edges = edges.size
     out_winding = _launch.empty(n_queries, dtype=wp.float32, device=device)
     slices = 0
     if n_edges > 0:
-        if n_edges > edges.size:
-            edges = _launch.empty(n_edges, dtype=wp.vec2i, device=device)
-            _launch.zero_(counts)
-            _launch.launch(
-                kernel_ray_winding.list_open_edges,
-                dim=n_faces,
-                inputs=[faces, hashes, counts, edges],
-                device=device,
-            )
-        edges = _launch.view(edges, 0, n_edges)
         table = _launch.zeros(1 << (4 * n_edges).bit_length(), dtype=wp.int64, device=device)
+        open_count = _launch.zeros(1, dtype=wp.int32, device=device)
         start, end = _launch.carve(wp.vec3, [n_edges, n_edges], device)
         _launch.launch(
             kernel_ray_winding.tally_open_edges,

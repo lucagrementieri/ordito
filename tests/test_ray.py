@@ -11,8 +11,8 @@ import warp as wp
 from meshlib import mrmeshpy as mm
 
 import ordito as od
-from ordito._common import pack_tree, ray_tree, widen_tree
-from tests.conftest import CLOSED_MESHES
+from ordito._common import inside_by_crossings, pack_tree, ray_tree, widen_tree
+from tests.conftest import BOUNDARY_MESHES, CLOSED_MESHES, OPEN_MESHES
 from tests.conversions import (
     float32_trimesh,
     numpy_to_meshlib_point_vector,
@@ -865,12 +865,69 @@ def test_contains_points_over_the_vote_tree_matches_warps_rays(
     )
     queries_wp = points_to_warp(queries_np, mesh_wp.device)
     answers: list[np.ndarray] = []
+    monkeypatch.setattr(od.ray, "inside_by_crossings", lambda *_: None)
     for tree in (None, pack_tree(mesh_wp, padded=False)):
         monkeypatch.setattr(od.ray, "vote_tree", lambda *_, used=tree: used)
         inside = od.ray.contains_points(mesh_wp, queries_wp, n_sample=n_sample)
         answers.append(inside.numpy())
     assert np.array_equal(answers[0], answers[1])
     assert 0.02 < answers[0].mean() < 0.98
+
+
+_CROSSING_MESHES = sorted(
+    {*CLOSED_MESHES, *OPEN_MESHES, *BOUNDARY_MESHES, "boy_surface", "mobius", "cave_cube", "soup"}
+)
+
+
+@pytest.mark.parametrize("n_sample", [1, 4, 5])
+@pytest.mark.parametrize("mesh_name", _CROSSING_MESHES)
+def test_contains_points_by_crossings_matches_the_rays(
+    request: pytest.FixtureRequest,
+    device: str,
+    mesh_name: str,
+    n_sample: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Ordito against ordito: the vote read off one exact ray and the open edges is the rays' own.
+
+    On meshes with rims the voting rays disagree with each other, and the open edges carry the
+    difference; ``soup`` shares no vertex, so its edges pair by position alone. The points stay
+    clear of the surface, where the answer is undefined: in the box, near the surface, with each
+    coordinate a vertex's, and right above or below every vertex, the rims' included. The library
+    comparisons above carry the oracles.
+    """
+    mesh_wp = request.getfixturevalue("torus_irregular" if mesh_name == "soup" else mesh_name)[1]
+    if mesh_name == "soup":
+        corners_np = mesh_wp.points.numpy()[mesh_wp.indices.numpy()]
+        soup_np = np.arange(corners_np.shape[0], dtype=np.int32).reshape(-1, 3)
+        vertices_wp, faces_wp = numpy_to_warp(corners_np, soup_np, device)
+        mesh_wp = wp.Mesh(points=vertices_wp, indices=faces_wp)
+    rng = np.random.default_rng(47)
+    points_np = mesh_wp.points.numpy()
+    lower, extent = points_np.min(axis=0), np.ptp(points_np, axis=0)
+    drawn = points_np[rng.integers(0, len(points_np), (4, 2000))]
+    queries_np = np.concatenate(
+        [
+            lower + extent * rng.uniform(size=(2000, 3)),
+            drawn[0] + 3e-3 * extent.max() * rng.normal(size=(2000, 3)),
+            np.stack([drawn[k + 1, :, k] for k in range(3)], axis=1),
+            np.column_stack([points_np[:, :2], points_np[::-1, 2]]),
+            [[np.nan, 0.0, 0.0], [np.inf, 0.0, 0.0]],
+        ]
+    )
+    queries_wp = points_to_warp(queries_np, mesh_wp.device)
+    vertices, faces = mesh_wp.points, mesh_wp.indices
+    _, distance, _ = od.proximity.closest_point_on_mesh(vertices, faces, queries_wp)
+    clear = ~(distance.numpy() < 1e-6 * extent.max())
+    monkeypatch.setattr("ordito._common._CROSSINGS_MAX_EDGES_CPU", 1 << 20)
+    monkeypatch.setattr("ordito._common._CROSSINGS_MIN_PAIRS_CUDA", 0)
+    inside = inside_by_crossings(vertices, faces, queries_wp, n_sample, 0.1)
+    assert inside is not None
+    monkeypatch.setattr(od.ray, "inside_by_crossings", lambda *_: None)
+    rays_np = od.ray.contains_points(mesh_wp, queries_wp, n_sample=n_sample).numpy()
+    assert np.array_equal(inside.numpy()[clear], rays_np[clear])
+    assert 0.02 < rays_np[clear].mean() < 0.98
 
 
 def test_contains_cavity(sphere_irregular_hollow: tuple[tm.Trimesh, wp.Mesh]):
