@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `registration.icp(method="pyvista")` takes 0.6 of the time on a CUDA device against scanned meshes,
+  and `levelset.signed_distance_level_set` with `wp.vec3d` bounds 0.55-0.9, with the same answers.
 - `neighbors.query_nearest(k=1)` and `neighbors.mutual_nearest` take 0.4-0.7 of the time on a CUDA
   device between clouds of two million points and more that lie near each other, and with them the
   cloud and mesh distances of `metrics` that search one. Which of several equally near points is

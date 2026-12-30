@@ -1,6 +1,12 @@
 import warp as wp
 
-from ordito.constants import FLOAT32_INF_CONSTANT, TILE_1D, TOLERANCE_MERGE_CONSTANT, TWO_PI
+from ordito.constants import (
+    FLOAT32_INF_CONSTANT,
+    FLOAT64_INF_CONSTANT,
+    TILE_1D,
+    TOLERANCE_MERGE_CONSTANT,
+    TWO_PI,
+)
 from ordito.kernels import triangles as kernel_triangles
 from ordito.kernels.algorithms.box_runs import (
     RUN_ITEMS,
@@ -12,10 +18,13 @@ from ordito.kernels.algorithms.box_runs import (
     warp_lane_of_min,
 )
 from ordito.kernels.algorithms.packed_tree import (
+    NEAR_FACES,
     RAY_CROSSINGS,
     packed_tree_closest,
     packed_tree_closest_alone,
     packed_tree_face,
+    packed_tree_near_faces,
+    rounding_slack,
     searched_corner,
     searched_position,
 )
@@ -573,6 +582,32 @@ def closest_offset_d(mesh_id: wp.uint64, face: wp.int32, p: wp.vec3d) -> wp.vec3
     # ``registration``'s landmark matches and ``levelset``'s ``float64`` lattice band.
     best = face_offset_d(mesh_id, face, p)
     return nearest_offset_within(mesh_id, p, wp.length(best), best)
+
+
+@wp.func
+def nearest_offset_listed(
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3d, radius: wp.float64
+) -> wp.vec3d:
+    # ``nearest_offset_within`` with no offset known, over ``tree`` (``_common.point_tree``): the
+    # faces that may be nearest come from one ``float32`` walk that a warp's lanes share
+    # (``packed_tree_near_faces``), and only they are measured in ``float64``. A list that is full
+    # or not enough leaves the ball it has to the walk above.
+    q = wp.vec3(p)
+    best = wp.vec3d(FLOAT64_INF_CONSTANT)
+    slack = rounding_slack(q, wp.float32(radius))
+    near = packed_tree_near_faces(tree, q, wp.float32(radius) + slack, wp.float32(2.0) * slack)
+    if not wp.isfinite(q):
+        return best
+    for k in range(NEAR_FACES):
+        if near[k] < 0:
+            break
+        offset = face_offset_d(mesh_id, near[k], p)
+        if wp.length_sq(offset) < wp.length_sq(best):
+            best = offset
+    over = wp.float32(wp.length(best)) - wp.cast(near[NEAR_FACES + 1], wp.float32)
+    if near[NEAR_FACES] >= 0 and over <= slack:
+        return best
+    return nearest_offset_within(mesh_id, p, radius, best)
 
 
 # The point searches here take their queries in ``_common.search_order``'s Hilbert order

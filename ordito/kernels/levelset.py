@@ -3,7 +3,12 @@ from typing import Any
 import warp as wp
 from warp.geometry import IsoSurfaceMarchingCubes
 
-from ordito.constants import FLOAT32_INF_CONSTANT, TOLERANCE_MERGE, TOLERANCE_MERGE_CONSTANT
+from ordito.constants import (
+    FLOAT32_INF_CONSTANT,
+    FLOAT64_INF_CONSTANT,
+    TOLERANCE_MERGE,
+    TOLERANCE_MERGE_CONSTANT,
+)
 from ordito.kernels import array as kernel_array
 from ordito.kernels.algorithms.packed_tree import packed_tree_closest_alone, searched_position
 from ordito.kernels.array import (
@@ -29,6 +34,7 @@ from ordito.kernels.proximity import (
     closest_point_query_within,
     lattice_walk_point,
     nearest_distance_in_runs,
+    nearest_offset_listed,
 )
 from ordito.kernels.reduce import GroupSumPass, block_max
 from ordito.kernels.triangles import corner_triple, face_vertices
@@ -1113,13 +1119,15 @@ def float64_band_field(
     # past the ``float32`` value's error, so its side of ``iso`` is the exact field's, and it keeps
     # its ``float32`` value: no edge from it crosses unless the other end is refined.
     #
-    # The cost is ``closest_offset_d``'s re-search, about three quarters of this launch on bunny
-    # (CUDA). Measured there: the six-edge test refines 0.55-0.7x the time of refining every node
-    # within 1.5 edges of ``iso``; a ``float64`` bounding-box bound skipping the exact distance of
-    # faces no nearer than the best so far changed nothing (1.04x), so the walk, not the
-    # ``float64`` arithmetic, is what costs; and the ``float32`` query's face alone, without the
-    # re-search, moves a vertex of ``sphere_irregular`` at ``-0.05`` (worst 1.7e-7 -> 2.2e-7), its
-    # face not the nearest on a needle.
+    # Over ``tree`` the ``float32`` value bounds one shared walk that lists the faces to measure
+    # (``nearest_offset_listed``, the same level set): whole calls 0.66-0.88x of the query and
+    # re-search the mesh's own tree takes (2026-12-30). Measured on bunny with those: the six-edge
+    # test refines 0.55-0.7x the time of refining every node within 1.5 edges of ``iso``; a
+    # ``float64`` bounding-box bound skipping the exact distance of faces no nearer than the best so
+    # far changed nothing (1.04x), so the walk, not the ``float64`` arithmetic, is what costs; and
+    # the ``float32`` query's face alone, without the re-search, moves a vertex of
+    # ``sphere_irregular`` at ``-0.05`` (worst 1.7e-7 -> 2.2e-7), its face not the nearest on a
+    # needle.
     i, j, k = wp.tid()
     value = field[i, j, k]
     result = wp.float64(value)
@@ -1150,11 +1158,16 @@ def float64_band_field(
         reach = wp.abs(value) * wp.float32(1.001) + wp.float32(1e-5) * (
             wp.abs(value) + wp.length(query_point)
         )
-        _closest, _distance, face = closest_point_query_within(
-            mesh, tree, query_point, reach, FLOAT32_INF_CONSTANT
-        )
-        if face >= 0:
-            distance = wp.length(closest_offset_d(mesh, face, p))
+        distance = FLOAT64_INF_CONSTANT + wp.float64(0.0)
+        if tree:
+            distance = wp.length(nearest_offset_listed(mesh, tree, p, wp.float64(reach)))
+        if not distance < FLOAT64_INF_CONSTANT:
+            _closest, _distance, face = closest_point_query_within(
+                mesh, tree, query_point, reach, FLOAT32_INF_CONSTANT
+            )
+            if face >= 0:
+                distance = wp.length(closest_offset_d(mesh, face, p))
+        if distance < FLOAT64_INF_CONSTANT:
             result = wp.where(value < 0.0, -distance, distance)
     out_field[i, j, k] = result
 

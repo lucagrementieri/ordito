@@ -561,10 +561,12 @@ def test_point_tree_walks_shared_in_a_warp_over_two_meshes(
         ("proximity", "pseudonormal"),
         ("_common", "lattice"),
         ("levelset", "offset"),
+        ("levelset", "exact_offset"),
         ("interpolation", "transfer"),
         ("visibility", "thickness"),
         ("registration", "icp"),
         ("registration", "icp_point_to_plane"),
+        ("registration", "landmark_icp"),
     ],
 )
 def test_searches_over_the_point_tree_match_warps_walk(
@@ -625,6 +627,13 @@ def test_searches_over_the_point_tree_match_warps_walk(
             return [field]
         if measure == "offset":
             return list(od.levelset.offset_mesh(vertices_wp, faces_wp, 0.02 * extent))
+        if measure == "exact_offset":
+            lower, upper = (wp.vec3d(*side(moved_np, axis=0)) for side in (np.min, np.max))
+            return list(
+                od.levelset.signed_distance_level_set(
+                    vertices_wp, faces_wp, 0.02 * extent, (33, 34, 35), bounds=(lower, upper)
+                )
+            )
         if measure == "transfer":
             return list(
                 od.interpolation.transfer_onto_vertices(
@@ -633,6 +642,11 @@ def test_searches_over_the_point_tree_match_warps_walk(
             )
         if measure == "thickness":
             return list(od.visibility.max_tangent_sphere(mesh_wp, vertices_wp))
+        if measure == "landmark_icp":
+            aligned = od.registration.icp(
+                moved_wp, vertices_wp, faces_wp, max_iterations=4, method="pyvista"
+            )
+            return list(aligned[:2])
         register = getattr(od.registration, measure)
         return list(register(moved_wp, vertices_wp, faces_wp, max_iterations=4)[:2])
 
@@ -671,6 +685,8 @@ def test_searches_over_the_point_tree_match_warps_walk(
         "lattice",
         "thickness",
         "icp_point_to_plane",
+        "exact_offset",
+        "landmark_icp",
     ):
         built.clear()
         monkeypatch.setattr(owner, "searched_mesh", linear, raising=False)
@@ -681,6 +697,36 @@ def test_searches_over_the_point_tree_match_warps_walk(
         for plain_np, packed_np in zip(plain, answer, strict=True):
             assert np.ptp(plain_np[np.isfinite(plain_np)]) > 1e-3  # non-vacuity: the answer varies
             assert np.allclose(plain_np, packed_np, rtol=1e-6, atol=1e-6, equal_nan=True)
+
+
+def test_exact_offsets_past_a_full_list_match_the_walk(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: a lattice whose nodes lie nearest an apex of 64 faces.
+
+    More faces than ``packed_tree.NEAR_FACES`` tie there, so ``proximity.nearest_offset_listed``
+    must leave the node to the mesh's own walk, which is what the arm without a tree takes.
+    """
+    cone_tm = tm.creation.cone(radius=1.0, height=1.0, sections=64)
+    mesh_wp = trimesh_to_warp(cone_tm, device)
+    bounds = (wp.vec3d(-1.3, -1.3, -0.3), wp.vec3d(1.3, 1.3, 1.4))
+
+    def level_set() -> list[np.ndarray]:
+        surface = od.levelset.signed_distance_level_set(
+            mesh_wp.points, mesh_wp.indices, 0.2, (24, 24, 24), bounds=bounds
+        )
+        return [part.numpy() for part in surface]
+
+    monkeypatch.setattr(od.levelset, "point_tree", lambda *_: None)
+    walked = level_set()
+    monkeypatch.setattr(
+        od.levelset, "point_tree", lambda mesh, *_: _common.pack_tree(mesh, padded=False)
+    )
+    listed = level_set()
+    assert walked[1].size > 0
+    assert np.array_equal(walked[1], listed[1])
+    assert np.allclose(walked[0], listed[0], rtol=0.0, atol=1e-7)
 
 
 @pytest.mark.parametrize("case", ["ladder", "stacked", "flat", "line"])

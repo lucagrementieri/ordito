@@ -1044,3 +1044,10 @@ return out;
 def packed_tree_near_faces(
     tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32, slack: wp.float32
 ) -> near_faces_t: ...
+
+
+@wp.func
+def rounding_slack(q: wp.vec3, reach: wp.float32) -> wp.float32:
+    # What a ``float32`` test may be off by for rounding the ``float64`` point it is about to ``q``
+    # (half a unit in the last place a coordinate) and a distance under ``reach``.
+    return wp.float32(2e-7) * wp.max(wp.abs(q)) + wp.float32(1e-6) * reach

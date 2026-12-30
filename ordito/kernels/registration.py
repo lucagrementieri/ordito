@@ -22,6 +22,7 @@ from ordito.kernels.predicates import largest_entry, normalize_or_zero, scaled_s
 from ordito.kernels.proximity import (
     closest_offset_d,
     closest_point_query,
+    nearest_offset_listed,
     nearest_offset_within,
     no_point,
     walk_row,
@@ -1148,11 +1149,17 @@ def landmark_rematch(
     # on ``sphere_med`` (2026-11-10). A cloud target has no re-search to save. Declined: a
     # ``float32`` filter ahead of each candidate's ``float64`` test (1.04-1.27x), and a face list
     # a landmark scanned while its ball stays inside the one it was listed in (exact, 0.74-0.89x
-    # on the spheres but 1.08-6x on bunny and dragon, whose balls meet few candidates).
+    # on the spheres but 1.08-6x on bunny and dragon, whose balls meet few candidates). Over
+    # ``tree`` the faces to measure come from one ``float32`` walk the warp shares, the same
+    # match: whole calls 0.6x on the scans, 0.73x on ``saddle_graded``, 0.9-1.0x on the spheres
+    # (2026-12-30; 256 lanes then lost 1.15-1.3x on bunny and ``saddle_graded``).
     if not cloud:
-        offset = nearest_offset_within(
-            index_id, p, wp.length(p - previous), wp.vec3d(FLOAT64_INF_CONSTANT)
-        )
+        radius = wp.length(p - previous)
+        offset = wp.vec3d(FLOAT64_INF_CONSTANT)
+        if tree:
+            offset = nearest_offset_listed(index_id, tree, p, radius)
+        else:
+            offset = nearest_offset_within(index_id, p, radius, offset)
         if wp.length_sq(offset) < FLOAT64_INF_CONSTANT:
             return p - offset
     return landmark_match(index_id, tree, target_points, cloud, p)

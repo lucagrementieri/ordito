@@ -19,7 +19,7 @@ from ordito.kernels.algorithms.box_runs import (
     warp_lane_of_min,
 )
 from ordito.kernels.algorithms.conjugate_gradient import cg_threshold
-from ordito.kernels.algorithms.packed_tree import NEAR_FACES, packed_tree_near_faces
+from ordito.kernels.algorithms.packed_tree import NEAR_FACES, packed_tree_near_faces, rounding_slack
 from ordito.kernels.array import (
     LOOP_CONDITION,
     LOOP_ROUND,
@@ -4503,13 +4503,6 @@ _WalkStack = wp.types.vector(length=_WALK_STACK, dtype=wp.int32)
 def box_offset(p: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> wp.vec3:
     # How far ``p`` lies outside the box ``[lower, upper]`` along each axis.
     return wp.max(wp.max(lower - p, p - upper), wp.vec3(0.0, 0.0, 0.0))
-
-
-@wp.func
-def rounding_slack(q: wp.vec3, reach: wp.float32) -> wp.float32:
-    # What a ``float32`` test may be off by for rounding the ``float64`` point it is about to ``q``
-    # (half a unit in the last place a coordinate) and a distance under ``reach``.
-    return wp.float32(2e-7) * wp.max(wp.abs(q)) + wp.float32(1e-6) * reach
 
 
 @wp.func
