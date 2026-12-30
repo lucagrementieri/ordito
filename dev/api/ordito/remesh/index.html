@@ -7414,17 +7414,7 @@ near the target:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">221</span>
-<span class="normal">222</span>
-<span class="normal">223</span>
-<span class="normal">224</span>
-<span class="normal">225</span>
-<span class="normal">226</span>
-<span class="normal">227</span>
-<span class="normal">228</span>
-<span class="normal">229</span>
-<span class="normal">230</span>
-<span class="normal">231</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">231</span>
 <span class="normal">232</span>
 <span class="normal">233</span>
 <span class="normal">234</span>
@@ -7838,7 +7828,17 @@ near the target:</p>
 <span class="normal">642</span>
 <span class="normal">643</span>
 <span class="normal">644</span>
-<span class="normal">645</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">isotropic_remesh</span><span class="p">(</span>
+<span class="normal">645</span>
+<span class="normal">646</span>
+<span class="normal">647</span>
+<span class="normal">648</span>
+<span class="normal">649</span>
+<span class="normal">650</span>
+<span class="normal">651</span>
+<span class="normal">652</span>
+<span class="normal">653</span>
+<span class="normal">654</span>
+<span class="normal">655</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">isotropic_remesh</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -8629,7 +8629,39 @@ move their last bits from one call to the next. <code>"closest"</code> repeats e
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2402</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2370</span>
+<span class="normal">2371</span>
+<span class="normal">2372</span>
+<span class="normal">2373</span>
+<span class="normal">2374</span>
+<span class="normal">2375</span>
+<span class="normal">2376</span>
+<span class="normal">2377</span>
+<span class="normal">2378</span>
+<span class="normal">2379</span>
+<span class="normal">2380</span>
+<span class="normal">2381</span>
+<span class="normal">2382</span>
+<span class="normal">2383</span>
+<span class="normal">2384</span>
+<span class="normal">2385</span>
+<span class="normal">2386</span>
+<span class="normal">2387</span>
+<span class="normal">2388</span>
+<span class="normal">2389</span>
+<span class="normal">2390</span>
+<span class="normal">2391</span>
+<span class="normal">2392</span>
+<span class="normal">2393</span>
+<span class="normal">2394</span>
+<span class="normal">2395</span>
+<span class="normal">2396</span>
+<span class="normal">2397</span>
+<span class="normal">2398</span>
+<span class="normal">2399</span>
+<span class="normal">2400</span>
+<span class="normal">2401</span>
+<span class="normal">2402</span>
 <span class="normal">2403</span>
 <span class="normal">2404</span>
 <span class="normal">2405</span>
@@ -8986,39 +9018,7 @@ move their last bits from one call to the next. <code>"closest"</code> repeats e
 <span class="normal">2756</span>
 <span class="normal">2757</span>
 <span class="normal">2758</span>
-<span class="normal">2759</span>
-<span class="normal">2760</span>
-<span class="normal">2761</span>
-<span class="normal">2762</span>
-<span class="normal">2763</span>
-<span class="normal">2764</span>
-<span class="normal">2765</span>
-<span class="normal">2766</span>
-<span class="normal">2767</span>
-<span class="normal">2768</span>
-<span class="normal">2769</span>
-<span class="normal">2770</span>
-<span class="normal">2771</span>
-<span class="normal">2772</span>
-<span class="normal">2773</span>
-<span class="normal">2774</span>
-<span class="normal">2775</span>
-<span class="normal">2776</span>
-<span class="normal">2777</span>
-<span class="normal">2778</span>
-<span class="normal">2779</span>
-<span class="normal">2780</span>
-<span class="normal">2781</span>
-<span class="normal">2782</span>
-<span class="normal">2783</span>
-<span class="normal">2784</span>
-<span class="normal">2785</span>
-<span class="normal">2786</span>
-<span class="normal">2787</span>
-<span class="normal">2788</span>
-<span class="normal">2789</span>
-<span class="normal">2790</span>
-<span class="normal">2791</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">cluster_decimate</span><span class="p">(</span>
+<span class="normal">2759</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">cluster_decimate</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -9786,12 +9786,12 @@ evaluated when the pass is <em>issued</em>, so the captured graph does not conta
   retract.</li>
 <li><strong>The output is reproducible run to run on either device</strong>: each vertex quadric is summed
   over its faces in a fixed order, so every cost, every tie between equal costs and every
-  placement repeats. Two sums are the exception on CUDA with
+  placement repeats. Three sums are the exception on CUDA with
   <a class="autorefs autorefs-internal" title="is_deterministic" href="../config/#ordito.config.is_deterministic"><code>is_deterministic</code></a> off: a vertex with more than 64
-  incident faces and one where three or more boundary edges meet take whatever order the
-  pass's atomics produced. With it on those two are summed in a fixed order too, so the
-  whole output repeats. The CPU and CUDA devices need not agree with each other: the GPU
-  contracts floating-point expressions differently.</li>
+  incident faces, one where three or more boundary edges meet, and the facing directions the
+  thin-part rule compares take whatever order the pass's atomics produced. With it on those
+  three repeat too, and so does the whole output. The CPU and CUDA devices need not agree with
+  each other: the GPU contracts floating-point expressions differently.</li>
 </ul>
 </details>
 
@@ -9820,7 +9820,39 @@ evaluated when the pass is <em>issued</em>, so the captured graph does not conta
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2969</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2937</span>
+<span class="normal">2938</span>
+<span class="normal">2939</span>
+<span class="normal">2940</span>
+<span class="normal">2941</span>
+<span class="normal">2942</span>
+<span class="normal">2943</span>
+<span class="normal">2944</span>
+<span class="normal">2945</span>
+<span class="normal">2946</span>
+<span class="normal">2947</span>
+<span class="normal">2948</span>
+<span class="normal">2949</span>
+<span class="normal">2950</span>
+<span class="normal">2951</span>
+<span class="normal">2952</span>
+<span class="normal">2953</span>
+<span class="normal">2954</span>
+<span class="normal">2955</span>
+<span class="normal">2956</span>
+<span class="normal">2957</span>
+<span class="normal">2958</span>
+<span class="normal">2959</span>
+<span class="normal">2960</span>
+<span class="normal">2961</span>
+<span class="normal">2962</span>
+<span class="normal">2963</span>
+<span class="normal">2964</span>
+<span class="normal">2965</span>
+<span class="normal">2966</span>
+<span class="normal">2967</span>
+<span class="normal">2968</span>
+<span class="normal">2969</span>
 <span class="normal">2970</span>
 <span class="normal">2971</span>
 <span class="normal">2972</span>
@@ -10014,39 +10046,7 @@ evaluated when the pass is <em>issued</em>, so the captured graph does not conta
 <span class="normal">3160</span>
 <span class="normal">3161</span>
 <span class="normal">3162</span>
-<span class="normal">3163</span>
-<span class="normal">3164</span>
-<span class="normal">3165</span>
-<span class="normal">3166</span>
-<span class="normal">3167</span>
-<span class="normal">3168</span>
-<span class="normal">3169</span>
-<span class="normal">3170</span>
-<span class="normal">3171</span>
-<span class="normal">3172</span>
-<span class="normal">3173</span>
-<span class="normal">3174</span>
-<span class="normal">3175</span>
-<span class="normal">3176</span>
-<span class="normal">3177</span>
-<span class="normal">3178</span>
-<span class="normal">3179</span>
-<span class="normal">3180</span>
-<span class="normal">3181</span>
-<span class="normal">3182</span>
-<span class="normal">3183</span>
-<span class="normal">3184</span>
-<span class="normal">3185</span>
-<span class="normal">3186</span>
-<span class="normal">3187</span>
-<span class="normal">3188</span>
-<span class="normal">3189</span>
-<span class="normal">3190</span>
-<span class="normal">3191</span>
-<span class="normal">3192</span>
-<span class="normal">3193</span>
-<span class="normal">3194</span>
-<span class="normal">3195</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">quadric_decimate</span><span class="p">(</span>
+<span class="normal">3163</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">quadric_decimate</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -10196,12 +10196,12 @@ evaluated when the pass is <em>issued</em>, so the captured graph does not conta
 <span class="sd">      retract.</span>
 <span class="sd">    - **The output is reproducible run to run on either device**: each vertex quadric is summed</span>
 <span class="sd">      over its faces in a fixed order, so every cost, every tie between equal costs and every</span>
-<span class="sd">      placement repeats. Two sums are the exception on CUDA with</span>
+<span class="sd">      placement repeats. Three sums are the exception on CUDA with</span>
 <span class="sd">      [`is_deterministic`][ordito.config.is_deterministic] off: a vertex with more than 64</span>
-<span class="sd">      incident faces and one where three or more boundary edges meet take whatever order the</span>
-<span class="sd">      pass's atomics produced. With it on those two are summed in a fixed order too, so the</span>
-<span class="sd">      whole output repeats. The CPU and CUDA devices need not agree with each other: the GPU</span>
-<span class="sd">      contracts floating-point expressions differently.</span>
+<span class="sd">      incident faces, one where three or more boundary edges meet, and the facing directions the</span>
+<span class="sd">      thin-part rule compares take whatever order the pass's atomics produced. With it on those</span>
+<span class="sd">      three repeat too, and so does the whole output. The CPU and CUDA devices need not agree with</span>
+<span class="sd">      each other: the GPU contracts floating-point expressions differently.</span>
 
 <span class="sd">    Examples</span>
 <span class="sd">    --------</span>
@@ -10537,7 +10537,32 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4099</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4074</span>
+<span class="normal">4075</span>
+<span class="normal">4076</span>
+<span class="normal">4077</span>
+<span class="normal">4078</span>
+<span class="normal">4079</span>
+<span class="normal">4080</span>
+<span class="normal">4081</span>
+<span class="normal">4082</span>
+<span class="normal">4083</span>
+<span class="normal">4084</span>
+<span class="normal">4085</span>
+<span class="normal">4086</span>
+<span class="normal">4087</span>
+<span class="normal">4088</span>
+<span class="normal">4089</span>
+<span class="normal">4090</span>
+<span class="normal">4091</span>
+<span class="normal">4092</span>
+<span class="normal">4093</span>
+<span class="normal">4094</span>
+<span class="normal">4095</span>
+<span class="normal">4096</span>
+<span class="normal">4097</span>
+<span class="normal">4098</span>
+<span class="normal">4099</span>
 <span class="normal">4100</span>
 <span class="normal">4101</span>
 <span class="normal">4102</span>
@@ -10604,71 +10629,7 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="normal">4163</span>
 <span class="normal">4164</span>
 <span class="normal">4165</span>
-<span class="normal">4166</span>
-<span class="normal">4167</span>
-<span class="normal">4168</span>
-<span class="normal">4169</span>
-<span class="normal">4170</span>
-<span class="normal">4171</span>
-<span class="normal">4172</span>
-<span class="normal">4173</span>
-<span class="normal">4174</span>
-<span class="normal">4175</span>
-<span class="normal">4176</span>
-<span class="normal">4177</span>
-<span class="normal">4178</span>
-<span class="normal">4179</span>
-<span class="normal">4180</span>
-<span class="normal">4181</span>
-<span class="normal">4182</span>
-<span class="normal">4183</span>
-<span class="normal">4184</span>
-<span class="normal">4185</span>
-<span class="normal">4186</span>
-<span class="normal">4187</span>
-<span class="normal">4188</span>
-<span class="normal">4189</span>
-<span class="normal">4190</span>
-<span class="normal">4191</span>
-<span class="normal">4192</span>
-<span class="normal">4193</span>
-<span class="normal">4194</span>
-<span class="normal">4195</span>
-<span class="normal">4196</span>
-<span class="normal">4197</span>
-<span class="normal">4198</span>
-<span class="normal">4199</span>
-<span class="normal">4200</span>
-<span class="normal">4201</span>
-<span class="normal">4202</span>
-<span class="normal">4203</span>
-<span class="normal">4204</span>
-<span class="normal">4205</span>
-<span class="normal">4206</span>
-<span class="normal">4207</span>
-<span class="normal">4208</span>
-<span class="normal">4209</span>
-<span class="normal">4210</span>
-<span class="normal">4211</span>
-<span class="normal">4212</span>
-<span class="normal">4213</span>
-<span class="normal">4214</span>
-<span class="normal">4215</span>
-<span class="normal">4216</span>
-<span class="normal">4217</span>
-<span class="normal">4218</span>
-<span class="normal">4219</span>
-<span class="normal">4220</span>
-<span class="normal">4221</span>
-<span class="normal">4222</span>
-<span class="normal">4223</span>
-<span class="normal">4224</span>
-<span class="normal">4225</span>
-<span class="normal">4226</span>
-<span class="normal">4227</span>
-<span class="normal">4228</span>
-<span class="normal">4229</span>
-<span class="normal">4230</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">flip_to_delaunay</span><span class="p">(</span>
+<span class="normal">4166</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">flip_to_delaunay</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">region</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -10751,53 +10712,14 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="sd">    ```</span>
 <span class="sd">    """</span>
     <span class="n">require_same_device</span><span class="p">(</span><span class="n">vertices</span><span class="o">=</span><span class="n">vertices</span><span class="p">,</span> <span class="n">faces</span><span class="o">=</span><span class="n">faces</span><span class="p">,</span> <span class="n">region</span><span class="o">=</span><span class="n">region</span><span class="p">)</span>
-    <span class="n">device</span> <span class="o">=</span> <span class="n">faces</span><span class="o">.</span><span class="n">device</span>
     <span class="n">setup</span> <span class="o">=</span> <span class="n">_flip_setup</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">region</span><span class="p">,</span> <span class="n">vertices</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">setup</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">_launch</span><span class="o">.</span><span class="n">clone</span><span class="p">(</span><span class="n">faces</span><span class="p">)</span>
     <span class="n">out_faces</span><span class="p">,</span> <span class="n">n_vertices</span><span class="p">,</span> <span class="n">region_flags</span> <span class="o">=</span> <span class="n">setup</span>
-    <span class="n">mac</span><span class="p">,</span> <span class="n">mdsq</span><span class="p">,</span> <span class="n">car</span> <span class="o">=</span> <span class="n">_flip_gates</span><span class="p">(</span><span class="n">max_angle_change</span><span class="p">,</span> <span class="n">max_deviation</span><span class="p">,</span> <span class="n">critical_aspect_ratio</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">launch</span><span class="p">(</span>
-        <span class="n">round_state</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
-        <span class="n">adjacency</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dInt32</span><span class="p">,</span>
-        <span class="n">adjacency_edges</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dInt32</span><span class="p">,</span>
-        <span class="n">unshared</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dInt32</span><span class="p">,</span>
-        <span class="n">sorted_keys</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">],</span>
-        <span class="n">edge_set</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">],</span>
-        <span class="n">edge_set_mask</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-        <span class="n">key_base</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
-        <span class="n">out_flip</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">],</span>
-        <span class="n">out_quad</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dInt32</span><span class="p">,</span>
-        <span class="n">settled</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-            <span class="n">kernel_remesh</span><span class="o">.</span><span class="n">delone_flip_candidates</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">adjacency</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
-                <span class="n">round_state</span><span class="p">,</span>
-                <span class="n">vertices</span><span class="p">,</span>
-                <span class="n">out_faces</span><span class="p">,</span>
-                <span class="n">adjacency</span><span class="p">,</span>
-                <span class="n">adjacency_edges</span><span class="p">,</span>
-                <span class="n">unshared</span><span class="p">,</span>
-                <span class="n">region_flags</span><span class="p">,</span>
-                <span class="n">sorted_keys</span><span class="p">,</span>
-                <span class="n">edge_set</span><span class="p">,</span>
-                <span class="n">edge_set_mask</span><span class="p">,</span>
-                <span class="n">key_base</span><span class="p">,</span>
-                <span class="n">mac</span><span class="p">,</span>
-                <span class="n">mdsq</span><span class="p">,</span>
-                <span class="n">car</span><span class="p">,</span>
-                <span class="n">kernel_remesh</span><span class="o">.</span><span class="n">DELONE_CRITERION_ANGLE</span><span class="p">,</span>
-                <span class="kc">None</span><span class="p">,</span>
-                <span class="n">settled</span><span class="p">,</span>
-                <span class="n">out_flip</span><span class="p">,</span>
-                <span class="n">out_quad</span><span class="p">,</span>
-            <span class="p">],</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-
+    <span class="n">gates</span> <span class="o">=</span> <span class="n">_flip_gates</span><span class="p">(</span><span class="n">max_angle_change</span><span class="p">,</span> <span class="n">max_deviation</span><span class="p">,</span> <span class="n">critical_aspect_ratio</span><span class="p">)</span>
+    <span class="n">launch</span> <span class="o">=</span> <span class="n">_delone_candidates</span><span class="p">(</span>
+        <span class="n">vertices</span><span class="p">,</span> <span class="n">out_faces</span><span class="p">,</span> <span class="n">region_flags</span><span class="p">,</span> <span class="n">gates</span><span class="p">,</span> <span class="n">kernel_remesh</span><span class="o">.</span><span class="n">DELONE_CRITERION_ANGLE</span>
+    <span class="p">)</span>
     <span class="n">_flip_interior_edges</span><span class="p">(</span><span class="n">out_faces</span><span class="p">,</span> <span class="n">n_vertices</span><span class="p">,</span> <span class="n">launch</span><span class="p">,</span> <span class="n">max_iter</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">out_faces</span>
 </code></pre></div></td></tr></table></div>
@@ -11107,7 +11029,71 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4236</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4172</span>
+<span class="normal">4173</span>
+<span class="normal">4174</span>
+<span class="normal">4175</span>
+<span class="normal">4176</span>
+<span class="normal">4177</span>
+<span class="normal">4178</span>
+<span class="normal">4179</span>
+<span class="normal">4180</span>
+<span class="normal">4181</span>
+<span class="normal">4182</span>
+<span class="normal">4183</span>
+<span class="normal">4184</span>
+<span class="normal">4185</span>
+<span class="normal">4186</span>
+<span class="normal">4187</span>
+<span class="normal">4188</span>
+<span class="normal">4189</span>
+<span class="normal">4190</span>
+<span class="normal">4191</span>
+<span class="normal">4192</span>
+<span class="normal">4193</span>
+<span class="normal">4194</span>
+<span class="normal">4195</span>
+<span class="normal">4196</span>
+<span class="normal">4197</span>
+<span class="normal">4198</span>
+<span class="normal">4199</span>
+<span class="normal">4200</span>
+<span class="normal">4201</span>
+<span class="normal">4202</span>
+<span class="normal">4203</span>
+<span class="normal">4204</span>
+<span class="normal">4205</span>
+<span class="normal">4206</span>
+<span class="normal">4207</span>
+<span class="normal">4208</span>
+<span class="normal">4209</span>
+<span class="normal">4210</span>
+<span class="normal">4211</span>
+<span class="normal">4212</span>
+<span class="normal">4213</span>
+<span class="normal">4214</span>
+<span class="normal">4215</span>
+<span class="normal">4216</span>
+<span class="normal">4217</span>
+<span class="normal">4218</span>
+<span class="normal">4219</span>
+<span class="normal">4220</span>
+<span class="normal">4221</span>
+<span class="normal">4222</span>
+<span class="normal">4223</span>
+<span class="normal">4224</span>
+<span class="normal">4225</span>
+<span class="normal">4226</span>
+<span class="normal">4227</span>
+<span class="normal">4228</span>
+<span class="normal">4229</span>
+<span class="normal">4230</span>
+<span class="normal">4231</span>
+<span class="normal">4232</span>
+<span class="normal">4233</span>
+<span class="normal">4234</span>
+<span class="normal">4235</span>
+<span class="normal">4236</span>
 <span class="normal">4237</span>
 <span class="normal">4238</span>
 <span class="normal">4239</span>
@@ -11217,70 +11203,7 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="normal">4343</span>
 <span class="normal">4344</span>
 <span class="normal">4345</span>
-<span class="normal">4346</span>
-<span class="normal">4347</span>
-<span class="normal">4348</span>
-<span class="normal">4349</span>
-<span class="normal">4350</span>
-<span class="normal">4351</span>
-<span class="normal">4352</span>
-<span class="normal">4353</span>
-<span class="normal">4354</span>
-<span class="normal">4355</span>
-<span class="normal">4356</span>
-<span class="normal">4357</span>
-<span class="normal">4358</span>
-<span class="normal">4359</span>
-<span class="normal">4360</span>
-<span class="normal">4361</span>
-<span class="normal">4362</span>
-<span class="normal">4363</span>
-<span class="normal">4364</span>
-<span class="normal">4365</span>
-<span class="normal">4366</span>
-<span class="normal">4367</span>
-<span class="normal">4368</span>
-<span class="normal">4369</span>
-<span class="normal">4370</span>
-<span class="normal">4371</span>
-<span class="normal">4372</span>
-<span class="normal">4373</span>
-<span class="normal">4374</span>
-<span class="normal">4375</span>
-<span class="normal">4376</span>
-<span class="normal">4377</span>
-<span class="normal">4378</span>
-<span class="normal">4379</span>
-<span class="normal">4380</span>
-<span class="normal">4381</span>
-<span class="normal">4382</span>
-<span class="normal">4383</span>
-<span class="normal">4384</span>
-<span class="normal">4385</span>
-<span class="normal">4386</span>
-<span class="normal">4387</span>
-<span class="normal">4388</span>
-<span class="normal">4389</span>
-<span class="normal">4390</span>
-<span class="normal">4391</span>
-<span class="normal">4392</span>
-<span class="normal">4393</span>
-<span class="normal">4394</span>
-<span class="normal">4395</span>
-<span class="normal">4396</span>
-<span class="normal">4397</span>
-<span class="normal">4398</span>
-<span class="normal">4399</span>
-<span class="normal">4400</span>
-<span class="normal">4401</span>
-<span class="normal">4402</span>
-<span class="normal">4403</span>
-<span class="normal">4404</span>
-<span class="normal">4405</span>
-<span class="normal">4406</span>
-<span class="normal">4407</span>
-<span class="normal">4408</span>
-<span class="normal">4409</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">flip_by_objective</span><span class="p">(</span>
+<span class="normal">4346</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">flip_by_objective</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -11419,12 +11342,13 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
         <span class="n">adjacency_edges</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dInt32</span><span class="p">,</span>
         <span class="n">unshared</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dInt32</span><span class="p">,</span>
         <span class="n">sorted_keys</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">],</span>
-        <span class="n">edge_set</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">],</span>
-        <span class="n">edge_set_mask</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
+        <span class="n">changed_edges</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">],</span>
+        <span class="n">changed_mask</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
         <span class="n">key_base</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
         <span class="n">out_flip</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">],</span>
         <span class="n">out_quad</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dInt32</span><span class="p">,</span>
         <span class="n">settled</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
+        <span class="n">_listed</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
             <span class="n">kernel_remesh</span><span class="o">.</span><span class="n">objective_flip_candidates</span><span class="p">,</span>
@@ -11438,8 +11362,8 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
                 <span class="n">unshared</span><span class="p">,</span>
                 <span class="n">region_flags</span><span class="p">,</span>
                 <span class="n">sorted_keys</span><span class="p">,</span>
-                <span class="n">edge_set</span><span class="p">,</span>
-                <span class="n">edge_set_mask</span><span class="p">,</span>
+                <span class="n">changed_edges</span><span class="p">,</span>
+                <span class="n">changed_mask</span><span class="p">,</span>
                 <span class="n">key_base</span><span class="p">,</span>
                 <span class="n">objective_flag</span><span class="p">,</span>
                 <span class="n">metric_flag</span><span class="p">,</span>
@@ -11718,7 +11642,70 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4453</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4390</span>
+<span class="normal">4391</span>
+<span class="normal">4392</span>
+<span class="normal">4393</span>
+<span class="normal">4394</span>
+<span class="normal">4395</span>
+<span class="normal">4396</span>
+<span class="normal">4397</span>
+<span class="normal">4398</span>
+<span class="normal">4399</span>
+<span class="normal">4400</span>
+<span class="normal">4401</span>
+<span class="normal">4402</span>
+<span class="normal">4403</span>
+<span class="normal">4404</span>
+<span class="normal">4405</span>
+<span class="normal">4406</span>
+<span class="normal">4407</span>
+<span class="normal">4408</span>
+<span class="normal">4409</span>
+<span class="normal">4410</span>
+<span class="normal">4411</span>
+<span class="normal">4412</span>
+<span class="normal">4413</span>
+<span class="normal">4414</span>
+<span class="normal">4415</span>
+<span class="normal">4416</span>
+<span class="normal">4417</span>
+<span class="normal">4418</span>
+<span class="normal">4419</span>
+<span class="normal">4420</span>
+<span class="normal">4421</span>
+<span class="normal">4422</span>
+<span class="normal">4423</span>
+<span class="normal">4424</span>
+<span class="normal">4425</span>
+<span class="normal">4426</span>
+<span class="normal">4427</span>
+<span class="normal">4428</span>
+<span class="normal">4429</span>
+<span class="normal">4430</span>
+<span class="normal">4431</span>
+<span class="normal">4432</span>
+<span class="normal">4433</span>
+<span class="normal">4434</span>
+<span class="normal">4435</span>
+<span class="normal">4436</span>
+<span class="normal">4437</span>
+<span class="normal">4438</span>
+<span class="normal">4439</span>
+<span class="normal">4440</span>
+<span class="normal">4441</span>
+<span class="normal">4442</span>
+<span class="normal">4443</span>
+<span class="normal">4444</span>
+<span class="normal">4445</span>
+<span class="normal">4446</span>
+<span class="normal">4447</span>
+<span class="normal">4448</span>
+<span class="normal">4449</span>
+<span class="normal">4450</span>
+<span class="normal">4451</span>
+<span class="normal">4452</span>
+<span class="normal">4453</span>
 <span class="normal">4454</span>
 <span class="normal">4455</span>
 <span class="normal">4456</span>
@@ -11823,82 +11810,7 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
 <span class="normal">4555</span>
 <span class="normal">4556</span>
 <span class="normal">4557</span>
-<span class="normal">4558</span>
-<span class="normal">4559</span>
-<span class="normal">4560</span>
-<span class="normal">4561</span>
-<span class="normal">4562</span>
-<span class="normal">4563</span>
-<span class="normal">4564</span>
-<span class="normal">4565</span>
-<span class="normal">4566</span>
-<span class="normal">4567</span>
-<span class="normal">4568</span>
-<span class="normal">4569</span>
-<span class="normal">4570</span>
-<span class="normal">4571</span>
-<span class="normal">4572</span>
-<span class="normal">4573</span>
-<span class="normal">4574</span>
-<span class="normal">4575</span>
-<span class="normal">4576</span>
-<span class="normal">4577</span>
-<span class="normal">4578</span>
-<span class="normal">4579</span>
-<span class="normal">4580</span>
-<span class="normal">4581</span>
-<span class="normal">4582</span>
-<span class="normal">4583</span>
-<span class="normal">4584</span>
-<span class="normal">4585</span>
-<span class="normal">4586</span>
-<span class="normal">4587</span>
-<span class="normal">4588</span>
-<span class="normal">4589</span>
-<span class="normal">4590</span>
-<span class="normal">4591</span>
-<span class="normal">4592</span>
-<span class="normal">4593</span>
-<span class="normal">4594</span>
-<span class="normal">4595</span>
-<span class="normal">4596</span>
-<span class="normal">4597</span>
-<span class="normal">4598</span>
-<span class="normal">4599</span>
-<span class="normal">4600</span>
-<span class="normal">4601</span>
-<span class="normal">4602</span>
-<span class="normal">4603</span>
-<span class="normal">4604</span>
-<span class="normal">4605</span>
-<span class="normal">4606</span>
-<span class="normal">4607</span>
-<span class="normal">4608</span>
-<span class="normal">4609</span>
-<span class="normal">4610</span>
-<span class="normal">4611</span>
-<span class="normal">4612</span>
-<span class="normal">4613</span>
-<span class="normal">4614</span>
-<span class="normal">4615</span>
-<span class="normal">4616</span>
-<span class="normal">4617</span>
-<span class="normal">4618</span>
-<span class="normal">4619</span>
-<span class="normal">4620</span>
-<span class="normal">4621</span>
-<span class="normal">4622</span>
-<span class="normal">4623</span>
-<span class="normal">4624</span>
-<span class="normal">4625</span>
-<span class="normal">4626</span>
-<span class="normal">4627</span>
-<span class="normal">4628</span>
-<span class="normal">4629</span>
-<span class="normal">4630</span>
-<span class="normal">4631</span>
-<span class="normal">4632</span>
-<span class="normal">4633</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">intrinsic_delaunay</span><span class="p">(</span>
+<span class="normal">4558</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">intrinsic_delaunay</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">epsilon</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="n">TOLERANCE_MOLLIFY</span><span class="p">,</span>
@@ -12007,78 +11919,66 @@ moves the diagonal to the short one, <code>1-3</code>:</p>
     <span class="c1"># into the buffer the loop flips in place and arms the claim table for the first round;</span>
     <span class="c1"># ``fixup_twin_remap`` re-arms it for every later one.</span>
     <span class="n">twin</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">n_half</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="c1"># Every other unfilled ``int32`` table of the loop in one allocation, and both masks in another.</span>
-    <span class="c1"># The remap, masks and count are cleared by every round's candidate pass before anything</span>
-    <span class="c1"># reads them.</span>
+    <span class="c1"># Every other ``int32`` table of the loop in one allocation. ``remap`` is read only where a</span>
+    <span class="c1"># round wrote it, and the face lists only up to the count read back.</span>
     <span class="c1"># The flipped faces are the caller's, so they are an allocation of their own.</span>
     <span class="n">intrinsic_faces</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n_half</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">face_claim</span><span class="p">,</span> <span class="n">quad_rows</span><span class="p">,</span> <span class="n">neighbor_rows</span><span class="p">,</span> <span class="n">remap</span><span class="p">,</span> <span class="n">count</span> <span class="o">=</span> <span class="n">_split_buffer</span><span class="p">(</span>
-        <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">9</span> <span class="o">*</span> <span class="n">n_half</span> <span class="o">+</span> <span class="n">n_faces</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
+    <span class="n">face_claim</span><span class="p">,</span> <span class="n">flip_round</span><span class="p">,</span> <span class="n">touched</span><span class="p">,</span> <span class="n">spare</span><span class="p">,</span> <span class="n">remap</span> <span class="o">=</span> <span class="n">_split_buffer</span><span class="p">(</span>
+        <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">4</span> <span class="o">*</span> <span class="n">n_faces</span> <span class="o">+</span> <span class="n">n_half</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
         <span class="n">n_faces</span><span class="p">,</span>
-        <span class="mi">4</span> <span class="o">*</span> <span class="n">n_half</span><span class="p">,</span>
-        <span class="mi">4</span> <span class="o">*</span> <span class="n">n_half</span><span class="p">,</span>
+        <span class="n">n_faces</span><span class="p">,</span>
+        <span class="n">n_faces</span><span class="p">,</span>
+        <span class="n">n_faces</span><span class="p">,</span>
         <span class="n">n_half</span><span class="p">,</span>
-        <span class="mi">1</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="n">flip</span><span class="p">,</span> <span class="n">no_remap</span> <span class="o">=</span> <span class="n">_split_buffer</span><span class="p">(</span>
-        <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">n_half</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span> <span class="n">n_half</span><span class="p">,</span> <span class="n">n_half</span>
-    <span class="p">)</span>
-    <span class="n">quad</span> <span class="o">=</span> <span class="n">odt</span><span class="o">.</span><span class="n">as_array2d</span><span class="p">(</span><span class="n">quad_rows</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="n">n_half</span><span class="p">,</span> <span class="mi">4</span><span class="p">)),</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
-    <span class="n">neighbors</span> <span class="o">=</span> <span class="n">odt</span><span class="o">.</span><span class="n">as_array2d</span><span class="p">(</span><span class="n">neighbor_rows</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="n">n_half</span><span class="p">,</span> <span class="mi">4</span><span class="p">)),</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
     <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
         <span class="n">kernel_remesh</span><span class="o">.</span><span class="n">pair_intrinsic_twins</span><span class="p">,</span>
         <span class="n">dim</span><span class="o">=</span><span class="n">n_half</span><span class="p">,</span>
         <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">faces</span><span class="p">,</span> <span class="n">od</span><span class="o">.</span><span class="n">halfedge</span><span class="o">.</span><span class="n">halfedge_mates</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">n_vertices</span><span class="p">)</span> <span class="k">if</span> <span class="n">mates</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">mates</span><span class="p">],</span>
-        <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">twin</span><span class="p">,</span> <span class="n">intrinsic_faces</span><span class="p">,</span> <span class="n">face_claim</span><span class="p">],</span>
+        <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">twin</span><span class="p">,</span> <span class="n">intrinsic_faces</span><span class="p">,</span> <span class="n">face_claim</span><span class="p">,</span> <span class="n">flip_round</span><span class="p">],</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
     <span class="p">)</span>
 
     <span class="n">new_length</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n_half</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-
-    <span class="n">total</span> <span class="o">=</span> <span class="mi">0</span>
-    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">max_iter</span><span class="p">):</span>
-        <span class="c1"># The per-iteration resets ride the launches next to their readers: ``remap`` /</span>
-        <span class="c1"># ``no_remap`` / ``count`` in the candidate pass, the claim table in the previous</span>
-        <span class="c1"># iteration's ``fixup_twin_remap``. The candidate pass also claims: independent-set</span>
-        <span class="c1"># selection over just the flipping pair -- that kernel's comment says why that is enough</span>
-        <span class="c1"># here, unlike the vertex-pair-keyed flip loops.</span>
+    <span class="c1"># The faces the running round has claimed, and the flips of every round so far.</span>
+    <span class="n">counts</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">active</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">n_active</span> <span class="o">=</span> <span class="n">n_faces</span>
+    <span class="k">for</span> <span class="n">round_index</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">max_iter</span><span class="p">):</span>
+        <span class="c1"># A round tests the edges of the faces the last one claimed (every face, the first time)</span>
+        <span class="c1"># and claims for the ones that must flip: independent-set selection over just the flipping</span>
+        <span class="c1"># pair -- the kernel's comment says why that is enough here, unlike the vertex-pair-keyed</span>
+        <span class="c1"># flip loops. Its claimed faces are the round's whole remaining work and the next round's</span>
+        <span class="c1"># list.</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
             <span class="n">kernel_remesh</span><span class="o">.</span><span class="n">intrinsic_delaunay_candidates</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">n_half</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">intrinsic_faces</span><span class="p">,</span> <span class="n">lengths</span><span class="p">,</span> <span class="n">twin</span><span class="p">],</span>
-            <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">flip</span><span class="p">,</span> <span class="n">quad</span><span class="p">,</span> <span class="n">new_length</span><span class="p">,</span> <span class="n">neighbors</span><span class="p">,</span> <span class="n">face_claim</span><span class="p">,</span> <span class="n">remap</span><span class="p">,</span> <span class="n">no_remap</span><span class="p">,</span> <span class="n">count</span><span class="p">],</span>
+            <span class="n">dim</span><span class="o">=</span><span class="mi">3</span> <span class="o">*</span> <span class="n">n_active</span><span class="p">,</span>
+            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">intrinsic_faces</span><span class="p">,</span> <span class="n">lengths</span><span class="p">,</span> <span class="n">twin</span><span class="p">,</span> <span class="n">active</span><span class="p">],</span>
+            <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">new_length</span><span class="p">,</span> <span class="n">face_claim</span><span class="p">,</span> <span class="n">touched</span><span class="p">,</span> <span class="n">counts</span><span class="p">],</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
+        <span class="c1"># The stop test and the width of the round's other two launches; when nothing was claimed</span>
+        <span class="c1"># the total is final, so it comes in the same read.</span>
+        <span class="n">n_active</span><span class="p">,</span> <span class="n">total</span> <span class="o">=</span> <span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">read_values</span><span class="p">(</span><span class="n">counts</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">n_active</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">intrinsic_faces</span><span class="p">,</span> <span class="n">lengths</span><span class="p">,</span> <span class="n">total</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
             <span class="n">kernel_remesh</span><span class="o">.</span><span class="n">commit_intrinsic_flips</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">n_half</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
-                <span class="n">flip</span><span class="p">,</span>
-                <span class="n">quad</span><span class="p">,</span>
-                <span class="n">neighbors</span><span class="p">,</span>
-                <span class="n">face_claim</span><span class="p">,</span>
-                <span class="n">new_length</span><span class="p">,</span>
-                <span class="n">intrinsic_faces</span><span class="p">,</span>
-                <span class="n">lengths</span><span class="p">,</span>
-                <span class="n">twin</span><span class="p">,</span>
-                <span class="n">remap</span><span class="p">,</span>
-                <span class="n">no_remap</span><span class="p">,</span>
-                <span class="n">count</span><span class="p">,</span>
-            <span class="p">],</span>
+            <span class="n">dim</span><span class="o">=</span><span class="n">n_active</span><span class="p">,</span>
+            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">touched</span><span class="p">,</span> <span class="n">face_claim</span><span class="p">,</span> <span class="n">new_length</span><span class="p">,</span> <span class="n">round_index</span><span class="p">,</span> <span class="n">intrinsic_faces</span><span class="p">,</span> <span class="n">lengths</span><span class="p">,</span> <span class="n">twin</span><span class="p">],</span>
+            <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">flip_round</span><span class="p">,</span> <span class="n">remap</span><span class="p">,</span> <span class="n">counts</span><span class="p">],</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
             <span class="n">kernel_remesh</span><span class="o">.</span><span class="n">fixup_twin_remap</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">n_half</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">remap</span><span class="p">,</span> <span class="n">no_remap</span><span class="p">,</span> <span class="n">twin</span><span class="p">],</span>
+            <span class="n">dim</span><span class="o">=</span><span class="n">n_active</span><span class="p">,</span>
+            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="n">touched</span><span class="p">,</span> <span class="n">flip_round</span><span class="p">,</span> <span class="n">round_index</span><span class="p">,</span> <span class="n">remap</span><span class="p">,</span> <span class="n">twin</span><span class="p">],</span>
             <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">face_claim</span><span class="p">],</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">n</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">read_scalar</span><span class="p">(</span><span class="n">count</span><span class="p">,</span> <span class="mi">0</span><span class="p">))</span>
-        <span class="n">total</span> <span class="o">+=</span> <span class="n">n</span>
-        <span class="k">if</span> <span class="n">n</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="k">break</span>
-    <span class="k">return</span> <span class="n">intrinsic_faces</span><span class="p">,</span> <span class="n">lengths</span><span class="p">,</span> <span class="n">total</span>
+        <span class="n">active</span><span class="p">,</span> <span class="n">touched</span><span class="p">,</span> <span class="n">spare</span> <span class="o">=</span> <span class="n">touched</span><span class="p">,</span> <span class="n">spare</span><span class="p">,</span> <span class="n">touched</span>
+    <span class="c1"># The last round's flips have not been read yet.</span>
+    <span class="k">return</span> <span class="n">intrinsic_faces</span><span class="p">,</span> <span class="n">lengths</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">read_scalar</span><span class="p">(</span><span class="n">counts</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -12353,7 +12253,82 @@ endpoints, and a child face comes from its parent.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4654</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4579</span>
+<span class="normal">4580</span>
+<span class="normal">4581</span>
+<span class="normal">4582</span>
+<span class="normal">4583</span>
+<span class="normal">4584</span>
+<span class="normal">4585</span>
+<span class="normal">4586</span>
+<span class="normal">4587</span>
+<span class="normal">4588</span>
+<span class="normal">4589</span>
+<span class="normal">4590</span>
+<span class="normal">4591</span>
+<span class="normal">4592</span>
+<span class="normal">4593</span>
+<span class="normal">4594</span>
+<span class="normal">4595</span>
+<span class="normal">4596</span>
+<span class="normal">4597</span>
+<span class="normal">4598</span>
+<span class="normal">4599</span>
+<span class="normal">4600</span>
+<span class="normal">4601</span>
+<span class="normal">4602</span>
+<span class="normal">4603</span>
+<span class="normal">4604</span>
+<span class="normal">4605</span>
+<span class="normal">4606</span>
+<span class="normal">4607</span>
+<span class="normal">4608</span>
+<span class="normal">4609</span>
+<span class="normal">4610</span>
+<span class="normal">4611</span>
+<span class="normal">4612</span>
+<span class="normal">4613</span>
+<span class="normal">4614</span>
+<span class="normal">4615</span>
+<span class="normal">4616</span>
+<span class="normal">4617</span>
+<span class="normal">4618</span>
+<span class="normal">4619</span>
+<span class="normal">4620</span>
+<span class="normal">4621</span>
+<span class="normal">4622</span>
+<span class="normal">4623</span>
+<span class="normal">4624</span>
+<span class="normal">4625</span>
+<span class="normal">4626</span>
+<span class="normal">4627</span>
+<span class="normal">4628</span>
+<span class="normal">4629</span>
+<span class="normal">4630</span>
+<span class="normal">4631</span>
+<span class="normal">4632</span>
+<span class="normal">4633</span>
+<span class="normal">4634</span>
+<span class="normal">4635</span>
+<span class="normal">4636</span>
+<span class="normal">4637</span>
+<span class="normal">4638</span>
+<span class="normal">4639</span>
+<span class="normal">4640</span>
+<span class="normal">4641</span>
+<span class="normal">4642</span>
+<span class="normal">4643</span>
+<span class="normal">4644</span>
+<span class="normal">4645</span>
+<span class="normal">4646</span>
+<span class="normal">4647</span>
+<span class="normal">4648</span>
+<span class="normal">4649</span>
+<span class="normal">4650</span>
+<span class="normal">4651</span>
+<span class="normal">4652</span>
+<span class="normal">4653</span>
+<span class="normal">4654</span>
 <span class="normal">4655</span>
 <span class="normal">4656</span>
 <span class="normal">4657</span>
@@ -12388,82 +12363,7 @@ endpoints, and a child face comes from its parent.</p>
 <span class="normal">4686</span>
 <span class="normal">4687</span>
 <span class="normal">4688</span>
-<span class="normal">4689</span>
-<span class="normal">4690</span>
-<span class="normal">4691</span>
-<span class="normal">4692</span>
-<span class="normal">4693</span>
-<span class="normal">4694</span>
-<span class="normal">4695</span>
-<span class="normal">4696</span>
-<span class="normal">4697</span>
-<span class="normal">4698</span>
-<span class="normal">4699</span>
-<span class="normal">4700</span>
-<span class="normal">4701</span>
-<span class="normal">4702</span>
-<span class="normal">4703</span>
-<span class="normal">4704</span>
-<span class="normal">4705</span>
-<span class="normal">4706</span>
-<span class="normal">4707</span>
-<span class="normal">4708</span>
-<span class="normal">4709</span>
-<span class="normal">4710</span>
-<span class="normal">4711</span>
-<span class="normal">4712</span>
-<span class="normal">4713</span>
-<span class="normal">4714</span>
-<span class="normal">4715</span>
-<span class="normal">4716</span>
-<span class="normal">4717</span>
-<span class="normal">4718</span>
-<span class="normal">4719</span>
-<span class="normal">4720</span>
-<span class="normal">4721</span>
-<span class="normal">4722</span>
-<span class="normal">4723</span>
-<span class="normal">4724</span>
-<span class="normal">4725</span>
-<span class="normal">4726</span>
-<span class="normal">4727</span>
-<span class="normal">4728</span>
-<span class="normal">4729</span>
-<span class="normal">4730</span>
-<span class="normal">4731</span>
-<span class="normal">4732</span>
-<span class="normal">4733</span>
-<span class="normal">4734</span>
-<span class="normal">4735</span>
-<span class="normal">4736</span>
-<span class="normal">4737</span>
-<span class="normal">4738</span>
-<span class="normal">4739</span>
-<span class="normal">4740</span>
-<span class="normal">4741</span>
-<span class="normal">4742</span>
-<span class="normal">4743</span>
-<span class="normal">4744</span>
-<span class="normal">4745</span>
-<span class="normal">4746</span>
-<span class="normal">4747</span>
-<span class="normal">4748</span>
-<span class="normal">4749</span>
-<span class="normal">4750</span>
-<span class="normal">4751</span>
-<span class="normal">4752</span>
-<span class="normal">4753</span>
-<span class="normal">4754</span>
-<span class="normal">4755</span>
-<span class="normal">4756</span>
-<span class="normal">4757</span>
-<span class="normal">4758</span>
-<span class="normal">4759</span>
-<span class="normal">4760</span>
-<span class="normal">4761</span>
-<span class="normal">4762</span>
-<span class="normal">4763</span>
-<span class="normal">4764</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide</span><span class="p">(</span>
+<span class="normal">4689</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -12903,7 +12803,82 @@ ones:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4785</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4710</span>
+<span class="normal">4711</span>
+<span class="normal">4712</span>
+<span class="normal">4713</span>
+<span class="normal">4714</span>
+<span class="normal">4715</span>
+<span class="normal">4716</span>
+<span class="normal">4717</span>
+<span class="normal">4718</span>
+<span class="normal">4719</span>
+<span class="normal">4720</span>
+<span class="normal">4721</span>
+<span class="normal">4722</span>
+<span class="normal">4723</span>
+<span class="normal">4724</span>
+<span class="normal">4725</span>
+<span class="normal">4726</span>
+<span class="normal">4727</span>
+<span class="normal">4728</span>
+<span class="normal">4729</span>
+<span class="normal">4730</span>
+<span class="normal">4731</span>
+<span class="normal">4732</span>
+<span class="normal">4733</span>
+<span class="normal">4734</span>
+<span class="normal">4735</span>
+<span class="normal">4736</span>
+<span class="normal">4737</span>
+<span class="normal">4738</span>
+<span class="normal">4739</span>
+<span class="normal">4740</span>
+<span class="normal">4741</span>
+<span class="normal">4742</span>
+<span class="normal">4743</span>
+<span class="normal">4744</span>
+<span class="normal">4745</span>
+<span class="normal">4746</span>
+<span class="normal">4747</span>
+<span class="normal">4748</span>
+<span class="normal">4749</span>
+<span class="normal">4750</span>
+<span class="normal">4751</span>
+<span class="normal">4752</span>
+<span class="normal">4753</span>
+<span class="normal">4754</span>
+<span class="normal">4755</span>
+<span class="normal">4756</span>
+<span class="normal">4757</span>
+<span class="normal">4758</span>
+<span class="normal">4759</span>
+<span class="normal">4760</span>
+<span class="normal">4761</span>
+<span class="normal">4762</span>
+<span class="normal">4763</span>
+<span class="normal">4764</span>
+<span class="normal">4765</span>
+<span class="normal">4766</span>
+<span class="normal">4767</span>
+<span class="normal">4768</span>
+<span class="normal">4769</span>
+<span class="normal">4770</span>
+<span class="normal">4771</span>
+<span class="normal">4772</span>
+<span class="normal">4773</span>
+<span class="normal">4774</span>
+<span class="normal">4775</span>
+<span class="normal">4776</span>
+<span class="normal">4777</span>
+<span class="normal">4778</span>
+<span class="normal">4779</span>
+<span class="normal">4780</span>
+<span class="normal">4781</span>
+<span class="normal">4782</span>
+<span class="normal">4783</span>
+<span class="normal">4784</span>
+<span class="normal">4785</span>
 <span class="normal">4786</span>
 <span class="normal">4787</span>
 <span class="normal">4788</span>
@@ -13089,82 +13064,7 @@ ones:</p>
 <span class="normal">4968</span>
 <span class="normal">4969</span>
 <span class="normal">4970</span>
-<span class="normal">4971</span>
-<span class="normal">4972</span>
-<span class="normal">4973</span>
-<span class="normal">4974</span>
-<span class="normal">4975</span>
-<span class="normal">4976</span>
-<span class="normal">4977</span>
-<span class="normal">4978</span>
-<span class="normal">4979</span>
-<span class="normal">4980</span>
-<span class="normal">4981</span>
-<span class="normal">4982</span>
-<span class="normal">4983</span>
-<span class="normal">4984</span>
-<span class="normal">4985</span>
-<span class="normal">4986</span>
-<span class="normal">4987</span>
-<span class="normal">4988</span>
-<span class="normal">4989</span>
-<span class="normal">4990</span>
-<span class="normal">4991</span>
-<span class="normal">4992</span>
-<span class="normal">4993</span>
-<span class="normal">4994</span>
-<span class="normal">4995</span>
-<span class="normal">4996</span>
-<span class="normal">4997</span>
-<span class="normal">4998</span>
-<span class="normal">4999</span>
-<span class="normal">5000</span>
-<span class="normal">5001</span>
-<span class="normal">5002</span>
-<span class="normal">5003</span>
-<span class="normal">5004</span>
-<span class="normal">5005</span>
-<span class="normal">5006</span>
-<span class="normal">5007</span>
-<span class="normal">5008</span>
-<span class="normal">5009</span>
-<span class="normal">5010</span>
-<span class="normal">5011</span>
-<span class="normal">5012</span>
-<span class="normal">5013</span>
-<span class="normal">5014</span>
-<span class="normal">5015</span>
-<span class="normal">5016</span>
-<span class="normal">5017</span>
-<span class="normal">5018</span>
-<span class="normal">5019</span>
-<span class="normal">5020</span>
-<span class="normal">5021</span>
-<span class="normal">5022</span>
-<span class="normal">5023</span>
-<span class="normal">5024</span>
-<span class="normal">5025</span>
-<span class="normal">5026</span>
-<span class="normal">5027</span>
-<span class="normal">5028</span>
-<span class="normal">5029</span>
-<span class="normal">5030</span>
-<span class="normal">5031</span>
-<span class="normal">5032</span>
-<span class="normal">5033</span>
-<span class="normal">5034</span>
-<span class="normal">5035</span>
-<span class="normal">5036</span>
-<span class="normal">5037</span>
-<span class="normal">5038</span>
-<span class="normal">5039</span>
-<span class="normal">5040</span>
-<span class="normal">5041</span>
-<span class="normal">5042</span>
-<span class="normal">5043</span>
-<span class="normal">5044</span>
-<span class="normal">5045</span>
-<span class="normal">5046</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_loop</span><span class="p">(</span>
+<span class="normal">4971</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_loop</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -13704,7 +13604,82 @@ face comes from the input face it was refined from.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5072</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">4997</span>
+<span class="normal">4998</span>
+<span class="normal">4999</span>
+<span class="normal">5000</span>
+<span class="normal">5001</span>
+<span class="normal">5002</span>
+<span class="normal">5003</span>
+<span class="normal">5004</span>
+<span class="normal">5005</span>
+<span class="normal">5006</span>
+<span class="normal">5007</span>
+<span class="normal">5008</span>
+<span class="normal">5009</span>
+<span class="normal">5010</span>
+<span class="normal">5011</span>
+<span class="normal">5012</span>
+<span class="normal">5013</span>
+<span class="normal">5014</span>
+<span class="normal">5015</span>
+<span class="normal">5016</span>
+<span class="normal">5017</span>
+<span class="normal">5018</span>
+<span class="normal">5019</span>
+<span class="normal">5020</span>
+<span class="normal">5021</span>
+<span class="normal">5022</span>
+<span class="normal">5023</span>
+<span class="normal">5024</span>
+<span class="normal">5025</span>
+<span class="normal">5026</span>
+<span class="normal">5027</span>
+<span class="normal">5028</span>
+<span class="normal">5029</span>
+<span class="normal">5030</span>
+<span class="normal">5031</span>
+<span class="normal">5032</span>
+<span class="normal">5033</span>
+<span class="normal">5034</span>
+<span class="normal">5035</span>
+<span class="normal">5036</span>
+<span class="normal">5037</span>
+<span class="normal">5038</span>
+<span class="normal">5039</span>
+<span class="normal">5040</span>
+<span class="normal">5041</span>
+<span class="normal">5042</span>
+<span class="normal">5043</span>
+<span class="normal">5044</span>
+<span class="normal">5045</span>
+<span class="normal">5046</span>
+<span class="normal">5047</span>
+<span class="normal">5048</span>
+<span class="normal">5049</span>
+<span class="normal">5050</span>
+<span class="normal">5051</span>
+<span class="normal">5052</span>
+<span class="normal">5053</span>
+<span class="normal">5054</span>
+<span class="normal">5055</span>
+<span class="normal">5056</span>
+<span class="normal">5057</span>
+<span class="normal">5058</span>
+<span class="normal">5059</span>
+<span class="normal">5060</span>
+<span class="normal">5061</span>
+<span class="normal">5062</span>
+<span class="normal">5063</span>
+<span class="normal">5064</span>
+<span class="normal">5065</span>
+<span class="normal">5066</span>
+<span class="normal">5067</span>
+<span class="normal">5068</span>
+<span class="normal">5069</span>
+<span class="normal">5070</span>
+<span class="normal">5071</span>
+<span class="normal">5072</span>
 <span class="normal">5073</span>
 <span class="normal">5074</span>
 <span class="normal">5075</span>
@@ -13720,82 +13695,7 @@ face comes from the input face it was refined from.</p>
 <span class="normal">5085</span>
 <span class="normal">5086</span>
 <span class="normal">5087</span>
-<span class="normal">5088</span>
-<span class="normal">5089</span>
-<span class="normal">5090</span>
-<span class="normal">5091</span>
-<span class="normal">5092</span>
-<span class="normal">5093</span>
-<span class="normal">5094</span>
-<span class="normal">5095</span>
-<span class="normal">5096</span>
-<span class="normal">5097</span>
-<span class="normal">5098</span>
-<span class="normal">5099</span>
-<span class="normal">5100</span>
-<span class="normal">5101</span>
-<span class="normal">5102</span>
-<span class="normal">5103</span>
-<span class="normal">5104</span>
-<span class="normal">5105</span>
-<span class="normal">5106</span>
-<span class="normal">5107</span>
-<span class="normal">5108</span>
-<span class="normal">5109</span>
-<span class="normal">5110</span>
-<span class="normal">5111</span>
-<span class="normal">5112</span>
-<span class="normal">5113</span>
-<span class="normal">5114</span>
-<span class="normal">5115</span>
-<span class="normal">5116</span>
-<span class="normal">5117</span>
-<span class="normal">5118</span>
-<span class="normal">5119</span>
-<span class="normal">5120</span>
-<span class="normal">5121</span>
-<span class="normal">5122</span>
-<span class="normal">5123</span>
-<span class="normal">5124</span>
-<span class="normal">5125</span>
-<span class="normal">5126</span>
-<span class="normal">5127</span>
-<span class="normal">5128</span>
-<span class="normal">5129</span>
-<span class="normal">5130</span>
-<span class="normal">5131</span>
-<span class="normal">5132</span>
-<span class="normal">5133</span>
-<span class="normal">5134</span>
-<span class="normal">5135</span>
-<span class="normal">5136</span>
-<span class="normal">5137</span>
-<span class="normal">5138</span>
-<span class="normal">5139</span>
-<span class="normal">5140</span>
-<span class="normal">5141</span>
-<span class="normal">5142</span>
-<span class="normal">5143</span>
-<span class="normal">5144</span>
-<span class="normal">5145</span>
-<span class="normal">5146</span>
-<span class="normal">5147</span>
-<span class="normal">5148</span>
-<span class="normal">5149</span>
-<span class="normal">5150</span>
-<span class="normal">5151</span>
-<span class="normal">5152</span>
-<span class="normal">5153</span>
-<span class="normal">5154</span>
-<span class="normal">5155</span>
-<span class="normal">5156</span>
-<span class="normal">5157</span>
-<span class="normal">5158</span>
-<span class="normal">5159</span>
-<span class="normal">5160</span>
-<span class="normal">5161</span>
-<span class="normal">5162</span>
-<span class="normal">5163</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_to_size</span><span class="p">(</span>
+<span class="normal">5088</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_to_size</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">max_edge</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">],</span>
@@ -14392,7 +14292,79 @@ it borders a refined edge, which keeps the mesh free of cracks:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5548</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5476</span>
+<span class="normal">5477</span>
+<span class="normal">5478</span>
+<span class="normal">5479</span>
+<span class="normal">5480</span>
+<span class="normal">5481</span>
+<span class="normal">5482</span>
+<span class="normal">5483</span>
+<span class="normal">5484</span>
+<span class="normal">5485</span>
+<span class="normal">5486</span>
+<span class="normal">5487</span>
+<span class="normal">5488</span>
+<span class="normal">5489</span>
+<span class="normal">5490</span>
+<span class="normal">5491</span>
+<span class="normal">5492</span>
+<span class="normal">5493</span>
+<span class="normal">5494</span>
+<span class="normal">5495</span>
+<span class="normal">5496</span>
+<span class="normal">5497</span>
+<span class="normal">5498</span>
+<span class="normal">5499</span>
+<span class="normal">5500</span>
+<span class="normal">5501</span>
+<span class="normal">5502</span>
+<span class="normal">5503</span>
+<span class="normal">5504</span>
+<span class="normal">5505</span>
+<span class="normal">5506</span>
+<span class="normal">5507</span>
+<span class="normal">5508</span>
+<span class="normal">5509</span>
+<span class="normal">5510</span>
+<span class="normal">5511</span>
+<span class="normal">5512</span>
+<span class="normal">5513</span>
+<span class="normal">5514</span>
+<span class="normal">5515</span>
+<span class="normal">5516</span>
+<span class="normal">5517</span>
+<span class="normal">5518</span>
+<span class="normal">5519</span>
+<span class="normal">5520</span>
+<span class="normal">5521</span>
+<span class="normal">5522</span>
+<span class="normal">5523</span>
+<span class="normal">5524</span>
+<span class="normal">5525</span>
+<span class="normal">5526</span>
+<span class="normal">5527</span>
+<span class="normal">5528</span>
+<span class="normal">5529</span>
+<span class="normal">5530</span>
+<span class="normal">5531</span>
+<span class="normal">5532</span>
+<span class="normal">5533</span>
+<span class="normal">5534</span>
+<span class="normal">5535</span>
+<span class="normal">5536</span>
+<span class="normal">5537</span>
+<span class="normal">5538</span>
+<span class="normal">5539</span>
+<span class="normal">5540</span>
+<span class="normal">5541</span>
+<span class="normal">5542</span>
+<span class="normal">5543</span>
+<span class="normal">5544</span>
+<span class="normal">5545</span>
+<span class="normal">5546</span>
+<span class="normal">5547</span>
+<span class="normal">5548</span>
 <span class="normal">5549</span>
 <span class="normal">5550</span>
 <span class="normal">5551</span>
@@ -14631,107 +14603,7 @@ it borders a refined edge, which keeps the mesh free of cracks:</p>
 <span class="normal">5784</span>
 <span class="normal">5785</span>
 <span class="normal">5786</span>
-<span class="normal">5787</span>
-<span class="normal">5788</span>
-<span class="normal">5789</span>
-<span class="normal">5790</span>
-<span class="normal">5791</span>
-<span class="normal">5792</span>
-<span class="normal">5793</span>
-<span class="normal">5794</span>
-<span class="normal">5795</span>
-<span class="normal">5796</span>
-<span class="normal">5797</span>
-<span class="normal">5798</span>
-<span class="normal">5799</span>
-<span class="normal">5800</span>
-<span class="normal">5801</span>
-<span class="normal">5802</span>
-<span class="normal">5803</span>
-<span class="normal">5804</span>
-<span class="normal">5805</span>
-<span class="normal">5806</span>
-<span class="normal">5807</span>
-<span class="normal">5808</span>
-<span class="normal">5809</span>
-<span class="normal">5810</span>
-<span class="normal">5811</span>
-<span class="normal">5812</span>
-<span class="normal">5813</span>
-<span class="normal">5814</span>
-<span class="normal">5815</span>
-<span class="normal">5816</span>
-<span class="normal">5817</span>
-<span class="normal">5818</span>
-<span class="normal">5819</span>
-<span class="normal">5820</span>
-<span class="normal">5821</span>
-<span class="normal">5822</span>
-<span class="normal">5823</span>
-<span class="normal">5824</span>
-<span class="normal">5825</span>
-<span class="normal">5826</span>
-<span class="normal">5827</span>
-<span class="normal">5828</span>
-<span class="normal">5829</span>
-<span class="normal">5830</span>
-<span class="normal">5831</span>
-<span class="normal">5832</span>
-<span class="normal">5833</span>
-<span class="normal">5834</span>
-<span class="normal">5835</span>
-<span class="normal">5836</span>
-<span class="normal">5837</span>
-<span class="normal">5838</span>
-<span class="normal">5839</span>
-<span class="normal">5840</span>
-<span class="normal">5841</span>
-<span class="normal">5842</span>
-<span class="normal">5843</span>
-<span class="normal">5844</span>
-<span class="normal">5845</span>
-<span class="normal">5846</span>
-<span class="normal">5847</span>
-<span class="normal">5848</span>
-<span class="normal">5849</span>
-<span class="normal">5850</span>
-<span class="normal">5851</span>
-<span class="normal">5852</span>
-<span class="normal">5853</span>
-<span class="normal">5854</span>
-<span class="normal">5855</span>
-<span class="normal">5856</span>
-<span class="normal">5857</span>
-<span class="normal">5858</span>
-<span class="normal">5859</span>
-<span class="normal">5860</span>
-<span class="normal">5861</span>
-<span class="normal">5862</span>
-<span class="normal">5863</span>
-<span class="normal">5864</span>
-<span class="normal">5865</span>
-<span class="normal">5866</span>
-<span class="normal">5867</span>
-<span class="normal">5868</span>
-<span class="normal">5869</span>
-<span class="normal">5870</span>
-<span class="normal">5871</span>
-<span class="normal">5872</span>
-<span class="normal">5873</span>
-<span class="normal">5874</span>
-<span class="normal">5875</span>
-<span class="normal">5876</span>
-<span class="normal">5877</span>
-<span class="normal">5878</span>
-<span class="normal">5879</span>
-<span class="normal">5880</span>
-<span class="normal">5881</span>
-<span class="normal">5882</span>
-<span class="normal">5883</span>
-<span class="normal">5884</span>
-<span class="normal">5885</span>
-<span class="normal">5886</span>
-<span class="normal">5887</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_region_to_size</span><span class="p">(</span>
+<span class="normal">5787</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_region_to_size</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">region</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">],</span>
@@ -14907,50 +14779,22 @@ it borders a refined edge, which keeps the mesh free of cracks:</p>
         <span class="n">n_faces</span> <span class="o">=</span> <span class="n">current_faces</span><span class="o">.</span><span class="n">size</span> <span class="o">//</span> <span class="mi">3</span>
         <span class="n">n_vertices</span> <span class="o">=</span> <span class="n">current_vertices</span><span class="o">.</span><span class="n">size</span>
 
-        <span class="c1"># The pass's edge grouping, from the flip loop's sort when one is held (it is of these</span>
-        <span class="c1"># faces), and the region's long edges marked in its emit; the unique edges, the corner map</span>
-        <span class="c1"># and the ranked bitmask in one allocation.</span>
-        <span class="n">held</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="p">(</span><span class="o">*</span><span class="n">topology</span><span class="o">.</span><span class="n">sorted_corner_keys</span><span class="p">(),</span> <span class="n">n_vertices</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">topology</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">topology</span><span class="o">.</span><span class="n">built</span>
-            <span class="k">else</span> <span class="kc">None</span>
-        <span class="p">)</span>
-        <span class="c1"># The tables are sized for the corners, which bound the unique edges, so the edge count</span>
-        <span class="c1"># comes back with the long-edge count rather than in a readback of its own.</span>
-        <span class="n">n</span> <span class="o">=</span> <span class="mi">3</span> <span class="o">*</span> <span class="n">n_faces</span>
-        <span class="n">key_buffer</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">ranks</span><span class="p">,</span> <span class="n">_m</span> <span class="o">=</span> <span class="n">_sorted_corner_edges</span><span class="p">(</span>
-            <span class="n">current_faces</span><span class="p">,</span> <span class="n">n_vertices</span><span class="p">,</span> <span class="n">held</span><span class="p">,</span> <span class="n">presorted</span><span class="o">=</span><span class="n">held</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span> <span class="n">read_count</span><span class="o">=</span><span class="kc">False</span>
-        <span class="p">)</span>
-        <span class="n">size</span> <span class="o">=</span> <span class="n">_long_edge_bits_size</span><span class="p">(</span><span class="n">n</span><span class="p">)</span>
-        <span class="n">unique_rows</span><span class="p">,</span> <span class="n">inverse</span><span class="p">,</span> <span class="n">bits</span> <span class="o">=</span> <span class="n">_split_buffer</span><span class="p">(</span>
-            <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">3</span> <span class="o">*</span> <span class="n">n</span> <span class="o">+</span> <span class="n">size</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">n</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">size</span>
-        <span class="p">)</span>
-        <span class="n">unique_edges</span> <span class="o">=</span> <span class="n">odt</span><span class="o">.</span><span class="n">as_array2d</span><span class="p">(</span><span class="n">unique_rows</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="n">n</span><span class="p">,</span> <span class="mi">2</span><span class="p">)),</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
-        <span class="n">long_mask</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-        <span class="n">words</span><span class="p">,</span> <span class="n">counts</span><span class="p">,</span> <span class="n">word_ranks</span> <span class="o">=</span> <span class="n">_long_edge_bits</span><span class="p">(</span><span class="n">bits</span><span class="p">)</span>
-        <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-            <span class="n">kernel_remesh</span><span class="o">.</span><span class="n">emit_long_region_edges</span><span class="p">,</span>
-            <span class="n">dim</span><span class="o">=</span><span class="mi">3</span> <span class="o">*</span> <span class="n">n_faces</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span>
-                <span class="n">current_faces</span><span class="p">,</span>
-                <span class="n">key_buffer</span><span class="p">,</span>
-                <span class="n">order</span><span class="p">,</span>
-                <span class="n">ranks</span><span class="p">,</span>
-                <span class="n">current_vertices</span><span class="p">,</span>
-                <span class="n">region_flags</span><span class="p">,</span>
-                <span class="n">max_edge_f</span><span class="p">,</span>
-            <span class="p">],</span>
-            <span class="n">outputs</span><span class="o">=</span><span class="p">[</span><span class="n">unique_edges</span><span class="p">,</span> <span class="n">inverse</span><span class="p">,</span> <span class="n">long_mask</span><span class="p">,</span> <span class="n">words</span><span class="p">,</span> <span class="n">counts</span><span class="p">],</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
-
-        <span class="c1"># The count drives the stopping test, the budget and the running total. The ranks are the</span>
-        <span class="c1"># split's own and their scan total is the count, so the split below reuses them rather than</span>
-        <span class="c1"># scanning the mask a second time; a budget-trimmed mask re-ranks.</span>
-        <span class="n">split_bits</span><span class="p">,</span> <span class="n">n_long</span><span class="p">,</span> <span class="n">m</span> <span class="o">=</span> <span class="n">_rank_long_edge_bits</span><span class="p">(</span><span class="n">bits</span><span class="p">,</span> <span class="n">words</span><span class="p">,</span> <span class="n">word_ranks</span><span class="p">)</span>
-        <span class="n">unique_edges</span> <span class="o">=</span> <span class="n">odt</span><span class="o">.</span><span class="n">as_array2d</span><span class="p">(</span><span class="n">_launch</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">unique_rows</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">m</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="n">m</span><span class="p">,</span> <span class="mi">2</span><span class="p">)),</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
-        <span class="n">long_mask</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">long_mask</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">m</span><span class="p">)</span>
-
+        <span class="c1"># The region's long edges and the edge tables the split reads. A pass over a large mesh with</span>
+        <span class="c1"># no sort held lists the long edges alone, and its tables then hold no other edge, so they</span>
+        <span class="c1"># are not the grouping ``return_edges`` asks for.</span>
+        <span class="n">found</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">topology</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">topology</span><span class="o">.</span><span class="n">built</span><span class="p">:</span>
+            <span class="n">found</span> <span class="o">=</span> <span class="n">_listed_long_region_edges</span><span class="p">(</span>
+                <span class="n">current_vertices</span><span class="p">,</span> <span class="n">current_faces</span><span class="p">,</span> <span class="n">region_flags</span><span class="p">,</span> <span class="n">max_edge_f</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">found</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">found</span> <span class="o">=</span> <span class="n">_grouped_long_region_edges</span><span class="p">(</span>
+                <span class="n">current_vertices</span><span class="p">,</span> <span class="n">current_faces</span><span class="p">,</span> <span class="n">region_flags</span><span class="p">,</span> <span class="n">max_edge_f</span><span class="p">,</span> <span class="n">topology</span>
+            <span class="p">)</span>
+            <span class="n">unique_edges</span><span class="p">,</span> <span class="n">inverse</span> <span class="o">=</span> <span class="n">found</span><span class="o">.</span><span class="n">edges</span><span class="p">,</span> <span class="n">found</span><span class="o">.</span><span class="n">inverse</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">unique_edges</span> <span class="o">=</span> <span class="n">inverse</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="n">split_edge_rows</span><span class="p">,</span> <span class="n">corner_edge</span><span class="p">,</span> <span class="n">long_mask</span><span class="p">,</span> <span class="n">split_bits</span><span class="p">,</span> <span class="n">n_long</span> <span class="o">=</span> <span class="n">found</span>
         <span class="k">if</span> <span class="n">n_long</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
             <span class="k">break</span>
         <span class="k">if</span> <span class="n">i</span> <span class="o">&gt;=</span> <span class="n">max_iter</span><span class="p">:</span>
@@ -14966,14 +14810,14 @@ it borders a refined edge, which keeps the mesh free of cracks:</p>
                 <span class="c1"># It keeps exactly ``remaining`` of the flagged edges, by construction, so the</span>
                 <span class="c1"># new count needs no readback.</span>
                 <span class="n">split_bits</span> <span class="o">=</span> <span class="n">_keep_longest_edges</span><span class="p">(</span>
-                    <span class="n">current_vertices</span><span class="p">,</span> <span class="n">unique_edges</span><span class="p">,</span> <span class="n">long_mask</span><span class="p">,</span> <span class="n">split_bits</span><span class="p">,</span> <span class="n">n_long</span><span class="p">,</span> <span class="n">remaining</span>
+                    <span class="n">current_vertices</span><span class="p">,</span> <span class="n">split_edge_rows</span><span class="p">,</span> <span class="n">long_mask</span><span class="p">,</span> <span class="n">split_bits</span><span class="p">,</span> <span class="n">n_long</span><span class="p">,</span> <span class="n">remaining</span>
                 <span class="p">)</span>
                 <span class="n">n_long</span> <span class="o">=</span> <span class="n">remaining</span>
 
         <span class="k">if</span> <span class="n">face_index</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="c1"># The pass appends one midpoint per split edge, in ascending edge order.</span>
             <span class="n">split_rows</span> <span class="o">=</span> <span class="n">odt</span><span class="o">.</span><span class="n">as_array2d</span><span class="p">(</span>
-                <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">unique_edges</span><span class="p">,</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">long_mask</span><span class="p">)),</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span>
+                <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">split_edge_rows</span><span class="p">,</span> <span class="n">od</span><span class="o">.</span><span class="n">array</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">long_mask</span><span class="p">)),</span> <span class="n">wp</span><span class="o">.</span><span class="n">int32</span>
             <span class="p">)</span>
             <span class="n">passes</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
                 <span class="n">od</span><span class="o">.</span><span class="n">interpolation</span><span class="o">.</span><span class="n">Provenance</span><span class="o">.</span><span class="n">from_edge_points</span><span class="p">(</span>
@@ -14994,8 +14838,8 @@ it borders a refined edge, which keeps the mesh free of cracks:</p>
             <span class="n">long_mask</span><span class="p">,</span>
             <span class="kc">None</span><span class="p">,</span>
             <span class="n">n_long</span><span class="p">,</span>
-            <span class="n">unique_edges</span><span class="p">,</span>
-            <span class="n">inverse</span><span class="p">,</span>
+            <span class="n">split_edge_rows</span><span class="p">,</span>
+            <span class="n">corner_edge</span><span class="p">,</span>
             <span class="n">carried</span><span class="p">,</span>
             <span class="n">carried</span><span class="p">,</span>
             <span class="kc">None</span><span class="p">,</span>
@@ -15476,47 +15320,7 @@ already split) is refined until it matches its surroundings:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">5974</span>
-<span class="normal">5975</span>
-<span class="normal">5976</span>
-<span class="normal">5977</span>
-<span class="normal">5978</span>
-<span class="normal">5979</span>
-<span class="normal">5980</span>
-<span class="normal">5981</span>
-<span class="normal">5982</span>
-<span class="normal">5983</span>
-<span class="normal">5984</span>
-<span class="normal">5985</span>
-<span class="normal">5986</span>
-<span class="normal">5987</span>
-<span class="normal">5988</span>
-<span class="normal">5989</span>
-<span class="normal">5990</span>
-<span class="normal">5991</span>
-<span class="normal">5992</span>
-<span class="normal">5993</span>
-<span class="normal">5994</span>
-<span class="normal">5995</span>
-<span class="normal">5996</span>
-<span class="normal">5997</span>
-<span class="normal">5998</span>
-<span class="normal">5999</span>
-<span class="normal">6000</span>
-<span class="normal">6001</span>
-<span class="normal">6002</span>
-<span class="normal">6003</span>
-<span class="normal">6004</span>
-<span class="normal">6005</span>
-<span class="normal">6006</span>
-<span class="normal">6007</span>
-<span class="normal">6008</span>
-<span class="normal">6009</span>
-<span class="normal">6010</span>
-<span class="normal">6011</span>
-<span class="normal">6012</span>
-<span class="normal">6013</span>
-<span class="normal">6014</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">6014</span>
 <span class="normal">6015</span>
 <span class="normal">6016</span>
 <span class="normal">6017</span>
@@ -15721,7 +15525,47 @@ already split) is refined until it matches its surroundings:</p>
 <span class="normal">6216</span>
 <span class="normal">6217</span>
 <span class="normal">6218</span>
-<span class="normal">6219</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">refine_region_to_density</span><span class="p">(</span>
+<span class="normal">6219</span>
+<span class="normal">6220</span>
+<span class="normal">6221</span>
+<span class="normal">6222</span>
+<span class="normal">6223</span>
+<span class="normal">6224</span>
+<span class="normal">6225</span>
+<span class="normal">6226</span>
+<span class="normal">6227</span>
+<span class="normal">6228</span>
+<span class="normal">6229</span>
+<span class="normal">6230</span>
+<span class="normal">6231</span>
+<span class="normal">6232</span>
+<span class="normal">6233</span>
+<span class="normal">6234</span>
+<span class="normal">6235</span>
+<span class="normal">6236</span>
+<span class="normal">6237</span>
+<span class="normal">6238</span>
+<span class="normal">6239</span>
+<span class="normal">6240</span>
+<span class="normal">6241</span>
+<span class="normal">6242</span>
+<span class="normal">6243</span>
+<span class="normal">6244</span>
+<span class="normal">6245</span>
+<span class="normal">6246</span>
+<span class="normal">6247</span>
+<span class="normal">6248</span>
+<span class="normal">6249</span>
+<span class="normal">6250</span>
+<span class="normal">6251</span>
+<span class="normal">6252</span>
+<span class="normal">6253</span>
+<span class="normal">6254</span>
+<span class="normal">6255</span>
+<span class="normal">6256</span>
+<span class="normal">6257</span>
+<span class="normal">6258</span>
+<span class="normal">6259</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">refine_region_to_density</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">region</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">],</span>
@@ -16323,92 +16167,7 @@ splits just the two faces sharing that edge:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">6336</span>
-<span class="normal">6337</span>
-<span class="normal">6338</span>
-<span class="normal">6339</span>
-<span class="normal">6340</span>
-<span class="normal">6341</span>
-<span class="normal">6342</span>
-<span class="normal">6343</span>
-<span class="normal">6344</span>
-<span class="normal">6345</span>
-<span class="normal">6346</span>
-<span class="normal">6347</span>
-<span class="normal">6348</span>
-<span class="normal">6349</span>
-<span class="normal">6350</span>
-<span class="normal">6351</span>
-<span class="normal">6352</span>
-<span class="normal">6353</span>
-<span class="normal">6354</span>
-<span class="normal">6355</span>
-<span class="normal">6356</span>
-<span class="normal">6357</span>
-<span class="normal">6358</span>
-<span class="normal">6359</span>
-<span class="normal">6360</span>
-<span class="normal">6361</span>
-<span class="normal">6362</span>
-<span class="normal">6363</span>
-<span class="normal">6364</span>
-<span class="normal">6365</span>
-<span class="normal">6366</span>
-<span class="normal">6367</span>
-<span class="normal">6368</span>
-<span class="normal">6369</span>
-<span class="normal">6370</span>
-<span class="normal">6371</span>
-<span class="normal">6372</span>
-<span class="normal">6373</span>
-<span class="normal">6374</span>
-<span class="normal">6375</span>
-<span class="normal">6376</span>
-<span class="normal">6377</span>
-<span class="normal">6378</span>
-<span class="normal">6379</span>
-<span class="normal">6380</span>
-<span class="normal">6381</span>
-<span class="normal">6382</span>
-<span class="normal">6383</span>
-<span class="normal">6384</span>
-<span class="normal">6385</span>
-<span class="normal">6386</span>
-<span class="normal">6387</span>
-<span class="normal">6388</span>
-<span class="normal">6389</span>
-<span class="normal">6390</span>
-<span class="normal">6391</span>
-<span class="normal">6392</span>
-<span class="normal">6393</span>
-<span class="normal">6394</span>
-<span class="normal">6395</span>
-<span class="normal">6396</span>
-<span class="normal">6397</span>
-<span class="normal">6398</span>
-<span class="normal">6399</span>
-<span class="normal">6400</span>
-<span class="normal">6401</span>
-<span class="normal">6402</span>
-<span class="normal">6403</span>
-<span class="normal">6404</span>
-<span class="normal">6405</span>
-<span class="normal">6406</span>
-<span class="normal">6407</span>
-<span class="normal">6408</span>
-<span class="normal">6409</span>
-<span class="normal">6410</span>
-<span class="normal">6411</span>
-<span class="normal">6412</span>
-<span class="normal">6413</span>
-<span class="normal">6414</span>
-<span class="normal">6415</span>
-<span class="normal">6416</span>
-<span class="normal">6417</span>
-<span class="normal">6418</span>
-<span class="normal">6419</span>
-<span class="normal">6420</span>
-<span class="normal">6421</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">6421</span>
 <span class="normal">6422</span>
 <span class="normal">6423</span>
 <span class="normal">6424</span>
@@ -16527,7 +16286,92 @@ splits just the two faces sharing that edge:</p>
 <span class="normal">6537</span>
 <span class="normal">6538</span>
 <span class="normal">6539</span>
-<span class="normal">6540</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">split_edges</span><span class="p">(</span>
+<span class="normal">6540</span>
+<span class="normal">6541</span>
+<span class="normal">6542</span>
+<span class="normal">6543</span>
+<span class="normal">6544</span>
+<span class="normal">6545</span>
+<span class="normal">6546</span>
+<span class="normal">6547</span>
+<span class="normal">6548</span>
+<span class="normal">6549</span>
+<span class="normal">6550</span>
+<span class="normal">6551</span>
+<span class="normal">6552</span>
+<span class="normal">6553</span>
+<span class="normal">6554</span>
+<span class="normal">6555</span>
+<span class="normal">6556</span>
+<span class="normal">6557</span>
+<span class="normal">6558</span>
+<span class="normal">6559</span>
+<span class="normal">6560</span>
+<span class="normal">6561</span>
+<span class="normal">6562</span>
+<span class="normal">6563</span>
+<span class="normal">6564</span>
+<span class="normal">6565</span>
+<span class="normal">6566</span>
+<span class="normal">6567</span>
+<span class="normal">6568</span>
+<span class="normal">6569</span>
+<span class="normal">6570</span>
+<span class="normal">6571</span>
+<span class="normal">6572</span>
+<span class="normal">6573</span>
+<span class="normal">6574</span>
+<span class="normal">6575</span>
+<span class="normal">6576</span>
+<span class="normal">6577</span>
+<span class="normal">6578</span>
+<span class="normal">6579</span>
+<span class="normal">6580</span>
+<span class="normal">6581</span>
+<span class="normal">6582</span>
+<span class="normal">6583</span>
+<span class="normal">6584</span>
+<span class="normal">6585</span>
+<span class="normal">6586</span>
+<span class="normal">6587</span>
+<span class="normal">6588</span>
+<span class="normal">6589</span>
+<span class="normal">6590</span>
+<span class="normal">6591</span>
+<span class="normal">6592</span>
+<span class="normal">6593</span>
+<span class="normal">6594</span>
+<span class="normal">6595</span>
+<span class="normal">6596</span>
+<span class="normal">6597</span>
+<span class="normal">6598</span>
+<span class="normal">6599</span>
+<span class="normal">6600</span>
+<span class="normal">6601</span>
+<span class="normal">6602</span>
+<span class="normal">6603</span>
+<span class="normal">6604</span>
+<span class="normal">6605</span>
+<span class="normal">6606</span>
+<span class="normal">6607</span>
+<span class="normal">6608</span>
+<span class="normal">6609</span>
+<span class="normal">6610</span>
+<span class="normal">6611</span>
+<span class="normal">6612</span>
+<span class="normal">6613</span>
+<span class="normal">6614</span>
+<span class="normal">6615</span>
+<span class="normal">6616</span>
+<span class="normal">6617</span>
+<span class="normal">6618</span>
+<span class="normal">6619</span>
+<span class="normal">6620</span>
+<span class="normal">6621</span>
+<span class="normal">6622</span>
+<span class="normal">6623</span>
+<span class="normal">6624</span>
+<span class="normal">6625</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">split_edges</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">split_mask</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">],</span>
@@ -16932,80 +16776,80 @@ consistently wound.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">6953</span>
-<span class="normal">6954</span>
-<span class="normal">6955</span>
-<span class="normal">6956</span>
-<span class="normal">6957</span>
-<span class="normal">6958</span>
-<span class="normal">6959</span>
-<span class="normal">6960</span>
-<span class="normal">6961</span>
-<span class="normal">6962</span>
-<span class="normal">6963</span>
-<span class="normal">6964</span>
-<span class="normal">6965</span>
-<span class="normal">6966</span>
-<span class="normal">6967</span>
-<span class="normal">6968</span>
-<span class="normal">6969</span>
-<span class="normal">6970</span>
-<span class="normal">6971</span>
-<span class="normal">6972</span>
-<span class="normal">6973</span>
-<span class="normal">6974</span>
-<span class="normal">6975</span>
-<span class="normal">6976</span>
-<span class="normal">6977</span>
-<span class="normal">6978</span>
-<span class="normal">6979</span>
-<span class="normal">6980</span>
-<span class="normal">6981</span>
-<span class="normal">6982</span>
-<span class="normal">6983</span>
-<span class="normal">6984</span>
-<span class="normal">6985</span>
-<span class="normal">6986</span>
-<span class="normal">6987</span>
-<span class="normal">6988</span>
-<span class="normal">6989</span>
-<span class="normal">6990</span>
-<span class="normal">6991</span>
-<span class="normal">6992</span>
-<span class="normal">6993</span>
-<span class="normal">6994</span>
-<span class="normal">6995</span>
-<span class="normal">6996</span>
-<span class="normal">6997</span>
-<span class="normal">6998</span>
-<span class="normal">6999</span>
-<span class="normal">7000</span>
-<span class="normal">7001</span>
-<span class="normal">7002</span>
-<span class="normal">7003</span>
-<span class="normal">7004</span>
-<span class="normal">7005</span>
-<span class="normal">7006</span>
-<span class="normal">7007</span>
-<span class="normal">7008</span>
-<span class="normal">7009</span>
-<span class="normal">7010</span>
-<span class="normal">7011</span>
-<span class="normal">7012</span>
-<span class="normal">7013</span>
-<span class="normal">7014</span>
-<span class="normal">7015</span>
-<span class="normal">7016</span>
-<span class="normal">7017</span>
-<span class="normal">7018</span>
-<span class="normal">7019</span>
-<span class="normal">7020</span>
-<span class="normal">7021</span>
-<span class="normal">7022</span>
-<span class="normal">7023</span>
-<span class="normal">7024</span>
-<span class="normal">7025</span>
-<span class="normal">7026</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">simplify</span><span class="p">(</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">7097</span>
+<span class="normal">7098</span>
+<span class="normal">7099</span>
+<span class="normal">7100</span>
+<span class="normal">7101</span>
+<span class="normal">7102</span>
+<span class="normal">7103</span>
+<span class="normal">7104</span>
+<span class="normal">7105</span>
+<span class="normal">7106</span>
+<span class="normal">7107</span>
+<span class="normal">7108</span>
+<span class="normal">7109</span>
+<span class="normal">7110</span>
+<span class="normal">7111</span>
+<span class="normal">7112</span>
+<span class="normal">7113</span>
+<span class="normal">7114</span>
+<span class="normal">7115</span>
+<span class="normal">7116</span>
+<span class="normal">7117</span>
+<span class="normal">7118</span>
+<span class="normal">7119</span>
+<span class="normal">7120</span>
+<span class="normal">7121</span>
+<span class="normal">7122</span>
+<span class="normal">7123</span>
+<span class="normal">7124</span>
+<span class="normal">7125</span>
+<span class="normal">7126</span>
+<span class="normal">7127</span>
+<span class="normal">7128</span>
+<span class="normal">7129</span>
+<span class="normal">7130</span>
+<span class="normal">7131</span>
+<span class="normal">7132</span>
+<span class="normal">7133</span>
+<span class="normal">7134</span>
+<span class="normal">7135</span>
+<span class="normal">7136</span>
+<span class="normal">7137</span>
+<span class="normal">7138</span>
+<span class="normal">7139</span>
+<span class="normal">7140</span>
+<span class="normal">7141</span>
+<span class="normal">7142</span>
+<span class="normal">7143</span>
+<span class="normal">7144</span>
+<span class="normal">7145</span>
+<span class="normal">7146</span>
+<span class="normal">7147</span>
+<span class="normal">7148</span>
+<span class="normal">7149</span>
+<span class="normal">7150</span>
+<span class="normal">7151</span>
+<span class="normal">7152</span>
+<span class="normal">7153</span>
+<span class="normal">7154</span>
+<span class="normal">7155</span>
+<span class="normal">7156</span>
+<span class="normal">7157</span>
+<span class="normal">7158</span>
+<span class="normal">7159</span>
+<span class="normal">7160</span>
+<span class="normal">7161</span>
+<span class="normal">7162</span>
+<span class="normal">7163</span>
+<span class="normal">7164</span>
+<span class="normal">7165</span>
+<span class="normal">7166</span>
+<span class="normal">7167</span>
+<span class="normal">7168</span>
+<span class="normal">7169</span>
+<span class="normal">7170</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">simplify</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span> <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span> <span class="n">tolerance</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]]:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -17332,123 +17176,123 @@ more triangles than <code>int32</code> indices can number.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/remesh.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">7367</span>
-<span class="normal">7368</span>
-<span class="normal">7369</span>
-<span class="normal">7370</span>
-<span class="normal">7371</span>
-<span class="normal">7372</span>
-<span class="normal">7373</span>
-<span class="normal">7374</span>
-<span class="normal">7375</span>
-<span class="normal">7376</span>
-<span class="normal">7377</span>
-<span class="normal">7378</span>
-<span class="normal">7379</span>
-<span class="normal">7380</span>
-<span class="normal">7381</span>
-<span class="normal">7382</span>
-<span class="normal">7383</span>
-<span class="normal">7384</span>
-<span class="normal">7385</span>
-<span class="normal">7386</span>
-<span class="normal">7387</span>
-<span class="normal">7388</span>
-<span class="normal">7389</span>
-<span class="normal">7390</span>
-<span class="normal">7391</span>
-<span class="normal">7392</span>
-<span class="normal">7393</span>
-<span class="normal">7394</span>
-<span class="normal">7395</span>
-<span class="normal">7396</span>
-<span class="normal">7397</span>
-<span class="normal">7398</span>
-<span class="normal">7399</span>
-<span class="normal">7400</span>
-<span class="normal">7401</span>
-<span class="normal">7402</span>
-<span class="normal">7403</span>
-<span class="normal">7404</span>
-<span class="normal">7405</span>
-<span class="normal">7406</span>
-<span class="normal">7407</span>
-<span class="normal">7408</span>
-<span class="normal">7409</span>
-<span class="normal">7410</span>
-<span class="normal">7411</span>
-<span class="normal">7412</span>
-<span class="normal">7413</span>
-<span class="normal">7414</span>
-<span class="normal">7415</span>
-<span class="normal">7416</span>
-<span class="normal">7417</span>
-<span class="normal">7418</span>
-<span class="normal">7419</span>
-<span class="normal">7420</span>
-<span class="normal">7421</span>
-<span class="normal">7422</span>
-<span class="normal">7423</span>
-<span class="normal">7424</span>
-<span class="normal">7425</span>
-<span class="normal">7426</span>
-<span class="normal">7427</span>
-<span class="normal">7428</span>
-<span class="normal">7429</span>
-<span class="normal">7430</span>
-<span class="normal">7431</span>
-<span class="normal">7432</span>
-<span class="normal">7433</span>
-<span class="normal">7434</span>
-<span class="normal">7435</span>
-<span class="normal">7436</span>
-<span class="normal">7437</span>
-<span class="normal">7438</span>
-<span class="normal">7439</span>
-<span class="normal">7440</span>
-<span class="normal">7441</span>
-<span class="normal">7442</span>
-<span class="normal">7443</span>
-<span class="normal">7444</span>
-<span class="normal">7445</span>
-<span class="normal">7446</span>
-<span class="normal">7447</span>
-<span class="normal">7448</span>
-<span class="normal">7449</span>
-<span class="normal">7450</span>
-<span class="normal">7451</span>
-<span class="normal">7452</span>
-<span class="normal">7453</span>
-<span class="normal">7454</span>
-<span class="normal">7455</span>
-<span class="normal">7456</span>
-<span class="normal">7457</span>
-<span class="normal">7458</span>
-<span class="normal">7459</span>
-<span class="normal">7460</span>
-<span class="normal">7461</span>
-<span class="normal">7462</span>
-<span class="normal">7463</span>
-<span class="normal">7464</span>
-<span class="normal">7465</span>
-<span class="normal">7466</span>
-<span class="normal">7467</span>
-<span class="normal">7468</span>
-<span class="normal">7469</span>
-<span class="normal">7470</span>
-<span class="normal">7471</span>
-<span class="normal">7472</span>
-<span class="normal">7473</span>
-<span class="normal">7474</span>
-<span class="normal">7475</span>
-<span class="normal">7476</span>
-<span class="normal">7477</span>
-<span class="normal">7478</span>
-<span class="normal">7479</span>
-<span class="normal">7480</span>
-<span class="normal">7481</span>
-<span class="normal">7482</span>
-<span class="normal">7483</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_smooth</span><span class="p">(</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">7511</span>
+<span class="normal">7512</span>
+<span class="normal">7513</span>
+<span class="normal">7514</span>
+<span class="normal">7515</span>
+<span class="normal">7516</span>
+<span class="normal">7517</span>
+<span class="normal">7518</span>
+<span class="normal">7519</span>
+<span class="normal">7520</span>
+<span class="normal">7521</span>
+<span class="normal">7522</span>
+<span class="normal">7523</span>
+<span class="normal">7524</span>
+<span class="normal">7525</span>
+<span class="normal">7526</span>
+<span class="normal">7527</span>
+<span class="normal">7528</span>
+<span class="normal">7529</span>
+<span class="normal">7530</span>
+<span class="normal">7531</span>
+<span class="normal">7532</span>
+<span class="normal">7533</span>
+<span class="normal">7534</span>
+<span class="normal">7535</span>
+<span class="normal">7536</span>
+<span class="normal">7537</span>
+<span class="normal">7538</span>
+<span class="normal">7539</span>
+<span class="normal">7540</span>
+<span class="normal">7541</span>
+<span class="normal">7542</span>
+<span class="normal">7543</span>
+<span class="normal">7544</span>
+<span class="normal">7545</span>
+<span class="normal">7546</span>
+<span class="normal">7547</span>
+<span class="normal">7548</span>
+<span class="normal">7549</span>
+<span class="normal">7550</span>
+<span class="normal">7551</span>
+<span class="normal">7552</span>
+<span class="normal">7553</span>
+<span class="normal">7554</span>
+<span class="normal">7555</span>
+<span class="normal">7556</span>
+<span class="normal">7557</span>
+<span class="normal">7558</span>
+<span class="normal">7559</span>
+<span class="normal">7560</span>
+<span class="normal">7561</span>
+<span class="normal">7562</span>
+<span class="normal">7563</span>
+<span class="normal">7564</span>
+<span class="normal">7565</span>
+<span class="normal">7566</span>
+<span class="normal">7567</span>
+<span class="normal">7568</span>
+<span class="normal">7569</span>
+<span class="normal">7570</span>
+<span class="normal">7571</span>
+<span class="normal">7572</span>
+<span class="normal">7573</span>
+<span class="normal">7574</span>
+<span class="normal">7575</span>
+<span class="normal">7576</span>
+<span class="normal">7577</span>
+<span class="normal">7578</span>
+<span class="normal">7579</span>
+<span class="normal">7580</span>
+<span class="normal">7581</span>
+<span class="normal">7582</span>
+<span class="normal">7583</span>
+<span class="normal">7584</span>
+<span class="normal">7585</span>
+<span class="normal">7586</span>
+<span class="normal">7587</span>
+<span class="normal">7588</span>
+<span class="normal">7589</span>
+<span class="normal">7590</span>
+<span class="normal">7591</span>
+<span class="normal">7592</span>
+<span class="normal">7593</span>
+<span class="normal">7594</span>
+<span class="normal">7595</span>
+<span class="normal">7596</span>
+<span class="normal">7597</span>
+<span class="normal">7598</span>
+<span class="normal">7599</span>
+<span class="normal">7600</span>
+<span class="normal">7601</span>
+<span class="normal">7602</span>
+<span class="normal">7603</span>
+<span class="normal">7604</span>
+<span class="normal">7605</span>
+<span class="normal">7606</span>
+<span class="normal">7607</span>
+<span class="normal">7608</span>
+<span class="normal">7609</span>
+<span class="normal">7610</span>
+<span class="normal">7611</span>
+<span class="normal">7612</span>
+<span class="normal">7613</span>
+<span class="normal">7614</span>
+<span class="normal">7615</span>
+<span class="normal">7616</span>
+<span class="normal">7617</span>
+<span class="normal">7618</span>
+<span class="normal">7619</span>
+<span class="normal">7620</span>
+<span class="normal">7621</span>
+<span class="normal">7622</span>
+<span class="normal">7623</span>
+<span class="normal">7624</span>
+<span class="normal">7625</span>
+<span class="normal">7626</span>
+<span class="normal">7627</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">subdivide_smooth</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">n</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>

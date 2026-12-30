@@ -6672,7 +6672,9 @@ memory while both pools hold free blocks. ordito leaves both settings to you:</p
   keeps: it returns what it holds beyond <code>threshold</code> (bytes, or a fraction of the device's
   memory) to the driver at the next synchronization, where torch can allocate it. Warp's default
   is 0, so every synchronization empties the pool; a larger threshold keeps that memory for
-  Warp's reuse instead (see <a href="#side-streams-and-freed-memory">Side streams and freed memory</a>).</li>
+  Warp's reuse instead (see <a href="#side-streams-and-freed-memory">Side streams and freed memory</a>), which
+  makes calls on large meshes much faster
+  (<a href="../getting-started/#keeping-freed-memory-between-calls">Keeping freed memory between calls</a>).</li>
 <li><code>torch.cuda.empty_cache()</code> does the same for torch.</li>
 </ul>
 

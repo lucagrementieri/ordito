@@ -10050,8 +10050,8 @@ each vertex's incident triangles instead, which is the objective that actually r
 them -- a vertex sitting close to one of its opposite edges is pushed away from it.</p>
 <p>Twice a triangle's area is <code>|(x - p) x (q - p)|</code> for the free vertex <code>x</code> over its opposite
 edge <code>(p, q)</code>, so the per-vertex objective is a sum of quadratic forms and its minimum is one
-3x3 solve, taken in <code>float64</code>. Each pass steps a fraction <code>force</code> of the way there, from the
-<em>previous</em> pass's positions, so the whole mesh moves at once and the result does not depend on
+3x3 solve. Each pass steps a fraction <code>force</code> of the way there, from the <em>previous</em> pass's
+positions, so the whole mesh moves at once and the result does not depend on a vertex ordering.
 a vertex ordering.</p>
 <p>Boundary vertices are held where they are. A boundary vertex's triangles form an open fan,
 whose total area no motion of that vertex preserves, so its minimum would collapse the fan onto
@@ -10530,8 +10530,8 @@ equalizing moves it back to the centre, where all eight have the same area:</p>
 
 <span class="sd">    Twice a triangle's area is ``|(x - p) x (q - p)|`` for the free vertex ``x`` over its opposite</span>
 <span class="sd">    edge ``(p, q)``, so the per-vertex objective is a sum of quadratic forms and its minimum is one</span>
-<span class="sd">    3x3 solve, taken in ``float64``. Each pass steps a fraction ``force`` of the way there, from the</span>
-<span class="sd">    *previous* pass's positions, so the whole mesh moves at once and the result does not depend on</span>
+<span class="sd">    3x3 solve. Each pass steps a fraction ``force`` of the way there, from the *previous* pass's</span>
+<span class="sd">    positions, so the whole mesh moves at once and the result does not depend on a vertex ordering.</span>
 <span class="sd">    a vertex ordering.</span>
 
 <span class="sd">    Boundary vertices are held where they are. A boundary vertex's triangles form an open fan,</span>

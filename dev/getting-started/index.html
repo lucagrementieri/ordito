@@ -660,6 +660,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#keeping-freed-memory-between-calls" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Keeping freed memory between calls
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6498,6 +6509,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#keeping-freed-memory-between-calls" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Keeping freed memory between calls
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6640,6 +6662,18 @@ the CPU type that will run the image, or pass <code>--no-cpu</code> when none wi
 worker processes. The processes that use the cache set <code>WARP_CACHE_PATH=/opt/warp-cache</code>. The
 cache holds what the installed Warp and ordito compile, so rebuild it when either is upgraded. See
 <a class="autorefs autorefs-internal" title="ordito.precompile" href="../api/ordito/precompile/#ordito.precompile"><code>ordito.precompile</code></a> for what it covers.</p>
+<h3 id="keeping-freed-memory-between-calls">Keeping freed memory between calls</h3>
+<p>By default Warp hands the GPU memory it has freed back to the driver at every synchronization, so
+each call on a large mesh maps its working memory afresh. If your program is not short of GPU
+memory, tell Warp's pool to keep it, once, before the first call:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">warp</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">wp</span>
+
+<span class="k">if</span> <span class="n">wp</span><span class="o">.</span><span class="n">is_cuda_available</span><span class="p">():</span>
+    <span class="n">wp</span><span class="o">.</span><span class="n">set_mempool_release_threshold</span><span class="p">(</span><span class="s2">"cuda:0"</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">)</span>  <span class="c1"># keep up to half of the device's memory</span>
+</code></pre></div>
+<p>From about 100 000 faces upwards many calls then take between half and three quarters of the time,
+and the results are the same. The memory kept is not available to other processes, or to PyTorch in
+the same one: see <a href="../streams/#two-memory-pools">Two memory pools</a>.</p>
 <h2 id="the-five-minute-mental-model">The five-minute mental model</h2>
 <p>ordito has no scene graph, no viewer, and no mandatory mesh object. A mesh is two
 <a href="https://nvidia.github.io/warp/modules/runtime.html#arrays"><code>warp.array</code></a> buffers — vertex

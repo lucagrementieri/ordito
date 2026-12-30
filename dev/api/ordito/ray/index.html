@@ -7132,7 +7132,7 @@ second passes above the cube and is left out of the result:</p>
             <span class="p">((</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">n</span><span class="p">),</span> <span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">n</span><span class="p">),</span> <span class="p">(</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">n</span><span class="p">)),</span> <span class="n">device</span>
         <span class="p">)</span>
         <span class="n">_cast_rays</span><span class="p">(</span>
-            <span class="p">(</span><span class="n">kernel_ray</span><span class="o">.</span><span class="n">first_hit_flags</span><span class="p">,</span> <span class="n">kernel_ray</span><span class="o">.</span><span class="n">first_hit_flags_packed_tree</span><span class="p">),</span>
+            <span class="n">kernel_ray</span><span class="o">.</span><span class="n">FIRST_HIT_FLAGS</span><span class="p">,</span>
             <span class="n">mesh</span><span class="p">,</span>
             <span class="n">ray_origins</span><span class="p">,</span>
             <span class="n">ray_directions</span><span class="p">,</span>
@@ -7161,7 +7161,7 @@ second passes above the cube and is left out of the result:</p>
     <span class="n">_launch</span><span class="o">.</span><span class="n">zero_</span><span class="p">(</span><span class="n">counter</span><span class="p">)</span>
     <span class="n">locations</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
     <span class="n">_cast_rays</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">kernel_ray</span><span class="o">.</span><span class="n">first_hit_append</span><span class="p">,</span> <span class="n">kernel_ray</span><span class="o">.</span><span class="n">first_hit_append_packed_tree</span><span class="p">),</span>
+        <span class="n">kernel_ray</span><span class="o">.</span><span class="n">FIRST_HIT_APPEND</span><span class="p">,</span>
         <span class="n">mesh</span><span class="p">,</span>
         <span class="n">ray_origins</span><span class="p">,</span>
         <span class="n">ray_directions</span><span class="p">,</span>
@@ -7440,12 +7440,7 @@ per ray and <code>-1</code> for the miss:</p>
 <span class="normal">230</span>
 <span class="normal">231</span>
 <span class="normal">232</span>
-<span class="normal">233</span>
-<span class="normal">234</span>
-<span class="normal">235</span>
-<span class="normal">236</span>
-<span class="normal">237</span>
-<span class="normal">238</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">intersects_first</span><span class="p">(</span>
+<span class="normal">233</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">intersects_first</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">ray_origins</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">ray_directions</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -7510,12 +7505,7 @@ per ray and <code>-1</code> for the miss:</p>
 
     <span class="n">out_triangle_index</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">ray_origins</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">_cast_rays</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">kernel_ray</span><span class="o">.</span><span class="n">first_faces</span><span class="p">,</span> <span class="n">kernel_ray</span><span class="o">.</span><span class="n">first_faces_packed_tree</span><span class="p">),</span>
-        <span class="n">mesh</span><span class="p">,</span>
-        <span class="n">ray_origins</span><span class="p">,</span>
-        <span class="n">ray_directions</span><span class="p">,</span>
-        <span class="n">max_t</span><span class="p">,</span>
-        <span class="p">[</span><span class="n">out_triangle_index</span><span class="p">],</span>
+        <span class="n">kernel_ray</span><span class="o">.</span><span class="n">FIRST_FACES</span><span class="p">,</span> <span class="n">mesh</span><span class="p">,</span> <span class="n">ray_origins</span><span class="p">,</span> <span class="n">ray_directions</span><span class="p">,</span> <span class="n">max_t</span><span class="p">,</span> <span class="p">[</span><span class="n">out_triangle_index</span><span class="p">]</span>
     <span class="p">)</span>
     <span class="k">return</span> <span class="n">out_triangle_index</span>
 </code></pre></div></td></tr></table></div>
@@ -7785,7 +7775,12 @@ passes the cube misses:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/ray.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">241</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">236</span>
+<span class="normal">237</span>
+<span class="normal">238</span>
+<span class="normal">239</span>
+<span class="normal">240</span>
+<span class="normal">241</span>
 <span class="normal">242</span>
 <span class="normal">243</span>
 <span class="normal">244</span>
@@ -7889,12 +7884,7 @@ passes the cube misses:</p>
 <span class="normal">342</span>
 <span class="normal">343</span>
 <span class="normal">344</span>
-<span class="normal">345</span>
-<span class="normal">346</span>
-<span class="normal">347</span>
-<span class="normal">348</span>
-<span class="normal">349</span>
-<span class="normal">350</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">first_hits</span><span class="p">(</span>
+<span class="normal">345</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">first_hits</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">ray_origins</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">ray_directions</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -7995,7 +7985,7 @@ passes the cube misses:</p>
     <span class="k">if</span> <span class="n">max_t</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">max_t</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span>
     <span class="n">_cast_rays</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">kernel_ray</span><span class="o">.</span><span class="n">first_hits</span><span class="p">,</span> <span class="n">kernel_ray</span><span class="o">.</span><span class="n">first_hits_packed_tree</span><span class="p">),</span>
+        <span class="n">kernel_ray</span><span class="o">.</span><span class="n">FIRST_HITS</span><span class="p">,</span>
         <span class="n">mesh</span><span class="p">,</span>
         <span class="n">ray_origins</span><span class="p">,</span>
         <span class="n">ray_directions</span><span class="p">,</span>
@@ -8198,7 +8188,12 @@ away along the first ray, so <code>max_t=1.0</code> stops short of it:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/ray.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">353</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">348</span>
+<span class="normal">349</span>
+<span class="normal">350</span>
+<span class="normal">351</span>
+<span class="normal">352</span>
+<span class="normal">353</span>
 <span class="normal">354</span>
 <span class="normal">355</span>
 <span class="normal">356</span>
@@ -8260,19 +8255,7 @@ away along the first ray, so <code>max_t=1.0</code> stops short of it:</p>
 <span class="normal">412</span>
 <span class="normal">413</span>
 <span class="normal">414</span>
-<span class="normal">415</span>
-<span class="normal">416</span>
-<span class="normal">417</span>
-<span class="normal">418</span>
-<span class="normal">419</span>
-<span class="normal">420</span>
-<span class="normal">421</span>
-<span class="normal">422</span>
-<span class="normal">423</span>
-<span class="normal">424</span>
-<span class="normal">425</span>
-<span class="normal">426</span>
-<span class="normal">427</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">intersects_any</span><span class="p">(</span>
+<span class="normal">415</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">intersects_any</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">ray_origins</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">ray_directions</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -8338,14 +8321,7 @@ away along the first ray, so <code>max_t=1.0</code> stops short of it:</p>
         <span class="n">max_t</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span>
 
     <span class="n">out_hit</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">ray_origins</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
-    <span class="n">_cast_rays</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">kernel_ray</span><span class="o">.</span><span class="n">any_hits</span><span class="p">,</span> <span class="n">kernel_ray</span><span class="o">.</span><span class="n">any_hits_packed_tree</span><span class="p">),</span>
-        <span class="n">mesh</span><span class="p">,</span>
-        <span class="n">ray_origins</span><span class="p">,</span>
-        <span class="n">ray_directions</span><span class="p">,</span>
-        <span class="n">max_t</span><span class="p">,</span>
-        <span class="p">[</span><span class="n">out_hit</span><span class="p">],</span>
-    <span class="p">)</span>
+    <span class="n">_cast_rays</span><span class="p">(</span><span class="n">kernel_ray</span><span class="o">.</span><span class="n">ANY_HITS</span><span class="p">,</span> <span class="n">mesh</span><span class="p">,</span> <span class="n">ray_origins</span><span class="p">,</span> <span class="n">ray_directions</span><span class="p">,</span> <span class="n">max_t</span><span class="p">,</span> <span class="p">[</span><span class="n">out_hit</span><span class="p">])</span>
     <span class="k">return</span> <span class="n">out_hit</span>
 </code></pre></div></td></tr></table></div>
             </details>
@@ -8564,7 +8540,19 @@ outside, pointing away, it never ends:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/ray.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">430</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">418</span>
+<span class="normal">419</span>
+<span class="normal">420</span>
+<span class="normal">421</span>
+<span class="normal">422</span>
+<span class="normal">423</span>
+<span class="normal">424</span>
+<span class="normal">425</span>
+<span class="normal">426</span>
+<span class="normal">427</span>
+<span class="normal">428</span>
+<span class="normal">429</span>
+<span class="normal">430</span>
 <span class="normal">431</span>
 <span class="normal">432</span>
 <span class="normal">433</span>
@@ -8631,19 +8619,7 @@ outside, pointing away, it never ends:</p>
 <span class="normal">494</span>
 <span class="normal">495</span>
 <span class="normal">496</span>
-<span class="normal">497</span>
-<span class="normal">498</span>
-<span class="normal">499</span>
-<span class="normal">500</span>
-<span class="normal">501</span>
-<span class="normal">502</span>
-<span class="normal">503</span>
-<span class="normal">504</span>
-<span class="normal">505</span>
-<span class="normal">506</span>
-<span class="normal">507</span>
-<span class="normal">508</span>
-<span class="normal">509</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">longest_ray</span><span class="p">(</span>
+<span class="normal">497</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">longest_ray</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span>
     <span class="n">ray_origins</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">ray_directions</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
@@ -8715,7 +8691,7 @@ outside, pointing away, it never ends:</p>
 
     <span class="n">out_distances</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">ray_origins</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="n">_cast_rays</span><span class="p">(</span>
-        <span class="p">(</span><span class="n">kernel_ray</span><span class="o">.</span><span class="n">longest_rays</span><span class="p">,</span> <span class="n">kernel_ray</span><span class="o">.</span><span class="n">longest_rays_packed_tree</span><span class="p">),</span>
+        <span class="n">kernel_ray</span><span class="o">.</span><span class="n">LONGEST_RAYS</span><span class="p">,</span>
         <span class="n">mesh</span><span class="p">,</span>
         <span class="n">ray_origins</span><span class="p">,</span>
         <span class="n">ray_directions</span><span class="p">,</span>
@@ -8939,7 +8915,19 @@ still separates the inside from the outside:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/ray.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">550</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">538</span>
+<span class="normal">539</span>
+<span class="normal">540</span>
+<span class="normal">541</span>
+<span class="normal">542</span>
+<span class="normal">543</span>
+<span class="normal">544</span>
+<span class="normal">545</span>
+<span class="normal">546</span>
+<span class="normal">547</span>
+<span class="normal">548</span>
+<span class="normal">549</span>
+<span class="normal">550</span>
 <span class="normal">551</span>
 <span class="normal">552</span>
 <span class="normal">553</span>
@@ -9031,19 +9019,7 @@ still separates the inside from the outside:</p>
 <span class="normal">639</span>
 <span class="normal">640</span>
 <span class="normal">641</span>
-<span class="normal">642</span>
-<span class="normal">643</span>
-<span class="normal">644</span>
-<span class="normal">645</span>
-<span class="normal">646</span>
-<span class="normal">647</span>
-<span class="normal">648</span>
-<span class="normal">649</span>
-<span class="normal">650</span>
-<span class="normal">651</span>
-<span class="normal">652</span>
-<span class="normal">653</span>
-<span class="normal">654</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">contains_points</span><span class="p">(</span>
+<span class="normal">642</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">contains_points</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span> <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">n_sample</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">5</span><span class="p">,</span> <span class="n">perturbation_scale</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.1</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -9421,7 +9397,19 @@ consistently wound, or if <code>origins</code> and <code>endpoints</code> differ
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/ray.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">657</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">645</span>
+<span class="normal">646</span>
+<span class="normal">647</span>
+<span class="normal">648</span>
+<span class="normal">649</span>
+<span class="normal">650</span>
+<span class="normal">651</span>
+<span class="normal">652</span>
+<span class="normal">653</span>
+<span class="normal">654</span>
+<span class="normal">655</span>
+<span class="normal">656</span>
+<span class="normal">657</span>
 <span class="normal">658</span>
 <span class="normal">659</span>
 <span class="normal">660</span>
@@ -9632,19 +9620,7 @@ consistently wound, or if <code>origins</code> and <code>endpoints</code> differ
 <span class="normal">865</span>
 <span class="normal">866</span>
 <span class="normal">867</span>
-<span class="normal">868</span>
-<span class="normal">869</span>
-<span class="normal">870</span>
-<span class="normal">871</span>
-<span class="normal">872</span>
-<span class="normal">873</span>
-<span class="normal">874</span>
-<span class="normal">875</span>
-<span class="normal">876</span>
-<span class="normal">877</span>
-<span class="normal">878</span>
-<span class="normal">879</span>
-<span class="normal">880</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">segment_hits</span><span class="p">(</span>
+<span class="normal">868</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">segment_hits</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">origins</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
