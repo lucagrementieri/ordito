@@ -2512,6 +2512,7 @@ def test_multigrid_galerkin_fallback_builds_the_same_hierarchy(
     """
     matrix_wp, _rhs, _dense_np, _rhs_np = _grid_laplacian_system(device, k=k)
     triplet = od.linalg._multigrid_hierarchy(matrix_wp, 0)
+    monkeypatch.setattr(od.linalg, "_MULTIGRID_ROW_ENTRIES", 0)  # no row products
     monkeypatch.setattr(od.linalg, "_MULTIGRID_TRIPLET_FACTOR", 0)
     fallback = od.linalg._multigrid_hierarchy(matrix_wp, 0)
     assert triplet is not None
@@ -2560,6 +2561,126 @@ def test_multigrid_coarsest_dense_assembly_is_the_keyed_one(
     assert np.allclose(
         inverse_dense, inverse_keyed, rtol=0.0, atol=1e-9 * np.abs(inverse_keyed).max()
     )
+
+
+def _random_csr(rng: np.random.Generator, shape: tuple[int, int], widths_np: Any) -> sp.csr_matrix:
+    """Return a matrix of small integer entries whose row ``i`` stores ``widths_np[i]`` of them."""
+    columns_np = [np.sort(rng.choice(shape[1], int(w), replace=False)) for w in widths_np]
+    offsets_np = np.concatenate([[0], np.cumsum(widths_np)])
+    values_np = rng.integers(-3, 4, int(offsets_np[-1])).astype(np.float64)
+    return sp.csr_matrix((values_np, np.concatenate(columns_np), offsets_np), shape=shape)
+
+
+@pytest.mark.parametrize("slots", [16, 32])
+@pytest.mark.parametrize("widest", [4, 60, 300])
+def test_sparse_product_rows_match_scipy(
+    device: str, monkeypatch: pytest.MonkeyPatch, slots: int, widest: int
+) -> None:
+    """
+    Class A, against ``scipy.sparse``: ``A B`` summed a row a thread, pruned of its exact zeros.
+
+    Small integer entries make every sum exact, so many cancel, and the pattern itself is
+    compared: a pruning that tests a contribution rather than its row's sum fails it. The widest
+    rows reach past ``slots`` columns, so the listed rows' pass runs too (with its cost gate held
+    open), empty rows included. The entry guess is far too low, which must cost a second pass
+    and no entry.
+    """
+    monkeypatch.setattr(od.linalg, "_wide_rows_pay", lambda *_: True)
+    rng = np.random.default_rng(7)
+    a_np = _random_csr(rng, (500, 400), rng.integers(0, 9, 500))
+    widths_np = rng.integers(0, 5, 400)
+    widths_np[::40] = widest
+    b_np = _random_csr(rng, (400, 700), widths_np)
+    expected = sp.csr_matrix(a_np @ b_np)
+    expected.eliminate_zeros()
+    expected.sort_indices()
+    row_widths_np = np.diff(expected.indptr)
+    assert (row_widths_np.max() > slots) == (widest > 4 or slots == 16)
+    product = od.linalg._sparse_product(
+        scipy_to_bsr(a_np, device), scipy_to_bsr(b_np, device), slots, 8, 1 << 30
+    )
+    if row_widths_np.max() > 512:
+        assert product is None
+        return
+    assert product is not None
+    assert product.nnz == expected.nnz
+    assert np.array_equal(product.offsets.numpy(), expected.indptr)
+    assert np.array_equal(product.columns.numpy(), expected.indices)
+    assert np.array_equal(product.values.numpy(), expected.data)
+
+
+def test_sparse_product_leaves_rows_to_the_keys(device: str) -> None:
+    """
+    Not a library comparison: which products ``_row_products`` hands back is ordito's own choice.
+
+    One row of 600 distinct columns is wider than a warp's row, and one of 40 is listed but over a
+    budget of no contributions: both must come back ``None`` rather than short of entries.
+    """
+    identity = scipy_to_bsr(sp.csr_matrix(sp.identity(3, format="csr")), device)
+    rng = np.random.default_rng(3)
+    for width, budget in ((600, 1 << 30), (40, 0)):
+        wide_np = _random_csr(rng, (3, 700), np.array([2, width, 0]))
+        wide_np.data[:] = 1.0
+        assert (
+            od.linalg._sparse_product(identity, scipy_to_bsr(wide_np, device), 16, 700, budget)
+            is None
+        )
+
+
+@pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular", "hub"])
+def test_multigrid_row_products_are_the_keyed_ones(
+    request: pytest.FixtureRequest, device: str, monkeypatch: pytest.MonkeyPatch, mesh_name: str
+) -> None:
+    """
+    Ordito against ordito: a hierarchy of row products holds the keyed assembly's to the last bit.
+
+    The keyed path carries the oracle (the convergence tests). Both sum an entry's contributions
+    in one order, so offsets, columns and values are compared exactly, over needles, a scrambled
+    mesh and a hub whose rows go back to the keys.
+    """
+    if mesh_name == "hub":
+        # A cone's apex meets every one of its rim's 1 500 vertices.
+        rim_np = np.arange(1500)
+        angles_np = 2 * np.pi * rim_np / rim_np.size
+        vertices_np = np.stack([np.cos(angles_np), np.sin(angles_np), 0 * angles_np], axis=1)
+        vertices_wp, faces_wp = numpy_to_warp(
+            np.concatenate([vertices_np, [[0.0, 0.0, 0.3]]]),
+            np.stack([rim_np, np.roll(rim_np, -1), np.full(rim_np.size, rim_np.size)], axis=1),
+            device,
+        )
+    else:
+        _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+        vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    matrix = od.heat.heat_operators(vertices_wp, faces_wp)[2]
+    monkeypatch.setattr(od.linalg, "_MULTIGRID_ROW_PRODUCT_ROWS", 0)
+    monkeypatch.setattr(od.linalg, "_wide_rows_pay", lambda *_: True)
+    formed: list[bool] = []
+    row_products = od.linalg._row_products
+
+    def recording(*args: Any) -> Any:
+        product = row_products(*args)
+        formed.append(product is not None)
+        return product
+
+    monkeypatch.setattr(od.linalg, "_row_products", recording)
+    rows = od.linalg._multigrid_hierarchy(matrix, 0)
+    assert any(formed)
+    monkeypatch.setattr(od.linalg, "_row_products", lambda *_: None)
+    keyed = od.linalg._multigrid_hierarchy(matrix, 0)
+    assert rows is not None
+    assert keyed is not None
+    assert len(rows[0]) == len(keyed[0]) >= 2
+    for level_rows, level_keyed in zip(rows[0], keyed[0], strict=True):
+        for name in ("operator", "prolongator", "restrictor"):
+            of_rows, of_keys = getattr(level_rows, name), getattr(level_keyed, name)
+            assert (of_rows is None) == (of_keys is None)
+            if of_rows is None:
+                continue
+            nnz = of_keys.nnz_sync()
+            assert of_rows.nnz_sync() == nnz
+            assert np.array_equal(of_rows.offsets.numpy(), of_keys.offsets.numpy())
+            assert np.array_equal(of_rows.columns.numpy()[:nnz], of_keys.columns.numpy()[:nnz])
+            assert np.array_equal(of_rows.values.numpy()[:nnz], of_keys.values.numpy()[:nnz])
 
 
 def test_multigrid_aggregation_counts_the_aggregates_it_labels(
@@ -2635,6 +2756,7 @@ def test_multigrid_hierarchy_ends_where_a_product_is_refused(
     not run, the hierarchy must be ``None``, and a ``"multigrid"`` solve must still reach the
     reference.
     """
+    monkeypatch.setattr(od.linalg, "_MULTIGRID_ROW_ENTRIES", 0)  # no row products
     monkeypatch.setattr(od.linalg, "_MULTIGRID_TRIPLET_FACTOR", 0)
     monkeypatch.setattr(od.linalg, "_MULTIGRID_DENSE_OUTPUT_CAP", 0)
     monkeypatch.setattr(od.linalg, "_MULTIGRID_MAX_DENSIFIED", 16)
@@ -2693,7 +2815,11 @@ def test_multigrid_tentative_prolongator_interpolates_the_carried_near_nullspace
             assert np.ptp(weights_np) > 0  # non-vacuity: a constant would pass a constant P0
         weights_wp = aggregation.sizes
         coarse = od.linalg._multigrid_galerkin(
-            operator, tentative_wp, aggregation.starts, synced=True
+            operator,
+            tentative_wp,
+            od.array.csr_transpose(tentative_wp),
+            aggregation.starts,
+            synced=True,
         )
         assert coarse is not None
         assert not isinstance(coarse, np.ndarray)

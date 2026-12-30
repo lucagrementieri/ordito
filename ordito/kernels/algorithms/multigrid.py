@@ -27,10 +27,12 @@ and it is small.
 
 The tentative prolongator is one entry per row (the constant near-nullspace vector, normalized
 per aggregate), so the smoothed prolongator ``P = (I - w D^-1 A) P0`` is ``A``'s own entries
-re-keyed by their column's aggregate and summed by key; the coarse operator is the Galerkin
-product ``P^T A P``, ``A P`` summed from its ``A_ij P_jl`` triplets and ``P^T (A P)`` from the
-outer product of each fine row's two sparse rows, every contribution written as a ``csr_key``
-(no ``(row, col)`` triplet buffers). No ``bsr_mm`` runs in the setup. Against the
+moved to their column's aggregate and summed; the coarse operator is the Galerkin product
+``P^T A P``, by ``A P`` and then ``P^T (A P)``. A thread sums each of their rows on its own
+(``kernels/algorithms/row_products.py``), which hands a product with rows too wide for that, and a
+small level's, to the assemblies here: every contribution written as a ``csr_key`` (no
+``(row, col)`` triplet buffers), ``P^T (A P)`` from the outer product of each fine row's two
+sparse rows. No ``bsr_mm`` runs in the setup but for a nearly dense level. Against the
 earlier ``bsr_mm`` / ``bsr_axpy`` chain the prolongator is 1.9-4.0x faster on the dragon and bunny
 cotangent Laplacians, with the same patterns and values to round-off; see ``product_keys`` and
 ``galerkin_keys`` for the products. Operator complexity comes out just above 1, so the coarse
@@ -483,6 +485,31 @@ def emit_scaled_row(
 
 
 @wp.func
+def smoothed_contribution(
+    i: wp.int32,
+    j: wp.int32,
+    factor: wp.float64,
+    offsets: wp.array[wp.int32],
+    label: wp.array[wp.int32],
+    sizes: wp.array[wp.int32],
+    weights: wp.array[wp.int32],
+) -> tuple[wp.int32, wp.float64]:
+    # ``factor`` times ``P0``'s entry in row ``j``, a contribution to row ``i`` of the smoothed
+    # prolongator, and its aggregate: an exact zero for an unaggregated node (``mis_level_setup``),
+    # which has no column in ``P0``.
+    # An off-diagonal entry of a long row or column (``csr_row_long``, a fan's hub) does not
+    # smooth the prolongator. A hub's entries are weak (each about ``1 / sqrt(valence)`` of its
+    # diagonals' geometric mean, far under ``linalg._MULTIGRID_THETA``); smoothing through
+    # them, ``fan_hub``'s 1 %-pinned solve ran 1 000 rounds without converging, and 18 with
+    # them left out (13 on ``sphere_med``).
+    aggregate = label[j]
+    hub = j != i and (csr_row_long(offsets, i) or csr_row_long(offsets, j))
+    if aggregate == MG_UNAGGREGATED or hub:
+        return aggregate, wp.float64(0.0)
+    return aggregate, factor * tentative_scale(weights, j) / tentative_norm(sizes, aggregate)
+
+
+@wp.func
 def smoothed_prolongator_row(
     i: wp.int32,
     start: wp.int32,
@@ -505,21 +532,9 @@ def smoothed_prolongator_row(
     n = offsets.shape[0] - 1
     scale = -damped_inverse_diagonal[i]
     for e in range(start, offsets[i + 1], step):
-        j = columns[e]
-        aggregate = label[j]
-        # An unaggregated node (``mis_level_setup``) has no column in ``P0``: its slot emits an
-        # exact zero, which the assembly drops.
-        contribution = wp.float64(0.0)
-        # An off-diagonal entry of a long row or column (``csr_row_long``, a fan's hub) does not
-        # smooth the prolongator. A hub's entries are weak (each about ``1 / sqrt(valence)`` of its
-        # diagonals' geometric mean, far under ``linalg._MULTIGRID_THETA``); smoothing through
-        # them, ``fan_hub``'s 1 %-pinned solve ran 1 000 rounds without converging, and 18 with
-        # them left out (13 on ``sphere_med``).
-        hub = j != i and (csr_row_long(offsets, i) or csr_row_long(offsets, j))
-        if aggregate != MG_UNAGGREGATED and not hub:
-            contribution = (
-                scale * values[e] * tentative_scale(weights, j) / tentative_norm(sizes, aggregate)
-            )
+        aggregate, contribution = smoothed_contribution(
+            i, columns[e], scale * values[e], offsets, label, sizes, weights
+        )
         emit_entry(
             i,
             wp.max(aggregate, wp.int32(0)),
@@ -533,10 +548,7 @@ def smoothed_prolongator_row(
         )
     if not with_identity:
         return
-    own = label[i]
-    identity = wp.float64(0.0)
-    if own != MG_UNAGGREGATED:
-        identity = tentative_scale(weights, i) / tentative_norm(sizes, own)
+    own, identity = smoothed_contribution(i, i, wp.float64(1.0), offsets, label, sizes, weights)
     emit_entry(
         i,
         wp.max(own, wp.int32(0)),

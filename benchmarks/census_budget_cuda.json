@@ -4588,28 +4588,26 @@
  },
  "benchmarks/test_linalg.py::test_multigrid_preconditioner[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 83,
-   "alloc": 54,
-   "memset": 3,
-   "d2d": 6,
+   "launch": 77,
+   "alloc": 47,
+   "memset": 7,
    "h2d": 1,
-   "d2h": 12,
-   "sync": 3,
-   "scan": 12,
-   "sort": 7
+   "d2h": 10,
+   "scan": 10,
+   "sort": 3
   }
  },
  "benchmarks/test_linalg.py::test_multigrid_preconditioner[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 126,
-   "alloc": 82,
-   "memset": 4,
-   "d2d": 10,
+   "launch": 124,
+   "alloc": 83,
+   "memset": 12,
+   "d2d": 4,
    "h2d": 1,
-   "d2h": 18,
-   "sync": 5,
+   "d2h": 20,
+   "sync": 2,
    "scan": 19,
-   "sort": 11
+   "sort": 7
   }
  },
  "benchmarks/test_linalg.py::test_operator_factorization_factor[saddle-ordito-cuda]": {

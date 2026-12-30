@@ -130,7 +130,7 @@ import math
 import os
 import warnings
 import weakref
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeGuard, cast, overload
 
 import numpy as np
@@ -165,6 +165,7 @@ from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels.algorithms import conjugate_gradient as kernel_cg
 from ordito.kernels.algorithms import multigrid as kernel_mg
 from ordito.kernels.algorithms import patch_relaxation as kernel_patches
+from ordito.kernels.algorithms import row_products as kernel_rows
 
 if TYPE_CHECKING:
     import numpy.typing as npt
@@ -6609,6 +6610,22 @@ _MULTIGRID_TRIPLET_CAP = 1 << 30
 # error 700) or asked for 4.3 GB and left the context unusable.
 _MULTIGRID_DENSE_OUTPUT_CAP = 1 << 28
 
+# Coarse rows from which ``P^T (A P)`` is summed a row a thread (``_row_products``): below, a launch
+# lasts as long as its longest row, a chain of hundreds of dependent loads, where the keys of a
+# product this small sort in as little.
+_MULTIGRID_ROW_PRODUCT_ROWS = 1 << 11
+
+# Stored entries a row up to which a level's products are summed a row a thread at all: the levels
+# of a hierarchy that coarsens well hold up to 71, one that has gone nearly dense hundreds.
+_MULTIGRID_ROW_ENTRIES = 128
+
+# When a product's rows too wide for one thread are walked a warp each (``_wide_rows_pay``): none of
+# them longer than this many contributions, or than this share of the product's, and from this many
+# contributions in all wherever they are not a few among many.
+_WIDE_ROW_TERMS = 1 << 14
+_WIDE_ROW_SHARE = 1000
+_WIDE_ROWS_FROM_TERMS = 12_000_000
+
 # Rows above which the coarsest level is not densified for its pseudo-inverse: the hierarchy has no
 # usable bottom and the caller takes Jacobi (``_multigrid_hierarchy`` returns ``None``). The dense
 # inverse covers at most ``_MULTIGRID_MAX_DENSE`` active rows anyway; a level many times that ends
@@ -6724,6 +6741,7 @@ def _multigrid_hierarchy(
         coarse = _multigrid_galerkin(
             operator,
             level.prolongator,
+            level.restrictor,
             aggregation.starts,
             synced=not coarsest,
             dense=coarsest and not is_deterministic(),
@@ -7006,15 +7024,40 @@ def _multigrid_prolongator(
     """
     Smoothed prolongator ``(I - omega D^-1 A) P0``, given ``omega D^-1``, for ``P0``.
 
-    ``P0`` has one entry a row, so the product is ``A``'s entries re-keyed by their column's
-    aggregate and summed: one keyed contribution per stored entry plus the identity's, one
-    assembly (``kernels/algorithms/multigrid.smoothed_prolongator_keys``), with no sparse product.
+    ``P0`` has one entry a row, so the product is ``A``'s entries moved to their column's
+    aggregate and summed, plus the identity's: a row a thread (``_row_products``), or where that
+    hands it back one keyed contribution an entry and one assembly
+    (``kernels/algorithms/multigrid.smoothed_prolongator_keys``).
     Entries that sum to exactly zero are pruned. ``stored`` is ``matrix``'s stored entry count
     when the caller knows it, else ``None``. ``P0`` interpolates the near-nullspace vector
     ``sqrt(weights)`` (``_multigrid_aggregate``), the constant on the finest level (``None``).
     """
     device = matrix.device
     n = int(matrix.nrow)
+    terms = kernel_rows.ProlongatorTerms()
+    terms.offsets = matrix.offsets
+    terms.columns = matrix.columns
+    terms.values = matrix.values
+    terms.label = label
+    terms.sizes = sizes
+    terms.weights = weights
+    terms.damped_inverse_diagonal = damped_inverse_diagonal
+    narrow = kernel_rows.ROW_SLOTS[0]
+    summed = None
+    if int(matrix.nnz) <= _MULTIGRID_ROW_ENTRIES * n:
+        summed = _row_products(
+            kernel_rows.PROLONGATOR_ROWS[narrow],
+            kernel_rows.PROLONGATOR_ROW_TERMS,
+            kernel_rows.PROLONGATOR_WIDE_ROWS,
+            terms,
+            n,
+            n_aggregates,
+            int(matrix.nnz) // 2 + n,
+            _MULTIGRID_TRIPLET_CAP,
+            device,
+        )
+    if summed is not None:
+        return summed
     # The stored count, not ``matrix.nnz``: that field is a capacity after a triplet build, and the
     # contributions are laid out at the slots the entries occupy. Read back unless the caller
     # holds it.
@@ -7048,6 +7091,7 @@ def _multigrid_prolongator(
 def _multigrid_galerkin(
     matrix: odt.BsrMatrix[wp.float64],
     prolongator: odt.BsrMatrix[wp.float64],
+    restrictor: odt.BsrMatrix[wp.float64],
     starts: wp.array[wp.int64],
     *,
     synced: bool,
@@ -7072,9 +7116,11 @@ def _multigrid_galerkin(
     overflow the budget pile atomics onto few entries), and no row count or density separates the
     two, so the budget test is the gate.
 
-    Two key assemblies and no sparse product: ``A P`` from its ``A_ij P_jl`` products
-    (``kernels/algorithms/multigrid.product_keys``), then ``P^T (A P)`` from each fine row's
-    outer product of its two sparse rows (``galerkin_keys``), so no transpose is multiplied.
+    ``A P`` and then ``P^T (A P)``, given ``restrictor = P^T``, are each summed a row a thread
+    (``_row_products``) and never stored as contributions. Where that hands a product back, and on
+    a small coarse level (``_MULTIGRID_ROW_PRODUCT_ROWS``), a key assembly forms the same entries:
+    ``A P`` from its ``A_ij P_jl`` products (``kernels/algorithms/multigrid.product_keys``),
+    ``P^T (A P)`` from each fine row's outer product of its two sparse rows (``galerkin_keys``).
 
     Pruning is part of the algorithm, not tidying: an explicit zero at ``(i, c)`` would make coarse
     column ``c`` see fine row ``i``, so the next level's product would inherit every aggregate
@@ -7089,18 +7135,29 @@ def _multigrid_galerkin(
     # in the row length where the product itself is not; past the budget a product takes
     # ``bsr_mm`` instead, whose memory follows the output.
     budget = min(_MULTIGRID_TRIPLET_FACTOR * (int(matrix.nnz) + n), _MULTIGRID_TRIPLET_CAP)
-    product = _row_key_assembly(
-        matrix.device,
-        n,
-        n_coarse,
-        kernel_mg.product_triplet_counts,
-        [matrix.offsets, matrix.columns, p.offsets],
-        kernel_mg.product_keys,
-        [matrix.offsets, matrix.columns, matrix.values, p.offsets, p.columns, p.values],
-        starts,
-        budget=budget,
-        synced=False,
-    )
+    product = None
+    if not dense and int(matrix.nnz) <= _MULTIGRID_ROW_ENTRIES * n:
+        # Its guess at the entries is the operator's own count, which every level measured is under.
+        product = _sparse_product(matrix, p, kernel_rows.ROW_SLOTS[0], int(matrix.nnz) + n, budget)
+        if product is not None and n_coarse >= _MULTIGRID_ROW_PRODUCT_ROWS:
+            galerkin = _sparse_product(
+                restrictor, product, kernel_rows.ROW_SLOTS[1], int(product.nnz) // 2 + n, budget
+            )
+            if galerkin is not None:
+                return galerkin
+    if product is None:
+        product = _row_key_assembly(
+            matrix.device,
+            n,
+            n_coarse,
+            kernel_mg.product_triplet_counts,
+            [matrix.offsets, matrix.columns, p.offsets],
+            kernel_mg.product_keys,
+            [matrix.offsets, matrix.columns, matrix.values, p.offsets, p.columns, p.values],
+            starts,
+            budget=budget,
+            synced=False,
+        )
     if product is None:
         if n * n_coarse > _MULTIGRID_DENSE_OUTPUT_CAP:
             return None
@@ -7149,6 +7206,121 @@ def _multigrid_galerkin(
             )
         )
     return galerkin
+
+
+def _sparse_product(
+    a: odt.BsrMatrix[wp.float64],
+    b: odt.BsrMatrix[wp.float64],
+    slots: int,
+    pool_slots: int,
+    budget: int,
+) -> odt.BsrMatrix[wp.float64] | None:
+    """Return ``A B`` by ``_row_products``, a thread holding ``slots`` columns of its row."""
+    terms = kernel_rows.ProductTerms()
+    terms.a_offsets, terms.a_columns, terms.a_values = a.offsets, a.columns, a.values
+    terms.b_offsets, terms.b_columns, terms.b_values = b.offsets, b.columns, b.values
+    return _row_products(
+        kernel_rows.PRODUCT_ROWS[slots],
+        kernel_rows.PRODUCT_ROW_TERMS,
+        kernel_rows.PRODUCT_WIDE_ROWS,
+        terms,
+        int(a.nrow),
+        int(b.ncol),
+        pool_slots,
+        budget,
+        a.device,
+    )
+
+
+def _row_products(
+    rows: odt.Kernel,
+    row_terms: odt.Kernel,
+    wide_rows: Mapping[int, odt.Kernel],
+    terms: object,
+    n_rows: int,
+    n_cols: int,
+    pool_slots: int,
+    budget: int,
+    device: wp.DeviceLike,
+) -> odt.BsrMatrix[wp.float64] | None:
+    """
+    Sum each row of a product in the thread that walks it, exactly zero entries dropped.
+
+    ``rows`` is the kernel of ``kernels/algorithms/row_products``, ``row_terms`` the one counting
+    its contributions, ``wide_rows`` the listed rows' by the threads a row takes, ``terms`` the
+    struct they walk, and ``pool_slots`` a guess at the entries of the result: a product of more is
+    formed twice. The entries are the keyed assembly's bit for bit, its arrays exactly sized.
+    ``None`` where the listed rows are the keys': one is too wide for their pass, the contributions
+    number more than ``budget``, or ``_wide_rows_pay`` says so.
+    """
+    lanes = kernel_rows.WIDE_LANES if wp.get_device(device).is_cuda else 1
+    counts, listed, starts = _launch.carve(wp.int32, (n_rows, n_rows, n_rows), device)
+    while True:
+        # The row bounds, then the tally.
+        offsets = _launch.zeros(n_rows + 1 + kernel_rows.TALLY_SIZE, dtype=wp.int32, device=device)
+        bounds = _launch.view(offsets, 1, n_rows + 1)
+        tally = _launch.view(offsets, n_rows + 1, n_rows + 1 + kernel_rows.TALLY_SIZE)
+        pool_columns, pool_values = _launch.carve_typed(
+            ((wp.int32, pool_slots), (wp.float64, pool_slots)), device
+        )
+        _launch.launch(
+            rows,
+            dim=_launch.whole_blocks(n_rows, 32),
+            inputs=[terms, wp.int32(n_rows), tally],
+            outputs=[counts, starts, listed, pool_columns, pool_values],
+            device=device,
+        )
+        _launch.array_scan(counts, out_array=bounds, inclusive=True)
+        # Readback: the count sizes the matrix, and the list's length the listed rows' launch.
+        nnz, n_listed, _, _ = read_values(offsets, n_rows, 1 + kernel_rows.TALLY_SIZE)
+        if n_listed:
+            counted = _launch.zeros(kernel_rows.TERMS_SIZE, dtype=wp.int64, device=device)
+            _launch.launch(
+                row_terms, dim=n_rows, inputs=[terms, starts], outputs=[counted], device=device
+            )
+            # Readback: whether the listed rows are walked or left to the keys.
+            total, total_listed, longest = read_values(counted, 0, kernel_rows.TERMS_SIZE)
+            if total > budget or (lanes > 1 and not _wide_rows_pay(total, total_listed, longest)):
+                return None
+            _launch.launch(
+                wide_rows[lanes],
+                dim=n_listed * lanes,
+                inputs=[terms, listed, tally],
+                outputs=[counts, starts, pool_columns, pool_values],
+                device=device,
+            )
+            _launch.array_scan(counts, out_array=bounds, inclusive=True)
+            # Readback: the count with the listed rows' entries, and whether one is the keys'.
+            nnz, _, _, too_wide = read_values(offsets, n_rows, 1 + kernel_rows.TALLY_SIZE)
+            if too_wide:
+                return None
+        if nnz <= pool_slots:
+            break
+        pool_slots = nnz
+    columns, values = _launch.carve_typed(((wp.int32, nnz), (wp.float64, nnz)), device)
+    row_offsets = _launch.view(offsets, 0, n_rows + 1)
+    _launch.launch(
+        kernel_rows.gather_rows,
+        dim=n_rows,
+        inputs=[row_offsets, starts, pool_columns, pool_values],
+        outputs=[columns, values],
+        device=device,
+    )
+    return od.array.bsr_from_csr(n_rows, n_cols, row_offsets, columns, values, nnz=nnz)
+
+
+def _wide_rows_pay(total: int, listed: int, longest: int) -> bool:
+    """
+    Whether a product's listed rows are walked by a warp each, or the whole of it sorted by key.
+
+    A warp takes about 0.3 us a contribution, so its longest row bounds the launch, and a sort about
+    0.3 ns, or 0.2 ns while the keys stay in cache, where the walks only pay as a few rows' among
+    many. Over the products of 5 hierarchies (dragon, lucy; whole, and with 50 % and 1 % of the
+    vertices pinned at random) the choice is within 0.4 ms of the faster, or 0.1x.
+    """
+    if longest > min(total // _WIDE_ROW_SHARE, _WIDE_ROW_TERMS):
+        return False
+    return total >= _WIDE_ROWS_FROM_TERMS or 8 * listed <= total
 
 
 def _row_key_assembly(

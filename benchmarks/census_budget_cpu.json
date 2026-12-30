@@ -4189,22 +4189,22 @@
  },
  "benchmarks/test_linalg.py::test_multigrid_preconditioner[saddle-ordito-cpu]": {
   "counts": {
-   "launch": 74,
-   "alloc": 55,
-   "h2h": 10,
-   "readback": 22,
-   "scan": 5,
-   "sort": 7
+   "launch": 72,
+   "alloc": 46,
+   "h2h": 1,
+   "readback": 23,
+   "scan": 7,
+   "sort": 3
   }
  },
  "benchmarks/test_linalg.py::test_multigrid_preconditioner[saddle_graded-ordito-cpu]": {
   "counts": {
-   "launch": 109,
-   "alloc": 83,
-   "h2h": 16,
-   "readback": 31,
-   "scan": 8,
-   "sort": 11
+   "launch": 110,
+   "alloc": 73,
+   "h2h": 4,
+   "readback": 37,
+   "scan": 13,
+   "sort": 5
   }
  },
  "benchmarks/test_linalg.py::test_operator_factorization_factor[saddle-ordito-cpu]": {

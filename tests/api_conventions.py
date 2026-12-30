@@ -963,6 +963,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # direction and its iterate from step to step, updated in place
     # (``linalg._SquaredMultigridApply``).
     ("algorithms.multigrid", "cycle_chebyshev_update"): frozenset({"direction", "iterate"}),
+    # The product's counters: the rows listed, the pool's slots taken, a row left to the keys.
+    ("algorithms.row_products", "_wide_rows"): frozenset({"tally"}),
     # in-place: the coarse solution, overwritten by the finer band's where that band covers it.
     ("algorithms.poisson_band", "fas_inject"): frozenset({"coarse_x"}),
     # in-place: the octree backend's per-depth buffers packed in one, each depth's launch reading

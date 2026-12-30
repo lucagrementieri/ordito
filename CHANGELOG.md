@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `linalg.multigrid_preconditioner` builds its hierarchy in 0.3 of the time on a 14 M-vertex mesh and
+  0.7 on a 400 000-vertex one, in a fraction of the memory, and in 0.6 on the CPU. The hierarchy is
+  the same to the last bit.
 - `linalg.solve_spd_settled`, and with it `heat.heat_geodesic`, `heat.HeatSolver` and the heat
   transports, no longer analyse an operator's factorization before trying to solve it in patches, nor
   where its size alone says that it cannot fit: 0.9 of the time from 650 000 vertices on.
