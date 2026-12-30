@@ -77,6 +77,7 @@ from ordito._common import (
     require_same_device,
     run_device_loop,
     scan_count_checked,
+    space_filling_order,
 )
 from ordito.cholesky import SparseCholesky, held_nbytes
 from ordito.config import is_deterministic
@@ -615,7 +616,7 @@ the edge-and-plane-wave front (``"meshlib"``) or the face-unfolding one (``"mesh
 
 
 # The round pairs a replayed body of ``fast_marching_distance``'s loop runs between reads of its
-# condition, for its conditional node and ``loop_advance`` once in that many; a round past the
+# condition, for its conditional node and ``loop_advance_by`` once in that many; a round past the
 # fixpoint changes nothing. Two against one: 0.90-0.97x on icospheres of 4 and 7 subdivisions,
 # bunny and dragon, one source and sixteen; four no better.
 _FRONT_ROUND_PAIRS = 2
@@ -885,40 +886,109 @@ def _march_front(
     device = vertices.device
     n_vertices = vertices.size
     n_faces = faces.size // 3
-    relaxed = _launch.clone(keys)
-    tables = list(starts)
     # The shared round-loop word (``kernels/array.py``), its condition seeded non-zero because
     # ``wp.capture_while`` reads it before the first round. Each pair of rounds lowers at least one
     # distance or ends the loop; the cap of ``n_vertices`` pairs is insurance for a captured loop,
     # never met on a mesh (rounds track the diameter in edges).
     state = _launch.array([0, 1, 0], dtype=wp.int32, device=device)
-    max_rounds = wp.int32(n_vertices)
     if wp.get_device(device).is_cpu:
         # The CPU runs a launch's threads one after another, so the whole loop runs as one
         # thread's rounds in that same order (``kernels/heat.fast_marching_rounds_serial``).
         _launch.launch(
             kernel_heat.fast_marching_rounds_serial,
             dim=1,
-            inputs=[vertices, faces, *tables, max_rounds, keys, relaxed, state],
+            inputs=[
+                vertices,
+                faces,
+                *starts,
+                wp.int32(n_vertices),
+                keys,
+                _launch.clone(keys),
+                state,
+            ],
             device=device,
         )
         return
 
+    # On CUDA the rounds skip the blocks of faces at rest, over the mesh renumbered along a Hilbert
+    # curve (``kernels/heat.fast_marching_pass``).
+    order = space_filling_order(vertices)
+    rank = _launch.empty(n_vertices, dtype=wp.int32, device=device)
+    positions = _launch.empty(n_vertices, dtype=wp.vec3, device=device)
+    ordered_keys = _launch.empty(n_vertices, dtype=wp.uint64, device=device)
+    relaxed = _launch.empty(n_vertices, dtype=wp.uint64, device=device)
+    _launch.launch(
+        kernel_heat.order_front_vertices,
+        dim=n_vertices,
+        inputs=[order, vertices, keys],
+        outputs=[rank, positions, ordered_keys, relaxed],
+        device=device,
+    )
+    face_keys, face_order = _launch.carve(wp.int32, (2 * n_faces, 2 * n_faces), device)
+    _launch.launch(
+        kernel_heat.front_face_keys,
+        dim=n_faces,
+        inputs=[faces, rank],
+        outputs=[face_keys, face_order],
+        device=device,
+    )
+    _launch.radix_sort_pairs(
+        face_keys, face_order, count=n_faces, end_bit=_launch.key_bits(n_vertices)
+    )
+    corners = _launch.empty(faces.size, dtype=wp.int32, device=device)
+    opposite = _launch.empty(starts.opposite.size, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_heat.order_front_faces,
+        dim=n_faces,
+        inputs=[face_order, faces, starts.opposite if opposite.size else None, rank],
+        outputs=[corners, opposite],
+        device=device,
+    )
+    del face_keys, face_order
+    source_vertex = od.array.gather(rank, starts.source_vertex)
+    tables = list(starts._replace(opposite=opposite, source_vertex=source_vertex))
+    n_blocks = -(-n_faces // kernel_heat.FRONT_BLOCK_FACES)
+    patches = odt.empty_2d((n_blocks, kernel_heat.FRONT_BLOCK_PATCHES), wp.int32, device=device)
+    _launch.launch_tiled(
+        kernel_heat.front_block_patches,
+        dim=n_blocks,
+        inputs=[corners, opposite if opposite.size else None],
+        outputs=[patches],
+        block_dim=kernel_heat.FRONT_BLOCK_FACES,
+        device=device,
+    )
+    stamps = _launch.zeros(
+        (n_vertices >> int(kernel_heat.FRONT_PATCH_SHIFT)) + 1, dtype=wp.int32, device=device
+    )
+    steps = 2 * _FRONT_ROUND_PAIRS
+    max_rounds = wp.int32(steps * n_vertices)
+
     def front_rounds() -> None:
-        # Two rounds, ``keys`` into ``relaxed`` and back: a captured body replays the pointers it
-        # recorded, so the buffers cannot swap names between bodies, and the second round leaves
-        # the answer in ``keys``. A round past the fixpoint changes nothing.
-        for source, target in ((keys, relaxed), (relaxed, keys)) * _FRONT_ROUND_PAIRS:
-            _launch.launch(
+        # Pairs of rounds, ``ordered_keys`` into ``relaxed`` and back: a captured body replays the
+        # pointers it recorded, so the buffers cannot swap names between bodies, and the last round
+        # leaves the answer in ``ordered_keys``. A round past the fixpoint changes nothing.
+        for step in range(steps):
+            source, target = (ordered_keys, relaxed) if step % 2 == 0 else (relaxed, ordered_keys)
+            _launch.launch_tiled(
                 kernel_heat.fast_marching_pass,
-                dim=n_faces,
-                inputs=[vertices, faces, *tables, source],
-                outputs=[target, state],
+                dim=n_blocks,
+                inputs=[step, positions, corners, *tables, patches, source],
+                outputs=[target, stamps, state],
+                block_dim=kernel_heat.FRONT_BLOCK_FACES,
                 device=device,
             )
-        _launch.launch(kernel_array.loop_advance, dim=1, inputs=[max_rounds, state], device=device)
+        _launch.launch(
+            kernel_array.loop_advance_by, dim=1, inputs=[steps, max_rounds, state], device=device
+        )
 
     run_device_loop(device, odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]), front_rounds)
+    _launch.launch(
+        kernel_heat.ordered_front_distances,
+        dim=n_vertices,
+        inputs=[order, ordered_keys],
+        outputs=[keys],
+        device=device,
+    )
 
 
 def _unfolding_front(

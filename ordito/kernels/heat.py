@@ -68,6 +68,7 @@ from ordito.kernels.reduce import (
     block_chunk,
     block_chunk_1d,
     block_max,
+    block_min,
     block_sum,
     store_sum_and_count,
 )
@@ -78,6 +79,7 @@ from ordito.kernels.scatter import (
     scatter_add_vector,
 )
 from ordito.kernels.triangles import (
+    corner_triple,
     face_normals_and_area,
     face_unit_gradient,
     face_vertices,
@@ -2058,8 +2060,10 @@ def fast_marching_face(
     keys: wp.array[wp.uint64],
     out_keys: wp.array[wp.uint64],
     out_state: wp.array[wp.int32],
-) -> None:
-    # One thread of ``fast_marching_pass``: face ``f``'s offers to its three corners.
+) -> wp.int32:
+    # One face of a front's round: face ``f``'s offers to its three corners. Returns the
+    # corners it lowered below the round's key, a bit each.
+    lowered = wp.int32(0)
     for k in range(3):
         # The smallest key the face offers its corner ``c`` from the other two, ``a`` and ``b`` in
         # the face's order after it: along each edge (the origin's label, the distance strictly
@@ -2114,10 +2118,136 @@ def fast_marching_face(
         if front_key_distance(offer) < front_key_distance(key):
             wp.atomic_min(out_keys, c, offer)
             out_state[LOOP_PROGRESS] = 1
+            lowered |= 1 << k
+    return lowered
+
+
+# The front's rounds. A round is every face's offers to its three corners from the round's ``keys``,
+# lowered into the other buffer, which holds the round before ``keys`` on entry (the wrapper
+# alternates the two): keys only fall, so lowering each corner to ``keys`` first
+# (``fast_marching_face``) makes the result ``keys`` lowered by the offers, a vertex on no face
+# never changing. Every offer reads the previous round only, so a round is a pure function of
+# ``keys``, the same on both devices and under any interleaving.
+#
+# The reference front pops the nearest vertex and offers its neighbours along each edge, and
+# across each face only where the edge did not lower the neighbour, reading its state as it
+# then stands; its updates read the labels too, so its answer follows the order its queue
+# pops in (and the order it walks each vertex's ring). This is the fixpoint of the same
+# updates with every one offered each round: equal on well-shaped meshes, a few per cent of
+# the range lower where needles and obtuse faces reject updates, and as close to the exact
+# geodesic distance.
+#
+# On CUDA a round lowers few vertices (0.5 % of an icosphere of 164 k, 22 % of ``dragon``), and a
+# face none of whose keys moved in the last round has nothing left to offer, so faces go by blocks,
+# most of which return at once. The mesh is renumbered along a Hilbert curve first
+# (``order_front_vertices``, ``order_front_faces``), so a block's ``FRONT_BLOCK_FACES`` faces read a
+# few patches of ``1 << FRONT_PATCH_SHIFT`` consecutive vertices (``front_block_patches``), and a
+# vertex lowered in round ``r`` stamps its patch ``r + 1``: a block with no patch stamped for the
+# round is done. A key the last round lowered is one its patch's blocks, all of them awake, carry
+# into the other buffer; the rest are equal there already, so the round is still the whole mesh's
+# to the bit.
+#
+# A block is a warp. Against a launch over every face: 0.34x on ``dragon`` and 0.48x on bunny from
+# one source, 0.77x on ``icosphere(4)``, 0.79x on ``icosphere(2)`` from sixteen and 1.07x (0.03 ms)
+# from one. With 256 faces a block 0.39x and 0.86x on the first two, and with eight such warps to a
+# launched block, which its slowest holds, 0.36x and 0.79x. Declined: a face of an awake block
+# testing its own patches, level.
+FRONT_BLOCK_FACES = 32
+FRONT_PATCH_SHIFT = wp.int32(3)
+# Patches a block lists, no more than its lanes; one that reads more is never skipped, which
+# ``FRONT_AWAKE`` marks.
+FRONT_BLOCK_PATCHES = 32
+FRONT_AWAKE = wp.int32(-2)
+
+
+@wp.kernel
+def order_front_vertices(
+    order: wp.array[wp.int32],
+    vertices: wp.array[wp.vec3],
+    keys: wp.array[wp.uint64],
+    out_rank: wp.array[wp.int32],
+    out_vertices: wp.array[wp.vec3],
+    out_keys: wp.array[wp.uint64],
+    out_relaxed: wp.array[wp.uint64],
+) -> None:
+    # The mesh's vertices and their seeded keys, in both of the rounds' buffers, along ``order``.
+    i = wp.int32(wp.tid())
+    v = order[i]
+    out_rank[v] = i
+    out_vertices[i] = vertices[v]
+    out_keys[i] = keys[v]
+    out_relaxed[i] = keys[v]
+
+
+@wp.kernel
+def front_face_keys(
+    faces: wp.array[wp.int32],
+    rank: wp.array[wp.int32],
+    out_keys: wp.array[wp.int32],
+    out_order: wp.array[wp.int32],
+) -> None:
+    # The faces' sort: by their first vertex in the new order.
+    f = wp.int32(wp.tid())
+    a, b, c = corner_triple(faces, f)
+    out_keys[f] = wp.min(rank[a], wp.min(rank[b], rank[c]))
+    out_order[f] = f
+
+
+@wp.kernel
+def order_front_faces(
+    order: wp.array[wp.int32],
+    faces: wp.array[wp.int32],
+    opposite: wp.array[wp.int32],
+    rank: wp.array[wp.int32],
+    out_faces: wp.array[wp.int32],
+    out_opposite: wp.array[wp.int32],
+) -> None:
+    # The faces along ``order`` over the renumbered vertices, and their ``opposite_vertices``.
+    i = wp.int32(wp.tid())
+    f = order[i]
+    for k in range(3):
+        out_faces[3 * i + k] = rank[faces[3 * f + k]]
+        if opposite:
+            w = opposite[3 * f + k]
+            if w >= 0:
+                w = rank[w]
+            out_opposite[3 * i + k] = w
+
+
+@wp.kernel
+def front_block_patches(
+    faces: wp.array[wp.int32], opposite: wp.array[wp.int32], out_patches: wp.array2d[wp.int32]
+) -> None:
+    # The patches whose keys a block's faces read, ascending, ``-1`` past the last: the block takes
+    # its least patch above the one before until there is none.
+    block, lane = wp.tid()
+    f = FRONT_BLOCK_FACES * block + lane
+    last = wp.int32(-1)
+    for slot in range(FRONT_BLOCK_PATCHES + 1):
+        least = INT32_MAX_CONSTANT + 0 * lane
+        if 3 * f < faces.shape[0]:
+            for k in range(3):
+                patch = faces[3 * f + k] >> FRONT_PATCH_SHIFT
+                if patch > last:
+                    least = wp.min(least, patch)
+                if opposite:
+                    if opposite[3 * f + k] >= 0:
+                        patch = opposite[3 * f + k] >> FRONT_PATCH_SHIFT
+                        if patch > last:
+                            least = wp.min(least, patch)
+        least = block_min(least)
+        if slot == FRONT_BLOCK_PATCHES:
+            if least != INT32_MAX_CONSTANT and lane == 0:
+                out_patches[block, 0] = FRONT_AWAKE
+        elif lane == 0:
+            out_patches[block, slot] = wp.where(least == INT32_MAX_CONSTANT, -1, least)
+        if least != INT32_MAX_CONSTANT:
+            last = least
 
 
 @wp.kernel
 def fast_marching_pass(
+    step: wp.int32,
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     opposite: wp.array[wp.int32],
@@ -2127,30 +2257,30 @@ def fast_marching_pass(
     halfedge_source: wp.array[wp.int32],
     group: wp.array[wp.int32],
     region: wp.array[wp.int32],
+    patches: wp.array2d[wp.int32],
     keys: wp.array[wp.uint64],
     out_keys: wp.array[wp.uint64],
+    out_stamps: wp.array[wp.int32],
     out_state: wp.array[wp.int32],
 ) -> None:
-    # One face's offers to its three corners from the round's ``keys``, lowered into ``out_keys``,
-    # which holds the round before ``keys`` on entry (the wrapper alternates the two buffers):
-    # keys only fall, so lowering each corner to ``keys`` first (``fast_marching_face``) makes the
-    # result ``keys`` lowered by the offers, a vertex on no face never changing. Every offer
-    # reads the previous round only, so a round is a pure function of ``keys``, the same on both
-    # devices and under any interleaving.
-    #
-    # The reference front pops the nearest vertex and offers its neighbours along each edge, and
-    # across each face only where the edge did not lower the neighbour, reading its state as it
-    # then stands; its updates read the labels too, so its answer follows the order its queue
-    # pops in (and the order it walks each vertex's ring). This is the fixpoint of the same
-    # updates with every one offered each round: equal on well-shaped meshes, a few per cent of
-    # the range lower where needles and obtuse faces reject updates, and as close to the exact
-    # geodesic distance.
-    #
-    # Declined (2026-10-30): choosing the direction here by the round's parity, so a captured
-    # body is one pass rather than two: 0.97-1.07x the copy-back it replaced on CUDA
-    # (``icosphere(4)`` to ``(7)``), where two passes a body ran 0.75-0.82x.
-    fast_marching_face(
-        wp.int32(wp.tid()),
+    # One round of the loop's body, ``step`` of it. The stamps start at zero, so the first round
+    # wakes every block. A stamp this round overwrites reads as awake too, and does no harm.
+    block, lane = wp.tid()
+    round_index = out_state[LOOP_ROUND] + step
+    awake = wp.int32(0)
+    if lane < FRONT_BLOCK_PATCHES:
+        patch = patches[block, lane]
+        if patch == FRONT_AWAKE:
+            awake = 1
+        elif patch >= 0:
+            awake = wp.where(out_stamps[patch] >= round_index, 1, 0)
+    if block_max(awake) == 0:
+        return
+    f = FRONT_BLOCK_FACES * block + lane
+    if 3 * f >= faces.shape[0]:
+        return
+    lowered = fast_marching_face(
+        f,
         vertices,
         faces,
         opposite,
@@ -2164,6 +2294,18 @@ def fast_marching_pass(
         out_keys,
         out_state,
     )
+    for k in range(3):
+        if (lowered & (1 << k)) != 0:
+            out_stamps[faces[3 * f + k] >> FRONT_PATCH_SHIFT] = round_index + 1
+
+
+@wp.kernel
+def ordered_front_distances(
+    order: wp.array[wp.int32], keys: wp.array[wp.uint64], out_keys: wp.array[wp.uint64]
+) -> None:
+    # The front's keys back in the mesh's own vertex order.
+    i = wp.int32(wp.tid())
+    out_keys[order[i]] = keys[i]
 
 
 @wp.kernel
@@ -2182,10 +2324,9 @@ def fast_marching_rounds_serial(
     relaxed: wp.array[wp.uint64],
     state: wp.array[wp.int32],
 ) -> None:
-    # dim=1, the CPU device's round loop: each round's two ``fast_marching_pass`` launches and its
-    # ``loop_advance``, as one thread's loops in the order a device running each launch's threads
-    # one after another runs them, until the state's condition stops the loop -- so ``keys`` (the
-    # answer) and ``relaxed`` come out as the launched loop leaves them.
+    # dim=1, the CPU device's round loop: each pair of rounds over every face and
+    # its ``loop_advance``, as one thread's loops in face order, until the state's
+    # condition stops the loop: the keys of ``fast_marching_pass``'s rounds.
     n_faces = faces.shape[0] // 3
     while state[LOOP_CONDITION] != 0:
         for f in range(n_faces):
@@ -4413,7 +4554,7 @@ _register_overloads()
 
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
-    declare_block_dims(__name__, (TILE_1D,))
+    declare_block_dims(__name__, (TILE_1D, FRONT_BLOCK_FACES))
 
 
 _declare_block_dims()

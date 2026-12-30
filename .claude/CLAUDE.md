@@ -911,6 +911,10 @@ the helper or site named before building anything similar.
   sources it leaves go to the plain walk a warp each.
 - A relaxation that moves as a front over millions of nodes runs off a list of touched blocks,
   confirmed by the plain pass (`kernels/graph.envelope_listed_blocks_pass`); size-gated.
+- **A replayed round over a mesh whose front is narrow lets each warp skip its 32 faces**: the mesh
+  renumbered along a Hilbert curve, a stamp a patch of 8 vertices, a warp a launched block
+  (`kernels/heat.fast_marching_pass`, 0.34-0.8x at every size, bit-identical); 256 faces a block gave
+  half of it.
 - **Costly work on a lane's few marked slots runs before its scan, by slot index**, not in the scan
   under `if marked` (`kernels/reconstruction.local_fan`, 0.38-0.53x): in the scan, a warp runs it at
   every slot any lane marked.

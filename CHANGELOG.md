@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `heat.fast_marching_distance` takes 0.3-0.5 of the time on a CUDA device from 70 000 faces on, and
+  0.8-0.9 on smaller meshes, with the same distances to the last bit.
 - `registration.icp(method="pyvista")` takes 0.6 of the time on a CUDA device against scanned meshes,
   and `levelset.signed_distance_level_set` with `wp.vec3d` bounds 0.55-0.9, with the same answers.
 - `neighbors.query_nearest(k=1)` and `neighbors.mutual_nearest` take 0.4-0.7 of the time on a CUDA

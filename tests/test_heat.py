@@ -54,6 +54,8 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
+from ordito import _launch
+from ordito.kernels import heat as kernel_heat
 from tests.conftest import (
     MESHES,
     ROUND_FRAME_SHIFT,
@@ -1202,6 +1204,68 @@ def test_fast_marching_distance_leaves_other_components_unreached(
     assert 0 < unreached_ml.sum() < len(distance_ml)  # both shells present
     assert np.array_equal(np.isinf(distance_wp), unreached_ml)
     assert np.allclose(distance_wp[~unreached_ml], distance_ml[~unreached_ml], rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("sources", ["one", "line", "scattered"])
+@pytest.mark.parametrize("scattered_positions", [False, True])
+def test_fast_marching_distance_skips_only_faces_at_rest(
+    monkeypatch: pytest.MonkeyPatch, scattered_positions: bool, sources: str
+) -> None:
+    """
+    Ordito against ordito: the CUDA rounds that skip blocks at rest against every face each round.
+
+    The oracle is the CPU's one-thread loop launched on CUDA, whose rounds visit every face, so the
+    two agree bit for bit. With its vertices moved to random places a mesh keeps its faces and loses
+    its locality: blocks of faces then read more patches than they can list and are never skipped,
+    which the test asserts of one input and denies of the other.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("the block rounds run on CUDA only")
+    device = "cuda:0"
+    vertices, faces = od.creation.icosphere(subdivisions=3, device=device)
+    rng = np.random.default_rng(0)
+    if scattered_positions:
+        points_np = rng.random((vertices.size, 3)).astype(np.float32)
+        vertices = wp.array(points_np, dtype=wp.vec3, device=device)
+    starts_np = {
+        "one": np.array([7]),
+        "line": faces.numpy()[:4],
+        "scattered": rng.choice(vertices.size, 12, replace=False),
+    }[sources]
+    starts = wp.array(starts_np.astype(np.int32), dtype=wp.int32, device=device)
+
+    listed: list[wp.array[Any]] = []
+    launch_tiled = _launch.launch_tiled
+
+    def recorded(kernel: Any, *args: Any, **kwargs: Any) -> Any:
+        if kernel is kernel_heat.front_block_patches:
+            listed.append(kwargs["outputs"][0])
+        return launch_tiled(kernel, *args, **kwargs)
+
+    monkeypatch.setattr(_launch, "launch_tiled", recorded)
+    distance_wp = od.heat.fast_marching_distance(vertices, faces, starts).numpy()
+    (patches,) = listed
+    never_skipped = patches.numpy()[:, 0] == int(kernel_heat.FRONT_AWAKE)
+    assert np.any(never_skipped) == scattered_positions
+
+    def every_face(
+        vertices: wp.array[wp.vec3],
+        faces: wp.array[wp.int32],
+        starts: tuple[wp.array[Any], ...],
+        keys: wp.array[Any],
+    ) -> None:
+        state = wp.array([0, 1, 0], dtype=wp.int32, device=device)
+        wp.launch(
+            kernel_heat.fast_marching_rounds_serial,
+            dim=1,
+            inputs=[vertices, faces, *starts, vertices.size, keys, wp.clone(keys), state],
+            device=device,
+        )
+
+    monkeypatch.setattr(od.heat, "_march_front", every_face)
+    expected = od.heat.fast_marching_distance(vertices, faces, starts).numpy()
+    assert np.ptp(expected) > 0.1
+    assert np.array_equal(distance_wp, expected)
 
 
 def _geodesic_distance_pymeshlab(mesh_tm: tm.Trimesh, sources: list[int]) -> np.ndarray:
