@@ -53,6 +53,10 @@ from the one matching its tag — so prose sections do not belong between them.
 - `linalg.solve_spd_settled`, and with it `heat.heat_geodesic`, `heat.HeatSolver` and the heat
   transports, no longer analyse an operator's factorization before trying to solve it in patches, nor
   where its size alone says that it cannot fit: 0.9 of the time from 650 000 vertices on.
+- The same solves skip the parts of a mesh the diffusion has not reached yet or has finished with:
+  `heat.transport_tangent_vectors` takes 0.75 of the time on a 164 000-vertex sphere, `heat.log_map`,
+  `heat.extend_scalar` and `heat.heat_signed_distance` 0.85-0.9. In deterministic mode the results are
+  the same to the last bit.
 - `laplacian.mesh_operator_pattern` and `laplacian.cotmatrix_entries_and_pattern` take 0.5 to 0.8 of the
   time on a CUDA device from 65 000 faces on, and so in part do their callers: `heat.heat_operators`,
   `energies.laplacian_smoothing_loss`, `energies.lscm_hessian`, `laplacian.robust_laplacian`. A pattern

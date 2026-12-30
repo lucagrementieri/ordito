@@ -20,9 +20,11 @@ from warp._src.sparse import make_bsr_mv_kernel, make_bsr_mv_tiled_kernel
 
 import ordito as od
 import ordito.typing as odt
+from ordito import _launch
 from ordito.kernels import array as kernel_array
 from ordito.kernels import linalg as kernel_linalg
 from ordito.kernels.algorithms import multigrid as kernel_mg
+from ordito.kernels.algorithms import patch_relaxation as kernel_patches
 from tests.comparisons import assert_nonconstant
 from tests.conftest import MESHES, saddle_graded_arrays
 from tests.conversions import (
@@ -1583,6 +1585,87 @@ def test_solve_spd_settled_relaxes_overlapping_patches(
         assert np.array_equal(answers[0], answers[2])
     for answer_np in answers:
         assert np.all(np.abs(answer_np - expected_np) <= 1e-6 * magnitude_np)
+
+
+@pytest.mark.parametrize("scattered_positions", [False, True])
+@pytest.mark.parametrize("system", ["scalar-columns", "vectors"])
+def test_solve_spd_settled_skips_only_patches_at_rest(
+    monkeypatch: pytest.MonkeyPatch, system: str, scattered_positions: bool
+) -> None:
+    """
+    Ordito against ordito: the rounds that skip patches at rest against every patch each round.
+
+    The oracle is the same solve with every patch marked as reading too many others to list, so
+    none is skipped, and in deterministic mode the two agree bit for bit. Rows given random
+    positions make patches that really do read too many. Mutation probe: a patch that asks only
+    whether it wrote itself, not whether those it reads did, leaves the front where it started.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("the patches run on CUDA only")
+    device = "cuda:0"
+    vertices, faces = od.creation.icosphere(subdivisions=6, device=device)
+    n = vertices.size
+    if system == "vectors":
+        matrix: Any = od.heat.vector_heat_operators(vertices, faces)[0]
+        rhs_np = np.zeros((n, 2))
+        rhs_np[0] = 1.0
+        rhs: Any = wp.array(rhs_np, dtype=wp.vec2d, device=device)
+    else:
+        matrix = od.heat.heat_operators(vertices, faces)[0]
+        rhs_np = np.zeros((2, n))
+        rhs_np[[0, 1], [0, n // 2]] = 1.0
+        rhs = wp.array(rhs_np, dtype=wp.float64, device=device)
+    if scattered_positions:
+        points_np = np.random.default_rng(0).random((n, 3)).astype(np.float32)
+        vertices = wp.array(points_np, dtype=wp.vec3, device=device)
+
+    near: list[Any] = []
+    touched: list[Any] = []
+    launch_tiled = _launch.launch_tiled
+    skipping = True
+
+    def watched(kernel: Any, *args: Any, **kwargs: Any) -> Any:
+        launched = launch_tiled(kernel, *args, **kwargs)
+        if kernel is kernel_patches.build_patches:
+            near.append(kwargs["outputs"][5])
+            if not skipping:
+                near[-1].fill_(kernel_patches._READS_MANY)
+        elif kernel in (kernel_patches.patch_round, kernel_patches.patch_round_blocks):
+            touched.append(kwargs["outputs"][0])
+        return launched
+
+    monkeypatch.setattr(_launch, "launch_tiled", watched)
+
+    def solve() -> tuple[np.ndarray, int]:
+        near.clear()
+        touched.clear()
+        solution = wp.zeros_like(rhs)
+        od.linalg.solve_spd_settled(
+            matrix,
+            rhs,
+            solution,
+            check_rounds=16,
+            change_tolerance=1e-8,
+            settle_rounds=64,
+            factorization=od.linalg.OperatorFactorization(matrix, vertices),
+        )
+        return solution.numpy(), len(touched)
+
+    with od.config.deterministic(True):
+        answer_np, launched = solve()
+        lists_np = near[0].numpy().reshape(-1, kernel_patches.PATCH_NEAR)
+        stamps_np = touched[-1].numpy()
+        skipping = False
+        expected_np, expected_launched = solve()
+    reads_many = lists_np[:, 0] == kernel_patches._READS_MANY
+    assert np.all(reads_many) if scattered_positions else not np.any(reads_many)
+    if not scattered_positions:
+        assert np.all(np.any(lists_np == np.arange(len(lists_np))[:, None], axis=1))
+        # The last turn is ``launched``: patches that last wrote long before it have been at rest.
+        assert np.mean(stamps_np < launched // 2) > 0.1
+    assert launched == expected_launched
+    assert np.ptp(expected_np) > 1e-3
+    assert np.array_equal(answer_np, expected_np)
 
 
 @pytest.mark.parametrize(

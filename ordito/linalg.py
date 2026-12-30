@@ -2907,15 +2907,24 @@ def _relax_in_patches(
         )
         order = rows
     scales = _launch.empty(n, dtype=wp.float64, device=device)
+    # ``touched``: the turn each patch of each column last wrote in, filled by the first round.
+    ranks, members, near, sizes, touched = _launch.carve(
+        wp.int32,
+        (
+            n,
+            n_patches * kernel_patches.PATCH_ROWS,
+            n_patches * kernel_patches.PATCH_NEAR,
+            n_patches,
+            n_columns * n_patches,
+        ),
+        device,
+    )
     _launch.launch(
         kernel_patches.diagonal_scales,
         dim=n,
-        inputs=[matrix.offsets, matrix.columns, matrix.values],
-        outputs=[scales],
+        inputs=[matrix.offsets, matrix.columns, matrix.values, order],
+        outputs=[scales, ranks],
         device=device,
-    )
-    members, sizes = _launch.carve(
-        wp.int32, (n_patches * kernel_patches.PATCH_ROWS, n_patches), device
     )
     starts, columns = _launch.carve(
         wp.uint16,
@@ -2932,8 +2941,8 @@ def _relax_in_patches(
     _launch.launch_tiled(
         kernel_patches.build_patches,
         dim=(n_patches,),
-        inputs=[order, matrix.offsets, matrix.columns, matrix.values, scales],
-        outputs=[members, sizes, starts, columns, values, counts],
+        inputs=[order, ranks, matrix.offsets, matrix.columns, matrix.values, scales],
+        outputs=[members, sizes, starts, columns, values, near, counts],
         block_dim=kernel_patches.PATCH_OWN,
         device=device,
     )
@@ -2948,6 +2957,7 @@ def _relax_in_patches(
             inputs=[
                 wp.int32(turn == 0),
                 wp.int32(1 + turn),
+                near,
                 members,
                 sizes,
                 starts,
@@ -2961,7 +2971,7 @@ def _relax_in_patches(
                 wp.float64(_PATCH_TOLERANCE),
                 iterates[(turn + 1) % 2],
             ],
-            outputs=[iterates[turn % 2], counts],
+            outputs=[touched, iterates[turn % 2], counts],
             block_dim=kernel_patches.PATCH_OWN,
             device=device,
         )

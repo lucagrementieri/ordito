@@ -25,11 +25,17 @@ where the field falls by more than ~50 e-folds within a patch the ``float32`` so
 error on that round-off over rows smaller than it: nine patches of ``saddle`` and 240 of
 ``bunny``'s edge system then never settled.
 
+**A patch at rest skips its round.** Two rounds in three of a patch find it settled, the front not
+there yet or gone by, and forming the residual to say so was 0.7 of a round's time. A patch keeps
+the last round it wrote in, and one whose own and neighbours' are all older than the round before
+answers at once: the same iterates in 0.7 of the time on ``sphere_large`` (2 561 vector patches).
+
 **A patch must be well conditioned**, or its ``float32`` conjugate gradient stalls: needles and
 obtuse triangles take 58-109 steps (the median patch) where the spheres take 18 and ``bunny`` 23.
 ``patch_round``'s trial counts the patches that do before anything is solved
-(``linalg._PATCH_HARD_SHARE`` prices the split). Exact local solves converge there too (``dragon``
-105 rounds, in ``float64``): a banded factor a patch, not built.
+(``linalg._PATCH_HARD_SHARE`` prices the split). Exact local solves do not rescue such a mesh
+(2026-12-30, a ``float64`` factor a patch): needles couple hardest across the patches' cuts, and 22
+of ``dragon``'s 1 710 patches never settle, nor 105 of the 139 of ``saddle_graded``'s vector system.
 """
 
 import warp as wp
@@ -71,12 +77,22 @@ HARD = 4
 _TABLE_SLOTS = 2048
 _RING_ROWS = 1024
 
+# The most patches a patch keeps a list of, those whose rows its own read, and the table they are
+# told apart in, a power of two of slots. One that reads more is never at rest.
+PATCH_NEAR = 32
+_NEAR_SLOTS = 128
+_READS_MANY = -2
+
+# The turn of the first round, the trial having had turn 1: it finds every patch awake.
+FIRST_TURN = 2
+
 # Gathers patch ``j``. Its own rows are ``order[PATCH_OWN * j :]``'s, local row ``i`` lane ``i``'s
 # (``-1`` past the last); then two rings of the matrix's neighbours, each in ascending order of
 # row, so that the patch does not depend on the order the lanes found them in. A ring that does not
 # fit is cut to its lowest rows, one past ``_RING_ROWS`` candidates left out. The entries between
-# two rows of the patch are scaled to a unit diagonal, which is not stored. Returns the patch's
-# rows, or ``-1`` for one with too many entries.
+# two rows of the patch are scaled to a unit diagonal, which is not stored. ``out_near`` takes the
+# patches that own a row its rows read (``ranks`` places every row in ``order``), itself among them,
+# then ``-1``. Returns the patch's rows, or ``-1`` for one with too many entries.
 _BUILD = f"""
 #if defined(__CUDA_ARCH__)
 static __shared__ int keys[{_TABLE_SLOTS}];
@@ -85,6 +101,8 @@ static __shared__ int held[{PATCH_ROWS}];
 static __shared__ int ring[{_RING_ROWS}];
 static __shared__ unsigned short count[{PATCH_ROWS}];
 static __shared__ int met;
+static __shared__ int owners[{_NEAR_SLOTS}];
+static __shared__ int n_owners;
 const unsigned int mask = {_TABLE_SLOTS} - 1;
 const auto slot_of = [&](int row) {{
     unsigned int slot = ((unsigned int)row * 2654435761u) >> 21;
@@ -106,8 +124,28 @@ const auto insert = [&](int row, int local) {{
         slot = (slot + 1) & mask;
     }}
 }};
+// Lists patch ``owner`` once.
+const auto list_owner = [&](int owner) {{
+    unsigned int slot = ((unsigned int)owner * 2654435761u) % {_NEAR_SLOTS}u;
+    for (int tried = 0; tried < {_NEAR_SLOTS}; ++tried) {{
+        const int found = atomicCAS(&owners[slot], -1, owner);
+        if (found == owner)
+            return;
+        if (found == -1) {{
+            const int place = atomicAdd(&n_owners, 1);
+            if (place < {PATCH_NEAR})
+                out_near.data[j * {PATCH_NEAR} + place] = owner;
+            return;
+        }}
+        slot = (slot + 1) % {_NEAR_SLOTS}u;
+    }}
+}};
 for (int slot = lane; slot < {_TABLE_SLOTS}; slot += {PATCH_OWN})
     keys[slot] = -1;
+if (lane < {_NEAR_SLOTS})
+    owners[lane] = -1;
+if (lane == 0)
+    n_owners = 0;
 held[lane] = -1;
 __syncthreads();
 const int at = j * {PATCH_OWN} + lane;
@@ -156,8 +194,13 @@ for (int i = lane; i < size; i += {PATCH_OWN}) {{
     int inside = 0;
     const int row = held[i];
     if (row >= 0) {{
+        int last = -1;
         for (int k = offsets.data[row]; k < offsets.data[row + 1]; ++k) {{
             const int column = columns.data[k];
+            const int owner = ranks.data[column] / {PATCH_OWN};
+            if (owner != last)
+                list_owner(owner);
+            last = owner;
             const unsigned int slot = slot_of(column);
             inside += column != row && keys[slot] == column && locals[slot] != 0xffff;
         }}
@@ -166,6 +209,10 @@ for (int i = lane; i < size; i += {PATCH_OWN}) {{
     out_members.data[j * {PATCH_ROWS} + i] = row;
 }}
 __syncthreads();
+if (lane < {PATCH_NEAR} && lane >= n_owners)
+    out_near.data[j * {PATCH_NEAR} + lane] = -1;
+if (lane == 0 && n_owners > {PATCH_NEAR})
+    out_near.data[j * {PATCH_NEAR}] = {_READS_MANY};
 int total = 0;
 for (int i = 0; i < size; ++i)
     total += count[i];
@@ -206,6 +253,7 @@ def gather_patch(
     j: wp.int32,
     lane: wp.int32,
     order: wp.array[wp.int32],
+    ranks: wp.array[wp.int32],
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
     values: wp.array[wp.float64],
@@ -214,6 +262,7 @@ def gather_patch(
     out_starts: wp.array[wp.uint16],
     out_columns: wp.array[wp.uint16],
     out_values: wp.array[wp.float32],
+    out_near: wp.array[wp.int32],
 ) -> wp.int32: ...
 
 
@@ -240,6 +289,11 @@ const auto block_sum = [&](float value, int turn) {
 # while others run but does not ask for a round, or rows sitting on the tolerance would ask for
 # ever.
 #
+# A patch at rest answers ``SETTLED`` at once: none of the patches it reads, itself among them, has
+# written since it was found settled (``touched``, the last round each wrote in), so it would find
+# itself settled again. On a sphere of 164 k vertices two patches in three are, the front not there
+# yet or gone by, and forming their residuals was 0.7 of a round.
+#
 # With ``trial`` it solves for a residual of ones, writes nothing, and returns ``SLOW`` or ``HARD``
 # where that takes the steps above, else ``SETTLED``.
 #
@@ -263,6 +317,14 @@ double residual[2] = {{ 0.0, 0.0 }};
 int verdict = {UNSETTLED};
 int top = 0;
 if (trial == 0) {{
+    int awake = 0;
+    if (lane < {PATCH_NEAR}) {{
+        const int other = near.data[j * {PATCH_NEAR} + lane];
+        awake = turn == {FIRST_TURN} || other == {_READS_MANY}
+            || (other >= 0 && touched.data[first_stamp + other] >= turn - 1);
+    }}
+    if (!__syncthreads_or(awake))
+        return {SETTLED};
     int state = 0;
     top = -(1 << 20);
     for (int s = 0; s < 2; ++s) {{
@@ -370,8 +432,12 @@ return {SETTLED};
 def relax_patch(
     j: wp.int32,
     first: wp.int32,
+    first_stamp: wp.int32,
     lane: wp.int32,
     trial: wp.int32,
+    turn: wp.int32,
+    near: wp.array[wp.int32],
+    touched: wp.array[wp.int32],
     members: wp.array[wp.int32],
     sizes: wp.array[wp.int32],
     starts: wp.array[wp.uint16],
@@ -392,8 +458,12 @@ def relax_patch(
 def relax_block_patch(
     j: wp.int32,
     first: wp.int32,
+    first_stamp: wp.int32,
     lane: wp.int32,
     trial: wp.int32,
+    turn: wp.int32,
+    near: wp.array[wp.int32],
+    touched: wp.array[wp.int32],
     members: wp.array[wp.int32],
     sizes: wp.array[wp.int32],
     starts: wp.array[wp.uint16],
@@ -415,11 +485,14 @@ def diagonal_scales(
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
     values: wp.array[wp.float64],
+    order: wp.array[wp.int32],
     out_scales: wp.array[wp.float64],
+    out_ranks: wp.array[wp.int32],
 ) -> None:
     # Each row's ``1 / sqrt(A_ii)``, zero for a row with no positive diagonal (an isolated vertex),
-    # which then takes no part in its patch.
+    # which then takes no part in its patch; and each row's place in ``order``.
     row = wp.int32(wp.tid())
+    out_ranks[order[row]] = row
     diagonal = wp.float64(0.0)
     for k in range(offsets[row], offsets[row + 1]):
         if columns[k] == row:
@@ -454,6 +527,7 @@ def patch_row_order(
 @wp.kernel
 def build_patches(
     order: wp.array[wp.int32],
+    ranks: wp.array[wp.int32],
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
     values: wp.array[wp.float64],
@@ -463,6 +537,7 @@ def build_patches(
     out_starts: wp.array[wp.uint16],
     out_columns: wp.array[wp.uint16],
     out_values: wp.array[wp.float32],
+    out_near: wp.array[wp.int32],
     out_counts: wp.array[wp.int32],
 ) -> None:
     # One block a patch (``gather_patch``). An unfit one holds no rows, so none may be relaxed:
@@ -472,6 +547,7 @@ def build_patches(
         j,
         lane,
         order,
+        ranks,
         offsets,
         columns,
         values,
@@ -480,6 +556,7 @@ def build_patches(
         out_starts,
         out_columns,
         out_values,
+        out_near,
     )
     if lane == 0:
         out_sizes[j] = wp.max(size, wp.int32(0))
@@ -491,6 +568,7 @@ def _patch_round(name: str, relax: wp.Function) -> wp.Kernel:
     def _k(
         trial: wp.int32,
         turn: wp.int32,
+        near: wp.array[wp.int32],
         members: wp.array[wp.int32],
         sizes: wp.array[wp.int32],
         starts: wp.array[wp.uint16],
@@ -503,18 +581,25 @@ def _patch_round(name: str, relax: wp.Function) -> wp.Kernel:
         rhs: wp.array[wp.float64],
         tolerance: wp.float64,
         x: wp.array[wp.float64],
+        touched: wp.array[wp.int32],
         out_x: wp.array[wp.float64],
         out_counts: wp.array[wp.int32],
     ) -> None:
         # One block a patch of a column of ``rhs`` (``relax_patch``); ``out_counts[turn]`` counts
         # those that ask for another round. The trial, launched over the first column alone,
-        # counts its slow and hard patches in slots 0 and 1.
+        # counts its slow and hard patches in slots 0 and 1. ``touched``, a stamp a patch and
+        # column, is whole once the first round has run.
         column, j, lane = wp.tid()
+        first_stamp = column * sizes.shape[0]
         verdict = relax(
             j,
             column * scales.shape[0],
+            first_stamp,
             lane,
             trial,
+            turn,
+            near,
+            touched,
             members,
             sizes,
             starts,
@@ -530,6 +615,10 @@ def _patch_round(name: str, relax: wp.Function) -> wp.Kernel:
             out_x,
         )
         if lane == 0:
+            if verdict == UNSETTLED or verdict == NEARLY_SETTLED:
+                touched[first_stamp + j] = turn
+            elif turn == FIRST_TURN:
+                touched[first_stamp + j] = 0
             if verdict == UNSETTLED:
                 wp.atomic_add(out_counts, turn, wp.int32(1))
             elif verdict >= SLOW:

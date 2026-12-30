@@ -997,6 +997,8 @@ the helper or site named before building anything similar.
   patch, `float32` inside against a `float64` residual (`kernels/algorithms/patch_relaxation.py`; the
   heat diffusions, 0.31-0.89x); a row already settled enters its patch's right-hand side as zero, and
   a trial solve sorts out the operators whose patches are too ill-conditioned (factor those at once).
+  A patch lists the patches it reads and answers at once while none has written since it settled
+  (0.75-0.9x more on 164 k vertices, the same iterates).
 - **Many walks of one tree take a copy of it laid out for them** (`_common.ray_tree`,
   `kernels/algorithms/packed_tree.py`): both children's boxes in the node, the leaves' positions in
   tree order. The ray bundles 0.27-0.87x with the same values; from ~10 M bundled rays eight

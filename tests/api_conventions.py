@@ -962,6 +962,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # The Chebyshev iteration a squared preconditioner wraps each V-cycle in carries its search
     # direction and its iterate from step to step, updated in place
     # (``linalg._SquaredMultigridApply``).
+    # The turn each patch last wrote in, which the next round reads to skip the patches at rest.
+    ("algorithms.patch_relaxation", "_k"): frozenset({"touched"}),
     ("algorithms.multigrid", "cycle_chebyshev_update"): frozenset({"direction", "iterate"}),
     # The product's counters: the rows listed, the pool's slots taken, a row left to the keys.
     ("algorithms.row_products", "_wide_rows"): frozenset({"tally"}),
