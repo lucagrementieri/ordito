@@ -100,6 +100,17 @@ def _signed_volume(vertices_np: np.ndarray, faces_np: np.ndarray) -> float:
 # ---------------------------------------------------------------------------
 
 
+def _jittered_sphere(device: str, seed: int) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
+    """Return a sphere of 20 480 faces whose jitter leaves edges to flip."""
+    vertices_np, faces_np = (
+        array.numpy() for array in od.creation.icosphere(subdivisions=5, device="cpu")
+    )
+    vertices_np = vertices_np + np.random.default_rng(seed).normal(
+        scale=0.004, size=vertices_np.shape
+    )
+    return numpy_to_warp(vertices_np, faces_np.reshape(-1, 3), device)
+
+
 def _filled_rim(saddle_graded: tuple[tm.Trimesh, wp.Mesh]):
     """Fill ``saddle_graded``'s rim and return (vertices_wp, faces_wp, region_mask_wp)."""
     _, mesh_wp = saddle_graded
@@ -1316,12 +1327,8 @@ def test_subdivide_region_to_size_carried_flip_verdicts_change_nothing(
     is the oracle. A jittered sphere has flips in every pass; letting a split face's children keep
     the mark, or a re-split face keep a stale one, changes the result here.
     """
-    vertices_np, faces_np = (
-        array.numpy() for array in od.creation.icosphere(subdivisions=5, device="cpu")
-    )
-    vertices_np = vertices_np + np.random.default_rng(3).normal(scale=0.004, size=vertices_np.shape)
-    vertices, faces = numpy_to_warp(vertices_np, faces_np.reshape(-1, 3), device)
-    centroid_x = vertices_np[faces_np.reshape(-1, 3), 0].mean(axis=1)
+    vertices, faces = _jittered_sphere(device, 3)
+    centroid_x = vertices.numpy()[faces.numpy().reshape(-1, 3), 0].mean(axis=1)
     region = wp.array(centroid_x < np.median(centroid_x), dtype=wp.bool, device=device)
     max_edge = fraction * float(od.edges.mean_unique_edge_length(vertices, faces))
 
@@ -1353,12 +1360,8 @@ def test_subdivide_region_to_size_scoped_flips_match_the_whole_mesh(
     mesh's does not, which these inputs do not reach. The one-ring the duplicate-edge guard reads
     is the next test's.
     """
-    vertices_np, faces_np = (
-        array.numpy() for array in od.creation.icosphere(subdivisions=5, device="cpu")
-    )
-    vertices_np = vertices_np + np.random.default_rng(5).normal(scale=0.004, size=vertices_np.shape)
-    vertices, faces = numpy_to_warp(vertices_np, faces_np.reshape(-1, 3), device)
-    centroid_x = vertices_np[faces_np.reshape(-1, 3), 0].mean(axis=1)
+    vertices, faces = _jittered_sphere(device, 5)
+    centroid_x = vertices.numpy()[faces.numpy().reshape(-1, 3), 0].mean(axis=1)
     region = wp.array(centroid_x < np.quantile(centroid_x, 0.25), dtype=wp.bool, device=device)
     max_edge = fraction * float(od.edges.mean_unique_edge_length(vertices, faces))
 
@@ -1382,6 +1385,58 @@ def test_subdivide_region_to_size_scoped_flips_match_the_whole_mesh(
     assert not any(scoped_passes[-1:])
     for scoped_wp, plain_wp in zip(scoped, plain, strict=True):
         assert np.array_equal(scoped_wp.numpy(), plain_wp.numpy())
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [{}, {"delaunay": False}, {"max_splits": 40}, {"return_edges": True}, {"max_iter": 0}],
+    ids=["flips", "splits", "budget", "edges", "stopped"],
+)
+@pytest.mark.parametrize("share", [0.02, 0.9])
+def test_subdivide_region_to_size_listed_edges_match_the_grouping(
+    device: str, monkeypatch: pytest.MonkeyPatch, keywords: dict[str, Any], share: float
+) -> None:
+    """
+    Ordito against ordito: listing the region's long edges splits as grouping every edge does.
+
+    A large mesh lists the long edges of a small region alone (``remesh._listed_long_region_edges``)
+    and sorts nothing its own size. With that size gate lowered, the call with the listing taken
+    away is the oracle. A region of nearly every face overflows the list, which must then change
+    nothing either. A lookup that matched any key at its slot, or a row 0 that split, breaks the
+    faces across the region's rim.
+    """
+    vertices, faces = _jittered_sphere(device, 7)
+    region_np = np.zeros(faces.size // 3, dtype=bool)
+    region_np[: int(share * region_np.size)] = True
+    region = wp.array(region_np, dtype=wp.bool, device=device)
+    max_edge = 0.6 * float(od.edges.mean_unique_edge_length(vertices, faces))
+    monkeypatch.setattr(od.remesh, "_SCOPED_FLIP_FROM_FACES", 0)
+    listed_edges = od.remesh._listed_long_region_edges
+    answers: list[bool] = []
+
+    def recording(*args: Any) -> Any:
+        found = listed_edges(*args)
+        answers.append(found is not None)
+        return found
+
+    def run() -> list[Any]:
+        # ``max_iter=0`` splits nothing, and its error is then the answer to compare.
+        try:
+            return [
+                a.numpy()
+                for a in od.remesh.subdivide_region_to_size(
+                    vertices, faces, region, max_edge, **keywords
+                )
+            ]
+        except ValueError as error:
+            return [np.array(str(error))]
+
+    monkeypatch.setattr(od.remesh, "_listed_long_region_edges", recording)
+    listed = run()
+    assert answers[0] == (share < 0.5)
+    monkeypatch.setattr(od.remesh, "_listed_long_region_edges", lambda *_args: None)
+    for listed_np, grouped_np in zip(listed, run(), strict=True):
+        assert np.array_equal(listed_np, grouped_np)
 
 
 def test_flip_region_scoped_sees_edges_outside_the_region(
@@ -5195,6 +5250,39 @@ def test_refine_region_to_density_provenance_describes_the_result(
     assert_provenance_describes(
         provenance, vertices_wp, faces_wp, new_v, new_f, faces_inside_sources=not delaunay
     )
+
+
+@pytest.mark.parametrize("scope", ["patch", "component", "everything"])
+def test_refine_region_to_density_listed_edges_match_the_sort(
+    device: str, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """
+    Ordito against ordito: the scale attribute off the edges at the region gives the same patch.
+
+    A large mesh measures the surrounding edges at the region's vertices alone
+    (``remesh._listed_scale_attribute_edges``); lowering its size gate against leaving it is the
+    comparison. A region that is a whole component, or the whole mesh, has no such edge, and only
+    the second falls back to its own.
+    """
+    vertices, faces = _jittered_sphere(device, 11)
+    n_faces = faces.size // 3
+    vertices, faces = od.combine.concatenate([(vertices, faces), (vertices, faces)])
+    region_np = np.zeros(2 * n_faces, dtype=bool)
+    region_np[
+        : {"patch": n_faces // 16, "component": n_faces, "everything": 2 * n_faces}[scope]
+    ] = 1
+    vertices_np = vertices.numpy()
+    if scope == "patch":
+        # Spread the patch's own vertices, so that its faces are coarse beside the surrounding.
+        vertices_np[np.unique(faces.numpy()[: 3 * (n_faces // 32)])] *= 1.6
+    vertices = wp.array(vertices_np, dtype=wp.vec3, device=device)
+    region = wp.array(region_np, dtype=wp.bool, device=device)
+    plain = od.remesh.refine_region_to_density(vertices, faces, region, max_iter=3, delaunay=False)
+    monkeypatch.setattr(od.remesh, "_SCOPED_FLIP_FROM_FACES", 0)
+    listed = od.remesh.refine_region_to_density(vertices, faces, region, max_iter=3, delaunay=False)
+    assert (plain[0].size > vertices.size) == (scope != "component")
+    for listed_wp, plain_wp in zip(listed, plain, strict=True):
+        assert np.array_equal(listed_wp.numpy(), plain_wp.numpy())
 
 
 def test_refine_region_to_density_alpha_monotone(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:

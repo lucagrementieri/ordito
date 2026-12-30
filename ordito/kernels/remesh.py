@@ -32,6 +32,7 @@ from ordito.kernels.array import (
     LOOP_ROUND,
     OverloadTable,
     append_slot,
+    append_slot_if,
     binary_search_sorted_contains,
     bit_rank,
     declare_block_dims,
@@ -1127,6 +1128,78 @@ def emit_long_region_edges(
 
 
 @wp.kernel
+def list_long_region_corners(
+    faces: wp.array[wp.int32],
+    vertices: wp.array[wp.vec3],
+    region_flags: wp.array[wp.int32],
+    max_edge: wp.float32,
+    base: wp.uint64,
+    out_keys: wp.array[wp.uint64],
+    out_count: wp.array[wp.int32],
+    out_ends: wp.array[wp.bool],
+) -> None:
+    # The region faces' long corners alone, by ``emit_long_region_edges``' test: each one's edge key
+    # appended to the list, in arrival order (the caller sorts it), and the edge's endpoints marked
+    # in a zeroed mask, for ``look_up_listed_edges``. Past the list's end only the count goes on.
+    f = wp.int32(wp.tid())
+    if region_flags[f] == 0:
+        return
+    for k in range(3):
+        lo, hi = edge_endpoints(faces, 3 * f + k)
+        is_long = edge_row_length(vertices, lo, hi) > max_edge
+        slot = append_slot_if(out_count, 0, wp.int32(is_long))
+        if slot >= 0 and slot < out_keys.shape[0]:
+            out_keys[slot] = pack_edge_key(lo, hi, base)
+            out_ends[lo] = True
+            out_ends[hi] = True
+
+
+@wp.kernel
+def emit_listed_edges(
+    listed_keys: wp.array[wp.uint64],
+    base: wp.uint64,
+    out_edges: wp.array2d[wp.int32],
+    out_long: wp.array[wp.bool],
+    out_words: wp.array[wp.uint32],
+    out_word_counts: wp.array[wp.int32],
+) -> None:
+    # The edge tables a split reads, over the listed edges (ascending unique keys) behind a row 0
+    # that never splits, the row of every edge not listed. The words are ``mask_ballot_bits``'.
+    e = wp.int32(wp.tid())
+    listed = e > 0
+    lo = wp.int32(0)
+    hi = wp.int32(0)
+    if listed:
+        lo, hi = unpack_edge_key(listed_keys[e - 1], base)
+    out_edges[e, 0] = lo
+    out_edges[e, 1] = hi
+    out_long[e] = listed
+    store_counted_ballot_bit(out_words, out_word_counts, e, listed)
+
+
+@wp.kernel
+def look_up_listed_edges(
+    faces: wp.array[wp.int32],
+    ends: wp.array[wp.bool],
+    listed_keys: wp.array[wp.uint64],
+    base: wp.uint64,
+    out_inverse: wp.array[wp.int32],
+) -> None:
+    # Every corner's row in ``emit_listed_edges``' tables. A listed edge has both endpoints marked,
+    # so nearly every corner of a mesh much larger than its region answers 0 without a search.
+    f = wp.int32(wp.tid())
+    for k in range(3):
+        lo, hi = edge_endpoints(faces, 3 * f + k)
+        row = wp.int32(0)
+        if ends[lo] and ends[hi]:
+            key = pack_edge_key(lo, hi, base)
+            slot = wp.lower_bound(listed_keys, key)
+            if listed_keys[slot] == key:
+                row = slot + 1
+        out_inverse[3 * f + k] = row
+
+
+@wp.kernel
 def longest_edge_sort_keys(
     vertices: wp.array[wp.vec3],
     unique_edges: wp.array2d[wp.int32],
@@ -1178,6 +1251,41 @@ def scale_attribute_edge_keys(
     lift = wp.where(region[f], base * base, wp.uint64(0))
     for k in range(3):
         out_keys[3 * f + k] = out_keys[3 * f + k] + lift
+
+
+@wp.kernel
+def mark_region_corners(
+    faces: wp.array[wp.int32], region: wp.array[wp.bool], out_mask: wp.array[wp.bool]
+) -> None:
+    # ``mark_region_face_vertices`` over a ``bool`` region.
+    f = wp.int32(wp.tid())
+    if region[f]:
+        a, b, c = corner_triple(faces, f)
+        out_mask[a] = True
+        out_mask[b] = True
+        out_mask[c] = True
+
+
+@wp.kernel
+def list_scale_attribute_edges(
+    faces: wp.array[wp.int32],
+    region: wp.array[wp.bool],
+    corners: wp.array[wp.bool],
+    base: wp.uint64,
+    out_keys: wp.array[wp.uint64],
+    out_count: wp.array[wp.int32],
+) -> None:
+    # ``scale_attribute_edge_keys`` for the edges whose lengths a region corner takes alone: the
+    # surrounding faces' edges with an end in ``corners`` (``mark_region_corners``), appended in
+    # arrival order (the caller sorts them). Past the list's end only the count goes on.
+    f = wp.int32(wp.tid())
+    if region[f]:
+        return
+    for k in range(3):
+        lo, hi = edge_endpoints(faces, 3 * f + k)
+        slot = append_slot_if(out_count, 0, wp.int32(corners[lo] or corners[hi]))
+        if slot >= 0 and slot < out_keys.shape[0]:
+            out_keys[slot] = pack_edge_key(lo, hi, base)
 
 
 @wp.kernel

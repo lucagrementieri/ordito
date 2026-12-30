@@ -1026,6 +1026,10 @@ the helper or site named before building anything similar.
   already have (a vertex's least halfedge) before a compaction (`kernels/remesh.distribute_tangents`,
   a halfedge -> a vertex: 7.9 -> 1.5 ms).
 
+- **A pass that needs a few of a mesh's edges lists them, and sorts the list, not the mesh**
+  (`remesh._listed_long_region_edges`, `_listed_scale_attribute_edges`; 0.1-0.85x from `1 << 18`
+  faces): append the wanted keys, mark their endpoints, and let every other corner find in the marks
+  that its edge is not listed. A row 0 that stands for all the others keeps the consumers' tables.
 - **A serial host pass over a mesh with little to do takes the piece around its work, not the
   mesh** (`_solid._remove_degenerates_in_piece`, a Boolean's cleanup 180 -> 10 ms): cut out in
   index order, its cuts closed so no walk leaves the arrays, and dropped for the whole mesh where

@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- Refining a small region of a large mesh takes less of the time on a CUDA device, with the same
+  results: `remesh.refine_region_to_density` 0.1-0.85 from 260 000 faces on,
+  `remesh.subdivide_region_to_size` 0.6-0.85, and `holes.refill_region` 0.75 on a 28 M-face mesh.
 - `intersection.slice_mesh_with_plane` and `intersection.clip_mesh_with_field` take 0.15 of the time
   on a CUDA device on a 28 M-face mesh and 0.75 on an 870 000-face one, in a fraction of the scratch
   memory, with the same results.
