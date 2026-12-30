@@ -44,6 +44,7 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    csr_by_rows,
     read_scalar,
     read_values,
     require_indices_below,
@@ -53,6 +54,7 @@ from ordito._common import (
 from ordito.config import is_deterministic
 from ordito.constants import TILE_1D, TOLERANCE_MOLLIFY
 from ordito.edges import edges_unique, faces_to_edges
+from ordito.kernels import array as kernel_array
 from ordito.kernels import laplacian as kernel_laplacian
 from ordito.kernels import predicates as kernel_predicates
 from ordito.kernels import reduce as kernel_reduce
@@ -1804,7 +1806,7 @@ def laplacian(
         raise ValueError("laplacian: pass edges or pattern, not both")
     operator = "laplacian_symmetric" if symmetric else "laplacian_directed"
     _check_pattern(pattern, operator, n_vertices)
-    if edges is None:
+    if edges is None or not symmetric:
         # The adjacency follows from the faces: its pattern is built straight from them and one row
         # kernel writes the weights and normalizes. Directed is one entry per halfedge; symmetric
         # both directions of every edge, plus a degenerate face's self-edge as a diagonal entry.
@@ -1842,27 +1844,46 @@ def laplacian(
             device=device,
         )
         return od.array.bsr_from_csr(n_vertices, n_vertices, offsets, columns, values)
-    # The entries are assembled, never returned, so they are written as their sort keys.
     edges = _entry_edges(vertices, faces, symmetric, edges, validate)
     m = int(edges.shape[0])
-    count = 2 * m if symmetric else m
-    keys, order = od.array.csr_key_buffers(count, device)
-    vals = _launch.empty(count, dtype=dtype, device=device)
-    if m > 0:
+    weighting = wp.int32(1 if equal_weight else 0)
+
+    def tally(claims: wp.array[wp.int32], findings: wp.array[wp.int32]) -> None:
+        layout = [kernel_array.CSR_FROM_EDGES, edges.flatten(), None, 2, n_vertices, n_vertices]
         _launch.launch(
-            kernel_laplacian.LAPLACIAN_KEYS[dtype],
-            dim=m,
-            inputs=[
-                edges,
-                vertices,
-                wp.int32(1 if equal_weight else 0),
-                wp.int32(1 if symmetric else 0),
-                wp.int32(n_vertices),
-            ],
-            outputs=[keys, order, vals],
+            kernel_array.count_csr_entries,
+            dim=2 * m,
+            inputs=[*layout, claims, findings],
             device=device,
         )
-    matrix = od.array.csr_from_coo_keys(n_vertices, n_vertices, keys, order, vals)
+
+    def scatter(
+        claims: wp.array[wp.int32], columns: wp.array[wp.int32], values: wp.array[Any]
+    ) -> None:
+        _launch.launch(
+            kernel_laplacian.SCATTER_LAPLACIAN_ENTRIES[dtype],
+            dim=m,
+            inputs=[edges, vertices, weighting],
+            outputs=[claims, columns, values],
+            device=device,
+        )
+
+    by_rows = csr_by_rows(n_vertices, 2 * m, dtype, device, tally, scatter)
+    if by_rows is not None:
+        matrix = od.array.bsr_from_csr(n_vertices, n_vertices, *by_rows)
+    else:
+        # The entries are assembled, never returned, so they are written as their sort keys.
+        keys, order = od.array.csr_key_buffers(2 * m, device)
+        vals = _launch.empty(2 * m, dtype=dtype, device=device)
+        if m > 0:
+            _launch.launch(
+                kernel_laplacian.LAPLACIAN_KEYS[dtype],
+                dim=m,
+                inputs=[edges, vertices, weighting, wp.int32(n_vertices)],
+                outputs=[keys, order, vals],
+                device=device,
+            )
+        matrix = od.array.csr_from_coo_keys(n_vertices, n_vertices, keys, order, vals)
     if n_vertices > 0 and matrix.nnz > 0:
         _launch.launch(
             kernel_laplacian.ROW_NORMALIZE[matrix.values.dtype],

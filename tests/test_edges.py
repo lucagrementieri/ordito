@@ -258,17 +258,24 @@ def test_edges_unique_inverse(request: pytest.FixtureRequest, mesh_name: str) ->
 
 @pytest.mark.parametrize("mesh_name", ["saddle_graded"])
 @pytest.mark.parametrize("from_rows", [False, True], ids=["faces", "edges_sorted"])
+@pytest.mark.parametrize("buckets_from", [0, 1 << 30], ids=["bucketed", "sorted"])
 def test_edges_unique_counts_match_trimesh(
-    request: pytest.FixtureRequest, mesh_name: str, from_rows: bool
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_name: str,
+    from_rows: bool,
+    buckets_from: int,
 ) -> None:
     """
     Class A against trimesh: ``return_counts`` is the occurrence count of trimesh's unique rows.
 
     trimesh's ``unique_rows`` orders its rows as ordito does (see [`test_edges_unique`]), so the
-    counts compare as returned, over both the face path and the ``edges_sorted`` path. The open
+    counts compare as returned, over both the face path and the ``edges_sorted`` path, each with the
+    keys of a CUDA mesh sorted by rows and by radix. The open
     fixture has rim edges (count 1) and interior ones (count 2), so a constant count fails; the
     rows and inverse must equal the call without counts.
     """
+    monkeypatch.setattr(_common, "EDGE_BUCKETS_FROM_HALFEDGES", buckets_from)
     mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     edges_sorted = od.edges.faces_to_edges(mesh_wp.indices, sorted=True) if from_rows else None
 

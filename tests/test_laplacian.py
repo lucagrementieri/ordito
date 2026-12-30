@@ -1624,18 +1624,23 @@ def test_laplacian_operator(
 
 
 @pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular"])
+@pytest.mark.parametrize("by_rows_from", [1, 1 << 30], ids=["by_rows", "sorted"])
 def test_laplacian_from_given_edges_matches_trimesh(
-    request: pytest.FixtureRequest, mesh_name: str
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    mesh_name: str,
+    by_rows_from: int,
 ) -> None:
     """
     Class A: the operator assembled from caller-supplied unique edges, against ``trimesh``.
 
-    Passing ``edges=`` takes the triplet route (``laplacian_entries`` then a row normalization)
-    instead of the face pattern, so it is pinned against the same reference as the default route:
-    the inverse-distance weighting, whose default adjacency is symmetric. ``laplacian_entries``
-    resolves that default itself, so its triplet count is also checked: both directions of every
-    unique edge.
+    Passing ``edges=`` assembles the entries (a large CUDA mesh's by rows, else by sorted keys) and
+    normalizes the rows, instead of reading the face pattern, so it is pinned against the same
+    reference as the default route: the inverse-distance weighting, whose default adjacency is
+    symmetric. ``laplacian_entries`` resolves that default itself, so its triplet count is also
+    checked: both directions of every unique edge.
     """
+    monkeypatch.setattr(_common, "_CSR_BY_ROWS_FROM_ENTRIES", by_rows_from)
     mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     edges_wp, _ = od.edges.edges_unique(mesh_wp.indices, n_vertices=mesh_wp.points.size)
     rows_wp, _, _ = od.laplacian.laplacian_entries(

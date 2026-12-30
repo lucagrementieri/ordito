@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `laplacian.laplacian` with `edges=` takes 0.2-0.8 of the time on a CUDA device from 250 000 edges
+  on, and `grouping.group_int_rows` of pairs and `edges.edges_unique` with `edges_sorted=` 0.8 from
+  half a million rows, with the same results.
 - `heat.fast_marching_distance` takes 0.3-0.5 of the time on a CUDA device from 70 000 faces on, and
   0.8-0.9 on smaller meshes, with the same distances to the last bit.
 - `registration.icp(method="pyvista")` takes 0.6 of the time on a CUDA device against scanned meshes,

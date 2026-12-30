@@ -8,6 +8,7 @@ import warp as wp
 
 import ordito as od
 import ordito.typing as odt
+from ordito import _common
 from ordito.kernels.grouping import VEC3_PACK_PRECISION, VEC3_PACK_SHIFT
 from tests.conftest import MESHES
 from tests.conversions import points_to_warp, warp_empty
@@ -113,6 +114,26 @@ def test_group_int_rows(device: str) -> None:
     unvalidated_wp = od.grouping.group_int_rows(data_wp, length, max_value=7, validate=False)
     assert np.array_equal(bounded_wp.numpy(), groups_np)
     assert np.array_equal(unvalidated_wp.numpy(), bounded_wp.numpy())
+
+
+@pytest.mark.parametrize("length", [1, 2, 3])
+def test_group_int_rows_by_rows_matches_the_sort(
+    device: str, monkeypatch: pytest.MonkeyPatch, length: int
+) -> None:
+    """
+    Ordito against ordito: a large CUDA table's pairs, sorted by rows, group as the sort's do.
+
+    The gate is dropped to zero, over random pairs repeated up to a dozen times. On the CPU both
+    calls sort.
+    """
+    rng = np.random.default_rng(3)
+    data_np = rng.integers(0, 40, (4000, 2)).astype(np.int32) * np.array([20, 1], dtype=np.int32)
+    data_wp = _int_rows(data_np, device)
+    sorted_np = od.grouping.group_int_rows(data_wp, length, max_value=800).numpy()
+    assert len(sorted_np) > 100
+    monkeypatch.setattr(_common, "EDGE_BUCKETS_FROM_HALFEDGES", 0)
+    by_rows_wp = od.grouping.group_int_rows(data_wp, length, max_value=800)
+    assert np.array_equal(by_rows_wp.numpy(), sorted_np)
 
 
 @pytest.mark.parametrize(

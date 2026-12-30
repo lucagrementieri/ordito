@@ -7,6 +7,7 @@ from ordito.kernels.array import (
     KEY_ROW_LIMIT,
     OverloadTable,
     append_slot_if,
+    claim_row_slot,
     csr_key,
     csr_row_long,
     csr_run_start,
@@ -532,23 +533,41 @@ def laplacian_keys(
     edges: wp.array2d[wp.int32],
     vertices: wp.array[wp.vec3],
     equal_weight: wp.int32,
-    symmetric: wp.int32,
     n_vertices: wp.int32,
     out_keys: wp.array[wp.uint64],
     out_order: wp.array[wp.int32],
     out_vals: wp.array[wp.Float],
 ) -> None:
-    # ``laplacian_triplets``' entries as the sort keys ``array.csr_from_coo_keys`` reads, in the
-    # same slots, for ``laplacian.laplacian``, which assembles them and never returns the triplets.
+    # ``laplacian_triplets``' symmetric entries as the sort keys ``array.csr_from_coo_keys`` reads,
+    # in the same slots, for ``laplacian.laplacian``, which never returns the triplets.
     e = wp.int32(wp.tid())
     a, b, weight = edge_entry(edges, e, vertices, equal_weight)
     w = out_vals.dtype(weight)
-    slot = e * (symmetric + 1)
-    store_coo_key(slot, a, b, n_vertices, n_vertices, out_keys, out_order)
+    store_coo_key(2 * e, a, b, n_vertices, n_vertices, out_keys, out_order)
+    store_coo_key(2 * e + 1, b, a, n_vertices, n_vertices, out_keys, out_order)
+    out_vals[2 * e] = w
+    out_vals[2 * e + 1] = w
+
+
+@wp.kernel
+def scatter_laplacian_entries(
+    edges: wp.array2d[wp.int32],
+    vertices: wp.array[wp.vec3],
+    equal_weight: wp.int32,
+    out_offsets: wp.array[wp.int32],
+    out_columns: wp.array[wp.int32],
+    out_vals: wp.array[wp.Float],
+) -> None:
+    # ``laplacian_keys``' entries straight into their rows, in any order: the second pass of
+    # ``_common.csr_by_rows``.
+    a, b, weight = edge_entry(edges, wp.int32(wp.tid()), vertices, equal_weight)
+    w = out_vals.dtype(weight)
+    slot = claim_row_slot(out_offsets, a)
+    out_columns[slot] = b
     out_vals[slot] = w
-    if symmetric != 0:
-        store_coo_key(slot + 1, b, a, n_vertices, n_vertices, out_keys, out_order)
-        out_vals[slot + 1] = w
+    slot = claim_row_slot(out_offsets, b)
+    out_columns[slot] = a
+    out_vals[slot] = w
 
 
 @wp.kernel
@@ -1714,6 +1733,7 @@ COTMATRIX_ENTRIES_INTRINSIC_AND_OPERATOR_KEYS: OverloadTable
 ROW_NORMALIZE: OverloadTable
 LAPLACIAN_TRIPLETS: OverloadTable
 LAPLACIAN_KEYS: OverloadTable
+SCATTER_LAPLACIAN_ENTRIES: OverloadTable
 COTMATRIX_ROWS: OverloadTable
 COTMATRIX_ROWS_AND_ROUNDING_RATIO: OverloadTable
 LAPLACIAN_ROWS: OverloadTable
@@ -1728,7 +1748,7 @@ def _register_overloads() -> None:
     global COTMATRIX_ENTRIES, COTMATRIX_ENTRIES_AND_OPERATOR_KEYS, COTMATRIX_ENTRIES_INTRINSIC
     global COTMATRIX_ENTRIES_INTRINSIC_AND_OPERATOR_KEYS
     global ROW_NORMALIZE
-    global LAPLACIAN_TRIPLETS, LAPLACIAN_KEYS
+    global LAPLACIAN_TRIPLETS, LAPLACIAN_KEYS, SCATTER_LAPLACIAN_ENTRIES
     global COTMATRIX_ROWS, COTMATRIX_ROWS_AND_ROUNDING_RATIO, CONNECTION_LAPLACIAN_ROWS
     global LAPLACIAN_ROWS, GRAPH_LAPLACIAN_ROWS
     global FACE_WEIGHTED_LAPLACIAN_ROWS
@@ -1792,13 +1812,26 @@ def _register_overloads() -> None:
             for d in _MATRIX_DTYPES
         },
     )
+    SCATTER_LAPLACIAN_ENTRIES = OverloadTable(
+        scatter_laplacian_entries,
+        {
+            d: [
+                wp.array2d[wp.int32],
+                wp.array[wp.vec3],
+                wp.int32,
+                wp.array[wp.int32],
+                wp.array[wp.int32],
+                wp.array[d],
+            ]
+            for d in _MATRIX_DTYPES
+        },
+    )
     LAPLACIAN_KEYS = OverloadTable(
         laplacian_keys,
         {
             d: [
                 wp.array2d[wp.int32],
                 wp.array[wp.vec3],
-                wp.int32,
                 wp.int32,
                 wp.int32,
                 wp.array[wp.uint64],

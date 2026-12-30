@@ -9,7 +9,13 @@ import warp as wp
 
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import checked_index_bound, index_extrema, read_scalar, scan_count
+from ordito._common import (
+    checked_index_bound,
+    index_extrema,
+    read_scalar,
+    scan_count,
+    sort_row_keys,
+)
 from ordito.array import astype, copyto, gather, sort_pair_indices
 from ordito.constants import INDEX_RADIX_PAIR
 from ordito.kernels import grouping as kernel_grouping
@@ -148,7 +154,8 @@ def group_int_rows(
         return odt.as_array2d(odt.empty_2d((0, max(length, 0)), wp.int32, device=device), wp.int32)
     assert radix is not None  # resolved whenever ``n > 0``
     # The keys go straight into the sort's double-width buffers -- no key array to copy in -- and
-    # the sort runs over only the bits ``radix ** width`` needs rather than all 64.
+    # the sort runs over only the bits ``radix ** width`` needs rather than all 64. A pair is a
+    # matrix entry's key, which a large CUDA table sorts by rows.
     keys, order = _launch.sort_buffers(n, wp.uint64, device)
     _launch.launch(
         kernel_grouping.pack_indices_and_order,
@@ -156,8 +163,11 @@ def group_int_rows(
         inputs=[rows, wp.uint64(radix), keys, order],
         device=device,
     )
-    end_bit = _launch.key_bits(radix ** int(rows.shape[1]))
-    _launch.radix_sort_pairs(keys, order, count=n, end_bit=end_bit)
+    width = int(rows.shape[1])
+    if width == 2:
+        sort_row_keys(keys, order, n, radix, radix)
+    else:
+        _launch.radix_sort_pairs(keys, order, count=n, end_bit=_launch.key_bits(radix**width))
     return _group_sorted(keys, order, n, length)
 
 

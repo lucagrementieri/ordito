@@ -33,6 +33,7 @@ from ordito._common import (
     read_scalar,
     read_values,
     require_same_device,
+    sort_row_keys,
     sum_unique_edge_lengths,
 )
 from ordito.array import arange_repeat
@@ -533,8 +534,8 @@ def _unique_edges_from_sorted_rows(
     ``(unique_edges, inverse)`` of precomputed min-first rows, packed by ``n_vertices``.
 
     The rows are packed as ``grouping.hash_indices_rows`` packs them, straight into the radix
-    sort's double-width buffers with the identity payload, and sorted over only the bits a key
-    below ``n_vertices ** 2`` can set; the runs are then emitted as
+    sort's double-width buffers with the identity payload, and sorted as a matrix's entries are;
+    the runs are then emitted as
     [`_unique_edges_from_faces`][ordito.edges._unique_edges_from_faces] emits them, each unique row
     unpacked from its key.
     """
@@ -552,7 +553,7 @@ def _unique_edges_from_sorted_rows(
         outputs=[keys, order],
         device=device,
     )
-    _launch.radix_sort_pairs(keys, order, count=n, end_bit=_launch.key_bits(radix * radix))
+    sort_row_keys(keys, order, n, n_vertices, radix)
     ranks, n_edges = _sorted_run_ranks(keys, order, n, None)
     unique_edges = odt.empty_2d((n_edges, 2), wp.int32, device=device)
     inverse = _launch.empty(n, dtype=wp.int32, device=device)
