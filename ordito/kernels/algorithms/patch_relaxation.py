@@ -49,6 +49,10 @@ PATCH_ROWS = 512
 PATCH_ENTRIES = 14 * PATCH_ROWS
 
 # Steps ``local_solve`` takes at most, and the residual norm squared it stops at, over the first.
+# A looser stop is a margin spent (2026-12-30): 1e-10 takes 0.91-0.99x at the heat method's time,
+# but a steeper field no longer settles and falls to the iteration, 2.5-6x (``saddle`` and
+# ``sphere_med`` at 0.03 ``h ** 2``, a strip at 0.25), and tightening it after the first rounds does
+# not bring those back.
 _LOCAL_STEPS = 48
 _LOCAL_REDUCTION = 1e-14
 # Entries of each of its two rows ``local_solve`` keeps in a lane's registers: a vertex's
