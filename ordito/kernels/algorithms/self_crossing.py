@@ -14,6 +14,9 @@ keep the walk short:
 - **most pairs are settled in ``float32``.** Two triangles are apart when some direction separates
   their projections by more than the projections' rounding, whatever the direction, so a rounded
   one serves: the two normals and, for faces nearly coplanar, the edges' normals within each plane.
+  Two faces that meet at one corner touch there whatever the direction: they are apart when a plane
+  through the corner parts the rest of them (``predicates.FANS_APART``). Two that share an edge
+  cannot cross and are dropped.
 
 What is left, pairs that cross or nearly touch, goes to a list, which ``float64`` decides a thread a
 pair (``kernels/intersection.decide_crossing_pairs``).
@@ -22,6 +25,7 @@ pair (``kernels/intersection.decide_crossing_pairs``).
 import warp as wp
 
 from ordito.kernels.algorithms.packed_tree import WALK_DEPTH
+from ordito.kernels.predicates import FANS_APART
 
 wp.set_module_options({"enable_backward": False})
 
@@ -36,6 +40,9 @@ _CANDIDATES = (
     WALK_DEPTH
     + """
 #if defined(__CUDA_ARCH__)
+"""
+    + FANS_APART
+    + """
 const auto load = [](const wp::vec4* at) { return __ldg((const float4*)at); };
 const auto bits = [](float x) { return wp::cast<int, float>(x); };
 const int n = tree.shape[0] / 7;
@@ -53,6 +60,10 @@ const auto same = [](const wp::vec3& a, const wp::vec3& b) {
 };
 const auto peak = [](const wp::vec3& a, const wp::vec3& b) {
     return wp::max(wp::abs(a), wp::abs(b));
+};
+const auto pick = [](int k, const wp::vec3& x, const wp::vec3& y, const wp::vec3& z) {
+    return wp::vec3(k == 0 ? x[0] : k == 1 ? y[0] : z[0], k == 0 ? x[1] : k == 1 ? y[1] : z[1],
+                    k == 0 ? x[2] : k == 1 ? y[2] : z[2]);
 };
 int stack[TREE_DEPTH], stack_last[TREE_DEPTH];
 int held = 0, node = bits(load(tree.data).x), last = n - 1;
@@ -87,11 +98,25 @@ while (true) {
             bool open = mine & (slot > i) & (lower[0] <= hi[0]) & (upper[0] >= lo[0])
                 & (lower[1] <= hi[1]) & (upper[1] >= lo[1]) & (lower[2] <= hi[2])
                 & (upper[2] >= lo[2]);
-            if (open)
-                open = !(same(p0, q0) || same(p0, q1) || same(p0, q2) || same(p1, q0)
-                         || same(p1, q1) || same(p1, q2) || same(p2, q0) || same(p2, q1)
-                         || same(p2, q2));
+            // How many corners the two share, by position, and which.
+            int shared = 0, of_own = 0, of_other = 0;
             if (open) {
+                const bool m00 = same(p0, q0), m01 = same(p0, q1), m02 = same(p0, q2);
+                const bool m10 = same(p1, q0), m11 = same(p1, q1), m12 = same(p1, q2);
+                const bool m20 = same(p2, q0), m21 = same(p2, q1), m22 = same(p2, q2);
+                shared = m00 + m01 + m02 + m10 + m11 + m12 + m20 + m21 + m22;
+                of_own = (m10 | m11 | m12) ? 1 : (m20 | m21 | m22) ? 2 : 0;
+                of_other = (m01 | m11 | m21) ? 1 : (m02 | m12 | m22) ? 2 : 0;
+                if (shared == 1) {
+                    const wp::vec3 apex = pick(of_own, p0, p1, p2);
+                    open = !fans_apart(
+                        pick(of_own, p1, p2, p0) - apex, pick(of_own, p2, p0, p1) - apex,
+                        pick(of_other, q1, q2, q0) - apex, pick(of_other, q2, q0, q1) - apex
+                    );
+                } else if (shared > 1)
+                    open = false;
+            }
+            if (open && shared == 0) {
                 const wp::vec3 r0 = q0 - p0, r1 = q1 - p0, r2 = q2 - p0;
                 const wp::vec3 reach = wp::max(peak(e1, e2), wp::max(peak(r0, r1), wp::abs(r2)));
                 const auto parts = [&](const wp::vec3& axis) {

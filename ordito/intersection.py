@@ -1287,7 +1287,7 @@ def collision_masks(
     # Both faces of every crossing pair: one launch tests every live slot and one more re-walks
     # only the faces whose candidates the stride could not hold, so the masks are complete with no
     # host read.
-    marks = [False, mask_query, mask_target]
+    marks = [False, False, mask_query, mask_target]
     _launch.launch(
         kernel_intersections.mark_crossing_slot_masks,
         dim=candidates.targets.size,

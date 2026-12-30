@@ -16,7 +16,12 @@ from ordito.kernels.array import (
     map_probe_single,
 )
 from ordito.kernels.halfedge import halfedge_endpoints
-from ordito.kernels.predicates import point_plane_dot, triangles_intersect, vec3_equal
+from ordito.kernels.predicates import (
+    corner_fans_cross,
+    point_plane_dot,
+    triangles_intersect,
+    vec3_equal,
+)
 from ordito.kernels.reduce import block_sum, warp_flag_rank
 from ordito.kernels.remesh import write_split_children
 
@@ -360,41 +365,48 @@ def triangle_intersection_segment(
 
 
 @wp.func
-def corners_intersect(
+def shared_corner(
     qa: wp.vec3, qb: wp.vec3, qc: wp.vec3, ta: wp.vec3, tb: wp.vec3, tc: wp.vec3
-) -> wp.bool:
-    # The narrow phase on two faces' corners: two faces that share a vertex are adjacent, not
-    # intersecting, and every other pair is decided by the triangle-triangle test. The one spelling
-    # of that rule; ``crossing_slot_flags`` calls it on corners it goes on to reuse.
-    if (
-        vec3_equal(qa, ta)
-        or vec3_equal(qa, tb)
-        or vec3_equal(qa, tc)
-        or vec3_equal(qb, ta)
-        or vec3_equal(qb, tb)
-        or vec3_equal(qb, tc)
-        or vec3_equal(qc, ta)
-        or vec3_equal(qc, tb)
-        or vec3_equal(qc, tc)
-    ):
-        return False
-    return triangles_intersect(qa, qb, qc, ta, tb, tc)
+) -> wp.vec3i:
+    # ``(matches, i, j)``: how many corner pairs of two faces hold the same position, whether or
+    # not they are the same vertex, and one of them, corner ``i`` of the first and ``j`` of the
+    # second.
+    q = wp.mat33(qa[0], qa[1], qa[2], qb[0], qb[1], qb[2], qc[0], qc[1], qc[2])
+    t = wp.mat33(ta[0], ta[1], ta[2], tb[0], tb[1], tb[2], tc[0], tc[1], tc[2])
+    found = wp.vec3i(0, 0, 0)
+    for i in range(3):
+        for j in range(3):
+            if vec3_equal(q[i], t[j]):
+                found = wp.vec3i(found[0] + 1, i, j)
+    return found
 
 
 @wp.func
-def candidate_pair_intersects(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    query_face: wp.int32,
-    target_face: wp.int32,
+def corners_intersect(
+    qa: wp.vec3,
+    qb: wp.vec3,
+    qc: wp.vec3,
+    ta: wp.vec3,
+    tb: wp.vec3,
+    tc: wp.vec3,
+    across_corner: wp.bool,
 ) -> wp.bool:
-    # The narrow phase of one broad-phase candidate, by face index. Shared by every marking
-    # kernel through ``mark_crossing``.
-    qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, query_face)
-    ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, target_face)
-    return corners_intersect(qa, qb, qc, ta, tb, tc)
+    # The narrow phase on two faces' corners. Faces with no corner position in common are decided
+    # by the triangle-triangle test. Faces with one cross where their fans at it do
+    # (``corner_fans_cross``), which is asked of a mesh against itself only (``across_corner``,
+    # warp-uniform): two meshes that share a corner touch, by ``mesh_collision_pairs``' convention.
+    # Faces with two share an edge, so they overlap in a plane or not at all, and coplanar faces do
+    # not cross. The one spelling of that rule.
+    shared = shared_corner(qa, qb, qc, ta, tb, tc)
+    if shared[0] == 0:
+        return triangles_intersect(qa, qb, qc, ta, tb, tc)
+    if not across_corner or shared[0] != 1:
+        return False
+    q = wp.mat33(qa[0], qa[1], qa[2], qb[0], qb[1], qb[2], qc[0], qc[1], qc[2])
+    t = wp.mat33(ta[0], ta[1], ta[2], tb[0], tb[1], tb[2], tc[0], tc[1], tc[2])
+    i = shared[1]
+    j = shared[2]
+    return corner_fans_cross(q[i], q[(i + 1) % 3], q[(i + 2) % 3], t[(j + 1) % 3], t[(j + 2) % 3])
 
 
 @wp.func
@@ -405,6 +417,7 @@ def mark_crossing(
     target_faces: wp.array[wp.int32],
     query_face: wp.int32,
     target_face: wp.int32,
+    across_corner: wp.bool,
     flag_only: wp.bool,
     out_mask_query: wp.array[wp.bool],
     out_mask_target: wp.array[wp.bool],
@@ -416,9 +429,9 @@ def mark_crossing(
     if flag_only:
         if out_mask_query[0]:
             return
-    if candidate_pair_intersects(
-        query_vertices, query_faces, target_vertices, target_faces, query_face, target_face
-    ):
+    qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, query_face)
+    ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, target_face)
+    if corners_intersect(qa, qb, qc, ta, tb, tc, across_corner):
         if flag_only:
             out_mask_query[0] = True
         else:
@@ -556,6 +569,7 @@ def mark_crossing_slot_masks(
     targets: wp.array[wp.int32],
     counts: wp.array[wp.int32],
     max_hits: wp.int32,
+    across_corner: wp.bool,
     flag_only: wp.bool,
     out_mask_query: wp.array[wp.bool],
     out_mask_target: wp.array[wp.bool],
@@ -570,8 +584,8 @@ def mark_crossing_slot_masks(
     if q < 0:
         return
     mark_crossing(
-        query_vertices, query_faces, target_vertices, target_faces, q, targets[s], flag_only,
-        out_mask_query, out_mask_target,
+        query_vertices, query_faces, target_vertices, target_faces, q, targets[s],
+        across_corner, flag_only, out_mask_query, out_mask_target,
     )  # fmt: skip
 
 
@@ -591,6 +605,7 @@ def mark_overflow_tail(
     target_faces: wp.array[wp.int32],
     counts: wp.array[wp.int32],
     max_hits: wp.int32,
+    across_corner: wp.bool,
     flag_only: wp.bool,
     out_mask_query: wp.array[wp.bool],
     out_mask_target: wp.array[wp.bool],
@@ -622,8 +637,8 @@ def mark_overflow_tail(
             c = c + 1
         if held >= 0 and (not walking or (c & (lanes - 1)) == 0):
             mark_crossing(
-                query_vertices, query_faces, target_vertices, target_faces, q, held, flag_only,
-                out_mask_query, out_mask_target,
+                query_vertices, query_faces, target_vertices, target_faces, q, held,
+                across_corner, flag_only, out_mask_query, out_mask_target,
             )  # fmt: skip
             held = -1
 
@@ -638,6 +653,7 @@ def mark_overflow_crossings(
     counts: wp.array[wp.int32],
     max_hits: wp.int32,
     lanes: wp.int32,
+    across_corner: wp.bool,
     flag_only: wp.bool,
     out_mask_query: wp.array[wp.bool],
     out_mask_target: wp.array[wp.bool],
@@ -648,7 +664,7 @@ def mark_overflow_crossings(
     q = i // lanes
     mark_overflow_tail(
         mesh_id, query_vertices, query_faces, target_vertices, target_faces, counts, max_hits,
-        flag_only, out_mask_query, out_mask_target, q, i - q * lanes, lanes,
+        across_corner, flag_only, out_mask_query, out_mask_target, q, i - q * lanes, lanes,
     )  # fmt: skip
 
 
@@ -677,7 +693,7 @@ def mark_overflow_crossings_flag_any(
     q = i // lanes
     mark_overflow_tail(
         mesh_id, query_vertices, query_faces, target_vertices, target_faces, counts, max_hits,
-        False, out_mask, out_mask, q, i - q * lanes, lanes,
+        True, False, out_mask, out_mask, q, i - q * lanes, lanes,
     )  # fmt: skip
     if out_mask[q]:
         out_state[0] = stamp
@@ -695,16 +711,17 @@ def decide_crossing_pairs(
 ) -> None:
     # One pair of a mesh's faces the ``float32`` walk could not part
     # (``algorithms/self_crossing.self_crossing_candidates``): ``mark_crossing`` for a pair listed
-    # once, so tested both ways round, as the slot table meets every pair from either face and
-    # marks both where either test says so. ``out_state``, where given, takes ``stamp`` with the
-    # first face marked.
+    # once, so tested both ways round, as the slot table meets every pair from either face and marks
+    # both where either test says so (the exact test of a shared corner reads the same from both).
+    # ``out_state``, where given, takes ``stamp`` with the first face marked.
     pair = pairs[wp.int32(wp.tid())]
     if flag_only and out_marks[0]:
         return
     a, b, c = kernel_triangles.face_vertices(vertices, faces, pair[0])
     p, q, r = kernel_triangles.face_vertices(vertices, faces, pair[1])
-    if not triangles_intersect(a, b, c, p, q, r) and not triangles_intersect(p, q, r, a, b, c):
-        return
+    if not corners_intersect(a, b, c, p, q, r, True):
+        if shared_corner(a, b, c, p, q, r)[0] > 0 or not triangles_intersect(p, q, r, a, b, c):
+            return
     if flag_only:
         out_marks[0] = True
     else:
@@ -751,7 +768,7 @@ def crossing_slot_flags(
         qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, q)
         t = candidate_slot_target(targets, tail_targets, s)
         ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, t)
-        hit = corners_intersect(qa, qb, qc, ta, tb, tc)
+        hit = corners_intersect(qa, qb, qc, ta, tb, tc, False)
         if hit and with_segment:
             valid, p0, p1 = triangle_intersection_segment(qa, qb, qc, ta, tb, tc)
             hit = valid and wp.length(p1 - p0) > TOLERANCE_MERGE_CONSTANT

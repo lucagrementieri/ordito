@@ -1501,6 +1501,101 @@ def orient3d_sign_f32(a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3) -> wp.int3
     return sign
 
 
+# Two triangles that share one corner ``p`` and nothing else cross where the cones they span at
+# ``p`` do: along a segment from ``p``, whatever the triangles' reach. With ``(a, b)`` and
+# ``(c, d)`` their other corners, seen from ``p``, that is two great-circle arcs crossing, which
+# four orientations decide: ``det(a, c, b)``, ``det(c, b, d)``, ``det(b, d, a)`` and
+# ``det(d, a, c)`` have one sign and none is zero. A zero is contact, an edge or a corner in the
+# other's plane, and does not cross.
+#
+# ``fans_apart(a, b, c, d)`` proves in ``float32`` that they do not, from the sides' directions
+# alone. Any plane through ``p`` with a cone strictly on either side does; the one midway between
+# the cones' bisectors settles nearly every pair of a ring, flat or curved, and costs no cross
+# product. Then two certified orientations that differ, and for flat fans of unlike widths, where
+# all four are rounding, the planes through the bisector of a gap between two sides, upright on
+# either triangle.
+#
+# The bounds: scaling a side to unit length is one more rounding of each coordinate, so an
+# orientation is off by ten roundings (2**-24) of its permanent where ``orient3d_filtered_f32``'s
+# is by seven, and ``1e-6`` is seventeen. A projection on ``w`` is off by at most five of
+# ``|w|_1``; twelve leaves a margin. A side too short to scale comes out zero and proves nothing.
+FANS_APART = """
+const auto fans_apart = [](wp::vec3 a, wp::vec3 b, wp::vec3 c, wp::vec3 d) {
+    a = wp::normalize(a);
+    b = wp::normalize(b);
+    c = wp::normalize(c);
+    d = wp::normalize(d);
+    const auto parts = [&](const wp::vec3& w) {
+        const float s0 = wp::dot(w, a), s1 = wp::dot(w, b);
+        const float t0 = wp::dot(w, c), t1 = wp::dot(w, d);
+        const float slack
+            = 12.0f * 5.9604645e-8f * (wp::abs(w[0]) + wp::abs(w[1]) + wp::abs(w[2])) + 1e-36f;
+        return (wp::min(s0, s1) > slack && wp::max(t0, t1) < -slack)
+            || (wp::max(s0, s1) < -slack && wp::min(t0, t1) > slack);
+    };
+    if (parts(wp::normalize(a + b) - wp::normalize(c + d)))
+        return true;
+    bool above = false, below = false;
+    const auto vote = [&](const wp::vec3& u, const wp::vec3& v, const wp::vec3& x, float side) {
+        const wp::vec3 s = wp::abs(u), t = wp::abs(v), y = wp::abs(x);
+        const float permanent = y[0] * (s[1] * t[2] + s[2] * t[1])
+            + y[1] * (s[2] * t[0] + s[0] * t[2]) + y[2] * (s[0] * t[1] + s[1] * t[0]);
+        const float det = side * wp::dot(x, wp::cross(u, v));
+        const bool usable = permanent > 1.0e-30f;
+        above |= usable && det > 1.0e-6f * permanent;
+        below |= usable && det < -1.0e-6f * permanent;
+    };
+    vote(a, b, c, -1.0f);
+    vote(a, b, d, 1.0f);
+    vote(c, d, a, 1.0f);
+    vote(c, d, b, -1.0f);
+    if (above && below)
+        return true;
+    for (int k = 0; k < 4; ++k) {
+        const wp::vec3 gap = (k < 2 ? a : b) + ((k & 1) ? d : c);
+        if (parts(wp::cross(wp::cross(a, b), gap)) || parts(wp::cross(wp::cross(c, d), gap)))
+            return true;
+    }
+    return false;
+};
+"""
+
+
+@wp.func_native(FANS_APART + "return fans_apart(a, b, c, d);")
+def corner_fans_apart(a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3) -> wp.bool: ...
+
+
+@wp.func
+def corner_fans_cross(p: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3) -> wp.bool:
+    # Whether triangles ``(p, a, b)`` and ``(p, c, d)`` cross, exactly (``FANS_APART``'s four
+    # orientations). One dynamic loop, so the exact evaluation is compiled once.
+    if corner_fans_apart(a - p, b - p, c - p, d - p):
+        return False
+    first = wp.int32(0)
+    steps = wp.int32(4)
+    for step in range(steps):
+        x = a
+        y = c
+        z = b
+        if step == 1:
+            x = c
+            y = b
+            z = d
+        elif step == 2:
+            x = b
+            y = d
+            z = a
+        elif step == 3:
+            x = d
+            y = a
+            z = c
+        sign = orient3d_sign_f32(p, x, y, z)
+        if sign == 0 or sign == -first:
+            return False
+        first = sign
+    return True
+
+
 @wp.func
 def orient3d_sign_from(
     s: wp.vec3d, s_rounded: wp.vec3, s_error: wp.float32, x: wp.vec3, y: wp.vec3, p: wp.vec3

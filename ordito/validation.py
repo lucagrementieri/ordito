@@ -494,13 +494,13 @@ def vertex_manifold_mask(
 
 def is_self_intersecting(mesh: wp.Mesh, *, max_triangle_collisions: int = 32) -> bool:
     """
-    Whether any two non-adjacent triangles of the mesh intersect.
+    Whether any two triangles of the mesh cross.
 
     Broad phase finds the pairs of triangles whose AABBs overlap; narrow phase runs Moller's
-    interval test on each of them, skipping pairs that share a vertex. Mirrors Open3D's
-    ``IsSelfIntersecting`` (AABB pre-test followed by a triangle-triangle test on non-neighbouring
-    faces). Coplanar and merely touching pairs are **not** intersections -- contact alone does not
-    count.
+    interval test on each of them. Two triangles that meet at one corner are tested past it, so a
+    fold around a vertex is found. Two that share an edge are not tested: they cross nowhere else,
+    and can only lie flat on each other. Coplanar and merely touching pairs are **not**
+    intersections -- contact alone does not count, so a mesh folded exactly flat is not reported.
 
     Parameters
     ----------
@@ -513,8 +513,8 @@ def is_self_intersecting(mesh: wp.Mesh, *, max_triangle_collisions: int = 32) ->
     Returns
     -------
     bool
-        ``True`` when at least one intersecting non-adjacent triangle pair exists. ``False`` for
-        meshes with fewer than two faces.
+        ``True`` when at least one pair of triangles crosses. ``False`` for meshes with fewer than
+        two faces.
 
     See Also
     --------
@@ -524,7 +524,8 @@ def is_self_intersecting(mesh: wp.Mesh, *, max_triangle_collisions: int = 32) ->
 
     Notes
     -----
-    Equivalent to ``open3d.geometry.TriangleMesh.is_self_intersecting``.
+    ``open3d.geometry.TriangleMesh.is_self_intersecting`` skips every pair that shares a vertex, so
+    it calls a mesh clean whose only crossings are between triangles around one vertex.
 
     Examples
     --------
@@ -572,11 +573,13 @@ def face_self_intersecting_mask(
     mesh: wp.Mesh | None = None,
 ) -> wp.array[wp.bool]:
     """
-    Per-face flag: whether each triangle intersects some non-adjacent triangle.
+    Per-face flag: whether each triangle crosses some other triangle.
 
     Broad phase finds the pairs of triangles whose AABBs overlap; narrow phase runs Moller's
-    interval test on each of them (skipping pairs that share a vertex), and both faces of every
-    intersecting pair are flagged.
+    interval test on each of them, and both faces of every intersecting pair are flagged. Two
+    triangles that meet at one corner, by index or by position, are tested past it by exact signs.
+    Two that share an edge are not tested: they cross nowhere else, and can only lie flat on each
+    other.
     [`is_self_intersecting`][ordito.validation.is_self_intersecting] is ``True`` iff any entry of
     this mask is ``True``. A pair that is coplanar, or that touches without crossing, is not an
     intersection.
@@ -697,7 +700,7 @@ def _mark_self_intersections(
     queries each triangle's AABB against ``mesh``'s BVH
     ([`intersection.face_box_candidates`][ordito.intersection.face_box_candidates], complete
     whatever ``max_triangle_collisions`` is) and the narrow phase is Moller's interval test on every
-    live slot, skipping pairs that share a vertex
+    live slot, skipping pairs that share an edge
     (``kernels/intersection.candidate_pair_intersects``). ``mesh`` is then a ``wp.Mesh`` over
     ``vertices`` and ``faces``, a callable returning one, or ``None`` to have one built here.
 
@@ -737,7 +740,7 @@ def _mark_self_intersections(
     _launch.launch(
         kernel_intersections.mark_crossing_slot_masks,
         dim=n_faces * stride,
-        inputs=[*inputs, targets, counts, stride, flag_only, out_marks, out_marks],
+        inputs=[*inputs, targets, counts, stride, True, flag_only, out_marks, out_marks],
         device=vertices.device,
     )
     lanes = _launch.walk_lanes(n_faces, vertices.device, kernel_intersections.OVERFLOW_WALK_THREADS)
@@ -754,7 +757,7 @@ def _mark_self_intersections(
     _launch.launch(
         kernel_intersections.mark_overflow_crossings,
         dim=n_faces * lanes,
-        inputs=[mesh.id, *inputs, counts, stride, lanes, flag_only, out_marks, out_marks],
+        inputs=[mesh.id, *inputs, counts, stride, lanes, True, flag_only, out_marks, out_marks],
         device=vertices.device,
     )
 
@@ -763,7 +766,7 @@ def _crossing_pairs(  # cuda only
     vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
 ) -> wp.array[wp.vec2i] | None:
     """
-    List the pairs of faces, sharing no corner, that ``float32`` cannot tell apart.
+    List the pairs of faces, sharing one corner or none, that ``float32`` cannot tell apart.
 
     Each pair comes once, in no order. ``None`` where there are more than the list has room for,
     which takes a mesh most of whose faces cross others.

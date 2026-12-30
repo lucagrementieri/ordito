@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import itertools
+
 import igl
 import igl.predicates
 import numpy as np
@@ -993,10 +995,9 @@ def test_face_self_intersecting_mask_matches_igl(
     """
     Class B, face for face: ``igl.predicates.find_self_intersections``' pairs reduced to a face set.
 
-    The transform: igl returns the intersecting face *pairs* with a per-pair coplanar flag, it
-    tests pairs that share a vertex or an edge beyond what they share, and it counts a coplanar
-    overlap. ordito skips every pair sharing a vertex and counts no coplanar pair, so those pairs
-    are dropped before a face is flagged for appearing in any remaining pair
+    The transform: igl returns the intersecting face *pairs* with a per-pair coplanar flag, and it
+    counts a coplanar overlap, of two faces sharing an edge as well. ordito counts neither, so those
+    pairs are dropped before a face is flagged for appearing in any remaining pair
     ([`_igl_self_intersecting_mask`]). On these inputs nothing is dropped and the sets are equal;
     the input where the conventions part is
     [`test_face_self_intersecting_mask_igl_contact_divergence`].
@@ -1028,8 +1029,8 @@ def _igl_self_intersecting_mask(mesh_tm: tm.Trimesh) -> tuple[np.ndarray, int]:
     """
     Flag igl's intersecting faces under ordito's convention, and count the pairs that drops.
 
-    A pair sharing a vertex, or flagged coplanar, is not an intersection for ordito; the rest are
-    reduced to the faces they name.
+    A pair sharing an edge, or flagged coplanar, is not an intersection for ordito; the rest are
+    reduced to the faces they name. A pair sharing one vertex is kept: igl tests it past the vertex.
     """
     faces_np = faces_igl(mesh_tm)
     _found_igl, pairs_igl, coplanar_igl = igl.predicates.find_self_intersections(
@@ -1037,11 +1038,84 @@ def _igl_self_intersecting_mask(mesh_tm: tm.Trimesh) -> tuple[np.ndarray, int]:
     )
     pairs_igl = np.asarray(pairs_igl, dtype=np.int64).reshape(-1, 2)
     first, second = faces_np[pairs_igl[:, 0]], faces_np[pairs_igl[:, 1]]
-    shares_vertex = (first[:, :, None] == second[:, None, :]).any(axis=(1, 2))
-    kept = ~shares_vertex & ~np.asarray(coplanar_igl, dtype=bool).reshape(-1)
+    shares_edge = (first[:, :, None] == second[:, None, :]).sum(axis=(1, 2)) >= 2
+    kept = ~shares_edge & ~np.asarray(coplanar_igl, dtype=bool).reshape(-1)
     mask_igl = np.zeros(faces_np.shape[0], dtype=bool)
     mask_igl[pairs_igl[kept].ravel()] = True
     return mask_igl, int((~kept).sum())
+
+
+@pytest.mark.parity("face_self_intersecting_mask", "igl")
+@pytest.mark.parametrize("scale", [1e-3, 1.0, 1e3])
+def test_face_self_intersecting_mask_around_shared_corners_matches_igl(
+    device: str, scale: float
+) -> None:
+    """
+    Class A: a crumpled sheet, most of whose crossings lie between faces around one vertex.
+
+    Every vertex of a grid is moved by about its spacing. Of igl's pairs, hundreds share exactly one
+    vertex; a mask that skips those misses faces no other pair names, which the second count pins.
+    """
+    vertices_wp, faces_wp = od.creation.grid((20, 20), device="cpu")
+    noise_np = np.random.default_rng(0).normal(0.0, 0.05, (vertices_wp.size, 3))
+    mesh_tm = tm.Trimesh(
+        ((vertices_wp.numpy() + noise_np) * scale).astype(np.float32),
+        faces_wp.numpy().reshape(-1, 3),
+        process=False,
+    )
+    mask_igl, n_dropped = _igl_self_intersecting_mask(mesh_tm)
+    faces_np = faces_igl(mesh_tm)
+    _, pairs_igl, _ = igl.predicates.find_self_intersections(
+        np.ascontiguousarray(mesh_tm.vertices, dtype=np.float64), faces_np
+    )
+    pairs_igl = np.asarray(pairs_igl, dtype=np.int64).reshape(-1, 2)
+    first, second = faces_np[pairs_igl[:, 0]], faces_np[pairs_igl[:, 1]]
+    apart = ~(first[:, :, None] == second[:, None, :]).any(axis=(1, 2))
+    assert n_dropped == 0
+    assert 0 < mask_igl.sum() < mask_igl.size
+    assert np.unique(pairs_igl[apart]).size < mask_igl.sum() - 20  # shared corners alone name some
+
+    vertices_wp, faces_wp = numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, device)
+    mask_wp = od.validation.face_self_intersecting_mask(vertices_wp, faces_wp)
+    assert np.array_equal(mask_wp.numpy(), mask_igl)
+
+
+# Two triangles around the origin. The second's far edge passes through the inside of the first,
+# stops short of its plane, lies in it, or runs along one of its sides.
+_FANS = {
+    "crossing": ([[1, 0, -1], [1, 0, 1]], True),
+    "above": ([[1, 0, 0.5], [1, 0, 1]], False),
+    "beside": ([[1, 2, -1], [1, 2, 1]], False),
+    "behind": ([[-1, 0, -1], [-1, 0, 1]], False),
+    "touching": ([[1, 0, 0], [1, 0, 1]], False),
+    "coplanar": ([[1, 0, 0], [3, 0, 0]], False),
+    "along_an_edge": ([[1, -0.5, 0], [1, 0, 1]], False),
+}
+
+
+@pytest.mark.parametrize("coincident", [False, True])
+@pytest.mark.parametrize("kind", list(_FANS))
+def test_face_self_intersecting_mask_two_faces_at_one_corner(
+    device: str, kind: str, coincident: bool
+) -> None:
+    """
+    Not a library comparison: two triangles meeting at one corner cross only past that corner.
+
+    The answer is known by construction. ``coincident`` gives each face its own copy of the shared
+    corner, as an unwelded mesh has: the corner is then shared by position and the answer the same.
+    Every rotation and both windings of the second face are asked, since the shared corner may be
+    any of the three.
+    """
+    far, crosses = _FANS[kind]
+    vertices_np = np.array([[0, 0, 0], [2, -1, 0], [2, 1, 0], *far, [0, 0, 0]], dtype=np.float32)
+    corner = 5 if coincident else 0
+    for second in itertools.permutations((corner, 3, 4)):
+        for faces_np in ([[0, 1, 2], second], [second, [2, 0, 1]]):
+            vertices_wp, faces_wp = numpy_to_warp(vertices_np, np.asarray(faces_np), device)
+            mask_wp = od.validation.face_self_intersecting_mask(vertices_wp, faces_wp)
+            assert mask_wp.numpy().tolist() == [crosses, crosses]
+            mesh_wp = wp.Mesh(points=vertices_wp, indices=faces_wp)
+            assert od.validation.is_self_intersecting(mesh_wp) is crosses
 
 
 def test_face_self_intersecting_mask_igl_contact_divergence(
@@ -1050,10 +1124,10 @@ def test_face_self_intersecting_mask_igl_contact_divergence(
     """
     Not a parity assert: the contact class igl counts and ordito does not, pinned with numbers.
 
-    On the Bohemian dome igl's exact search reports 207 pairs over 168 faces against ordito's 161.
-    Eleven of its pairs share a vertex or are coplanar (adjacent faces folded onto each other near
-    the dome's tangency curve, which ordito skips by construction); dropping them leaves 163 faces,
-    and the two left over (750 and 2272) each come from a pair where an edge of one triangle lies
+    On the Bohemian dome igl's exact search reports 207 pairs over 168 faces against ordito's 162.
+    Three of its pairs share an edge or are flagged coplanar (adjacent faces folded onto each other
+    near the dome's tangency curve); dropping them leaves all 168 faces, and the six left over each
+    come only from pairs where the triangles are coplanar or an edge of one triangle lies
     exactly in the other's plane (exact rational orientation: two zero ``orient3d`` signs). The
     triangles touch along that edge without crossing, and ordito's docstring states that a pair
     that touches without crossing is not an intersection. Every face ordito flags, igl flags too.
@@ -1061,11 +1135,11 @@ def test_face_self_intersecting_mask_igl_contact_divergence(
     mesh_tm, mesh_wp = bohemian_dome
     mask_wp = od.validation.face_self_intersecting_mask(mesh_wp.points, mesh_wp.indices).numpy()
     mask_igl, n_dropped = _igl_self_intersecting_mask(mesh_tm)
-    assert int(mask_wp.sum()) == 161
-    assert n_dropped == 11
-    assert int(mask_igl.sum()) == 163
+    assert int(mask_wp.sum()) == 162
+    assert n_dropped == 3
+    assert int(mask_igl.sum()) == 168
     assert not (mask_wp & ~mask_igl).any()
-    assert np.flatnonzero(mask_igl & ~mask_wp).tolist() == [750, 2272]
+    assert np.flatnonzero(mask_igl & ~mask_wp).tolist() == [750, 751, 770, 2271, 2272, 2290]
 
 
 # Two coplanar triangles from a marching-cubes surface: no shared vertex, and disjoint in the

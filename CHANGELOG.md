@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `validation.face_self_intersecting_mask` and `is_self_intersecting` find triangles that cross while
+  sharing a vertex, which they skipped. Only pairs sharing an edge are left out: those can overlap
+  only where they are folded flat on each other. A mesh reported clean before may now report crossings.
 - `proximity.winding_number` takes 0.04-0.35 of the time on a CUDA device and 0.15-0.25 on the CPU, and
   a hundredth on a 28 M-face mesh with a million points. It counts the crossings of one ray and adds
   the solid angles of the mesh's boundary, so its results are closer to the exact sum than before,
