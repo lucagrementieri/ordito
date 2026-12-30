@@ -136,7 +136,7 @@ def next_ring_column(
 
 
 @wp.func
-def ring_multiplicity(
+def ring_multiplicity_and_next(
     faces: wp.array[wp.int32],
     corners: wp.array[wp.int32],
     start: wp.int32,
@@ -144,15 +144,19 @@ def ring_multiplicity(
     i: wp.int32,
     kind: wp.int32,
     column: wp.int32,
-) -> wp.int32:
-    # The corners of a long row that name ``column``.
+) -> tuple[wp.int32, wp.int32]:
+    # The corners of a long row that name ``column``, and ``next_ring_column`` after it.
     found = wp.int32(0)
+    least = wp.int32(INT32_MAX_CONSTANT)
     for k in range(start, start + n):
         for side in range(2):
             neighbor, _third = ring_neighbor(faces, corners[k], side)
-            if neighbor == column and ring_side_counts(neighbor, i, side, kind):
-                found += 1
-    return found
+            if neighbor >= column and ring_side_counts(neighbor, i, side, kind):
+                if neighbor == column:
+                    found += 1
+                else:
+                    least = wp.min(least, neighbor)
+    return found, least
 
 
 @wp.kernel
@@ -249,7 +253,8 @@ def ring_cotmatrix_long_rows(
     out_values: wp.array[wp.Float],
 ) -> None:
     # ``ring_cotmatrix_rows`` for the rows its registers do not hold: the corners are put in order
-    # first, and each column, the next above the last, sums its half-cotangents in that order.
+    # first, and each column sums its half-cotangents in that order, in the pass over them that
+    # finds the next column above it too.
     i = wp.int32(wp.tid())
     start = corner_offsets[i]
     n = corner_offsets[i + 1] - start
@@ -258,23 +263,25 @@ def ring_cotmatrix_long_rows(
     sort_segment(corner_offsets, corners, i)
     zero = type(out_values[0])(0.0)
     diagonal = wp.int32(-1)
-    column = wp.int32(-1)
+    column = next_ring_column(faces, corners, start, n, i, RING_COTMATRIX, -1)
     total = type(zero)(0.0)
     for at in range(offsets[i], offsets[i + 1]):
-        following = next_ring_column(faces, corners, start, n, i, RING_COTMATRIX, column)
-        if diagonal < 0 and following > i:
+        if diagonal < 0 and column > i:
             diagonal = at
             continue
-        column = following
         value = type(zero)(0.0)
+        following = wp.int32(INT32_MAX_CONSTANT)
         for k in range(start, start + n):
             for side in range(2):
                 neighbor, third = ring_neighbor(faces, corners[k], side)
                 if neighbor == column:
                     value += type(zero)(cot_entries[third // 3, third % 3])
+                elif neighbor > column and neighbor != i:
+                    following = wp.min(following, neighbor)
         out_columns[at] = column
         out_values[at] = value
         total += value
+        column = following
     out_columns[diagonal] = i
     out_values[diagonal] = -total
 
@@ -419,24 +426,22 @@ def ring_umbrella_long_rows(
     one = type(out_values[0])(1.0)
     rim = wp.bool(False)
     diagonal = wp.int32(-1)
-    column = wp.int32(-1)
+    column = next_ring_column(faces, corners, start, n, i, kind, -1)
     for at in range(offsets[i], offsets[i + 1]):
-        following = next_ring_column(faces, corners, start, n, i, kind, column)
-        if kind <= RING_LAST_WITH_DIAGONAL and diagonal < 0 and following > i:
+        if kind <= RING_LAST_WITH_DIAGONAL and diagonal < 0 and column > i:
             diagonal = at
             out_columns[at] = i
             continue
-        column = following
         out_columns[at] = column
-        if kind == RING_FACE_WEIGHTED:
-            if ring_multiplicity(faces, corners, start, n, i, kind, column) == 1:
-                rim = True
+        multiplicity, column = ring_multiplicity_and_next(faces, corners, start, n, i, kind, column)
+        rim = rim or multiplicity == 1
+        # Until the rim is known, which the entries are formed by.
+        out_values[at] = type(one)(multiplicity)
     total = type(one)(0.0)
     for at in range(offsets[i], offsets[i + 1]):
         if at != diagonal:
-            multiplicity = ring_multiplicity(faces, corners, start, n, i, kind, out_columns[at])
             value = ring_umbrella_entry(
-                one, i, out_columns[at], multiplicity, rim, vertices, equal_weight, kind
+                one, i, out_columns[at], wp.int32(out_values[at]), rim, vertices, equal_weight, kind
             )
             out_values[at] = value
             total += value
@@ -539,23 +544,26 @@ def ring_pattern_long_rows(
     words = ring_pattern_kind(kind)
     p = ring_first_slot(start, kind)
     placed = wp.bool(kind > RING_LAST_WITH_DIAGONAL)
-    column = wp.int32(-1)
+    column = next_ring_column(faces, corners, start, n, i, words, -1)
     for at in range(offsets[i], offsets[i + 1]):
-        following = next_ring_column(faces, corners, start, n, i, words, column)
         out_run_start[at] = p
-        if not placed and following >= i:
+        if not placed and column >= i:
             placed = True
-            if following > i:
+            if column > i:
                 out_columns[at] = i
                 continue
-        column = following
         out_columns[at] = column
+        following = wp.int32(INT32_MAX_CONSTANT)
         for k in range(start, start + n):
             for side in range(2):
                 neighbor, third = ring_neighbor(faces, corners[k], side)
-                if neighbor == column and ring_side_counts(neighbor, i, side, words):
-                    out_order[p] = ring_contributor(third, kind)
-                    p += 1
+                if neighbor >= column and ring_side_counts(neighbor, i, side, words):
+                    if neighbor == column:
+                        out_order[p] = ring_contributor(third, kind)
+                        p += 1
+                    else:
+                        following = wp.min(following, neighbor)
+        column = following
 
 
 RING_COTMATRIX_ROWS: OverloadTable

@@ -83,6 +83,12 @@ _CORNER_RINGS_FROM_FACES = 1 << 16
 # operators, twice its keys, are the rings' on it too (0.71-0.83x).
 _RINGS_IN_CACHE = 1 << 23
 
+# Corners past which a mesh whose average vertex has a long ring (``RING_CORNERS``: the face
+# covers of ``heat.PointCloudHeatSolver``, 18 and 36 corners a vertex) is the keys': its rows
+# scan their corners once an entry. A cover's two patterns, rings against keys: 0.22 / 0.29 and
+# 0.36 / 0.69 ms at 0.7 M and 1.5 M corners, 0.61 / 0.49 and 1.67 / 1.43 ms at 2.9 M and 5.9 M.
+_LONG_RINGS_CORNERS = 1 << 21
+
 
 def face_gradients(
     vertices: wp.array[wp.vec3],
@@ -508,7 +514,7 @@ def cotmatrix(
     if nonnegative_weights:
         # The clamp is the entry pass's alone; the pattern's fused key pass writes signed weights.
         cot_entries = cotmatrix_entries(vertices, faces, dtype=dtype, nonnegative_weights=True)
-    if cot_entries is None and pattern is None and not _corner_rings_fit(faces):
+    if cot_entries is None and pattern is None and not _corner_rings_fit(faces, n_vertices):
         cot_entries, pattern = _cotmatrix_entries_and_pattern(vertices, faces, dtype)
     elif cot_entries is None:
         cot_entries = cotmatrix_entries(vertices, faces, dtype=dtype)
@@ -2147,7 +2153,7 @@ def _corner_rings(
     bit.
     """
     device = faces.device
-    if not _corner_rings_fit(faces):
+    if not _corner_rings_fit(faces, n_vertices):
         return None
     if operator == kernel_corner_rings.RING_UMBRELLA_DIRECTED and faces.size > _RINGS_IN_CACHE:
         sampled = (faces.size // 3 - 1) // kernel_corner_rings.FAR_FACE_STRIDE
@@ -2198,9 +2204,12 @@ def _corner_rings(
     return (False, True) if long_rows else (False,), corner_offsets, corners, offsets, n_entries
 
 
-def _corner_rings_fit(faces: wp.array[wp.int32]) -> bool:
+def _corner_rings_fit(faces: wp.array[wp.int32], n_vertices: int) -> bool:
     """Whether ``_corner_rings`` tries a mesh of this size on this device."""
-    return faces.size >= 3 * _CORNER_RINGS_FROM_FACES and wp.get_device(faces.device).is_cuda
+    if not wp.get_device(faces.device).is_cuda or faces.size < 3 * _CORNER_RINGS_FROM_FACES:
+        return False
+    long_rings = faces.size > kernel_corner_rings.RING_CORNERS * n_vertices
+    return not (long_rings and faces.size > _LONG_RINGS_CORNERS)
 
 
 @overload
