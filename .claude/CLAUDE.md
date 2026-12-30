@@ -1114,6 +1114,10 @@ the helper or site named before building anything similar.
   `1 << 19` entries on CUDA): count a row, scan, scatter `(column, value)`, order each row in place,
   merge only if a column repeats. A row of up to 16 is loaded whole into registers, ordered by a
   transposition network and stored whole: 0.3x of an insertion, whose every load waits on the last.
+- **A vertex operator's rows are formed from the vertex's own corners** (`kernels/algorithms/
+  corner_rings.py`, `cotmatrix` 0.3-0.8x from 65 k faces in half the memory, bit-identical): list the
+  corners by vertex, order their neighbours in registers, count, scan, write columns and values in
+  one pass. The module raises `max_unroll` to the row's width: a register loop left dynamic is 9x.
 - **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
   0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
   bucket. The CPU keeps the sort (2-4x).

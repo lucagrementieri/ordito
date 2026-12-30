@@ -799,10 +799,10 @@ def sorted_register_row(row: Any) -> Any:
     # whole into one, padded with the largest value, and stored whole, where an insertion in place
     # is a chain of loads that each wait on the last: about 0.3x of it past the cache on CUDA.
     ordered = row
-    for pass_index in range(SORT_NETWORK_WIDTH):
-        for pair in range(SORT_NETWORK_WIDTH // 2):
+    for pass_index in range(len(row)):
+        for pair in range(len(row) // 2):
             i = 2 * pair + pass_index % 2
-            if i + 1 < SORT_NETWORK_WIDTH:
+            if i + 1 < len(row):
                 low = wp.min(ordered[i], ordered[i + 1])
                 high = wp.max(ordered[i], ordered[i + 1])
                 ordered[i] = low

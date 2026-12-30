@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import Literal, cast
+from collections.abc import Callable
+from typing import Any, Literal, cast
 
 import igl
 import numpy as np
@@ -20,7 +21,7 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
-from ordito import _common
+from ordito import _common, _launch
 from ordito.constants import TOLERANCE_MOLLIFY
 from ordito.kernels import array as kernel_array
 from ordito.kernels import laplacian as kernel_laplacian
@@ -575,6 +576,139 @@ def _force_pattern_build(monkeypatch: pytest.MonkeyPatch, threshold: int) -> Non
     """Make every mesh take the directed pattern build (a huge ``threshold``) or the undirected."""
     monkeypatch.setattr(od.laplacian, "_UNDIRECTED_PATTERN_FROM_FACES", threshold)
     monkeypatch.setattr(od.laplacian, "_UNDIRECTED_PATTERN_FROM_FACES_CPU", threshold)
+
+
+def _ring_mesh(shape: str) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(vertices, faces)`` whose vertices have the corners ``shape`` asks for."""
+    rng = np.random.default_rng(29)
+    vertices_np = rng.random((300, 3), dtype=np.float32)
+    if shape == "hub":
+        # One vertex past ``RING_LONG_CORNERS``: the whole mesh goes back to the keys.
+        rim_np = np.arange(1, 101, dtype=np.int32)
+        return vertices_np, np.stack([np.zeros_like(rim_np), rim_np, rim_np + 1], axis=1)
+    # About eleven corners a vertex, on both sides of the twelve the registers hold, with degenerate
+    # and repeated faces, edges on many faces, and vertices no face names.
+    faces_np = rng.integers(0, 290, (1100, 3)).astype(np.int32)
+    faces_np[:40, 1] = faces_np[:40, 0]
+    return vertices_np, np.concatenate([faces_np, faces_np[:200]])
+
+
+@pytest.mark.parametrize("dtype", [wp.float32, wp.float64], ids=["float32", "float64"])
+@pytest.mark.parametrize("mesh_name", [*MESHES, "soup", "hub"])
+def test_operators_from_corner_rings_are_the_keys(
+    mesh_name: str,
+    dtype: type,
+    device: str,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Ordito against ordito: the build from corner rings gives the sorted keys' matrix bit for bit.
+
+    A CUDA device takes the rings from ``_CORNER_RINGS_FROM_FACES``, above every fixture here; the
+    keys' build is what the oracle tests of this file compare. The launches say which build ran, so
+    the comparison is not of one with itself, and that the soup reaches the long rows' pass.
+    """
+    if mesh_name in ("soup", "hub"):
+        vertices_wp, faces_wp = numpy_to_warp(*_ring_mesh(mesh_name), device)
+    else:
+        mesh_wp = request.getfixturevalue(mesh_name)[1]
+        vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    launched: list[str] = []
+    launch = _launch.launch
+
+    def recording(kernel: wp.Kernel, *args: Any, **kwargs: Any) -> Any:
+        launched.append(kernel.key)
+        return launch(kernel, *args, **kwargs)
+
+    monkeypatch.setattr(_launch, "launch", recording)
+    operators: dict[str, Callable[[], odt.BsrMatrix[Any]]] = {
+        "cotmatrix": lambda: od.laplacian.cotmatrix(vertices_wp, faces_wp, dtype=dtype),
+        "cotmatrix of float32 weights": lambda: od.laplacian.cotmatrix(
+            vertices_wp,
+            faces_wp,
+            od.laplacian.cotmatrix_entries(vertices_wp, faces_wp),
+            dtype=dtype,
+        ),
+        "directed": lambda: od.laplacian.laplacian(vertices_wp, faces_wp, dtype=dtype),
+        "symmetric": lambda: od.laplacian.laplacian(
+            vertices_wp, faces_wp, symmetric=True, dtype=dtype
+        ),
+        "inverse length": lambda: od.laplacian.laplacian(
+            vertices_wp, faces_wp, equal_weight=False, dtype=dtype
+        ),
+        "directed inverse length": lambda: od.laplacian.laplacian(
+            vertices_wp, faces_wp, equal_weight=False, symmetric=False, dtype=dtype
+        ),
+        "face weighted": lambda: od.laplacian.face_weighted_laplacian(
+            vertices_wp, faces_wp, dtype=dtype
+        ),
+        "graph": lambda: od.laplacian.graph_laplacian(vertices_wp, faces_wp, dtype=dtype),
+    }
+    for name, build in operators.items():
+        monkeypatch.setattr(od.laplacian, "_CORNER_RINGS_FROM_FACES", 10**12)
+        keys_wp = build()
+        launched.clear()
+        monkeypatch.setattr(od.laplacian, "_CORNER_RINGS_FROM_FACES", 0)
+        rings_wp = build()
+        rows = [key for key in launched if key.startswith("ring_")]
+        by_rings = wp.get_device(vertices_wp.device).is_cuda and mesh_name != "hub"
+        assert bool(rows) == by_rings, name
+        if mesh_name == "soup" and by_rings:
+            assert any("long_rows" in key for key in rows)
+        n_entries = keys_wp.nnz_sync()
+        assert rings_wp.nnz_sync() == n_entries > 0
+        assert np.array_equal(rings_wp.offsets.numpy(), keys_wp.offsets.numpy()), name
+        for ring_array, key_array in (
+            (rings_wp.columns, keys_wp.columns),
+            (rings_wp.values, keys_wp.values),
+        ):
+            ring_np, key_np = ring_array.numpy()[:n_entries], key_array.numpy()[:n_entries]
+            assert np.array_equal(ring_np, key_np, equal_nan=ring_np.dtype.kind == "f"), name
+
+
+@pytest.mark.parametrize("scrambled", [False, True])
+def test_the_directed_umbrella_of_a_scrambled_mesh_keeps_the_keys(
+    scrambled: bool, device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Not a library comparison: which build a mesh past the cache takes is no other library's.
+
+    A mesh whose faces come in no vertex order goes back to the keys, one in order does not, and
+    the matrix is the same. The cache bound is forced low, at a size with faces enough to sample.
+    """
+    vertices_wp, faces_wp = od.creation.grid(count=(300, 300), device=device)
+    if scrambled:
+        rng = np.random.default_rng(31)
+        order_np = rng.permutation(vertices_wp.size).astype(np.int32)
+        faces_np = order_np[faces_wp.numpy().reshape(-1, 3)][rng.permutation(faces_wp.size // 3)]
+        vertices_np = np.empty((vertices_wp.size, 3), np.float32)
+        vertices_np[order_np] = vertices_wp.numpy()
+        vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    keyed = od.laplacian.laplacian(
+        vertices_wp,
+        faces_wp,
+        pattern=od.laplacian.mesh_operator_pattern(
+            faces_wp, vertices_wp.size, operator="laplacian_directed"
+        ),
+    )
+    launched: list[str] = []
+    launch = _launch.launch
+
+    def recording(kernel: wp.Kernel, *args: Any, **kwargs: Any) -> Any:
+        launched.append(kernel.key)
+        return launch(kernel, *args, **kwargs)
+
+    monkeypatch.setattr(_launch, "launch", recording)
+    monkeypatch.setattr(od.laplacian, "_CORNER_RINGS_FROM_FACES", 0)
+    monkeypatch.setattr(od.laplacian, "_RINGS_IN_CACHE", 0)
+    result_wp = od.laplacian.laplacian(vertices_wp, faces_wp)
+    by_rings = any(key.startswith("ring_umbrella_rows") for key in launched)
+    assert by_rings == (wp.get_device(device).is_cuda and not scrambled)
+    n_entries = result_wp.nnz_sync()
+    assert n_entries == keyed.nnz_sync()
+    assert np.array_equal(result_wp.columns.numpy()[:n_entries], keyed.columns.numpy()[:n_entries])
+    assert np.array_equal(result_wp.values.numpy()[:n_entries], keyed.values.numpy()[:n_entries])
 
 
 @pytest.mark.parametrize("shape", ["sphere", "hub"])

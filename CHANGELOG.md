@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `laplacian.cotmatrix`, `laplacian.laplacian`, `laplacian.graph_laplacian` and
+  `laplacian.face_weighted_laplacian`, given no `pattern`, take 0.3 to 0.85 of the time on a CUDA device
+  from 65 000 faces on, in about half the memory. They give the same matrices, and make one small host
+  readback, so a build of that size can no longer be recorded into a graph.
 - `graph.edges_to_neighbor_lists(sort_rows=True)`, and the default form under `ordito.config`'s
   determinism, take 0.65 to 0.75 of the time on a CUDA device for large graphs.
 - `graph.edges_to_csr`, `array.index_sparse` without `data`, `array.csr_transpose` and
