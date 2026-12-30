@@ -4478,8 +4478,8 @@ def test_straighten_boundary_restores_the_grid(device: str) -> None:
     The ``return_count`` keyword's two return shapes are checked on the same call: the default is
     the bare face buffer, so this drops into a chain like the other face-returning repairs, and
     both shapes must describe the same answer, which a shape-only check would not see. The face
-    sets are compared unordered: ``emit_straighten_faces`` appends through an atomic cursor, so the
-    order of the new triangles differs run to run and is not part of the contract.
+    sets are compared unordered: the order of the new triangles is the deterministic setting's to
+    fix, and its own test's to check.
     """
     ragged_vertices_wp, ragged_faces_wp, grid_faces_wp = _ragged_grid(device)
     loops_before = od.boundary.boundary_loops(ragged_vertices_wp, ragged_faces_wp)
@@ -4514,6 +4514,46 @@ def test_straighten_boundary_restores_the_grid(device: str) -> None:
     )
     assert rejected == 0
     assert np.array_equal(rejected_wp.numpy(), ragged_faces_wp.numpy())
+
+
+def test_straighten_boundary_repeats_when_deterministic(device: str) -> None:
+    """
+    Ordito against ordito: under the deterministic setting the answer is the CPU device's.
+
+    The CPU device adds each pass's triangles in halfedge order, whatever the setting. Every corner
+    of a round hole in a flat sheet is a notch, so the second and third passes choose between
+    notches at triangles the pass before added, by their index: on CUDA rows taken in arrival order
+    gave another order after one pass and another *set* of triangles after two, in every call.
+    """
+    n = 128
+    angle_np = 2.0 * np.pi * np.arange(n) / n
+    circle_np = np.stack([np.cos(angle_np), np.sin(angle_np), np.zeros(n)], axis=1)
+    inner_np = np.arange(n)
+    after_np = (inner_np + 1) % n
+    faces_np = np.concatenate(
+        [
+            np.stack([inner_np, inner_np + n, after_np + n], axis=1),
+            np.stack([inner_np, after_np + n, after_np], axis=1),
+        ]
+    ).astype(np.int32)
+    # Shuffled, or the lowest index alone wins along the whole rim and a pass closes one notch.
+    faces_np = faces_np[np.random.default_rng(0).permutation(2 * n)]
+    answers: list[np.ndarray] = []
+    for where in ("cpu", device):
+        vertices_wp, faces_wp = numpy_to_warp(
+            np.concatenate([0.5 * circle_np, circle_np]), faces_np, where
+        )
+        straightened_wp, added = od.repair.straighten_boundary(
+            vertices_wp,
+            faces_wp,
+            min_normal_dot=0.0,
+            max_aspect_ratio=1e9,
+            iterations=3,
+            return_count=True,
+        )
+        assert added > 80
+        answers.append(straightened_wp.numpy())
+    assert np.array_equal(answers[1], answers[0])
 
 
 def test_straighten_boundary_closes_an_independent_set(device: str) -> None:

@@ -1977,6 +1977,43 @@ def collect_rim_links_and_candidates(
     )
 
 
+@wp.func
+def closes_notch(
+    rim_next: wp.array[wp.int32],
+    rim_prev: wp.array[wp.int32],
+    candidate: wp.array[wp.bool],
+    h: wp.int32,
+) -> wp.bool:
+    # Whether this pass closes the notch ``h`` enters: only where neither rim neighbour with a lower
+    # index also qualifies -- two adjacent notches share a rim edge, so filling both in one pass
+    # would attach two faces to it. Lowest halfedge index wins, which makes the choice
+    # deterministic.
+    #
+    # ``rim_next[h]`` is read unguarded because ``candidate[h]`` is set only where it is a real
+    # halfedge; ``rim_prev[h]`` is guarded because a fan that failed to close leaves it unwritten.
+    if not candidate[h]:
+        return False
+    outgoing = rim_next[h]
+    incoming = rim_prev[h]
+    if candidate[outgoing] and outgoing < h:
+        return False
+    return not (incoming >= 0 and candidate[incoming] and incoming < h)
+
+
+@wp.func
+def write_notch_face(
+    faces: wp.array[wp.int32],
+    rim_next: wp.array[wp.int32],
+    h: wp.int32,
+    slot: wp.int32,
+    new_faces: wp.array2d[wp.int32],
+) -> None:
+    # The triangle closing the notch ``h`` enters, wound as ``rim_notch_closable`` says.
+    new_faces[slot, 0] = halfedge_destination(faces, rim_next[h])
+    new_faces[slot, 1] = halfedge_destination(faces, h)
+    new_faces[slot, 2] = faces[h]
+
+
 @wp.kernel
 def emit_straighten_faces(
     faces: wp.array[wp.int32],
@@ -1986,25 +2023,44 @@ def emit_straighten_faces(
     cursor: wp.array[wp.int32],
     out_new_faces: wp.array2d[wp.int32],
 ) -> None:
-    # One new face per accepted notch, and only where neither rim neighbour with a lower index also
-    # qualifies -- two adjacent notches share a rim edge, so filling both in one pass would attach
-    # two faces to it. Lowest halfedge index wins, which makes the choice deterministic.
-    #
-    # ``rim_next[h]`` is read unguarded because ``candidate[h]`` is set only where it is a real
-    # halfedge; ``rim_prev[h]`` is guarded because a fan that failed to close leaves it unwritten.
+    # One new face per notch this pass closes, in arrival order. A later pass decides between two
+    # notches by index, so that order can change which ones it closes too;
+    # ``emit_ranked_straighten_faces`` is the deterministic setting's.
     h = wp.int32(wp.tid())
-    if not candidate[h]:
-        return
-    outgoing = rim_next[h]
-    incoming = rim_prev[h]
-    if candidate[outgoing] and outgoing < h:
-        return
-    if incoming >= 0 and candidate[incoming] and incoming < h:
-        return
-    slot = wp.atomic_add(cursor, 0, 1)
-    out_new_faces[slot, 0] = halfedge_destination(faces, outgoing)
-    out_new_faces[slot, 1] = halfedge_destination(faces, h)
-    out_new_faces[slot, 2] = faces[h]
+    if closes_notch(rim_next, rim_prev, candidate, h):
+        write_notch_face(faces, rim_next, h, wp.atomic_add(cursor, 0, 1), out_new_faces)
+
+
+@wp.kernel
+def flag_closed_notches(
+    rim_next: wp.array[wp.int32],
+    rim_prev: wp.array[wp.int32],
+    candidate: wp.array[wp.bool],
+    cursor: wp.array[wp.int32],
+    out_flags: wp.array[wp.int32],
+) -> None:
+    # One for each notch this pass closes, zero for the rest, and their count in ``cursor``: scanned
+    # in place, the row ``emit_ranked_straighten_faces`` writes.
+    h = wp.int32(wp.tid())
+    closes = wp.where(closes_notch(rim_next, rim_prev, candidate, h), 1, 0)
+    out_flags[h] = closes
+    if closes != 0:
+        wp.atomic_add(cursor, 0, 1)
+
+
+@wp.kernel
+def emit_ranked_straighten_faces(
+    faces: wp.array[wp.int32],
+    rim_next: wp.array[wp.int32],
+    ranks: wp.array[wp.int32],
+    out_new_faces: wp.array2d[wp.int32],
+) -> None:
+    # ``emit_straighten_faces`` in halfedge order, from the inclusive scan ``ranks`` of
+    # ``flag_closed_notches``.
+    h = wp.int32(wp.tid())
+    slot, closes = scanned_count(ranks, h)
+    if closes != 0:
+        write_notch_face(faces, rim_next, h, slot, out_new_faces)
 
 
 @wp.kernel

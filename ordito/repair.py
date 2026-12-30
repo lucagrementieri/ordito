@@ -3155,6 +3155,10 @@ def straighten_boundary(
     lowest index wins, deterministically -- and ``iterations`` passes go round again on what is
     left. A pass that closes nothing ends the loop early.
 
+    Under [`is_deterministic`][ordito.config.is_deterministic] each pass adds its triangles in the
+    order of the rim edges entering the notches. With it off they come in any order on a CUDA
+    device, and a later pass, which decides by index, may then close other notches.
+
     Edge-manifoldness is not enough to make the rim a set of simple loops: at a *bowtie* rim
     vertex two loops are pinched at one point, so that vertex has two outgoing boundary halfedges
     and no single successor. The rim is therefore followed by halfedge rather than by vertex, which
@@ -3277,19 +3281,30 @@ def straighten_boundary(
         # One notch per boundary halfedge at most, and a pinched rim can carry more of those than
         # the mesh has vertices, so the bound is the halfedge count.
         new_faces = _launch.empty(3 * n_halfedges, dtype=wp.int32, device=device)
-        _launch.launch(
-            kernel_repair.emit_straighten_faces,
-            dim=n_halfedges,
-            inputs=[
-                faces,
-                rim_next,
-                rim_prev,
-                candidate,
-                cursor,
-                new_faces.reshape((n_halfedges, 3)),
-            ],
-            device=device,
-        )
+        new_rows = new_faces.reshape((n_halfedges, 3))
+        if is_deterministic():
+            # In the order of the halfedges entering the notches, not of arrival.
+            ranks = _launch.empty(n_halfedges, dtype=wp.int32, device=device)
+            _launch.launch(
+                kernel_repair.flag_closed_notches,
+                dim=n_halfedges,
+                inputs=[rim_next, rim_prev, candidate, cursor, ranks],
+                device=device,
+            )
+            _launch.array_scan(ranks, ranks, inclusive=True)
+            _launch.launch(
+                kernel_repair.emit_ranked_straighten_faces,
+                dim=n_halfedges,
+                inputs=[faces, rim_next, ranks, new_rows],
+                device=device,
+            )
+        else:
+            _launch.launch(
+                kernel_repair.emit_straighten_faces,
+                dim=n_halfedges,
+                inputs=[faces, rim_next, rim_prev, candidate, cursor, new_rows],
+                device=device,
+            )
         # One readback per pass, and it is the loop's own stopping test: how many notches the pass
         # actually closed is a device-side fact and a Python loop cannot branch on it otherwise.
         n_added, *defects = read_values(cursor_and_defects, 0, 3)

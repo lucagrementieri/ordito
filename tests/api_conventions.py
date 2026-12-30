@@ -1026,6 +1026,7 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("repair", "emit_degree3_replacement"): frozenset({"cursor"}),
     ("repair", "emit_ranked_degree3_replacement"): frozenset({"cursor"}),
     ("repair", "emit_straighten_faces"): frozenset({"cursor"}),
+    ("repair", "flag_closed_notches"): frozenset({"cursor"}),
     # ``offsets`` is in place: each cell's start, moved to its end as its queries take their slots.
     ("algorithms.ray_winding", "fill_ray_cells"): frozenset({"offsets"}),
     # ``units`` accumulates in place, unless one thread has a query's whole sum.
