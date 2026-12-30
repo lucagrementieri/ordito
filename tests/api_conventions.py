@@ -1034,8 +1034,15 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("algorithms.ray_winding", "fill_ray_cells"): frozenset({"offsets"}),
     # ``units`` accumulates in place, unless one thread has a query's whole sum.
     ("algorithms.ray_winding", "sum_open_strips"): frozenset({"units"}),
+    # ``words`` holds a bit a node, rewritten in place from face flips to parities to votes.
+    ("algorithms.lattice_parity", "flip_lattice_votes"): frozenset({"words"}),
+    ("algorithms.lattice_parity", "sum_columns"): frozenset({"words"}),
     # The rays that disagree gather in ``flips``, unless one thread has a point's whole vote.
     ("algorithms.ray_winding", "flip_votes"): frozenset({"flips"}),
+    # ``entries`` is a running count its own threads stop at.
+    ("algorithms.ray_winding", "count_edge_bins"): frozenset({"entries"}),
+    # ``cursor`` counts a bin's edges yet to come down to 0.
+    ("algorithms.ray_winding", "fill_edge_bins"): frozenset({"cursor"}),
     ("grouping", "hash_insert"): frozenset({"slot_counts"}),
     # The deterministic orientation's Boruvka rounds (``face_flip_mask``, ``face_orientation_bits``)
     # carry their forest across launches: ``parents`` is the component forest each round hooks and

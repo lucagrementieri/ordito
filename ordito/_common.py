@@ -2152,8 +2152,6 @@ def vote_tree(mesh: wp.Mesh, n_points: int) -> wp.array[wp.vec4] | None:
 _RAY_GRID_MIN_CELLS = 8
 _RAY_GRID_MAX_CELLS = 1 << 11
 _RAY_SLICE_THREADS = 1 << 17
-# Listed edges a thread of ``inside_by_crossings`` takes, at least.
-_RAY_EDGES_PER_SLICE = 64
 
 # When ``inside_by_crossings`` answers a parity vote. Crossings / rays through the tree of a held
 # mesh, RTX 5090, 2026-12-30, near the surface and in the box: closed meshes at 100, 10 000 and 1 M
@@ -2167,13 +2165,17 @@ _CROSSINGS_MIN_PAIRS_CUDA = 1 << 26
 _CROSSINGS_FACES_PER_POINT_CUDA = 1 << 12
 _CROSSINGS_MIN_POINTS_CPU = 1 << 8
 _CROSSINGS_FACES_PER_POINT_CPU = 1 << 6
-# Listed edges, and those times the points, past which the open edges between the rays cost more
-# than the vote: 0.33x at 1 M points with 629 edges listed (``bunny``) and 1.6-2.4x with 1 578
-# (``saddle_graded``), which is level at 10 000. One CPU thread tests them all in turn, 15x the
-# vote with those 1 578 before ``beside_cone`` was there to reject most, so its limit is a guess.
-_CROSSINGS_MAX_EDGES_CUDA = 1 << 10
-_CROSSINGS_MAX_EDGES_CPU = 1 << 7
-_CROSSINGS_EDGE_PAIRS_CUDA = 1 << 28
+# The open edges a point reads, on average, past which they cost more than the vote. Crossings /
+# vote at 10 000, 100 000 and 1 M points, RTX 5090, 2026-12-31: 0.93, 0.58 and 0.33x with 26 a
+# point (``bunny`` with 200 holes), 0.34, 0.26 and 0.20x with 20 (``dragon``, 500), 0.93, 0.45 and
+# 0.25x with 48 (``lucy``, 3 000), but 0.88, 1.15 and 1.5x with 115 (``bunny``, 1 000). One CPU
+# thread, 20 000 points: 0.37x with 26 and 0.92-0.99x with 112-115.
+_CROSSINGS_MAX_CANDIDATES_CUDA = 1 << 6
+_CROSSINGS_MAX_CANDIDATES_CPU = 1 << 6
+# The bins across each of the vote's rays: about one a listed edge. ``1 << 14`` at most filled
+# more lists than it shortened, and ``1 << 10`` took 1.6x at 1 M points.
+_EDGE_BINS_MIN = 1 << 6
+_EDGE_BINS_MAX = 1 << 12
 
 
 class RayCrossings(NamedTuple):
@@ -2251,9 +2253,13 @@ def ray_crossings(
     )
     # One thread runs the CPU device's launch whatever its shape, so no face is too wide for it.
     wide_cells = kernel_ray_winding.WIDE_FACE_CELLS if device.is_cuda else INT32_MAX
+    # A mesh of few faces leaves the device short of threads, and each face many queries.
+    slices = 1
+    if device.is_cuda:
+        slices = max(1, min(32, _RAY_SLICE_THREADS // n_faces))
     _launch.launch(
         kernel_ray_winding.cross_faces,
-        dim=n_faces,
+        dim=(n_faces, slices),
         inputs=[
             vertices,
             faces,
@@ -2262,6 +2268,7 @@ def ray_crossings(
             offsets,
             queries,
             wp.int32(wide_cells),
+            wp.int32(slices),
             hashes,
             units,
             counts,
@@ -2305,6 +2312,8 @@ def inside_by_crossings(
     points: wp.array[wp.vec3],
     n_sample: int,
     perturbation_scale: float,
+    *,
+    within_box: bool,
 ) -> wp.array[wp.bool] | None:
     """
     ``(m,)`` flags of the parity vote (``kernels/proximity.inside_parity_vote``), with no tree.
@@ -2313,7 +2322,8 @@ def inside_by_crossings(
     position, has an even number of faces, every ray of the vote agrees with it; on any other, a
     voting ray differs from it by the open edges between the two.
 
-    ``None`` where casting the rays is the shorter: few points, or many open edges.
+    ``within_box`` answers ``False`` outside the mesh's box, where a ray may still meet the inside
+    of an open mesh. ``None`` where casting the rays is the shorter: few points, or many open edges.
     """
     device = wp.get_device(points.device)
     m = points.size
@@ -2330,67 +2340,195 @@ def inside_by_crossings(
     from ordito.kernels.algorithms import ray_winding as kernel_ray_winding
 
     units, boxes, edges = ray_crossings(vertices, faces, points)
-    many = _CROSSINGS_MAX_EDGES_CPU
-    if device.is_cuda:
-        many = max(_CROSSINGS_MAX_EDGES_CUDA, _CROSSINGS_EDGE_PAIRS_CUDA // m)
-    if edges.size > many:
+    bins, few_enough = _open_edge_bins(vertices, edges, n_sample, perturbation_scale, boxes=boxes)
+    if not few_enough:
         return None
     out_inside = _launch.empty(m, dtype=wp.bool, device=device)
     slices = 0
     flips = None
-    if edges.size > 0:
-        table = _launch.zeros(1 << (4 * edges.size).bit_length(), dtype=wp.int64, device=device)
-        open_count = _launch.zeros(1, dtype=wp.int32, device=device)
-        start, end = _launch.carve(wp.vec3, [edges.size, edges.size], device)
-        _launch.launch(
-            kernel_ray_winding.pair_open_edges,
-            dim=edges.size,
-            inputs=[vertices, edges, table],
-            device=device,
-        )
-        _launch.launch(
-            kernel_ray_winding.keep_open_edges,
-            dim=edges.size,
-            inputs=[vertices, edges, table, open_count, start, end],
-            device=device,
-        )
-        directions = _launch.empty(n_sample, dtype=wp.vec3, device=device)
-        _launch.launch(
-            kernel_ray_winding.vote_directions,
-            dim=n_sample,
-            inputs=[wp.float32(perturbation_scale), directions],
-            device=device,
-        )
+    if bins is not None:
         slices = 1
-        if device.is_cuda:
-            slices = max(1, min(edges.size // _RAY_EDGES_PER_SLICE, _RAY_SLICE_THREADS // m))
+        if device.is_cuda and m * n_sample <= _RAY_SLICE_THREADS:
+            slices = n_sample
         if slices > 1:
             flips = _launch.zeros(m, dtype=wp.uint32, device=device)
         _launch.launch(
             kernel_ray_winding.flip_votes,
             dim=(m, slices),
-            inputs=[
-                start,
-                end,
-                open_count,
-                wp.int32(slices),
-                points,
-                boxes,
-                directions,
-                units,
-                flips,
-                out_inside,
-            ],
+            inputs=[bins, wp.int32(slices), points, boxes, within_box, units, flips, out_inside],
             device=device,
         )
     if slices != 1:
         _launch.launch(
             kernel_ray_winding.count_votes,
             dim=m,
-            inputs=[units, flips, wp.int32(n_sample), points, boxes, out_inside],
+            inputs=[units, flips, wp.int32(n_sample), points, boxes, within_box, out_inside],
             device=device,
         )
     return out_inside
+
+
+def _open_edge_bins(
+    vertices: wp.array[wp.vec3],
+    edges: wp.array[wp.vec2i],
+    n_sample: int,
+    perturbation_scale: float,
+    *,
+    boxes: wp.array[wp.float32] | None = None,
+    bounds: tuple[wp.vec3, wp.vec3] = (wp.vec3(), wp.vec3()),
+) -> tuple[object | None, bool]:
+    """
+    ``(bins, few_enough)``: the open edges among ``edges``, for ``flips_between_rays``.
+
+    An edge is open where an odd number of faces share it, by position. ``bins`` is the
+    ``kernels/algorithms/ray_winding.EdgeBins`` of a parity vote's rays, over ``ray_crossings``'
+    ``boxes`` or else ``bounds``, and ``None`` where no edge is open. ``few_enough`` is ``False``
+    where a point would read so many of them that casting its rays is the shorter.
+    """
+    from ordito.kernels.algorithms import ray_winding as kernel_ray_winding
+
+    device = wp.get_device(vertices.device)
+    n_listed = edges.size
+    if n_listed == 0:
+        return None, True
+    n_bins = min(max(1 << n_listed.bit_length(), _EDGE_BINS_MIN), _EDGE_BINS_MAX)
+    n_slots = n_sample * n_bins
+    table = _launch.zeros(1 << (4 * n_listed).bit_length(), dtype=wp.int64, device=device)
+    count, entries, cursor = _launch.carve(wp.int32, (1, 1, n_slots + 1), device, zeroed=True)
+    many = _CROSSINGS_MAX_CANDIDATES_CUDA if device.is_cuda else _CROSSINGS_MAX_CANDIDATES_CPU
+    limit = many * n_bins
+    start, end, directions = _launch.carve(wp.vec3, (n_listed, n_listed, n_sample), device)
+    ranges = _launch.empty(n_sample, dtype=wp.vec2, device=device)
+    _launch.launch(
+        kernel_ray_winding.pair_open_edges,
+        dim=n_listed,
+        inputs=[vertices, edges, table],
+        device=device,
+    )
+    _launch.launch(
+        kernel_ray_winding.keep_open_edges,
+        dim=n_listed,
+        inputs=[vertices, edges, table, count, start, end],
+        device=device,
+    )
+    _launch.launch(
+        kernel_ray_winding.range_edge_bins,
+        dim=n_sample,
+        inputs=[wp.float32(perturbation_scale), boxes, *bounds, wp.int32(n_bins)],
+        outputs=[directions, ranges],
+        device=device,
+    )
+    _launch.launch(
+        kernel_ray_winding.count_edge_bins,
+        dim=(n_listed, n_sample),
+        inputs=[start, end, count, directions, ranges, wp.int32(n_bins), wp.int32(limit), entries],
+        outputs=[cursor],
+        device=device,
+    )
+    offsets = _launch.empty(n_slots + 1, dtype=wp.int32, device=device)
+    _launch.array_scan(cursor, out_array=offsets, inclusive=False)
+    # The entries size the lists, and say whether they are worth reading.
+    n_entries = int(read_scalar(offsets))
+    if n_entries == 0:
+        return None, True
+    if n_entries > limit:
+        return None, False
+    bins = kernel_ray_winding.EdgeBins()
+    bins.ranges = ranges
+    bins.offsets = offsets
+    bins.edges = _launch.empty(n_entries, dtype=wp.int32, device=device)
+    bins.start = start
+    bins.end = end
+    bins.directions = directions
+    bins.n = n_bins
+    _launch.launch(
+        kernel_ray_winding.fill_edge_bins,
+        dim=(n_listed, n_sample),
+        inputs=[bins, count, cursor, bins.edges],
+        device=device,
+    )
+    return bins, True
+
+
+# ``lattice_inside``: the threads that share a face's rows of columns.
+_LATTICE_FACE_THREADS = 1 << 17
+# From where it answers. ``signed_distance_grid`` with it / with a vote a node, RTX 5090,
+# 2026-12-31: at ~50 000 nodes ``sphere_small`` 0.73, ``bunny`` 0.89, ``dragon`` 0.89, ``lucy`` 1.0;
+# at 256 cells across 0.89, 0.83, 0.81 and 0.94x; at under 8 000 nodes 1.0, 1.29 and 1.13x. On the
+# CPU 0.84x with a node for 5 faces, 0.98-1.04x for 7-20 and 1.3-1.5x for more.
+_LATTICE_CROSSINGS_MIN_NODES_CUDA = 1 << 15
+_LATTICE_CROSSINGS_FACES_PER_NODE_CPU = 1 << 3
+
+
+def lattice_inside(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    shape: tuple[int, int, int],
+    bounds: tuple[wp.vec3, wp.vec3],
+) -> odt.ArrayNd | None:
+    """
+    Return the parity vote at every node of a lattice, 32 nodes of its last axis a word.
+
+    One pass over the faces (``kernels/algorithms/lattice_parity``). ``None`` where a vote a node is
+    the shorter: few nodes for the faces, or many open edges.
+    """
+    from ordito.kernels import proximity as kernel_proximity
+    from ordito.kernels.algorithms import lattice_parity as kernel_lattice_parity
+    from ordito.kernels.algorithms import ray_winding as kernel_ray_winding
+
+    device = wp.get_device(vertices.device)
+    n_faces = faces.size // 3
+    few = n_faces // _LATTICE_CROSSINGS_FACES_PER_NODE_CPU
+    if device.is_cuda:
+        few = _LATTICE_CROSSINGS_MIN_NODES_CUDA
+    if shape[0] * shape[1] * shape[2] < few:
+        return None
+    lower, step = kernel_array.lattice_lower_and_step(shape, bounds)
+    words = _launch.zeros((shape[0], shape[1], -(-shape[2] // 32)), dtype=wp.uint32, device=device)
+    hashes = _launch.zeros(vertices.size, dtype=wp.int64, device=device)
+    counts = _launch.zeros(2, dtype=wp.int32, device=device)
+    edges = _launch.empty(
+        min(3 * n_faces, kernel_ray_winding.OPEN_EDGES_FIRST), dtype=wp.vec2i, device=device
+    )
+    slices = 1
+    if device.is_cuda:
+        slices = max(1, min(32, _LATTICE_FACE_THREADS // n_faces))
+    _launch.launch(
+        kernel_lattice_parity.flip_columns,
+        dim=(n_faces, slices),
+        inputs=[vertices, faces, lower, step, wp.vec3i(*shape), wp.int32(slices), hashes, words],
+        device=device,
+    )
+    _launch.launch(
+        kernel_ray_winding.list_open_edges,
+        dim=n_faces,
+        inputs=[faces, hashes, counts, edges],
+        device=device,
+    )
+    _launch.launch(kernel_lattice_parity.sum_columns, dim=shape[:2], inputs=[words], device=device)
+    # Whether any edge is open decides whether the slanted rays are asked at all.
+    n_edges = int(read_scalar(counts, index=0))
+    if n_edges > edges.size:
+        return None
+    if n_edges == 0:
+        return words
+    bins, few_enough = _open_edge_bins(
+        vertices,
+        _launch.view(edges, 0, n_edges),
+        int(kernel_proximity.PARITY_SAMPLES),
+        float(kernel_proximity.PARITY_PERTURBATION),
+        bounds=bounds,
+    )
+    if not few_enough:
+        return None
+    if bins is not None:
+        _launch.launch(
+            kernel_lattice_parity.flip_lattice_votes,
+            dim=shape,
+            inputs=[bins, lower, step, words],
+            device=device,
+        )
+    return words
 
 
 def pack_tree(mesh: wp.Mesh, *, padded: bool) -> wp.array[wp.vec4]:
@@ -2670,9 +2808,7 @@ def mesh_lattice_signed_distance(
         return odt.as_array3d(field.reshape(shape), wp.float32)
     if sign_mode == "parity":
         mesh, tree = searched_mesh(vertices, faces, None, n_nodes)
-        return _lattice_signed_distance(
-            (mesh, tree), faces.size // 3, shape, bounds, sign_mode, device
-        )
+        return _lattice_signed_distance((mesh, tree), (vertices, faces), shape, bounds, sign_mode)
     # The mesh aliases the caller's buffers and is dropped here, so it needs no copy.
     mesh = wp.Mesh(points=vertices, indices=faces, support_winding_number=sign_mode == "winding")
     return lattice_signed_distance(mesh, shape, bounds, sign_mode)
@@ -2730,25 +2866,29 @@ def lattice_signed_distance(
     [`grid_points`][ordito.voxels.grid_points] stores, at its default sampling parameters.
     """
     tree = None if sign_mode == "winding" else point_tree(mesh, shape[0] * shape[1] * shape[2])
-    n_faces = mesh.indices.size // 3
-    return _lattice_signed_distance((mesh, tree), n_faces, shape, bounds, sign_mode, mesh.device)
+    surface = (mesh.points, mesh.indices)
+    return _lattice_signed_distance((mesh, tree), surface, shape, bounds, sign_mode)
 
 
 def _lattice_signed_distance(
     searched: tuple[wp.Mesh | None, wp.array[wp.vec4] | None],
-    n_faces: int,
+    surface: tuple[wp.array[wp.vec3], wp.array[wp.int32]],
     shape: tuple[int, int, int],
     bounds: tuple[wp.vec3, wp.vec3],
     sign_mode: str,
-    device: wp.DeviceLike,
 ) -> odt.Array3dFloat32:
     """``lattice_signed_distance`` of ``searched_mesh``'s pair, which winding needs the mesh of."""
     # Imported on first use, so importing ``_common`` builds no proximity kernels.
     from ordito.kernels import proximity as kernel_proximity
 
     mesh, tree = searched
+    vertices, faces = surface
+    device, n_faces = vertices.device, faces.size // 3
     n_nodes = shape[0] * shape[1] * shape[2]
     lower, step = kernel_array.lattice_lower_and_step(shape, bounds)
+    inside = None
+    if sign_mode == "parity":
+        inside = lattice_inside(vertices, faces, shape, bounds)
     seed_shape = (0, 0, 0)
     if (
         wp.get_device(device).is_cuda
@@ -2774,7 +2914,7 @@ def _lattice_signed_distance(
     _launch.launch(
         kernel_proximity.signed_distance_lattice_kernel(sign_mode),
         dim=kernel_array.lattice_brick_dims(shape, lanes),
-        inputs=[mesh_id(mesh), tree, lower, step, seeds, wp.int32(lanes), field],
+        inputs=[mesh_id(mesh), tree, lower, step, seeds, wp.int32(lanes), inside, field],
         device=device,
     )
     return field

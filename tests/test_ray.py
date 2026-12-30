@@ -865,7 +865,7 @@ def test_contains_points_over_the_vote_tree_matches_warps_rays(
     )
     queries_wp = points_to_warp(queries_np, mesh_wp.device)
     answers: list[np.ndarray] = []
-    monkeypatch.setattr(od.ray, "inside_by_crossings", lambda *_: None)
+    monkeypatch.setattr(od.ray, "inside_by_crossings", lambda *_, **_kw: None)
     for tree in (None, pack_tree(mesh_wp, padded=False)):
         monkeypatch.setattr(od.ray, "vote_tree", lambda *_, used=tree: used)
         inside = od.ray.contains_points(mesh_wp, queries_wp, n_sample=n_sample)
@@ -920,11 +920,11 @@ def test_contains_points_by_crossings_matches_the_rays(
     vertices, faces = mesh_wp.points, mesh_wp.indices
     _, distance, _ = od.proximity.closest_point_on_mesh(vertices, faces, queries_wp)
     clear = ~(distance.numpy() < 1e-6 * extent.max())
-    monkeypatch.setattr("ordito._common._CROSSINGS_MAX_EDGES_CPU", 1 << 20)
+    monkeypatch.setattr("ordito._common._CROSSINGS_MAX_CANDIDATES_CPU", 1 << 16)
     monkeypatch.setattr("ordito._common._CROSSINGS_MIN_PAIRS_CUDA", 0)
-    inside = inside_by_crossings(vertices, faces, queries_wp, n_sample, 0.1)
+    inside = inside_by_crossings(vertices, faces, queries_wp, n_sample, 0.1, within_box=True)
     assert inside is not None
-    monkeypatch.setattr(od.ray, "inside_by_crossings", lambda *_: None)
+    monkeypatch.setattr(od.ray, "inside_by_crossings", lambda *_, **_kw: None)
     rays_np = od.ray.contains_points(mesh_wp, queries_wp, n_sample=n_sample).numpy()
     assert np.array_equal(inside.numpy()[clear], rays_np[clear])
     assert 0.02 < rays_np[clear].mean() < 0.98

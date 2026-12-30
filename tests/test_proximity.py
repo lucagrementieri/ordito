@@ -2671,6 +2671,86 @@ def test_signed_distance_grid_equals_sampled_lattice(
     assert field_np.min() < 0.0 < field_np.max()
 
 
+@pytest.mark.parametrize("box", ["padded", "on the vertices", "inside", "one column"])
+@pytest.mark.parametrize(
+    "mesh_name",
+    [
+        "sphere_irregular_hollow",
+        "torus_irregular_holes",
+        "saddle_graded",
+        "mobius",
+        "soup",
+        "octahedron",
+    ],
+)
+def test_lattice_inside_matches_the_rays(
+    request: pytest.FixtureRequest,
+    device: str,
+    mesh_name: str,
+    box: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Ordito against ordito: the parity vote read down a lattice's columns is each node's own.
+
+    ``lattice_inside`` flips a bit a face and column and sums the columns; the reference is the
+    points' vote, cast through the tree a ray at a time, off the surface, where that vote is
+    defined. The lattice spans several words a column. ``on the vertices`` puts its planes through
+    vertices and its last nodes on the mesh's box, so columns run through edges and corners, and
+    ``inside`` leaves faces past every side of the box. The octahedron's slanted faces pass within
+    an ulp of hundreds of nodes, and its closed form decides each of them but those exactly on a
+    face. The library comparisons of ``signed_distance_grid`` carry the oracles.
+    """
+    if mesh_name == "octahedron":
+        solid_tm = tm.convex.convex_hull(0.7 * np.concatenate([np.eye(3), -np.eye(3)]))
+        vertices_np, faces_np = np.asarray(solid_tm.vertices, np.float32), solid_tm.faces
+    else:
+        fixture = "torus_irregular" if mesh_name == "soup" else mesh_name
+        mesh_wp = request.getfixturevalue(fixture)[1]
+        vertices_np, faces_np = mesh_wp.points.numpy(), mesh_wp.indices.numpy()
+        if mesh_name == "soup":
+            vertices_np = vertices_np[faces_np]
+            faces_np = np.arange(faces_np.shape[0], dtype=np.int32)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np.reshape(-1, 3), device)
+    low, high = vertices_np.min(axis=0), vertices_np.max(axis=0)
+    extent = high - low
+    shape = (25, 25, 73)
+    if box == "padded":
+        low, high = low - 0.1 * extent, high + 0.1 * extent
+    elif box == "inside":
+        low, high = low + 0.2 * extent, low + 0.7 * extent
+    elif box == "one column":
+        # Through the middle vertex along the longest column.
+        middle = vertices_np[np.argsort(vertices_np[:, 2])[len(vertices_np) // 2]]
+        shape = (1, 1, 73)
+        low, high = np.array([*middle[:2], low[2]]), np.array([*middle[:2], high[2]])
+    bounds = (wp.vec3(*low.tolist()), wp.vec3(*high.tolist()))
+    monkeypatch.setattr(_common, "_CROSSINGS_MAX_CANDIDATES_CPU", 1 << 16)
+    monkeypatch.setattr(_common, "_LATTICE_CROSSINGS_MIN_NODES_CUDA", 0)
+    monkeypatch.setattr(_common, "_LATTICE_CROSSINGS_FACES_PER_NODE_CPU", 1 << 30)
+    words = _common.lattice_inside(vertices_wp, faces_wp, shape, bounds)
+    assert words is not None
+    bits_np = (words.numpy()[..., None] >> np.arange(32, dtype=np.uint32)) & 1
+    inside_np = bits_np.reshape(*shape[:2], -1)[..., : shape[2]].astype(bool)
+
+    nodes_wp = od.voxels.grid_points(shape, bounds=bounds, device=device)
+    monkeypatch.setattr(od.proximity, "inside_by_crossings", lambda *_, **_kw: None)
+    distances_np = od.proximity.signed_distance_on_mesh(
+        vertices_wp, faces_wp, nodes_wp, sign_mode="parity"
+    ).numpy()
+    clear_np = np.abs(distances_np) > 1e-5 * extent.max()
+    assert np.array_equal(inside_np.ravel()[clear_np], distances_np[clear_np] < 0.0)
+    if mesh_name == "octahedron":
+        # How far past the surface, exactly but for the last bit of a ``float64`` sum.
+        past_np = np.abs(nodes_wp.numpy().astype(np.float64)).sum(axis=1) - float(np.float32(0.7))
+        off_np = past_np != 0.0
+        assert np.array_equal(inside_np.ravel()[off_np], past_np[off_np] < 0.0)
+        if box == "on the vertices":
+            assert np.count_nonzero(np.abs(past_np[off_np]) < 1e-6) > 200
+    if box != "one column":
+        assert 0.0 < inside_np.mean() < 1.0
+
+
 def _force_winding_rays(monkeypatch: pytest.MonkeyPatch, *, enabled: bool) -> None:
     """Move ``winding_number``'s size gate so every call goes by rays, or by the sum."""
     for name in (

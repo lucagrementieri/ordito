@@ -34,6 +34,7 @@ from ordito.kernels.array import (
     append_slot,
     atomic_min_packed_box,
     atomic_min_unless_below,
+    lattice_bit,
     lattice_brick_node,
     lattice_holds,
     lattice_position,
@@ -1758,6 +1759,18 @@ def inside_parity_vote_in_runs(
 
 
 @wp.func
+def surface_distance(
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
+) -> tuple[wp.float32, wp.bool]:
+    # The unsigned distance, and whether a face is nearer than ``max_dist``, its value if none is.
+    face, u, v = closest_face(mesh_id, tree, p, max_dist)
+    if face < 0:
+        return max_dist, wp.bool(False)
+    position = searched_position(mesh_id, tree, face, u, v)
+    return signed_distance_to(p, position, wp.float32(1.0)), wp.bool(True)
+
+
+@wp.func
 def signed_distance_parity(
     mesh_id: wp.uint64,
     tree: wp.array[wp.vec4],
@@ -1771,11 +1784,8 @@ def signed_distance_parity(
     # which differ only in where ``p`` comes from. ``mesh_query_point_sign_parity`` searches the
     # closest face exactly as ``mesh_query_point_no_sign`` does and then votes on every hit; the
     # vote decides nothing on a miss or inside the band, and stops once its majority is decided.
-    face, u, v = closest_face(mesh_id, tree, p, max_dist)
-    if face < 0:
-        return max_dist
-    distance = signed_distance_to(p, searched_position(mesh_id, tree, face, u, v), wp.float32(1.0))
-    if distance > TOLERANCE_MERGE_CONSTANT:
+    distance, hit = surface_distance(mesh_id, tree, p, max_dist)
+    if hit and distance > TOLERANCE_MERGE_CONSTANT:
         if inside_parity_vote(mesh_id, tree, p, n_sample, perturbation_scale):
             return -distance
     return distance
@@ -1789,12 +1799,21 @@ def signed_distance_on_mesh(
     max_dist: wp.float32,
     n_sample: wp.int32,
     perturbation_scale: wp.float32,
+    inside: wp.array[wp.bool],
     order: wp.array[wp.int32],
     lanes: wp.int32,
     out_distance: wp.array[wp.float32],
 ) -> None:
+    # ``inside`` holds the votes where ``_common.inside_by_crossings`` took them, and is null where
+    # each point casts its own.
     item = walk_item(wp.int32(wp.tid()), lanes)
     p, i = query_point(points, order, item)
+    if inside.shape[0] > 0:
+        distance, hit = surface_distance(mesh_id, tree, p, max_dist)
+        if i >= 0:
+            negative = hit and distance > TOLERANCE_MERGE_CONSTANT and inside[i]
+            out_distance[i] = wp.where(negative, -distance, distance)
+        return
     distance = signed_distance_parity(mesh_id, tree, p, max_dist, n_sample, perturbation_scale)
     if i >= 0:
         out_distance[i] = distance
@@ -1940,6 +1959,7 @@ def signed_distance_on_lattice(
     step: wp.vec3,
     seeds: wp.array3d[wp.int32],
     lanes: wp.int32,
+    inside: wp.array3d[wp.uint32],
     out_distance: wp.array3d[wp.float32],
 ) -> None:
     # ``signed_distance_on_mesh`` with each query point formed in the thread from its lattice node,
@@ -1947,7 +1967,8 @@ def signed_distance_on_lattice(
     # materialised and the value is the stored node's. The nodes come by bricks
     # (``lattice_brick_node``), each search bounded by its cell's seed where there are ``seeds``;
     # a node whose bound missed asks again without one. The vote's parameters are constants, so its
-    # directions fold (as arguments they cost 1.1-1.2x).
+    # directions fold (as arguments they cost 1.1-1.2x). ``inside`` holds the votes, a bit a node,
+    # where ``_common.lattice_inside`` took them, and is null where each node casts its own.
     bi, bj, bk, lane = wp.tid()
     p, node, holds = lattice_walk_point(
         bi, bj, bk, walk_item(lane, lanes), lower, step, out_distance
@@ -1959,12 +1980,18 @@ def signed_distance_on_lattice(
     distance = bound
     searching = wp.bool(True)
     while searching:
-        distance = signed_distance_parity(
-            mesh_id, tree, p, bound, PARITY_SAMPLES, PARITY_PERTURBATION
-        )
+        if inside.shape[0] > 0:
+            distance, _hit = surface_distance(mesh_id, tree, p, bound)
+        else:
+            distance = signed_distance_parity(
+                mesh_id, tree, p, bound, PARITY_SAMPLES, PARITY_PERTURBATION
+            )
         searching = distance == bound and bound < FLOAT32_INF_CONSTANT
         bound = FLOAT32_INF_CONSTANT + wp.float32(0.0)
     if holds:
+        if inside.shape[0] > 0 and distance > TOLERANCE_MERGE_CONSTANT:
+            if distance < FLOAT32_INF_CONSTANT and lattice_bit(inside, node):
+                distance = -distance
         out_distance[node[0], node[1], node[2]] = distance
 
 
@@ -2048,9 +2075,10 @@ def signed_distance_on_lattice_winding(
     step: wp.vec3,
     seeds: wp.array3d[wp.int32],
     lanes: wp.int32,
+    inside: wp.array3d[wp.uint32],
     out_distance: wp.array3d[wp.float32],
 ) -> None:
-    # ``signed_distance_on_lattice`` with the winding head, which reads no ``tree``.
+    # ``signed_distance_on_lattice`` with the winding head, which reads no ``tree`` or ``inside``.
     bi, bj, bk, lane = wp.tid()
     slot = walk_item(lane, lanes)
     if slot < 0:

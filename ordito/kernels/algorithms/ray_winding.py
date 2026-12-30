@@ -287,18 +287,22 @@ def cross_faces(
     offsets: wp.array[wp.int32],
     queries: wp.array[wp.vec4],
     wide_cells: wp.int32,
+    slices: wp.int32,
     out_hashes: wp.array[wp.int64],
     out_units: wp.array[wp.int64],
     out_counts: wp.array[wp.int32],
     out_wide_faces: wp.array[wp.int32],
 ) -> None:
-    # dim == n_faces: every face's edges hashed at their lower vertices, and its share added to the
-    # queries whose rays may cross it. A face of more than ``wide_cells`` cells is listed instead.
-    f = wp.int32(wp.tid())
+    # dim == (n_faces, slices): every face's edges hashed at their lower vertices, and its share
+    # added to the queries whose rays may cross it, a thread every ``slices``-th row of its cells. A
+    # face of more than ``wide_cells`` cells is listed instead, by its first thread, which walks all
+    # its rows where the list is full.
+    f, s = wp.tid()
     i0, i1, i2 = corner_triple(faces, f)
-    add_edge_hash(i0, i1, out_hashes)
-    add_edge_hash(i1, i2, out_hashes)
-    add_edge_hash(i2, i0, out_hashes)
+    if s == 0:
+        add_edge_hash(i0, i1, out_hashes)
+        add_edge_hash(i1, i2, out_hashes)
+        add_edge_hash(i2, i0, out_hashes)
     a = vertices[i0]
     b = vertices[i1]
     c = vertices[i2]
@@ -316,12 +320,16 @@ def cross_faces(
     x1 = grid_cell(face_upper[0], lower[0], scale[0], cells)
     y0 = grid_cell(face_lower[1], lower[1], scale[1], cells)
     y1 = grid_cell(face_upper[1], lower[1], scale[1], cells)
+    step = slices + 0
     if (x1 - x0 + 1) * (y1 - y0 + 1) > wide_cells:
+        if s > 0:
+            return
+        step = wp.int32(1)
         slot = append_slot(out_counts, WIDE_COUNT)
         if slot < out_wide_faces.shape[0]:
             out_wide_faces[slot] = f
             return
-    for y in range(y0, y1 + 1):
+    for y in range(y0 + s, y1 + 1, step):
         for j in range(offsets[y * cells + x0], offsets[y * cells + x1 + 1]):
             cross_query(a, b, c, face_lower, face_upper, queries[j], out_units)
 
@@ -487,13 +495,6 @@ def winding_turns(
     out_winding[i] = turns(units[i], points[i])
 
 
-@wp.kernel
-def vote_directions(perturbation_scale: wp.float32, out_directions: wp.array[wp.vec3]) -> None:
-    # dim == n_sample: the rays of ``kernels/proximity.inside_parity_vote``.
-    sample = wp.int32(wp.tid())
-    out_directions[sample] = parity_direction(sample, perturbation_scale)
-
-
 @wp.func
 def side_of_direction(d: wp.vec3, a: wp.vec3) -> wp.bool:
     # Which side of ``d`` the point is on in the xy plane, with ``edge_side``'s ties.
@@ -522,67 +523,213 @@ def between_rays(a: wp.vec3, b: wp.vec3, ray: wp.float32, d: wp.vec3) -> wp.bool
 
 
 @wp.func
+def between_rays_f32(a: wp.vec3, b: wp.vec3, ray: wp.float32, d: wp.vec3) -> wp.int32:
+    # ``between_rays`` where ``float32`` is sure of every sign it takes, and -1 where it is not.
+    da, ad = d[0] * a[1], d[1] * a[0]
+    db, bd = d[0] * b[1], d[1] * b[0]
+    a_side = da - ad
+    b_side = db - bd
+    a_sure = wp.abs(a_side) > wp.float32(1.8e-7) * (wp.abs(da) + wp.abs(ad)) + wp.float32(1.0e-30)
+    b_sure = wp.abs(b_side) > wp.float32(1.8e-7) * (wp.abs(db) + wp.abs(bd)) + wp.float32(1.0e-30)
+    if not (a_sure and b_sure):
+        return wp.int32(-1)
+    b_left = b_side > 0.0
+    if (a_side > 0.0) == b_left:
+        return wp.int32(0)
+    # From a point far off a short edge ``a`` and ``b`` are nearly one, so the last two signs are
+    # taken with ``b - a``, which is exact there, in place of ``b``.
+    along = b - a
+    ab, ba = a[0] * along[1], a[1] * along[0]
+    side = ab - ba
+    if not (wp.abs(side) > wp.float32(3.0e-7) * (wp.abs(ab) + wp.abs(ba)) + wp.float32(1.0e-30)):
+        return wp.int32(-1)
+    if (side > 0.0) != b_left:
+        return wp.int32(0)
+    det, permanent = determinant_and_permanent(d, a, along)
+    if not (wp.abs(det) > wp.float32(1.0e-6) * permanent + wp.float32(1.0e-30)):
+        return wp.int32(-1)
+    return wp.where((det * ray < 0.0) == b_left, wp.int32(1), wp.int32(0))
+
+
+@wp.func
 def majority_odd(
-    units: wp.int64, flips: wp.uint32, n_sample: wp.int32, q: wp.vec3, boxes: wp.array[wp.float32]
+    units: wp.int64,
+    flips: wp.uint32,
+    n_sample: wp.int32,
+    q: wp.vec3,
+    boxes: wp.array[wp.float32],
+    within_box: wp.bool,
 ) -> wp.bool:
     # ``inside_parity_vote`` from the crossings of the upright ray and, a bit a voting ray, whether
-    # that ray's are as odd; ``False`` at a point not strictly inside the mesh's box.
+    # that ray's are as odd. ``within_box`` answers ``False`` off the inside of the mesh's box.
     lower = wp.vec3(boxes[0], boxes[1], boxes[2])
     upper = wp.vec3(-boxes[3], -boxes[4], -boxes[5])
     votes = popcount32(flips)
     votes = wp.where((units // _TURN) % wp.int64(2) != wp.int64(0), n_sample - votes, votes)
-    return 2 * votes >= n_sample and is_strictly_inside_aabb(q, lower, upper)
+    kept = not within_box or is_strictly_inside_aabb(q, lower, upper)
+    return 2 * votes >= n_sample and kept
+
+
+# The open edges between a point's upright ray and one voting ray lie across that ray's direction as
+# the point does, seen from above: an edge's ends are on either side of it. So the edges are listed
+# by where they lie across each of the rays, in ``EdgeBins.n`` bins, and a point reads one a ray.
+
+
+@wp.struct
+class EdgeBins:
+    """The open edges a point may have between two rays (``flips_between_rays``)."""
+
+    # The first bin's edge across each ray, and the bins a unit, ``(base, scale)`` a ray.
+    ranges: wp.array[wp.vec2]
+    # ``n * sample + bin``'s edges lie at ``edges[offsets[...]:offsets[... + 1]]``.
+    offsets: wp.array[wp.int32]
+    edges: wp.array[wp.int32]
+    start: wp.array[wp.vec3]
+    end: wp.array[wp.vec3]
+    directions: wp.array[wp.vec3]
+    n: wp.int32
 
 
 @wp.func
-def vote_cone(directions: wp.array[wp.vec3]) -> tuple[wp.vec2, wp.float32, wp.float32]:
-    # The cone every ray of the vote runs in, in the xy plane: an axis, and the least and the
-    # greatest slope about it. The whole plane, by an axis of 0, where rays lie more than a right
-    # angle off their mean.
-    axis = wp.vec2(wp.float32(0.0))
-    for sample in range(directions.shape[0]):
-        d = directions[sample]
-        axis += wp.vec2(d[0], d[1])
-    low = wp.float32(math.inf)
-    high = wp.float32(-math.inf)
-    for sample in range(directions.shape[0]):
-        d = directions[sample]
-        along = axis[0] * d[0] + axis[1] * d[1]
-        if along <= 0.0:
-            return wp.vec2(wp.float32(0.0)), wp.float32(0.0), wp.float32(0.0)
-        slope = (axis[0] * d[1] - axis[1] * d[0]) / along
-        low = wp.min(low, slope)
-        high = wp.max(high, slope)
-    return axis, low, high
+def across(d: wp.vec3, p: wp.vec3) -> wp.float32:
+    return d[0] * p[1] - d[1] * p[0]
+
+
+@wp.kernel
+def range_edge_bins(
+    perturbation_scale: wp.float32,
+    boxes: wp.array[wp.float32],
+    lower: wp.vec3,
+    upper: wp.vec3,
+    n_bins: wp.int32,
+    out_directions: wp.array[wp.vec3],
+    out_ranges: wp.array[wp.vec2],
+) -> None:
+    # dim == n_sample: a ray of ``kernels/proximity.inside_parity_vote`` and the bins across it,
+    # over the mesh's box, or ``lower`` to ``upper`` where ``boxes`` is null.
+    sample = wp.int32(wp.tid())
+    d = parity_direction(sample, perturbation_scale)
+    out_directions[sample] = d
+    low = lower
+    high = upper
+    if boxes.shape[0] > 0:
+        low = wp.vec3(boxes[0], boxes[1], boxes[2])
+        high = wp.vec3(-boxes[3], -boxes[4], -boxes[5])
+    middle = across(d, wp.float32(0.5) * (low + high))
+    half = wp.float32(0.5) * (high - low)
+    reach = wp.abs(d[0]) * half[1] + wp.abs(d[1]) * half[0]
+    scale = wp.float32(0.0)
+    if reach > 0.0:
+        scale = wp.float32(n_bins) / (wp.float32(2.0) * reach)
+    out_ranges[sample] = wp.vec2(middle - reach, scale)
 
 
 @wp.func
-def beside_cone(
-    a: wp.vec3, b: wp.vec3, axis: wp.vec2, low: wp.float32, high: wp.float32
-) -> wp.bool:
-    # Whether an edge is surely off the cone: both ends behind it, or both past one of its sides.
-    a_along = axis[0] * a[0] + axis[1] * a[1]
-    b_along = axis[0] * b[0] + axis[1] * b[1]
-    a_across = axis[0] * a[1] - axis[1] * a[0]
-    b_across = axis[0] * b[1] - axis[1] * b[0]
-    a_slack = wp.float32(1.0e-6) * (wp.abs(a_along) + wp.abs(a_across))
-    b_slack = wp.float32(1.0e-6) * (wp.abs(b_along) + wp.abs(b_across))
-    return (
-        (a_along < -a_slack and b_along < -b_slack)
-        or (a_across - high * a_along > a_slack and b_across - high * b_along > b_slack)
-        or (a_across - low * a_along < -a_slack and b_across - low * b_along < -b_slack)
+def edge_bins(a: wp.vec3, b: wp.vec3, d: wp.vec3, span: wp.vec2, n: wp.int32) -> wp.vec2i:
+    # The bins a point may be in that has the edge's ends on either side of its ray; the slack is
+    # for the rounding of either's place across it.
+    from_a = across(d, a)
+    from_b = across(d, b)
+    size = wp.abs(d[0]) * (wp.abs(a[1]) + wp.abs(b[1])) + wp.abs(d[1]) * (
+        wp.abs(a[0]) + wp.abs(b[0])
     )
+    slack = wp.float32(1.0e-6) * (size + wp.abs(span[0]))
+    last = wp.float32(n)
+    low = (wp.min(from_a, from_b) - slack - span[0]) * span[1]
+    high = (wp.max(from_a, from_b) + slack - span[0]) * span[1]
+    # A place past the last bin is its upper end, to the rounding.
+    first = wp.int32(wp.clamp(wp.floor(low - wp.float32(1.0e-3)), 0.0, last))
+    past = wp.int32(wp.clamp(wp.floor(high + wp.float32(1.0e-3)), -1.0, last - 1.0))
+    if low <= last + wp.float32(1.0e-2) and first == n:
+        first = n - 1
+    if high >= -wp.float32(1.0e-2) and past == -1:
+        past = 0
+    return wp.vec2i(first, past)
+
+
+# The most entries one edge is taken to have in ``count_edge_bins``' running count, which every
+# thread the device holds may still pass its limit by: well under ``2**31`` of them.
+_EDGE_ENTRIES_NOTED = wp.int32(1 << 12)
+
+
+@wp.kernel
+def count_edge_bins(
+    start: wp.array[wp.vec3],
+    end: wp.array[wp.vec3],
+    count: wp.array[wp.int32],
+    directions: wp.array[wp.vec3],
+    ranges: wp.array[wp.vec2],
+    n_bins: wp.int32,
+    limit: wp.int32,
+    entries: wp.array[wp.int32],
+    out_counts: wp.array[wp.int32],
+) -> None:
+    # dim == (n_listed, n_sample). ``entries`` is about how many are counted so far, and the edges
+    # left once it is past ``limit`` are not: a soup of large faces has no end of them.
+    e, sample = wp.tid()
+    if e >= count[0] or entries[0] > limit:
+        return
+    span = edge_bins(start[e], end[e], directions[sample], ranges[sample], n_bins)
+    wp.atomic_add(entries, 0, wp.clamp(span[1] + 1 - span[0], 0, _EDGE_ENTRIES_NOTED))
+    for slot in range(span[0], span[1] + 1):
+        wp.atomic_add(out_counts, sample * n_bins + slot, 1)
+
+
+@wp.kernel
+def fill_edge_bins(
+    bins: EdgeBins,
+    count: wp.array[wp.int32],
+    cursor: wp.array[wp.int32],
+    out_edges: wp.array[wp.int32],
+) -> None:
+    # dim == (n_listed, n_sample): ``cursor`` holds each bin's edges yet to come, and ends at 0.
+    # The order within a bin is arrival order, and decides nothing.
+    e, sample = wp.tid()
+    if e >= count[0]:
+        return
+    span = edge_bins(
+        bins.start[e], bins.end[e], bins.directions[sample], bins.ranges[sample], bins.n
+    )
+    for slot in range(span[0], span[1] + 1):
+        k = sample * bins.n + slot
+        out_edges[bins.offsets[k] + wp.atomic_sub(cursor, k, 1) - 1] = e
+
+
+@wp.func
+def flips_between_rays(
+    bins: EdgeBins, q: wp.vec3, ray: wp.float32, first: wp.int32, step: wp.int32
+) -> wp.uint32:
+    # A bit a voting ray, of every ``step``-th: whether an odd number of the open edges cross the
+    # wedge between it and the upright ray.
+    flipped = wp.uint32(0)
+    for sample in range(first, bins.directions.shape[0], step):
+        d = bins.directions[sample]
+        span = bins.ranges[sample]
+        place = (across(d, q) - span[0]) * span[1]
+        # Past every edge, or not finite.
+        if not (place >= -wp.float32(1.0e-2) and place <= wp.float32(bins.n) + wp.float32(1.0e-2)):
+            continue
+        k = sample * bins.n + wp.clamp(wp.int32(place), 0, bins.n - 1)
+        odd = wp.uint32(0)
+        for j in range(bins.offsets[k], bins.offsets[k + 1]):
+            e = bins.edges[j]
+            a = bins.start[e] - q
+            b = bins.end[e] - q
+            crosses = between_rays_f32(a, b, ray, d)
+            if crosses < 0:
+                crosses = wp.where(between_rays(a, b, ray, d), wp.int32(1), wp.int32(0))
+            odd ^= wp.uint32(crosses)
+        flipped |= odd << wp.uint32(sample)
+    return flipped
 
 
 @wp.kernel
 def flip_votes(
-    start: wp.array[wp.vec3],
-    end: wp.array[wp.vec3],
-    count: wp.array[wp.int32],
+    bins: EdgeBins,
     slices: wp.int32,
     points: wp.array[wp.vec3],
     boxes: wp.array[wp.float32],
-    directions: wp.array[wp.vec3],
+    within_box: wp.bool,
     units: wp.array[wp.int64],
     flips: wp.array[wp.uint32],
     out_inside: wp.array[wp.bool],
@@ -591,19 +738,11 @@ def flip_votes(
     # its vote; the vote itself where one thread has them all, ``count_votes``' work otherwise.
     i, s = wp.tid()
     q = points[i]
-    ray = ray_direction(q, boxes)
-    axis, low, high = vote_cone(directions)
-    flipped = wp.uint32(0)
-    for e in range(s, count[0], slices):
-        a = start[e] - q
-        b = end[e] - q
-        if beside_cone(a, b, axis, low, high):
-            continue
-        for sample in range(directions.shape[0]):
-            if between_rays(a, b, ray, directions[sample]):
-                flipped ^= wp.uint32(1) << wp.uint32(sample)
+    flipped = flips_between_rays(bins, q, ray_direction(q, boxes), s, slices)
     if slices == 1:
-        out_inside[i] = majority_odd(units[i], flipped, directions.shape[0], q, boxes)
+        out_inside[i] = majority_odd(
+            units[i], flipped, bins.directions.shape[0], q, boxes, within_box
+        )
     else:
         wp.atomic_xor(flips, i, flipped)
 
@@ -615,6 +754,7 @@ def count_votes(
     n_sample: wp.int32,
     points: wp.array[wp.vec3],
     boxes: wp.array[wp.float32],
+    within_box: wp.bool,
     out_inside: wp.array[wp.bool],
 ) -> None:
     # ``flips`` is null where every voting ray agrees with the upright one.
@@ -622,4 +762,4 @@ def count_votes(
     flipped = wp.uint32(0)
     if flips.shape[0] > 0:
         flipped = flips[i]
-    out_inside[i] = majority_odd(units[i], flipped, n_sample, points[i], boxes)
+    out_inside[i] = majority_odd(units[i], flipped, n_sample, points[i], boxes, within_box)

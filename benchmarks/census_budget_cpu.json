@@ -3955,16 +3955,16 @@
  },
  "benchmarks/test_levelset.py::test_signed_distance_grid[sphere_small-ordito-cpu-128]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2,
-   "readback": 1
+   "launch": 5,
+   "alloc": 6,
+   "readback": 2
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_grid[sphere_small-ordito-cpu-64]": {
   "counts": {
-   "launch": 2,
-   "alloc": 2,
-   "readback": 1
+   "launch": 5,
+   "alloc": 6,
+   "readback": 2
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_level_set[sphere_small-ordito-cpu-128]": {
@@ -6401,8 +6401,10 @@
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh[sphere_small-ordito-cpu-parity]": {
   "counts": {
-   "launch": 1,
-   "alloc": 1
+   "launch": 7,
+   "alloc": 5,
+   "readback": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh[sphere_small-ordito-cpu-pseudonormal]": {
@@ -8254,7 +8256,7 @@
  },
  "benchmarks/test_smoothing.py::test_inflate[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 33,
+   "launch": 29,
    "alloc": 9,
    "scan": 1,
    "sort": 1

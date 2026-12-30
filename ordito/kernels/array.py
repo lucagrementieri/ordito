@@ -3549,6 +3549,13 @@ def lattice_holds(lattice: Any, node: wp.vec3i) -> wp.bool:
     return node[0] < lattice.shape[0] and node[1] < lattice.shape[1] and node[2] < lattice.shape[2]
 
 
+@wp.func
+def lattice_bit(words: wp.array3d[wp.uint32], node: wp.vec3i) -> wp.bool:
+    # A node's bit in a lattice of bits, 32 nodes of the last axis a word.
+    word = words[node[0], node[1], node[2] >> 5]
+    return ((word >> wp.uint32(node[2] & 31)) & wp.uint32(1)) != wp.uint32(0)
+
+
 def lattice_brick_dims(shape: tuple[int, int, int], lanes: int = 1) -> tuple[int, int, int, int]:
     """Return the ``dim`` of a launch over a lattice by bricks, ``lanes`` threads a node."""
     bricks = [-(-n // b) for n, b in zip(shape, LATTICE_BRICK, strict=True)]

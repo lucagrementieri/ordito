@@ -4326,19 +4326,19 @@
  },
  "benchmarks/test_levelset.py::test_signed_distance_grid[sphere_small-ordito-cuda-128]": {
   "counts": {
-   "launch": 5,
-   "alloc": 6,
-   "memset": 3,
-   "d2h": 1,
+   "launch": 8,
+   "alloc": 10,
+   "memset": 6,
+   "d2h": 2,
    "sort": 1
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_grid[sphere_small-ordito-cuda-64]": {
   "counts": {
-   "launch": 5,
-   "alloc": 6,
-   "memset": 3,
-   "d2h": 1,
+   "launch": 8,
+   "alloc": 10,
+   "memset": 6,
+   "d2h": 2,
    "sort": 1
   }
  },
@@ -9095,7 +9095,7 @@
  },
  "benchmarks/test_smoothing.py::test_inflate[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 34,
+   "launch": 30,
    "alloc": 9,
    "memset": 2,
    "scan": 2,

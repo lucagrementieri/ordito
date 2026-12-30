@@ -1159,7 +1159,13 @@ the helper or site named before building anything similar.
   term a boundary edge, and the boundary is the vertices whose signed edge hashes do not sum to
   zero, not a pairing. A parity vote over fixed rays is the same pass
   (`_common.inside_by_crossings`, `contains_points` 0.05-0.5x): two rays differ by the open edges
-  through the wedge between them.
+  through the wedge between them, binned by where they lie across each ray (`EdgeBins`), so a point
+  reads a few; circles about groups of edges lost, scattered points spoiling the pruning. A
+  lattice's parity is one flip a face crossing and a running parity down each column
+  (`kernels/algorithms/lattice_parity.py`).
+- **An exact fallback inside a loop costs even where it never runs** if its operands do not change
+  with the loop: the compiler hoists their `wp.float64(...)` out to where they run every time (2-2.5x
+  of `ray_winding.flip_votes`). Let the `float32` test answer "unsure" and convert only then.
 - **Comparing two collections up to order needs no sort**: bucket one side and let the other's items
   each claim an equal one there (`kernels/equality.claim_canonical_rows`, `claim_rows`, 0.2-0.8x); two
   labellings compare through a representative a label (`check_representatives`, 0.13x).

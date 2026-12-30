@@ -43,6 +43,7 @@ from ordito._common import (
     closest_face_seeds,
     closest_faces_in_runs,
     crop_to_overlap,
+    inside_by_crossings,
     lattice_signed_distance,
     mesh_id,
     mesh_lattice_signed_distance,
@@ -102,6 +103,15 @@ _WINDING_RAYS_FROM_PAIRS_CPU = 1 << 15
 # faces.
 _WINDING_SPLIT_ACCURACY = 2.0
 _WINDING_SPLIT_HELD_FACES_PER_QUERY = 1 << 13
+
+# When a parity-signed distance takes its signs from ``inside_by_crossings`` on CUDA, and its walk
+# finds the distance alone. With them / with the vote in the walk, held mesh, RTX 5090, 2026-12-31:
+# at 10 000, 100 000 and 1 M near points ``sphere_large`` 0.51, 0.37 and 0.37x, ``dragon`` 0.75,
+# 0.57 and 0.48x, but ``bunny`` 1.08, 0.66 and 0.62x and ``saddle_graded`` 1.38, 1.0 and 0.86x;
+# ``lucy`` 1.16, 0.98 and 0.81x, whose pass over the faces is long.
+_PARITY_SPLIT_POINTS_CUDA = 1 << 16
+_PARITY_SPLIT_PAIRS_CUDA = 1 << 30
+_PARITY_SPLIT_FACES_PER_POINT_CUDA = 1 << 10
 
 # Fallback first search radius for
 # [`closest_point_on_edges`][ordito.proximity.closest_point_on_edges], as a fraction of the
@@ -1121,6 +1131,14 @@ def signed_distance_on_mesh(
     if sign_mode == "parity":
         if mesh is None:
             require_nonempty_mesh(faces, "signed_distance_on_mesh")
+        inside = None
+        if not wp.get_device(device).is_cuda or (
+            m >= n_faces // _PARITY_SPLIT_FACES_PER_POINT_CUDA
+            and (m >= _PARITY_SPLIT_POINTS_CUDA or m * n_faces >= _PARITY_SPLIT_PAIRS_CUDA)
+        ):
+            inside = inside_by_crossings(
+                vertices, faces, points, n_sample, perturbation_scale, within_box=False
+            )
         mesh, tree = searched_mesh(vertices, faces, mesh, m)
         _launch.launch(
             kernel_proximity.signed_distance_on_mesh,
@@ -1132,6 +1150,7 @@ def signed_distance_on_mesh(
                 wp.float32(max_dist),
                 wp.int32(n_sample),
                 wp.float32(perturbation_scale),
+                inside,
                 order,
                 wp.int32(lanes),
                 out_distance,

@@ -623,7 +623,7 @@ def contains_points(
     if n == 0:
         return _launch.empty(0, dtype=wp.bool, device=points.device)
     out_contains = inside_by_crossings(
-        mesh.points, mesh.indices, points, n_sample, perturbation_scale
+        mesh.points, mesh.indices, points, n_sample, perturbation_scale, within_box=True
     )
     if out_contains is not None:
         return out_contains

@@ -37,8 +37,16 @@ from the one matching its tag — so prose sections do not belong between them.
   order every time under `ordito.config.set_deterministic`; on a CUDA device the order of the new
   ones varied, and with it which notches a later pass of `straighten_boundary` closed.
 - `ray.contains_points` takes 0.05-0.4 of the time on a CUDA device for closed meshes of 300 000 faces
-  and more, 0.25-0.5 on a 28 M-face scan from 100 000 points, and 0.04-0.3 on the CPU where the points
-  are many for the faces. Points off the surface get the same answers.
+  and more, 0.2-0.5 on a 28 M-face scan from 100 000 points, and 0.04-0.3 on the CPU where the points
+  are many for the faces; meshes with holes gain as much, but those of a long boundary. Points off the
+  surface get the same answers.
+- `proximity.signed_distance_on_mesh(sign_mode="parity")` takes 0.4-0.75 of the time on a CUDA device
+  from 100 000 points, and from 10 000 on meshes of 300 000 faces and more; on the CPU 0.3-0.9 from
+  20 000. `proximity.signed_distance_grid`, `levelset.offset_mesh` and the level sets that take a
+  parity sign take 0.8-0.95 from about 50 000 nodes, and 0.7-0.9 on the CPU. Points off the surface
+  keep their signs.
+- `smoothing.inflate` and the filters that keep the volume take 0.85-0.95 of the time on a CUDA device,
+  with the same results.
 - `proximity.winding_number` takes 0.04-0.35 of the time on a CUDA device and 0.15-0.25 on the CPU, and
   a hundredth on a 28 M-face mesh with a million points. It counts the crossings of one ray and adds
   the solid angles of the mesh's boundary, so its results are closer to the exact sum than before,
