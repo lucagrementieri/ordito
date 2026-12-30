@@ -1023,8 +1023,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``array.inclusive_scan_serial``, which check 13 does not follow either).
     ("algorithms.convex_hull", "pick_tetrahedron_corner"): frozenset({"keys"}),
     ("algorithms.convex_hull", "start_tetrahedron"): frozenset({"tri", "adj", "best", "counters"}),
-    # ``slot_sources`` is in place: a replacement reads its fan face's source and writes its own.
-    ("repair", "emit_degree3_replacement"): frozenset({"cursor", "slot_sources"}),
+    ("repair", "emit_degree3_replacement"): frozenset({"cursor"}),
+    ("repair", "emit_ranked_degree3_replacement"): frozenset({"cursor"}),
     ("repair", "emit_straighten_faces"): frozenset({"cursor"}),
     # ``offsets`` is in place: each cell's start, moved to its end as its queries take their slots.
     ("algorithms.ray_winding", "fill_ray_cells"): frozenset({"offsets"}),

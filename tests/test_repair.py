@@ -4969,6 +4969,36 @@ def test_remove_degree3_vertices_runs_a_cascade_to_its_fixpoint(device: str, clo
     assert again_removed == 0
 
 
+def test_remove_degree3_vertices_orders_its_faces_when_deterministic(device: str) -> None:
+    """
+    Ordito against ordito: under the deterministic setting the answer is the CPU device's.
+
+    The CPU device appends each pass's replacements in vertex order, whatever the setting. 256
+    fans, three deep, are replaced side by side, so on CUDA rows taken in arrival order differ from
+    that in every call, and with them the first corner and the source of what later passes replace.
+    """
+    depth = 3
+    mesh_tm = tm.creation.icosphere(subdivisions=3)
+    vertices_np, faces_np = _nested_face_splits(mesh_tm, list(range(0, 1280, 5)), depth)
+    answers: list[list[np.ndarray]] = []
+    for where in ("cpu", device):
+        vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np.ravel().astype(np.int32), where)
+        new_vertices_wp, new_faces_wp, removed, provenance = od.repair.remove_degree3_vertices(
+            vertices_wp, faces_wp, return_count=True, return_provenance=True
+        )
+        assert removed == 256 * depth
+        answers.append(
+            [
+                new_vertices_wp.numpy(),
+                new_faces_wp.numpy(),
+                provenance.vertex_index.numpy(),
+                provenance.face_index.numpy(),
+            ]
+        )
+    for on_cpu_np, on_device_np in zip(*answers, strict=True):
+        assert np.array_equal(on_device_np, on_cpu_np)
+
+
 def test_remove_degree3_vertices_reports_provenance(device: str) -> None:
     """
     Not a library comparison: MeshLib's removal reports no provenance.

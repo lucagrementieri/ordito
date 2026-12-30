@@ -79,6 +79,7 @@ from ordito._common import (
     scan_count,
 )
 from ordito.adjacency import _face_component_forest  # pyright: ignore[reportPrivateUsage]
+from ordito.config import is_deterministic
 from ordito.constants import INDEX_RADIX_PAIR, TILE_1D
 from ordito.grouping import (
     _unique_keys_core,  # pyright: ignore[reportPrivateUsage]
@@ -3368,6 +3369,10 @@ def remove_degree3_vertices(
     repeats until none is left or ``max_iter`` passes have run. Removing one vertex can create
     another, which is why ``return_count`` reports what happened rather than promising it.
 
+    The replacement triangles follow the surviving faces. Under
+    [`is_deterministic`][ordito.config.is_deterministic] each pass adds them in the order of the
+    vertices removed; with it off they come in any order on a CUDA device.
+
     !!! note "The other half of a double-face pass already exists"
         A pair of triangles on the same three vertices is
         [`resolve_duplicated_faces`][ordito.repair.resolve_duplicated_faces]' job, and this
@@ -3525,9 +3530,9 @@ def remove_degree3_vertices(
         inputs=[faces, input_mates, counts, link_sums, fans, face_slots, kept, defects],
         device=device,
     )
-    _launch.launch(
-        kernel_repair.emit_degree3_replacement, dim=n_vertices, inputs=emit_inputs, device=device
-    )
+    # Under the deterministic setting each pass appends its replacements in vertex order.
+    ranks = _launch.empty(n_vertices, dtype=wp.int32, device=device) if is_deterministic() else None
+    _emit_degree3_replacements(emit_inputs, 0, ranks, n_vertices, device)
     # One readback per pass, carrying both of the loop's host decisions: the removed count, which
     # ends the call when pass 0 found nothing and sizes the next pass, and the next-pass candidate
     # count, which skips the pass that would only learn it finds nothing. Pass 0's also carries the
@@ -3561,12 +3566,7 @@ def remove_degree3_vertices(
             inputs=[face_slots, kept, counts, link_sums, fans],
             device=device,
         )
-        _launch.launch(
-            kernel_repair.emit_degree3_replacement,
-            dim=n_vertices,
-            inputs=emit_inputs,
-            device=device,
-        )
+        _emit_degree3_replacements(emit_inputs, removed, ranks, n_vertices, device)
         removed, _nonmanifold, _misoriented, _referenced, n_next = read_values(state, tail, 5)
     n_used = n_input + removed
     # Compacted **once**, after the loop rather than inside it -- the kept faces and, as
@@ -3606,6 +3606,43 @@ def remove_degree3_vertices(
             vertex_index, face_index, None, n_vertices, n_input
         )
     return _degree3_result(out_vertices, out_faces, removed, return_count, provenance)
+
+
+def _emit_degree3_replacements(
+    emit_inputs: list[Any],
+    n_appended: int,
+    ranks: wp.array[wp.int32] | None,
+    n_vertices: int,
+    device: wp.DeviceLike,
+) -> None:
+    """
+    Launch one pass's replacements after the ``n_appended`` rows of the passes before.
+
+    ``ranks``, room for a value a vertex, orders the rows by the vertex removed; ``None`` appends
+    them in arrival order.
+    """
+    if ranks is None:
+        _launch.launch(
+            kernel_repair.emit_degree3_replacement,
+            dim=n_vertices,
+            inputs=emit_inputs,
+            device=device,
+        )
+        return
+    faces, fans, counts = emit_inputs[:3]
+    _launch.launch(
+        kernel_repair.flag_selected_degree3,
+        dim=n_vertices,
+        inputs=[faces, fans, counts, ranks],
+        device=device,
+    )
+    _launch.array_scan(ranks, ranks, inclusive=True)
+    _launch.launch(
+        kernel_repair.emit_ranked_degree3_replacement,
+        dim=n_vertices,
+        inputs=[ranks, n_appended, *emit_inputs],
+        device=device,
+    )
 
 
 def _degree3_result(

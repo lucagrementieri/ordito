@@ -113,8 +113,9 @@ On the **CUDA** device:
   [`screened_poisson`][ordito.reconstruction.screened_poisson].
 - **The order of some outputs** that are filled through atomic slots: the rows of
   [`vertex_face_adjacency`][ordito.adjacency.vertex_face_adjacency] (ascending), the hits of
-  [`intersects_location`][ordito.ray.intersects_location] (by ray) and the faces of the polyline
-  triangulations.
+  [`intersects_location`][ordito.ray.intersects_location] (by ray), the replacement faces of
+  [`remove_degree3_vertices`][ordito.repair.remove_degree3_vertices] (by removed vertex) and the
+  faces of the polyline triangulations.
 - **Gradients** taken with a `wp.Tape` through the differentiable Chamfer losses.
 
 The complete list, function by function, is in the [`ordito.config`][ordito.config] reference.

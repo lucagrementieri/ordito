@@ -76,6 +76,9 @@ deterministic either way):
   order when on);
 - the order of the hits [`intersects_location`][ordito.ray.intersects_location] returns
   (ascending ray order when on);
+- the order of the faces [`remove_degree3_vertices`][ordito.repair.remove_degree3_vertices] puts in
+  place of the ones it removes, and so the first corner and source face of those a later pass
+  replaces (by removed vertex when on);
 - the lattice data of [`screened_poisson`][ordito.reconstruction.screened_poisson], and so its
   surface: the splat of the normals (each node's terms added in ascending sample order when on),
   the adaptive backend's restriction of it down its levels, and the octree backend's density

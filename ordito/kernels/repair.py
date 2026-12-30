@@ -1643,6 +1643,57 @@ def interior_degree3_rim(
     return wp.vec3i(a, b, c)
 
 
+@wp.func
+def selected_degree3_rim(
+    faces: wp.array[wp.int32], counts: wp.array[wp.int32], fans: wp.array2d[wp.int32], v: wp.int32
+) -> wp.vec3i:
+    # ``interior_degree3_rim`` of a vertex this pass removes, ``(-1, -1, -1)`` for any other. Two
+    # adjacent candidates share faces, so only one of them can be removed in a pass: the lowest
+    # index wins, which makes the choice deterministic and independent of launch order -- the same
+    # rule the Delaunay flip pass uses to resolve competing edges. Nothing here needs another
+    # thread's *selection*, only its candidacy, which is recomputed from the read-only tables.
+    rim = interior_degree3_rim(faces, counts, fans, v)
+    if rim[0] < 0:
+        return rim
+    for k in range(3):
+        neighbour = rim[k]
+        if neighbour < v and interior_degree3_rim(faces, counts, fans, neighbour)[0] >= 0:
+            return wp.vec3i(-1, -1, -1)
+    return rim
+
+
+@wp.func
+def replace_degree3_fan(
+    fans: wp.array2d[wp.int32],
+    counts: wp.array[wp.int32],
+    link_sums: wp.array[wp.int32],
+    n_input_faces: wp.int32,
+    v: wp.int32,
+    rim: wp.vec3i,
+    slot: wp.int32,
+    slot_sources: wp.array[wp.int32],
+    lost: wp.array[wp.int32],
+    kept: wp.array[wp.int32],
+    new_faces: wp.array2d[wp.int32],
+    next_candidates: wp.array[wp.int32],
+) -> None:
+    # Replace ``v``'s fan by the triangle over its rim, in appended row ``slot``: what the two emit
+    # kernels share. ``emit_degree3_replacement`` says what each table holds.
+    kept[n_input_faces + slot] = 1
+    # ``slot_sources`` (empty unless a provenance is asked for) names each row's input face: the
+    # replacement takes its fan's lowest-halfedge face's, which no other fan of this pass touches.
+    if slot_sources.shape[0] > 0:
+        h0 = wp.min(wp.min(fans[v, 0], fans[v, 1]), fans[v, 2])
+        slot_sources[n_input_faces + slot] = slot_sources[h0 // 3]
+    for k in range(3):
+        r = rim[k]
+        kept[fans[v, k] // 3] = 0
+        new_faces[slot, k] = r
+        before = wp.atomic_add(lost, r, 1)
+        if link_sums[r] == 0 and counts[r] - before == 4:
+            wp.atomic_add(next_candidates, 0, 1)
+
+
 @wp.kernel
 def emit_degree3_replacement(
     faces: wp.array[wp.int32],
@@ -1657,17 +1708,17 @@ def emit_degree3_replacement(
     out_new_faces: wp.array2d[wp.int32],
     out_next_candidates: wp.array[wp.int32],
 ) -> None:
-    # Selection and replacement in one pass. Two adjacent candidates share faces, so only one of
-    # them can be removed in a pass: the lowest index wins, which makes the choice deterministic and
-    # independent of launch order -- the same rule the Delaunay flip pass uses to resolve competing
-    # edges. Nothing here needs another thread's *selection*, only its candidacy, which is
-    # recomputed from the read-only tables, so no selection mask is written or read back.
+    # Selection (``selected_degree3_rim``) and replacement in one pass, with no selection mask
+    # written or read back.
     #
     # ``cursor`` is the count of replacements appended by every pass so far, so it hands out each
     # replacement's row in ``out_new_faces`` -- the face buffer past the input's ``n_input_faces``
     # rows, which ``faces`` also views -- and read at the end is the number of vertices removed.
     # Rows are appended pass after pass, so the kept rows in buffer order are the order a
-    # compaction after every pass would have produced.
+    # compaction after every pass would have produced. Within a pass they are in arrival order, and
+    # that order reaches further than itself: a later fan starts at its lowest halfedge, which
+    # settles its replacement's first corner and source face. ``emit_ranked_degree3_replacement``
+    # is the deterministic setting's.
     #
     # Each fan face's kept flag is cleared here and each replacement's set, so ``out_kept`` is the
     # kept-face flag the caller scans in place into its ranks once the loop ends.
@@ -1680,27 +1731,77 @@ def emit_degree3_replacement(
     # pass that finds nothing) but never misses a candidate. Only zero versus non-zero is read, and
     # non-zero implies this pass selected something, which is why it alone continues the loop.
     v = wp.int32(wp.tid())
-    rim = interior_degree3_rim(faces, counts, fans, v)
+    rim = selected_degree3_rim(faces, counts, fans, v)
     if rim[0] < 0:
         return
-    for k in range(3):
-        neighbour = rim[k]
-        if neighbour < v and interior_degree3_rim(faces, counts, fans, neighbour)[0] >= 0:
-            return
     slot = wp.atomic_add(cursor, 0, 1)
-    out_kept[n_input_faces + slot] = 1
-    # ``slot_sources`` (empty unless a provenance is asked for) names each row's input face: the
-    # replacement takes its fan's lowest-halfedge face's, which no other fan of this pass touches.
-    if slot_sources.shape[0] > 0:
-        h0 = wp.min(wp.min(fans[v, 0], fans[v, 1]), fans[v, 2])
-        slot_sources[n_input_faces + slot] = slot_sources[h0 // 3]
-    for k in range(3):
-        r = rim[k]
-        out_kept[fans[v, k] // 3] = 0
-        out_new_faces[slot, k] = r
-        lost = wp.atomic_add(out_lost, r, 1)
-        if link_sums[r] == 0 and counts[r] - lost == 4:
-            wp.atomic_add(out_next_candidates, 0, 1)
+    replace_degree3_fan(
+        fans,
+        counts,
+        link_sums,
+        n_input_faces,
+        v,
+        rim,
+        slot,
+        slot_sources,
+        out_lost,
+        out_kept,
+        out_new_faces,
+        out_next_candidates,
+    )
+
+
+@wp.kernel
+def flag_selected_degree3(
+    faces: wp.array[wp.int32],
+    fans: wp.array2d[wp.int32],
+    counts: wp.array[wp.int32],
+    out_flags: wp.array[wp.int32],
+) -> None:
+    # One for each vertex this pass removes, zero for the rest: scanned in place, the rank
+    # ``emit_ranked_degree3_replacement`` takes its row from.
+    v = wp.int32(wp.tid())
+    out_flags[v] = wp.where(selected_degree3_rim(faces, counts, fans, v)[0] >= 0, 1, 0)
+
+
+@wp.kernel
+def emit_ranked_degree3_replacement(
+    ranks: wp.array[wp.int32],
+    first_row: wp.int32,
+    faces: wp.array[wp.int32],
+    fans: wp.array2d[wp.int32],
+    counts: wp.array[wp.int32],
+    link_sums: wp.array[wp.int32],
+    n_input_faces: wp.int32,
+    cursor: wp.array[wp.int32],
+    slot_sources: wp.array[wp.int32],
+    out_lost: wp.array[wp.int32],
+    out_kept: wp.array[wp.int32],
+    out_new_faces: wp.array2d[wp.int32],
+    out_next_candidates: wp.array[wp.int32],
+) -> None:
+    # ``emit_degree3_replacement`` with the rows in the order of the removed vertices, from the
+    # inclusive scan ``ranks`` of ``flag_selected_degree3``, after the ``first_row`` rows of the
+    # passes before. ``cursor`` is still the count, which the caller reads.
+    v = wp.int32(wp.tid())
+    rank, selected = scanned_count(ranks, v)
+    if selected == 0:
+        return
+    wp.atomic_add(cursor, 0, 1)
+    replace_degree3_fan(
+        fans,
+        counts,
+        link_sums,
+        n_input_faces,
+        v,
+        interior_degree3_rim(faces, counts, fans, v),
+        first_row + rank,
+        slot_sources,
+        out_lost,
+        out_kept,
+        out_new_faces,
+        out_next_candidates,
+    )
 
 
 @wp.kernel
