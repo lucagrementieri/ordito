@@ -2352,6 +2352,10 @@ class OperatorFactorization:
     ```
     """
 
+    # Whether ``solve_spd_settled`` marches the operator when it is too large to factor, or returns
+    # without a solution for a caller that solves it by its parts.
+    _marches = True
+
     def __init__(
         self,
         matrix: odt.SparseMatrix,
@@ -2792,6 +2796,9 @@ def solve_spd_settled(
         if relaxed is not None and relaxed > 0:
             return _launch.full(1, relaxed, dtype=wp.int32, device=rhs.device)
         if holder.exceeds_budget():
+            if not holder._marches:  # pyright: ignore[reportPrivateUsage]
+                # The caller solves the system by its parts, from what the patches left.
+                return _launch.zeros(1, dtype=wp.int32, device=rhs.device)
             # Past the budget the march costs less than the settled iteration, whether the iterate
             # would pass its check or not: march at once.
             rounds = _march_columns(

@@ -4006,7 +4006,12 @@ class HeatSolver:
                     n_scalars,
                 )
             )
-        if kept.factorization.exceeds_budget():
+        # Whether the stack is too large to factor is asked by the solve, once its patches have
+        # failed: asking takes an analysis of its blocks, 5 of 28 ms on a 164 k-point cloud.
+        stacked = cast("_StackedFactorization", kept.factorization)
+        if not stacked.too_large:
+            self._settle(role, stacked.matrix, rhs, solution)
+        if stacked.too_large:
             # Past the budget the stack is solved by its blocks, as it is factored: the tangent
             # field by the vector system (marched) and the scalar fields by the heat system, which
             # may still be factored. Marched whole, its scalar rows would share the vector rows'
@@ -4024,8 +4029,6 @@ class HeatSolver:
                 self.diffuse(scalar_rhs.reshape(shape), scalar_solution.reshape(shape))
             else:
                 self.diffuse(scalar_rhs, scalar_solution)
-            return
-        self._settle(role, kept.factorization.matrix, rhs, solution)
 
     def diffuse_tangent_pair(
         self, rhs: wp.array[wp.float64], solution: wp.array[wp.float64]
@@ -5266,6 +5269,8 @@ class _StackedFactorization(twl.OperatorFactorization):
     systems 6.1 ms whole, 7.5 ms by blocks).
     """
 
+    _marches = False
+
     def __init__(
         self,
         stack: odt.SparseMatrix,
@@ -5283,6 +5288,8 @@ class _StackedFactorization(twl.OperatorFactorization):
         self._vector = vector
         self._heat = heat
         self._n_scalars = n_scalars
+        # What ``exceeds_budget`` last found: the solver then solves the blocks (``_marches``).
+        self.too_large = False
 
     @property
     def blocks(self) -> tuple[twl.OperatorFactorization, twl.OperatorFactorization]:
@@ -5313,8 +5320,10 @@ class _StackedFactorization(twl.OperatorFactorization):
         if self.factorization is not None:
             return False
         if not self._by_blocks():
-            return super().exceeds_budget()
-        return self._vector.exceeds_budget() or self._heat.exceeds_budget()
+            self.too_large = super().exceeds_budget()
+        else:
+            self.too_large = self._vector.exceeds_budget() or self._heat.exceeds_budget()
+        return self.too_large
 
     def factor(
         self, sharing: twl.OperatorFactorization | None = None, *, expandable: bool = False

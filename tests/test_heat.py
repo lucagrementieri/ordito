@@ -3334,6 +3334,32 @@ def test_log_map_past_the_budget_matches_its_factored_form(
     assert np.abs(marched_np - factored_np).max() <= 1e-5 * np.abs(factored_np).max()
 
 
+def test_a_stacked_diffusion_its_patches_solve_is_not_analysed(
+    sphere_round: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Not a library comparison: what a solve asks of its factorization is not observable elsewhere.
+
+    With every system declared one that might not fit the budget, ``log_map``'s stacked diffusion
+    must not pay for the analysis that settles it where the patches solve the stack (CUDA); the CPU,
+    which has no patches, must ask. Asking first, as the stack once did, fails the CUDA case.
+    """
+    _, mesh_wp = sphere_round
+    monkeypatch.setattr(od.linalg, "_FACTOR_ROW_BYTES", 1 << 40)
+    monkeypatch.setattr(od.linalg, "_FACTOR_ROW_BYTES_LEAST", 0)
+    analyses: list[int] = []
+    measure = od.linalg.factorization_nbytes
+
+    def counting(matrix: Any, *args: Any) -> int:
+        analyses.append(int(matrix.nrow))
+        return measure(matrix, *args)
+
+    monkeypatch.setattr(od.linalg, "factorization_nbytes", counting)
+    logarithm = od.heat.log_map(mesh_wp.points, mesh_wp.indices, 0)
+    assert np.isfinite(logarithm.numpy()).all()
+    assert (not analyses) == wp.get_device(mesh_wp.device).is_cuda
+
+
 @pytest.mark.parametrize("on_trimesh", [False, True], ids=["vertices_faces", "trimesh"])
 def test_a_discarded_factorization_is_logged(
     graded_saddle: GradedSaddle, caplog: pytest.LogCaptureFixture, on_trimesh: bool

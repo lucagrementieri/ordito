@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `heat.transport_tangent_vectors`, `heat.log_map` and `heat.PointCloudHeatSolver`'s transport take
+  0.8-0.85 of the time on a CUDA device on meshes and clouds of about 100 000 to 250 000 vertices.
 - Refining a small region of a large mesh takes less of the time on a CUDA device, with the same
   results: `remesh.refine_region_to_density` 0.1-0.85 from 260 000 faces on,
   `remesh.subdivide_region_to_size` 0.6-0.85, and `holes.refill_region` 0.75 on a 28 M-face mesh.
