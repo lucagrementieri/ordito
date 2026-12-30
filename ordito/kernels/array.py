@@ -3,7 +3,7 @@ from typing import Any
 
 import warp as wp
 
-from ordito.constants import INT32_MAX_CONSTANT, TILE_1D
+from ordito.constants import INT32_MAX_CONSTANT, TILE_1D, UINT64_MAX_CONSTANT
 
 wp.set_module_options({"enable_backward": False})
 
@@ -770,13 +770,71 @@ def sort_rows_insertion(data: wp.array2d[wp.Scalar]) -> None:
         data[row, j + 1] = value
 
 
+_DEVICE_IS_CPU = """
+#if defined(__CUDA_ARCH__)
+return 0;
+#else
+return 1;
+#endif
+"""
+
+
+@wp.func_native(_DEVICE_IS_CPU)
+def device_is_cpu() -> wp.int32:
+    # 1 when compiled for the CPU device: a constant the compiler folds, so a branch on it costs
+    # neither device anything and the other device's arm is dropped.
+    ...
+
+
+# Entries of a row that ``sorted_register_row`` orders at once. A mesh's rows hold 6 to 8, and 16
+# wide was as fast as 8, 10 and 12 or faster at every size: the loads are the cost, not the network.
+SORT_NETWORK_WIDTH = 16
+register_row_int32 = wp.types.vector(length=SORT_NETWORK_WIDTH, dtype=wp.int32)
+register_row_uint64 = wp.types.vector(length=SORT_NETWORK_WIDTH, dtype=wp.uint64)
+
+
+@wp.func
+def sorted_register_row(row: Any) -> Any:
+    # ``row`` ascending, by an odd-even transposition network. A short row of an array is loaded
+    # whole into one, padded with the largest value, and stored whole, where an insertion in place
+    # is a chain of loads that each wait on the last: about 0.3x of it past the cache on CUDA.
+    ordered = row
+    for pass_index in range(SORT_NETWORK_WIDTH):
+        for pair in range(SORT_NETWORK_WIDTH // 2):
+            i = 2 * pair + pass_index % 2
+            if i + 1 < SORT_NETWORK_WIDTH:
+                low = wp.min(ordered[i], ordered[i + 1])
+                high = wp.max(ordered[i], ordered[i + 1])
+                ordered[i] = low
+                ordered[i + 1] = high
+    return ordered
+
+
+@wp.func
+def sort_short_segment(data: wp.array[wp.int32], start: wp.int32, width: wp.int32) -> None:
+    # ``data[start : start + width]`` ascending, for ``2 <= width <= SORT_NETWORK_WIDTH``.
+    row = register_row_int32()
+    for i in range(SORT_NETWORK_WIDTH):
+        row[i] = wp.where(i < width, data[start + wp.min(i, width - 1)], INT32_MAX_CONSTANT)
+    ordered = sorted_register_row(row)
+    for i in range(SORT_NETWORK_WIDTH):
+        if i < width:
+            data[start + i] = ordered[i]
+
+
 @wp.func
 def sort_segment(offsets: wp.array[wp.int32], data: wp.array[wp.int32], segment: wp.int32) -> None:
     # In-place ascending sort of ``data[offsets[segment] : offsets[segment + 1]]`` by one thread.
     # ``sort_segments`` below is the kernel and says why a shell sort; a kernel that also reads the
-    # sorted segment back (``smoothing.free_pattern_counts``) calls this first.
+    # sorted segment back (``smoothing.free_pattern_counts``) calls this first. On CUDA a short one
+    # is sorted in registers (``sort_short_segment``).
     start = offsets[segment]
     width = offsets[segment + 1] - start
+    if width < 2:
+        return
+    if width <= SORT_NETWORK_WIDTH and device_is_cpu() == 0:
+        sort_short_segment(data, start, width)
+        return
     gap = wp.int32(1)
     while gap < width // 3:
         gap = 3 * gap + 1
@@ -1441,9 +1499,9 @@ def sort_rows_of_keys(
     out_keys: wp.array[wp.uint64],
     out_order: wp.array[wp.int32],
 ) -> None:
-    # Row ``t`` in the order a radix sort of the keys leaves it, each entry at its rank by
-    # ``(column, payload)``, equal ones apart by slot; and past the last row the sentinels, a thread
-    # each.
+    # Row ``t`` in the order a radix sort of the keys leaves it, by ``(column, payload)``: a short
+    # one through registers, a longer one each entry at its rank, equal ones apart by slot; and past
+    # the last row the sentinels, a thread each.
     t = wp.int32(wp.tid())
     if t >= ends[n_rows - 1]:
         out_keys[t] = wp.uint64(n_rows) * n_cols
@@ -1453,6 +1511,21 @@ def sort_rows_of_keys(
     start = wp.int32(0)
     if t > 0:
         start = ends[t - 1]
+    width = ends[t] - start
+    if width <= SORT_NETWORK_WIDTH:
+        if width == 0:
+            return
+        row = register_row_uint64()
+        for i in range(SORT_NETWORK_WIDTH):
+            entry = entries[start + wp.min(i, width - 1)]
+            word = (wp.uint64(entry[0]) << wp.uint64(32)) | wp.uint64(entry[1])
+            row[i] = wp.where(i < width, word, UINT64_MAX_CONSTANT)
+        ordered = sorted_register_row(row)
+        for i in range(SORT_NETWORK_WIDTH):
+            if i < width:
+                out_keys[start + i] = wp.uint64(t) * n_cols + (ordered[i] >> wp.uint64(32))
+                out_order[start + i] = wp.int32(ordered[i] & wp.uint64(0xFFFFFFFF))
+        return
     for slot in range(start, ends[t]):
         entry = entries[slot]
         place = start + 0
@@ -1863,14 +1936,10 @@ def scatter_transposed_entries(
                 out_values[slot] = values[k + s]
 
 
-# Entries of a row ``sort_csr_rows`` orders in registers: a longer one is ordered in place.
-CSR_ROW_NETWORK_WIDTH = 16
-
-
 def _sort_csr_rows(dtype: type) -> wp.Kernel:
     """Build ``sort_csr_rows`` for rows of ``dtype`` values, whose register rows need the type."""
-    column_row = wp.types.vector(length=CSR_ROW_NETWORK_WIDTH, dtype=wp.int32)
-    value_row = wp.types.vector(length=CSR_ROW_NETWORK_WIDTH, dtype=dtype)
+    column_row = wp.types.vector(length=SORT_NETWORK_WIDTH, dtype=wp.int32)
+    value_row = wp.types.vector(length=SORT_NETWORK_WIDTH, dtype=dtype)
 
     def sort_csr_rows(
         offsets: wp.array[wp.int32],
@@ -1880,7 +1949,7 @@ def _sort_csr_rows(dtype: type) -> wp.Kernel:
     ) -> None:
         # Each row in place by ``(column, value)``, so that the arrival order it was filled in
         # leaves no trace even where a column repeats, which ``out_repeated[0]`` reports. A row of
-        # up to ``CSR_ROW_NETWORK_WIDTH`` entries is loaded at once, ordered by an odd-even
+        # up to ``SORT_NETWORK_WIDTH`` entries is loaded at once, ordered by an odd-even
         # transposition network and stored at once: 0.3x of the insertion the longer rows take,
         # whose every load waits on the last (98 M entries on ``lucy`` 5.3 -> 1.6 ms), and 16 wide
         # was as fast as 8, 10 and 12 or faster at every size.
@@ -1888,19 +1957,19 @@ def _sort_csr_rows(dtype: type) -> wp.Kernel:
         start = offsets[r]
         n = offsets[r + 1] - start
         repeated = wp.int32(0)
-        if n <= CSR_ROW_NETWORK_WIDTH:
+        if n <= SORT_NETWORK_WIDTH:
             if n < 2:
                 return
             column = column_row()
             value = value_row()
-            for i in range(CSR_ROW_NETWORK_WIDTH):
+            for i in range(SORT_NETWORK_WIDTH):
                 slot = start + wp.min(i, n - 1)
                 column[i] = wp.where(i < n, columns[slot], INT32_MAX_CONSTANT)
                 value[i] = values[slot]
-            for pass_index in range(CSR_ROW_NETWORK_WIDTH):
-                for pair in range(CSR_ROW_NETWORK_WIDTH // 2):
+            for pass_index in range(SORT_NETWORK_WIDTH):
+                for pair in range(SORT_NETWORK_WIDTH // 2):
                     i = 2 * pair + pass_index % 2
-                    if i + 1 < CSR_ROW_NETWORK_WIDTH:
+                    if i + 1 < SORT_NETWORK_WIDTH:
                         low = column[i]
                         high = column[i + 1]
                         first = value[i]
@@ -1910,7 +1979,7 @@ def _sort_csr_rows(dtype: type) -> wp.Kernel:
                         column[i + 1] = wp.where(swap, low, high)
                         value[i] = wp.where(swap, second, first)
                         value[i + 1] = wp.where(swap, first, second)
-            for i in range(CSR_ROW_NETWORK_WIDTH):
+            for i in range(SORT_NETWORK_WIDTH):
                 if i < n:
                     columns[start + i] = column[i]
                     values[start + i] = value[i]
@@ -2587,22 +2656,6 @@ def _register_overloads() -> None:
 
 
 _register_overloads()
-
-
-_DEVICE_IS_CPU = """
-#if defined(__CUDA_ARCH__)
-return 0;
-#else
-return 1;
-#endif
-"""
-
-
-@wp.func_native(_DEVICE_IS_CPU)
-def device_is_cpu() -> wp.int32:
-    # 1 when compiled for the CPU device: a constant the compiler folds, so a branch on it costs
-    # neither device anything and the other device's arm is dropped.
-    ...
 
 
 # The set bits of a word in one instruction: the SWAR sequence it replaced cost the octree sweeps,

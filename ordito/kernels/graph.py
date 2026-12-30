@@ -158,7 +158,7 @@ def block_sort_row(
 
 @wp.kernel
 def sort_neighbor_rows(offsets: wp.array[wp.int32], data: wp.array[wp.int32]) -> None:
-    # ``array.sort_segments`` on CUDA with its hub rows taken by the block: each lane shell-sorts
+    # ``array.sort_segments`` on CUDA with its hub rows taken by the block: each lane sorts
     # its own row (``array.sort_segment``) unless it holds ``NEIGHBOR_SORT_LONG_ROW`` entries or
     # more, and a block holding such a row (one reduction says) then sorts it with every lane
     # (``block_sort_row``). A thread sorting a hub row alone held the whole launch: four hubs of

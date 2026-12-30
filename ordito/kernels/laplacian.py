@@ -958,6 +958,8 @@ def sort_mesh_lower_halves(
 ) -> None:
     # Row ``r``'s lower half, placed in any order by ``mesh_place_columns``, in ascending column
     # order: an insertion sort in place, the row being short (``mesh_edge_runs``' ``out_long``).
+    # Declined (2026-12-30): ``array.sorted_register_row``, 1.17x on ``lucy``, three entries a row
+    # being too few to pay for it.
     r = wp.int32(wp.tid())
     start = mesh_row_start(before, r)
     for slot in range(start + 1, start + tallies[1, r]):

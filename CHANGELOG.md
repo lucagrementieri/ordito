@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `graph.edges_to_neighbor_lists(sort_rows=True)`, and the default form under `ordito.config`'s
+  determinism, take 0.65 to 0.75 of the time on a CUDA device for large graphs.
 - `graph.edges_to_csr`, `array.index_sparse` without `data`, `array.csr_transpose` and
   `array.csr_from_triplets` take 0.2 to 0.8 of the time on a CUDA device from half a million entries on,
   and less memory. They make two or three small host readbacks there, so a build of that size can no
