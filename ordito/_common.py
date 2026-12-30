@@ -1224,10 +1224,17 @@ def sort_row_keys(
 def _rank_row_keys(
     keys: wp.array[wp.uint64], order: wp.array[wp.int32], count: int, n_rows: int, n_cols: int
 ) -> bool:
-    """``sort_row_keys``' counting sort; ``False``, the keys untouched, where it does not pay."""
+    """
+    ``sort_row_keys``' counting sort; ``False``, the keys untouched, where it does not pay.
+
+    A row past ``SORT_NETWORK_WIDTH`` keys is ranked each against all, so rows longer than that on
+    average keep the radix sort: over 65 536 to 1 M rows of 4-16 keys this one took 0.57-0.91x of
+    it, of 24 keys 1.27-1.75x and of 49 keys 2.3-4.6x.
+    """
     device = keys.device
     if (
         count < EDGE_BUCKETS_FROM_HALFEDGES
+        or count > int(kernel_array.SORT_NETWORK_WIDTH) * n_rows
         or not 0 < n_rows <= count - 4
         or not wp.get_device(device).is_cuda
     ):

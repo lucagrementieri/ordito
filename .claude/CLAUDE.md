@@ -1107,7 +1107,7 @@ the helper or site named before building anything similar.
 
 - An order statistic is a radix select on CUDA (`kernels/reduce.RADIX_SELECT_PASS`), size-gated; the CPU sorts.
 - **A large sort of packed `(row, column)` keys is a counting sort by row and a rank within the
-  row** (`_common.bucket_sorted_edge_keys`, `sort_row_keys`; 0.45-0.9x from `1 << 19` keys on CUDA,
+  row** (`_common.bucket_sorted_edge_keys`, `sort_row_keys`; 0.45-0.9x from `1 << 19` keys and up to 16 a row on CUDA,
   byte-identical); a hub, a payload that does not ascend, or a scrambled mesh past L2 keeps the radix
   sort. A second sort that only orders short rows is an insertion sort a row, on both devices.
 - **A large sparse matrix is built with no keys at all** (`_common.csr_by_rows`, 0.15-0.85x from
