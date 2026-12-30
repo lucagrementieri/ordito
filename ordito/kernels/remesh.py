@@ -5704,7 +5704,7 @@ def boundary_quadric(
 #
 #   begin_decimation_pass -> sort corner keys -> mark_unique_edge_starts -> scan ->
 #   emit_pass_edges -> count_pass_edges -> scan -> scatter_pass_adjacency ->
-#   gather_vertex_quadrics -> quadric_collapse_candidates -> sort costs -> drop_past_half ->
+#   gather_vertex_quadrics -> quadric_collapse_candidates -> sort costs -> rank_candidates ->
 #   [drop_locked_and_claim -> mark_collapse_winners -> scan -> commit_budgeted_collapses ->
 #    end_collapse_round]* -> remap_and_mark_faces -> scan -> compact_decimation_pass
 #
@@ -6511,11 +6511,14 @@ def quadric_collapse_candidate_at(
     out_pos: wp.array[wp.vec3],
     out_sort_keys: wp.array[wp.float32],
     out_sort_order: wp.array[wp.int32],
+    out_lock_key: wp.array[wp.int64],
 ):
     # Garland-Heckbert candidate: the cost of collapsing edge ``k`` and where its survivor lands.
     # The cost goes straight into the sort's key buffer beside an identity payload, so nothing is
     # copied between here and that sort; it is left at +inf for a rejected edge (and for every
     # padded row past the live edge count), so the sort puts every rejection past every candidate.
+    # A candidate's cost is left in its lock key's slot too, as bits: the sort moves the costs, and
+    # ``admit_candidate`` forms the key from this one in edge order.
     # Shared by ``quadric_collapse_candidates`` (a thread an edge) and ``quadric_pass_head``.
     out_survivor[k] = -1
     out_sort_keys[k] = wp.inf
@@ -6596,6 +6599,7 @@ def quadric_collapse_candidate_at(
     out_removed[k] = r
     out_pos[k] = target
     out_sort_keys[k] = cost
+    out_lock_key[k] = wp.int64(wp.cast(cost, wp.int32))
 
 
 @wp.kernel
@@ -6617,6 +6621,7 @@ def quadric_collapse_candidates(
     out_pos: wp.array[wp.vec3],
     out_sort_keys: wp.array[wp.float32],
     out_sort_order: wp.array[wp.int32],
+    out_lock_key: wp.array[wp.int64],
 ) -> None:
     # ``quadric_collapse_candidate_at`` a thread an edge.
     k = wp.int32(wp.tid())
@@ -6639,6 +6644,7 @@ def quadric_collapse_candidates(
         out_pos,
         out_sort_keys,
         out_sort_order,
+        out_lock_key,
     )
 
 
@@ -6681,6 +6687,7 @@ def quadric_pass_head(
     target_pos: wp.array[wp.vec3],
     sort_keys: wp.array[wp.float32],
     sort_order: wp.array[wp.int32],
+    lock_key: wp.array[wp.int64],
     out_adjacency: wp.array[wp.int32],
     out_offsets: wp.array[wp.int32],
 ) -> None:
@@ -6784,49 +6791,49 @@ def quadric_pass_head(
                 target_pos,
                 sort_keys,
                 sort_order,
+                lock_key,
             )
 
 
 @wp.func
-def drop_past_half_at(
-    order: wp.array[wp.int32],
-    sorted_cost: wp.array[wp.float32],
-    state: wp.array[wp.int32],
-    i: wp.int32,
-    out_rank: wp.array[wp.int32],
-    out_candidates: wp.array[wp.int32],
-    out_lock_key: wp.array[wp.int64],
-):
-    # Stage one of the selection: retire every candidate outside the cheapest half of the live
-    # edges, ``order`` being the ascending cost ranking and ``sorted_cost`` the costs in it.
-    # Ranking by cost rather than by edge index is the whole difference between a quadric
-    # decimation and a shortest-edge one.
-    #
-    # It also records each edge's position in that ranking, which is what lets every round rank its
-    # winners with a scan rather than a sort (``commit_budgeted_collapses``), and its lock key for
-    # the pass, bucketed against the most expensive candidate of the half (``bucketed_lock_key``).
-    # Shared by ``drop_past_half`` (a thread a sorted position) and ``quadric_pass_tail``.
-    e = order[i]
-    out_rank[e] = i
-    pool = wp.max(wp.int32(1), state[DECIMATION_EDGES] // 2)
-    if i >= pool:
-        out_candidates[e] = -1
-        return
-    out_lock_key[e] = bucketed_lock_key(e, sorted_cost[i], sorted_cost[pool - 1])
+def rank_candidate_at(order: wp.array[wp.int32], i: wp.int32, out_rank: wp.array[wp.int32]):
+    # The position ``i`` in the pass's ascending cost order of the edge it holds, which is what lets
+    # every round rank its winners with a scan rather than a sort (``commit_budgeted_collapses``).
+    # The writes land in cost order, all over the edges, so this is the one table filled here: on a
+    # mesh past the cache each more would cost as much again, and ``admit_candidate`` forms the rest
+    # edge by edge. Shared by ``rank_candidates`` and ``quadric_pass_tail``.
+    out_rank[order[i]] = i
 
 
 @wp.kernel
-def drop_past_half(
-    order: wp.array[wp.int32],
+def rank_candidates(order: wp.array[wp.int32], out_rank: wp.array[wp.int32]) -> None:
+    # ``rank_candidate_at`` a thread a sorted position.
+    i = wp.int32(wp.tid())
+    rank_candidate_at(order, i, out_rank)
+
+
+@wp.func
+def admit_candidate(
+    rank: wp.array[wp.int32],
     sorted_cost: wp.array[wp.float32],
     state: wp.array[wp.int32],
-    out_rank: wp.array[wp.int32],
-    out_candidates: wp.array[wp.int32],
-    out_lock_key: wp.array[wp.int64],
-) -> None:
-    # ``drop_past_half_at`` a thread a sorted position.
-    i = wp.int32(wp.tid())
-    drop_past_half_at(order, sorted_cost, state, i, out_rank, out_candidates, out_lock_key)
+    k: wp.int32,
+    candidates: wp.array[wp.int32],
+    lock_key: wp.array[wp.int64],
+):
+    # Stage one of the selection, in the pass's first round: retire candidate ``k`` outside the
+    # cheapest half of the live edges, and turn the cost its scoring left in ``lock_key`` into its
+    # lock key for the pass, bucketed against the most expensive candidate of the half
+    # (``bucketed_lock_key``). Ranking by cost rather than by edge index is the whole difference
+    # between a quadric decimation and a shortest-edge one.
+    if candidates[k] < 0:
+        return
+    pool = wp.max(wp.int32(1), state[DECIMATION_EDGES] // 2)
+    if rank[k] >= pool:
+        candidates[k] = -1
+        return
+    cost = wp.cast(wp.int32(lock_key[k]), wp.float32)
+    lock_key[k] = bucketed_lock_key(k, cost, sorted_cost[pool - 1])
 
 
 @wp.func
@@ -6864,6 +6871,10 @@ def drop_locked_and_claim_at(
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
     locked: wp.array[wp.int32],
+    rank: wp.array[wp.int32],
+    sorted_cost: wp.array[wp.float32],
+    state: wp.array[wp.int32],
+    round_state: wp.array[wp.int32],
     k: wp.int32,
     out_survivor: wp.array[wp.int32],
     out_min_key: wp.array[wp.int64],
@@ -6873,14 +6884,16 @@ def drop_locked_and_claim_at(
     # commit invalidated (``unlocked_candidate``), and claim each survivor's closed 1-rings under
     # its lock key (``scatter.lock_two_rings``), which reads only this candidate's own survivor and
     # so needs no barrier after the restore. On the first round ``locked`` is all-zero and the
-    # restore is the candidate list unchanged. Also clears the winner bitmask
-    # ``mark_collapse_winners`` sets, whose last reader was the previous round's commit; run over
-    # the edges or the mask's words, whichever is more. Shared by ``drop_locked_and_claim`` (a
-    # thread an edge) and ``quadric_collapse_rounds`` (the CPU's one thread).
+    # restore is the candidate list cut to the cheapest half (``admit_candidate``). Also clears the
+    # winner bitmask ``mark_collapse_winners`` sets, whose last reader was the previous round's
+    # commit; run over the edges or the mask's words, whichever is more. Shared by
+    # ``drop_locked_and_claim`` (a thread an edge) and ``quadric_pass_tail`` (the CPU's one thread).
     if k < out_winner_words.shape[0]:
         out_winner_words[k] = wp.uint32(0)
     if k >= candidates.shape[0]:
         return
+    if round_state[LOOP_ROUND] == 0:
+        admit_candidate(rank, sorted_cost, state, k, candidates, lock_key)
     s = unlocked_candidate(candidates, removed, offsets, columns, locked, k)
     out_survivor[k] = s
     if s >= 0:
@@ -6895,6 +6908,10 @@ def drop_locked_and_claim(
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
     locked: wp.array[wp.int32],
+    rank: wp.array[wp.int32],
+    sorted_cost: wp.array[wp.float32],
+    state: wp.array[wp.int32],
+    round_state: wp.array[wp.int32],
     out_survivor: wp.array[wp.int32],
     out_min_key: wp.array[wp.int64],
     out_winner_words: wp.array[wp.uint32],
@@ -6908,6 +6925,10 @@ def drop_locked_and_claim(
         offsets,
         columns,
         locked,
+        rank,
+        sorted_cost,
+        state,
+        round_state,
         k,
         out_survivor,
         out_min_key,
@@ -7312,7 +7333,7 @@ def quadric_pass_tail(
     out_face_source: wp.array[wp.int32],
 ) -> None:
     # dim=1. A quadric decimation pass from its candidate sort on, by one thread, each step walking
-    # its launch's threads in index order: ``drop_past_half``; every round of
+    # its launch's threads in index order: ``rank_candidates``; every round of
     # ``drop_locked_and_claim`` -> ``mark_collapse_winners`` -> the winner word scan ->
     # ``commit_budgeted_collapses`` -> ``end_collapse_round`` until the round loop's
     # ``LOOP_CONDITION`` stops it; ``remap_and_mark_faces``, the compaction scan and
@@ -7320,7 +7341,7 @@ def quadric_pass_tail(
     # so those launches (five a round) bought it no parallelism. ``faces`` and ``state`` are read
     # and rewritten in place, as the launches do.
     for i in range(n_edges):
-        drop_past_half_at(sort_order, sort_keys, state, i, rank, candidates, lock_key)
+        rank_candidate_at(sort_order, i, rank)
     m = candidates.shape[0]
     claim_width = wp.max(m, winner_words.shape[0])
     while round_state[LOOP_CONDITION] != 0:
@@ -7332,6 +7353,10 @@ def quadric_pass_tail(
                 offsets,
                 columns,
                 locked,
+                rank,
+                sort_keys,
+                state,
+                round_state,
                 k,
                 survivor,
                 min_key,

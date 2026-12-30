@@ -3636,6 +3636,7 @@ class _DecimationBuffers:
                     self._target_pos,
                     self._sort_keys,
                     self._sort_order,
+                    self._lock_key,
                 ],
                 device=device,
             )
@@ -3652,10 +3653,10 @@ class _DecimationBuffers:
             self._retain = [offsets, csr_offsets, face_offsets]
             return
         _launch.launch(
-            kernel_remesh.drop_past_half,
+            kernel_remesh.rank_candidates,
             dim=self.n_edges,
-            inputs=[self._sort_order, self._sort_keys, self.state],
-            outputs=[self._cost_rank, self._candidates, self._lock_key],
+            inputs=[self._sort_order],
+            outputs=[self._cost_rank],
             device=device,
         )
         self._run_collapse_rounds(csr_offsets)
@@ -3697,7 +3698,7 @@ class _DecimationBuffers:
         """
         Issue the pass from its candidate sort on as one launch: the CPU device's engine.
 
-        The CPU device runs a launch's threads in turn, so ``drop_past_half``, the collapse rounds
+        The CPU device runs a launch's threads in turn, so ``rank_candidates``, the collapse rounds
         (five launches a round) and the compaction buy it no parallelism; one thread runs them all
         in the same order (``kernel_remesh.quadric_pass_tail``), bit for bit.
         """
@@ -3814,6 +3815,7 @@ class _DecimationBuffers:
                     self._target_pos,
                     self._sort_keys,
                     self._sort_order,
+                    self._lock_key,
                 ],
                 outputs=[self._adjacency, self._adjacency_offsets],
                 device=device,
@@ -3935,6 +3937,10 @@ class _DecimationBuffers:
                     csr_offsets,
                     self._adjacency,
                     self._locked,
+                    self._cost_rank,
+                    self._sort_keys,
+                    self.state,
+                    self._round_state,
                     self._survivor,
                     self._min_key,
                     self._winner_words,
