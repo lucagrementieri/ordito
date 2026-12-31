@@ -23,13 +23,6 @@ assembles, lives in ``ordito.kernels.algorithms.conjugate_gradient``.
 from typing import Any
 
 import warp as wp
-
-# Warp's own Householder QR. From ``warp._src.fem.linalg`` rather than the public
-# ``warp.fem.linalg``: both bind the same two ``@wp.func``s, which inline here and trigger no fem
-# codegen, but the public path executes ``warp/fem/__init__.py`` and eagerly loads the whole fem
-# package, which is two orders of magnitude dearer to import and shows up in ``import ordito``.
-# ``kernels/reduce.py`` reaches into ``warp._src`` on the same terms.
-from warp._src.fem.linalg import householder_qr_decomposition, solve_triangular
 from warp._src.sparse import make_bsr_mv_kernel, make_bsr_mv_tiled_kernel
 from warp._src.types import array as array_type
 from warp._src.types import type_is_generic
@@ -49,45 +42,107 @@ from ordito.kernels.reduce import block_chunk, block_max, block_sum, thread_fenc
 wp.set_module_options({"enable_backward": False})
 
 
-@wp.func
-def solve_normal_equations(matrix: Any, rhs: Any) -> tuple[Any, wp.bool]:
-    """
-    Solve a small dense symmetric system ``A x = b`` by Householder QR, at any rank.
+# The ``float64`` types of the small dense systems a kernel solves a row: the quadric fits' five
+# (``curvature``) and six (``smoothing``) coefficients.
+vec5d = wp.types.vector(length=5, dtype=wp.float64)
+mat55d = wp.types.matrix(shape=(5, 5), dtype=wp.float64)
+vec6d = wp.types.vector(length=6, dtype=wp.float64)
+mat66d = wp.types.matrix(shape=(6, 6), dtype=wp.float64)
+# The pivot of a system whose entries are about one under which ``solve_by_pivots_*`` leaves it to
+# ``solve_by_reflections_*``. Any value from 1e-10 up times the same on the quadric fits.
+LEAST_FIT_PIVOT = wp.float64(1e-6)
+# What ``solve_by_reflections_*`` calls singular.
+SINGULAR_COLUMN = wp.float64(1e-14)
 
-    Returns ``(solution, ok)``; ``ok`` is False when the system is singular to ``1e-14``, in which
-    case the returned vector is ``rhs`` unchanged. Reporting rather than raising, because the caller
-    is a kernel: a per-vertex least-squares fit that fails on a degenerate 1-ring has to fall back,
-    not abort the launch.
 
-    ``|R[k, k]|`` is the norm of column k after the preceding reflections -- the QR analogue of the
-    partial-pivot magnitude a Gaussian elimination would test, to within a ``sqrt(n)`` factor -- so
-    a single threshold carries across ranks.
+def _dense_solvers(
+    size: int, matrix_type: type, vector_type: type
+) -> tuple[wp.Function, wp.Function]:
+    # The two solvers of a ``size`` by ``size`` symmetric system ``A x = b``: a matrix has no
+    # readable rank in kernel scope, and their loops unroll on it. Each returns ``(x, ok)``.
+    #
+    # **The thresholds are absolute, so the caller owns the system's scale.** A relative test is not
+    # available: the normal matrix of a polynomial fit is scaled *inhomogeneously* by its design row
+    # (``[u^2, u v, v^2, u, v]`` spreads a mesh scale ``h`` over ``h^8`` to ``h^2`` on the diagonal
+    # alone). A caller divides its local coordinates by its neighbourhood's radius first, which
+    # makes the entries about one; one that skips it is told that a perfectly good system is
+    # singular.
+    def _by_pivots(matrix: matrix_type, rhs: vector_type) -> tuple[vector_type, wp.bool]:
+        # ``L D L^T``, the pivots on the diagonal and ``L`` below it. Not ``ok`` where a pivot is
+        # small: the caller then forms the system again as exactly as it can and hands it to
+        # ``_by_reflections``, which says whether it is singular.
+        least = wp.float64(1.0)
+        for j in range(size):
+            pivot = matrix[j, j]
+            for m in range(j):
+                pivot -= matrix[j, m] * matrix[j, m] * matrix[m, m]
+            least = wp.min(least, pivot)
+            pivot = wp.max(pivot, LEAST_FIT_PIVOT)
+            matrix[j, j] = pivot
+            for row in range(j + 1, size):
+                entry = matrix[row, j]
+                for m in range(j):
+                    entry -= matrix[row, m] * matrix[j, m] * matrix[m, m]
+                matrix[row, j] = entry / pivot
+        for row in range(size):
+            for m in range(row):
+                rhs[row] = rhs[row] - matrix[row, m] * rhs[m]
+        for row in range(size):
+            rhs[row] = rhs[row] / matrix[row, row]
+        for step in range(size):
+            row = size - 1 - step
+            for m in range(row + 1, size):
+                rhs[row] = rhs[row] - matrix[m, row] * rhs[m]
+        return rhs, least >= LEAST_FIT_PIVOT
 
-    **The threshold is absolute, so the caller owns the system's scale.** A ``@wp.func`` cannot see
-    the units its caller works in, and a relative test is not available either: the normal matrix of
-    a polynomial fit is scaled *inhomogeneously* by its design row (``[u^2, u v, v^2, u, v]``
-    spreads a mesh scale ``h`` over ``h^8`` to ``h^2`` on the diagonal alone), so
-    ``min|R| / max|R|`` moves with ``h`` exactly as ``min|R|`` does. Both callers divide their local
-    coordinates by the neighbourhood radius before accumulating, which makes the matrix they hand
-    over ``O(1)`` whatever the mesh's units; each says so at the site. A new caller that skips it
-    gets a silent ``ok=False`` on a perfectly good system.
+    def _by_reflections(matrix: matrix_type, rhs: vector_type) -> tuple[vector_type, wp.bool]:
+        # Householder's reduction. Not ``ok``, and ``rhs`` as it then stands, where a column's norm
+        # after the reflections before it, ``|R[k, k]|``, is under ``SINGULAR_COLUMN``: that is the
+        # pivot a Gaussian elimination would test to within a ``sqrt(size)`` factor. The
+        # reflections are applied to the matrix and the right-hand side in place, as an explicit
+        # ``Q`` nearly doubled the registers of the quadric fits' kernels.
+        for k in range(size):
+            norm = wp.float64(0.0)
+            for row in range(k, size):
+                norm += matrix[row, k] * matrix[row, k]
+            norm = wp.sqrt(norm)
+            if norm < SINGULAR_COLUMN:
+                return rhs, False
+            head = matrix[k, k] + wp.where(matrix[k, k] < wp.float64(0.0), -norm, norm)
+            # ``2 / |h|^2`` of the reflection's vector ``h``, whose head is ``head``.
+            scale = wp.float64(1.0) / (norm * wp.abs(head))
+            for column in range(k + 1, size):
+                along = head * matrix[k, column]
+                for row in range(k + 1, size):
+                    along += matrix[row, k] * matrix[row, column]
+                along = along * scale
+                matrix[k, column] = matrix[k, column] - along * head
+                for row in range(k + 1, size):
+                    matrix[row, column] = matrix[row, column] - along * matrix[row, k]
+            along = head * rhs[k]
+            for row in range(k + 1, size):
+                along += matrix[row, k] * rhs[row]
+            along = along * scale
+            rhs[k] = rhs[k] - along * head
+            for row in range(k + 1, size):
+                rhs[row] = rhs[row] - along * matrix[row, k]
+            matrix[k, k] = matrix[k, k] - head
+        for step in range(size):
+            k = size - 1 - step
+            entry = rhs[k]
+            for column in range(k + 1, size):
+                entry -= matrix[k, column] * rhs[column]
+            rhs[k] = entry / matrix[k, k]
+        return rhs, True
 
-    **The rank is nowhere in this function, and that is the point.** It was written twice, as a 5x5
-    for ``curvature``'s quadric fit and a 6x6 for ``smoothing``'s area-equalizing solve, because the
-    singularity test was a ``for k in range(5)`` / ``range(6)`` loop and a generic matrix has no
-    readable rank in kernel scope -- ``r.shape[0]`` is a ``WarpCodegenAttributeError`` at parse time
-    on Warp 1.20. ``wp.min(wp.abs(wp.get_diag(r)))`` asks the identical question ("is some
-    diagonal below tolerance") with no loop and no rank, which is what let the two collapse into
-    one. Verified against ``numpy.linalg.solve`` at both ranks, and the two singularity predicates
-    compared directly over hundreds of matrices per rank spanning fourteen orders of conditioning:
-    they agree on every finite one, and part only on a matrix carrying a ``nan`` or an ``inf``,
-    which the old loop passed (``wp.abs(nan) < tol`` is False, so no iteration rejected it) and this
-    reports ``ok=False`` -- the safe direction, and the fallback both callers already take.
-    """
-    q, r = householder_qr_decomposition(matrix)
-    if wp.min(wp.abs(wp.get_diag(r))) < wp.float64(1e-14):
-        return rhs, False
-    return solve_triangular(r, wp.transpose(q) * rhs), True
+    return (
+        wp.func(_by_pivots, name=f"solve_by_pivots_{size}"),
+        wp.func(_by_reflections, name=f"solve_by_reflections_{size}"),
+    )
+
+
+solve_by_pivots_5, solve_by_reflections_5 = _dense_solvers(5, mat55d, vec5d)
+solve_by_pivots_6, solve_by_reflections_6 = _dense_solvers(6, mat66d, vec6d)
 
 
 @wp.func

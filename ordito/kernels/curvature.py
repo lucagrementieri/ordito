@@ -11,6 +11,7 @@ from ordito.kernels.array import (
     splitmix64_finalize,
 )
 from ordito.kernels.halfedge import halfedge_destination, halfedge_prev, vertex_face_halfedge_mate
+from ordito.kernels.linalg import mat55d, solve_by_pivots_5, solve_by_reflections_5, vec5d
 from ordito.kernels.neighbors import (
     WARP_BALL_BLOCK_DIM,
     WARP_BALL_POINTS,
@@ -59,14 +60,8 @@ from ordito.kernels.triangles import (
 
 wp.set_module_options({"enable_backward": False})
 
-# Custom fixed-size float64 types for the 5x5 quadric-fit normal equations: the rest of the
-# kernel runs in float32, but the least-squares solve is done in float64 for conditioning.
-vec5d = wp.types.vector(length=5, dtype=wp.float64)
-mat55d = wp.types.matrix(shape=(5, 5), dtype=wp.float64)
-# The pivot of the quadric fit's system, whose entries are about one, under which ``quadric_fit``
-# leaves it to ``ill_conditioned_quadric_fit``. Any value from 1e-10 up times the same.
-LEAST_FIT_PIVOT = wp.float64(1e-6)
-# So does a radius more than ``2**12`` times the first neighbour's distance (here squared).
+# A radius more than ``2**12`` times the first neighbour's distance (here squared) sends a quadric
+# fit to ``ill_conditioned_quadric_fit``.
 LARGEST_FIT_SPREAD = wp.float32(16777216.0)
 
 # ---------------------------------------------------------------------------
@@ -149,39 +144,8 @@ def ill_conditioned_quadric_fit(
         r = vec5d(u * u, u * v_c, v_c * v_c, u, v_c)
         ata += wp.outer(r, r)
         atb += r * w
-    for k in range(5):
-        size = wp.float64(0.0)
-        for row in range(k, 5):
-            size += ata[row, k] * ata[row, k]
-        size = wp.sqrt(size)
-        if size < wp.float64(1e-14):
-            return atb, False
-        head = ata[k, k] + wp.where(ata[k, k] < wp.float64(0.0), -size, size)
-        # ``2 / |h|^2`` of the reflection's vector ``h``, whose head is ``head``.
-        scale = wp.float64(1.0) / (size * wp.abs(head))
-        for column in range(k + 1, 5):
-            along = head * ata[k, column]
-            for row in range(k + 1, 5):
-                along += ata[row, k] * ata[row, column]
-            along = along * scale
-            ata[k, column] = ata[k, column] - along * head
-            for row in range(k + 1, 5):
-                ata[row, column] = ata[row, column] - along * ata[row, k]
-        along = head * atb[k]
-        for row in range(k + 1, 5):
-            along += ata[row, k] * atb[row]
-        along = along * scale
-        atb[k] = atb[k] - along * head
-        for row in range(k + 1, 5):
-            atb[row] = atb[row] - along * ata[row, k]
-        ata[k, k] = ata[k, k] - head
-    for step in range(5):
-        k = 4 - step
-        entry = atb[k]
-        for column in range(k + 1, 5):
-            entry -= ata[k, column] * atb[column]
-        atb[k] = entry / ata[k, k]
-    return atb, True
+    solution, ok = solve_by_reflections_5(ata, atb)
+    return solution, ok
 
 
 @wp.func
@@ -321,21 +285,8 @@ def quadric_fit(
         product_sum_value(h10) * square,
         product_sum_value(h01) * square,
     )
-    # ``L D L^T`` in place: the pivots on the diagonal, ``L`` below it.
-    least = wp.float64(1.0)
-    for j in range(5):
-        pivot = ata[j, j]
-        for m in range(j):
-            pivot -= ata[j, m] * ata[j, m] * ata[m, m]
-        least = wp.min(least, pivot)
-        pivot = wp.max(pivot, LEAST_FIT_PIVOT)
-        ata[j, j] = pivot
-        for row in range(j + 1, 5):
-            entry = ata[row, j]
-            for m in range(j):
-                entry -= ata[row, m] * ata[j, m] * ata[m, m]
-            ata[row, j] = entry / pivot
-    if least < LEAST_FIT_PIVOT or farthest * inv_unit * inv_unit > LARGEST_FIT_SPREAD:
+    x, ok = solve_by_pivots_5(ata, x)
+    if not ok or farthest * inv_unit * inv_unit > LARGEST_FIT_SPREAD:
         solution, ok = ill_conditioned_quadric_fit(
             vertices,
             vertex_normals,
@@ -350,15 +301,6 @@ def quadric_fit(
             inv_radius,
         )
         return solution, inv_radius, ok
-    for row in range(5):
-        for m in range(row):
-            x[row] = x[row] - ata[row, m] * x[m]
-    for row in range(5):
-        x[row] = x[row] / ata[row, row]
-    for step in range(5):
-        row = 4 - step
-        for m in range(row + 1, 5):
-            x[row] = x[row] - ata[m, row] * x[m]
     return x, inv_radius, True
 
 

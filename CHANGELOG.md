@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `smoothing.relax_approx(fit="quadric")` takes 0.7 to 0.8 times the time it did on the GPU, and
+  `method="meshlib"` with the plane 0.91 times from 36 000 vertices. The default method's fits are now
+  formed as exactly as `method="meshlib"`'s: its answers on the GPU move by up to 2e-6 of the mesh's
+  diagonal, to those of the CPU.
 - `points.point_frames` and `points.smooth_points_mls` take 0.63 to 0.9 times the time they did on the
   GPU, and `principal_curvature(method="normal_cycles")` 0.95 times from 400 000 vertices. The answers
   agree to rounding.

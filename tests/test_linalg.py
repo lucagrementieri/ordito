@@ -4032,3 +4032,85 @@ def test_eigsh_converges_when_every_wanted_eigenvalue_is_zero(
     for vector_np in vectors_wp.numpy():
         for label in (0, 1):
             assert np.ptp(vector_np[labels_np == label]) < 1e-6 * np.abs(vector_np).max()
+
+
+def _dense_solves(size: int) -> tuple[odt.Kernel, type, type]:
+    # A kernel only to reach the two solvers of ``size``, and its matrix and vector types.
+    solve_by_pivots, solve_by_reflections, matrix_type, vector_type = {
+        5: (
+            kernel_linalg.solve_by_pivots_5,
+            kernel_linalg.solve_by_reflections_5,
+            kernel_linalg.mat55d,
+            kernel_linalg.vec5d,
+        ),
+        6: (
+            kernel_linalg.solve_by_pivots_6,
+            kernel_linalg.solve_by_reflections_6,
+            kernel_linalg.mat66d,
+            kernel_linalg.vec6d,
+        ),
+    }[size]
+
+    def solves(
+        matrices: wp.array[Any],
+        rhs: wp.array[Any],
+        out_by_pivots: wp.array[Any],
+        out_by_reflections: wp.array[Any],
+        out_pivots_ok: wp.array[wp.bool],
+        out_reflections_ok: wp.array[wp.bool],
+    ) -> None:
+        i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+        matrix = matrices[i]
+        right = rhs[i]
+        by_pivots, pivots_ok = solve_by_pivots(matrix, right)
+        by_reflections, reflections_ok = solve_by_reflections(matrix, right)
+        out_by_pivots[i] = by_pivots  # pyright: ignore[reportIndexIssue]
+        out_by_reflections[i] = by_reflections  # pyright: ignore[reportIndexIssue]
+        out_pivots_ok[i] = pivots_ok  # pyright: ignore[reportIndexIssue]
+        out_reflections_ok[i] = reflections_ok  # pyright: ignore[reportIndexIssue]
+
+    solves.__annotations__["matrices"] = wp.array(dtype=matrix_type)
+    for name in ("rhs", "out_by_pivots", "out_by_reflections"):
+        solves.__annotations__[name] = wp.array(dtype=vector_type)
+    return wp.kernel(solves, name=f"dense_solves_{size}", module="unique"), matrix_type, vector_type
+
+
+@pytest.mark.parametrize("size", [5, 6])
+def test_dense_solves_match_numpy(device: str, size: int) -> None:
+    """
+    Class A: the kernels' small symmetric solves against ``numpy.linalg.solve``.
+
+    Normal matrices of random designs, some with two nearly equal columns, which the solve by
+    pivots must decline and the one by reflections still take, and some with two equal ones, which
+    both must decline. Handing both solvers the one matrix also shows that neither writes to its
+    caller's.
+    """
+    rng = np.random.default_rng(3)
+    n = 300
+    design = rng.uniform(-1.0, 1.0, size=(n, 20, size))
+    design[100:200, :, 3] = design[100:200, :, 1] + 1e-5 * design[100:200, :, 3]
+    design[200:, :, 3] = design[200:, :, 1]
+    # Halves, whose products and sums are exact, so that the equal columns stay equal.
+    design[200:] = np.rint(4.0 * design[200:]) / 4.0
+    matrices = design.transpose(0, 2, 1) @ design
+    rhs = rng.normal(size=(n, size))
+    kernel, matrix_type, vector_type = _dense_solves(size)
+    by_pivots_wp = wp.empty(n, dtype=vector_type, device=device)
+    by_reflections_wp = wp.empty(n, dtype=vector_type, device=device)
+    pivots_ok_wp = wp.empty(n, dtype=wp.bool, device=device)
+    reflections_ok_wp = wp.empty(n, dtype=wp.bool, device=device)
+    wp.launch(
+        kernel,
+        dim=n,
+        inputs=[
+            wp.array(matrices, dtype=matrix_type, device=device),
+            wp.array(rhs, dtype=vector_type, device=device),
+        ],
+        outputs=[by_pivots_wp, by_reflections_wp, pivots_ok_wp, reflections_ok_wp],
+        device=device,
+    )
+    assert np.array_equal(pivots_ok_wp.numpy(), np.arange(n) < 100)
+    assert np.array_equal(reflections_ok_wp.numpy(), np.arange(n) < 200)
+    reference = np.linalg.solve(matrices[:200], rhs[:200, :, None])[..., 0]
+    assert np.allclose(by_pivots_wp.numpy()[:100], reference[:100], rtol=1e-9, atol=1e-9)
+    assert np.allclose(by_reflections_wp.numpy()[:200], reference, rtol=1e-4, atol=1e-9)

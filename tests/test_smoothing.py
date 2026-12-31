@@ -1552,17 +1552,16 @@ def test_relax_approx_quadric_is_scale_equivariant(device: str) -> None:
     """
     Ordito against ordito: the same relaxation, in units of the mesh, at unit scale and at 1e-4.
 
-    The oracle sits on the unit-scale side, which ``test_relax_approx_matches_meshlib`` pins
-    against ``relaxApprox``; this only asks that shrinking the mesh does not change the relative
-    move. It did, silently and only for the quadric fit: that fit's design row spans
-    ``[u^2, u v, v^2, u, v, 1]``, so at mesh scale ``h`` the normal matrix's diagonal spans ``h^8``
-    down to ``1`` and the absolute singularity threshold in
-    ``kernels.linalg.solve_normal_equations`` reported well-conditioned neighbourhoods as
-    singular -- the vertex then falls back to the *planar* answer, which is a plausible-looking
-    position and not an error. Measured before the fix, on this fixture and at this radius: the
-    quadric and planar answers were bit-identical at 16 of 642 vertices at ``3e-4`` and at 511 of
-    642 at ``1e-4``, against 0 of 642 at unit scale; the test runs at the scale where the planar
-    fallback took most of the mesh.
+    The oracle sits on the unit-scale side, which ``test_relax_approx_matches_meshlib`` pins against
+    ``relaxApprox``; this only asks that shrinking the mesh does not change the relative move. It
+    did, silently and only for the quadric fit: that fit's design row spans ``[u^2, u v, v^2, u, v,
+    1]``, so at mesh scale ``h`` the normal matrix's diagonal spans ``h^8`` down to ``1`` and the
+    absolute singularity threshold of ``kernels.linalg``'s dense solve reported well-conditioned
+    neighbourhoods as singular -- the vertex then falls back to the *planar* answer, which is a
+    plausible-looking position and not an error. Measured before the fix, on this fixture and at
+    this radius: the quadric and planar answers were bit-identical at 16 of 642 vertices at ``3e-4``
+    and at 511 of 642 at ``1e-4``, against 0 of 642 at unit scale; the test runs at the scale where
+    the planar fallback took most of the mesh.
 
     The planar arm is the control: it solves no normal equations, so it was scale-equivariant all
     along and stays so here.
@@ -1589,6 +1588,82 @@ def test_relax_approx_quadric_is_scale_equivariant(device: str) -> None:
     # planar fallback this used to produce" would be the same thing and the assert above could not
     # tell them apart.
     assert np.abs(moves["quadric"] - moves["planar"]).max() > 1e-3
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0**-20, 2.0**20])
+@pytest.mark.parametrize("quadric", [False, True])
+def test_relax_approx_step_is_the_least_squares_surface(
+    device: str, quadric: bool, scale: float
+) -> None:
+    """
+    Not a library comparison: NumPy's plane and quadric over each row, by ``eigh`` and ``lstsq``.
+
+    Every way through the fit: rows of random length (so the last step of a walk four entries at a
+    time is short by 0 to 3), rows on three lines of which two are ``2**-12`` apart (a system close
+    to singular, formed and solved again), and rows on two lines (singular: the plane's answer). The
+    lines are straight in space, so in any projection, and dyadic, so exactly that in ``float32``.
+    Each of these mutations fails it at every scale: reading a short last step whole, taking the
+    close system's first solution, and answering the singular one with a solution.
+    """
+    rng = np.random.default_rng(5)
+    points_np, rows_np, offsets_np, expected_np = [], [], [0], []
+    for case in ("plain",) * 8 + ("close",) * 4 + ("singular",) * 4:
+        size = int(rng.integers(20, 40))
+        uv = rng.uniform(-1.0, 1.0, size=(size, 2))
+        height = 0.2 * uv[:, 0] ** 2 - 0.1 * uv.prod(axis=1) + 0.02 * rng.normal(size=size)
+        turn = np.linalg.qr(rng.normal(size=(3, 3)))[0]
+        if case != "plain":
+            line = np.arange(size) % (3 if case == "close" else 2)
+            uv = np.column_stack(
+                [np.rint(64.0 * uv[:, 0]) / 64.0, np.array([-0.5, 0.625, 0.625 + 2.0**-12])[line]]
+            )
+            height = np.where(line == 0, 0.25, -0.25) * uv[:, 0]
+            turn = np.eye(3)
+        patch = (np.column_stack([uv, height]) @ turn * scale).astype(np.float32).astype(np.float64)
+        centroid = patch.mean(axis=0)
+        axes = np.linalg.eigh((patch - centroid).T @ (patch - centroid))[1]
+        radius = np.linalg.norm(patch - centroid, axis=1).max()
+        w, v, u = ((patch - centroid) @ axes / radius).T
+        foot_w, foot_v, foot_u = (patch[0] - centroid) @ axes / radius
+        raised = 0.0
+        if quadric and case != "singular":
+            design = np.column_stack([u * u, u * v, v * v, u, v, np.ones(size)])
+            fit = np.linalg.lstsq(design, w, rcond=None)[0]
+            foot = [foot_u**2, foot_u * foot_v, foot_v**2, foot_u, foot_v, 1.0]
+            raised = float(fit @ np.array(foot))
+        expected_np.append((patch[0] + axes[:, 0] * radius * (raised - foot_w)) / scale)
+        rows_np.append(np.arange(offsets_np[-1], offsets_np[-1] + size))
+        offsets_np.append(offsets_np[-1] + size)
+        points_np.append(patch)
+    order_np = np.concatenate(rows_np)
+    first_np = np.array(offsets_np[:-1])
+    n = len(points_np)
+    positions_np = np.vstack(points_np)
+    # The kernel reads vertex ``t`` for row ``t``, so each patch's first point is copied in front.
+    positions_wp = wp.array(
+        np.vstack([positions_np[first_np], positions_np]), dtype=wp.vec3, device=device
+    )
+    moved_wp = wp.empty(n, dtype=wp.vec3, device=device)
+    wp.launch(
+        kernel_smoothing.relax_approx_step,
+        dim=n,
+        inputs=[
+            positions_wp,
+            wp.array(order_np + n, dtype=wp.int32, device=device),
+            wp.array(offsets_np, dtype=wp.int32, device=device),
+            0,
+            0,
+            wp.empty(0, dtype=wp.bool, device=device),
+            positions_wp,
+            1.0,
+            quadric,
+            math.inf,
+        ],
+        outputs=[moved_wp],
+        device=device,
+    )
+    assert np.abs(np.array(expected_np) - positions_np[first_np] / scale).max() > 1e-2
+    assert np.allclose(moved_wp.numpy() / scale, np.array(expected_np), rtol=0.0, atol=2e-6)
 
 
 def test_relax_approx_needs_a_radius_that_reaches(device: str) -> None:
@@ -1721,17 +1796,17 @@ def test_relax_approx_meshlib_matches_meshlib(
     little to tell a fit from none at this tolerance.
 
     Mutation probes, both devices: the default ``"geodesic_ball"`` neighbourhood scores 7.5e-04 to
-    3.4e-01 on every row, and balls built once from the input instead of each pass score 5.2e-04
-    to 4.4e-01 on every five-pass row (one pass cannot tell them apart). A float32 frame
-    (``kernels/smoothing.relax_approx_step``'s) was 7.0e-06 on CUDA on the noisy sphere at three
-    planar passes, inside the tolerance, which is why this path forms it in float64. Five planar
-    passes over ``torus_irregular_holes`` reach 2.0e-03, though every pass started from the
-    reference's positions agrees to 2.4e-07 and four passes agree to 4.8e-07 (its quadric fit is
-    exact at five): after the fourth pass two of its vertices lie ``r + 1.3e-07`` apart along the
-    shortest edge path (``float64``), inside one ``float32`` ulp of the radius, so whether each
-    joins the other's ball is decided by the order the path's lengths are summed in. That is a tie
-    at the radius, not an amplification: one-ulp perturbations of random vertices move MeshLib's
-    own five passes by at most 7.2e-07.
+    3.4e-01 on every row, and balls built once from the input instead of each pass score 5.2e-04 to
+    4.4e-01 on every five-pass row (one pass cannot tell them apart). A frame formed in ``float32``
+    was 7.0e-06 off on CUDA on the noisy sphere at three planar passes, inside the tolerance, which
+    is why ``kernels/smoothing.relax_approx_step`` sums it in carried pairs. Five planar passes over
+    ``torus_irregular_holes`` reach 2.0e-03, though every pass started from the reference's
+    positions agrees to 2.4e-07 and four passes agree to 4.8e-07 (its quadric fit is exact at five):
+    after the fourth pass two of its vertices lie ``r + 1.3e-07`` apart along the shortest edge path
+    (``float64``), inside one ``float32`` ulp of the radius, so whether each joins the other's ball
+    is decided by the order the path's lengths are summed in. That is a tie at the radius, not an
+    amplification: one-ulp perturbations of random vertices move MeshLib's own five passes by at
+    most 7.2e-07.
     """
     if mesh_name == "noisy_icosphere":
         mesh_tm, vertices_wp, faces_wp = _noisy_icosphere_3(device)

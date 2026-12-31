@@ -1413,8 +1413,8 @@ def test_principal_curvature_is_scale_equivariant(
     pin against libigl; this
     only asks that shrinking the mesh does not change the answer it reports in the mesh's own
     units. It did: the quadric fit's normal matrix has a diagonal spanning ``h^8`` to ``h^2`` at
-    mesh scale ``h``, so the absolute singularity threshold in
-    ``kernels.linalg.solve_normal_equations`` rejected well-conditioned fits and the kernel's
+    mesh scale ``h``, so the absolute singularity threshold of ``kernels.linalg``'s dense solve
+    rejected well-conditioned fits and the kernel's
     fallback wrote zero curvature -- 42 of 642 vertices at ``1e-3`` and all 642 at ``3e-4`` on
     ``icosphere(3)``, with nothing raised.
 

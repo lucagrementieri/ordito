@@ -1683,9 +1683,9 @@ def relax_approx(
         ``"geodesic_ball"`` for the edge-connected part of the Euclidean ball of ``dilate_radius``
         around each vertex, built once from the input. ``"meshlib"`` for every vertex whose
         shortest path along mesh edges is at most ``dilate_radius`` long (path lengths summed in
-        ``float32``, the radius inclusive), rebuilt from each pass's starting positions, with the
-        fit formed in ``float64``. A path is never shorter than the straight line, so this ball is
-        the smaller of the two; walking it again every pass is what the option costs.
+        ``float32``, the radius inclusive), rebuilt from each pass's starting positions. A path is
+        never shorter than the straight line, so this ball is the smaller of the two; walking it
+        again every pass is what the option costs.
 
         ``"geodesic_ball"`` is the default because it builds the neighbourhoods once, so further
         passes cost only the fits, and under ``fit="quadric"`` its surface lies at least as close to
@@ -1775,9 +1775,7 @@ def relax_approx(
         dim: int,
     ) -> None:
         _launch.launch(
-            kernel_smoothing.relax_approx_step_d
-            if method == "meshlib"
-            else kernel_smoothing.relax_approx_step,
+            kernel_smoothing.relax_approx_step,
             dim=dim,
             inputs=[
                 src,

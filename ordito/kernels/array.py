@@ -358,6 +358,18 @@ mat43 = wp.types.matrix(shape=(4, 3), dtype=wp.float32)
 
 
 @wp.func
+def row_chunk_points(
+    points: wp.array[wp.vec3], entries: wp.array[wp.int32], k: wp.int32, end: wp.int32
+) -> mat43:
+    # The points named by a packed row's ``row_chunk_entries`` from ``k``, whose gathers are in
+    # flight together too; past ``end`` the row's last point again, for the caller to mask.
+    names = row_chunk_entries(entries, k, end)
+    return wp.matrix_from_rows(
+        points[names[0]], points[names[1]], points[names[2]], points[names[3]]
+    )
+
+
+@wp.func
 def table_row_entries(rows: wp.array2d[wp.int32], row: wp.int32, step: wp.int32) -> wp.vec4i:
     # Entries ``4 * step`` to ``4 * step + 3`` of row ``row`` of an index table padded with ``-1``
     # (``neighbors.query_nearest``'s), for a walk of the row in ``(rows.shape[1] + 3) // 4`` steps:

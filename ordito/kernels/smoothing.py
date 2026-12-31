@@ -18,7 +18,9 @@ from ordito.kernels.array import (
     inverse_or_one,
     map_probe,
     mask_and_not,
+    mat33d_column,
     row_chunk_entries,
+    row_chunk_points,
     sort_segment,
     store_coo_key,
     to_vec3,
@@ -36,15 +38,28 @@ from ordito.kernels.laplacian import (
 from ordito.kernels.linalg import (
     csr_row_dot,
     free_row,
+    mat66d,
     selected_row,
     shifted_scalar_entry,
-    solve_normal_equations,
+    solve_by_pivots_6,
+    solve_by_reflections_6,
+    vec6d,
 )
 from ordito.kernels.normals import gathered_area_weighted_normal
 from ordito.kernels.predicates import (
+    add_carried_product,
+    add_offset_product,
     angle_defect,
+    carried,
+    carried_difference,
+    carried_dot,
+    carried_product,
+    carried_scaled,
+    carried_sum,
     closest_point_on_segment,
     plane_basis,
+    power_of_two_below,
+    product_sum_value,
     symmetric_eigen,
     triangle_area_vector,
 )
@@ -64,17 +79,10 @@ from ordito.kernels.triangles import corner_triple, local_corner
 
 wp.set_module_options({"enable_backward": False})
 
-# Fixed-size float64 types for the 6-coefficient quadric fit in ``relax_approx``. The rest of the
-# kernel runs in float32; the least-squares solve is float64 for conditioning, and it runs through
-# ``linalg.solve_normal_equations``, which is rank-generic -- ``kernels/curvature.py``'s 5x5 quadric
-# fit is the same call at a different width.
 # DBL_EPSILON, the relative accuracy of a float64. The area-equalizing solve compares its system's
 # determinant against this times the trace's power, which is the scale-free way to ask whether the
 # 1-ring is degenerate enough that the solution cannot be trusted.
 DOUBLE_EPSILON = wp.float64(2.220446049250313e-16)
-
-vec6d = wp.types.vector(length=6, dtype=wp.float64)
-mat66d = wp.types.matrix(shape=(6, 6), dtype=wp.float64)
 
 
 # ---------------------------------------------------------------------------
@@ -3749,58 +3757,171 @@ def relax_keeping_volume_serial(
 
 
 @wp.func
-def _neighborhood_frame(
+def _local_coordinates(
+    position: wp.vec3,
+    current: wp.vec3,
+    centroid: wp.vec3d,
+    axis_u: wp.vec3d,
+    axis_v: wp.vec3d,
+    axis_w: wp.vec3d,
+    inv_unit: wp.float32,
+) -> wp.vec3d:
+    # A position in the neighbourhood's own frame, in units of ``1 / inv_unit``, a power of two, as
+    # three of ``predicates``' carried numbers. So are the axes and ``centroid``, which is *minus*
+    # the centroid's offset from ``current`` in those units.
+    x = carried_scaled(carried_difference(position[0], current[0]), inv_unit)
+    y = carried_scaled(carried_difference(position[1], current[1]), inv_unit)
+    z = carried_scaled(carried_difference(position[2], current[2]), inv_unit)
+    local = wp.vec3d(
+        carried_sum(x, centroid[0]), carried_sum(y, centroid[1]), carried_sum(z, centroid[2])
+    )
+    return wp.vec3d(
+        carried_dot(local, axis_u), carried_dot(local, axis_v), carried_dot(local, axis_w)
+    )
+
+
+@wp.func
+def _quadric_height(
     positions: wp.array[wp.vec3],
     neighbors: wp.array[wp.int32],
     begin: wp.int32,
     end: wp.int32,
-    zero: Any,
-):
-    # Principal frame of the neighbourhood point set: its centroid, then the two directions of
-    # greatest spread and the one of least. The least-spread direction is the fitted plane's normal,
-    # so the same decomposition serves both the planar and the quadric fit. Formed in ``zero``'s
-    # precision (``wp.vec3()`` or ``wp.vec3d()``), each position widened exactly as it is read.
+    current: wp.vec3,
+    centroid: wp.vec3d,
+    axis_u: wp.vec3d,
+    axis_v: wp.vec3d,
+    axis_w: wp.vec3d,
+    radius: wp.float32,
+    unit: wp.float32,
+    foot_u: wp.float64,
+    foot_v: wp.float64,
+) -> wp.float64:
+    # The height at ``(foot_u, foot_v)`` of the least-squares quadric
+    # ``w = a u^2 + b u v + c v^2 + d u + e v + f`` over a neighbourhood in its own frame: a graph
+    # over the plane the neighbourhood already lies closest to. Zero, the plane's own answer, where
+    # the neighbourhood determines no quadric.
     #
-    # The radius comes back with it because the covariance pass already holds every offset whose
-    # length it is, and the quadric fit divides its local coordinates by it -- see the comment at
-    # that fit for why a scale-free fit is a correctness requirement and not a nicety.
-    count = type(zero[0])(end - begin)
-    centroid = zero
-    for slot in range(begin, end):
-        centroid += type(zero)(positions[neighbors[slot]])
-    centroid /= count
-    covariance = wp.outer(zero, zero)
-    radius = type(zero[0])(0.0)
-    for slot in range(begin, end):
-        offset = type(zero)(positions[neighbors[slot]]) - centroid
-        covariance += wp.outer(offset, offset)
-        radius = wp.max(radius, wp.length(offset))
-    basis, _spread = symmetric_eigen(covariance)
-    # The eigenvalues come in descending order, so the last column spans the least. Its sign is
-    # arbitrary and irrelevant: every use below is a projection along the axis, not a side.
-    axis_u = wp.normalize(type(zero)(basis[0, 0], basis[1, 0], basis[2, 0]))
-    axis_v = wp.normalize(type(zero)(basis[0, 1], basis[1, 1], basis[2, 1]))
-    axis_w = wp.normalize(type(zero)(basis[0, 2], basis[1, 2], basis[2, 2]))
-    return centroid, axis_u, axis_v, axis_w, radius
-
-
-@wp.func
-def _quadric_design_row(u: wp.float64, v: wp.float64) -> vec6d:
-    # The least-squares row of ``w = a u^2 + b u v + c v^2 + d u + e v + f`` at ``(u, v)``.
-    return vec6d(u * u, u * v, v * v, u, v, wp.float64(1.0))
-
-
-@wp.func
-def _quadric_value(coefficients: vec6d, u: wp.float64, v: wp.float64) -> wp.float64:
-    # The fitted quadric's height at ``(u, v)``, coefficients in ``_quadric_design_row``'s order.
-    return (
-        coefficients[0] * u * u
-        + coefficients[1] * u * v
-        + coefficients[2] * v * v
-        + coefficients[3] * u
-        + coefficients[4] * v
-        + coefficients[5]
+    # The fit is taken in units of the neighbourhood's radius, and that is a correctness requirement
+    # and not a nicety. The design row is ``[u^2, u v, v^2, u, v, 1]``, so at mesh scale ``h`` the
+    # normal matrix's diagonal spans ``h^8`` down to ``1`` and the singularity test (absolute, see
+    # ``linalg._dense_solvers``) starts reporting well-conditioned neighbourhoods as singular. That
+    # failure is silent: the vertex falls back to the planar answer with nothing said, and on a
+    # small enough mesh nearly every vertex does.
+    #
+    # ``unit`` is a power of two no smaller than the radius, so dividing by it is exact. The normal
+    # equations' entries are the moments ``t_ab = sum u^a v^b`` and ``h_ab = sum w u^a v^b``, each
+    # summed once as a carried number (``curvature.quadric_fit``'s form, with the constant term's
+    # own moments). A system close to singular is formed again in ``float64`` and in units of the
+    # radius itself, and reduced by reflections, which decide whether it is singular.
+    inv_unit = wp.float32(1.0) / unit
+    t40 = wp.float64(0.0)
+    t31 = wp.float64(0.0)
+    t22 = wp.float64(0.0)
+    t13 = wp.float64(0.0)
+    t04 = wp.float64(0.0)
+    t30 = wp.float64(0.0)
+    t21 = wp.float64(0.0)
+    t12 = wp.float64(0.0)
+    t03 = wp.float64(0.0)
+    t20 = wp.float64(0.0)
+    t11 = wp.float64(0.0)
+    t02 = wp.float64(0.0)
+    t10 = wp.float64(0.0)
+    t01 = wp.float64(0.0)
+    h20 = wp.float64(0.0)
+    h11 = wp.float64(0.0)
+    h02 = wp.float64(0.0)
+    h10 = wp.float64(0.0)
+    h01 = wp.float64(0.0)
+    h00 = wp.float64(0.0)
+    for k in range(begin, end, 4):
+        near = row_chunk_points(positions, neighbors, k, end)
+        for i in range(4):
+            if k + i < end:
+                local = _local_coordinates(
+                    near[i], current, centroid, axis_u, axis_v, axis_w, inv_unit
+                )
+                u = local[0]
+                v = local[1]
+                w = local[2]
+                uu = carried_product(u, u)
+                uv = carried_product(u, v)
+                vv = carried_product(v, v)
+                t40 = add_carried_product(t40, uu, uu)
+                t31 = add_carried_product(t31, uu, uv)
+                t22 = add_carried_product(t22, uu, vv)
+                t13 = add_carried_product(t13, uv, vv)
+                t04 = add_carried_product(t04, vv, vv)
+                t30 = add_carried_product(t30, uu, u)
+                t21 = add_carried_product(t21, uu, v)
+                t12 = add_carried_product(t12, vv, u)
+                t03 = add_carried_product(t03, vv, v)
+                t20 = carried_sum(t20, uu)
+                t11 = carried_sum(t11, uv)
+                t02 = carried_sum(t02, vv)
+                t10 = carried_sum(t10, u)
+                t01 = carried_sum(t01, v)
+                h20 = add_carried_product(h20, uu, w)
+                h11 = add_carried_product(h11, uv, w)
+                h02 = add_carried_product(h02, vv, w)
+                h10 = add_carried_product(h10, u, w)
+                h01 = add_carried_product(h01, v, w)
+                h00 = carried_sum(h00, w)
+    t40 = product_sum_value(t40)
+    t31 = product_sum_value(t31)
+    t22 = product_sum_value(t22)
+    t13 = product_sum_value(t13)
+    t04 = product_sum_value(t04)
+    t30 = product_sum_value(t30)
+    t21 = product_sum_value(t21)
+    t12 = product_sum_value(t12)
+    t03 = product_sum_value(t03)
+    t20 = product_sum_value(t20)
+    t11 = product_sum_value(t11)
+    t02 = product_sum_value(t02)
+    t10 = product_sum_value(t10)
+    t01 = product_sum_value(t01)
+    # fmt: off
+    matrix = mat66d(
+        t40, t31, t22, t30, t21, t20,
+        t31, t22, t13, t21, t12, t11,
+        t22, t13, t04, t12, t03, t02,
+        t30, t21, t12, t20, t11, t10,
+        t21, t12, t03, t11, t02, t01,
+        t20, t11, t02, t10, t01, wp.float64(end - begin),
     )
+    # fmt: on
+    rhs = vec6d(
+        product_sum_value(h20),
+        product_sum_value(h11),
+        product_sum_value(h02),
+        product_sum_value(h10),
+        product_sum_value(h01),
+        product_sum_value(h00),
+    )
+    scale = wp.float64(unit)
+    fit, ok = solve_by_pivots_6(matrix, rhs)
+    if not ok:
+        scale = wp.float64(radius)
+        ratio = wp.float64(unit) / scale
+        matrix = mat66d()
+        rhs = vec6d()
+        for slot in range(begin, end):
+            local = _local_coordinates(
+                positions[neighbors[slot]], current, centroid, axis_u, axis_v, axis_w, inv_unit
+            )
+            u = product_sum_value(local[0]) * ratio
+            v = product_sum_value(local[1]) * ratio
+            row = vec6d(u * u, u * v, v * v, u, v, wp.float64(1.0))
+            matrix += wp.outer(row, row)
+            rhs += row * (product_sum_value(local[2]) * ratio)
+        fit, ok = solve_by_reflections_6(matrix, rhs)
+    if not ok:
+        return wp.float64(0.0)
+    u = foot_u / scale
+    v = foot_v / scale
+    value = fit[0] * u * u + fit[1] * u * v + fit[2] * v * v + fit[3] * u + fit[4] * v + fit[5]
+    return scale * value
 
 
 @wp.func
@@ -3812,130 +3933,118 @@ def _neighborhood_target(
     current: wp.vec3,
     quadric: wp.bool,
 ) -> wp.vec3:
-    # The point above ``current`` of the plane or quadric fitted to the neighbourhood, its frame
-    # formed in float32 and the quadric solved in float64.
-    centroid, axis_u, axis_v, axis_w, radius = _neighborhood_frame(
-        positions, neighbors, begin, end, wp.vec3()
+    # The point above ``current`` of the plane or quadric fitted to the neighbourhood, in the
+    # principal frame of its points: every step to ``float64``'s precision, the sums as
+    # ``predicates``' carried numbers. In ``float32`` the normal of a well-conditioned covariance
+    # can tilt by ~4e-4, which a vertex ~0.03 off the centroid turns into a 1e-5 move, and the
+    # centroid needs a sweep of its own ahead of the covariance, which made that plane the slower.
+    #
+    # The sums are taken about ``current``, from which every offset is two ``float32``s exactly, and
+    # moved to the centroid after: it is within the neighbourhood's radius, so little cancels. The
+    # row is walked four entries a step (``array.row_chunk_points``). The fit waits on its loads: a
+    # kernel of the plane's own, with a third of the registers, ran at par.
+    sum_x = wp.float64(0.0)
+    sum_y = wp.float64(0.0)
+    sum_z = wp.float64(0.0)
+    xx = wp.float64(0.0)
+    xy = wp.float64(0.0)
+    xz = wp.float64(0.0)
+    yy = wp.float64(0.0)
+    yz = wp.float64(0.0)
+    zz = wp.float64(0.0)
+    for k in range(begin, end, 4):
+        near = row_chunk_points(positions, neighbors, k, end)
+        for i in range(4):
+            if k + i < end:
+                there = near[i]
+                sum_x = carried_sum(sum_x, carried_difference(there[0], current[0]))
+                sum_y = carried_sum(sum_y, carried_difference(there[1], current[1]))
+                sum_z = carried_sum(sum_z, carried_difference(there[2], current[2]))
+                xx = add_offset_product(xx, there[0], current[0], there[0], current[0])
+                xy = add_offset_product(xy, there[0], current[0], there[1], current[1])
+                xz = add_offset_product(xz, there[0], current[0], there[2], current[2])
+                yy = add_offset_product(yy, there[1], current[1], there[1], current[1])
+                yz = add_offset_product(yz, there[1], current[1], there[2], current[2])
+                zz = add_offset_product(zz, there[2], current[2], there[2], current[2])
+    count = wp.float64(end - begin)
+    centroid = (wp.float64(1.0) / count) * wp.vec3d(
+        product_sum_value(sum_x), product_sum_value(sum_y), product_sum_value(sum_z)
     )
-    offset = current - centroid
-    # Initialized before the branch, per the kernel-scope scoping rule; the planar fit's answer is
-    # exactly this, since the plane passes through the neighbourhood centroid.
-    height = wp.float32(0.0)
-    # A zero radius means every neighbour sits on the centroid: no quadric to fit, and the plane's
-    # answer -- which ``height = 0`` already is -- is the whole of what the neighbourhood says.
-    if quadric and radius > wp.float32(0.0):
-        # Least squares over ``w = a u^2 + b u v + c v^2 + d u + e v + f`` in the neighbourhood's
-        # own frame, **in units of the neighbourhood radius**: the fit is a graph over the plane the
-        # neighbourhood already lies closest to.
-        #
-        # The division by the radius is what makes the fit scale-free, and it is a correctness
-        # requirement. The design row spans ``[u^2, u v, v^2, u, v, 1]``, so at mesh scale ``h`` the
-        # normal matrix's diagonal spans ``h^8`` down to ``1`` and ``solve_normal_equations``'
-        # singularity test -- absolute, and necessarily so, since it cannot see the caller's units
-        # -- starts reporting well-conditioned neighbourhoods as singular. That failure is silent:
-        # the vertex falls back to the planar answer with nothing said, and on a small enough mesh
-        # nearly every vertex does.
-        inv_radius = wp.float64(1.0) / wp.float64(radius)
-        normal_matrix = mat66d()
-        normal_rhs = vec6d()
-        for slot in range(begin, end):
-            local = positions[neighbors[slot]] - centroid
-            u = wp.float64(wp.dot(local, axis_u)) * inv_radius
-            v = wp.float64(wp.dot(local, axis_v)) * inv_radius
-            row = _quadric_design_row(u, v)
-            normal_matrix += wp.outer(row, row)
-            normal_rhs += row * (wp.float64(wp.dot(local, axis_w)) * inv_radius)
-        coefficients, ok = solve_normal_equations(normal_matrix, normal_rhs)
-        if ok:
-            # Evaluated in the same units the fit was solved in, then carried back: ``w`` was
-            # divided by the radius alongside ``u`` and ``v``, so the height is multiplied by it.
-            u = wp.float64(wp.dot(offset, axis_u)) * inv_radius
-            v = wp.float64(wp.dot(offset, axis_v)) * inv_radius
-            height = wp.float32(wp.float64(radius) * _quadric_value(coefficients, u, v))
-
-    return current + axis_w * (height - wp.dot(offset, axis_w))
-
-
-@wp.func
-def _neighborhood_target_d(
-    positions: wp.array[wp.vec3],
-    neighbors: wp.array[wp.int32],
-    begin: wp.int32,
-    end: wp.int32,
-    current: wp.vec3,
-    quadric: wp.bool,
-) -> wp.vec3:
-    # ``_neighborhood_target`` with every step in float64: the centroid, the covariance and its
-    # eigenvectors, the quadric's local coordinates. The float32 ``svd3`` of a well-conditioned
-    # covariance can tilt the normal by ~4e-4, which a vertex ~0.03 off the centroid turns into a
-    # 1e-5 move; in float64 the normal is the covariance's to ~1e-8. Same fit, same frame, same
-    # scale-free quadric coordinates -- the two differ by precision alone.
-    centroid, axis_u, axis_v, axis_w, radius = _neighborhood_frame(
-        positions, neighbors, begin, end, wp.vec3d()
-    )
-    offset = to_vec3d(current) - centroid
+    cxy = product_sum_value(xy) - count * centroid[0] * centroid[1]
+    cxz = product_sum_value(xz) - count * centroid[0] * centroid[2]
+    cyz = product_sum_value(yz) - count * centroid[1] * centroid[2]
+    # The eigenvalues come in descending order, so the last eigenvector, of least spread, is the
+    # fitted plane's normal. Its sign is arbitrary and irrelevant: every use is a projection along
+    # the axis, not a side.
+    axes, _spread = symmetric_eigen(
+        wp.mat33d(
+            product_sum_value(xx) - count * centroid[0] * centroid[0], cxy, cxz,
+            cxy, product_sum_value(yy) - count * centroid[1] * centroid[1], cyz,
+            cxz, cyz, product_sum_value(zz) - count * centroid[2] * centroid[2],
+        )
+    )  # fmt: skip
+    axis_w = wp.normalize(mat33d_column(axes, 2))
+    # The planar fit's answer: the plane passes through the neighbourhood's centroid.
     height = wp.float64(0.0)
-    if quadric and radius > wp.float64(0.0):
-        inv_radius = wp.float64(1.0) / radius
-        normal_matrix = mat66d()
-        normal_rhs = vec6d()
-        for slot in range(begin, end):
-            local = (to_vec3d(positions[neighbors[slot]]) - centroid) * inv_radius
-            row = _quadric_design_row(wp.dot(local, axis_u), wp.dot(local, axis_v))
-            normal_matrix += wp.outer(row, row)
-            normal_rhs += row * wp.dot(local, axis_w)
-        coefficients, ok = solve_normal_equations(normal_matrix, normal_rhs)
-        if ok:
-            u = wp.dot(offset, axis_u) * inv_radius
-            v = wp.dot(offset, axis_v) * inv_radius
-            height = radius * _quadric_value(coefficients, u, v)
-    return to_vec3(to_vec3d(current) + axis_w * (height - wp.dot(offset, axis_w)))
+    if quadric:
+        axis_u = wp.normalize(mat33d_column(axes, 0))
+        axis_v = wp.normalize(mat33d_column(axes, 1))
+        middle = current + to_vec3(centroid)
+        radius = wp.float32(0.0)
+        for k in range(begin, end, 4):
+            near = row_chunk_points(positions, neighbors, k, end)
+            for i in range(4):
+                radius = wp.max(radius, wp.length(near[i] - middle))
+        # A zero radius means every neighbour sits on the centroid: the plane's answer is then the
+        # whole of what the neighbourhood says.
+        if radius > wp.float32(0.0):
+            unit = wp.float32(2.0) * power_of_two_below(radius)
+            shift = centroid / -wp.float64(unit)
+            height = _quadric_height(
+                positions, neighbors, begin, end, current,
+                wp.vec3d(carried(shift[0]), carried(shift[1]), carried(shift[2])),
+                wp.vec3d(carried(axis_u[0]), carried(axis_u[1]), carried(axis_u[2])),
+                wp.vec3d(carried(axis_v[0]), carried(axis_v[1]), carried(axis_v[2])),
+                wp.vec3d(carried(axis_w[0]), carried(axis_w[1]), carried(axis_w[2])),
+                radius, unit, -wp.dot(centroid, axis_u), -wp.dot(centroid, axis_v),
+            )  # fmt: skip
+    return to_vec3(to_vec3d(current) + axis_w * (height + wp.dot(centroid, axis_w)))
 
 
-def _relax_approx_kernel(name: str, fit: wp.Function) -> wp.Kernel:
-    # ``relax_approx_step`` / ``relax_approx_step_d``: one body over the fit ``fit`` names
-    # (``_neighborhood_target``, or ``_neighborhood_target_d`` with the fit formed in float64); the
-    # guard and the step are the same. Two kernels rather than a precision selector in one: a
-    # selector moved the float32 kernel's CUDA rounding at the displacement clamp by an ulp.
-    def _k(
-        positions: wp.array[wp.vec3],
-        neighbor_indices: wp.array[wp.int32],
-        neighbor_offsets: wp.array[wp.int32],
-        row_stride: wp.int32,
-        chunk_start: wp.int32,
-        region: wp.array[wp.bool],
-        initial: wp.array[wp.vec3],
-        force: wp.float32,
-        quadric: wp.bool,
-        max_displacement: wp.float32,
-        out_positions: wp.array[wp.vec3],
-    ) -> None:
-        # Fit a local surface to the vertex's neighbourhood and step toward the point of that
-        # surface above the vertex. The floor below is a uniform 6 for both the planar and the
-        # quadric fit -- not 3, even though a plane alone needs only that many -- so an
-        # under-populated neighbourhood is left alone rather than fitted to whatever it has;
-        # ``smoothing.relax_approx``'s docstring states this uniform floor as the intended behavior.
-        #
-        # The neighbourhoods arrive in either of ``ball_row_bounds``' layouts: the packed list over
-        # every vertex at ``chunk_start = 0``, or one chunk of the walk's queue rows, thread ``t``
-        # fitting vertex ``chunk_start + t``.
-        t = wp.int32(wp.tid())
-        vertex = chunk_start + t
-        current = positions[vertex]
-        begin, end = ball_row_bounds(neighbor_offsets, row_stride, vertex, t)
-        if not in_region(region, vertex) or end - begin < 6:
-            out_positions[vertex] = current
-            return
+@wp.kernel
+def relax_approx_step(
+    positions: wp.array[wp.vec3],
+    neighbor_indices: wp.array[wp.int32],
+    neighbor_offsets: wp.array[wp.int32],
+    row_stride: wp.int32,
+    chunk_start: wp.int32,
+    region: wp.array[wp.bool],
+    initial: wp.array[wp.vec3],
+    force: wp.float32,
+    quadric: wp.bool,
+    max_displacement: wp.float32,
+    out_positions: wp.array[wp.vec3],
+) -> None:
+    # Fit a local surface to the vertex's neighbourhood and step toward the point of that
+    # surface above the vertex. The floor below is a uniform 6 for both the planar and the
+    # quadric fit -- not 3, even though a plane alone needs only that many -- so an
+    # under-populated neighbourhood is left alone rather than fitted to whatever it has;
+    # ``smoothing.relax_approx``'s docstring states this uniform floor as the intended behavior.
+    #
+    # The neighbourhoods arrive in either of ``ball_row_bounds``' layouts: the packed list over
+    # every vertex at ``chunk_start = 0``, or one chunk of the walk's queue rows, thread ``t``
+    # fitting vertex ``chunk_start + t``.
+    t = wp.int32(wp.tid())
+    vertex = chunk_start + t
+    current = positions[vertex]
+    begin, end = ball_row_bounds(neighbor_offsets, row_stride, vertex, t)
+    if not in_region(region, vertex) or end - begin < 6:
+        out_positions[vertex] = current
+        return
 
-        target = fit(positions, neighbor_indices, begin, end, current, quadric)
-        moved = current + (target - current) * force
-        out_positions[vertex] = limit_near_initial(moved, initial[vertex], max_displacement)
-
-    return wp.kernel(_k, name=name)
-
-
-relax_approx_step = _relax_approx_kernel("relax_approx_step", _neighborhood_target)
-relax_approx_step_d = _relax_approx_kernel("relax_approx_step_d", _neighborhood_target_d)
+    target = _neighborhood_target(positions, neighbor_indices, begin, end, current, quadric)
+    moved = current + (target - current) * force
+    out_positions[vertex] = limit_near_initial(moved, initial[vertex], max_displacement)
 
 
 @wp.func
