@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `neighbors.query_nearest`, and with it the point-cloud normals, frames, covariances and smoothings that
+  search with it, is faster from about twenty neighbours on large clouds on the GPU. The distances are the
+  same; among equally near points another may be named.
 - `neighbors.geodesic_ball` and `GeodesicBallWalk`, and with them `smoothing.relax_approx` and
   `curvature.principal_curvature`, are faster on large meshes on the GPU when a ball holds a few hundred
   vertices or more. The balls are the same.

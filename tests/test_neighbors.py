@@ -1831,9 +1831,10 @@ def _nearest_cases(k: int) -> list[tuple[np.ndarray, np.ndarray, bool]]:
     Clouds and queries a k-nearest search gets wrong in different ways, as float32 rows.
 
     A surface whose density falls off a hundredfold, a solid cube, a lattice of exact ties, a stack
-    of coincident points, and queries on, off and far from the cloud, one of them NaN. The third
-    entry says whether queries lie close enough together, for their ``k``, that a warp sharing one
-    neighbourhood answers most of them.
+    of coincident points, queries on, off and far from the cloud, one of them NaN, and shells whose
+    points lie within a few float32 steps of one distance from the queries at their centres. The
+    third entry says whether queries lie close enough together, for their ``k``, that a warp sharing
+    one neighbourhood answers most of them.
     """
     rng = np.random.default_rng(37)
     n = 20_011
@@ -1846,6 +1847,10 @@ def _nearest_cases(k: int) -> list[tuple[np.ndarray, np.ndarray, bool]]:
     stacked_np = np.vstack([cube_np, np.full((1000, 3), 0.5)])
     near_np = graded_np + rng.normal(scale=0.01, size=graded_np.shape)
     near_np[77] = np.nan
+    centers_np = rng.random((100, 3)).astype(np.float32)
+    shells_np = rng.normal(size=(100, 200, 3))
+    shells_np *= 0.01 / np.linalg.norm(shells_np, axis=2, keepdims=True)
+    shells_np = (shells_np + centers_np[:, None]).reshape(-1, 3)
     return [
         (points_np.astype(np.float32), queries_np.astype(np.float32), dense)
         for points_np, queries_np, dense in (
@@ -1854,6 +1859,7 @@ def _nearest_cases(k: int) -> list[tuple[np.ndarray, np.ndarray, bool]]:
             (lattice_np, lattice_np, 9 <= k < 64),
             (stacked_np, stacked_np, True),
             (graded_np, near_np, True),
+            (shells_np, np.repeat(centers_np, 64, axis=0), False),
             (graded_np, 3.0 * graded_np[:6001], False),
         )
     ]

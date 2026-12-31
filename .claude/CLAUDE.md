@@ -928,8 +928,12 @@ the helper or site named before building anything similar.
   every slot any lane marked.
 - **Neighbouring queries gather their common neighbourhood once a warp, into shared memory, and test
   it there in lockstep** (`kernels/neighbors.shared_nearest_kernel` over `warp_gather_box`; the k-NN
-  0.35-0.7x from 17 neighbours): marks a bit a point, then every lane inserts its own next mark. It
+  0.35-0.7x from 17 neighbours): marks a bit a point, then every lane sorts its own marks. It
   needs about as many queries as points, in the search order; what does not fit goes to the runs.
+- **A register row sorts one 32-bit key an entry**, a quantized distance over the entry's slot, by a
+  Batcher network, and reads the true distances back as it writes (`neighbors._shared_box_snippet`,
+  0.72-0.9x from 20 neighbours, 115 -> 67 registers at 32 slots): entries that share a key are put
+  right at the write, and a row it cannot settle goes to the exact path.
 - **Few, far or left-over k-nearest searches walk runs of boxes, a warp a query**
   (`kernels/algorithms/box_runs.py`, `neighbors._nearest_in_runs`, 0.05-0.9x): points in Hilbert
   order in runs of 32, a warp testing 32 children at once, the row a slot a lane, so an insert is

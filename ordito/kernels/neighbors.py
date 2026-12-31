@@ -2106,8 +2106,7 @@ def hashgrid_nearest_kernel(k: int) -> wp.Kernel:
 # within reach of their common box once, into shared memory (``warp_gather_box``), and each lane
 # tests them there: a count over ``SHARED_NEAREST_BINS`` nested balls picks the least one holding
 # ``k``, a bit a point marks those inside it, and only the marked ones, a few more than ``k``, are
-# inserted into the register row, which is the one-query kernels' row and insert. Everything but
-# the insert runs in lockstep.
+# sorted, by a 32-bit key each (``_shared_box_snippet``).
 #
 # The reach starts at the sampled scale, or at ``START_MARGIN`` initial radii without a sample, and
 # shrinks by ``SHARED_NEAREST_SHRINK`` while the points outnumber the box. A row is certified as
@@ -2115,6 +2114,7 @@ def hashgrid_nearest_kernel(k: int) -> wp.Kernel:
 # a box no reach fits, a query off the cloud) is listed, and the list is answered by the search
 # over runs of the points (``kernels/algorithms/box_runs``), or by the one-query kernels. The
 # distances are theirs to the bit, and as with them a tied neighbour's identity is unspecified.
+# A row its keys do not settle is listed too.
 #
 # CUDA self queries, call, one query a thread -> shared with the list left to the runs: k = 30
 # lucy 147 -> 45 ms, dragon 5.1 -> 1.9, a 1 M uniform cube 8.3 -> 3.8; k = 64 lucy 485 -> 109,
@@ -2126,7 +2126,11 @@ def hashgrid_nearest_kernel(k: int) -> wp.Kernel:
 # * passes of 16, 8, 4 or 1 rows a warp over the rows left: at best par with walking them at once,
 #   up to 1.7x;
 # * a reach read off a histogram of the box's gaps, per warp: the pass 34-41 ms on lucy;
-# * cells of 0.35-0.7 of the width: par.
+# * cells of 0.35-0.7 of the width: par;
+# * the one-query kernels' row and insert, a distance and an index a slot: 115 registers at 32
+#   slots against 67, and the call 1.13x on lucy and 1.1x on dragon at ``k = 30``, 1.4x on dragon
+#   at 64, par up to 16;
+# * the keys in shared memory: fewer registers still, but no faster than that insert.
 SHARED_NEAREST_BLOCK_DIM = 32
 SHARED_NEAREST_BINS = 8
 SHARED_NEAREST_SHRINK = wp.float32(0.6)
@@ -2137,44 +2141,91 @@ SHARED_NEAREST_REACHES_SAMPLED = wp.int32(2)
 # Cells an axis of the gathered box may span: a warp whose queries lie far apart is not gathered.
 SHARED_NEAREST_MAX_CELLS = wp.int32(8)
 # Points a warp holds, a multiple of 32, for rows of up to 32 slots and for wider ones. At 32 slots
-# 384 left twice the rows to the list and 640 cost more in the tests than it saved
-# there; at 64 slots 768 beat 512 and 1 024 on lucy (127 against 145 and 140 ms).
+# 384 costs a uniform cube 1.4x and 640 costs dragon 1.13x; at 48 and 64 slots 640 is 0.93x on
+# dragon and lucy but 1.3-1.4x on a uniform cube, and 1 024 1.4x on dragon.
 SHARED_NEAREST_POINTS = 512
 SHARED_NEAREST_POINTS_WIDE = 768
+# A row's sort key: a squared distance in this many steps over ten bits of slot.
+SHARED_NEAREST_KEY_STEPS = 1 << 22
 
 
-# The points around a warp's queries, in the shared memory of a CUDA block. One function holds
-# every access, since a buffer declared in a native snippet belongs to it; by ``op``:
+def _sort_network(size: int) -> list[tuple[int, int]]:
+    """Batcher's odd-even merge sort of ``size`` slots, as its compare-exchange pairs in order."""
+    pairs: list[tuple[int, int]] = []
+    run = 1
+    while run < size:
+        step = run
+        while step >= 1:
+            pairs += [
+                (first + i, first + i + step)
+                for first in range(step % run, size - step, 2 * step)
+                for i in range(min(step, size - first - step))
+                if (first + i) // (2 * run) == (first + i + step) // (2 * run)
+            ]
+            step //= 2
+        run *= 2
+    return pairs
+
+
+def _row_sorts(row_sizes: tuple[int, ...]) -> str:
+    """Spell the network of each row size, behind a test of the compile-time ``slots``."""
+    return "\n".join(
+        f"if (slots == {size}) {{ "
+        + " ".join(f"SORT_PAIR({a}, {b});" for a, b in _sort_network(size))
+        + " }"
+        for size in row_sizes
+    )
+
+
+# The points around a warp's queries, in the shared memory of a CUDA block, and a query's row read
+# off them. One function holds every access, since a buffer declared in a native snippet belongs to
+# it; by ``op``:
 #
 # * 0: store point ``j`` at ``p`` in slot ``at``;
-# * 1: the point in slot ``at``, its index in the last component's bits;
-# * 2: mark, a bit a slot, the ``count`` points inside the least of the nested balls about ``p``
-#   (equal steps of the squared radius up to ``reach_sq``) that holds ``k`` of them, or inside the
-#   whole reach when none does;
-# * 3: word ``at`` of the lane's marks, in the first component's bits.
-def _shared_box_snippet(capacity: int) -> str:
+# * 1: answer the query at ``p`` out of the ``count`` points held, all of those within
+#   ``reach_sq``: its ``k`` nearest go to ``out_indices`` and ``out_distances``. Returns the
+#   ``k``-th distance, ``inf`` where fewer are within ``max_radius``, and ``-1`` for a row the keys
+#   below did not settle.
+#
+# An answer takes four steps, all but the last loop's length in lockstep:
+#
+# 1. mark, a bit a point, those inside the least of the nested balls (equal steps of the squared
+#    radius up to ``reach_sq``) that holds ``k`` of them, or inside the whole reach when none does;
+# 2. fill the ``slots >= k`` registers with a key a marked point, its squared distance in
+#    ``KEY_STEPS``-ths of the ball's over its slot, and sort them by a network: a key a point and
+#    two instructions an exchange, where a distance, an index and their selects took six;
+# 3. push the few marked points left through the row;
+# 4. write the points of the first ``k`` keys at their true distances. Two distances may share a
+#    key, so one entry is held back and the nearer of two written first; a row still out of order,
+#    or with a nearer point left outside it, is not settled.
+def _shared_box_snippet(capacity: int, row_sizes: tuple[int, ...]) -> str:
     return f"""
 #if defined(__CUDA_ARCH__)
 __shared__ float held[{capacity} * 4];
-__shared__ int marks[{capacity}];
+__shared__ unsigned marks[{capacity}];
 const int lane = threadIdx.x & 31;
 if (op == 0) {{
     held[4 * at] = p[0];
     held[4 * at + 1] = p[1];
     held[4 * at + 2] = p[2];
     held[4 * at + 3] = __int_as_float(j);
-    return wp::vec4();
+    return 0.0f;
 }}
-if (op == 1)
-    return wp::vec4(held[4 * at], held[4 * at + 1], held[4 * at + 2], held[4 * at + 3]);
-if (op == 3)
-    return wp::vec4(__int_as_float(marks[32 * at + lane]), 0.0f, 0.0f, 0.0f);
+#define HELD_OFFSET(t) wp::sub(wp::vec3(held[4 * (t)], held[4 * (t) + 1], held[4 * (t) + 2]), p)
+#define NEXT_KEY(key) \\
+    while (word == 0 && base + 32 < count) {{ base += 32; word = marks[base + lane]; }} \\
+    if (word != 0) {{ \\
+        const int t = base + __ffs(word) - 1; \\
+        word &= word - 1; \\
+        key = ((unsigned)(wp::length_sq(HELD_OFFSET(t)) * quantum) << 10) | t; \\
+    }}
+#define SORT_PAIR(a, b) \\
+    {{ const unsigned x = row[a], y = row[b]; row[a] = min(x, y); row[b] = max(x, y); }}
 // The balls' counts, 12 bits each: a count is at most the capacity.
 const float scale = {SHARED_NEAREST_BINS}.0f / reach_sq;
 unsigned long long inner = 0, outer = 0;
 for (int t = 0; t < count; ++t) {{
-    const wp::vec3 q(held[4 * t], held[4 * t + 1], held[4 * t + 2]);
-    const int bin = (int)fminf(wp::length_sq(wp::sub(q, p)) * scale, 15.0f);
+    const int bin = (int)fminf(wp::length_sq(HELD_OFFSET(t)) * scale, 15.0f);
     const unsigned long long one = 1ull << (12 * (bin & 3));
     if (bin < 4)
         inner += one;
@@ -2190,34 +2241,111 @@ for (int bin = 0; bin < {SHARED_NEAREST_BINS}; ++bin) {{
         break;
     }}
 }}
-for (int base = 0; base < count; base += 32) {{
-    const int stop = min(32, count - base);
-    unsigned word = 0;
-    for (int s = 0; s < stop; ++s) {{
-        const int t = base + s;
-        const wp::vec3 q(held[4 * t], held[4 * t + 1], held[4 * t + 2]);
-        word |= (wp::length_sq(wp::sub(q, p)) <= limit ? 1u : 0u) << s;
-    }}
-    marks[base + lane] = (int)word;
+for (int first = 0; first < count; first += 32) {{
+    const int stop = min(32, count - first);
+    unsigned bits = 0;
+    for (int s = 0; s < stop; ++s)
+        bits |= (wp::length_sq(HELD_OFFSET(first + s)) <= limit ? 1u : 0u) << s;
+    marks[first + lane] = bits;
 }}
+
+const unsigned none = 0xffffffffu;
+const float quantum = {SHARED_NEAREST_KEY_STEPS - 1}.0f / limit;
+unsigned row[{max(row_sizes)}];
+int base = 0;
+unsigned word = count > 0 ? marks[lane] : 0u;
+#pragma unroll
+for (int slot = 0; slot < slots; ++slot) {{
+    unsigned key = none;
+    NEXT_KEY(key)
+    row[slot] = key;
+}}
+{_row_sorts(row_sizes)}
+unsigned left_out = none;
+while (true) {{
+    unsigned key = none;
+    NEXT_KEY(key)
+    if (key == none)
+        break;
+    #pragma unroll
+    for (int slot = 0; slot < slots; ++slot) {{
+        const unsigned x = row[slot];
+        row[slot] = min(x, key);
+        key = max(x, key);
+    }}
+    left_out = min(left_out, key);
+}}
+
+int* indices = (int*)out_indices;
+float* distances = (float*)out_distances;
+float written = 0.0f, waiting = 0.0f;
+int waiting_index = -1;
+bool settled = true, shared_key = false;
+unsigned last_key = none;
+#pragma unroll
+for (int slot = 0; slot <= slots; ++slot) {{
+    const unsigned key = slot < slots ? row[min(slot, slots - 1)] : left_out;
+    if (slot <= k) {{
+        float d = INFINITY;
+        int index = -1;
+        if (key != none) {{
+            d = wp::length(HELD_OFFSET(key & 1023u));
+            index = __float_as_int(held[4 * (key & 1023u) + 3]);
+            if (!(d <= max_radius)) {{
+                d = INFINITY;
+                index = -1;
+            }}
+        }}
+        if (slot > 0) {{
+            const bool swap = d < waiting;
+            const float here = swap ? d : waiting;
+            distances[slot - 1] = here;
+            indices[slot - 1] = swap ? index : waiting_index;
+            settled = settled && here >= written;
+            written = here;
+            d = swap ? waiting : d;
+            index = swap ? waiting_index : index;
+        }}
+        waiting = d;
+        waiting_index = index;
+        if (slot == k)
+            shared_key = key != none && (key >> 10) == (last_key >> 10);
+        last_key = key;
+    }}
+}}
+if (shared_key && written < INFINITY) {{
+    int nearer = 0;
+    for (int first = 0; first < count; first += 32) {{
+        for (unsigned bits = marks[first + lane]; bits != 0; bits &= bits - 1)
+            nearer += wp::length(HELD_OFFSET(first + __ffs(bits) - 1)) < written ? 1 : 0;
+    }}
+    for (int slot = 0; slot < k; ++slot)
+        nearer -= distances[slot] < written ? 1 : 0;
+    settled = settled && nearer == 0;
+}}
+return settled ? written : -1.0f;
+#undef HELD_OFFSET
+#undef NEXT_KEY
+#undef SORT_PAIR
+#else
+return 0.0f;
 #endif
-return wp::vec4();
 """
 
 
 class _SharedBox(NamedTuple):
-    """The shared-memory box of one capacity, as the ``@wp.func``s that write and read it."""
+    """The shared-memory box of one capacity, as the ``@wp.func``s that fill and read it."""
 
     capacity: int
     store: wp.Function
-    point: wp.Function
-    mark: wp.Function
-    marks: wp.Function
+    row: wp.Function
 
 
 # Two stubs rather than a generated pair: Warp gives a native a return type only where it finds the
 # decorator written on it.
-@wp.func_native(_shared_box_snippet(SHARED_NEAREST_POINTS))
+@wp.func_native(
+    _shared_box_snippet(SHARED_NEAREST_POINTS, tuple(k for k in KNN_ROW_BUCKETS if 1 < k <= 32))
+)
 def shared_nearest_box(
     op: wp.int32,
     at: wp.int32,
@@ -2226,10 +2354,16 @@ def shared_nearest_box(
     count: wp.int32,
     k: wp.int32,
     reach_sq: wp.float32,
-) -> wp.vec4: ...
+    slots: wp.int32,
+    max_radius: wp.float32,
+    out_indices: wp.uint64,
+    out_distances: wp.uint64,
+) -> wp.float32: ...
 
 
-@wp.func_native(_shared_box_snippet(SHARED_NEAREST_POINTS_WIDE))
+@wp.func_native(
+    _shared_box_snippet(SHARED_NEAREST_POINTS_WIDE, tuple(k for k in KNN_ROW_BUCKETS if k > 32))
+)
 def shared_nearest_box_wide(
     op: wp.int32,
     at: wp.int32,
@@ -2238,30 +2372,36 @@ def shared_nearest_box_wide(
     count: wp.int32,
     k: wp.int32,
     reach_sq: wp.float32,
-) -> wp.vec4: ...
+    slots: wp.int32,
+    max_radius: wp.float32,
+    out_indices: wp.uint64,
+    out_distances: wp.uint64,
+) -> wp.float32: ...
 
 
 def _shared_box(access: wp.Function, capacity: int) -> _SharedBox:
-    """Name the four uses of one box's native function."""
+    """Name the two uses of one box's native function."""
 
     def _store(at: wp.int32, j: wp.int32, p: wp.vec3) -> None:
-        access(0, at, j, p, 0, 0, wp.float32(0.0))
+        none = wp.uint64(0)
+        access(0, at, j, p, 0, 0, wp.float32(0.0), 0, wp.float32(0.0), none, none)
 
-    def _point(at: wp.int32) -> wp.vec4:
-        return access(1, at, 0, wp.vec3(0.0), 0, 0, wp.float32(0.0))
-
-    def _mark(p: wp.vec3, count: wp.int32, k: wp.int32, reach_sq: wp.float32) -> None:
-        access(2, 0, 0, p, count, k, reach_sq)
-
-    def _marks(at: wp.int32) -> wp.uint32:
-        return wp.cast(access(3, at, 0, wp.vec3(0.0), 0, 0, wp.float32(0.0))[0], wp.uint32)
+    def _row(
+        p: wp.vec3,
+        count: wp.int32,
+        k: wp.int32,
+        reach_sq: wp.float32,
+        slots: wp.int32,
+        max_radius: wp.float32,
+        out_indices: wp.uint64,
+        out_distances: wp.uint64,
+    ) -> wp.float32:
+        return access(1, 0, 0, p, count, k, reach_sq, slots, max_radius, out_indices, out_distances)
 
     return _SharedBox(
         capacity,
         wp.func(_store, name=f"shared_nearest_store{capacity}"),
-        wp.func(_point, name=f"shared_nearest_point{capacity}"),
-        wp.func(_mark, name=f"shared_nearest_mark{capacity}"),
-        wp.func(_marks, name=f"shared_nearest_marks{capacity}"),
+        wp.func(_row, name=f"shared_nearest_row{capacity}"),
     )
 
 
@@ -2271,10 +2411,7 @@ _SHARED_BOX_WIDE = _shared_box(shared_nearest_box_wide, SHARED_NEAREST_POINTS_WI
 
 def _shared_nearest_row_kernel(row_size: int):
     """Warp-shared ``K = row_size`` register-row k-NN kernel over a hash grid, CUDA only."""
-    vec_distances, vec_indices, row_reset, row_kth, row_write = _ROW_HELPERS[row_size]
-    capacity, box_store, box_point, box_mark, box_marks = (
-        _SHARED_BOX if row_size <= 32 else _SHARED_BOX_WIDE
-    )
+    capacity, box_store, box_row = _SHARED_BOX if row_size <= 32 else _SHARED_BOX_WIDE
 
     def _kernel(
         points: wp.array[wp.vec3],
@@ -2342,40 +2479,17 @@ def _shared_nearest_row_kernel(row_size: int):
         certified = wp.bool(False)
         if asks and held <= capacity:
             r = wp.min(reach, r_hard)
-            row_indices = vec_indices()
-            row_distances = vec_distances()
-            row_reset(row_distances, row_indices)
-            box_mark(q, held, k, r * r * wp.float32(1.00001))
-            words = (held + 31) // 32
-            word = wp.int32(0)
-            marks = wp.uint32(0)
-            while True:
-                # Each lane goes to its own next marked point, and then all of them insert.
-                while marks == wp.uint32(0) and word < words:
-                    marks = box_marks(word)
-                    word += 1
-                if marks == wp.uint32(0):
-                    break
-                lowest = popcount32(~marks & (marks - wp.uint32(1)))
-                marks = marks & (marks - wp.uint32(1))
-                point = box_point(32 * (word - 1) + lowest)
-                d = wp.length(wp.vec3(point[0], point[1], point[2]) - q)
-                if d <= max_radius and d < row_distances[row_size - 1]:
-                    carry_distance = d
-                    carry_index = wp.cast(point[3], wp.int32)
-                    placed = wp.int32(0)
-                    for slot in range(row_size):
-                        if placed == 1 or carry_distance < row_distances[slot]:
-                            placed = 1
-                            held_distance = row_distances[slot]
-                            held_index = row_indices[slot]
-                            row_distances[slot] = carry_distance
-                            row_indices[slot] = carry_index
-                            carry_distance = held_distance
-                            carry_index = held_index
-            if next_search_radius(row_kth(row_distances, k), r, r_hard) < 0.0:
-                certified = True
-                row_write(row_distances, row_indices, tid, k, out_indices, out_distances)
+            distance = box_row(
+                q,
+                held,
+                k,
+                r * r * wp.float32(1.00001),
+                row_size,
+                max_radius,
+                out_indices[tid].ptr,
+                out_distances[tid].ptr,
+            )
+            certified = distance >= 0.0 and next_search_radius(distance, r, r_hard) < 0.0
         if asks and not certified:
             out_left[append_slot(out_left_count, 0)] = tid
 

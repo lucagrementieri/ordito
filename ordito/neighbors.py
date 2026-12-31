@@ -195,6 +195,9 @@ _KNN_ORDER_ALWAYS_QUERIES_CUDA = 1 << 18
 #     438 k  1.59/0.90/0.75     1.67/1.11/1.02     2.39/1.84/5.05     4.83/4.11/17.2
 #     2 M    8.15/2.35/2.91     9.67/3.13/3.73     15.8/7.04/18.4     30.5/16.3/61.2
 #
+# The shared column predates its rows' sort by key, 0.7-0.9 of it at ``k`` 30 and 64; on a surface
+# the runs and the shared pass still meet at about 100 k queries, on a uniform cube at 85 k.
+#
 # ``k = 1`` takes the point tree's descent past the runs' queries, up to
 # ``_DESCENT_MAX_POINTS_CUDA`` points, and the shared pass past them (a fold of its own,
 # ``kernel_neighbors.shared_nearest_point``). Jittered queries by the jitter in spacings, call, ms,
