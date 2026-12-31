@@ -2388,6 +2388,7 @@ def test_the_adaptive_probe_stops_early_only_where_it_is_far_off(
         (False, late, expected - 10),
     ):
         monkeypatch.setattr(od.linalg, "CG_PROBE_LOOK_FROM", look_from)
+        monkeypatch.setattr(od.linalg, "_FACTOR_LOOK_FROM_CPU", look_from)
         solution_wp = odt.as_array2d(wp.zeros_like(rhs_wp), wp.float64)
         solver = od.linalg._AdaptiveCg(
             matrix_wp,
@@ -2405,6 +2406,7 @@ def test_the_adaptive_probe_stops_early_only_where_it_is_far_off(
             assert not solver.escalated
             assert np.array_equal(solution_wp.numpy(), straight_wp.numpy())
     monkeypatch.setattr(od.linalg, "CG_PROBE_LOOK_FROM", first)
+    monkeypatch.setattr(od.linalg, "_FACTOR_LOOK_FROM_CPU", first)
     far_wp, _, _, _ = _grid_laplacian_system(device, shift=1e-5)
     solver = od.linalg._AdaptiveCg(
         far_wp,

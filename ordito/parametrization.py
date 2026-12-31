@@ -63,25 +63,32 @@ _CG_TOLERANCE = 1e-8
 # Vertices from which ``"auto"`` factors a ``k == 2`` harmonic / tutte system, or an ``lscm`` one,
 # at once: their iterations grow faster with the mesh than a factorization does (the biharmonic
 # operator's conditioning is the Laplacian's squared, and ``lscm`` pins only two vertices), and
-# past this size the factorization is the cheaper one-shot solve too.
-_FACTOR_FROM_VERTICES = 4_000
+# past this size the factorization is the cheaper one-shot solve too. Factored over iterated: on
+# CUDA 0.98-1.14x at 2 025 vertices of a saddle and 0.38-0.53x of a graded one, 1.2-1.4x and
+# 0.43-0.49x at 1 024; on the CPU 0.83-1.04x and 0.25-0.67x at 256, 0.44-0.61x and under at 576.
+_FACTOR_FROM_VERTICES_CUDA = 2_000
+_FACTOR_FROM_VERTICES_CPU = 256
 # Vertices from which the CPU device factors a ``k == 1`` harmonic / tutte system at once: its
 # rounds cost far more against its factorization than on CUDA, where the iteration's verified
 # budget (``linalg.CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS``) is the only switch. A factored solve
-# against the iteration on the CPU, on saddles: 1.05-1.54x to 4 624 vertices, 0.49-0.67x at 6 400,
-# 0.30-0.40x at 17 689.
-_FACTOR_K1_FROM_VERTICES_CPU = 5_000
+# against the iteration on the CPU, on a saddle and a graded one: 1.08x and 0.66x at 576 vertices,
+# 0.80x and 0.34x at 1 024, 0.32x and 0.23x at 2 025, 0.14x at 17 689.
+_FACTOR_K1_FROM_VERTICES_CPU = 700
 
-# ``arap`` factors its global-step operator once its second solve's conjugate-gradient rounds,
-# times the iterations still to run, reach this: the later warm-started solves then cost more than
-# a factorization and its solves. On CUDA a factorization costs about 80-160 rounds from 4 k to
-# 330 k vertices, so it is reached on graded meshes (saddle_graded, 112 rounds a solve) and long
-# schedules on large ones (283 k vertices, 52), never on the patch benchmarks' well-conditioned
-# meshes (at most 18). The CPU's rounds are dearer against its factorization: 10 iterations on
-# those patch meshes factor there too (0.45-0.62x), and only a schedule's last solve or two does
-# not pay (1.04-1.08x).
-_ARAP_FACTOR_FROM_ROUNDS_CUDA = 300
-_ARAP_FACTOR_FROM_ROUNDS_CPU = 16
+# When ``arap`` factors its global-step operator on CUDA (the CPU always does, before its first
+# step: 0.02-0.9x of iterating from 1 000 vertices up, 1.3-1.6x for one or two steps of 256). Its
+# first solve is given up for a factorization where it is on the way to more Jacobi-Chebyshev rounds
+# than ``_ARAP_FIRST_ROUNDS`` times the square root of the free vertices: well-conditioned meshes
+# with a pinned rim take 0.1 to 0.2 of it, and their later solves fewer still; two pins 0.4 to 0.7,
+# needles 0.8 and more, and every later solve about as many. One step alone pays for a
+# factorization only from ``_ARAP_ONE_STEP_ROUNDS`` times it. A second solve whose rounds times the
+# steps still to run reach ``_ARAP_FACTOR_FROM_ROUNDS`` is the last one iterated.
+_ARAP_FIRST_ROUNDS = 0.25
+_ARAP_ONE_STEP_ROUNDS = 1.0
+_ARAP_FACTOR_FROM_ROUNDS = 160
+# The round the first solve is first looked at, and the fewest it is allowed.
+_ARAP_LOOK_FROM = 5
+_ARAP_LEAST_ROUNDS = 10
 
 # ``arap_parametrization(pin_boundary=True)`` refines each factored step to ``arap``'s default
 # relative residual.
@@ -425,8 +432,9 @@ def harmonic(
         float64 (built native, never recast) so the ill-conditioned ``k > 1`` solve is accurate.
     solver
         ``"auto"`` (default) factors the system at once at ``k >= 3``, where the iteration does not
-        converge, at ``k == 2`` on a mesh of 4 000 vertices or more, and on the CPU device at
-        ``k == 1`` on one of 5 000 or more, where a factorization costs less than the iteration;
+        converge, at ``k == 2`` on a mesh of 2 000 vertices or more (256 on the CPU device), and on
+        the CPU at ``k == 1`` on one of 700 or more, where a factorization costs less than the
+        iteration;
         otherwise it solves by conjugate gradient, verified, and factors the system only when the
         iteration's result fails the check. ``"direct"`` factors it at once (a sparse Cholesky);
         given a `Trimesh`, the factorization is kept on it, so every later call fixing the same
@@ -484,8 +492,9 @@ def harmonic(
     ([`chebyshev_preconditioner`][ordito.linalg.chebyshev_preconditioner]), ``k == 2`` under the
     square of that Laplacian's polynomial
     ([`squared_laplacian_preconditioner`][ordito.linalg.squared_laplacian_preconditioner]) -- on a
-    mesh of fewer than 4 000 vertices; from 4 000 the ``k == 2`` system is factored at once, as
-    ``k >= 3`` is below, its iteration growing faster with the mesh than the factorization. Both
+    mesh of fewer than 2 000 vertices (256 on the CPU); from there the ``k == 2`` system is factored
+    at once, as ``k >= 3`` is below, its iteration growing faster with the mesh than the
+    factorization. Both
     results are verified -- converged within
     [`CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS`][ordito.linalg.CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS] rounds,
     with a componentwise
@@ -778,12 +787,12 @@ def arap(
         ``1e-8`` of the single-solve maps: each solve is an inner step of a truncated outer
         iteration, and solving past that iteration's own error changes nothing.
     solver
-        ``"auto"`` (default) solves each global step by conjugate gradient, and factors the
-        operator for the remaining steps once the second solve shows they are long. ``"direct"``
-        factors it before the first step (a sparse Cholesky), so every step is a factored solve:
-        the faster choice when each solve takes tens of conjugate-gradient rounds -- a Tutte start
-        on a scanned mesh, for one -- which ``"auto"`` sees only after two of them have run. An
-        operator that cannot be factored iterates under either.
+        ``"direct"`` factors the operator before the first step (a sparse Cholesky), so every step
+        is a factored solve. ``"auto"`` (default) does so on the CPU. On CUDA it starts by
+        conjugate gradient, and factors the operator as soon as the first solve, or the second,
+        shows the solves are long -- few pins, a graded mesh, a Tutte start on a scan; steps that
+        settle in a few rounds, as from a harmonic start with the whole boundary pinned, stay
+        iterated. An operator that cannot be factored iterates under either.
     pattern
         A ``"cotmatrix"`` [`mesh_operator_pattern`][ordito.laplacian.mesh_operator_pattern] of
         ``faces`` ([`Trimesh.mesh_operator_pattern`][ordito.mesh.Trimesh.mesh_operator_pattern]),
@@ -826,11 +835,10 @@ def arap(
     [`low_distortion_parametrization`][ordito.parametrization.low_distortion_parametrization].
     Everything between iterations is ``float64``.
 
-    The global step's operator is the same at every iteration. Under ``solver="auto"``, when the
-    second iteration's solve shows the solves are long -- a graded mesh, or a long schedule on a
-    large one -- the remaining iterations solve by a
-    [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] factorization of it; under
-    ``solver="direct"`` every iteration does. The factored solves are refined to ``tolerance``, so
+    The global step's operator is the same at every iteration, so one
+    [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] factorization of it serves them all: from
+    the first under ``solver="direct"``, and under ``"auto"`` from where that parameter says. The
+    factored solves are refined to ``tolerance``, so
     both choices agree to it, and the factorization is held until the call returns: device memory
     of the order of the operator's fill-in, within
     [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET]. An operator that cannot be
@@ -890,12 +898,13 @@ def arap(
     if system.n_interior == 0:
         # Every vertex pinned: the prescribed positions are the whole answer.
         return _pinned_uv(system, None)
-    # ``"direct"`` factors before the first step; ``"auto"`` iterates, and factors only once the
-    # solves are found long. A ``"direct"`` operator that cannot be factored iterates without
-    # trying again.
+    # ``"direct"`` factors before the first step, as ``"auto"`` does on the CPU; on CUDA that one
+    # iterates, and factors once the solves are found long. An operator that cannot be factored
+    # iterates without trying again.
+    at_once = solver == "direct" or wp.get_device(device).is_cpu
     held = (
         _arap_factorization(system.q_uu, vertices, system.fixed_mask, system.interior_map)
-        if solver == "direct"
+        if at_once
         else None
     )
     sol = _pinned_arap_loop(
@@ -906,7 +915,7 @@ def arap(
         held,
         iterations=max_iterations,
         tolerance=tolerance,
-        gated=solver == "auto",
+        gated=not at_once,
         settled=None,
     )
     return _pinned_uv(system, sol)
@@ -985,9 +994,9 @@ def _pinned_arap_loop(
     ``start`` is ``(n_vertices,)`` UV; ``None`` starts from the harmonic map of the pins, solved by
     ``held`` (the same operator's factorization, which must then be given). The global steps solve
     by ``held`` when there is one; otherwise by conjugate gradient, factoring for the remaining
-    steps once the second shows they are long when ``gated``. ``settled`` stops the loop, read
-    every ``_TWO_LEVEL_READ_EVERY`` iterations, once an iteration moves no free vertex by more than
-    it; ``None`` runs every iteration. ``held``, and any factorization built here, is released.
+    steps once one of the first two shows they are long when ``gated``. ``settled`` stops the loop,
+    read every ``_TWO_LEVEL_READ_EVERY`` iterations, once an iteration moves no free vertex by more
+    than it; ``None`` runs every iteration. ``held``, and any factorization built here, is released.
     """
     device = vertices.device
     n_vertices = vertices.size
@@ -1024,13 +1033,17 @@ def _pinned_arap_loop(
 
     # One batched CG state for both UV columns, reading ``b`` and warm-started from ``sol``, unless
     # the operator is factored: the global steps are often short warm-started Jacobi-Chebyshev
-    # solves of an operator rebuilt per call (``_ARAP_FACTOR_FROM_ROUNDS_CUDA`` / ``_CPU``).
+    # solves of an operator rebuilt per call (``_ARAP_FIRST_ROUNDS``).
     iterated = None
     if held is None:
         iterated = twl.spd_column_solver(
             system.q_uu, b, sol, tol=tolerance, maxiter=10 * n_interior,
             preconditioner="chebyshev", factorize=False,
         )  # fmt: skip
+        if gated:
+            share = _ARAP_FIRST_ROUNDS if iterations > 1 else _ARAP_ONE_STEP_ROUNDS
+            most = max(share * math.sqrt(n_interior), _ARAP_LEAST_ROUNDS)
+            iterated.give_up_past(_ARAP_LOOK_FROM, most)
     previous = moves = None
     move_width = move_blocks = 0
     if settled is not None and iterations > 0:
@@ -1057,22 +1070,30 @@ def _pinned_arap_loop(
             held.solve(b, sol, tol=tolerance)
         else:
             assert iterated is not None
-            rounds, _, _ = iterated()
-            if gated and iteration == 1 and iteration + 1 < iterations:
+            result = iterated()
+            if gated and iteration == 0:
+                # Read back: whether the first solve was stopped for being a long one decides who
+                # solves. The factorization takes that solve over, and every one after it.
+                long = iterated.gave_up(result)
+                iterated.give_up_past(0, 0.0)
+                if long:
+                    gated = False
+                    held = _arap_factorization(system.q_uu, vertices, fixed_mask, interior_map)
+                    if held is None:
+                        iterated()
+                    else:
+                        sol.zero_()
+                        held.solve(b, sol, tol=tolerance)
+            elif gated and iteration == 1 and iteration + 1 < iterations:
                 # The second solve's round count, read once a call: it predicts the later solves'
-                # length (the first, from the start, does not: a harmonic start's first solve can
-                # be long and every later one short), which decides whether a factorization pays.
-                remaining = iterations - iteration - 1
-                # A device array on CUDA, a host integer on the CPU.
+                # length (a harmonic start's first can be long and every later one short).
+                rounds = result[0]
+                # A device array on CUDA, a host integer where no conditional graph runs.
                 if isinstance(rounds, wp.array):
                     round_count = int(read_scalar(cast("wp.array[wp.int32]", rounds), 0))
                 else:
-                    round_count = int(cast("int", rounds))
-                if round_count * remaining >= (
-                    _ARAP_FACTOR_FROM_ROUNDS_CUDA
-                    if wp.get_device(device).is_cuda
-                    else _ARAP_FACTOR_FROM_ROUNDS_CPU
-                ):
+                    round_count = int(rounds)
+                if round_count * (iterations - iteration - 1) >= _ARAP_FACTOR_FROM_ROUNDS:
                     held = _arap_factorization(system.q_uu, vertices, fixed_mask, interior_map)
         if previous is not None and moves is not None:
             _launch.launch_tiled(
@@ -3216,11 +3237,11 @@ def lscm(
     the boundary vector-area term, so it needs only a few pins — typically **two** — to fix the
     remaining similarity-transform (rotation + scale + translation) degree of freedom.
 
-    On a mesh of fewer than 4 000 vertices the interior system is solved with conjugate gradient,
-    verified as [`min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed] verifies it, with a
-    sparse Cholesky factorization taking over a solve that does not converge within its budget;
-    from 4 000 vertices it is factored at once, since with only a few pins its iteration grows
-    faster with the mesh than the factorization does. Closed meshes are
+    On a mesh of fewer than 2 000 vertices (256 on the CPU) the interior system is solved with
+    conjugate gradient, verified as [`min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed]
+    verifies it, with a sparse Cholesky factorization taking over a solve that does not converge
+    within its budget; from there it is factored at once, since with only a few pins its iteration
+    grows faster with the mesh than the factorization does. Closed meshes are
     valid input: the boundary vector-area matrix is then zero and the Hessian reduces to
     ``-repdiag(L, 2)``. Given a `Trimesh`,
     a factorization is kept on it; one prepared with
@@ -3245,11 +3266,11 @@ def lscm(
         ``bc``).
     solver
         ``"auto"`` (default) solves by conjugate gradient, verified, and factors the system only
-        when the iteration's result fails the check -- or at once on a mesh of 4 000 vertices or
-        more, where a factorization costs less than the iteration. ``"direct"`` factors it at once
-        (a sparse Cholesky); given a `Trimesh`, the factorization is kept on it, so every later
-        call fixing the same vertices -- whatever their values -- is a factored solve with no
-        iteration. Pays from about the second such call on a smaller mesh.
+        when the iteration's result fails the check -- or at once on a mesh of 2 000 vertices or
+        more (256 on the CPU), where a factorization costs less than the iteration. ``"direct"``
+        factors it at once (a sparse Cholesky); given a `Trimesh`, the factorization is kept on it,
+        so every later call fixing the same vertices -- whatever their values -- is a factored solve
+        with no iteration. Pays from about the second such call on a smaller mesh.
 
     Returns
     -------
@@ -3377,8 +3398,8 @@ class FixedVertexSolver:
     built one anyway: the iteration's result failed
     its verification (see [`min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed]), or the
     system is factored from the start -- at ``k >= 3``, for a ``k == 2`` ``harmonic`` / ``tutte``
-    system or an ``lscm`` one on a mesh of 4 000 vertices or more, and on the CPU device for a
-    ``k == 1`` one on a mesh of 5 000 or more. A call fixing other
+    system or an ``lscm`` one on a mesh of 2 000 vertices or more (256 on the CPU), and on the CPU
+    for a ``k == 1`` one on a mesh of 700 or more. A call fixing other
     vertices than the kept factorization's solves as if none were kept, and replaces it with its
     own when it builds one. A system factored from the start that cannot be factored (over
     [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET], or not definite) is
@@ -3530,9 +3551,9 @@ class FixedVertexSolver:
             The harmonic power (``1`` for ``"lscm"``).
         solver
             ``"auto"`` iterates, verified, and factors only when the check fails -- or at once at
-            ``k >= 3``, for ``k == 2`` and ``"lscm"`` on a mesh of 4 000 vertices or more, and on
-            the CPU device for ``k == 1`` on one of 5 000 or more, unless that system was already
-            refused; ``"direct"`` factors at once. A factorization
+            ``k >= 3``, for ``k == 2`` and ``"lscm"`` on a mesh of 2 000 vertices or more (256 on
+            the CPU), and on the CPU for ``k == 1`` on one of 700 or more, unless that system was
+            already refused; ``"direct"`` factors at once. A factorization
             either builds is kept.
 
         Returns
@@ -3740,11 +3761,11 @@ def _require_fixed_vertex_method(
 
 def _factors_at_once(method: str, k: int, n_vertices: int, device: wp.DeviceLike) -> bool:
     """Whether ``"auto"`` factors ``method``'s system before iterating (see ``solve``)."""
-    if method == "lscm":
-        return n_vertices >= _FACTOR_FROM_VERTICES
-    if k == 1:
-        return n_vertices >= _FACTOR_K1_FROM_VERTICES_CPU and not wp.get_device(device).is_cuda
-    return k >= 3 or n_vertices >= _FACTOR_FROM_VERTICES
+    cuda = wp.get_device(device).is_cuda
+    if method != "lscm" and k == 1:
+        return n_vertices >= _FACTOR_K1_FROM_VERTICES_CPU and not cuda
+    factor_from = _FACTOR_FROM_VERTICES_CUDA if cuda else _FACTOR_FROM_VERTICES_CPU
+    return (method != "lscm" and k >= 3) or n_vertices >= factor_from
 
 
 def _fixed_vertex_system(

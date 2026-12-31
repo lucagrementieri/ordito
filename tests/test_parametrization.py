@@ -647,18 +647,35 @@ def test_arap_default_tolerance_tracks_a_tight_solve(saddle_graded: tuple[tm.Tri
     assert np.array_equal(uv_default_wp.numpy()[boundary_wp.numpy()], boundary_uv_wp.numpy())
 
 
-def test_arap_factored_global_step_tracks_the_iteration(
-    saddle_graded: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
+def _iterated_arap(monkeypatch: pytest.MonkeyPatch, *arguments: Any) -> np.ndarray:
+    """``arap`` with its factorization refused, so every global step iterates to its tolerance."""
+
+    def refusing(*_args: Any) -> None:
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(od.parametrization, "_arap_factorization", refusing)
+        return od.parametrization.arap(*arguments).numpy()
+
+
+@pytest.mark.parametrize("gate", ["first solve", "second solve"])
+def test_arap_factored_global_step_matches_the_iterated_one(
+    saddle_graded: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch, gate: str
 ):
     """
-    Ordito against ordito: the two routes of ``arap``'s global step, factored and iterated.
+    Ordito against ordito: ``solver="auto"``'s factored global steps against the iterated ones.
 
-    ``arap`` factors its operator once its second solve proves long; only the iterated route has
-    the igl oracle above for every fixture, so the factored one is pinned to it here, with the gate
-    forced each way and the factored route checked to have run.
+    The CPU factors before the first step. On CUDA ``arap`` gives its first solve up for a
+    factorization where it is on the way to being a long one, and factors after the second where
+    that one's rounds foretell long ones; only the iterated route has the igl oracle above for
+    every fixture, so each gate is forced and the factored route checked to have run. The first
+    solve stopped short must leave no trace: the answer is the iterated one's.
     """
     _, mesh_wp = saddle_graded
     boundary_wp, boundary_uv_wp, uv_init_wp = _harmonic_warm_start(mesh_wp)
+    arguments = (mesh_wp.points, mesh_wp.indices, boundary_wp, boundary_uv_wp, uv_init_wp)
+    iterated_np = _iterated_arap(monkeypatch, *arguments)
+
     factored: list[bool] = []
     build = od.parametrization._arap_factorization  # pyright: ignore[reportPrivateUsage]
 
@@ -668,16 +685,13 @@ def test_arap_factored_global_step_tracks_the_iteration(
         return held
 
     monkeypatch.setattr(od.parametrization, "_arap_factorization", counted)
-    uv_np = {}
-    for threshold in (2**62, 0):
-        monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CUDA", threshold)
-        monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CPU", threshold)
-        uv_np[threshold] = od.parametrization.arap(
-            mesh_wp.points, mesh_wp.indices, boundary_wp, boundary_uv_wp, uv_init_wp
-        ).numpy()
+    first = gate == "first solve"
+    monkeypatch.setattr(od.parametrization, "_ARAP_FIRST_ROUNDS", 0.0 if first else 1e6)
+    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS", 2**62 if first else 0)
+    uv_np = od.parametrization.arap(*arguments).numpy()
     assert factored == [True]
-    assert np.allclose(uv_np[0], uv_np[2**62], rtol=1e-5, atol=1e-5)
-    assert np.array_equal(uv_np[0][boundary_wp.numpy()], boundary_uv_wp.numpy())
+    assert np.allclose(uv_np, iterated_np, rtol=1e-5, atol=1e-5)
+    assert np.array_equal(uv_np[boundary_wp.numpy()], boundary_uv_wp.numpy())
 
 
 def test_arap_direct_factors_before_the_first_step(
@@ -686,16 +700,15 @@ def test_arap_direct_factors_before_the_first_step(
     """
     Ordito against ordito: ``solver="direct"`` against the iterated global step.
 
-    The iterated route has the igl oracles above; ``"direct"`` is pinned to it with ``"auto"``'s
-    gate held shut. ``"direct"`` must factor once and build no conjugate-gradient state, and an
-    operator its factorization refuses must iterate, to the same answer, without a second attempt.
+    The iterated route has the igl oracles above; ``"direct"`` is pinned to it. ``"direct"`` must
+    factor once and build no conjugate-gradient state, and an operator its factorization refuses
+    must iterate, to the same answer, without a second attempt; so must one ``"auto"`` has given
+    its first solve up for.
     """
     _, mesh_wp = saddle_graded
     boundary_wp, boundary_uv_wp, uv_init_wp = _harmonic_warm_start(mesh_wp)
     arguments = (mesh_wp.points, mesh_wp.indices, boundary_wp, boundary_uv_wp, uv_init_wp)
-    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CUDA", 2**62)
-    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CPU", 2**62)
-    iterated_np = od.parametrization.arap(*arguments).numpy()
+    iterated_np = _iterated_arap(monkeypatch, *arguments)
 
     factored: list[bool] = []
     iterations: list[int] = []
@@ -724,11 +737,14 @@ def test_arap_direct_factors_before_the_first_step(
         refused.append(1)
 
     monkeypatch.setattr(od.parametrization, "_arap_factorization", refusing)
-    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CUDA", 0)
-    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS_CPU", 0)
-    fallback_np = od.parametrization.arap(*arguments, solver="direct").numpy()
-    assert (refused, iterations) == ([1], [1])
-    assert np.allclose(fallback_np, iterated_np, rtol=1e-5, atol=1e-5)
+    monkeypatch.setattr(od.parametrization, "_ARAP_FIRST_ROUNDS", 0.0)
+    monkeypatch.setattr(od.parametrization, "_ARAP_FACTOR_FROM_ROUNDS", 0)
+    for solver in ("direct", "auto"):
+        refused.clear()
+        iterations.clear()
+        fallback_np = od.parametrization.arap(*arguments, solver=solver).numpy()
+        assert (refused, iterations) == ([1], [1])
+        assert np.allclose(fallback_np, iterated_np, rtol=1e-5, atol=1e-5)
 
 
 def test_arap_rejects_an_off_menu_solver(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:
@@ -2862,8 +2878,9 @@ def test_fixed_vertex_solver_ignores_a_factorization_of_another_fixed_set(
 
     The kept system's reduced operator is that of its own fixed set; a call fixing the loop less
     one vertex must not be answered by it (it would solve a different system), so it iterates --
-    builds nothing at ``k == 1`` -- and agrees with the ``vertices, faces`` form. The kept
-    factorization stays and still serves its own set.
+    builds nothing at ``k == 1`` on CUDA -- and agrees with the ``vertices, faces`` form. The kept
+    factorization stays and still serves its own set. The CPU factors the other set's system, which
+    then replaces the kept one.
     """
     _, mesh_wp = saddle_graded
     vertices, faces = mesh_wp.points, mesh_wp.indices
@@ -2875,10 +2892,12 @@ def test_fixed_vertex_solver_ignores_a_factorization_of_another_fixed_set(
     fewer_uv = wp.array(circle.numpy()[1:], dtype=wp.vec2, device=vertices.device)
     other = od.parametrization.harmonic(mesh, fewer, fewer_uv).numpy()
     direct = od.parametrization.harmonic(vertices, faces, fewer, fewer_uv).numpy()
-    assert built == []
+    # The mesh's call and the arrays', each its own reduced system on the CPU.
+    assert len(built) == (0 if wp.get_device(vertices.device).is_cuda else 2)
     assert np.allclose(other, direct, rtol=1e-5, atol=1e-5 * np.ptp(direct))
+    built.clear()
     own = od.parametrization.harmonic(mesh, loop, circle).numpy()
-    assert built == []
+    assert len(built) == (0 if wp.get_device(vertices.device).is_cuda else 1)
     assert np.allclose(
         own, od.parametrization.harmonic(vertices, faces, loop, circle).numpy(), atol=1e-5
     )
@@ -3111,7 +3130,8 @@ def test_a_refused_factorization_is_not_attempted_again_on_a_trimesh(
         attempts.append(1)
         raise ValueError("over the memory budget")
 
-    monkeypatch.setattr(od.parametrization, "_FACTOR_FROM_VERTICES", 0)
+    monkeypatch.setattr(od.parametrization, "_FACTOR_FROM_VERTICES_CUDA", 0)
+    monkeypatch.setattr(od.parametrization, "_FACTOR_FROM_VERTICES_CPU", 0)
     monkeypatch.setattr(od.linalg, "sparse_cholesky", refused)
     pins, pins_uv = _fixed_vertex_call("lscm", mesh_wp, 1.0)
     mesh = od.Trimesh(vertices, faces)

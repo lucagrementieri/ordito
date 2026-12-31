@@ -64,6 +64,7 @@ import scipy.sparse as sp
 import warp as wp
 
 import ordito as od
+import ordito.typing as odt
 from conftest import BenchCase
 
 # Local/global alternations for ARAP. The pair brackets "converged early" against "ran the full
@@ -313,10 +314,9 @@ def test_arap(bench_case: BenchCase, iterations: int) -> None:
     """
     Local/global ARAP from a harmonic warm start: per-face SVD plus a CG solve per iteration.
 
-    The patch meshes' warm-started solves are short (1-20 rounds), so these rows iterate on CUDA;
-    ``arap`` factors its operator only once its second solve's rounds times the iterations left
-    reach the device's gate (graded meshes and large schedules, 0.54-0.59x at 10 iterations). The
-    CPU's gate is lower: its 10-iteration rows factor (0.44-0.6x).
+    The patch meshes' warm-started solves are short (1-20 rounds) with the whole rim pinned, so
+    these rows iterate on CUDA; ``arap_free_boundary`` has the long ones, which ``arap`` gives up
+    for a factorization inside the first solve. The CPU factors before the first step.
     """
     if bench_case.kind == "ordito":
         vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
@@ -347,6 +347,26 @@ def test_arap(bench_case: BenchCase, iterations: int) -> None:
         assert uv_igl.shape[0] == vertices_np.shape[0]
 
 
+@pytest.mark.benchmark(group="arap_free_boundary")
+@pytest.mark.benchaxis("patch")
+@pytest.mark.benchlibs("ordito")
+def test_arap_free_boundary(bench_case: BenchCase) -> None:
+    """
+    ``arap`` with two rim vertices pinned and the rest of the boundary free.
+
+    Read against the ``arap`` group's ten iterations: with so few pins every global step is a long
+    solve (40-70 rounds of the polynomial against 1-20), so the operator is factored once the first
+    solve is seen to be one of them.
+    """
+    vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
+    loop, _ = _boundary(bench_case)
+    uv_init = _warm_start(bench_case)
+    pins = wp.clone(odt.as_dense(loop[:2]))
+    pins_uv = od.array.gather(uv_init, pins)
+    uv = bench_case.run(lambda: od.parametrization.arap(vertices, faces, pins, pins_uv, uv_init))
+    assert uv.size == vertices.size
+
+
 @pytest.mark.benchmark(group="arap_direct")
 @pytest.mark.benchaxis("patch")
 @pytest.mark.benchlibs("ordito")
@@ -358,9 +378,8 @@ def test_arap_direct(bench_case: BenchCase, start: str, iterations: int) -> None
 
     Read against the ``arap`` group. From the harmonic start the warm-started solves are short
     (1-20 rounds) and the factorization is mostly overhead; from a Tutte start every solve is tens
-    of rounds, the case ``"direct"`` exists for (on 5-30 k-vertex scanned crowns, Tutte start, 5
-    iterations, CUDA: 0.40-0.79x the ``"auto"`` call, which never factored them; see
-    ``reference/component-status.md``).
+    of rounds, which ``"auto"`` finds out inside the first one: ``"direct"`` spares it those few
+    rounds and the state that runs them.
     """
     vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
     loop, loop_uv = _boundary(bench_case)

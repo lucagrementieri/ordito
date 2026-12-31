@@ -246,17 +246,22 @@ _FACTOR_ROW_BYTES_LEAST = 1024
 # And about what a row of a surface ordered by its positions takes (3.7 to 4.7 KiB): the size to
 # which an operator with positions is expected to fit.
 _FACTOR_ROW_BYTES_ORDERED = 4096
-# And what factoring a surface's operator ordered by its positions is worth in Jacobi rounds
-# (``_rounds_worth``), and how many times that without them. Iterated to the end, pinned cotangent
-# Laplacians cost as much as factoring them at about 150 rounds of 2.5 k and 17 k rows on CUDA, 190
-# of 36 k, 280 of 164 k and 250 of the needles of a 440 k scan, whose solves take 600 and more; on
-# the CPU at 55, 50, 90 and 190.
+# And what factoring a surface's operator ordered by its positions is worth in Jacobi rounds (by its
+# rows on CUDA, ``_rounds_worth``; at every size on the CPU), and how many times that without them.
+# Iterated to the end, pinned cotangent Laplacians cost as much as factoring them at about 150
+# rounds of 2.5 k and 17 k rows on CUDA, 190 of 36 k, 280 of 164 k and 250 of the needles of a 440 k
+# scan, whose solves take 600 and more. On the CPU at 40 of 2.5 k and 15 to 25 of 5 k to 160 k: with
+# 1 to 95 % of the vertices of seven meshes pinned, a limit of 16 took 0.79x the time of one of 70
+# that grew with the rows (0.85x without positions), 24 0.81x and 20 0.80x.
 _FACTOR_ROUNDS_CUDA = (150, 22_000, 230)
-_FACTOR_ROUNDS_CPU = (70, 17_000, 1_000)
+_FACTOR_ROUNDS_CPU = 16
 _FACTOR_ROUNDS_UNORDERED = 1.6
-# Rounds times rows a CPU factorization costs at the least, however small the system: 120 rounds of
+# Rounds times rows a CPU factorization costs at the least, however small the system: 65 rounds of
 # 920 rows.
-_FACTOR_LEAST_ROW_ROUNDS_CPU = 110_000
+_FACTOR_LEAST_ROW_ROUNDS_CPU = 60_000
+# From where a CPU probe a factorization replaces looks (``CG_PROBE_LOOK_FROM`` for the others): at
+# round 20 the trial alone would be past what the factorization is worth there.
+_FACTOR_LOOK_FROM_CPU = 5
 
 # Rounds a solve holding a fallback factorization (``solve_spd_columns(factorization=...)``, which
 # every ``min_quad_with_fixed`` solve does) iterates before it stops and factors instead: the rent
@@ -2153,6 +2158,32 @@ def _verdict(
     return flag.verdict()
 
 
+@overload
+def spd_column_solver(
+    matrix: odt.BsrMatrix[wp.float64],
+    rhs: odt.Array2dFloat,
+    solution: odt.Array2dFloat,
+    *,
+    tol: float = ...,
+    maxiter: int | None = ...,
+    check_every: int = ...,
+    preconditioner: Literal["diag", "chebyshev", "multigrid"] = ...,
+    factorize: Literal[False],
+    coordinates: wp.array[wp.vec3] | None = ...,
+) -> _BatchedCg: ...
+@overload
+def spd_column_solver(
+    matrix: odt.BsrMatrix[wp.float64],
+    rhs: odt.Array2dFloat,
+    solution: odt.Array2dFloat,
+    *,
+    tol: float = ...,
+    maxiter: int | None = ...,
+    check_every: int = ...,
+    preconditioner: str = ...,
+    factorize: bool = ...,
+    coordinates: wp.array[wp.vec3] | None = ...,
+) -> _BatchedCg | _AdaptiveCg | _FactoringColumns: ...
 def spd_column_solver(
     matrix: odt.BsrMatrix[wp.float64],
     rhs: odt.Array2dFloat,
@@ -2632,9 +2663,10 @@ class OperatorFactorization:
         rows = int(self._matrix.nrow) * width
         if rows * width * row_bytes > od.cholesky.CHOLESKY_MEMORY_BUDGET:
             return None
-        rounds = _rounds_worth(_FACTOR_ROUNDS_CPU if on_cpu else _FACTOR_ROUNDS_CUDA, rows)
         if on_cpu:
-            rounds = max(rounds, _FACTOR_LEAST_ROW_ROUNDS_CPU // max(rows, 1))
+            rounds = max(_FACTOR_ROUNDS_CPU, _FACTOR_LEAST_ROW_ROUNDS_CPU // max(rows, 1))
+        else:
+            rounds = _rounds_worth(_FACTOR_ROUNDS_CUDA, rows)
         return rounds if ordered else int(_FACTOR_ROUNDS_UNORDERED * rounds)
 
     def _ordering_points(self) -> wp.array[wp.vec3] | None:
@@ -3928,7 +3960,9 @@ class _AdaptiveCg:
         look = None
         if not self._final:
             digits = -2.0 * math.log(tol) if tol > 0.0 else 0.0
-            look = (float(CG_PROBE_LOOK_FROM + 1), float(rounds), digits)
+            early = not self._escalate and matrix.device.is_cpu
+            first = _FACTOR_LOOK_FROM_CPU if early else CG_PROBE_LOOK_FROM
+            look = (float(first + 1), float(rounds), digits)
         self._probe = self._state("diag", self._probe_cap, look=look)
         # Built on the first escalation: a solve that never escalates never pays the polynomial's
         # setup (its bound's launches and buffers).
@@ -4109,9 +4143,11 @@ class _BatchedCg:
         self._tol = float(tol)
         self._maxiter = int(maxiter)
         # A round at which the loop also stops if a column's squared residual is still over a
-        # multiple of its squared tolerance; round 0 never comes.
-        self._look_round = 0 if look is None else int(look[0])
-        self._look = wp.vec3d(0.0, 0.0, 0.0) if look is None else wp.vec3d(*look)
+        # multiple of its squared tolerance; round 0 never comes (``give_up_past``).
+        self._look_round = 0
+        self._look: wp.array[wp.vec3d] | None = None
+        if look is not None:
+            self.give_up_past(int(look[0]), look[1], look[2])
         self._check_every = int(check_every)
 
         # Every vector the iteration reduces is one this class owns, so the column pitch is ours to
@@ -4808,6 +4844,30 @@ class _BatchedCg:
             self._rhs_flat = None
         _launch.copy(solution, self._solution_flat)
         return result
+
+    def give_up_past(self, first: int, rounds: float, digits: float | None = None) -> None:
+        """
+        Stop a solve that round ``first``, or every tenth after, finds asking for over ``rounds``.
+
+        The rounds asked for are those the residual's rate so far takes to the tolerance
+        (``cg_look_factor``; ``digits`` is ``-2 ln(tol)``, this state's own unless given). A
+        ``first`` of 0 stops the looking. The kernels read all three from the device, so a state
+        whose loop is recorded can change them between solves, once it has looked in its first.
+        """
+        if digits is None:
+            digits = -2.0 * math.log(self._tol) if self._tol > 0.0 else 0.0
+        self._look_round = first
+        asked = wp.vec3d(float(first), float(rounds), digits)
+        if self._look is None:
+            self._look = _launch.full(1, asked, dtype=wp.vec3d, device=self._device)
+        else:
+            self._look.fill_(asked)
+
+    @staticmethod
+    def gave_up(result: tuple[Any, Any, Any]) -> bool:
+        """Whether a solve's ``result`` is short of its tolerance, read back once."""
+        residual, tolerance = _cg_residual_and_tolerance(result)
+        return not residual <= tolerance
 
     def _host_check_every(self) -> int:
         """
