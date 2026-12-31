@@ -6573,11 +6573,11 @@
  },
  "benchmarks/test_points.py::test_point_visible_mask[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 91,
-   "alloc": 10,
+   "launch": 90,
+   "alloc": 9,
    "memset": 8,
    "d2h": 10,
-   "scan": 9
+   "scan": 8
   }
  },
  "benchmarks/test_points.py::test_principal_axes[sphere_small-ordito-cuda]": {

@@ -157,7 +157,9 @@ _FLIP_ROUND_CAP = 1 << 20
 # clouds take ~30 rounds (dragon), where the reads might have weighed more: 4 / 8 / 16 rounds a read
 # measured ``sphere_small`` 1.03 / 1.11 / 1.27x, bunny 1.02 / 1.01 / 0.99x, dragon 0.99 / 0.98 /
 # 0.97x, happy_buddha 0.97 / 1.00 / 0.99x (medians, 2026-11-29): the rounds are device time, not
-# reads, so the cadence stays.
+# reads, so the cadence stays. Nor does the front, a few hundred faces after the first rounds, run
+# as one block that stays on the device: 1.19x on happy_buddha and 1.22x on lucy (2026-12-31). A
+# round is ~12 us of latency whatever its size, and 32 different faces' tests serialize in a warp.
 _FLIP_ROUNDS_PER_READ = 2
 
 # Bytes in one ``wp.mat33``: where a fit's ticket sits in its two-matrix atomic buffer.
@@ -2983,20 +2985,52 @@ def convex_hull(points: wp.array[wp.vec3]) -> wp.array[wp.int32]:
     print(faces.shape[0] // 3, np.unique(faces.numpy()).shape[0])  # 12 8
     ```
     """
-    n_points = points.size
-    if n_points < 4:
-        raise ValueError(f"convex_hull needs at least 4 points; got {n_points}.")
-    if n_points < _HULL_PREFILTER_FROM:
-        return _convex_hull_faces(points, None)
-    keep = od.array.flatnonzero(convex_superset_mask(points, _HULL_PREFILTER_SUBDIVISIONS))
-    return _convex_hull_faces(cast("wp.array[wp.vec3]", od.array.gather(points, keep)), keep)
+    surface, face_flags, live_faces, remap = _convex_surface(points, extreme_only=True)
+    device = points.device
+    _launch.array_scan(face_flags, face_flags, inclusive=True)
+    out_faces = _launch.empty(3 * live_faces, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_hull.write_live_faces,
+        dim=surface.n_faces,
+        inputs=[surface.tri, face_flags, remap, out_faces],
+        device=device,
+    )
+    return out_faces
 
 
-def _convex_hull_faces(
-    points: wp.array[wp.vec3], remap: wp.array[wp.int32] | None
-) -> wp.array[wp.int32]:
+class _HullSurface(NamedTuple):
+    """The surface the hull is grown and flipped on, with Flip-Flop's per-face round state."""
+
+    tri: wp.array[wp.vec3i]
+    adj: wp.array[wp.vec3i]
+    kernel_point: wp.array[wp.vec3d]
+    n_faces: int
+    dirty: wp.array[wp.int32]
+    changed: wp.array[wp.int32]
+    lock: wp.array[wp.int32]
+    group: wp.array[wp.vec3i]
+    proposal: wp.array[wp.vec3i]
+    # Zeroed tables and words for after the growth: Flip-Flop's vertex labels (still all zero, as
+    # the growth's flip rounds label nothing) and loop state word, the strictly convex edges at
+    # each vertex and the closing check word.
+    label: wp.array[wp.int32]
+    state: wp.array[wp.int32]
+    convex: wp.array[wp.int32]
+    check: wp.array[wp.int32]
+    # A per-face ``int32`` table the growth no longer reads, for the output's live-face flags.
+    face_scratch: wp.array[wp.int32]
+
+
+def _convex_surface(
+    points: wp.array[wp.vec3], *, extreme_only: bool
+) -> tuple[_HullSurface, wp.array[wp.int32], int, wp.array[wp.int32]]:
     """
-    Return the hull's faces over ``points``, mapped through ``remap`` into the caller's points.
+    ``(surface, face_flags, live_faces, remap)``: the hull of ``points`` as a triangulated surface.
+
+    ``remap`` takes the surface's vertices to ``points``, and is empty where they are the same.
+    ``face_flags`` is ``1`` for each of the ``live_faces``. With ``extreme_only`` every vertex is an
+    extreme point; without, those that are have three strictly convex edges in ``surface.convex``.
+    Raises ``ValueError`` below 4 points.
 
     Grows the star-shaped surface, flips it convex, then checks the result. Two outcomes rebuild
     from a subset of the surface's vertices, and both leave the hull unchanged because every point
@@ -3008,14 +3042,20 @@ def _convex_hull_faces(
       certified non-extreme, so the rebuild drops the labelled vertices -- at least one -- and the
       loop terminates.
     - **A vertex lies on a hull facet or edge** (fewer than three strictly convex edges meet it):
-      not a hull vertex. The rebuild keeps the extreme vertices alone, where neither outcome can
+      not a hull vertex. With ``extreme_only``, the rebuild keeps the others, where neither can
       recur -- an extreme point meets three strictly convex edges in any triangulation of the hull,
       and with no three of them collinear every reflex edge is flippable.
     """
+    if points.size < 4:
+        raise ValueError(f"convex_hull needs at least 4 points; got {points.size}.")
     device = points.device
     # Empty: no remap, and no vertex flags from ``flag_extreme_vertices`` until a rebuild wants any.
     empty = _launch.empty(0, dtype=wp.int32, device=device)
-    extreme_only = False
+    remap = empty
+    if points.size >= _HULL_PREFILTER_FROM:
+        remap = od.array.flatnonzero(convex_superset_mask(points, _HULL_PREFILTER_SUBDIVISIONS))
+        points = cast("wp.array[wp.vec3]", od.array.gather(points, remap))
+    rebuilt = False
     while True:
         surface = _grow_star_surface(points)
         _flip_to_convex(points, surface)
@@ -3049,9 +3089,9 @@ def _convex_hull_faces(
             )
             keep = od.array.flatnonzero_in_place(unlabelled)
             # A closed surface of ``live_faces`` triangles has ``live_faces / 2 + 2`` vertices.
-            if extreme_only or keep.size == live_faces // 2 + 2:
+            if rebuilt or keep.size == live_faces // 2 + 2:
                 raise RuntimeError(f"convex_hull: {reflex} reflex edges survived the flips.")
-        elif non_extreme != 0 and not extreme_only:
+        elif non_extreme != 0 and extreme_only and not rebuilt:
             # The same pass again, now writing the vertex flags (the check word is not read again).
             vertex_flags = _launch.zeros(n_points, dtype=wp.int32, device=device)
             _launch.launch(
@@ -3061,44 +3101,13 @@ def _convex_hull_faces(
                 device=device,
             )
             keep = od.array.flatnonzero_in_place(vertex_flags)
-            extreme_only = True
+            rebuilt = True
         if keep is None:
-            break
+            return surface, face_flags, int(live_faces), remap
         points = cast("wp.array[wp.vec3]", od.array.gather(points, keep))
-        remap = keep if remap is None else cast("wp.array[wp.int32]", od.array.gather(remap, keep))
-
-    _launch.array_scan(face_flags, face_flags, inclusive=True)
-    out_faces = _launch.empty(3 * int(live_faces), dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_hull.write_live_faces,
-        dim=n_faces,
-        inputs=[tri, face_flags, empty if remap is None else remap, out_faces],
-        device=device,
-    )
-    return out_faces
-
-
-class _HullSurface(NamedTuple):
-    """The surface the hull is grown and flipped on, with Flip-Flop's per-face round state."""
-
-    tri: wp.array[wp.vec3i]
-    adj: wp.array[wp.vec3i]
-    kernel_point: wp.array[wp.vec3d]
-    n_faces: int
-    dirty: wp.array[wp.int32]
-    changed: wp.array[wp.int32]
-    lock: wp.array[wp.int32]
-    group: wp.array[wp.vec3i]
-    proposal: wp.array[wp.vec3i]
-    # Zeroed tables and words for after the growth: Flip-Flop's vertex labels (still all zero, as
-    # the growth's flip rounds label nothing) and loop state word, the strictly convex edges at
-    # each vertex and the closing check word.
-    label: wp.array[wp.int32]
-    state: wp.array[wp.int32]
-    convex: wp.array[wp.int32]
-    check: wp.array[wp.int32]
-    # A per-face ``int32`` table the growth no longer reads, for the output's live-face flags.
-    face_scratch: wp.array[wp.int32]
+        remap = (
+            keep if remap.size == 0 else cast("wp.array[wp.int32]", od.array.gather(remap, keep))
+        )
 
 
 def _grow_star_surface(points: wp.array[wp.vec3]) -> _HullSurface:
@@ -3961,8 +3970,21 @@ def point_visible_mask(
         device=device,
     )
     # Slot ``n`` is the camera, a hull vertex Open3D drops from its mesh: the mask's tail is cut.
-    on_hull = od.array.indices_to_mask(convex_hull(flipped), n + 1)
-    return _launch.view(on_hull, 0, n)
+    return _launch.view(_hull_vertex_mask(flipped), 0, n)
+
+
+def _hull_vertex_mask(points: wp.array[wp.vec3]) -> wp.array[wp.bool]:
+    """``(n_points,)`` flags of the vertices of ``convex_hull(points)``, its triangles not built."""
+    surface, _, _, remap = _convex_surface(points, extreme_only=False)
+    out_mask = _launch.zeros(points.size, dtype=wp.bool, device=points.device)
+    _launch.launch(
+        kernel_hull.mark_extreme_vertices,
+        dim=surface.n_faces,
+        inputs=[surface.tri, surface.convex, remap],
+        outputs=[out_mask],
+        device=points.device,
+    )
+    return out_mask
 
 
 def vector_angle(a: wp.array[wp.vec3], b: wp.array[wp.vec3]) -> wp.array[wp.float32]:

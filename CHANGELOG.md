@@ -36,6 +36,9 @@ from the one matching its tag — so prose sections do not belong between them.
 - `repair.remove_degree3_vertices` and `repair.straighten_boundary` return their faces in the same
   order every time under `ordito.config.set_deterministic`; on a CUDA device the order of the new
   ones varied, and with it which notches a later pass of `straighten_boundary` closed.
+- `points.point_visible_mask` takes 0.63 of the time on a CUDA device on a 28 M-face scan, and 0.95-1.0
+  on smaller ones; `points.convex_hull` takes 0.95-1.0. The same points are flagged; of coincident
+  points another copy may be.
 - `ray.contains_points` takes 0.05-0.4 of the time on a CUDA device for closed meshes of 300 000 faces
   and more, 0.2-0.5 on a 28 M-face scan from 100 000 points, and 0.04-0.3 on the CPU where the points
   are many for the faces; meshes with holes gain as much, but those of a long boundary. Points off the

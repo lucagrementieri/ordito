@@ -5953,10 +5953,9 @@
  },
  "benchmarks/test_points.py::test_point_visible_mask[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 27,
-   "alloc": 10,
-   "readback": 9,
-   "scan": 1
+   "launch": 26,
+   "alloc": 9,
+   "readback": 9
   }
  },
  "benchmarks/test_points.py::test_principal_axes[sphere_small-ordito-cpu]": {

@@ -121,6 +121,11 @@ FLIP_22 = wp.int32(1)
 FLIP_31_FIRST = wp.int32(2)
 FLIP_31_SECOND = wp.int32(3)
 
+# What a ``float32`` pass answers for a point instead of its face: it is dropped, or some sign it
+# needed was not certified and the exact pass must place it.
+PLACE_DROPPED = wp.int32(-1)
+PLACE_UNSURE = wp.int32(-2)
+
 # Barycentric weights of the kernel point in the start tetrahedron. Deliberately unequal: the
 # centroid of a symmetric tetrahedron lies on the cloud's mirror planes, which makes many cone
 # tests exact ties and sends them down the exact path. The second set is the fallback for a
@@ -217,6 +222,25 @@ def beyond_face(
             kernel_array.to_vec3d(p),
         )
     return sign > 0, filtered[0]
+
+
+@wp.func
+def certified_in_cone(s: KernelPoint, a: wp.vec3, b: wp.vec3, c: wp.vec3, p: wp.vec3) -> wp.int32:
+    # ``in_cone`` in ``float32``: ``1`` inside, ``-1`` outside, ``0`` where neither is certain.
+    ab = kernel_predicates.orient3d_certified_from(s.rounded, s.error, a, b, p)
+    bc = kernel_predicates.orient3d_certified_from(s.rounded, s.error, b, c, p)
+    ca = kernel_predicates.orient3d_certified_from(s.rounded, s.error, c, a, p)
+    return wp.min(ab, wp.min(bc, ca))
+
+
+@wp.func
+def certified_beyond(
+    points: wp.array[wp.vec3], t: wp.vec3i, face: wp.int32, p: wp.vec3
+) -> tuple[wp.int32, wp.float32]:
+    # ``beyond_face`` in ``float32``, as the point's placement: ``face`` where it is beyond.
+    filtered = kernel_predicates.orient3d_filtered_f32(points[t[0]], points[t[1]], points[t[2]], p)
+    placed = wp.where(filtered[1] > 0.0, face, PLACE_DROPPED)
+    return wp.where(filtered[1] == 0.0, PLACE_UNSURE, placed), filtered[0]
 
 
 @wp.func
@@ -366,6 +390,24 @@ def start_tetrahedron(
     out_kernel_point[0] = s
 
 
+@wp.func
+def seed_place_certified(
+    s: KernelPoint, points: wp.array[wp.vec3], tri: wp.array[wp.vec3i], p: wp.vec3
+) -> tuple[wp.int32, wp.float32]:
+    # ``seed_points``' answer for ``p`` in ``float32``, or ``PLACE_UNSURE``.
+    face = wp.int32(0)
+    while face < 3:
+        t = tri[face]
+        inside = certified_in_cone(s, points[t[0]], points[t[1]], points[t[2]], p)
+        if inside == 0:
+            return PLACE_UNSURE, wp.float32(0.0)
+        if inside > 0:
+            break
+        face += 1
+    placed, near = certified_beyond(points, tri[face], face, p)
+    return placed, near
+
+
 @wp.kernel
 def seed_points(
     points: wp.array[wp.vec3],
@@ -386,6 +428,15 @@ def seed_points(
         return
     s = kernel_point_of(kernel_point[0])
     p = points[i]
+    if kernel_array.device_is_cpu() == 0:
+        # ``float32`` first, as ``assign_points_at``.
+        placed, near = seed_place_certified(s, points, tri, p)
+        if placed != PLACE_UNSURE:
+            if placed != PLACE_DROPPED:
+                commit_beyond(
+                    i, placed, near, counters, COUNT_APPENDED, True, best, flags, out_live
+                )
+            return
     # A dynamic loop keeps one inlined ``in_cone`` (see ``propose_flips``).
     face = wp.int32(0)
     while face < 3 and not in_cone(
@@ -509,6 +560,73 @@ def split_faces(
 
 
 @wp.func
+def split_child(sides: wp.vec3i, face: wp.int32, base: wp.int32) -> wp.int32:
+    # The child of ``(a, b, c)`` split at ``v`` that holds a point, from its signs against the
+    # planes through ``s``, ``v`` and each corner: ``(a, b, v)`` when ``side_a >= 0 >= side_b``,
+    # otherwise ``(b, c, v)`` when ``side_b > 0 >= side_c`` and ``(c, a, v)`` else. ``side_c`` is
+    # read only where ``side_b > 0``.
+    other = wp.where(sides[1] > 0 and sides[2] <= 0, base, base + 1)
+    return wp.where(sides[0] < 0 or sides[1] > 0, other, face)
+
+
+@wp.func
+def place_certified(
+    s: KernelPoint,
+    i: wp.int32,
+    face: wp.int32,
+    base: wp.int32,
+    points: wp.array[wp.vec3],
+    tri: wp.array[wp.vec3i],
+    split_corners: wp.array[wp.vec4i],
+    changed: wp.array[wp.int32],
+    group: wp.array[wp.vec3i],
+) -> tuple[wp.int32, wp.float32]:
+    # ``assign_points_at``'s answer in ``float32``: the face the point is beyond and its distance
+    # proxy, ``PLACE_DROPPED``, or ``PLACE_UNSURE`` where a sign it needs is not certified. The
+    # signs of one face are formed together, with no exact test among them: with one inlined at
+    # every sign the passes took twice the time, though a point in a hundred reached it.
+    f = face
+    p = points[i]
+    nothing = wp.float32(0.0)
+    if base >= 0:
+        split = split_corners[f]
+        if i == split[3]:
+            return PLACE_DROPPED, nothing
+        pv = points[split[3]]
+        sides = wp.vec3i(
+            kernel_predicates.orient3d_certified_from(s.rounded, s.error, pv, points[split[0]], p),
+            kernel_predicates.orient3d_certified_from(s.rounded, s.error, pv, points[split[1]], p),
+            1,
+        )
+        if sides[1] > 0:
+            sides[2] = kernel_predicates.orient3d_certified_from(
+                s.rounded, s.error, pv, points[split[2]], p
+            )
+        if sides[0] == 0 or sides[1] == 0 or sides[2] == 0:
+            return PLACE_UNSURE, nothing
+        f = split_child(sides, f, base)
+    if changed[f] != 0:
+        members = group[f]
+        chosen = wp.int32(-1)
+        m = wp.int32(0)
+        while chosen < 0 and m < 3:
+            u = members[m]
+            if u >= 0 and tri[u][0] >= 0:
+                t = tri[u]
+                inside = certified_in_cone(s, points[t[0]], points[t[1]], points[t[2]], p)
+                if inside == 0:
+                    return PLACE_UNSURE, nothing
+                if inside > 0:
+                    chosen = u
+            m += 1
+        if chosen < 0:
+            return PLACE_UNSURE, nothing
+        f = chosen
+    placed, near = certified_beyond(points, tri[f], f, p)
+    return placed, near
+
+
+@wp.func
 def assign_points_at(
     j: wp.int32,
     points: wp.array[wp.vec3],
@@ -548,14 +666,23 @@ def assign_points_at(
     base = wp.where(follow != 0, -1, child[f])
     p = points[i]
     s = kernel_point_of(kernel_point[0])
+    slot = wp.where(last != 0, COUNT_APPENDED, COUNT_FOLLOW)
+    # The CPU decides exactly at once: its ``float64`` is not slow, and the ``float32`` pass, which
+    # forms every sign of a face whether or not one settles it, took it 1.1-1.6x.
+    if kernel_array.device_is_cpu() == 0:
+        placed, near = place_certified(s, i, f, base, points, tri, split_corners, changed, group)
+        if placed != PLACE_UNSURE:
+            if placed != PLACE_DROPPED:
+                commit_beyond(i, placed, near, counters, slot, last != 0, best, flags, out_live)
+            return
+    # The same decisions exactly, on CUDA for the few points ``float32`` left open.
     if base >= 0:
         split = split_corners[f]
         v = split[3]
         if i == v:
             return
         pv = points[v]
-        # ``(a, b, v)`` holds the point when ``side_a >= 0 >= side_b``; otherwise ``(b, c, v)`` when
-        # ``side_b > 0 >= side_c`` and ``(c, a, v)`` else. One call site, in a dynamic loop.
+        # One call site, in a dynamic loop.
         sides = wp.vec3i(0, 0, 0)
         needed = wp.int32(2)
         k = wp.int32(0)
@@ -564,8 +691,7 @@ def assign_points_at(
             if k == 1 and sides[1] > 0:
                 needed = 3
             k += 1
-        if sides[0] < 0 or sides[1] > 0:
-            f = wp.where(sides[1] > 0 and sides[2] <= 0, base, base + 1)
+        f = split_child(sides, f, base)
     if changed[f] != 0:
         members = group[f]
         chosen = wp.int32(-1)
@@ -582,17 +708,7 @@ def assign_points_at(
         f = wp.where(chosen >= 0, chosen, fallback)
     beyond, proxy = beyond_face(points, tri[f], p)
     if beyond:
-        commit_beyond(
-            i,
-            f,
-            proxy,
-            counters,
-            wp.where(last != 0, COUNT_APPENDED, COUNT_FOLLOW),
-            last != 0,
-            best,
-            flags,
-            out_live,
-        )
+        commit_beyond(i, f, proxy, counters, slot, last != 0, best, flags, out_live)
 
 
 @wp.kernel
@@ -803,6 +919,8 @@ def propose_flips_at(
         # A dynamic bound, because Warp unrolls a constant ``range(3)`` into three inlined copies of
         # ``flip_proposal``. Not a speed fix: the round time did not move (the float32 filter was
         # the lever, see ``predicates.orient3d_filtered_f32``), but the kernel stays one copy.
+        # A ``float32`` pass ahead, as ``assign_points_at`` has, could save a fifth at most (its
+        # tests with no exact ones behind them), for a second copy of the decision.
         edges = wp.int32(3)
         for k in range(edges):
             if proposal[0] == FLIP_NONE:
@@ -1171,3 +1289,24 @@ def write_live_faces(
         if remap.shape[0] > 0:
             v = remap[v]
         out_faces[row + k] = v
+
+
+@wp.kernel
+def mark_extreme_vertices(
+    tri: wp.array[wp.vec3i],
+    convex: wp.array[wp.int32],
+    remap: wp.array[wp.int32],
+    out_mask: wp.array[wp.bool],
+) -> None:
+    # ``flag_extreme_vertices``' test, for the hull's vertex set alone: a vertex on a facet or an
+    # edge is passed over where it stands, and no surface is rebuilt without it.
+    f = wp.int32(wp.tid())
+    t = tri[f]
+    if t[0] < 0:
+        return
+    for k in range(3):
+        v = t[k]
+        if convex[v] >= 3:
+            if remap.shape[0] > 0:
+                v = remap[v]
+            out_mask[v] = True

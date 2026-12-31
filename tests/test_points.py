@@ -2884,6 +2884,34 @@ def test_convex_hull_degenerate_input_matches_scipy(device: str, kind: str) -> N
     _assert_convex_hull_of(points_np, faces_np)
 
 
+@pytest.mark.parametrize(
+    "kind", ["cube_lattice", "octahedron_lattice", "prism", "pyramid", "duplicates", "large ball"]
+)
+def test_hull_vertex_mask_is_the_hulls_vertices(
+    device: str, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """
+    Ordito against ordito: ``point_visible_mask``'s vertices are ``convex_hull``'s, facet for facet.
+
+    The mask passes over the points on a facet or an edge where ``convex_hull`` rebuilds the
+    surface without them, so the clouds are those that have such points, and one that goes through
+    the filter of large clouds, whose survivors are numbered apart. Of coincident points the two
+    may keep different copies, so positions are compared.
+    """
+    if kind == "large ball":
+        monkeypatch.setattr(od, "_HULL_PREFILTER_FROM", 1)
+        points_np = np.random.default_rng(5).standard_normal((3000, 3)).astype(np.float32)
+    else:
+        points_np = _degenerate_hull_cloud(kind)
+    points_wp = points_to_warp(points_np, device)
+    mask_np = od._hull_vertex_mask(points_wp).numpy()  # pyright: ignore[reportPrivateUsage]
+    vertices_np = np.unique(od.convex_hull(points_wp).numpy())
+    assert 0 < mask_np.sum() == vertices_np.size < points_np.shape[0]
+    assert np.array_equal(
+        np.unique(points_np[mask_np], axis=0), np.unique(points_np[vertices_np], axis=0)
+    )
+
+
 @pytest.mark.parity("convex_hull", "manifold3d")
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_convex_hull_matches_manifold3d(device: str, seed: int) -> None:

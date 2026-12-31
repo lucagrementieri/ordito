@@ -1597,17 +1597,26 @@ def corner_fans_cross(p: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3
 
 
 @wp.func
+def orient3d_certified_from(
+    s_rounded: wp.vec3, s_error: wp.float32, x: wp.vec3, y: wp.vec3, p: wp.vec3
+) -> wp.int32:
+    # The sign of ``orient3d_sign_from`` where ``float32`` proves it, else ``0``. ``s_rounded`` is
+    # ``s`` rounded to ``float32`` and ``s_error`` at least ``max |s - s_rounded|``. The determinant
+    # is multilinear and its quadratic terms in the shift cancel, so exactly
+    # ``det(x - s, ...) = det(x - r, ...) - (s - r) . N`` with ``N = (y - x) x (p - x)``;
+    # ``s_error`` times the 1-norm bound on ``N`` covers the shift.
+    filtered = _orient3d_f32(s_rounded, x, y, p)
+    bound = ORIENT3D_FILTER_BOUND_F32 * filtered[1] + wp.float32(1.0001) * s_error * filtered[2]
+    return _float32_certified(filtered[0], filtered[1], bound)
+
+
+@wp.func
 def orient3d_sign_from(
     s: wp.vec3d, s_rounded: wp.vec3, s_error: wp.float32, x: wp.vec3, y: wp.vec3, p: wp.vec3
 ) -> wp.int32:
-    # ``orient3d_sign(s, x, y, p)`` for a 28-bit ``s`` and ``float32`` ``x, y, p``, through the
-    # ``float32`` filter first. ``s_rounded`` is ``s`` rounded to ``float32`` and ``s_error`` at
-    # least ``max |s - s_rounded|``. The determinant is multilinear and its quadratic terms in the
-    # shift cancel, so exactly ``det(x - s, ...) = det(x - r, ...) - (s - r) . N`` with
-    # ``N = (y - x) x (p - x)``; ``s_error`` times the 1-norm bound on ``N`` covers the shift.
-    filtered = _orient3d_f32(s_rounded, x, y, p)
-    bound = ORIENT3D_FILTER_BOUND_F32 * filtered[1] + wp.float32(1.0001) * s_error * filtered[2]
-    sign = _float32_certified(filtered[0], filtered[1], bound)
+    # ``orient3d_sign(s, x, y, p)`` for a 28-bit ``s`` and ``float32`` ``x, y, p``, through
+    # ``orient3d_certified_from`` first.
+    sign = orient3d_certified_from(s_rounded, s_error, x, y, p)
     if sign == 0:
         sign = orient3d_sign(
             s, kernel_array.to_vec3d(x), kernel_array.to_vec3d(y), kernel_array.to_vec3d(p)
