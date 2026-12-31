@@ -783,6 +783,10 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # the bundle itself is the written
     # argument here, and ``out_tables`` would misread as write-only -- it is overwhelmingly
     # read-only inputs.
+    #
+    # ``flag_bad_triangulations`` reads which loops the first sweep skipped off ``active`` and
+    # writes which ones the area sweep takes over it, a slot a loop.
+    ("holes", "flag_bad_triangulations"): frozenset({"active"}),
     # The validated union-find kernels work on the forest in place, as their unchecked siblings in
     # ``algorithms.connected_components`` do through their shared ``@wp.func``s: the pre-hook
     # rewrites the identity ``parents`` and the parity hook the packed ``words``, each with the
@@ -837,6 +841,7 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("heat", "mollify_cover_lengths"): frozenset({"lengths"}),
     ("heat", "cover_flip_commit"): frozenset({"faces", "lengths"}),
     ("holes", "fill_dp_rows"): frozenset({"tables"}),
+    ("holes", "fill_dp_area_rows"): frozenset({"tables"}),
     # ``quadric_decimate``'s hub sums are added in place to the boundary planes the gather left in
     # each hub's quadric, so the array is read and written, not an output.
     ("remesh", "gather_hub_quadrics"): frozenset({"quadrics"}),

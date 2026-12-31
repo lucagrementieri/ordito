@@ -434,6 +434,8 @@ _METRIC_COMBINE = {"max_dihedral": 1}
 # ``exp(25 * sin 60)`` ~ 2.5e9 per sliver, so four slivers do it), and retrying those under
 # ``min_area`` would silently answer a different question than the one asked.
 _METRICS_WITH_BAD_TERMS = frozenset({"plane_normalized", "plane", "complex_fill"})
+# The metrics with a per-edge term (``kernels/holes.fill_metric_has_edge_terms``).
+_METRICS_WITH_EDGE_TERMS = frozenset({"edge_length", "universal", "max_dihedral", "complex_fill"})
 
 
 class _EdgeTable(NamedTuple):
@@ -924,13 +926,24 @@ def _fill_packed_loops(
 
     if resolve_multiple_edges:
         _mark_forbidden_chords(edge_table, loops, loop_tables, flat_slot, forbidden)
-    rim_opp_pos, rim_opp_valid = _rim_opposite(
-        edge_table, total, rim_sort, _launch.view(positions, total, 2 * total)
-    )
+    rim_opp_pos = _launch.view(positions, total, 2 * total)
+    rim_opp_valid = _table_view(rim_ints, 3 * total, 4 * total)
+    # The opposite vertices enter only the per-edge terms. Without any, the pass over the faces that
+    # finds them is still what raises the face range flag, unless the chord pass has.
+    if metric in _METRICS_WITH_EDGE_TERMS or not resolve_multiple_edges:
+        _rim_opposite(edge_table, total, rim_sort, rim_opp_pos)
 
     # The predecessor table, then the traceback's per-loop counts and their scan: one table.
     prev = _launch.view(prev_and_counts, 0, loops.dp_total)
     active = _table_view(rim_ints, n_ints, n_ints + n_loops)
+    if metric == "plane_normalized":
+        # The loops that metric cannot fill go straight to the area, sparing them a whole sweep.
+        _launch.launch(
+            kernel_holes.flag_steep_loops,
+            dim=total,
+            inputs=[loop_tables.loop_id, loops.offsets, loop_pos, plane_normals, active],
+            device=device,
+        )
     _run_hole_dp(
         loops,
         loop_tables,
@@ -984,7 +997,6 @@ def _fill_packed_loops(
                     kernel_holes.FILL_STATE_RETRY_TICKET,
                     kernel_holes.FILL_STATE_RETRY_TICKET + 1,
                 ),
-                retry=True,
             )
 
     counts = _launch.view(prev_and_counts, loops.dp_total, loops.dp_total + 2 * n_loops)
@@ -1150,20 +1162,20 @@ def _run_hole_dp(
     prev: wp.array[wp.int32],
     ticket: wp.array[wp.int32],
     serial: bool | None = None,
-    *,
-    retry: bool = False,
 ) -> None:
     """
     Fill the ragged ``dp`` / ``prev`` tables for every loop flagged in ``active``, in place.
 
     One launch for the mesh on either device, the two engines byte-identical. On CUDA a block takes
     a row of one loop's table and polls the cells below it as their blocks write them
-    (``kernels/holes.fill_dp_rows``); the CPU device runs a launch's threads in turn, so there one
-    thread walks a loop span by span (``kernels/holes.fill_dp_sweep``). ``serial`` forces the
-    second on CUDA, for a test to compare them.
+    (``kernels/holes.fill_dp_rows``, and ``fill_dp_area_rows`` for ``min_area``); the CPU device
+    runs a launch's threads in turn, so there one thread walks a loop span by span
+    (``kernels/holes.fill_dp_sweep``). ``serial`` forces the second on CUDA, for a test to compare
+    them.
 
-    ``dp`` arrives zeroed for the first sweep. ``retry`` says it holds an earlier sweep's costs over
-    the same loops instead, which the sweep overwrites for the active ones. ``ticket`` is a zeroed
+    ``dp`` arrives zeroed for the first sweep. The ``min_area`` sweep behind another metric's runs
+    over that sweep's costs, for the loops ``active`` marks so (``kernels/holes.LOOP_REFILL``), or
+    over a table it left alone (``LOOP_FRESH``). ``ticket`` is a zeroed
     one-entry view, one a sweep, from which the row blocks take their rows.
     """
     device = wp.get_device(loops.flat_loops.device)
@@ -1181,7 +1193,6 @@ def _run_hole_dp(
     tables.dp = dp
     tables.prev = prev
     tables.ticket = ticket
-    tables.retry = wp.int32(1 if retry else 0)
     tables.metric_id = wp.int32(metric_id)
     tables.combine_id = wp.int32(combine_id)
     tables.smooth_bd = wp.int32(1 if smooth_boundary else 0)
@@ -1191,7 +1202,9 @@ def _run_hole_dp(
         )
         return
     _launch.launch_tiled(
-        kernel_holes.fill_dp_rows,
+        kernel_holes.fill_dp_area_rows
+        if metric_id == _METRIC_IDS["min_area"]
+        else kernel_holes.fill_dp_rows,
         dim=loops.total,
         inputs=[tables],
         block_dim=kernel_holes.hole_dp_block(loops.max_size, loops.total),

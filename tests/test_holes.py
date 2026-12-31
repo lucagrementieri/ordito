@@ -1185,8 +1185,9 @@ def test_fill_dp_rows_match_serial_past_the_device(
 
     A block waits on rows other blocks own, so rows handed out in the wrong order would leave the
     resident blocks waiting for ones that never start: 160 holes of three sizes give 12 000 rows at
-    128 lanes, several times what a device holds. ``plane_normalized`` rejects the star rims, so the
-    ``min_area`` retry runs over the first sweep's cells as well, which is asserted.
+    128 lanes, several times what a device holds. ``plane_normalized`` rejects the star rims, some
+    at a glance (``flag_steep_loops``) and some by their total, so the ``min_area`` sweep runs both
+    over the first one's cells and over tables it left alone, which is asserted.
     """
     if not wp.get_device(device).is_cuda:
         pytest.skip("the row-a-block schedule is CUDA's; the CPU device runs the serial sweep")
@@ -1196,6 +1197,10 @@ def test_fill_dp_rows_match_serial_past_the_device(
     n_vertices = 0
     for tube in range(80):
         vertices_np, faces_np = _star_tube((40, 64, 120)[tube % 3])
+        if tube % 2 == 1:  # Teeth: rim edges steeper than the metric's 60 degrees.
+            vertices_np = vertices_np + np.array([0.0, 0.0, 0.5]) * (
+                np.arange(vertices_np.shape[0]) % 2
+            ).reshape(-1, 1)
         parts_v.append(vertices_np + np.array([10.0 * tube, 0.0, 0.0]))
         parts_f.append(faces_np + n_vertices)
         n_vertices += vertices_np.shape[0]
@@ -1204,10 +1209,10 @@ def test_fill_dp_rows_match_serial_past_the_device(
 
     original = od.holes._run_hole_dp  # pyright: ignore[reportPrivateUsage]
     fills = {}
-    retries: list[bool] = []
+    states: list[set[int]] = []
 
     def sweep(*args: Any, _serial: bool, **kwargs: Any) -> Any:
-        retries.append(kwargs.get("retry", False))
+        states.append(set(args[8].numpy().tolist()))
         assert args[0].total >= 11_000
         return original(*args, **kwargs, serial=_serial)
 
@@ -1215,9 +1220,54 @@ def test_fill_dp_rows_match_serial_past_the_device(
         monkeypatch.setattr(od.holes, "_run_hole_dp", functools.partial(sweep, _serial=serial))
         fills[serial] = od.holes.fill_min_weight(vertices_wp, faces_wp).numpy()[n_orig:]
 
-    assert retries == [False, True, False, True]
+    skipped, refill, fresh = (
+        int(kernel_holes.LOOP_IDLE),
+        int(kernel_holes.LOOP_REFILL),
+        int(kernel_holes.LOOP_FRESH),
+    )
+    assert len(states) == 4
+    assert {-1, skipped} <= states[0]
+    assert {refill, fresh} <= states[1]
     assert fills[True].size > 3 * 3, "fixture produced no fill to compare"
     assert np.array_equal(fills[True], fills[False])
+
+
+@pytest.mark.parametrize("tilt", [0.0, 0.5, 0.9])
+def test_fill_min_weight_steep_rim_takes_the_area_at_once(
+    monkeypatch: pytest.MonkeyPatch, device: str, tilt: float
+) -> None:
+    """
+    Ordito against ordito: a loop skipped for a steep edge fills as the whole first sweep leaves it.
+
+    A rim edge more than 60 degrees off the hole plane puts a rejected triangle in every filling,
+    so the loop goes to the ``min_area`` sweep unswept. Asserted against the serial engine with the
+    skip undone, on a rim whose teeth are flat (never skipped), short of the limit and past it.
+    """
+    n = 48
+    angle = 2 * np.pi * np.arange(n) / n
+    height = tilt * (np.arange(n) % 2) * 0.35
+    rim = np.stack([np.cos(angle), np.sin(angle), height], axis=1)
+    skirt = np.stack([1.5 * np.cos(angle), 1.5 * np.sin(angle), np.full(n, -0.4)], axis=1)
+    after = np.roll(np.arange(n), -1)
+    lower = np.stack([np.arange(n), n + np.arange(n), n + after], axis=1)
+    faces_np = np.concatenate([lower, np.stack([np.arange(n), n + after, after], axis=1)])
+    vertices_wp, faces_wp = numpy_to_warp(np.concatenate([rim, skirt]), faces_np, device)
+
+    original = od.holes._run_hole_dp  # pyright: ignore[reportPrivateUsage]
+    first_active: list[list[int]] = []
+
+    def unskipped(*args: Any, **kwargs: Any) -> Any:
+        if args[9] != 1:
+            first_active.append(args[8].numpy().tolist())
+            args[8].fill_(-1)
+        return original(*args, **kwargs, serial=True)
+
+    filled_np = od.holes.fill_min_weight(vertices_wp, faces_wp).numpy()
+    monkeypatch.setattr(od.holes, "_run_hole_dp", unskipped)
+    assert np.array_equal(filled_np, od.holes.fill_min_weight(vertices_wp, faces_wp).numpy())
+    # The rim is the only steep loop: the skirt's outer edge is flat.
+    assert sorted(first_active[0]) == ([-1, 0] if tilt > 0.6 else [-1, -1])
+    assert filled_np.size == faces_wp.size + 2 * 3 * (n - 2)
 
 
 def test_fill_min_weight_is_reproducible_when_deterministic(device: str) -> None:

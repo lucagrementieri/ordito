@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `holes.fill_min_weight`, `fill_smooth` and `refill_region` are faster on large holes on the GPU, most
+  of all on ragged rims such as those of a region cut out of a scan. The filled faces are the same.
 - `validation.face_self_intersecting_mask` and `is_self_intersecting` find triangles that cross while
   sharing a vertex, which they skipped. Only pairs sharing an edge are left out: those can overlap
   only where they are folded flat on each other. A mesh reported clean before may now report crossings.

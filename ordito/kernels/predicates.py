@@ -316,6 +316,25 @@ def triangle_double_area(a: Any, b: Any, c: Any) -> wp.Float:
 
 
 @wp.func
+def triangle_double_area_selected(a: Any, b: Any, c: Any) -> wp.Float:
+    # ``triangle_double_area`` with the corner of ``widest_corner_edges`` chosen by selects: the
+    # same value to the bit, for a kernel that takes it of every lane of a warp round after round
+    # (``holes.fill_dp_area_rows``, 0.8x), where the branches serialize the three corners. The two
+    # signs that corner's edges carry cancel in the length.
+    ab = b - a
+    bc = c - b
+    ca = a - c
+    l_ab = wp.length_sq(ab)
+    l_bc = wp.length_sq(bc)
+    l_ca = wp.length_sq(ca)
+    at_a = l_bc >= l_ca and l_bc >= l_ab
+    at_b = l_ca >= l_ab
+    u = wp.where(at_a, ab, wp.where(at_b, bc, ca))
+    w = wp.where(at_a, ca, wp.where(at_b, ab, bc))
+    return wp.length(wp.cross(u, w))
+
+
+@wp.func
 def doublearea_from_lengths(l0: wp.Float, l1: wp.Float, l2: wp.Float) -> wp.Float:
     # Twice the area of a triangle from its three side lengths -- the *intrinsic* counterpart of
     # ``triangle_double_area``, for callers holding an edge-length table rather than positions.

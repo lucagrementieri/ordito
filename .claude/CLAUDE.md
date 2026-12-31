@@ -952,7 +952,12 @@ the helper or site named before building anything similar.
   ticket, each cell its own flag in its sign bit and polled where it is read
   (`kernels/holes.fill_dp_rows`, 0.44-1.0x a launch a span, replayed or not). A progress counter
   behind fences cost 1.6x of it. A rim that wraps is unrolled over two turns, so no row waits on one
-  not yet handed out (`serial_fill_dp_rows`).
+  not yet handed out (`serial_fill_dp_rows`). Where no bound prunes the candidates, a row fills four
+  cells a pass over the candidates that read only older cells, and takes the few that read fresh ones
+  a cell at a time (`fill_dp_area_rows`, 0.5-0.7x).
+- **A sweep whose answer a cheap test can prove useless is not run** (`kernels/holes.flag_steep_loops`:
+  a rim edge past the tilt limit forces a rejected triangle, so the loop goes straight to the fallback;
+  with the line above `refill_region` 54 -> 26 ms on `lucy`). Look for it wherever a pass can end in a retry.
 - **A DP cell with few dependent-load candidates takes a warp, a lane a candidate**
   (`kernels/holes.serial_fill_dp_rows`, 0.41-0.83x a call), while the cells are short of threads.
 - **A lattice whose nodes each search a tree is launched by bricks** of `4 x 8 x 8` nodes a block

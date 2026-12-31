@@ -39,6 +39,7 @@ from ordito.kernels.predicates import (
     side_lengths,
     triangle_aspect_ratio,
     triangle_double_area,
+    triangle_double_area_selected,
 )
 from ordito.kernels.reduce import (
     block_argmin,
@@ -469,6 +470,44 @@ def finalize_rim_metrics_ordered(
             out_perimeter[ell] = perimeter
 
 
+# What the fill's per-loop ``active`` table holds. The first sweep skips ``LOOP_IDLE`` and fills any
+# other loop (the table arrives ``-1``); the area sweep fills ``LOOP_REFILL``, over the first
+# sweep's costs, and ``LOOP_FRESH``, over the zeroed table that sweep never touched.
+LOOP_IDLE = wp.int32(0)
+LOOP_REFILL = wp.int32(1)
+LOOP_FRESH = wp.int32(2)
+
+# The share of a rim edge's squared length along the hole normal from which every triangle on it is
+# tilted past the 60 degrees ``METRIC_PLANE_NORMALIZED`` allows: 3/4, and a margin for rounding.
+STEEP_EDGE_SHARE_SQ = wp.float32(0.751)
+
+
+@wp.kernel
+def flag_steep_loops(
+    loop_id: wp.array[wp.int32],
+    loop_offsets: wp.array[wp.int32],
+    loop_pos: wp.array[wp.vec3],
+    plane_normals: wp.array[wp.vec3],
+    out_active: wp.array[wp.int32],
+) -> None:
+    # Take out of the first sweep the loops ``METRIC_PLANE_NORMALIZED`` cannot fill, which
+    # ``flag_bad_triangulations`` then hands to the area sweep. A triangle's normal is square to
+    # each of its edges, so a triangle on an edge steeper than 60 degrees off the hole plane is
+    # itself tilted further than that and scores ``BAD_METRIC``; every filling has a triangle on
+    # every rim edge, so one such edge puts the total at ``BAD_METRIC`` and the first sweep's answer
+    # would be thrown away. One thread a rim edge; the writers of a loop all store the same value.
+    # A region cut out of a scan nearly always has one (593 of 2 765 edges on ``lucy``'s cap), and
+    # the sweep saved was half the fill. A loop whose bad triangles come from flips or slivers alone
+    # is still found out by its total.
+    t = wp.int32(wp.tid())
+    ell = loop_id[t]
+    after = wp.where(t + 1 < loop_offsets[ell + 1], t + 1, loop_offsets[ell])
+    edge = loop_pos[after] - loop_pos[t]
+    rise = wp.dot(edge, plane_normals[ell])
+    if rise * rise > STEEP_EDGE_SHARE_SQ * wp.length_sq(edge):
+        out_active[ell] = LOOP_IDLE
+
+
 @wp.func
 def init_dp_row(
     loop_offsets: wp.array[wp.int32],
@@ -560,9 +599,8 @@ class HoleFillTables:
     The hole-filling DP's inputs, bundled so its helpers take one argument.
 
     ``dp`` and ``prev`` are the ragged tables the DP fills in place, a ``B x B`` block a loop from
-    ``dp_offsets[ell]``. ``ticket`` (one zeroed slot) and ``retry`` are read by ``fill_dp_rows``
-    alone: the rows' work counter, and whether this is the second sweep over tables the first one
-    filled, which flips the sign a written cell carries (``cell_is_written``).
+    ``dp_offsets[ell]``. ``active`` says which loops a sweep fills (``LOOP_IDLE``). ``ticket`` (one
+    zeroed slot) is the work counter of the row-a-block engines.
     """
 
     loop_pos: wp.array[wp.vec3]
@@ -578,7 +616,6 @@ class HoleFillTables:
     dp: wp.array[wp.float32]
     prev: wp.array[wp.int32]
     ticket: wp.array[wp.int32]
-    retry: wp.int32
     metric_id: wp.int32
     combine_id: wp.int32
     smooth_bd: wp.int32
@@ -794,10 +831,17 @@ def fill_dp_sweep(tables: HoleFillTables) -> None:
 
 @wp.func
 def cell_is_written(value: wp.float32, retry: wp.int32) -> wp.bool:
-    # Whether a cell of ``dp`` holds this sweep's cost. Costs are non-negative, so ``fill_dp_rows``
-    # keeps the answer in the sign bit: the table arrives zeroed (clear), the first sweep stores
-    # every cost with it set and the ``min_area`` retry, over the first's cells, with it clear.
+    # Whether a cell of ``dp`` holds this sweep's cost. Costs are non-negative, so the engines that
+    # run a block a row keep the answer in the sign bit: the table arrives zeroed (clear), a loop's
+    # first sweep stores every cost with it set, and a refill (``retry`` 1, ``LOOP_REFILL``), over
+    # the first's cells, with it clear.
     return (wp.cast(value, wp.uint32) >> wp.uint32(31)) != wp.uint32(retry)
+
+
+@wp.func
+def marked_cost(cost: wp.float32, retry: wp.int32) -> wp.float32:
+    # ``cost`` as ``cell_is_written`` tells it from what the cell held before.
+    return wp.cast(wp.cast(cost, wp.uint32) | (wp.uint32(1 - retry) << wp.uint32(31)), wp.float32)
 
 
 # Publish one cell to the blocks polling it: ``dp[at] = value`` through a ``volatile`` pointer.
@@ -811,13 +855,24 @@ def store_volatile_float(values: wp.array[wp.float32], index: wp.int32, value: w
 
 
 @wp.func
-def read_written_cell(tables: HoleFillTables, slot: wp.int32, first: wp.float32) -> wp.float32:
+def written_cell(
+    dp: wp.array[wp.float32], slot: wp.int32, first: wp.float32, retry: wp.int32
+) -> wp.float32:
     # The cost in ``dp[slot]``, read again until the block that owns the cell has written it;
     # ``first`` is a read already issued.
     value = first
-    while not cell_is_written(value, tables.retry):
-        value = load_volatile_float(tables.dp, slot)
+    while not cell_is_written(value, retry):
+        value = load_volatile_float(dp, slot)
     return wp.abs(value)
+
+
+@wp.func
+def row_ticket(tables: HoleFillTables, t: wp.int32) -> wp.int32:
+    # The block's turn among the rows, handed to all its lanes.
+    taken = wp.int32(0)
+    if t == 0:
+        taken = wp.atomic_add(tables.ticket, 0, 1)
+    return block_sum(taken)
 
 
 # The smallest of one ``uint64`` a lane over the block, to every lane, behind one barrier (a tile
@@ -879,10 +934,7 @@ def fill_dp_rows(tables: HoleFillTables) -> None:
     # (0.97-1.18x); a progress counter a row behind fences (1.6x); the metric fixed at compile time
     # and the apex position loaded ahead of the bound (0.9x and 1.0x, for a module a metric).
     _row, t = wp.tid()
-    taken = wp.int32(0)
-    if t == 0:
-        taken = wp.atomic_add(tables.ticket, 0, 1)
-    slot = tables.loop_id.shape[0] - 1 - block_sum(taken)
+    slot = tables.loop_id.shape[0] - 1 - row_ticket(tables, t)
     ell = tables.loop_id[slot]
     if tables.active[ell] == 0:
         return
@@ -907,7 +959,6 @@ def fill_dp_rows(tables: HoleFillTables) -> None:
     char_area = tables.char_areas[ell]
     a_pos = tables.loop_pos[slot]
     chained = fill_metric_has_edge_terms(tables.metric_id)
-    written = wp.where(tables.retry != 0, wp.uint32(0), wp.uint32(0x80000000))
     stride = wp.block_dim()
     # The row's last cost, which its lanes hold before they can read it back; a rim edge costs 0.
     last = wp.float32(0.0)
@@ -933,7 +984,7 @@ def fill_dp_rows(tables: HoleFillTables) -> None:
                     # Child ``(j - 1, j)`` is a rim edge, which costs nothing and is never written.
                     right = wp.where(k == j - 1, wp.float32(0.0), right)
                     if k < j - 1:
-                        right = read_written_cell(tables, column + k, right)
+                        right = written_cell(tables.dp, column + k, right, 0)
                     left = wp.where(k == j - 1, last, wp.abs(left))
                     if chained:
                         thread_fence()
@@ -967,11 +1018,138 @@ def fill_dp_rows(tables: HoleFillTables) -> None:
             tables.prev[row + j] = interval_apex(last, wp.int32(wp.uint32(packed)))
             if chained:
                 thread_fence()
-            marked = wp.cast(wp.cast(last, wp.uint32) | written, wp.float32)
+            marked = marked_cost(last, 0)
             store_volatile_float(tables.dp, row + j, marked)
             store_volatile_float(tables.dp, column + i, marked)
         if chained:
             sync_block()
+
+
+# Spans ``fill_dp_area_rows`` fills together, and the apexes near a span's ends, which it takes a
+# span at a time.
+FILL_DP_GROUP = 4
+_FILL_DP_ENDS = 2 * (FILL_DP_GROUP - 1)
+mat43 = wp.types.matrix(shape=(FILL_DP_GROUP, 3), dtype=wp.float32)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def fill_dp_area_rows(tables: HoleFillTables) -> None:
+    # ``fill_dp_rows`` for ``METRIC_MIN_AREA`` alone, four spans at a time: the sweep behind every
+    # other metric's fallback. Both take rows in the same order from a ticket, poll the same marked
+    # cells and break ties alike, so either equals the serial sweep apex for apex.
+    #
+    # Of the intervals ``(i, j) .. (i, j + 3)``, an apex ``k`` in ``[i + 4, j)`` reads only costs of
+    # spans shorter than ``j - i``, whichever of the four it serves: one pass over those apexes
+    # keeps four running minima, sharing the left child, the apex position and the loop, and loads
+    # 32 bytes an apex where four passes load 80. The three apexes next to ``i`` and those from
+    # ``j`` on read costs of the group's own spans, so they follow span by span, a lane each, with
+    # the block's minimum behind one barrier: the rows still advance a span at a time and as many
+    # run side by side. An apex past the span's end, or a cell of a forbidden chord, costs infinity.
+    #
+    # The area takes no bound: nine in ten apexes' children cost less than the optimum, so every
+    # lane forms every area, with no branch in it (``triangle_double_area_selected``). On ``lucy``'s
+    # 2 765-vertex rim 0.6x of ``fill_dp_rows``, on ``dragon``'s 590 0.55x, on two of 512 0.5x.
+    # Under the metrics that do bound, the group loses (1.25x): four minima start four times later.
+    #
+    # Declined there: a certified ``float32`` reject ahead of the area, bounded by the last group's
+    # apex (1.07-1.6x, a round more for seven); the next round's loads issued ahead (flat); plain
+    # loads in the long pass (1.05-1.2x); blocks of 32, 64 and 256 lanes (1.6, 1.15, 1.3x on
+    # ``lucy``). CUDA only, in a module of its own.
+    _row, t = wp.tid()
+    slot = tables.loop_id.shape[0] - 1 - row_ticket(tables, t)
+    ell = tables.loop_id[slot]
+    if tables.active[ell] == LOOP_IDLE:
+        return
+    o = tables.loop_offsets[ell]
+    b = tables.loop_offsets[ell + 1] - o
+    i = slot - o
+    if b < 3:
+        if t == 0:
+            init_dp_row(
+                tables.loop_offsets,
+                tables.dp_offsets,
+                tables.active,
+                ell,
+                i,
+                tables.dp,
+                tables.prev,
+            )
+        return
+    base = tables.dp_offsets[ell]
+    row = base + i * b
+    a_pos = tables.loop_pos[slot]
+    retry = wp.where(tables.active[ell] == LOOP_REFILL, wp.int32(1), wp.int32(0))
+    stride = wp.block_dim()
+    held = wp.float32(0.0)
+    for first in range(i + 2, b, FILL_DP_GROUP):
+        best_val = wp.vec4(
+            FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT, FLOAT32_INF_CONSTANT
+        )
+        best_k = wp.vec4i(-1, -1, -1, -1)
+        column = wp.vec4i()
+        allowed = wp.vec4i()
+        c_pos = mat43()
+        for g in range(FILL_DP_GROUP):
+            j = wp.min(first + g, b - 1)
+            column[g] = base + j * b
+            allowed[g] = wp.where(first + g < b and tables.forbidden[row + j] == 0, 1, 0)
+            c_pos[g] = tables.loop_pos[o + j]
+        k = i + FILL_DP_GROUP + t
+        while k < first:
+            k_pos = tables.loop_pos[o + k]
+            left = load_volatile_float(tables.dp, row + k)
+            right = wp.vec4()
+            for g in range(FILL_DP_GROUP):
+                right[g] = load_volatile_float(tables.dp, column[g] + k)
+            left = written_cell(tables.dp, row + k, left, retry)
+            for g in range(FILL_DP_GROUP):
+                if allowed[g] == 0:
+                    right[g] = FLOAT32_INF_CONSTANT
+                elif g == 0 and k == first - 1:
+                    right[g] = 0.0
+                else:
+                    right[g] = written_cell(tables.dp, column[g] + k, right[g], retry)
+                cost = left + right[g] + triangle_double_area_selected(a_pos, k_pos, c_pos[g])
+                better = cost < best_val[g]
+                best_val[g] = wp.where(better, cost, best_val[g])
+                best_k[g] = wp.where(better, k, best_k[g])
+            k += stride
+        for g in range(FILL_DP_GROUP):
+            j = first + g
+            if j < b:
+                value = best_val[g]
+                apex = best_k[g]
+                k = wp.where(t < FILL_DP_GROUP - 1, i + 1 + t, first + t - (FILL_DP_GROUP - 1))
+                if k < j and t < _FILL_DP_ENDS and allowed[g] != 0:
+                    left = load_volatile_float(tables.dp, row + k)
+                    right_end = load_volatile_float(tables.dp, column[g] + k)
+                    area = triangle_double_area_selected(a_pos, tables.loop_pos[o + k], c_pos[g])
+                    if t == 0:
+                        left = 0.0
+                    elif t < FILL_DP_GROUP - 1:
+                        left = written_cell(tables.dp, row + k, left, retry)
+                    else:
+                        left = held
+                    if k == j - 1:
+                        right_end = 0.0
+                    else:
+                        right_end = written_cell(tables.dp, column[g] + k, right_end, retry)
+                    cost = left + right_end + area
+                    if cost < value or (cost == value and k < apex):
+                        value = cost
+                        apex = k
+                packed = (wp.uint64(wp.cast(value, wp.uint32)) << wp.uint64(32)) | wp.uint64(
+                    wp.uint32(apex)
+                )
+                packed = block_min_uint64(packed, j & 1)
+                last = wp.cast(wp.uint32(packed >> wp.uint64(32)), wp.float32)
+                if t == FILL_DP_GROUP - 1 + g:
+                    held = last
+                if t == 0:
+                    tables.prev[row + j] = interval_apex(last, wp.int32(wp.uint32(packed)))
+                    marked = marked_cost(last, retry)
+                    store_volatile_float(tables.dp, row + j, marked)
+                    store_volatile_float(tables.dp, column[g] + i, marked)
 
 
 @wp.kernel(enable_backward=False)
@@ -1065,19 +1243,24 @@ def flag_bad_triangulations(
     loop_offsets: wp.array[wp.int32],
     dp_offsets: wp.array[wp.int32],
     dp: wp.array[wp.float32],
-    out_retry: wp.array[wp.int32],
+    active: wp.array[wp.int32],
     out_state: wp.array[wp.int32],
 ) -> None:
     # Per-loop min-area retry mask: the whole-loop interval is dp[0, B - 1]. Testing it on device
     # replaces copying every loop's ``B x B`` table to the host to read one scalar out of it.
     # ``out_state[FILL_STATE_RETRY]`` (arriving zeroed) is set by any loop that fails, so the
     # caller's "does any loop need the fallback" test is one 4-byte read rather than a reduction
-    # over the mask. Every writer stores the same value, so the race is benign.
+    # over the mask. Every writer stores the same value, so the race is benign. A loop the first
+    # sweep skipped (``flag_steep_loops``) goes on to the retry with its table still zeroed.
     ell = wp.int32(wp.tid())
+    if active[ell] == LOOP_IDLE:
+        active[ell] = LOOP_FRESH
+        out_state[FILL_STATE_RETRY] = 1
+        return
     # The magnitude: ``fill_dp_rows`` marks a written cell in the sign (``cell_is_written``).
     top = wp.abs(dp[dp_offsets[ell] + loop_offsets[ell + 1] - loop_offsets[ell] - 1])
     bad = top >= BAD_METRIC
-    out_retry[ell] = wp.where(bad, wp.int32(1), wp.int32(0))
+    active[ell] = wp.where(bad, LOOP_REFILL, LOOP_IDLE)
     if bad:
         out_state[FILL_STATE_RETRY] = 1
 
@@ -4350,6 +4533,7 @@ def _declare_block_dims() -> None:
         __name__,
         (HOLE_DP_BLOCK, HOLE_DP_BLOCK_LONG, STITCH_DP_TILE, ROW_ARGMIN_BLOCK, CLOSEST_PAIR_BLOCK),
     )
+    declare_block_dims(fill_dp_area_rows, (HOLE_DP_BLOCK, HOLE_DP_BLOCK_LONG))
     declare_block_dims(serial_fill_dp_rows, (SERIAL_FILL_DP_LANES,))
 
 
