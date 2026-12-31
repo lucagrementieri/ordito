@@ -39,12 +39,14 @@ from ordito.kernels.grouping import hash_slot_words3, next_slot
 from ordito.kernels.neighbors import (
     ACCEL_HASHGRID,
     WARP_BALL_BLOCK_DIM,
+    WARP_BALL_POINTS,
     ball_cell_box,
     ball_cell_probe,
     ball_count_in_cells,
     ball_count_in_radius,
     in_ball,
     shared_ball_point,
+    shared_ball_values,
     warp_ball_box,
     warp_ball_fill,
     warp_ball_item,
@@ -2382,14 +2384,19 @@ def normal_outlier_flags_together(
     box = warp_ball_box(grid_id, q, radius, asks)
     total = wp.vec3()
     if box.together:
+        held_normals = wp.array(ptr=shared_ball_values(), shape=(WARP_BALL_POINTS,), dtype=wp.vec3)
         base = wp.int32(0)
         head = wp.int32(0)
         while base < box.cells:
             held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
+            for at in range(lane, held, WARP_BALL_BLOCK_DIM):
+                _p, j = shared_ball_point(at)
+                held_normals[at] = normals[j]
+            sync_block()
             for t in range(held):
                 p, j = shared_ball_point(t)
                 if j != i and in_ball(p - q, radius):
-                    total += normals[j]
+                    total += held_normals[t]
             sync_block()
     elif asks:
         total = ball_normal_sum(points, normals, grid_id, i, radius)

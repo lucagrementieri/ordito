@@ -15,10 +15,12 @@ from ordito.kernels.array import (
 )
 from ordito.kernels.neighbors import (
     WARP_BALL_BLOCK_DIM,
+    WARP_BALL_POINTS,
     ball_cell_box,
     ball_cell_probe,
     in_ball,
     shared_ball_point,
+    shared_ball_values,
     warp_ball_box,
     warp_ball_fill,
     warp_ball_item,
@@ -746,23 +748,26 @@ def interpolate_from_points_in_ball_together(
     total = wp.float32(0.0)
     coincident = wp.int32(-1)
     if box.together:
+        held_values = wp.array(
+            ptr=shared_ball_values(), shape=(WARP_BALL_POINTS,), dtype=type(zero)
+        )
         base = wp.int32(0)
         head = wp.int32(0)
         while base < box.cells:
             held, base, head = warp_ball_fill(lane, grid_id, source_points, box, base, head)
+            for at in range(lane, held, WARP_BALL_BLOCK_DIM):
+                _p, j = shared_ball_point(at)
+                held_values[at] = source_values[j]
+            sync_block()
             for t in range(held):
                 p, j = shared_ball_point(t)
                 offset = p - q
                 if in_ball(offset, radius):
-                    accumulated, total, coincident = accumulate_gaussian_neighbor(
-                        source_values,
-                        j,
-                        wp.length(offset),
-                        inverse_scale,
-                        accumulated,
-                        total,
-                        coincident,
+                    met = wp.int32(-1)
+                    accumulated, total, met = accumulate_gaussian_neighbor(
+                        held_values, t, wp.length(offset), inverse_scale, accumulated, total, met
                     )
+                    coincident = wp.where(met >= 0, j, coincident)
             sync_block()
     elif asks:
         accumulated, total, coincident = ball_gaussian_sums(

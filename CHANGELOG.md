@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `curvature.discrete_gaussian_curvature`, `points.normal_outlier_mask` and
+  `interpolation.interpolate_from_points` are faster on clouds of a million points or more on the GPU,
+  most of all with many points in a ball. The curvature agrees to rounding; the others are the same.
 - `clustering.dbscan` and `points.cluster_outlier_mask` are faster on clouds of more than about a hundred
   thousand points on the GPU, most of all where many points share a ball. The labels are the same.
 - `repair.make_normals_outward`, `validation.is_orientable` and `face_flip_mask`, and the component labels

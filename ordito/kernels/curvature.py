@@ -8,12 +8,14 @@ from ordito.kernels.halfedge import halfedge_destination, halfedge_prev
 from ordito.kernels.linalg import solve_normal_equations
 from ordito.kernels.neighbors import (
     WARP_BALL_BLOCK_DIM,
+    WARP_BALL_POINTS,
     ball_cell_box,
     ball_cell_probe,
     ball_sub_box,
     ball_sub_box_index,
     in_ball,
     shared_ball_point,
+    shared_ball_values,
     warp_ball_box,
     warp_ball_fill,
     warp_ball_item,
@@ -997,6 +999,21 @@ def ball_angle_defect_sum(
     out_curvature[q] = wp.float32(ball_defect_sum(vertices, angle_sum, points[q], grid_id, radius))
 
 
+# A defect as an integer, for a sum taken in lockstep: steps of ``2**-36`` rad, which lose under
+# ``1e-8`` over a ball of a thousand vertices, and room for ``2**26`` rad, twenty million corners at
+# one vertex. A defect past that or not finite is ``DEFECT_UNFIXED``: its balls take the plain walk.
+DEFECT_FIXED_ONE = wp.float64(2.0**36)
+DEFECT_FIXED_LIMIT = wp.float64(2.0**26)
+DEFECT_UNFIXED = wp.int64(-(2**63) + 1)
+
+
+@wp.func
+def defect_as_fixed(defect: wp.float64) -> wp.int64:
+    if wp.abs(defect) < DEFECT_FIXED_LIMIT:
+        return wp.int64(wp.round(defect * DEFECT_FIXED_ONE))
+    return DEFECT_UNFIXED
+
+
 @wp.kernel(enable_backward=False, module="unique")
 def ball_angle_defect_sum_together(
     vertices: wp.array[wp.vec3],
@@ -1008,22 +1025,33 @@ def ball_angle_defect_sum_together(
     out_curvature: wp.array[wp.float32],
 ) -> None:
     # ``ball_angle_defect_sum`` for many queries, the balls of a warp's together
-    # (``neighbors.warp_ball_box``): the same vertices in the same order.
+    # (``neighbors.warp_ball_box``): the same vertices. The defects are formed once a warp and added
+    # as integers: in ``float64`` the lockstep loop's additions were most of the kernel.
     lane, asks, i = warp_ball_item(wp.int32(wp.tid()), points.shape[0], order)
     q = points[i]
     box = warp_ball_box(grid_id, q, radius, asks)
     total = wp.float64(0.0)
+    fits = box.together
     if box.together:
+        fixed = wp.int64(0)
+        terms = wp.array(ptr=shared_ball_values(), shape=(WARP_BALL_POINTS,), dtype=wp.int64)
         base = wp.int32(0)
         head = wp.int32(0)
         while base < box.cells:
             held, base, head = warp_ball_fill(lane, grid_id, vertices, box, base, head)
-            for t in range(held):
-                p, v = shared_ball_point(t)
-                if in_ball(p - q, radius):
-                    total = total + angle_defect(angle_sum[v])
+            for at in range(lane, held, WARP_BALL_BLOCK_DIM):
+                _p, v = shared_ball_point(at)
+                terms[at] = defect_as_fixed(angle_defect(angle_sum[v]))
             sync_block()
-    elif asks:
+            for t in range(held):
+                p, _v = shared_ball_point(t)
+                if in_ball(p - q, radius):
+                    term = terms[t]
+                    fits = fits and term != DEFECT_UNFIXED
+                    fixed += term
+            sync_block()
+        total = wp.float64(fixed) / DEFECT_FIXED_ONE
+    if asks and not fits:
         total = ball_defect_sum(vertices, angle_sum, q, grid_id, radius)
     if asks:
         out_curvature[i] = wp.float32(total)

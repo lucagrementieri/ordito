@@ -1206,7 +1206,9 @@ the helper or site named before building anything similar.
 - **In a lockstep loop over shared items, what each item needs from global memory is loaded for all of
   them first, a lane an item**, and the lanes' few hits are marked and then acted on together: chased
   where it was met, one lane's pointer held the warp (`kernels/clustering.ball_graph_hook_together`'s
-  roots, 0.75x; with links along the curve in place of an identity forest 0.6x).
+  roots, 0.75x; with links along the curve in place of an identity forest 0.6x). A ball fold keeps
+  them in the table beside its shared points (`kernels/neighbors.shared_ball_values`, 0.5-0.95x a
+  call on `lucy`), 8 bytes a point or more; one `float32` a point does not pay.
 - **Rasterization:** one `atomic_min` owner pass per face (sliced over lanes on CUDA), then one thread per pixel; the kernels build unfused.
 - **CPU on Warp 1.19:** SLP vectorization took CPU rows to a 0.88 geomean; a module-wide flag to undo its few losses (MLS curvature) was declined.
 

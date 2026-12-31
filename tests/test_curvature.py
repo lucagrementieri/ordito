@@ -785,24 +785,38 @@ def test_discrete_gaussian_curvature_few_query_walk_matches_one_thread_walk(
     assert np.array_equal(few_np, one_np)
 
 
+@pytest.mark.parametrize("spoiled", [None, np.nan, np.inf, 1e9])
 def test_discrete_gaussian_curvature_by_warps(
-    sphere_irregular: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
+    monkeypatch: pytest.MonkeyPatch,
+    spoiled: float | None,
 ) -> None:
     """
-    Ordito against ordito: the measure of a warp's balls together is the walk's exactly.
+    Ordito against ordito: the measure of a warp's balls together is the walk's.
 
-    The walk is the trimesh comparison's above, at query counts too small for the warps.
+    The walk is the trimesh comparison's above, at query counts too small for the warps. The warps
+    add the defects as integers of ``2**-36`` rad, so the two agree to ``float32`` rounding. An
+    angle no such integer holds, not finite or enormous, must reach exactly the balls it reaches in
+    the walk.
     """
     _, mesh_wp = sphere_irregular
     face_angles = od.triangles.face_angles(mesh_wp.points, mesh_wp.indices)
+    if spoiled is not None:
+        angles_np = face_angles.numpy()
+        angles_np[7, 1] = spoiled
+        face_angles = odt.as_array2d(
+            wp.array(angles_np, dtype=wp.float32, device=mesh_wp.device), wp.float32
+        )
     by_warps_np, by_walks_np = by_warps_and_by_walks(
         monkeypatch,
         lambda: od.curvature.discrete_gaussian_curvature(
             mesh_wp.points, mesh_wp.points, mesh_wp.indices, face_angles, 0.3
         ),
     )
-    assert np.array_equal(by_warps_np, by_walks_np)
-    assert_nonconstant(by_walks_np, tol=1e-1)
+    assert np.allclose(by_warps_np, by_walks_np, rtol=1e-6, atol=1e-6, equal_nan=True)
+    in_range = np.abs(by_walks_np) < 1e6
+    assert (spoiled is None) == bool(in_range.all())
+    assert_nonconstant(by_walks_np[in_range], tol=1e-1)
 
 
 def test_discrete_gaussian_curvature_edge_cases(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:

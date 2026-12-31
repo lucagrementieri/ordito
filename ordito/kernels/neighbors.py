@@ -722,6 +722,24 @@ def shared_ball_point(at: wp.int32) -> tuple[wp.vec3, wp.int32]:
     return wp.vec3(point[0], point[1], point[2]), wp.cast(point[3], wp.int32)
 
 
+# The address of a table beside the shared buffer, for what a fold needs of each of its points
+# besides the position: ``wp.array(ptr=shared_ball_values(), shape=(WARP_BALL_POINTS,), dtype=T)``,
+# ``T`` of 16 bytes at most. A lane a point fills it for all of them at once
+# (``for at in range(lane, held, WARP_BALL_BLOCK_DIM)``, then a barrier); read from its array where
+# a lane meets the point, each load holds the whole warp. CUDA only, one table a kernel. Whole
+# calls on ``lucy`` at 2 / 4 spacings: normals 0.90 / 0.79x, angle defects 0.75 / 0.51x, Gaussian
+# weights 0.95 / 0.90x; a single ``float32`` a point does not pay (``query_ball_sum_together``).
+@wp.func_native(f"""
+#if defined(__CUDA_ARCH__)
+static __shared__ long long words[{WARP_BALL_POINTS} * 2];
+return (unsigned long long)words;
+#else
+return 0;
+#endif
+""")
+def shared_ball_values() -> wp.uint64: ...
+
+
 @wp.func
 def warp_ball_item(
     thread: wp.int32, m: wp.int32, order: wp.array[wp.int32]
@@ -1081,7 +1099,9 @@ def query_ball_sum_together(
     out_neighbor_counts: wp.array[wp.int32],
 ) -> None:
     # ``query_ball_sum`` over a hash grid, the balls of a warp's queries together
-    # (``warp_ball_box``): the same neighbours in the same order.
+    # (``warp_ball_box``): the same neighbours in the same order. Holding ``values`` beside the
+    # points (``shared_ball_values``) was 0.93-0.98x a call on ``lucy`` and 1.17x on a 1 M uniform
+    # cube, four bytes a neighbour being cheap to load where it is met: declined.
     lane, asks, tid = warp_ball_item(wp.int32(wp.tid()), queries.shape[0], order)
     q = queries[tid]
     direction = ball_term_direction(term, directions, tid)
