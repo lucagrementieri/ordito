@@ -1264,6 +1264,11 @@ def _flatten_few_spikes(
     )
 
 
+# From this many halfedges a CUDA ``equalize_triangle_areas`` finds the boundary vertices from their
+# own faces; below it the halfedges pair in one launch off the same rows, with no readback.
+_RIM_OFF_FACES_FROM_HALFEDGES = 1 << 18
+
+
 def equalize_triangle_areas(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -1394,22 +1399,25 @@ def equalize_triangle_areas(
     # that vertex, so the per-vertex minimum collapses the fan toward the neighbouring rim instead
     # of evening it out (in the tangent plane, a vertex with one incident triangle is sent onto the
     # line of its opposite edge, which can be arbitrarily far away). The vertices are held instead;
-    # their incident triangles are still evened out by the interior vertices around them. Cleared
-    # straight off the halfedge mates: the boundary needs no index list, so nothing is scanned or
-    # read back, and a closed mesh pays one launch that clears nothing.
-    mates = od.halfedge.halfedge_mates(faces, n_vertices, vertex_faces=(vf_indices, offsets))
+    # their incident triangles are still evened out by the interior vertices around them. No index
+    # list of the boundary is needed, so nothing is scanned.
     mask = (
         _launch.full(n_vertices, True, dtype=wp.bool, device=device)
         if mask is None
         else _launch.clone(mask)
     )
-    _launch.launch(
-        kernel_boundary.write_boundary_vertices,
-        dim=mates.size,
-        inputs=[mates, faces, False],
-        outputs=[mask],
-        device=device,
-    )
+    held = False
+    if faces.size >= _RIM_OFF_FACES_FROM_HALFEDGES and wp.get_device(device).is_cuda:
+        held = _write_rim_vertices(faces, vf_indices, offsets, False, mask)
+    if not held:
+        mates = od.halfedge.halfedge_mates(faces, n_vertices, vertex_faces=(vf_indices, offsets))
+        _launch.launch(
+            kernel_boundary.write_boundary_vertices,
+            dim=mates.size,
+            inputs=[mates, faces, False],
+            outputs=[mask],
+            device=device,
+        )
 
     def equalize_pass(src: wp.array[wp.vec3], dst: wp.array[wp.vec3]) -> None:
         _launch.launch(
@@ -1450,6 +1458,34 @@ def equalize_triangle_areas(
         )
 
     return _float32_passes(vertices, iterations, equalize_pass, equalize_serial)
+
+
+def _write_rim_vertices(  # cuda only
+    faces: wp.array[wp.int32],
+    vertex_faces: wp.array[wp.int32],
+    offsets: wp.array[wp.int32],
+    value: bool,
+    mask: wp.array[wp.bool],
+) -> bool:
+    """
+    Write ``value`` into ``mask`` at the boundary vertices, each found from its own faces.
+
+    ``False`` when a vertex has too many faces for that: some boundary vertices may then be missing,
+    and the rest are written.
+    """
+    # Lazy: a module most of what loads this one never reaches.
+    from ordito.kernels.algorithms import corner_rings as kernel_corner_rings
+
+    too_long = _launch.zeros(1, dtype=wp.int32, device=mask.device)
+    _launch.launch(
+        kernel_corner_rings.write_rim_vertices_of_rows,
+        dim=mask.size,
+        inputs=[faces, vertex_faces, offsets, value],
+        outputs=[mask, too_long],
+        device=mask.device,
+    )
+    # Host readback: whether a vertex was left undecided picks what runs next.
+    return read_scalar(too_long) == 0
 
 
 def relax_keep_volume(

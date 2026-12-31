@@ -31,6 +31,7 @@ from ordito.kernels import array as kernel_array
 from ordito.kernels import laplacian as kernel_laplacian
 from ordito.kernels import smoothing as kernel_smoothing
 from ordito.kernels.algorithms import conjugate_gradient as kernel_cg
+from ordito.kernels.algorithms import corner_rings as kernel_corner_rings
 from tests.comparisons import assert_provenance_describes, meshlab_umbrella
 from tests.conftest import (
     MESHES,
@@ -1289,6 +1290,62 @@ def test_equalize_triangle_areas_holds_the_boundary(device: str, no_shrinkage: b
     after = od.triangles.face_normals_and_areas(relaxed_wp, faces_wp)[1].numpy()
     assert after.std() < 0.5 * before.std()
     assert after.min() >= before.min()
+
+
+@pytest.mark.parametrize("case", ["open", "nonmanifold", "wide", "hub"])
+def test_rim_vertices_read_off_their_own_faces(
+    device: str, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Not a library comparison: the kernel's flags against the edges NumPy counts one halfedge on.
+
+    ``equalize_triangle_areas`` on CUDA finds the vertices it holds so. ``nonmanifold`` repeats
+    faces, which closes some rim edges and puts three halfedges on others, and adds degenerate
+    faces, whose self-edge is one halfedge; ``wide`` has open and closed fans of 13 and 64 faces,
+    more than the registers hold; ``hub``'s is one too many, which the kernel must report, and the
+    function then pairs the halfedges: its answer is the same to the bit either way.
+    """
+    rng = np.random.default_rng(11)
+    faces_np = np.asarray(tm.creation.icosphere(subdivisions=3).faces)[:-40]
+    n_vertices = int(faces_np.max()) + 4
+    if case == "nonmanifold":
+        repeated_np = np.vstack([faces_np[-60:], faces_np[:30], faces_np[:30]])
+        faces_np = np.vstack([faces_np, repeated_np, [[0, 0, 1], [2, 2, 2]]])
+    for spokes in {"wide": (13, 64), "hub": (65,)}.get(case, ()):
+        for n_faces in (spokes, spokes - 1):
+            rim_np = n_vertices + np.arange(spokes)
+            hub_np = np.full(spokes, n_vertices + spokes)
+            fan_np = np.stack([hub_np, rim_np, np.roll(rim_np, -1)], axis=1)
+            faces_np = np.vstack([faces_np, fan_np[:n_faces]])
+            n_vertices += spokes + 1
+    faces_np = rng.permutation(n_vertices)[faces_np][rng.permutation(len(faces_np))]
+    edges_np = np.sort(faces_np[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    unique_np, counts_np = np.unique(edges_np, axis=0, return_counts=True)
+    rim_mask_np = np.zeros(n_vertices, dtype=bool)
+    rim_mask_np[unique_np[counts_np == 1]] = True
+    assert 0 < rim_mask_np.sum() < n_vertices  # non-vacuity: both answers occur
+
+    faces_wp = wp.array(faces_np.astype(np.int32).ravel(), dtype=wp.int32, device=device)
+    rows_wp, offsets_wp = od.adjacency.vertex_face_adjacency(faces_wp, n_vertices=n_vertices)
+    mask_wp = wp.zeros(n_vertices, dtype=wp.bool, device=device)
+    long_wp = wp.zeros(1, dtype=wp.int32, device=device)
+    wp.launch(
+        kernel_corner_rings.write_rim_vertices_of_rows,
+        dim=n_vertices,
+        inputs=[faces_wp, rows_wp, offsets_wp, True],
+        outputs=[mask_wp, long_wp],
+        device=device,
+    )
+    assert bool(long_wp.numpy()[0]) == (case == "hub")
+    if case != "hub":
+        assert np.array_equal(mask_wp.numpy(), rim_mask_np)
+
+    vertices_wp = wp.array(rng.normal(size=(n_vertices, 3)), dtype=wp.vec3, device=device)
+    paired_np = od.smoothing.equalize_triangle_areas(vertices_wp, faces_wp, 3).numpy()
+    monkeypatch.setattr(od.smoothing, "_RIM_OFF_FACES_FROM_HALFEDGES", 0)
+    read_np = od.smoothing.equalize_triangle_areas(vertices_wp, faces_wp, 3).numpy()
+    assert np.array_equal(read_np, paired_np, equal_nan=True)
+    assert np.array_equal(read_np[rim_mask_np], vertices_wp.numpy()[rim_mask_np])
 
 
 def test_equalize_triangle_areas_cpu_matches_cuda_on_an_open_mesh() -> None:

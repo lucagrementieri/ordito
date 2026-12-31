@@ -653,6 +653,83 @@ def emit_neighbor_rows(
         out_columns[k] = links[source + k]
 
 
+@wp.func
+def lone_run(neighbor: wp.int32, length: wp.int32, i: wp.int32) -> wp.bool:
+    # Whether ``length`` mentions of ``neighbor`` among vertex ``i``'s links are one halfedge on the
+    # edge between them, a rim edge. A degenerate face's self-edge is mentioned from both its ends.
+    return length == wp.where(neighbor == i, 2, 1)
+
+
+@wp.func
+def on_rim(row: link_row, i: wp.int32) -> wp.bool:
+    # Whether an edge of vertex ``i``, its links in ``row`` ascending, lies on one halfedge.
+    found = wp.bool(False)
+    length = wp.int32(0)
+    for k in range(2 * RING_CORNERS):
+        neighbor = row[k]
+        length += 1
+        ends = wp.bool(True)
+        if k < 2 * RING_CORNERS - 1:
+            ends = row[wp.min(k + 1, 2 * RING_CORNERS - 1)] != neighbor
+        if ends:
+            if neighbor != INT32_MAX_CONSTANT and lone_run(neighbor, length, i):
+                found = wp.bool(True)
+            length = 0
+    return found
+
+
+@wp.func
+def face_link(
+    faces: wp.array[wp.int32], vertex_faces: wp.array[wp.int32], slot: wp.int32, i: wp.int32
+) -> wp.vec2i:
+    # The two other vertices of the face at ``slot`` of vertex ``i``'s row, which names a face once
+    # a corner it has there: over the row, ``scatter_corner_links``' links.
+    f = vertex_faces[slot]
+    a = faces[3 * f]
+    b = faces[3 * f + 1]
+    c = faces[3 * f + 2]
+    return wp.vec2i(wp.where(a == i, b, a), wp.where(a == i or b == i, c, b))
+
+
+@wp.kernel
+def write_rim_vertices_of_rows(
+    faces: wp.array[wp.int32],
+    vertex_faces: wp.array[wp.int32],
+    offsets: wp.array[wp.int32],
+    value: wp.bool,
+    out_mask: wp.array[wp.bool],
+    out_long: wp.array[wp.int32],
+) -> None:
+    # ``value`` into ``out_mask`` at every vertex with an edge on one halfedge, off its faces.
+    # ``out_long[0]`` is set by a vertex of too many corners, which is then not decided.
+    i = wp.int32(wp.tid())
+    start = offsets[i]
+    n = offsets[i + 1] - start
+    found = wp.bool(False)
+    if n > RING_LONG_CORNERS:
+        out_long[0] = 1
+    elif n > RING_CORNERS:
+        for k in range(2 * n):
+            neighbor = face_link(faces, vertex_faces, start + k // 2, i)[k % 2]
+            length = wp.int32(0)
+            for other in range(start, start + n):
+                link = face_link(faces, vertex_faces, other, i)
+                length += wp.where(link[0] == neighbor, 1, 0) + wp.where(link[1] == neighbor, 1, 0)
+            if lone_run(neighbor, length, i):
+                found = wp.bool(True)
+                break
+    elif n > 0:
+        row = link_row()
+        for k in range(RING_CORNERS):
+            link = face_link(faces, vertex_faces, start + wp.min(k, n - 1), i)
+            row[2 * k] = wp.where(k < n, link[0], INT32_MAX_CONSTANT)
+            row[2 * k + 1] = wp.where(k < n, link[1], INT32_MAX_CONSTANT)
+        row = sorted_register_row(row)
+        found = on_rim(row, i)
+    if found:
+        out_mask[i] = value
+
+
 RING_COTMATRIX_ROWS: OverloadTable
 RING_COTMATRIX_LONG_ROWS: OverloadTable
 RING_UMBRELLA_ROWS: OverloadTable

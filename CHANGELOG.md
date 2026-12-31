@@ -231,8 +231,9 @@ from the one matching its tag — so prose sections do not belong between them.
   `levelset.offset_mesh(method="meshlab")` take a seventh to four fifths of the time on a CUDA
   device for a mesh of at least two faces a lattice node, with the same mesh out.
 - `smoothing.equalize_triangle_areas` takes under half the time on a CUDA device with
-  `no_shrinkage` and about 0.7 of it without on a large mesh, and `smoothing.relax_keep_volume`
-  about 0.6, with less device memory; positions agree with the earlier ones to rounding.
+  `no_shrinkage` and half to two thirds of it without on a large mesh, and
+  `smoothing.relax_keep_volume` about 0.6, with less device memory; positions agree with the
+  earlier ones to rounding.
 - `proximity.signed_distance_on_mesh(sign_mode="winding")` takes an eighth to nine tenths of the time
   on a CUDA device for up to a quarter million points, with the same signs and the distances to
   rounding: it no longer builds the solid-angle BVH, unless a point's winding number is close to
