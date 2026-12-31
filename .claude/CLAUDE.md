@@ -1185,6 +1185,10 @@ the helper or site named before building anything similar.
   The reusable pattern is the same pass (0.5-0.8x), and so are the operators read off it (0.75x):
   its contributors lie in the entries' order, so a run ends at the next one's start and no key is
   kept.
+- **A vertex's neighbours need no numbered edges** (`_common.face_neighbor_lists`, 0.5-0.85x of
+  `edges_unique` plus the lists at every size on CUDA, byte-identical): store each corner as the two
+  other vertices of its face, order them in registers, keep each once. A pass that wants the lists
+  and not the edges calls it; the CPU keeps the edges.
 - **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
   0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
   bucket. The CPU keeps the sort (2-4x).

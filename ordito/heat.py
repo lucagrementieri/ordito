@@ -72,6 +72,7 @@ import ordito.linalg as twl
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    face_neighbor_lists,
     read_scalar,
     read_values,
     require_same_device,
@@ -1104,10 +1105,7 @@ def _unfolding_front(
         device=device,
     )
     _launch.array_scan(corner_counts, out_array=corner_counts, inclusive=True)
-    edges, _ = od.edges.edges_unique(faces, n_vertices=n_vertices, validate=False)
-    neighbors, neighbor_offsets = od.graph.edges_to_neighbor_lists(
-        n_vertices, edges, validate=False
-    )
+    neighbors, neighbor_offsets = face_neighbor_lists(faces, n_vertices)
     # Each round of two steps pops at least the smallest pending vertex, and every pop lowers a
     # ``float64`` distance, so the loop ends; the cap is insurance for a captured loop, far above
     # what a cycle takes to settle (12 k steps on the 481 vertices of ``torus_irregular_holes``

@@ -10,6 +10,9 @@ and one, after a scan, writes columns and values together. The rows that keep mo
 registers hold are a launch of their own (``*_long_rows``), run only where there are any, and a hub
 past ``RING_LONG_CORNERS`` sends the mesh back to the build from sorted keys
 (``laplacian._mesh_operator_pattern``), whose matrices these are bit for bit.
+
+The neighbours alone (``_common.face_neighbor_lists``) are listed a step earlier: a corner is stored
+as its two neighbours rather than as its index, so ordering a row chases nothing.
 """
 
 import warp as wp
@@ -24,6 +27,7 @@ RING_CORNERS = 12
 # Corners from which a row is not walked by one thread, whose walk is quadratic in them.
 RING_LONG_CORNERS = 64
 ring_row = wp.types.vector(length=2 * RING_CORNERS, dtype=wp.uint64)
+link_row = wp.types.vector(length=2 * RING_CORNERS, dtype=wp.int32)
 
 # Every loop over a row's registers is unrolled: one indexed at run time spills them, 9x the time.
 wp.set_module_options({"enable_backward": False, "max_unroll": 2 * RING_CORNERS + 1})
@@ -564,6 +568,89 @@ def ring_pattern_long_rows(
                     else:
                         following = wp.min(following, neighbor)
         column = following
+
+
+@wp.kernel
+def scatter_corner_links(
+    faces: wp.array[wp.int32], out_offsets: wp.array[wp.int32], out_links: wp.array[wp.vec2i]
+) -> None:
+    # Each vertex's corners in arrival order, a corner as the two other vertices of its face.
+    corner = wp.int32(wp.tid())
+    e = corner % 3
+    first = corner - e
+    link = wp.vec2i(faces[first + (e + 1) % 3], faces[first + (e + 2) % 3])
+    out_links[claim_row_slot(out_offsets, faces[corner])] = link
+
+
+@wp.func
+def neighbor_entries(neighbor: wp.int32, i: wp.int32) -> wp.int32:
+    # The entries a neighbour takes in vertex ``i``'s row: a degenerate face's self-edge has both
+    # its ends there.
+    return wp.where(neighbor == i, 2, 1)
+
+
+@wp.kernel
+def order_corner_links(
+    corner_offsets: wp.array[wp.int32],
+    links: wp.array[wp.int32],
+    out_counts: wp.array[wp.int32],
+    out_long: wp.array[wp.int32],
+) -> None:
+    # Vertex ``i``'s row of neighbours, ascending and each distinct one once, over the front of its
+    # links (two ``int32`` a corner), and its length. ``out_long[0]`` is set by a vertex of too many
+    # corners. CUDA only: on the CPU, whose rows would take the insertion instead of the registers,
+    # the lists were 0.71x of numbering the edges on ``dragon`` and 1.26x on ``bunny`` (2026-12-31).
+    i = wp.int32(wp.tid())
+    start = 2 * corner_offsets[i]
+    n = 2 * corner_offsets[i + 1] - start
+    slot = start + wp.int32(0)
+    last = wp.int32(-1)
+    if n > 2 * RING_LONG_CORNERS:
+        out_long[0] = 1
+    elif n > 2 * RING_CORNERS:
+        for k in range(start + 1, start + n):
+            value = links[k]
+            hole = k + wp.int32(0)
+            while hole > start and links[hole - 1] > value:
+                links[hole] = links[hole - 1]
+                hole -= 1
+            links[hole] = value
+        for k in range(start, start + n):
+            neighbor = links[k]
+            if neighbor != last:
+                for _ in range(neighbor_entries(neighbor, i)):
+                    links[slot] = neighbor
+                    slot += 1
+            last = neighbor
+    elif n > 0:
+        row = link_row()
+        for k in range(2 * RING_CORNERS):
+            row[k] = wp.where(k < n, links[start + wp.min(k, n - 1)], INT32_MAX_CONSTANT)
+        row = sorted_register_row(row)
+        for k in range(2 * RING_CORNERS):
+            neighbor = row[k]
+            if neighbor != INT32_MAX_CONSTANT and neighbor != last:
+                links[slot] = neighbor
+                slot += 1
+                if neighbor == i:
+                    links[slot] = neighbor
+                    slot += 1
+            last = neighbor
+    out_counts[i] = slot - start
+
+
+@wp.kernel
+def emit_neighbor_rows(
+    corner_offsets: wp.array[wp.int32],
+    links: wp.array[wp.int32],
+    offsets: wp.array[wp.int32],
+    out_columns: wp.array[wp.int32],
+) -> None:
+    # Each vertex's row off the front of its links.
+    i = wp.int32(wp.tid())
+    source = 2 * corner_offsets[i] - offsets[i]
+    for k in range(offsets[i], offsets[i + 1]):
+        out_columns[k] = links[source + k]
 
 
 RING_COTMATRIX_ROWS: OverloadTable

@@ -63,6 +63,7 @@ import ordito.typing as odt
 from ordito import _launch, _serial_mesh, laplacian
 from ordito._common import (
     accumulate_and_normalize,
+    face_neighbor_lists,
     offsets_buffer,
     read_scalar,
     read_values,
@@ -1551,10 +1552,11 @@ def relax_keep_volume(
     # Sorted rows: the ring sums below run in row order, and sorted rows are exactly the CSR
     # structure a triplet build would give, with no sort of every edge twice.
     if unique_edges is None:
-        unique_edges, _ = od.edges.edges_unique(faces, n_vertices=n_vertices, validate=False)
-    columns, offsets = od.graph.edges_to_neighbor_lists(
-        n_vertices, unique_edges, validate=False, sort_rows=True
-    )
+        columns, offsets = face_neighbor_lists(faces, n_vertices)
+    else:
+        columns, offsets = od.graph.edges_to_neighbor_lists(
+            n_vertices, unique_edges, validate=False, sort_rows=True
+        )
     push = _launch.empty(n_vertices, dtype=wp.vec3, device=device)
 
     def relax_pass(src: wp.array[wp.vec3], dst: wp.array[wp.vec3]) -> None:

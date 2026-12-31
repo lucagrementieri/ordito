@@ -162,6 +162,48 @@ def test_edges_to_neighbor_lists_matches_trimesh(
     )
 
 
+@pytest.mark.parametrize("case", ["irregular", "nonmanifold", "wide", "hub", "no_faces"])
+def test_face_neighbor_lists_are_the_unique_edges(device: str, case: str) -> None:
+    """
+    Not a library comparison: ``_common.face_neighbor_lists`` against each vertex's set in NumPy.
+
+    ``test_edges_to_neighbor_lists_matches_igl`` holds the oracle for the lists over numbered edges,
+    which the CPU and a mesh with a ``hub`` take; elsewhere on CUDA a vertex sorts what its corners
+    name. ``irregular`` has a rim and unreferenced vertices, ``nonmanifold`` repeats faces and adds
+    degenerate ones, whose self-edge lists a vertex twice, and ``wide`` holds a vertex of 13 corners
+    and one of 64, more than the registers do.
+    """
+    rng = np.random.default_rng(7)
+    faces_np = np.asarray(tm.creation.icosphere(3).faces)[:-40]
+    n_vertices = int(faces_np.max()) + 4
+    if case == "nonmanifold":
+        faces_np = np.vstack([faces_np, faces_np[:200], faces_np[:50], [[0, 0, 1], [2, 2, 2]]])
+    for spokes in {"wide": (13, 64), "hub": (65,)}.get(case, ()):
+        rim_np = n_vertices + np.arange(spokes)
+        fan_np = np.stack([np.full(spokes, n_vertices + spokes), rim_np, np.roll(rim_np, -1)], 1)
+        faces_np = np.vstack([faces_np, fan_np])
+        n_vertices += spokes + 1
+    faces_np = rng.permutation(n_vertices)[faces_np][rng.permutation(len(faces_np))]
+    if case == "no_faces":
+        faces_np = faces_np[:0]
+    neighbors_np: list[set[int]] = [set() for _ in range(n_vertices)]
+    for a, b in faces_np[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2).tolist():
+        neighbors_np[a].add(b)
+        neighbors_np[b].add(a)
+    expected = [sorted([*row, v] if v in row else row) for v, row in enumerate(neighbors_np)]
+
+    faces_wp = wp.array(faces_np.astype(np.int32).ravel(), dtype=wp.int32, device=device)
+    neighbors_wp, offsets_wp = _common.face_neighbor_lists(faces_wp, n_vertices)
+    offsets_np = offsets_wp.numpy()
+    assert np.array_equal(offsets_np, np.cumsum([0, *map(len, expected)]))
+    assert neighbors_wp.numpy().tolist() == [v for row in expected for v in row]
+    if wp.get_device(device).is_cuda and case != "no_faces":
+        by_corners = _common._corner_neighbor_lists(  # pyright: ignore[reportPrivateUsage]
+            faces_wp, n_vertices
+        )
+        assert (by_corners is None) == (case == "hub")
+
+
 def test_edges_to_neighbor_lists_rows_repeat_under_the_deterministic_setting(device: str) -> None:
     """
     Ordito against ordito: with the setting on, the default rows are the same on every call.

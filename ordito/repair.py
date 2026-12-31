@@ -69,6 +69,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     checked_index_bound,
+    face_neighbor_lists,
     index_extrema,
     raise_twin_defects,
     read_array,
@@ -4721,10 +4722,7 @@ def _relax_crossings(
             break
         if columns is None:
             # Built once, for a mesh that needs it. Sorted rows: each ring is summed in row order.
-            edges = od.edges.edges_unique(faces, n_vertices=n_vertices, validate=False)[0]
-            columns, offsets = od.graph.edges_to_neighbor_lists(
-                n_vertices, edges, validate=False, sort_rows=True
-            )
+            columns, offsets = face_neighbor_lists(faces, n_vertices)
         hops = min(step // _RELAX_STEPS_PER_RING, max_expand)
         front = _vertex_front(faces, crossing, hops, n_vertices)
         relaxed = _launch.empty(n_vertices, dtype=wp.vec3, device=device)

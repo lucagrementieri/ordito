@@ -1167,6 +1167,80 @@ class EdgeBuckets(NamedTuple):
     """The number of marked edges."""
 
 
+def face_neighbor_lists(
+    faces: wp.array[wp.int32], n_vertices: int
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32]]:
+    """
+    Return ``(neighbors, offsets)``: every vertex's neighbours along the faces' edges, ascending.
+
+    To the bit ``edges.edges_unique`` and ``graph.edges_to_neighbor_lists(sort_rows=True)`` over it,
+    with the indices trusted as at ``validate=False``. On CUDA no edge is numbered: each vertex's
+    corners name its neighbours, which it sorts in registers. The CPU, and a mesh with a hub, take
+    those two functions.
+    """
+    if faces.size > 0 and n_vertices > 0 and wp.get_device(faces.device).is_cuda:
+        lists = _corner_neighbor_lists(faces, n_vertices)
+        if lists is not None:
+            return lists
+    edges, _ = od.edges.edges_unique(faces, n_vertices=n_vertices, validate=False)
+    return od.graph.edges_to_neighbor_lists(n_vertices, edges, validate=False, sort_rows=True)
+
+
+def _corner_neighbor_lists(  # cuda only
+    faces: wp.array[wp.int32], n_vertices: int
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32]] | None:
+    """``face_neighbor_lists`` from each vertex's corners; ``None`` for one of too many."""
+    # Lazy: a module most of what loads this one never reaches.
+    from ordito.kernels import scatter as kernel_scatter
+    from ordito.kernels.algorithms import corner_rings as kernel_corner_rings
+
+    device = faces.device
+    # ``kernels/array.claim_row_slot``'s offsets of the corners, the rows' own, and the flag beside
+    # their total.
+    buffer = _launch.zeros(2 * n_vertices + 4, dtype=wp.int32, device=device)
+    claims = _launch.view(buffer, 0, n_vertices + 2)
+    corner_counts = _launch.view(buffer, 2, n_vertices + 2)
+    offsets = _launch.view(buffer, n_vertices + 2, 2 * n_vertices + 3)
+    counts = _launch.view(buffer, n_vertices + 3, 2 * n_vertices + 3)
+    _launch.launch(
+        kernel_scatter.count_occurrences,
+        dim=faces.size,
+        inputs=[faces, corner_counts],
+        device=device,
+    )
+    _launch.array_scan(corner_counts, out_array=corner_counts, inclusive=True)
+    links = _launch.empty(faces.size, dtype=wp.vec2i, device=device)
+    _launch.launch(
+        kernel_corner_rings.scatter_corner_links,
+        dim=faces.size,
+        inputs=[faces, claims, links],
+        device=device,
+    )
+    ends = _launch.view_as(links, wp.int32)
+    _launch.launch(
+        kernel_corner_rings.order_corner_links,
+        dim=n_vertices,
+        inputs=[claims, ends],
+        outputs=[counts, _launch.view(buffer, 2 * n_vertices + 3, 2 * n_vertices + 4)],
+        device=device,
+    )
+    _launch.array_scan(counts, out_array=counts, inclusive=True)
+    # Host readback: the total sizes the lists, and whether a vertex had too many corners rides
+    # along.
+    total, too_long = read_values(buffer, 2 * n_vertices + 2, 2)
+    if too_long:
+        return None
+    neighbors = _launch.empty(int(total), dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_corner_rings.emit_neighbor_rows,
+        dim=n_vertices,
+        inputs=[claims, ends, offsets],
+        outputs=[neighbors],
+        device=device,
+    )
+    return neighbors, offsets
+
+
 def bucket_unique_edges(
     faces: wp.array[wp.int32], n_vertices: int | None, exact: int = 0
 ) -> EdgeBuckets | None:

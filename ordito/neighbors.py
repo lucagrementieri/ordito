@@ -48,6 +48,7 @@ from ordito import _launch
 from ordito._common import (
     SearchedCloud,
     bounds_and_search_order,
+    face_neighbor_lists,
     is_scattered,
     nearest_both_ways,
     offsets_buffer,
@@ -3125,7 +3126,15 @@ class GeodesicBallWalk:
         self._radius = wp.float32(radius)
         self._min_count = wp.int32(min_count)
         self._n = n
-        self._columns, self._offsets, self.reference = _sorted_vertex_adjacency(faces, n)
+        self._columns, self._offsets = face_neighbor_lists(faces, n)
+        self.reference = _launch.empty(n, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_neighbors.geodesic_ball_reference_neighbors,
+            dim=n,
+            inputs=[self._offsets, self._columns],
+            outputs=[self.reference],
+            device=device,
+        )
         # At least one row, so an empty mesh walks nothing without a zero-sized pool.
         self.chunk = max(1, min(n, _GEODESIC_BALL_CHUNK))
         stride = kernel_bfs.PER_SOURCE_MAX_NEIGHBORS
@@ -3278,65 +3287,6 @@ class GeodesicBallWalk:
             )
 
 
-def _sorted_vertex_adjacency(
-    faces: wp.array[wp.int32], n_vertices: int
-) -> tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32]]:
-    """
-    ``(columns, offsets, reference)``: the mesh's vertex adjacency with ascending rows.
-
-    Row for row ``edges_unique`` + ``edges_to_neighbor_lists(sort_rows=True)`` over the faces
-    (indices trusted, as at ``validate=False``), and each vertex's lowest neighbour, itself when it
-    has none. Both directions of every corner edge are packed source-major and radix-sorted, so
-    each row is a run of ascending targets and its first occurrences are the row: a count, a scan
-    and one emit that also writes the row bounds and the references. No count is read back --
-    ``columns`` is sized for the ``6 * n_faces`` keys, its tail past ``offsets[n_vertices]``
-    unwritten.
-    """
-    device = faces.device
-    n_keys = 6 * (faces.size // 3)
-    reference = _launch.empty(n_vertices, dtype=wp.int32, device=device)
-    if n_keys == 0:
-        offsets = _launch.zeros(n_vertices + 1, dtype=wp.int32, device=device)
-        columns = _launch.empty(0, dtype=wp.int32, device=device)
-        _launch.launch(
-            kernel_neighbors.geodesic_ball_reference_neighbors,
-            dim=n_vertices,
-            inputs=[offsets, columns, reference],
-            device=device,
-        )
-        return columns, offsets, reference
-    # Double width, as the radix sort wants. The payload carries nothing: its upper half, free once
-    # the sort has run, holds the slot counts and their scan.
-    keys, payload = _launch.sort_buffers(n_keys, wp.uint64, device)
-    columns = _launch.empty(n_keys, dtype=wp.int32, device=device)
-    offsets = _launch.empty(n_vertices + 1, dtype=wp.int32, device=device)
-    radix = _launch.key_radix(n_vertices)
-    base = wp.uint64(radix)
-    _launch.launch(
-        kernel_neighbors.directed_face_edge_keys,
-        dim=n_keys // 6,
-        inputs=[faces, base, keys],
-        device=device,
-    )
-    _launch.radix_sort_pairs(keys, payload, count=n_keys, end_bit=_launch.key_bits(radix * radix))
-    sorted_keys = odt.as_dense(keys[:n_keys])
-    ranks = odt.as_dense(payload[n_keys:])
-    _launch.launch(
-        kernel_neighbors.directed_neighbor_slots,
-        dim=n_keys,
-        inputs=[sorted_keys, base, ranks],
-        device=device,
-    )
-    _launch.array_scan(ranks, out_array=ranks, inclusive=True)
-    _launch.launch(
-        kernel_neighbors.emit_directed_neighbor_lists,
-        dim=n_keys,
-        inputs=[sorted_keys, ranks, base, wp.int32(n_vertices), columns, offsets, reference],
-        device=device,
-    )
-    return columns, offsets, reference
-
-
 class EdgePathBallWalk:
     """
     Every vertex's shortest-edge-path ball, walked a chunk of sources at a time into reused rows.
@@ -3401,7 +3351,7 @@ class EdgePathBallWalk:
         self._faces = faces
         self._radius = wp.float32(radius)
         self._n = n_vertices
-        self._columns, self._offsets, _reference = _sorted_vertex_adjacency(faces, n_vertices)
+        self._columns, self._offsets = face_neighbor_lists(faces, n_vertices)
         self.chunk = max(1, min(n_vertices, _EDGE_PATH_BALL_CHUNK))
         walks = min(self.chunk, _EDGE_PATH_BALL_LAUNCH)
         stride = kernel_bfs.PER_SOURCE_MAX_NEIGHBORS

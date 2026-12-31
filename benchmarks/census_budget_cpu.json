@@ -1587,37 +1587,37 @@
  },
  "benchmarks/test_curvature.py::test_principal_curvature[sphere_large-ordito-cpu-3]": {
   "counts": {
-   "launch": 12,
-   "alloc": 16,
-   "readback": 2,
-   "scan": 1,
+   "launch": 16,
+   "alloc": 17,
+   "readback": 3,
+   "scan": 2,
    "sort": 1
   }
  },
  "benchmarks/test_curvature.py::test_principal_curvature[sphere_large-ordito-cpu-8]": {
   "counts": {
-   "launch": 12,
-   "alloc": 16,
-   "readback": 2,
-   "scan": 1,
+   "launch": 16,
+   "alloc": 17,
+   "readback": 3,
+   "scan": 2,
    "sort": 1
   }
  },
  "benchmarks/test_curvature.py::test_principal_curvature[sphere_small-ordito-cpu-3]": {
   "counts": {
-   "launch": 8,
-   "alloc": 16,
-   "readback": 2,
-   "scan": 1,
+   "launch": 12,
+   "alloc": 17,
+   "readback": 3,
+   "scan": 2,
    "sort": 1
   }
  },
  "benchmarks/test_curvature.py::test_principal_curvature[sphere_small-ordito-cpu-8]": {
   "counts": {
-   "launch": 8,
-   "alloc": 16,
-   "readback": 2,
-   "scan": 1,
+   "launch": 12,
+   "alloc": 17,
+   "readback": 3,
+   "scan": 2,
    "sort": 1
   }
  },
@@ -2446,7 +2446,7 @@
  },
  "benchmarks/test_heat.py::test_fast_marching_distance_meshlab[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 14,
+   "launch": 15,
    "alloc": 8,
    "readback": 3,
    "scan": 3,
@@ -4893,19 +4893,19 @@
  },
  "benchmarks/test_neighbors.py::test_edge_path_ball_walk[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 4,
+   "launch": 7,
    "alloc": 7,
-   "readback": 1,
-   "scan": 1,
+   "readback": 2,
+   "scan": 2,
    "sort": 1
   }
  },
  "benchmarks/test_neighbors.py::test_geodesic_ball_walk[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 9,
-   "readback": 1,
-   "scan": 1,
+   "launch": 8,
+   "alloc": 10,
+   "readback": 2,
+   "scan": 2,
    "sort": 1
   }
  },
@@ -5034,10 +5034,10 @@
  },
  "benchmarks/test_neighbors.py::test_query_geodesic_ball[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 5,
-   "alloc": 10,
-   "readback": 1,
-   "scan": 2,
+   "launch": 9,
+   "alloc": 11,
+   "readback": 2,
+   "scan": 3,
    "sort": 1
   }
  },
@@ -8279,19 +8279,19 @@
  },
  "benchmarks/test_smoothing.py::test_relax_approx[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 5,
-   "alloc": 10,
-   "readback": 1,
-   "scan": 1,
+   "launch": 9,
+   "alloc": 11,
+   "readback": 2,
+   "scan": 2,
    "sort": 1
   }
  },
  "benchmarks/test_smoothing.py::test_relax_approx_meshlib[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 9,
+   "launch": 12,
    "alloc": 9,
-   "readback": 1,
-   "scan": 1,
+   "readback": 2,
+   "scan": 2,
    "sort": 1
   }
  },
