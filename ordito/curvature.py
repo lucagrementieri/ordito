@@ -264,7 +264,9 @@ def _one_ring_principal_curvatures(
     pv1 = _launch.empty(n_vertices, dtype=wp.float32, device=device)
     pv2 = _launch.empty(n_vertices, dtype=wp.float32, device=device)
     if method in ("pyvista", "meyer"):
-        mates = od.halfedge.halfedge_mates(faces, vertex_faces=(vertex_faces, vf_offsets))
+        mates = od.halfedge.halfedge_mates(
+            faces, n_vertices, vertex_faces=(vertex_faces, vf_offsets)
+        )
         if n_vertices > 0:
             if method == "pyvista":
                 kernel = kernel_curvature.vtk_principal_curvatures
@@ -294,7 +296,9 @@ def _one_ring_principal_curvatures(
         inputs = [vertices, faces, vertex_faces, vf_offsets, normals, int(gather)]
     else:
         kernel = kernel_curvature.normal_cycle_principal_curvatures
-        mates = od.halfedge.halfedge_mates(faces, vertex_faces=(vertex_faces, vf_offsets))
+        mates = od.halfedge.halfedge_mates(
+            faces, n_vertices, vertex_faces=(vertex_faces, vf_offsets)
+        )
         face_terms = _launch.empty((faces.size // 3, 4), dtype=wp.float64, device=device)
         _launch.launch(
             kernel_curvature.normal_cycle_face_terms,
@@ -477,7 +481,7 @@ def vertex_curvatures(
     if n_vertices == 0:
         return mean, gaussian
     vertex_faces, vf_offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=n_vertices)
-    mates = od.halfedge.halfedge_mates(faces, vertex_faces=(vertex_faces, vf_offsets))
+    mates = od.halfedge.halfedge_mates(faces, n_vertices, vertex_faces=(vertex_faces, vf_offsets))
     face_terms = _meyer_face_terms(vertices, faces)
     _launch.launch(
         kernel_curvature.meyer_vertex_curvatures,
