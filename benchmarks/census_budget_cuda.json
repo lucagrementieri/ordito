@@ -1725,16 +1725,16 @@
  },
  "benchmarks/test_curvature.py::test_principal_curvature_normal_cycles[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 7,
+   "launch": 3,
+   "alloc": 5,
    "memset": 1,
    "scan": 1
   }
  },
  "benchmarks/test_curvature.py::test_principal_curvature_pyvista[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 7,
+   "launch": 3,
+   "alloc": 5,
    "memset": 1,
    "scan": 1
   }

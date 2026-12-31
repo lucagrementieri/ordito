@@ -427,6 +427,25 @@ def carried_reciprocal_root(a: wp.float64) -> wp.float64:
     ...
 
 
+@wp.func_native(
+    _carried_snippet(
+        _CARRIED_HALVES
+        + _CARRIED_HALVES_B
+        + """
+const float inverse = __frcp_rn(bh);
+const float high = __fmul_rn(ah, inverse);
+const float rest = __fmaf_rn(-high, bl, al);
+const float low = __fmul_rn(__fadd_rn(__fmaf_rn(-high, bh, ah), rest), inverse);
+"""
+        + _CARRIED_RETURN,
+        "return a / b;",
+    )
+)
+def carried_quotient(a: wp.float64, b: wp.float64) -> wp.float64:
+    # ``a / b``, ``b`` not zero.
+    ...
+
+
 @wp.func_native(_carried_snippet("return __int_as_float(__double2hiint(a));", "return (float)a;"))
 def carried_high(a: wp.float64) -> wp.float32:
     # ``a`` rounded to ``float32``: its sign and size, for a branch.
@@ -460,6 +479,79 @@ def carried_cross(a: wp.vec3d, b: wp.vec3d) -> wp.vec3d:
         carried_sum(carried_product(a[2], b[0]), carried_scaled(carried_product(a[0], b[2]), -1.0)),
         carried_sum(carried_product(a[0], b[1]), carried_scaled(carried_product(a[1], b[0]), -1.0)),
     )
+
+
+# Step ``j`` of a turn's 64 as ``float32`` pairs: its cosine, high and low, and its sine.
+_TURN_STEP = """
+#if defined(__CUDA_ARCH__)
+static __constant__ const float steps[9][4] = {
+    {1.0f, 0.0f, 0.0f, 0.0f},
+    {0.99518472f, 7.10966619e-09f, 0.0980171412f, -8.93393193e-10f},
+    {0.980785251f, 2.97394731e-08f, 0.195090324f, -1.67047143e-09f},
+    {0.956940353f, -1.7184508e-08f, 0.290284663f, 1.38156651e-08f},
+    {0.923879504f, 2.83074897e-08f, 0.382683426f, 6.22335072e-09f},
+    {0.881921291f, -2.70029634e-08f, 0.471396744f, -7.42525375e-09f},
+    {0.831469595f, 1.68702634e-08f, 0.555570245f, -1.17695214e-08f},
+    {0.773010433f, 2.06425526e-08f, 0.634393275f, 9.37955758e-09f},
+    {0.707106769f, 1.21016175e-08f, 0.707106769f, 1.21016175e-08f}};
+return __hiloint2double(
+    __float_as_int(steps[j][2 * sine]), __float_as_int(steps[j][2 * sine + 1]));
+#else
+return 0.0;
+#endif
+"""
+
+
+# Formed at Python scope: a quotient in kernel scope is a ``float32``.
+_MINUS_THIRD = wp.float64(-1.0 / 3.0)
+_STEP_ANGLE = wp.float64(math.pi / 32.0)
+_QUARTER_TURN = wp.float64(0.5 * math.pi)
+_HALF_TURN = wp.float64(math.pi)
+
+
+@wp.func_native(_TURN_STEP)
+def _turn_step(j: wp.int32, sine: wp.int32) -> wp.float64: ...
+
+
+@wp.func_native(_carried_snippet("return true;", "return false;"))
+def _carried_in_pairs() -> wp.bool: ...
+
+
+@wp.func
+def carried_angle(y: wp.float64, x: wp.float64) -> wp.float64:
+    # ``atan2(y, x)`` to ``2**-42`` of itself, not both zero: the vector is folded into the first
+    # eighth of a turn, turned back by the nearest of nine steps of ``pi / 32``, and the rest read
+    # off the arctangent's series, whose first two terms alone need the pair.
+    if not _carried_in_pairs():
+        return wp.atan2(y, x)
+    up = wp.where(carried_high(y) < wp.float32(0.0), carried_scaled(y, -1.0), y)
+    right = wp.where(carried_high(x) < wp.float32(0.0), carried_scaled(x, -1.0), x)
+    steep = carried_high(up) > carried_high(right)
+    s = wp.where(steep, right, up)
+    c = wp.where(steep, up, right)
+    ratio = carried_high(s) / carried_high(c)
+    # Within 0.004 of the arctangent.
+    near = ratio * (wp.float32(0.7853982) + wp.float32(0.273) * (wp.float32(1.0) - ratio))
+    j = wp.int32(near * wp.float32(10.185916) + wp.float32(0.5))
+    cosine = _turn_step(j, 0)
+    sine = _turn_step(j, 1)
+    t = carried_quotient(
+        carried_sum(carried_product(s, cosine), carried_scaled(carried_product(c, sine), -1.0)),
+        carried_sum(carried_product(c, cosine), carried_product(s, sine)),
+    )
+    square = carried_product(t, t)
+    q = carried_high(square)
+    tail = q * q * (wp.float32(0.2) - q * (wp.float32(1.0 / 7.0) - q * wp.float32(1.0 / 9.0)))
+    series = carried_sum(carried_product(square, carried(_MINUS_THIRD)), exact_product(tail, 1.0))
+    angle = carried_sum(t, carried_product(t, series))
+    angle = carried_sum(
+        carried_product(exact_product(wp.float32(j), 1.0), carried(_STEP_ANGLE)), angle
+    )
+    if steep:
+        angle = carried_sum(carried(_QUARTER_TURN), carried_scaled(angle, -1.0))
+    if carried_high(x) < wp.float32(0.0):
+        angle = carried_sum(carried(_HALF_TURN), carried_scaled(angle, -1.0))
+    return wp.where(carried_high(y) < wp.float32(0.0), carried_scaled(angle, -1.0), angle)
 
 
 @wp.func

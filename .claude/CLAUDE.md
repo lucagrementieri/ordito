@@ -891,7 +891,11 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
   0.14-0.6x, with no table a face and no pairing, equal to `float64` after rounding). Probe it by running the
   kernel in plain `float32` first: 90 % of its time went. Scale each item to its own size by a power
   of two, sum angles as the argument of a product of `(cot, 1)`, and leave the rare cases (faces of
-  no area, rims, told by a signed hash a vertex) to a second pass inside the `if` they need.
+  no area, rims, told by a signed hash a vertex) to a second pass inside the `if` they need. The same
+  hash halves an edge walk: where it is zero each edge leaves the vertex in one face.
+- **A vertex pass over its edges needs no pairing of the mesh**: every face on an edge at `v` is in
+  `v`'s row, so its ids in registers find the other face (`kernels/curvature.ring_edge_partner`; with
+  `carried_angle` and no face table VTK's curvatures 0.2-0.6x, normal cycles 0.36-0.73x).
 - **A `float64` chain divides by no scale**: over a power of two near the size, exact, every division
   by it is a product (`predicates.symmetric_eigen`, 18 divisions gone, `point_frames` 0.63x on `lucy`).
 - **A dense fit sums each distinct moment once, carried, and solves by `L D L^T`**

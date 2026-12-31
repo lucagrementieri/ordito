@@ -265,21 +265,9 @@ def _one_ring_principal_curvatures(
     pv2 = _launch.empty(n_vertices, dtype=wp.float32, device=device)
     if method in ("pyvista", "meyer"):
         kernel = kernel_curvature.meyer_principal_curvatures
-        inputs = [vertices, faces, vertex_faces, vf_offsets]
         if method == "pyvista":
             kernel = kernel_curvature.vtk_principal_curvatures
-            mates = od.halfedge.halfedge_mates(
-                faces, n_vertices, vertex_faces=(vertex_faces, vf_offsets)
-            )
-            face_terms = _launch.empty((faces.size // 3, 4), dtype=wp.float64, device=device)
-            _launch.launch(
-                kernel_curvature.vtk_face_terms,
-                dim=faces.size // 3,
-                inputs=[vertices, faces, mates],
-                outputs=[face_terms],
-                device=device,
-            )
-            inputs += [mates, face_terms]
+        inputs = [vertices, faces, vertex_faces, vf_offsets]
         if n_vertices > 0:
             _launch.launch(
                 kernel, dim=n_vertices, inputs=inputs, outputs=[pd1, pd2, pv1, pv2], device=device
@@ -292,22 +280,9 @@ def _one_ring_principal_curvatures(
     normals = vertices if gather else _vertex_normals(vertices, faces, weighting="angle")
     if method == "taubin":
         kernel = kernel_curvature.taubin_principal_curvatures
-        inputs = [vertices, faces, vertex_faces, vf_offsets, normals, int(gather)]
     else:
         kernel = kernel_curvature.normal_cycle_principal_curvatures
-        mates = od.halfedge.halfedge_mates(
-            faces, n_vertices, vertex_faces=(vertex_faces, vf_offsets)
-        )
-        face_terms = _launch.empty((faces.size // 3, 4), dtype=wp.float64, device=device)
-        _launch.launch(
-            kernel_curvature.normal_cycle_face_terms,
-            dim=faces.size // 3,
-            inputs=[vertices, faces],
-            outputs=[face_terms],
-            device=device,
-        )
-        inputs = [vertices, faces, vertex_faces, vf_offsets, mates, face_terms]
-        inputs += [normals, int(gather)]
+    inputs = [vertices, faces, vertex_faces, vf_offsets, normals, int(gather)]
     if n_vertices > 0:
         _launch.launch(
             kernel, dim=n_vertices, inputs=inputs, outputs=[pd1, pd2, pv1, pv2], device=device

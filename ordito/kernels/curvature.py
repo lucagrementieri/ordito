@@ -33,11 +33,13 @@ from ordito.kernels.predicates import (
     angle_defect,
     any_perpendicular,
     carried,
+    carried_angle,
     carried_cross,
     carried_difference,
     carried_dot,
     carried_high,
     carried_product,
+    carried_quotient,
     carried_reciprocal_root,
     carried_scaled,
     carried_sum,
@@ -559,33 +561,6 @@ def extreme_curvatures(mean: wp.float64, gaussian: wp.float64) -> tuple[wp.float
 
 
 @wp.func
-def signed_dihedral_of_normals(
-    normal_f: wp.vec3d, normal_g: wp.vec3d, direction: wp.vec3d
-) -> wp.float64:
-    # ``signed_dihedral_d`` from the two faces' unit normals (``wp.normalize``: zero for a face
-    # with no normal), for a walk that reads them from a face table.
-    length = wp.length(direction)
-    cs = wp.dot(normal_f, normal_g)
-    sn = wp.float64(0.0)
-    if length > wp.float64(0.0):
-        sn = wp.dot(wp.cross(normal_f, normal_g), direction / length)
-    theta = wp.float64(0.0)
-    if sn != wp.float64(0.0) or cs != wp.float64(0.0):
-        theta = wp.atan2(sn, cs)
-    return theta
-
-
-@wp.func
-def signed_dihedral_d(cross_f: wp.vec3d, cross_g: wp.vec3d, direction: wp.vec3d) -> wp.float64:
-    # The bending angle at an edge shared by faces ``f`` and ``g``, from their unnormalized
-    # normals: ``atan2((n_f x n_g) . e, n_f . n_g)``, ``e`` the edge's unit direction as ``f``
-    # walks it, positive where the surface bends away from the normals (a convex edge of an
-    # outward-wound solid). A face with no normal or an edge with no length reads zero. The rule
-    # of VTK's mean curvature and of the normal-cycle tensor alike.
-    return signed_dihedral_of_normals(wp.normalize(cross_f), wp.normalize(cross_g), direction)
-
-
-@wp.func
 def write_directionless_principal_curvature(
     v: wp.int32,
     first: wp.float64,
@@ -603,88 +578,65 @@ def write_directionless_principal_curvature(
     out_pv2[v] = wp.float32(second)
 
 
-@wp.kernel
-def vtk_face_terms(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    mates: wp.array[wp.int32],
-    out_face_terms: wp.array2d[wp.float64],
-) -> None:
-    # Everything ``vtk_principal_curvatures`` reads of face ``f`` besides its corner angles: column
-    # 0 its area, column ``1 + l`` the mean-curvature term of its halfedge ``l`` when ``f`` is the
-    # lower face of that edge (zero otherwise, never read). The term is
-    # ``3 |e| theta / (A_f + A_g)``, ``theta`` the dihedral signed by ``(n_f x n_g) . e`` with
-    # ``e`` walked as ``f`` walks it. Each area was formed at each of the face's three corners and
-    # each edge's term at both its ends: tabulated, bit-identical, kernel 0.43-0.64x on CUDA
-    # (2.5 k to 870 k faces) and 0.76x on CPU, for 32 bytes a face.
-    f = wp.int32(wp.tid())
-    p0, p1, p2 = face_vertices_vec3d(vertices, faces, f)
-    cross_f = wp.cross(p1 - p0, p2 - p0)
-    area_f = wp.float64(0.5) * wp.length(cross_f)
-    out_face_terms[f, 0] = area_f
-    for local in range(3):
-        mate = mates[3 * f + local]
-        term = wp.float64(0.0)
-        if mate >= 0 and mate // 3 > f:
-            q0, q1, q2 = face_vertices_vec3d(vertices, faces, mate // 3)
-            cross_g = wp.cross(q1 - q0, q2 - q0)
-            direction = corner_at(p0, p1, p2, local + 1) - corner_at(p0, p1, p2, local)
-            term = wp.length(direction) * signed_dihedral_d(cross_f, cross_g, direction)
-            areas = area_f + wp.float64(0.5) * wp.length(cross_g)
-            if areas != wp.float64(0.0):
-                term = term / areas * wp.float64(3.0)
-        out_face_terms[f, 1 + local] = term
+@wp.func
+def carried_offset(p: wp.vec3, origin: wp.vec3, scale: wp.float32) -> wp.vec3d:
+    # ``(p - origin) * scale``, ``scale`` a power of two.
+    return wp.vec3d(
+        carried_scaled(carried_difference(p[0], origin[0]), scale),
+        carried_scaled(carried_difference(p[1], origin[1]), scale),
+        carried_scaled(carried_difference(p[2], origin[2]), scale),
+    )
 
 
-@wp.kernel
-def vtk_principal_curvatures(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    vertex_faces: wp.array[wp.int32],
-    vf_offsets: wp.array[wp.int32],
-    mates: wp.array[wp.int32],
-    face_terms: wp.array2d[wp.float64],
-    out_pd1: wp.array[wp.vec3],
-    out_pd2: wp.array[wp.vec3],
-    out_pv1: wp.array[wp.float32],
-    out_pv2: wp.array[wp.float32],
-) -> None:
-    # ``vtkCurvatures``' extreme curvatures, ``H +- sqrt(H^2 - K)`` (``H`` alone where that is
-    # negative), over its 1-ring ``K`` and ``H``, gathered per vertex over its face row:
-    # - ``K``: three times the angle defect over the summed incident face areas (no rim term);
-    # - ``H``: every edge shared by exactly two faces adds ``3 |e| theta / (A_f + A_g)`` to both
-    #   ends (``vtk_face_terms``), and a vertex takes half the mean over those edges. Each edge at
-    #   the vertex is met from both its faces; it is counted from the lower one, as VTK counts it.
-    # VTK forms no directions, so ``PD1`` and ``PD2`` are written zero here, sparing their fill.
-    v = wp.int32(wp.tid())
-    angle_sum = wp.float64(0.0)
-    area_sum = wp.float64(0.0)
-    mean_sum = wp.float64(0.0)
-    edge_count = wp.int32(0)
-    for slot in range(vf_offsets[v], vf_offsets[v + 1]):
-        f = vertex_faces[slot]
-        k = local_corner(faces, f, v)
-        p0, p1, p2 = face_vertices_vec3d(vertices, faces, f)
-        here = corner_at(p0, p1, p2, k)
-        after = corner_at(p0, p1, p2, k + 1)
-        before = corner_at(p0, p1, p2, k + 2)
-        angle_sum += unsigned_angle_d(after - here, before - here)
-        area_sum += face_terms[f, 0]
-        # The two edges at ``v`` in this face: ``k -> k + 1`` and ``k + 2 -> k``.
-        for side in range(2):
-            local = wp.where(side == 0, k, (k + 2) % 3)
-            mate = mates[3 * f + local]
-            if mate >= 0 and mate // 3 > f:
-                mean_sum += face_terms[f, 1 + local]
-                edge_count += 1
-    gaussian = wp.float64(0.0)
-    if area_sum > wp.float64(0.0):
-        gaussian = wp.float64(3.0) * (wp.float64(2.0) * wp.float64(wp.pi) - angle_sum) / area_sum
-    mean = wp.float64(0.0)
-    if edge_count > 0:
-        mean = wp.float64(0.5) * mean_sum / wp.float64(edge_count)
-    first, second = extreme_curvatures(mean, gaussian)
-    write_directionless_principal_curvature(v, first, second, out_pd1, out_pd2, out_pv1, out_pv2)
+@wp.func
+def carried_corner(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32, k: wp.int32
+) -> tuple[wp.float32, wp.vec3d, wp.vec3d, wp.vec3d]:
+    # Face ``f`` seen from its corner ``k``, in ``predicates``' carried form: a power of two its
+    # lengths are divided by (zero for a face that is a point), the edges to the next and to the
+    # previous corner, and their cross product.
+    here = vertices[faces[3 * f + k]]
+    ahead = vertices[faces[3 * f + (k + 1) % 3]]
+    behind = vertices[faces[3 * f + (k + 2) % 3]]
+    unit = power_of_two_below(wp.max(wp.max(wp.abs(ahead - here)), wp.max(wp.abs(behind - here))))
+    inverse = wp.where(unit > wp.float32(0.0), wp.float32(1.0) / unit, wp.float32(0.0))
+    to_next = carried_offset(ahead, here, inverse)
+    to_prev = carried_offset(behind, here, inverse)
+    cross = carried_cross(to_next, to_prev)
+    return unit, to_next, to_prev, cross
+
+
+@wp.func
+def carried_turn(
+    turn: wp.vec2d, turns: wp.int32, c: wp.float64, s: wp.float64
+) -> tuple[wp.vec2d, wp.int32]:
+    # The direction ``turn`` of a sum of angles, and its count of whole turns, turned on by the
+    # angle in ``[0, pi]`` of ``(c, s)``, of any length: the product of the two as complex numbers,
+    # kept near unit length, which a ring of factors would leave. A turn of at most ``pi`` completes
+    # one where it leads from the lower half plane to the upper.
+    x = carried_sum(carried_product(turn[0], c), carried_scaled(carried_product(turn[1], s), -1.0))
+    y = carried_sum(carried_product(turn[1], c), carried_product(turn[0], s))
+    shrink = wp.float32(1.0) / power_of_two_below(
+        wp.max(wp.abs(carried_high(x)), wp.abs(carried_high(y)))
+    )
+    lower = carried_high(turn[1]) < wp.float32(0.0) or (
+        carried_high(turn[1]) == wp.float32(0.0) and carried_high(turn[0]) < wp.float32(0.0)
+    )
+    upper = carried_high(y) > wp.float32(0.0) or (
+        carried_high(y) == wp.float32(0.0) and carried_high(x) > wp.float32(0.0)
+    )
+    return (
+        wp.vec2d(carried_scaled(x, shrink), carried_scaled(y, shrink)),
+        turns + wp.int32(lower and upper),
+    )
+
+
+@wp.func
+def turned_defect(turn: wp.vec2d, turns: wp.int32) -> wp.float64:
+    # A full turn less the angles ``carried_turn`` summed from ``(1, 0)``, as a ``float64``.
+    angle = product_sum_value(carried_angle(turn[1], turn[0]))
+    whole = turns + wp.where(angle < wp.float64(0.0), 1, 0)
+    return wp.float64(2.0) * wp.float64(wp.pi) * wp.float64(1 - whole) - angle
 
 
 # The cotangent (``2**26.5``) from which vcg's arccosine rounds an angle to exactly zero.
@@ -697,28 +649,11 @@ LEAST_PROJECTION = wp.float32(1e-11)
 def meyer_corner(
     vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32, k: wp.int32
 ) -> tuple[wp.float32, wp.vec3d, wp.vec3d, wp.vec3d, wp.float64, wp.vec3d, wp.bool]:
-    # Face ``f`` seen from its corner ``k``, every ``float64`` in ``predicates``' carried form: a
-    # power of two its lengths are divided by, the edges to the next and to the previous corner,
-    # their cross product and its length, the cotangents of the corner's own angle, the next one's
-    # and the previous one's, and whether the face is degenerate, an angle of zero as vcg rounds
-    # it. The cotangents are dot products over the shared double area, so no angle is formed; a
-    # face of no area reads degenerate, its cotangents zero (``meyer_rare_terms``).
-    here = vertices[faces[3 * f + k]]
-    ahead = vertices[faces[3 * f + (k + 1) % 3]]
-    behind = vertices[faces[3 * f + (k + 2) % 3]]
-    unit = power_of_two_below(wp.max(wp.max(wp.abs(ahead - here)), wp.max(wp.abs(behind - here))))
-    inverse = wp.where(unit > wp.float32(0.0), wp.float32(1.0) / unit, wp.float32(0.0))
-    to_next = wp.vec3d(
-        carried_scaled(carried_difference(ahead[0], here[0]), inverse),
-        carried_scaled(carried_difference(ahead[1], here[1]), inverse),
-        carried_scaled(carried_difference(ahead[2], here[2]), inverse),
-    )
-    to_prev = wp.vec3d(
-        carried_scaled(carried_difference(behind[0], here[0]), inverse),
-        carried_scaled(carried_difference(behind[1], here[1]), inverse),
-        carried_scaled(carried_difference(behind[2], here[2]), inverse),
-    )
-    cross = carried_cross(to_next, to_prev)
+    # ``carried_corner`` with the cross product's length, the cotangents of the corner's own angle,
+    # the next one's and the previous one's, and whether the face is degenerate, an angle of zero as
+    # vcg rounds it. The cotangents are dot products over the shared double area, so no angle is
+    # formed; a face of no area reads degenerate, its cotangents zero (``meyer_rare_terms``).
+    unit, to_next, to_prev, cross = carried_corner(vertices, faces, f, k)
     squared = carried_dot(cross, cross)
     double_area = wp.float64(0.0)
     cotangents = wp.vec3d()
@@ -853,7 +788,7 @@ def meyer_curvatures(
     # area alone. A vertex whose mixed area is at most ``DBL_EPSILON`` reads zero for both.
     #
     # The angles are not formed one by one: ``cot a + i`` is the corner's turn as a complex number,
-    # the ring's product has the sum for its argument, and a ``float32`` sum counts the whole turns.
+    # the ring's product has the sum for its argument (``carried_turn``).
     # Nor is the mesh paired: a rim edge of ``v`` leaves its neighbours' signed hashes unbalanced
     # (a chance balance is one in ``2**64``), and only then are the halfedges looked up.
     #
@@ -863,9 +798,8 @@ def meyer_curvatures(
     area = wp.float64(0.0)
     laplacian = wp.vec3d()
     normal = wp.vec3d()
-    turn_x = carried(wp.float64(1.0))
-    turn_y = wp.float64(0.0)
-    angles = wp.float32(0.0)
+    turn = wp.vec2d(carried(wp.float64(1.0)), wp.float64(0.0))
+    turns = wp.int32(0)
     balance = wp.uint64(0)
     flat = wp.bool(False)
     for slot in range(vf_offsets[v], vf_offsets[v + 1]):
@@ -903,19 +837,8 @@ def meyer_curvatures(
             laplacian = carried_add(
                 laplacian, carried_combination(to_prev, after, to_next, before), -ratio
             )
-            x = carried_sum(carried_product(turn_x, here), carried_scaled(turn_y, -1.0))
-            y = carried_sum(carried_product(turn_y, here), turn_x)
-            # Only the direction is read: kept near unit length, which ``n`` cotangents would leave.
-            shrink = wp.float32(1.0) / power_of_two_below(
-                wp.max(wp.abs(carried_high(x)), wp.abs(carried_high(y)))
-            )
-            turn_x = carried_scaled(x, shrink)
-            turn_y = carried_scaled(y, shrink)
-            angles += wp.atan2(wp.float32(1.0), carried_high(here))
-    full = wp.float64(2.0) * wp.float64(wp.pi)
-    angle = wp.atan2(product_sum_value(turn_y), product_sum_value(turn_x))
-    turns = wp.round((angles - wp.float32(angle)) / (wp.float32(2.0) * wp.pi))
-    gaussian = full * wp.float64(wp.float32(1.0) - turns) - angle
+            turn, turns = carried_turn(turn, turns, here, carried(wp.float64(1.0)))
+    gaussian = turned_defect(turn, turns)
     mean = wp.float64(0.0)
     length = wp.float64(unit)
     mixed = length * length * product_sum_value(area) * wp.float64(0.125)
@@ -978,6 +901,189 @@ def meyer_principal_curvatures(
     # and zero directions (Meyer et al. form none).
     v = wp.int32(wp.tid())
     mean, gaussian = meyer_curvatures(vertices, faces, vertex_faces, vf_offsets, v)
+    first, second = extreme_curvatures(mean, gaussian)
+    write_directionless_principal_curvature(v, first, second, out_pd1, out_pd2, out_pv1, out_pv2)
+
+
+# The faces of a ring an edge's other face is looked for among without a second walk of the mesh.
+RING_FACES = 8
+RingRow = wp.types.vector(length=RING_FACES, dtype=wp.int32)
+
+
+@wp.func
+def ring_edge_partner(
+    faces: wp.array[wp.int32],
+    vertex_faces: wp.array[wp.int32],
+    vf_offsets: wp.array[wp.int32],
+    ring: RingRow,
+    ring_next: RingRow,
+    ring_prev: RingRow,
+    v: wp.int32,
+    slot: wp.int32,
+    side: wp.int32,
+) -> tuple[wp.bool, wp.int32, wp.int32, wp.bool]:
+    # Whether an edge of vertex ``v`` is shared by exactly two halfedges, and of the other one the
+    # face (``-1`` where both are one face's), its corner off the edge, and whether it leaves ``v``.
+    # The edge is the halfedge leaving ``v`` in the face at ``slot`` of its row (``side`` 0) or the
+    # one entering it (1). Every face on the edge is in ``v``'s row, so a row of up to
+    # ``RING_FACES`` answers from its ids alone (``ring``, and the corners after and before ``v``);
+    # a longer one asks ``vertex_face_halfedge_mate``, which walks the shorter end's.
+    start = vf_offsets[v]
+    f = vertex_faces[slot]
+    k = local_corner(faces, f, v)
+    h = 3 * f + wp.where(side == 0, k, (k + 2) % 3)
+    partner = wp.int32(-1)
+    corner = wp.int32(-1)
+    leaves = wp.bool(False)
+    if vf_offsets[v + 1] - start > RING_FACES:
+        mate = vertex_face_halfedge_mate(faces, vertex_faces, vf_offsets, h)
+        if mate >= 0:
+            partner = mate // 3
+            corner = faces[halfedge_prev(mate)]
+            leaves = faces[mate] == v
+        return mate >= 0, partner, corner, leaves
+    other = faces[3 * f + wp.where(side == 0, (k + 1) % 3, (k + 2) % 3)]
+    count = wp.int32(0)
+    for s in range(RING_FACES):
+        ahead = ring_next[s] == other
+        behind = ring_prev[s] == other
+        count += wp.int32(ahead) + wp.int32(behind)
+        if (ahead or behind) and start + s != slot:
+            partner = ring[s]
+            corner = wp.where(ahead, ring_prev[s], ring_next[s])
+            leaves = ahead
+    return count == 2, partner, corner, leaves
+
+
+@wp.func
+def carried_bend(
+    own: wp.vec3d, offset: wp.vec3d, cross: wp.vec3d, other: wp.vec3d, length: wp.float64
+) -> wp.float64:
+    # The bending angle at an edge shared by two faces with normals ``cross`` and ``other``, neither
+    # zero: ``atan2((n_f x n_g) . e, n_f . n_g)``, ``e`` the edge's unit direction as the first face
+    # walks it, positive where the surface bends away from the normals (a convex edge of an
+    # outward-wound solid). With ``own`` that face's corner off the edge the triple product is
+    # ``-length own . other``, whichever way the edge points, and nothing need be normalized. The
+    # rule of VTK's mean curvature and of the normal-cycle tensor alike.
+    #
+    # Where the other face's corner ``offset`` is ``own``, two faces back to back, the product is
+    # zero and the angle ``pi``, as plain ``float64`` has it: its rounding here would pick the sign.
+    s = wp.float64(0.0)
+    if not (own == offset):
+        s = carried_scaled(carried_product(length, carried_dot(own, other)), -1.0)
+    c = carried_dot(cross, other)
+    if carried_high(s) == wp.float32(0.0) and carried_high(c) == wp.float32(0.0):
+        return wp.float64(0.0)
+    return carried_angle(s, c)
+
+
+@wp.func
+def carried_length(a: wp.vec3d) -> wp.float64:
+    # ``|a|``; zero where its square is.
+    squared = carried_dot(a, a)
+    if carried_high(squared) > wp.float32(0.0):
+        return carried_product(squared, carried_reciprocal_root(squared))
+    return wp.float64(0.0)
+
+
+@wp.kernel
+def vtk_principal_curvatures(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    vertex_faces: wp.array[wp.int32],
+    vf_offsets: wp.array[wp.int32],
+    out_pd1: wp.array[wp.vec3],
+    out_pd2: wp.array[wp.vec3],
+    out_pv1: wp.array[wp.float32],
+    out_pv2: wp.array[wp.float32],
+) -> None:
+    # ``vtkCurvatures``' extreme curvatures, ``H +- sqrt(H^2 - K)`` (``H`` alone where that is
+    # negative), over its 1-ring ``K`` and ``H``, gathered per vertex over its face row:
+    # - ``K``: three times the angle defect over the summed incident face areas (no rim term), an
+    #   angle at an edge with no length one radian (``vtkMath::AngleBetweenVectors``);
+    # - ``H``: every edge shared by exactly two faces adds ``3 |e| theta / (A_f + A_g)`` to both
+    #   ends, ``theta`` its ``carried_bend``, and a vertex takes half the mean over those edges.
+    #   VTK walks an edge as its lower face does, which two faces wound alike agree on.
+    # VTK forms no directions, so ``PD1`` and ``PD2`` are written zero here, sparing their fill.
+    #
+    # Formed as ``meyer_curvatures`` forms its own, in carried numbers and with no table a face and
+    # no pairing of the mesh. Lengths are in units of the first face's (``unit``).
+    v = wp.int32(wp.tid())
+    start = vf_offsets[v]
+    end = vf_offsets[v + 1]
+    ring = RingRow()
+    ring_next = RingRow()
+    ring_prev = RingRow()
+    # Zero where every neighbour is left for as often as it is come from: each edge of two faces
+    # then leaves ``v`` in one of them, and only those halfedges are looked at. Elsewhere (a rim,
+    # faces wound against each other, a row too long to tell) so are the entering ones, for an edge
+    # entering ``v`` in both.
+    balance = wp.uint64(wp.where(end - start > RING_FACES, 1, 0))
+    if end > start:
+        for s in range(RING_FACES):
+            face = vertex_faces[wp.min(start + s, end - 1)]
+            corner = local_corner(faces, face, v)
+            ring[s] = face
+            ring_next[s] = wp.where(start + s < end, faces[3 * face + (corner + 1) % 3], -1)
+            ring_prev[s] = wp.where(start + s < end, faces[3 * face + (corner + 2) % 3], -1)
+            balance += splitmix64_finalize(wp.uint64(ring_next[s] + 1))
+            balance -= splitmix64_finalize(wp.uint64(ring_prev[s] + 1))
+    unit = wp.float32(0.0)
+    turn = wp.vec2d(carried(wp.float64(1.0)), wp.float64(0.0))
+    turns = wp.int32(0)
+    unknown = wp.int32(0)
+    area = wp.float64(0.0)
+    bend = wp.float64(0.0)
+    edges = wp.int32(0)
+    for slot in range(start, end):
+        f = vertex_faces[slot]
+        k = local_corner(faces, f, v)
+        face_unit, to_next, to_prev, cross = carried_corner(vertices, faces, f, k)
+        if unit == wp.float32(0.0):
+            unit = face_unit
+        ratio = wp.where(unit > wp.float32(0.0), face_unit / unit, wp.float32(0.0))
+        double_area = carried_length(cross)
+        area = carried_sum(area, carried_scaled(double_area, ratio * ratio))
+        squares = wp.vec2d(carried_dot(to_next, to_next), carried_dot(to_prev, to_prev))
+        if wp.min(carried_high(squares[0]), carried_high(squares[1])) > wp.float32(0.0):
+            turn, turns = carried_turn(turn, turns, carried_dot(to_next, to_prev), double_area)
+        else:
+            unknown += 1
+        for side in range(wp.where(balance == wp.uint64(0), 1, 2)):
+            paired, partner, corner, leaves = ring_edge_partner(
+                faces, vertex_faces, vf_offsets, ring, ring_next, ring_prev, v, slot, side
+            )
+            if not paired or partner < 0 or partner == f:
+                continue
+            # Met again from the other face where both leave ``v`` or both enter it.
+            if leaves == (side == 0) and partner < f:
+                continue
+            if side == 1 and leaves:
+                continue
+            edges += 1
+            if carried_high(double_area) == wp.float32(0.0):
+                continue
+            edge = wp.where(side == 0, to_next, to_prev)
+            own = wp.where(side == 0, to_prev, to_next)
+            offset = carried_offset(vertices[corner], vertices[v], wp.float32(1.0) / face_unit)
+            other = carried_cross(wp.where(leaves, edge, offset), wp.where(leaves, offset, edge))
+            other_area = carried_length(other)
+            if carried_high(other_area) > wp.float32(0.0):
+                square = wp.where(side == 0, squares[0], squares[1])
+                length = carried_product(square, carried_reciprocal_root(square))
+                term = carried_quotient(
+                    carried_product(length, carried_bend(own, offset, cross, other, length)),
+                    carried_sum(double_area, other_area),
+                )
+                bend = carried_sum(bend, carried_scaled(term, unit / face_unit))
+    gaussian = wp.float64(0.0)
+    mean = wp.float64(0.0)
+    if carried_high(area) > wp.float32(0.0):
+        length = wp.float64(unit)
+        defect = turned_defect(turn, turns) - wp.float64(unknown)
+        gaussian = wp.float64(6.0) * defect / (length * length * product_sum_value(area))
+        if edges > 0:
+            mean = wp.float64(3.0) * product_sum_value(bend) / (length * wp.float64(edges))
     first, second = extreme_curvatures(mean, gaussian)
     write_directionless_principal_curvature(v, first, second, out_pd1, out_pd2, out_pv1, out_pv2)
 
@@ -1089,36 +1195,11 @@ def taubin_principal_curvatures(
 
 
 @wp.kernel
-def normal_cycle_face_terms(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], out_face_terms: wp.array2d[wp.float64]
-) -> None:
-    # Face ``f``'s unit normal (columns 0-2, ``wp.normalize``) and area (column 3), which
-    # the normal-cycle walk read at each of the face's corners and, for the normal, again at each
-    # of its halfedges' mates. Bit-identical to forming them in the walk.
-    f = wp.int32(wp.tid())
-    p0, p1, p2 = face_vertices_vec3d(vertices, faces, f)
-    cross = wp.cross(p1 - p0, p2 - p0)
-    normal = wp.normalize(cross)
-    out_face_terms[f, 0] = normal[0]
-    out_face_terms[f, 1] = normal[1]
-    out_face_terms[f, 2] = normal[2]
-    out_face_terms[f, 3] = wp.float64(0.5) * wp.length(cross)
-
-
-@wp.func
-def face_unit_normal_row(face_terms: wp.array2d[wp.float64], f: wp.int32) -> wp.vec3d:
-    # Face ``f``'s unit normal, read off its ``normal_cycle_face_terms`` row.
-    return wp.vec3d(face_terms[f, 0], face_terms[f, 1], face_terms[f, 2])
-
-
-@wp.kernel
 def normal_cycle_principal_curvatures(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     vertex_faces: wp.array[wp.int32],
     vf_offsets: wp.array[wp.int32],
-    mates: wp.array[wp.int32],
-    face_terms: wp.array2d[wp.float64],
     vertex_normals: wp.array[wp.vec3],
     gather_normals: wp.int32,
     out_pd1: wp.array[wp.vec3],
@@ -1128,10 +1209,9 @@ def normal_cycle_principal_curvatures(
 ) -> None:
     # ``principal_curvature(method="normal_cycles")``: Cohen-Steiner and Morvan's tensor over the
     # vertex's barycentric cell, ``T = sum_e beta_e |e| e e^T / (2 A)``, gathered per vertex over
-    # its face row in ``float64``. Each interior edge at ``v`` is the halfedge leaving ``v`` in
-    # exactly one face, so it is met once; ``beta_e`` is its signed dihedral
-    # (``signed_dihedral_d``, over ``normal_cycle_face_terms``' normals), half of it lies in the
-    # cell, and ``A`` is a third of the ring's area.
+    # its face row in carried numbers, as ``vtk_principal_curvatures`` is. Each interior edge at
+    # ``v`` is the halfedge leaving ``v`` in exactly one face, so it is met once; ``beta_e`` is its
+    # ``carried_bend``, half of it lies in the cell, and ``A`` is a third of the ring's area.
     # A rim edge bends nothing and adds nothing. vcg's ``PrincipalDirectionsNormalCycle`` sums the
     # same ``beta_e |e| e e^T`` (its ``beta_e`` an arcsine, equal below a right-angle fold) and
     # divides by nothing. Of ``T``'s three eigenvectors the one nearest the vertex normal is the
@@ -1139,30 +1219,72 @@ def normal_cycle_principal_curvatures(
     # curvature *across* its eigenvector (a cylinder's ridge edges run along the axis), so ``PD1``
     # is the smaller eigenvalue's eigenvector.
     v = wp.int32(wp.tid())
-    tensor = wp.mat33d()
-    ring_area = wp.float64(0.0)
+    start = vf_offsets[v]
+    end = vf_offsets[v + 1]
+    ring = RingRow()
+    ring_next = RingRow()
+    ring_prev = RingRow()
+    if end > start:
+        for s in range(RING_FACES):
+            face = vertex_faces[wp.min(start + s, end - 1)]
+            corner = local_corner(faces, face, v)
+            ring[s] = face
+            ring_next[s] = wp.where(start + s < end, faces[3 * face + (corner + 1) % 3], -1)
+            ring_prev[s] = wp.where(start + s < end, faces[3 * face + (corner + 2) % 3], -1)
+    unit = wp.float32(0.0)
+    diagonal = wp.vec3d()
+    mixed = wp.vec3d()
+    area = wp.float64(0.0)
     edges = wp.int32(0)
-    for slot in range(vf_offsets[v], vf_offsets[v + 1]):
+    for slot in range(start, end):
         f = vertex_faces[slot]
         k = local_corner(faces, f, v)
-        ring_area += face_terms[f, 3]
-        mate = mates[3 * f + k]
-        if mate >= 0:
-            direction = wp.vec3d(vertices[faces[3 * f + (k + 1) % 3]]) - wp.vec3d(vertices[v])
-            length = wp.length(direction)
-            if length > wp.float64(0.0):
-                beta = signed_dihedral_of_normals(
-                    face_unit_normal_row(face_terms, f),
-                    face_unit_normal_row(face_terms, mate // 3),
-                    direction,
-                )
-                unit = direction / length
-                tensor += (beta * length) * wp.outer(unit, unit)
-                edges += 1
-    if edges == 0 or ring_area <= wp.float64(0.0):
+        face_unit, edge, own, cross = carried_corner(vertices, faces, f, k)
+        if unit == wp.float32(0.0):
+            unit = face_unit
+        ratio = wp.where(unit > wp.float32(0.0), face_unit / unit, wp.float32(0.0))
+        double_area = carried_length(cross)
+        area = carried_sum(area, carried_scaled(double_area, ratio * ratio))
+        paired, partner, corner, leaves = ring_edge_partner(
+            faces, vertex_faces, vf_offsets, ring, ring_next, ring_prev, v, slot, 0
+        )
+        length = carried_length(edge)
+        if not paired or carried_high(length) == wp.float32(0.0):
+            continue
+        edges += 1
+        if partner < 0 or carried_high(double_area) == wp.float32(0.0):
+            continue
+        offset = carried_offset(vertices[corner], vertices[v], wp.float32(1.0) / face_unit)
+        other = carried_cross(wp.where(leaves, edge, offset), wp.where(leaves, offset, edge))
+        weight = carried_scaled(
+            carried_quotient(carried_bend(own, offset, cross, other, length), length), ratio
+        )
+        along = wp.vec3d(
+            carried_product(weight, edge[0]),
+            carried_product(weight, edge[1]),
+            carried_product(weight, edge[2]),
+        )
+        diagonal = wp.vec3d(
+            add_carried_product(diagonal[0], along[0], edge[0]),
+            add_carried_product(diagonal[1], along[1], edge[1]),
+            add_carried_product(diagonal[2], along[2], edge[2]),
+        )
+        mixed = wp.vec3d(
+            add_carried_product(mixed[0], along[1], edge[2]),
+            add_carried_product(mixed[1], along[2], edge[0]),
+            add_carried_product(mixed[2], along[0], edge[1]),
+        )
+    if edges == 0 or carried_high(area) <= wp.float32(0.0):
         write_no_principal_curvature(v, out_pd1, out_pd2, out_pv1, out_pv2)
         return
-    tensor = tensor * (wp.float64(1.5) / ring_area)
+    scale = wp.float64(3.0) / (wp.float64(unit) * product_sum_value(area))
+    xx = product_sum_value(diagonal[0])
+    yy = product_sum_value(diagonal[1])
+    zz = product_sum_value(diagonal[2])
+    yz = product_sum_value(mixed[0])
+    zx = product_sum_value(mixed[1])
+    xy = product_sum_value(mixed[2])
+    tensor = scale * wp.mat33d(xx, xy, zx, xy, yy, yz, zx, yz, zz)
     vectors, values = symmetric_eigen(tensor)
     vertex_normal = ring_angle_weighted_normal(
         vertices, faces, vertex_faces, vf_offsets, vertex_normals, gather_normals, v

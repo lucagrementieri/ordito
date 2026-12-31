@@ -167,7 +167,7 @@ def test_principal_curvature_pyvista(bench_case: BenchCase) -> None:
     """
     VTK's 1-ring extreme curvatures: ``principal_curvature(method="pyvista")``, no fit.
 
-    One thread per vertex over its face row and the halfedge mates; VTK's ``vtkCurvatures`` runs
+    One thread per vertex over its face row; VTK's ``vtkCurvatures`` runs
     its Gaussian and mean passes for each of ``"maximum"`` and ``"minimum"``, so its row times one.
     """
     n_vertices = bench_case.n_vertices

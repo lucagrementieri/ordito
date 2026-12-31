@@ -1,5 +1,6 @@
 """Regression tests for ``ordito.curvature`` against ``trimesh.curvature`` (CPU reference)."""
 
+import math
 import subprocess
 import sys
 from fractions import Fraction
@@ -244,6 +245,50 @@ def test_principal_curvature_pyvista_method_matches_pyvista(
     assert np.allclose(pv2_wp.numpy(), minimum_pv, rtol=1e-5, atol=1e-5 * scale)
     assert not pd1_wp.numpy().any()
     assert not pd2_wp.numpy().any()
+
+
+def test_principal_curvature_pyvista_method_on_faces_wound_at_random(
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
+) -> None:
+    """
+    Class A: ``method="pyvista"`` is VTK's whatever the winding, and past two faces on an edge.
+
+    A third of the faces turned over leaves edges that both their faces leave a vertex along, or
+    both enter it along, whose dihedral takes the lower face's side; faces repeated put edges past
+    two faces, which bend nothing; vertices of up to 12 faces take both ways of finding an edge's
+    other face; and two faces back to back fold by exactly ``pi``, not ``-pi``. (VTK answers
+    ``-pi`` there for an edge its lower face walks with every component negative, a negative zero:
+    the pair here has no such edge.) Measured: 6e-08 of the field's largest magnitude. Each
+    mutation fails it: looking only at the halfedges leaving a vertex, taking the higher face's
+    side, and dropping the back-to-back case.
+    """
+    mesh_tm, mesh_wp = sphere_irregular
+    rng = np.random.default_rng(11)
+    faces_np = np.array(mesh_tm.faces)
+    turned = rng.random(len(faces_np)) < 1.0 / 3.0
+    faces_np[turned] = faces_np[turned, ::-1]
+    first = len(mesh_tm.vertices)
+    faces_np = np.vstack([faces_np, faces_np[:20], [[first, first + 1, first + 2]]])
+    faces_np = np.vstack([faces_np, faces_np[-1:, ::-1]])
+    pair_np = [[0.1, 0.2, 0.7], [0.9, 0.3, 0.1], [0.4, 0.8, 0.5]]
+    vertices_np = np.vstack([mesh_tm.vertices, pair_np]).astype(np.float32)
+    mixed_tm = tm.Trimesh(vertices_np, faces_np, process=False)
+    mesh_pv = trimesh_to_pyvista(mixed_tm)
+    maximum_pv = np.asarray(mesh_pv.curvature("maximum"))
+    minimum_pv = np.asarray(mesh_pv.curvature("minimum"))
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, mesh_wp.device)
+    _, _, pv1_wp, pv2_wp = od.curvature.principal_curvature(vertices_wp, faces_wp, method="pyvista")
+
+    edges_np = np.sort(faces_np[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    counts_np = np.unique(edges_np, axis=0, return_counts=True)[1]
+    assert (counts_np == 2).any()
+    assert (counts_np > 2).any()
+    assert np.bincount(faces_np.ravel()).max() > 8
+    scale = float(np.abs(maximum_pv).max())
+    assert np.allclose(pv1_wp.numpy(), maximum_pv, rtol=1e-5, atol=1e-6 * scale)
+    assert np.allclose(pv2_wp.numpy(), minimum_pv, rtol=1e-5, atol=1e-6 * scale)
+    assert maximum_pv[first:].min() > 1.0
+    assert np.allclose(pv1_wp.numpy()[first:], maximum_pv[first:], rtol=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -668,6 +713,10 @@ def _carried_operations(
     out_values[i, 1] = value(total)  # pyright: ignore[reportIndexIssue]
     out_values[i, 2] = value(product)  # pyright: ignore[reportIndexIssue]
     out_values[i, 3] = value(root)  # pyright: ignore[reportIndexIssue]
+    quotient = kernel_predicates.carried_quotient(x, y)
+    angle = kernel_predicates.carried_angle(x, y)
+    out_values[i, 4] = value(quotient)  # pyright: ignore[reportIndexIssue]
+    out_values[i, 5] = value(angle)  # pyright: ignore[reportIndexIssue]
 
 
 def test_carried_arithmetic_is_far_below_float32(device: str) -> None:
@@ -675,15 +724,16 @@ def test_carried_arithmetic_is_far_below_float32(device: str) -> None:
     Not a library comparison: ``predicates``' carried operations against exact rational ones.
 
     ``vertex_curvatures`` forms its faces' terms with them, in pairs of ``float32`` on CUDA. A
-    difference is exact; a sum, a product and a reciprocal root stay within ``2**-43`` of the
-    operands' size (``2**-45`` measured), where ``float32`` is ``2**-24``.
+    difference is exact; a sum, a product, a quotient and a reciprocal root stay within ``2**-43``
+    of the operands' size (``2**-45`` measured), where ``float32`` is ``2**-24``. An arctangent, of
+    any quadrant and slope, is within ``2**-41`` of itself of ``math.atan2`` (``2**-42``).
     """
     rng = np.random.default_rng(5)
     n = 500
     shifts_np = rng.normal(size=(2, n, 1)) * 10.0 ** rng.uniform(-3.0, 3.0, size=(2, n, 1))
     pairs_np = (rng.normal(size=(2, n, 2)) + shifts_np).astype(np.float32)
     operands_np = pairs_np.transpose(1, 0, 2).reshape(n, 4)
-    values_wp = odt.empty_2d((n, 4), wp.float64, device=device)
+    values_wp = odt.empty_2d((n, 6), wp.float64, device=device)
     wp.launch(
         _carried_operations,
         dim=n,
@@ -694,11 +744,14 @@ def test_carried_arithmetic_is_far_below_float32(device: str) -> None:
     bound = Fraction(1, 2**43)
     for (a0, a1, b0, b1), row in zip(operands_np.tolist(), values_wp.numpy().tolist(), strict=True):
         x, y = Fraction(a0) - Fraction(a1), Fraction(b0) - Fraction(b1)
-        difference, total, product, root = map(Fraction, row)
+        difference, total, product, root, quotient = map(Fraction, row[:5])
         assert abs(difference - x) <= abs(x) * Fraction(1, 2**47)
         assert abs(product - x * y) <= abs(x * y) * bound
         assert abs(total - (x * y + x * x)) <= (abs(x * y) + x * x) * bound
         assert abs(root * abs(x) - 1) <= bound
+        assert abs(quotient * y - x) <= abs(x) * bound
+        angle = math.atan2(x, y)
+        assert abs(row[5] - angle) <= abs(angle) * 2.0**-41
 
 
 @pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular"])

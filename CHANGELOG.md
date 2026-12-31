@@ -22,6 +22,12 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `curvature.principal_curvature` takes 0.2 to 0.6 times the time it did on the GPU with
+  `method="pyvista"`, in less than half the memory, and 0.36 to 0.73 times with
+  `method="normal_cycles"`; `method="meyer"` and `curvature.vertex_curvatures` take 0.8 times on the
+  CPU, where `method="pyvista"` is 1.05 to 1.25 times slower. The answers agree to rounding, but for
+  two faces back to back on one edge: they now always fold by `pi`, where rounding picked its sign,
+  and thin triangles' angles no longer lose digits to an arccosine.
 - `smoothing.relax_approx(fit="quadric")` takes 0.7 to 0.8 times the time it did on the GPU, and
   `method="meshlib"` with the plane 0.91 times from 36 000 vertices. The default method's fits are now
   formed as exactly as `method="meshlib"`'s: its answers on the GPU move by up to 2e-6 of the mesh's
