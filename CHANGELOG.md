@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `clustering.dbscan` and `points.cluster_outlier_mask` are faster on clouds of more than about a hundred
+  thousand points on the GPU, most of all where many points share a ball. The labels are the same.
 - `repair.make_normals_outward`, `validation.is_orientable` and `face_flip_mask`, and the component labels
   of `graph` and `adjacency`, are faster on meshes and graphs of a million items or more on the GPU, regular
   grids most of all. The answers are the same.

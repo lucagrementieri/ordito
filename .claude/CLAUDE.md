@@ -1203,6 +1203,10 @@ the helper or site named before building anything similar.
   compressed before the hook by a climb that stores its progress at each step
   (`connected_components.ecl_compress`, `ecl_compress_parity`; orientation 0.45-0.66x, labels
   0.4-0.84x). A new forest takes a pre-hook and this pass.
+- **In a lockstep loop over shared items, what each item needs from global memory is loaded for all of
+  them first, a lane an item**, and the lanes' few hits are marked and then acted on together: chased
+  where it was met, one lane's pointer held the warp (`kernels/clustering.ball_graph_hook_together`'s
+  roots, 0.75x; with links along the curve in place of an identity forest 0.6x).
 - **Rasterization:** one `atomic_min` owner pass per face (sliced over lanes on CUDA), then one thread per pixel; the kernels build unfused.
 - **CPU on Warp 1.19:** SLP vectorization took CPU rows to a 0.88 geomean; a module-wide flag to undo its few losses (MLS curvature) was declined.
 

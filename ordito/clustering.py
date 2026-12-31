@@ -47,13 +47,13 @@ import warp as wp
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    ball_graph_forest,
     ball_grid_cell_width,
     read_scalar,
     require_same_device,
     run_device_loop,
     warp_ball_order,
 )
-from ordito.array import arange
 from ordito.config import is_deterministic
 from ordito.kernels import array as kernel_array
 from ordito.kernels import clustering as kernel_clustering
@@ -745,22 +745,9 @@ def dbscan(
             )
     # The core points' radius graph hooked in the walk that finds it, as
     # ``points.cluster_outlier_mask`` does over every point.
-    parents = arange(n, device=device)
-    if order is not None:
-        _launch.launch(
-            kernel_clustering.BALL_GRAPH_HOOK_TOGETHER[rows.dtype],
-            dim=_launch.whole_blocks(n, block),
-            inputs=[*walk, core, order, parents],
-            device=device,
-            block_dim=block,
-        )
-    else:
-        _launch.launch(
-            kernel_clustering.BALL_GRAPH_HOOK[rows.dtype],
-            dim=n,
-            inputs=[*walk, core, parents],
-            device=device,
-        )
+    parents = ball_graph_forest(
+        rows, positions, accelerator.id, grid_radius, radius, exact_rows, core, order
+    )
     roots = _launch.empty(n, dtype=wp.int32, device=device)
     ranks = _launch.empty(n, dtype=wp.int32, device=device)
     _launch.launch(

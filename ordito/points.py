@@ -80,6 +80,7 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _common, _launch
 from ordito._common import (
+    ball_graph_forest,
     ball_grid_cell_width,
     read_array,
     read_scalar,
@@ -93,7 +94,6 @@ from ordito._common import (
 from ordito.config import is_deterministic
 from ordito.constants import TILE_1D, TOLERANCE_ZERO
 from ordito.kernels import array as kernel_array
-from ordito.kernels import clustering as kernel_clustering
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels import points as kernel_points
@@ -2348,24 +2348,9 @@ def cluster_outlier_mask(
     # 1.13-1.20x on ``dragon`` and ``lucy`` in scan order, 1.5x scrambled, and 1.15-1.44x on clumps
     # of 20 k points in one ball and 200 k with ~1 000 neighbours each (2026-11-10, CUDA). The
     # hook's row carry already takes a hub's edges at its root.
-    parents = od.array.arange(n, device=device)
     rows = odt.as_array2d(points.view(wp.float32), wp.float32)
     order = warp_ball_order(points)
-    if order is not None:
-        _launch.launch(
-            kernel_clustering.BALL_GRAPH_HOOK_TOGETHER[wp.float32],
-            dim=_launch.whole_blocks(n, kernel_neighbors.WARP_BALL_BLOCK_DIM),
-            inputs=[rows, points, accelerator.id, radius, radius, 0, None, order, parents],
-            device=device,
-            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
-        )
-    else:
-        _launch.launch(
-            kernel_clustering.BALL_GRAPH_HOOK[wp.float32],
-            dim=n,
-            inputs=[rows, points, accelerator.id, radius, radius, 0, None, parents],
-            device=device,
-        )
+    parents = ball_graph_forest(rows, points, accelerator.id, radius, radius, 0, None, order)
     labels = _launch.empty(n, dtype=wp.int32, device=device)
     sizes = _launch.zeros(n, dtype=wp.int32, device=device)
     _launch.launch(

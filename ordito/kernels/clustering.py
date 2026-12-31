@@ -43,9 +43,11 @@ from ordito.kernels.array import (
     binary_search_index,
     binary_search_index_left,
     declare_block_dims,
+    popcount32,
 )
 from ordito.kernels.neighbors import (
     WARP_BALL_BLOCK_DIM,
+    WARP_BALL_POINTS,
     in_ball,
     shared_ball_point,
     warp_ball_box,
@@ -1923,6 +1925,64 @@ def ball_graph_hook(
         hook_ball(rows, positions, i, grid_id, grid_radius, radius, exact_rows, core, parents)
 
 
+# The points on each side of a point along the curve that ``curve_ball_links`` tries.
+_CURVE_LINKS = 8
+
+
+@wp.kernel
+def curve_ball_links(
+    rows: wp.array2d[wp.Float],
+    positions: wp.array[wp.vec3],
+    grid_radius: wp.float32,
+    radius: wp.Float,
+    exact_rows: wp.int32,
+    core: wp.array[wp.bool],
+    order: wp.array[wp.int32],
+    out_parents: wp.array[wp.int32],
+) -> None:
+    # The forest ``ball_graph_hook_together`` starts from, in place of an identity one: each point
+    # under the smallest of its neighbours within a few places along the curve ``order`` follows,
+    # every link an edge that walk would hook. No grid is read. The walk 7.8 -> 6.2 ms on ``lucy``
+    # for 0.35 more than the identity, 0.41 -> 0.34 on ``dragon``. Par with it: 12 and 16 places, a
+    # warp solving the components of its 32 points. Declined, hooking those edges and compressing
+    # before the walk: 1.05-1.1x.
+    k = wp.int32(wp.tid())
+    i = order[k]
+    parent = i
+    if is_core(core, i):
+        q = positions[i]
+        for step in range(1, _CURVE_LINKS + 1):
+            for side in range(2):
+                at = k + wp.where(side == 0, step, -step)
+                if at >= 0 and at < order.shape[0]:
+                    j = order[at]
+                    if (
+                        j < parent
+                        and ball_neighbor(
+                            rows, positions[j] - q, i, j, grid_radius, radius, exact_rows
+                        )
+                        and is_core(core, j)
+                    ):
+                        parent = j
+    out_parents[i] = parent
+
+
+# The root of each point in the shared buffer of ``neighbors.warp_ball_fill``: written with ``op``
+# 0, read otherwise. CUDA only.
+@wp.func_native(f"""
+#if defined(__CUDA_ARCH__)
+__shared__ int roots[{WARP_BALL_POINTS}];
+if (op == 0) {{
+    roots[at] = root;
+    return root;
+}}
+return roots[at];
+#endif
+return -1;
+""")
+def shared_ball_root(op: wp.int32, at: wp.int32, root: wp.int32) -> wp.int32: ...
+
+
 @wp.kernel(enable_backward=False, module="unique")
 def ball_graph_hook_together(
     rows: wp.array2d[wp.Float],
@@ -1938,7 +1998,12 @@ def ball_graph_hook_together(
     # ``ball_graph_hook``, the balls of a warp's points together (``neighbors.warp_ball_box``): the
     # same edges, and so the same roots. Launch, a walk a point -> together, at 1.5 / 3 point
     # spacings: ``lucy`` 14.9 -> 9.5 and 18.9 -> 11.3 ms, ``dragon`` 0.55 -> 0.39 and 0.72 -> 0.49,
-    # a 1 M uniform cube 1.35 -> 0.72 and 5.9 -> 1.5.
+    # a 1 M uniform cube 1.35 -> 0.72 and 5.9 -> 1.5, before the next paragraph's.
+    #
+    # The warp finds the root of every point it holds at once, a lane a point, and a lane then
+    # marks the points it is joined to under another root than its own, a bit each, and hooks its
+    # marks one after another, all lanes at their next one together. Hooked where it was met, a
+    # point sent the whole warp to wait on one lane's walk to its root (``lucy`` 10.4 -> 7.8 ms).
     lane, asks, i = warp_ball_item(wp.int32(wp.tid()), positions.shape[0], order)
     q = positions[i]
     asks = asks and is_core(core, i)
@@ -1949,12 +2014,35 @@ def ball_graph_hook_together(
         head = wp.int32(0)
         while base < box.cells:
             held, base, head = warp_ball_fill(lane, grid_id, positions, box, base, head)
-            for t in range(held):
-                p, j = shared_ball_point(t)
-                if asks:
-                    rep = hook_ball_neighbor(
-                        rows, p - q, i, j, grid_radius, radius, exact_rows, core, parents, rep
-                    )
+            for word in range(WARP_BALL_POINTS // 32):
+                at = 32 * word + lane
+                if at < held:
+                    _p, j = shared_ball_point(at)
+                    root = wp.int32(-1)
+                    if is_core(core, j):
+                        root = find_representative(parents, j)
+                    shared_ball_root(0, at, root)
+            sync_block()
+            for word in range(WARP_BALL_POINTS // 32):
+                marks = wp.uint32(0)
+                first = 32 * word
+                for t in range(first, wp.min(held, first + 32)):
+                    p, j = shared_ball_point(t)
+                    root = shared_ball_root(1, t, 0)
+                    if (
+                        asks
+                        and j < i
+                        and root >= 0
+                        and root != rep
+                        and ball_neighbor(rows, p - q, i, j, grid_radius, radius, exact_rows)
+                    ):
+                        marks |= wp.uint32(1) << wp.uint32(t - first)
+                while marks != wp.uint32(0):
+                    lowest = popcount32(~marks & (marks - wp.uint32(1)))
+                    marks &= marks - wp.uint32(1)
+                    root = shared_ball_root(1, first + lowest, 0)
+                    if root != rep:
+                        rep = ecl_hook_edge(parents, rep, root)
             sync_block()
     elif asks:
         hook_ball(rows, positions, i, grid_id, grid_radius, radius, exact_rows, core, parents)
@@ -1995,7 +2083,11 @@ def dbscan_labels(
     # and a border point keeps the first that reaches it, which is that one. A point with no core
     # point in reach is noise, ``-1``. The rank is read under an ``if``, not in a ``wp.where`` arm,
     # which reads ``cluster_ranks[INT32_MAX]`` for every noise point: CUDA error 700 on an L4,
-    # silent on an RTX 5090 (``test_cluster_labels_reads_no_rank_for_noise``).
+    # silent on an RTX 5090 (``test_dbscan_reads_no_rank_for_noise``).
+    #
+    # Declined, the balls of a warp's points that are not core together (``warp_ball_box``): 1.29x
+    # the call on Gaussian blobs, whose few border points make a warp's box over a crowded core,
+    # for 0.8-0.95x where most points are border or noise.
     i = wp.int32(wp.tid())
     if is_core(core, i):
         out_labels[i] = cluster_ranks[roots[i]] - 1
@@ -2024,7 +2116,7 @@ def _register_overloads() -> None:
     global ASSIGN_BATCH, ASSIGN_BATCH_LANES, UPDATE_CENTROIDS, SPLIT_CENTROIDS
     global SEED_CELLS, NEAREST_CELLS, CELL_MEANS, PROBE_CELLS, SCAN_CELLS, SCATTER_BATCH
     global CLOSING_CENTROIDS, PROJECT_POINTS, BALL_CORE_FLAGS, BALL_GRAPH_HOOK, DBSCAN_LABELS
-    global BALL_CORE_FLAGS_TOGETHER, BALL_GRAPH_HOOK_TOGETHER
+    global BALL_CORE_FLAGS_TOGETHER, BALL_GRAPH_HOOK_TOGETHER, CURVE_BALL_LINKS
     i32, f64 = wp.int32, wp.float64
     a1, a2 = wp.array, wp.array2d
     INITIAL_ROWS = OverloadTable(initial_rows, {d: [a2[d], i32, i32, a2[d]] for d in _DTYPES})
@@ -2127,6 +2219,13 @@ def _register_overloads() -> None:
     BALL_CORE_FLAGS_TOGETHER = OverloadTable(
         ball_core_flags_together,
         {d: [a2[d], a1[wp.vec3], *walk, d, i32, i32, a1[i32], a1[wp.bool]] for d in _DTYPES},
+    )
+    CURVE_BALL_LINKS = OverloadTable(
+        curve_ball_links,
+        {
+            d: [a2[d], a1[wp.vec3], wp.float32, d, i32, a1[wp.bool], a1[i32], a1[i32]]
+            for d in _DTYPES
+        },
     )
     BALL_GRAPH_HOOK_TOGETHER = OverloadTable(
         ball_graph_hook_together,

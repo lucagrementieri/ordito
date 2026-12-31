@@ -1729,6 +1729,56 @@ def warp_ball_order(queries: wp.array[wp.vec3]) -> wp.array[wp.int32] | None:
     return space_filling_order(queries)
 
 
+def ball_graph_forest(
+    rows: odt.Array2dFloat,
+    positions: wp.array[wp.vec3],
+    grid_id: int,
+    grid_radius: float,
+    radius: float,
+    exact_rows: int,
+    core: wp.array[wp.bool] | None,
+    order: wp.array[wp.int32] | None,
+) -> wp.array[wp.int32]:
+    """
+    Return the ``(n,)`` union-find parents of the graph joining rows within ``radius``.
+
+    Hooked in the walk that finds the edges, none stored. ``positions`` holds the rows' first three
+    coordinates, which the grid and ``grid_radius`` search; ``exact_rows`` tests the rows
+    themselves (``kernels/clustering.ball_neighbor``). With ``core`` only its points link.
+    ``order`` is [`warp_ball_order`][ordito._common.warp_ball_order]'s over ``positions``.
+    """
+    from ordito.kernels import clustering as kernel_clustering
+    from ordito.kernels.neighbors import WARP_BALL_BLOCK_DIM
+
+    n, device = positions.size, positions.device
+    test = [grid_radius, radius, exact_rows]
+    if order is None:
+        parents = od.array.arange(n, device=device)
+        _launch.launch(
+            kernel_clustering.BALL_GRAPH_HOOK[rows.dtype],
+            dim=n,
+            inputs=[rows, positions, grid_id, *test, core, parents],
+            device=device,
+        )
+        return parents
+    parents = _launch.empty(n, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_clustering.CURVE_BALL_LINKS[rows.dtype],
+        dim=n,
+        inputs=[rows, positions, *test, core, order],
+        outputs=[parents],
+        device=device,
+    )
+    _launch.launch(
+        kernel_clustering.BALL_GRAPH_HOOK_TOGETHER[rows.dtype],
+        dim=_launch.whole_blocks(n, WARP_BALL_BLOCK_DIM),
+        inputs=[rows, positions, grid_id, *test, core, order, parents],
+        device=device,
+        block_dim=WARP_BALL_BLOCK_DIM,
+    )
+    return parents
+
+
 def search_order_and_spread(
     queries: wp.array[wp.vec3], tree_items: int, *, sampled_on_cuda: bool = True
 ) -> tuple[wp.array[wp.int32] | None, int]:
