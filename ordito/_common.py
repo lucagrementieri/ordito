@@ -1657,6 +1657,37 @@ def space_filling_order(
     return _launch.view(order, 0, n)
 
 
+def even_curve_order(points: wp.array[wp.vec3]) -> wp.array[wp.int32]:
+    """
+    Return ``(n,)`` the points' indices along a Hilbert curve, however unevenly they are spread.
+
+    [`space_filling_order`][ordito._common.space_filling_order] over a lattice whose planes stand
+    at quantiles of the points' coordinates (``kernels/array.CURVE_QUANTILES``) rather than evenly
+    over their box, so that outliers and clumps do not leave most of the points in a few cells of
+    it, in no order. It needs no box, and no readback.
+    """
+    n = points.size
+    device = points.device
+    quantiles = _launch.empty((3, kernel_array.CURVE_QUANTILES), dtype=wp.float32, device=device)
+    _launch.launch(
+        kernel_array.axis_quantiles,
+        dim=(3, kernel_array.CURVE_QUANTILES),
+        inputs=[points],
+        outputs=[quantiles],
+        device=device,
+    )
+    keys, order = _launch.sort_buffers(n, wp.int32, device)
+    _launch.launch(
+        kernel_array.point_quantile_curve_keys,
+        dim=n,
+        inputs=[points, quantiles],
+        outputs=[keys, order],
+        device=device,
+    )
+    _launch.radix_sort_pairs(keys, order, count=n, end_bit=30)
+    return _launch.view(order, 0, n)
+
+
 # ``search_order``'s gates (CUDA calls of ``query_nearest(k=1)`` and ``closest_point_on_mesh``,
 # build included, new/old). Below ``SEARCH_ORDER_MIN_QUERIES`` a search launch is too short for an
 # order to repay its test and sort (a scrambled 164 k-point cloud 1.00x, a coherent one 1.08-1.19x).

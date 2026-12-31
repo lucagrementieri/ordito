@@ -31,6 +31,7 @@ import ordito.typing as odt
 from ordito import _common, _launch
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels.algorithms import bfs as kernel_bfs
+from ordito.kernels.algorithms import box_runs as kernel_box_runs
 from ordito.kernels.algorithms.bfs import CERTIFIED_ENTRIES, CERTIFIED_VERTICES
 from tests.conversions import (
     meshlib_indices_to_numpy,
@@ -1982,6 +1983,51 @@ def test_query_nearest_by_shared_neighborhoods(
                 if dense and max_radius is math.inf:
                     assert left < 0.7 * len(queries_np)
             _assert_rows_equal_the_bvhs(points_np, queries_np, k, max_radius, rows, device)
+
+
+@pytest.mark.parametrize("cloud", ["outliers", "clump"])
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("k", [2, 4, 30])
+def test_query_nearest_hands_over_crowded_cells(
+    device: str, k: int, shared: bool, cloud: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Class A, against ``backend="bvh"``: a cloud that crowds a few cells of its grid is exact.
+
+    Outliers a thousand radii off, or a clump of half the points, leave the queries beside them
+    thousands of points a cell. The gates are moved to reach the grid's walk and the shared pass on
+    a small cloud; on CUDA both hand such rows to the runs, which the width of the launch over them
+    checks.
+    """
+    monkeypatch.setattr(od.neighbors, "_KNN_RUNS_TO", ((1, 0),))
+    monkeypatch.setattr(od.neighbors, "_KNN_SHARED_FROM", ((1, 1 if shared else 1 << 30),))
+    monkeypatch.setattr(od.neighbors, "_KNN_START_SAMPLE_MIN_QUERIES", 1)
+    rng = np.random.default_rng(45)
+    # The CPU's walk reads the crowded cells through.
+    n = 30_000 if wp.get_device(device).is_cuda else 3_000
+    if cloud == "outliers":
+        points_np = rng.normal(size=(n, 3))
+        points_np /= np.linalg.norm(points_np, axis=1, keepdims=True)
+        points_np[:10] *= 1000.0
+    else:
+        points_np = np.vstack([rng.random((n // 2, 3)), 1e-3 * rng.random((n // 2, 3))])
+        points_np = rng.permutation(points_np)
+    points_np = points_np.astype(np.float32)
+    points_wp = points_to_warp(points_np, device)
+    runs_kernel = kernel_box_runs.nearest_in_runs_kernel(k)
+    handed: list[int] = []
+    real_launch = _launch.launch
+
+    def counting_launch(kernel: Any, *args: Any, **kwargs: Any) -> object:
+        if kernel is runs_kernel:
+            handed.append(kwargs["dim"] // kernel_box_runs.RUN_ITEMS)
+        return real_launch(kernel, *args, **kwargs)
+
+    monkeypatch.setattr(_launch, "launch", counting_launch)
+    rows = od.neighbors.query_nearest(points_wp, points_wp, k=k)
+    if wp.get_device(device).is_cuda:
+        assert sum(handed) > n // 4
+    _assert_rows_equal_the_bvhs(points_np, points_np, k, math.inf, rows, device)
 
 
 def test_query_nearest_descends_for_a_large_cloud_off_the_points(

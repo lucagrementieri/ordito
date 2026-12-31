@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `neighbors.query_nearest` is no longer slow on the GPU on unevenly spread clouds, such as a scan with a
+  few far outliers or a dense clump: it is up to a hundred times faster on those. The distances are the
+  same; among equally near points another may be named.
 - `neighbors.query_nearest`, and with it the point-cloud normals, frames, covariances and smoothings that
   search with it, is faster from about twenty neighbours on large clouds on the GPU. The distances are the
   same; among equally near points another may be named.

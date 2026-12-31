@@ -116,3 +116,43 @@ def test_a_recording_leaves_the_legacy_stream_to_other_threads(device: str) -> N
         wp.capture_launch(graph)
         actual_np = values.numpy()
     assert np.array_equal(actual_np, np.full(1024, 2.0, dtype=np.float32))
+
+
+@pytest.mark.parametrize("cloud", ["even", "outliers", "clump", "plane", "same", "broken"])
+def test_even_curve_order(device: str, cloud: str) -> None:
+    """
+    Not a library comparison: no reference orders a cloud along a curve of quantiles.
+
+    Every point is listed once, whatever the cloud, and consecutive points lie close: against the
+    cloud's own random order their median step is under 0.1 (measured 0.01-0.08), where the order
+    over the box leaves the points of a clump at 1.0.
+    """
+    rng = np.random.default_rng(46)
+    n = 20_000
+    points_np = rng.random((n, 3))
+    if cloud == "outliers":
+        points_np[::2000] *= 1e4
+    elif cloud == "clump":
+        points_np[::2] *= 1e-4
+    elif cloud == "plane":
+        points_np[:, 2] = 0.25
+    elif cloud == "same":
+        points_np[:] = 0.25
+    elif cloud == "broken":
+        points_np[::100] = np.nan
+        points_np[50::100, 1] = np.inf
+    points_np = points_np.astype(np.float32)
+    points_wp = wp.array(points_np, dtype=wp.vec3, device=device)
+    order_np = _common.even_curve_order(points_wp).numpy()
+    assert np.array_equal(np.sort(order_np), np.arange(n))
+    if cloud in ("same", "broken"):
+        return
+
+    kept_np = np.linalg.norm(points_np, axis=1) < (1e-3 if cloud == "clump" else 2.0)
+
+    def median_step(along_np: np.ndarray) -> float:
+        steps_np = np.diff(points_np[along_np[kept_np[along_np]]], axis=0)
+        return float(np.median(np.linalg.norm(steps_np, axis=1)))
+
+    scattered = median_step(np.arange(n))
+    assert median_step(order_np) < 0.1 * scattered

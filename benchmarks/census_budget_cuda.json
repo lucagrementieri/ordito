@@ -5578,7 +5578,7 @@
   "counts": {
    "launch": 4,
    "alloc": 7,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -5586,7 +5586,7 @@
   "counts": {
    "launch": 4,
    "alloc": 7,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -5594,7 +5594,7 @@
   "counts": {
    "launch": 4,
    "alloc": 7,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6423,7 +6423,7 @@
   "counts": {
    "launch": 5,
    "alloc": 8,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6431,7 +6431,7 @@
   "counts": {
    "launch": 5,
    "alloc": 8,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6480,7 +6480,7 @@
   "counts": {
    "launch": 7,
    "alloc": 11,
-   "memset": 2,
+   "memset": 1,
    "d2h": 1,
    "scan": 1,
    "sort": 1
@@ -6496,7 +6496,7 @@
   "counts": {
    "launch": 27,
    "alloc": 10,
-   "memset": 3,
+   "memset": 2,
    "d2h": 6,
    "sort": 1
   }
@@ -6505,7 +6505,7 @@
   "counts": {
    "launch": 7,
    "alloc": 11,
-   "memset": 3,
+   "memset": 2,
    "sort": 1
   }
  },
@@ -6513,7 +6513,7 @@
   "counts": {
    "launch": 7,
    "alloc": 11,
-   "memset": 3,
+   "memset": 2,
    "sort": 1
   }
  },
@@ -6530,7 +6530,7 @@
   "counts": {
    "launch": 5,
    "alloc": 8,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6538,7 +6538,7 @@
   "counts": {
    "launch": 5,
    "alloc": 8,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6559,7 +6559,7 @@
   "counts": {
    "launch": 5,
    "alloc": 9,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6609,7 +6609,7 @@
   "counts": {
    "launch": 5,
    "alloc": 8,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6617,7 +6617,7 @@
   "counts": {
    "launch": 24,
    "alloc": 9,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6625,7 +6625,7 @@
   "counts": {
    "launch": 5,
    "alloc": 8,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6633,7 +6633,7 @@
   "counts": {
    "launch": 5,
    "alloc": 9,
-   "memset": 2,
+   "memset": 1,
    "sort": 1
   }
  },
@@ -6657,7 +6657,7 @@
   "counts": {
    "launch": 7,
    "alloc": 12,
-   "memset": 4,
+   "memset": 3,
    "sort": 1
   }
  },
@@ -6665,7 +6665,7 @@
   "counts": {
    "launch": 7,
    "alloc": 12,
-   "memset": 4,
+   "memset": 3,
    "sort": 1
   }
  },
@@ -7223,7 +7223,7 @@
   "counts": {
    "launch": 210,
    "alloc": 34,
-   "memset": 11,
+   "memset": 10,
    "d2h": 10,
    "scan": 4,
    "sort": 2
@@ -7326,7 +7326,7 @@
   "counts": {
    "launch": 27,
    "alloc": 31,
-   "memset": 9,
+   "memset": 8,
    "d2d": 1,
    "d2h": 7,
    "scan": 7,
@@ -7337,7 +7337,7 @@
   "counts": {
    "launch": 50,
    "alloc": 40,
-   "memset": 12,
+   "memset": 11,
    "d2d": 1,
    "h2d": 1,
    "d2h": 7,

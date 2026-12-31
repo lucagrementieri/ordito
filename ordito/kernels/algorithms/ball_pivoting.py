@@ -1444,7 +1444,17 @@ def gather_pivot_box(
     # ``BPA_PIVOT_BLOCK`` calls it (``neighbors.warp_gather_box``) and may read the box after it.
     first, counts = hash_grid_box(grid_id, mp, reach)
     return warp_gather_box(
-        lane, grid_id, points, first, counts, mp, mp, reach * reach, BPA_BOX_POINTS, box_store
+        lane,
+        grid_id,
+        points,
+        first,
+        counts,
+        mp,
+        mp,
+        reach * reach,
+        BPA_BOX_POINTS,
+        wp.int32(2147483647),
+        box_store,
     )
 
 

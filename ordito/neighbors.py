@@ -47,6 +47,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     bounds_and_search_order,
+    even_curve_order,
     is_scattered,
     offsets_buffer,
     point_runs,
@@ -210,6 +211,9 @@ _KNN_SHARED_FROM = ((8, 1 << 17), (2, 3 << 19), (1, 1 << 20))
 # Points a query from which neighbouring queries no longer share enough of them, and from which the
 # grid over all of them costs more than it saves.
 _KNN_POINTS_PER_QUERY = 4
+# Rows the shared pass finds in crowded cells, as a share of the queries, from which their order
+# along the box's lattice is taken for no order, and the runs sort one of their own.
+_KNN_CROWDED_SHARE = 1 / 4
 # The shared pass leaves the rows it cannot certify, 5 % of ``lucy``'s at ``k = 30``, to the runs,
 # but at the fewest neighbours to the grid's walk while they are this small a share of the queries:
 # on ``lucy`` at ``k = 2`` the walk is over before the runs' boxes are taken (13.7 ms against 16.2).
@@ -1898,7 +1902,7 @@ def query_nearest(
     deferral = kernel_neighbors.DEFER_EARLY if defer and is_cuda else late
     if shares:
         # The warps answer the rows they can together.
-        left_count = _launch.zeros(1, dtype=wp.int32, device=device)
+        left_count = _launch.zeros(2, dtype=wp.int32, device=device)
         left = _launch.empty(m, dtype=wp.int32, device=device)
         block = kernel_neighbors.SHARED_NEAREST_BLOCK_DIM
         _launch.launch(
@@ -1920,14 +1924,15 @@ def query_nearest(
             device=device,
             block_dim=block,
         )
-        # The size of the next launch, which is only known here.
-        n_left = int(read_scalar(left_count, 0))
+        # The size of the next launch, which is only known here, and whether crowds caused it.
+        n_left, crowded = (int(count) for count in read_values(left_count, 0, 2))
         if n_left == 0:
             return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
         left = _launch.view(left, 0, n_left)
         walk_share = next((most for to_k, most in _KNN_WALK_LEFT_SHARES if k <= to_k), 0.0)
-        if n_left > walk_share * m:
+        if n_left > walk_share * m or crowded:
             # The queries' order is the points' own when they are the same points.
+            ordered = _is_same_array(queries, points) and crowded <= _KNN_CROWDED_SHARE * m
             _nearest_in_runs(
                 points,
                 queries,
@@ -1935,7 +1940,7 @@ def query_nearest(
                 bound,
                 row_radii,
                 left,
-                order if _is_same_array(queries, points) else None,
+                order if ordered else None,
                 neighbor_indices,
                 neighbor_distances,
             )
@@ -2052,7 +2057,7 @@ def _nearest_in_runs(  # cuda only
     is [`query_nearest`][ordito.neighbors.query_nearest]'s per-row radius, or ``None``.
     """
     if point_order is None and points.size >= _RUNS_ORDER_POINTS_FROM:
-        point_order = space_filling_order(points)
+        point_order = even_curve_order(points)
     tree = point_runs(points, point_order)
     if rows is None:
         rows = point_order if _is_same_array(queries, points) else search_order(queries)

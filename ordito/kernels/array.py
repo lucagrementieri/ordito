@@ -2335,6 +2335,82 @@ def point_curve_keys(
     out_order[i] = i
 
 
+# A lattice whose planes stand at quantiles of a cloud's coordinates (``_common.even_curve_order``),
+# read off this many strided points, a power of two. A lattice over the bounding box is as fine as
+# the cloud is even: a few outliers a thousand radii off, or a clump, leave most of the points in
+# a handful of its cells and so in no order, and a search over runs of them reads every one.
+CURVE_QUANTILES = 128
+
+
+@wp.func
+def strided_coordinate(points: wp.array[wp.vec3], s: wp.int32, axis: wp.int32) -> wp.float32:
+    n = wp.int64(points.shape[0])
+    x = points[wp.int32((wp.int64(s) * n) // wp.int64(CURVE_QUANTILES))][axis]
+    return wp.where(wp.isfinite(x), x, wp.float32(0.0))
+
+
+@wp.kernel
+def axis_quantiles(points: wp.array[wp.vec3], out_quantiles: wp.array2d[wp.float32]) -> None:
+    # Each axis's ``CURVE_QUANTILES`` strided coordinates in ascending order, a thread an entry
+    # that counts its rank.
+    axis, s = wp.tid()
+    x = strided_coordinate(points, s, axis)
+    rank = wp.int32(0)
+    for t in range(CURVE_QUANTILES):
+        y = strided_coordinate(points, t, axis)
+        rank += wp.where(y < x or (y == x and t < s), 1, 0)
+    out_quantiles[axis, rank] = x
+
+
+@wp.func
+def quantile_cell(quantiles: wp.array2d[wp.float32], axis: wp.int32, x: wp.float32) -> wp.int32:
+    # The layer of ``x`` among ``2**10``, an equal number of them between two quantiles; past the
+    # outermost ones the whole half-line takes one such share, a typical spacing half of it.
+    first = wp.float32(quantiles[axis, 0])
+    last = wp.float32(quantiles[axis, CURVE_QUANTILES - 1])
+    spacing = (
+        quantiles[axis, 3 * CURVE_QUANTILES // 4] - quantiles[axis, CURVE_QUANTILES // 4]
+    ) * (wp.float32(2.0) / wp.float32(CURVE_QUANTILES))
+    place = wp.float32(0.0)
+    if x < first:
+        place = spacing / (spacing + (first - x))
+    elif x >= last:
+        beyond = x - last
+        place = wp.float32(CURVE_QUANTILES)
+        if beyond > 0.0:
+            place += beyond / (beyond + spacing)
+    else:
+        low = wp.int32(0)
+        step = wp.int32(CURVE_QUANTILES // 2)
+        while step > 0:
+            low = wp.where(quantiles[axis, low + step] <= x, low + step, low)
+            step = step // 2
+        below = wp.float32(quantiles[axis, low])
+        place = wp.float32(low + 1) + (x - below) / (quantiles[axis, low + 1] - below)
+    return wp.int32(
+        wp.clamp(place * (wp.float32(1024.0) / wp.float32(CURVE_QUANTILES + 1)), 0.0, 1023.0)
+    )
+
+
+@wp.kernel
+def point_quantile_curve_keys(
+    points: wp.array[wp.vec3],
+    quantiles: wp.array2d[wp.float32],
+    out_keys: wp.array[wp.int32],
+    out_order: wp.array[wp.int32],
+) -> None:
+    # ``point_curve_keys`` along the Hilbert curve of the quantiles' lattice.
+    i = wp.int32(wp.tid())
+    p = points[i]
+    cell = wp.vec3i(
+        quantile_cell(quantiles, 0, p[0]),
+        quantile_cell(quantiles, 1, p[1]),
+        quantile_cell(quantiles, 2, p[2]),
+    )
+    out_keys[i] = wp.int32(hilbert_index(cell, 10))
+    out_order[i] = i
+
+
 @wp.kernel(enable_backward=False)
 def count_long_steps(
     points: wp.array[wp.vec3], samples: wp.int32, out_count: wp.array[wp.float32]

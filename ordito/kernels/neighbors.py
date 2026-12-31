@@ -118,6 +118,15 @@ DEFER_LATE = wp.int32(1)
 DEFER_EARLY = wp.int32(2)
 EARLY_AFTER_WALKS = wp.int32(2)
 
+# Points a ``DEFER_EARLY`` row reads before it goes too, whatever it found. The cells suit an
+# even cloud: where half of one lies in a clump, or a few outliers stretch its box, a cell holds
+# most of the points and each query beside it read them all (438 k points at ``k = 4``, half in a
+# clump a hundredth as wide 106 -> 2.1 ms, ten outliers a thousand radii off 303 -> 4.2; the walks
+# of an even cloud 1.02-1.04x for the count). At 1 024 ``dragon`` lists enough rows for 1.28x, at
+# 4 096 a surface graded a hundredfold keeps 0.64x of the 0.49x. The CPU, whose finish is a ball
+# search from the cut walk's loose ``k``-th distance, reads on: handing over took it 1.8-3.9x.
+CROWDED_WALK = wp.int32(2048)
+
 # The seeded finish of a deferred row (see ``DEFERRED_ROW``): an unfilled ball grows its margin
 # past the seed by ``SEED_GROWTH`` rather than doubling its radius. The margin matters far off the
 # cloud, where the ball's cap of the surface grows with it, and a margin too small costs only a
@@ -170,6 +179,10 @@ START_SAMPLE_ROWS = 1024
 START_BEYOND = 5
 START_QUANTILE_TENTHS = wp.int32(9)
 START_MARGIN = wp.float32(1.25)
+# Points a sampled row reads before it is taken to stand in or beside a crowd, whose neighbours are
+# close: the smallest fraction. A cell holding most of a clumped cloud held the launch for 80-200 ms
+# at one and two million points; the rows of scans and even clouds read up to 4 700.
+CROWDED_SAMPLE = 1 << 13
 
 
 @wp.func
@@ -207,7 +220,10 @@ def knn_start_sample(
     within4 = wp.int32(0)
     query = wp.hash_grid_query(grid_id, q, reach0)
     point_index = wp.int32(-1)
-    while wp.hash_grid_query_next(query, point_index):
+    # Full at the smallest fraction decides the row, and so does a crowd: see ``CROWDED_SAMPLE``.
+    left = wp.int32(CROWDED_SAMPLE)
+    while within4 < k and left > 0 and wp.hash_grid_query_next(query, point_index):
+        left -= 1
         d = wp.length(points[point_index] - q)
         within0 += wp.where(d <= reach0, 1, 0)
         within1 += wp.where(d <= reach1, 1, 0)
@@ -221,7 +237,8 @@ def knn_start_sample(
         + wp.where(within3 >= k, 1, 0)
         + wp.where(within4 >= k, 1, 0)
     )
-    wp.atomic_add(out_start_histogram, wp.where(held == 0, START_BEYOND, held - 1), 1)
+    slot = wp.where(held == 0, START_BEYOND, held - 1)
+    wp.atomic_add(out_start_histogram, wp.where(left == 0, START_BEYOND - 1, slot), 1)
 
 
 @wp.func
@@ -594,6 +611,12 @@ def box_holds_near(lower: wp.vec3, upper: wp.vec3, reach_sq: wp.float32, p: wp.v
     return wp.length_sq(gap) <= reach_sq
 
 
+# Points in the cells of a warp's box, as a multiple of the points it holds, past which
+# ``shared_nearest_kernel`` does not walk them (``CROWDED_WALK``, a warp at a time): the reaches it
+# would try next read the same cells.
+CROWDED_GATHER = wp.int32(16)
+
+
 @wp.func
 def warp_gather_box(
     lane: wp.int32,
@@ -605,13 +628,15 @@ def warp_gather_box(
     upper: wp.vec3,
     reach_sq: wp.float32,
     capacity: wp.int32,
+    most_read: wp.int32,
     store: wp.Function,
 ) -> wp.int32:
     # Hand the points of the cells ``first`` .. ``first + counts`` whose squared distance to the box
     # ``lower`` .. ``upper`` is at most ``reach_sq`` to ``store(slot, point, position)``, a slot
     # each, for a warp that reads a neighbourhood once and tests it in shared memory. Returns how
     # many there are, or, once they pass ``capacity``, some count past it with only the slots below
-    # ``capacity`` stored. Every lane of a one-warp block calls it, and may read the store after it.
+    # ``capacity`` stored, or ``-1`` for cells of more than ``most_read`` points. Every
+    # lane of a one-warp block calls it, and may read the store after it.
     # ``warp_ball_fill`` is the gather a buffer at a time, for a fold that keeps no point. The two
     # write the step out rather than share a ``@wp.func`` of it: with one, the kernels of
     # ``ball_pivoting`` that take a ``@wp.struct`` are compiled to read it at a wrong address (CUDA
@@ -619,9 +644,14 @@ def warp_gather_box(
     cells = counts[0] * counts[1] * counts[2]
     held = wp.int32(0)
     base = wp.int32(0)
+    read = wp.int32(0)
     while base < cells and held <= capacity:
         span = hash_grid_box_span(grid_id, first, counts, base + lane)
         through, total = warp_grid_chunk(span)
+        read += total
+        if read > most_read:
+            held = -1
+            break
         head = wp.int32(0)
         while head < total and held <= capacity:
             j = warp_grid_point(grid_id, span, through, total, head + lane)
@@ -1993,6 +2023,7 @@ def _hashgrid_nearest_row_kernel(row_size: int, name: str):
         nearest = FLOAT32_INF_CONSTANT  # the last cell walk's nearest distance
         walked = wp.float32(0.0)  # the last cell walk's radius
         walk_worst = FLOAT32_INF_CONSTANT  # and its k-th distance
+        budget = wp.where(defer == DEFER_EARLY, CROWDED_WALK, wp.int32(2147483647))
         for attempt in range(MAX_SEARCH_ATTEMPTS):
             if not r <= widest:
                 # Past ``widest`` a cell walk costs more than touching every point (and a NaN
@@ -2013,7 +2044,8 @@ def _hashgrid_nearest_row_kernel(row_size: int, name: str):
             walked = r
             query = wp.hash_grid_query(grid_id, q, r)
             point_index = wp.int32(-1)
-            while wp.hash_grid_query_next(query, point_index):
+            while budget > 0 and wp.hash_grid_query_next(query, point_index):
+                budget -= 1
                 d = wp.length(points[point_index] - q)
                 if d <= max_radius and d < row_distances[row_size - 1]:
                     carry_distance = d
@@ -2029,6 +2061,8 @@ def _hashgrid_nearest_row_kernel(row_size: int, name: str):
                             carry_distance = held_distance
                             carry_index = held_index
             nearest = row_distances[0]
+            if budget <= 0:
+                break
             worst = row_kth(row_distances, k)
             walk_worst = worst
             r = next_search_radius(worst, r, r_hard)
@@ -2473,11 +2507,12 @@ def _shared_nearest_row_kernel(row_size: int):
                 upper,
                 margin * margin,
                 capacity,
+                CROWDED_GATHER * capacity,
                 box_store,
             )
 
         certified = wp.bool(False)
-        if asks and held <= capacity:
+        if asks and held >= 0 and held <= capacity:
             r = wp.min(reach, r_hard)
             distance = box_row(
                 q,
@@ -2492,6 +2527,8 @@ def _shared_nearest_row_kernel(row_size: int):
             certified = distance >= 0.0 and next_search_radius(distance, r, r_hard) < 0.0
         if asks and not certified:
             out_left[append_slot(out_left_count, 0)] = tid
+            if held < 0:
+                append_slot(out_left_count, 1)
 
     # A block width of its own, so a module of its own.
     return wp.kernel(

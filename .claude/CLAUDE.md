@@ -939,6 +939,12 @@ the helper or site named before building anything similar.
   order in runs of 32, a warp testing 32 children at once, the row a slot a lane, so an insert is
   one shift. It needs no radius, no grid and no tree, and strays cost it nothing. Many queries on a
   large cloud stay with the shared pass above.
+- **A space-filling order over a bounding box is no order for a cloud with outliers or a clump**: most
+  points share a few cells of its 30-bit lattice, and what is built on it (runs of boxes, a warp's
+  shared neighbourhood) reads them all. `_common.even_curve_order` puts the planes at sampled
+  quantiles, at no cost (0.9-1.0x on even clouds, to 0.01x on such ones). A grid walk has the same
+  cliff in its cells: count what a row reads and hand it over (`kernels/neighbors.CROWDED_WALK`).
+  Price a search on such clouds, not on scans alone.
 - **A fold over the balls of many queries streams a warp's common box through a 64-point shared
   buffer** (`kernels/neighbors.warp_ball_box`, order and gate `_common.warp_ball_order`; 0.05-0.9x,
   bit-identical): every new hash-grid ball fold takes it beside its one-query walk. Its loop is
