@@ -1411,13 +1411,13 @@ def shrink_verts(topology: Topology, verts: set[int], hops: int) -> set[int]:
 
 
 # The band factorization's work, unknowns times squared half-width, up to which it beats the sparse
-# one (2026-12-28, 13-point stencils with three columns): on CUDA one solve crosses at about 3 000
-# unknowns of half-width 110 (3.6 against 5.6 ms at 2 500), a refactored loop's at 1 200 of 70 (1.1
-# against 1.2 ms at 1 024); on the CPU at 25 000 of 320. Against a dense host solve it was 0.1x at
-# 324 unknowns, against a dense CUDA one 0.41-0.5x at 324 to 1 444.
+# one ordered by the vertices' positions (2026-12-31, 13-point stencils with three columns): on CUDA
+# one solve crosses between 26 and 50 M, a refactored loop's between 10 and 15 M, on the CPU between
+# 0.4 and 0.6 G (150 x 150 unknowns, 165 ms by band, 93 sparse). Against a dense host solve it was
+# 0.1x at 324 unknowns, against a dense CUDA one 0.41-0.5x at 324 to 1 444.
 _BAND_WORK_MAX_CUDA = 40_000_000
-_BAND_WORK_MAX_CUDA_LOOP = 6_000_000
-_BAND_WORK_MAX_CPU = 2_000_000_000
+_BAND_WORK_MAX_CUDA_LOOP = 10_000_000
+_BAND_WORK_MAX_CPU = 500_000_000
 
 
 @dataclasses.dataclass
@@ -1439,6 +1439,7 @@ def _solve_spd(
     vals: np.ndarray,
     n: int,
     rhs: np.ndarray,
+    positions: np.ndarray,
     device: wp.DeviceLike,
     reuse: _HeldFactor | None = None,
 ) -> np.ndarray:
@@ -1446,9 +1447,9 @@ def _solve_spd(
     Solve the symmetric positive definite system given by COO entries, for ``(n, k)`` columns.
 
     A direct solve in ``float64``: a band factorization in one host thread where its work is small
-    (or without a ``device``), otherwise a sparse Cholesky factorization on ``device``, refined, and
-    refactored in place from the second of a loop's solves on. The solves of a loop share one
-    ``reuse``, and their ``rows`` and ``cols``.
+    (or without a ``device``), otherwise a sparse Cholesky factorization on ``device``, ordered by
+    the unknowns' ``(n, 3)`` ``positions``, refined, and refactored in place from the second of a
+    loop's solves on. The solves of a loop share one ``reuse``, and their ``rows`` and ``cols``.
     """
     from ordito.kernels import holes as kernel_holes
 
@@ -1518,7 +1519,8 @@ def _solve_spd(
         factor = reuse.factor
         factor.refactor(matrix)
     else:
-        factor = od.cholesky.sparse_cholesky(matrix)
+        points = np.ascontiguousarray(positions, dtype=np.float32)
+        factor = od.cholesky.sparse_cholesky(matrix, wp.array(points, dtype=wp.vec3, device=device))
         if reuse is not None:
             reuse.factor = factor
     columns = np.ascontiguousarray(rhs.T)
@@ -1571,7 +1573,7 @@ def umbrella_fixed_rim(
     rows = np.concatenate((rings.rows[free_nbr], np.arange(verts_np.size)))
     cols = np.concatenate((col[free_nbr], np.arange(verts_np.size)))
     vals = np.concatenate((np.full(int(free_nbr.sum()), -1.0), rings.counts.astype(np.float64)))
-    x = _solve_spd(rows, cols, vals, verts_np.size, rhs, device)
+    x = _solve_spd(rows, cols, vals, verts_np.size, rhs, data[verts_np], device)
     data[verts_np] = x.astype(np.float32)
 
 
@@ -1687,6 +1689,7 @@ def _laplacian_least_squares(
     ones), each row scaled by the reciprocal of its weight sum, and a row whose weights sum to zero
     is zero. A loop over one ``plan`` passes one ``reuse`` (``_solve_spd``).
     """
+    from ordito._common import read_array
     from ordito.kernels import holes as kernel_holes
 
     products = np.empty(plan.rows.size)
@@ -1707,7 +1710,9 @@ def _laplacian_least_squares(
         outputs=[_host(products, wp.float64), _host(rhs.reshape(-1), wp.float64)],
         device="cpu",
     )
-    return _solve_spd(plan.rows, plan.cols, products, plan.n_free, rhs, device, reuse)
+    free = read_array(plan.row_vertices)[: plan.n_free]
+    positions = read_array(points)[free]
+    return _solve_spd(plan.rows, plan.cols, products, plan.n_free, rhs, positions, device, reuse)
 
 
 def cotan_fairing(

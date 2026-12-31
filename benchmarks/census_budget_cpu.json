@@ -3044,12 +3044,12 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[holes_many-ordito-cpu-refined]": {
   "counts": {
-   "launch": 79,
-   "alloc": 68,
+   "launch": 149,
+   "alloc": 94,
    "h2h": 2,
-   "readback": 24,
-   "scan": 18,
-   "sort": 5
+   "readback": 26,
+   "scan": 29,
+   "sort": 15
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth[rim_short-ordito-cpu-dp_only]": {
@@ -3064,12 +3064,12 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[rim_short-ordito-cpu-refined]": {
   "counts": {
-   "launch": 286,
-   "alloc": 120,
+   "launch": 358,
+   "alloc": 148,
    "h2h": 2,
-   "readback": 71,
-   "scan": 37,
-   "sort": 20
+   "readback": 73,
+   "scan": 48,
+   "sort": 30
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[rim_short-ordito-cpu]": {
@@ -3077,7 +3077,7 @@
    "launch": 22,
    "alloc": 19,
    "h2h": 13,
-   "readback": 6
+   "readback": 10
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[saddle_small-ordito-cpu]": {
@@ -3085,47 +3085,47 @@
    "launch": 12,
    "alloc": 11,
    "h2h": 8,
-   "readback": 4
+   "readback": 6
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cpu-derived]": {
   "counts": {
-   "launch": 139,
-   "alloc": 85,
+   "launch": 208,
+   "alloc": 112,
    "h2h": 2,
-   "readback": 21,
-   "scan": 26,
-   "sort": 14
+   "readback": 23,
+   "scan": 36,
+   "sort": 23
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cpu-explicit]": {
   "counts": {
-   "launch": 139,
-   "alloc": 85,
+   "launch": 208,
+   "alloc": 112,
    "h2h": 2,
-   "readback": 20,
-   "scan": 26,
-   "sort": 14
+   "readback": 22,
+   "scan": 36,
+   "sort": 23
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_many-ordito-cpu-derived]": {
   "counts": {
-   "launch": 79,
-   "alloc": 68,
+   "launch": 149,
+   "alloc": 94,
    "h2h": 2,
-   "readback": 24,
-   "scan": 18,
-   "sort": 5
+   "readback": 26,
+   "scan": 29,
+   "sort": 15
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_many-ordito-cpu-explicit]": {
   "counts": {
-   "launch": 79,
-   "alloc": 68,
+   "launch": 149,
+   "alloc": 94,
    "h2h": 2,
-   "readback": 23,
-   "scan": 18,
-   "sort": 5
+   "readback": 25,
+   "scan": 29,
+   "sort": 15
   }
  },
  "benchmarks/test_holes.py::test_fillable_loop_mask[saddle_small-ordito-cpu]": {
@@ -3177,12 +3177,12 @@
  },
  "benchmarks/test_holes.py::test_refill_region[sphere_small-ordito-cpu-refined]": {
   "counts": {
-   "launch": 379,
-   "alloc": 287,
+   "launch": 449,
+   "alloc": 313,
    "h2h": 3,
-   "readback": 138,
-   "scan": 84,
-   "sort": 33
+   "readback": 140,
+   "scan": 95,
+   "sort": 43
   }
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[saddle_small-ordito-cpu]": {
@@ -3190,7 +3190,7 @@
    "launch": 25,
    "alloc": 21,
    "h2h": 15,
-   "readback": 7
+   "readback": 11
   }
  },
  "benchmarks/test_holes.py::test_refill_region_meshlib[sphere_small-ordito-cpu]": {
@@ -3198,7 +3198,7 @@
    "launch": 13,
    "alloc": 13,
    "h2h": 10,
-   "readback": 5
+   "readback": 7
   }
  },
  "benchmarks/test_holes.py::test_stitch[rim_short-ordito-cpu]": {
@@ -3240,12 +3240,12 @@
  },
  "benchmarks/test_holes.py::test_stitch_smooth[rim_short-ordito-cpu]": {
   "counts": {
-   "launch": 266,
-   "alloc": 129,
+   "launch": 338,
+   "alloc": 157,
    "h2h": 3,
-   "readback": 61,
-   "scan": 38,
-   "sort": 23
+   "readback": 63,
+   "scan": 49,
+   "sort": 33
   }
  },
  "benchmarks/test_holes.py::test_stitch_smooth_meshlib[rim_short-ordito-cpu]": {
@@ -3253,7 +3253,7 @@
    "launch": 23,
    "alloc": 17,
    "h2h": 9,
-   "readback": 8,
+   "readback": 10,
    "scan": 2,
    "sort": 2
   }
@@ -7325,12 +7325,12 @@
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cpu-local]": {
   "counts": {
-   "launch": 267,
-   "alloc": 177,
+   "launch": 409,
+   "alloc": 231,
    "h2h": 3,
-   "readback": 91,
-   "scan": 46,
-   "sort": 18
+   "readback": 95,
+   "scan": 68,
+   "sort": 38
   }
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cpu-relax]": {
@@ -8331,20 +8331,20 @@
  },
  "benchmarks/test_smoothing.py::test_refine_and_smooth_region[hemisphere-ordito-cpu]": {
   "counts": {
-   "launch": 311,
-   "alloc": 156,
-   "readback": 80,
-   "scan": 50,
-   "sort": 24
+   "launch": 383,
+   "alloc": 184,
+   "readback": 82,
+   "scan": 61,
+   "sort": 34
   }
  },
  "benchmarks/test_smoothing.py::test_refine_and_smooth_region[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 418,
-   "alloc": 204,
-   "readback": 118,
-   "scan": 65,
-   "sort": 30
+   "launch": 490,
+   "alloc": 232,
+   "readback": 120,
+   "scan": 76,
+   "sort": 40
   }
  },
  "benchmarks/test_smoothing.py::test_relax_approx[sphere_small-ordito-cpu]": {
@@ -8376,11 +8376,11 @@
  },
  "benchmarks/test_smoothing.py::test_smooth_region[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 21,
-   "alloc": 16,
-   "readback": 4,
-   "scan": 6,
-   "sort": 1
+   "launch": 91,
+   "alloc": 42,
+   "readback": 6,
+   "scan": 17,
+   "sort": 11
   }
  },
  "benchmarks/test_smoothing.py::test_smooth_region_boundary[sphere_small-ordito-cpu]": {
@@ -8396,7 +8396,7 @@
    "launch": 19,
    "alloc": 2,
    "h2h": 2,
-   "readback": 3
+   "readback": 11
   }
  },
  "benchmarks/test_smoothing.py::test_smooth_region_fixed_rim[sphere_small-ordito-cpu]": {
@@ -8418,21 +8418,21 @@
  "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle-ordito-cpu]": {
   "counts": {
    "launch": 322,
-   "alloc": 284,
+   "alloc": 282,
    "h2h": 143,
    "readback": 40,
-   "scan": 20,
-   "sort": 19
+   "scan": 18,
+   "sort": 16
   }
  },
  "benchmarks/test_spectral.py::test_laplacian_eigenpairs[saddle_graded-ordito-cpu]": {
   "counts": {
    "launch": 314,
-   "alloc": 274,
+   "alloc": 272,
    "h2h": 135,
    "readback": 38,
-   "scan": 20,
-   "sort": 19
+   "scan": 18,
+   "sort": 16
   }
  },
  "benchmarks/test_spectral.py::test_spectral_embedding[sphere_small-ordito-cpu]": {

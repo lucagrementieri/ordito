@@ -1215,6 +1215,13 @@ the helper or site named before building anything similar.
   memory. Warp's `arr[base + i * m + j]` walked an entry at a time vectorizes nothing; an arena of every
   front, as the device's levels need, is page faults and cache misses in one thread. Where the CPU runs
   serially, drop the device form's schedule with it.
+- **On the CPU a system over mesh vertices is factored before any iteration**, with positions from a few
+  hundred unknowns (`heat.HeatSolver`, `arap`, `harmonic`, `lscm`, `smooth_region`, `smooth_region_fixed_rim`:
+  0.1-0.6x), and an adaptive solve gives its trial 5-16 rounds (`linalg._FACTOR_ROUNDS_CPU`). Two systems over
+  one pattern share the analysis: factor them together. Re-price every CPU gate when the factorization moves.
+- **A loop of repeated solves decides whether to factor inside its first solve, not after it**
+  (`_BatchedCg.give_up_past`; `arap` on CUDA 0.2-0.6x where its solves are long): the residual's rate names the
+  rounds one solve would take, and the loop knows how many follow.
 - A shift-invert eigensolver applies the factor to the residuals, never the block (`linalg._BlockEigensolver`): `T X` drowns the wanted directions in the shifted null mode's rounding.
 - The factored triangular solve does not run in one block on CUDA, nor behind a device-wide spin barrier; the CPU runs it as one serial launch.
 - **Blocked wavefront** wins for a 2-D DP with local dependencies and small per-step work; it loses where levels are already wide (the fill DP).

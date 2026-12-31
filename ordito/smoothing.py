@@ -98,10 +98,10 @@ from ordito.triangles import face_normals_and_areas
 # cotangent 0.37-0.86x from 1 500 to 3 000 free vertices, 0.35-0.48x at 10 000, 0.19-0.32x at
 # 100 000, 0.16-0.43x at 300 000; unit 0.75-0.95x, 0.60-0.72x, 0.45-0.65x, 0.87-1.03x; both
 # 1.1-1.7x at 500 (but 1.0x on dragon's cotangent). A cap of a regular sphere, which iterates in
-# few rounds, 1.15-1.29x at 5 000 and par from 10 000. CPU 0.66-1.1x at 1 000, 0.3-0.5x at 2 000,
+# few rounds, 1.15-1.29x at 5 000 and par from 10 000. CPU 0.65-0.83x at 200, 0.17-0.27x at 1 000,
 # 0.06x at 22 000. Past the second count the factorization would not fit its memory budget.
 _SMOOTH_REGION_FACTOR_FROM_CUDA = 2_000
-_SMOOTH_REGION_FACTOR_FROM_CPU = 1_000
+_SMOOTH_REGION_FACTOR_FROM_CPU = 200
 _SMOOTH_REGION_FACTOR_TO = 300_000
 
 # Free-vertex count from which ``smooth_region`` preconditions its normal equations with a V-cycle
@@ -167,6 +167,12 @@ _FIXED_RIM_CHEBYSHEV_FROM = 1_500
 # pinned: on dragon's top quarter, singular on its 79 islands, the V-cycle had not converged.
 _FIXED_RIM_MULTIGRID_FROM_CUDA = 50_000
 _FIXED_RIM_MULTIGRID_FROM_CPU = 3_500
+
+# Free-vertex count from which ``smooth_region_fixed_rim`` factors its system on the CPU, ordered by
+# the free vertices' positions, and iterates only where that is refused. Factored over iterated, the
+# top of bunny and dragon: 1.4-1.8x at 200, 1.14-1.22x at 500, 0.73-0.77x at 1 000, 0.17-0.3x from
+# 2 000 to 20 000. CUDA iterates at every size: 1.4-3x below 20 000, 0.86-1.02x there.
+_FIXED_RIM_FACTOR_FROM_CPU = 1_000
 
 # Fraction of the way to the level set each ``smooth_region_boundary`` pass moves. A full step
 # overshoots, because the field is rebuilt from the moved positions and the level set moves too.
@@ -4037,6 +4043,9 @@ def _solve_region_fixed_rim(
     # from zeros it would be silently moved to the origin. Seeded from the current positions it
     # stays put, the only defensible answer for an unknown the system does not constrain.
     sol = sol_flat.reshape((3, n_free))
+    on_cpu = wp.get_device(device).is_cpu
+    direct = on_cpu and n_free >= _FIXED_RIM_FACTOR_FROM_CPU
+    ordering_points = _launch.empty(n_free if direct else 0, dtype=wp.vec3, device=device)
     _launch.launch(
         kernel_smoothing.dirichlet_system_values,
         dim=n,
@@ -4052,7 +4061,7 @@ def _solve_region_fixed_rim(
             vertices,
             wp.float64(stabilizer),
         ],
-        outputs=[values, rhs[0], rhs[1], rhs[2], sol[0], sol[1], sol[2]],
+        outputs=[values, rhs[0], rhs[1], rhs[2], sol[0], sol[1], sol[2], ordering_points],
         device=device,
     )
     if stabilizer == 0.0:
@@ -4080,11 +4089,14 @@ def _solve_region_fixed_rim(
             device=device,
         )
     system = _csr_matrix(n_free, region.pattern_offsets, region.pattern_columns, values)
-    multigrid_from = (
-        _FIXED_RIM_MULTIGRID_FROM_CPU
-        if wp.get_device(device).is_cpu
-        else _FIXED_RIM_MULTIGRID_FROM_CUDA
-    )
+    if direct:
+        factorization = twl.OperatorFactorization(system, ordering_points)
+        # Refused past the memory budget, or where a free vertex no face refers to leaves an empty
+        # row: the iteration's, which keeps such a vertex at its seed.
+        if factorization.factor():
+            factorization.solve(rhs, sol, tol=twl.CG_TOLERANCE)
+            return _with_free_solution(vertices, free_mask, free_map, sol)
+    multigrid_from = _FIXED_RIM_MULTIGRID_FROM_CPU if on_cpu else _FIXED_RIM_MULTIGRID_FROM_CUDA
     if n_free >= multigrid_from:
         rim_preconditioner = "multigrid"
     elif n_free >= _FIXED_RIM_CHEBYSHEV_FROM:

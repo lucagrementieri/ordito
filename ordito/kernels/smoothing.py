@@ -329,16 +329,20 @@ def dirichlet_system_values(
     out_sol_x: wp.array[wp.float64],
     out_sol_y: wp.array[wp.float64],
     out_sol_z: wp.array[wp.float64],
+    out_points: wp.array[wp.vec3],
 ) -> None:
     # SPD umbrella system ``A = D - W`` over the free vertices, sharp boundary, written into the
     # free-free pattern: ``-w`` off the diagonal, ``stabilizer + sum w`` on it, and the fixed
     # one-ring neighbours folded into the right-hand side, plus the optional stabilizer's pull.
-    # The solve's initial guess too (``gather_free_positions``).
+    # The solve's initial guess too (``gather_free_positions``), with the same positions in
+    # ``out_points`` (unless empty) for a factorization's ordering.
     v = wp.int32(wp.tid())
     ri = selected_row(free_mask, free_map, v)
     if ri < 0:
         return
     gather_free_positions(points, v, ri, out_sol_x, out_sol_y, out_sol_z)
+    if out_points.shape[0] > 0:
+        out_points[ri] = points[v]
     sum_w = stabilizer
     rhs = stabilizer * to_vec3d(points[v])
     slot = pattern_offsets[ri]

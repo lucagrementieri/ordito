@@ -22,6 +22,15 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- On the CPU the heat method's functions (`heat_geodesic`, `heat_signed_distance`, `extend_scalar`,
+  `transport_tangent_vectors`, `log_map` and their point-cloud forms) factor their systems on the first
+  call instead of iterating: 0.1 to 0.6 times the time on most meshes. A `Trimesh` therefore holds the
+  factorizations after one call there, not two; `Trimesh.release_factorizations` drops them.
+- `parametrization.arap(solver="auto")` factors its global step as soon as its first solve shows it is
+  long, and always on the CPU: 0.1 to 0.25 times the time there, and down to 0.2 times on CUDA for free
+  boundaries. `harmonic`, `tutte`, `lscm`, `smooth_region`, `smooth_region_fixed_rim` and
+  `min_quad_with_fixed` factor smaller systems than they did, mostly on the CPU: 0.2 to 0.8 times the time.
+  A `min_quad_with_fixed` with half its vertices pinned and no `coordinates` can take up to 1.7 times.
 - `cholesky.sparse_cholesky` on the CPU takes 0.25 to 0.6 times the time, `refactor` and `with_operator`
   0.13 to 0.25, a solve 0.4 to 0.55, and the fronts a factorization needs about a twentieth of the memory.
   What factors there follows: `lscm`, `harmonic`, `arap`, `slim` and `smooth_region` in 0.2 to 0.65 times
