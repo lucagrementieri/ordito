@@ -290,6 +290,7 @@ def test_edges_to_neighbor_lists_from_counts_is_the_counted_form(
 @pytest.mark.parity("connected_component_labels", "igl", "scipy")
 @pytest.mark.parity("connected_component_labels_depth", "igl", "scipy")
 @pytest.mark.parity("connected_component_labels_from_edges", "igl", "scipy")
+@pytest.mark.usefixtures("compressed_forest")
 def test_connected_component_labels_matches_igl(device: str, node_count: int, n_edges: int) -> None:
     """
     Class A (``od.equality.partitions_equal``): igl's and scipy's connected-component partition.
@@ -594,6 +595,7 @@ def test_connected_component_labels_ignores_a_stale_nnz(device: str, stale_nnz: 
         assert _partitions_equal(labels_wp, _scipy_component_labels(edges, 6))
 
 
+@pytest.mark.usefixtures("compressed_forest")
 def test_connected_component_parity_random(device: str) -> None:
     # Signs drawn from a hidden potential, so the constraints are consistent everywhere and the
     # returned parity must reproduce that potential up to a per-component flip.
@@ -617,6 +619,7 @@ def test_connected_component_parity_random(device: str) -> None:
     assert np.array_equal(parity_np[np.unique(labels_np)], np.zeros(len(np.unique(labels_np))))
 
 
+@pytest.mark.usefixtures("compressed_forest")
 def test_connected_component_parity_long_path(device: str) -> None:
     # A path is the worst case for edge-by-edge propagation (one level per node) and the case the
     # union-find is depth-independent on; the potential is then the running XOR of the signs.
@@ -633,6 +636,7 @@ def test_connected_component_parity_long_path(device: str) -> None:
     assert np.array_equal(labels_wp.numpy(), np.zeros(n, dtype=np.int32))
 
 
+@pytest.mark.usefixtures("compressed_forest")
 def test_connected_component_parity_contradiction_terminates(device: str) -> None:
     # An odd-signed cycle admits no potential. The contract is best-effort, not an exception: the
     # call must still terminate and label the component, leaving some edge violated.
@@ -651,6 +655,7 @@ def test_connected_component_parity_contradiction_terminates(device: str) -> Non
 
 
 @pytest.mark.parametrize("node_count", [7, 0], ids=["isolated_nodes", "zero_nodes"])
+@pytest.mark.usefixtures("compressed_forest")
 def test_connected_component_parity_no_edges(device: str, node_count: int) -> None:
     """Not a library comparison: with no edge every node is its own even-parity component."""
     edges_wp = odt.as_array2d(wp.zeros((0, 2), dtype=wp.int32, device=device), wp.int32)
@@ -673,6 +678,7 @@ def test_connected_component_parity_no_edges(device: str, node_count: int) -> No
     ],
     ids=["signs_length", "endpoint_range", "endpoint_negative", "node_count_negative", "no_nodes"],
 )
+@pytest.mark.usefixtures("compressed_forest")
 def test_connected_component_parity_validates_its_input(
     device: str, edges: list[list[int]], n_signs: int, node_count: int, message: str
 ) -> None:
@@ -688,6 +694,7 @@ def test_connected_component_parity_validates_its_input(
         od.graph.connected_component_parity_from_edges(edges_wp, signs_wp, node_count)
 
 
+@pytest.mark.usefixtures("compressed_forest")
 def test_connected_component_parity_validates_signs(device: str) -> None:
     """
     Not a parity assert: an out-of-range ``sign`` is rejected, and is bounded when unchecked.

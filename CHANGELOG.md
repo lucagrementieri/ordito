@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `repair.make_normals_outward`, `validation.is_orientable` and `face_flip_mask`, and the component labels
+  of `graph` and `adjacency`, are faster on meshes and graphs of a million items or more on the GPU, regular
+  grids most of all. The answers are the same.
 - `holes.fill_min_weight`, `fill_smooth` and `refill_region` are faster on large holes on the GPU, most
   of all on ragged rims such as those of a region cut out of a scan. The filled faces are the same.
 - `validation.face_self_intersecting_mask` and `is_self_intersecting` find triangles that cross while

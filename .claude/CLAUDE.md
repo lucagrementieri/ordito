@@ -1198,6 +1198,11 @@ the helper or site named before building anything similar.
 - A corner scatter reads its three corners off the flat `faces` buffer, never by a loop over an `(n, k)` view with a dynamic trip count (CPU 1.45-2.1x).
 - A kernel whose work is the scatter keeps its on-mode terms out of line on the CPU (`kernels/scatter.sole_scatter_add*`); not for a kernel with work of its own.
 - Bellman-Ford over a CSR with duplicate entries pays per stored entry.
+- **A union-find's time is the length of the chains its pre-hook leaves** (763 links on average on
+  `lucy`, a row on a grid), not its count of searches: from `ECL_COMPRESS_FROM` nodes every forest is
+  compressed before the hook by a climb that stores its progress at each step
+  (`connected_components.ecl_compress`, `ecl_compress_parity`; orientation 0.45-0.66x, labels
+  0.4-0.84x). A new forest takes a pre-hook and this pass.
 - **Rasterization:** one `atomic_min` owner pass per face (sliced over lanes on CUDA), then one thread per pixel; the kernels build unfused.
 - **CPU on Warp 1.19:** SLP vectorization took CPU rows to a 0.88 geomean; a module-wide flag to undo its few losses (MLS curvature) was declined.
 

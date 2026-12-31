@@ -4,6 +4,7 @@ from ordito.constants import INT32_MAX_CONSTANT, TILE_1D
 from ordito.kernels.adjacency import edge_endpoints, shared_edge_pair
 from ordito.kernels.algorithms.connected_components import (
     boruvka_hook_parent,
+    ecl_hook_edge_parity,
     ecl_hook_pair,
     ecl_hook_pair_parity,
     ecl_prehook_pair,
@@ -576,6 +577,21 @@ def mate_signed_edge(
     return f0, f1, pair_flip_sign(faces, f0, f1, a, b)
 
 
+@wp.func
+def least_mate_slot(mates: wp.array[wp.int32], f: wp.int32) -> wp.int32:
+    # The corner whose mate lies in face ``f``'s smallest edge neighbour of a smaller index, the
+    # first of several, or ``-1`` where no neighbour is smaller: the edge ``mate_prehook_parity``
+    # hooks ``f`` across, which ``hook_face_mates_parity`` has then no need to visit.
+    slot = wp.int32(-1)
+    least = f
+    for k in range(3):
+        mate = mates[3 * f + k]
+        if mate >= 0 and mate // 3 < least:
+            least = mate // 3
+            slot = wp.int32(k)
+    return slot
+
+
 @wp.kernel
 def mate_prehook_parity(
     faces: wp.array[wp.int32], mates: wp.array[wp.int32], out_words: wp.array[wp.int32]
@@ -585,30 +601,53 @@ def mate_prehook_parity(
     # lower halfedge), the pre-hook ``ecl_init_parent`` makes and the parity form could not without
     # a signed CSR: a face's three halfedge mates are that CSR row. One thread per face writes its
     # own word, so no identity forest is laid down first; a face with no smaller neighbour is its
-    # own root at parity 0. Every link taken is one ``mate_hook_parity`` also hooks, so the forest
-    # it starts from is consistent with the signed edges.
+    # own root at parity 0.
     f = wp.int32(wp.tid())
     parent = f
+    parity = wp.int32(0)
+    slot = least_mate_slot(mates, f)
+    if slot >= 0:
+        h = 3 * f + slot
+        mate = mates[h]
+        _f0, _f1, sign = mate_signed_edge(faces, mates, wp.min(h, mate))
+        parent = mate // 3
+        parity = sign
+    out_words[f] = (parent << 1) | parity
+
+
+@wp.func
+def hook_face_mates_parity(
+    faces: wp.array[wp.int32], mates: wp.array[wp.int32], words: wp.array[wp.int32], f: wp.int32
+) -> wp.int32:
+    # ``connected_components.ecl_hook``'s row for face ``f`` with parities: every pair whose higher
+    # face is ``f`` hooked, ``f``'s root found once and carried over them, but for the pair the
+    # pre-hook took, which is a link of the forest already. That leaves a third of a closed mesh's
+    # pairs, and no search at all in a face without one. Returns whether the forest contradicts one
+    # of the pairs (``ecl_hook_edge_parity``); the pre-hook's cannot be contradicted.
+    #
+    # A thread a halfedge, each pair at its lower one with two searches, was par: the time is the
+    # length of the chains the pre-hook leaves (``ecl_compress_parity``), and with them short this
+    # is the shorter half.
+    taken = least_mate_slot(mates, f)
+    violated = wp.int32(0)
+    root = wp.int32(-1)
     parity = wp.int32(0)
     for k in range(3):
         h = 3 * f + k
         mate = mates[h]
-        if mate >= 0:
-            g = mate // 3
-            if g < parent:
-                _f0, _f1, sign = mate_signed_edge(faces, mates, wp.min(h, mate))
-                parent = g
-                parity = sign
-    out_words[f] = (parent << 1) | parity
+        if k != taken and mate >= 0 and mate // 3 < f:
+            if root < 0:
+                root, parity = find_representative_parity(words, f)
+            _f0, _f1, sign = mate_signed_edge(faces, mates, wp.min(h, mate))
+            violated = violated | ecl_hook_edge_parity(words, root, parity, mate // 3, sign)
+    return violated
 
 
 @wp.kernel
 def mate_hook_parity(
     faces: wp.array[wp.int32], mates: wp.array[wp.int32], words: wp.array[wp.int32]
 ) -> None:
-    # ``connected_components.ecl_hook_parity`` over ``mate_signed_edge``'s edges.
-    f0, f1, sign = mate_signed_edge(faces, mates, wp.int32(wp.tid()))
-    ecl_hook_pair_parity(words, f0, f1, sign)
+    hook_face_mates_parity(faces, mates, words, wp.int32(wp.tid()))
 
 
 @wp.kernel
@@ -621,8 +660,7 @@ def mate_hook_parity_flagged(
     # ``mate_hook_parity`` raising ``out_conflict[0]`` on a pair the forest contradicts
     # (``connected_components.ecl_hook_parity_flagged``'s test): whether the mesh is orientable,
     # with no flatten and no re-test of the pairs.
-    f0, f1, sign = mate_signed_edge(faces, mates, wp.int32(wp.tid()))
-    if ecl_hook_pair_parity(words, f0, f1, sign) != 0:
+    if hook_face_mates_parity(faces, mates, words, wp.int32(wp.tid())) != 0:
         out_conflict[0] = wp.int32(1)
 
 

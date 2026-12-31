@@ -467,6 +467,13 @@ def connected_component_labels(adjacency: odt.BsrMatrix[wp.Scalar]) -> wp.array[
         inputs=[offsets, indices, parents],
         device=device,
     )
+    if node_count >= kernel_connected_components.ECL_COMPRESS_FROM:
+        _launch.launch(
+            kernel_connected_components.ecl_compress,
+            dim=node_count,
+            inputs=[parents],
+            device=device,
+        )
     _launch.launch(
         kernel_connected_components.ecl_hook,
         dim=node_count,
@@ -729,32 +736,43 @@ def connected_component_parity_from_edges(
     if node_count == 0:
         return labels, parity
 
-    if checked:
-        words = _launch.empty(node_count + 1, dtype=wp.int32, device=device)
+    # Checked, a flag word follows the forest, which its own launches clear and raise.
+    words = _launch.empty(node_count + int(checked), dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_graph.ecl_init_parent_parity_checked
+        if checked
+        else kernel_connected_components.ecl_init_parent_parity,
+        dim=words.size,
+        inputs=[words],
+        device=device,
+    )
+    # A serial hook leaves no long chains for the pre-hook to break: CUDA only.
+    if (
+        wp.get_device(device).is_cuda
+        and m > 0
+        and node_count >= kernel_connected_components.ECL_COMPRESS_FROM
+    ):
         _launch.launch(
-            kernel_graph.ecl_init_parent_parity_checked,
-            dim=node_count + 1,
-            inputs=[words],
+            kernel_connected_components.ecl_prehook_parity,
+            dim=m,
+            inputs=[edges, signs, node_count, words],
             device=device,
         )
         _launch.launch(
-            kernel_graph.ecl_hook_parity_checked, dim=m, inputs=[edges, signs, words], device=device
-        )
-    else:
-        words = _launch.empty(node_count, dtype=wp.int32, device=device)
-        _launch.launch(
-            kernel_connected_components.ecl_init_parent_parity,
+            kernel_connected_components.ecl_compress_parity,
             dim=node_count,
             inputs=[words],
             device=device,
         )
-        if m > 0:
-            _launch.launch(
-                kernel_connected_components.ecl_hook_parity,
-                dim=m,
-                inputs=[edges, signs, words],
-                device=device,
-            )
+    if m > 0:
+        _launch.launch(
+            kernel_graph.ecl_hook_parity_checked
+            if checked
+            else kernel_connected_components.ecl_hook_parity,
+            dim=m,
+            inputs=[edges, signs, words],
+            device=device,
+        )
     _launch.launch(
         kernel_connected_components.ecl_flatten_parity,
         dim=node_count,

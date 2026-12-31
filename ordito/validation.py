@@ -1421,17 +1421,24 @@ def _orientation_words_from_mates(
         outputs=[words],
         device=faces.device,
     )
+    if n_faces >= kernel_connected_components.ECL_COMPRESS_FROM:
+        _launch.launch(
+            kernel_connected_components.ecl_compress_parity,
+            dim=n_faces,
+            inputs=[words],
+            device=faces.device,
+        )
     if conflict is None:
         _launch.launch(
             kernel_validation.mate_hook_parity,
-            dim=mates.size,
+            dim=n_faces,
             inputs=[faces, mates, words],
             device=faces.device,
         )
     else:
         _launch.launch(
             kernel_validation.mate_hook_parity_flagged,
-            dim=mates.size,
+            dim=n_faces,
             inputs=[faces, mates, words],
             outputs=[conflict],
             device=faces.device,

@@ -793,6 +793,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # range flag in the one entry past the forest.
     ("graph", "ecl_init_parent_edges_checked"): frozenset({"parents"}),
     ("graph", "ecl_hook_parity_checked"): frozenset({"words"}),
+    # The parity forest's in-place passes write ``words`` themselves rather than through one.
+    ("algorithms.connected_components", "ecl_prehook_parity"): frozenset({"words"}),
+    ("algorithms.connected_components", "ecl_compress_parity"): frozenset({"words"}),
     # ``shortest_path_envelope_serial`` relaxes ``labels`` in place across its passes, ping-ponging
     # through ``scratch``, whose contents are meaningless after the launch.
     ("graph", "shortest_path_envelope_serial"): frozenset({"labels", "scratch"}),

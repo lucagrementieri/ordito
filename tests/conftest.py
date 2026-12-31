@@ -311,6 +311,20 @@ loop and several, short and long, across several 1 024-item blocks and launches.
 """
 
 
+@pytest.fixture(params=[False, True], ids=["forest_as_hooked", "forest_compressed"])
+def compressed_forest(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Run a test with the union-find forests as they are and compressed before the hook.
+
+    ``connected_components.ECL_COMPRESS_FROM`` nodes gate the compression, which no fixture has.
+    Asked for by ``@pytest.mark.usefixtures``.
+    """
+    if request.param:
+        from ordito.kernels.algorithms import connected_components as kernel_cc
+
+        monkeypatch.setattr(kernel_cc, "ECL_COMPRESS_FROM", 0)
+
+
 @pytest.fixture
 def device(request: pytest.FixtureRequest) -> str:
     """

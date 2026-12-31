@@ -1312,6 +1312,7 @@ def test_is_winding_consistent_flipped(sphere_irregular: tuple[tm.Trimesh, wp.Me
 
 
 @pytest.mark.parametrize("mesh_name", ["mobius", "boy_surface"])
+@pytest.mark.usefixtures("compressed_forest")
 def test_is_orientable_on_non_orientable_surfaces(
     request: pytest.FixtureRequest, mesh_name: str
 ) -> None:
@@ -1349,6 +1350,7 @@ def test_is_orientable_on_non_orientable_surfaces(
 )
 @pytest.mark.parametrize("flipped", [False, True], ids=["as_built", "half_flipped"])
 @pytest.mark.parity("is_orientable", "open3d")
+@pytest.mark.usefixtures("compressed_forest")
 def test_is_orientable_matches_open3d(
     request: pytest.FixtureRequest, mesh_name: str, orientable: bool, flipped: bool
 ) -> None:
@@ -1375,6 +1377,7 @@ def test_is_orientable_matches_open3d(
 @pytest.mark.parametrize(
     ("mesh_name", "orientable"), [("sphere_irregular", True), ("mobius", False)]
 )
+@pytest.mark.usefixtures("compressed_forest")
 def test_is_orientable_with_a_self_paired_face(
     request: pytest.FixtureRequest, mesh_name: str, orientable: bool
 ) -> None:
@@ -1456,6 +1459,7 @@ def _triangle_ribbon(n_quads: int) -> tuple[np.ndarray, np.ndarray]:
 
 @pytest.mark.parity("face_orientation_bits", "igl")
 @pytest.mark.parity("face_flip_mask", "igl")
+@pytest.mark.usefixtures("compressed_forest")
 def test_face_flip_mask_matches_igl(device: str) -> None:
     """
     Class A on the face table the mask writes; igl's flip mask is read off that table.
@@ -1496,6 +1500,7 @@ def test_face_flip_mask_matches_igl(device: str) -> None:
 
 @pytest.mark.parity("face_orientation_bits", "trimesh")
 @pytest.mark.parity("face_flip_mask", "trimesh")
+@pytest.mark.usefixtures("compressed_forest")
 def test_face_flip_mask_long_path(device: str) -> None:
     """
     A ribbon whose face-adjacency graph is a path of 8 192 nodes.

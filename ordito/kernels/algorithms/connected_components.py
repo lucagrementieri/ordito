@@ -142,14 +142,23 @@ def ecl_init_parent_faces(faces: wp.array[wp.int32], parents: wp.array[wp.int32]
 
 # Node count from which a pre-hooked forest is compressed before the hook (``ecl_compress``).
 # Python-scope only: callers compare a node count against it to decide whether to launch.
-ECL_COMPRESS_FROM = 1 << 21
+ECL_COMPRESS_FROM = 1 << 20
 
 
 @wp.func
 def ecl_compress_node(parents: wp.array[wp.int32], v: wp.int32) -> None:
     # ``ecl_compress`` of one node, shared with the kernels compressing two forests in one launch
-    # (``kernels/selection.compress_mesh_regions``).
-    wp.atomic_min(parents, v, find_representative(parents, v))
+    # (``kernels/selection.compress_mesh_regions``). The node climbs from grandparent to grandparent
+    # and stores where it stands at every step, in its own entry alone: the threads climbing the
+    # same chain read each other's progress, so a chain of thousands takes about its logarithm of
+    # steps, where a path-halving search that stores its root at the end walked far more of it
+    # (1.65 -> 0.53 ms over a 28 M-face scan's chains of 763 links on average).
+    parent = parents[v]
+    grandparent = parents[parent]
+    while grandparent != parent:
+        parents[v] = grandparent
+        parent = grandparent
+        grandparent = parents[parent]
 
 
 @wp.kernel
@@ -157,10 +166,10 @@ def ecl_compress(parents: wp.array[wp.int32]) -> None:
     # Between the pre-hook and the hook: point every node at its current root. The pre-hook leaves
     # each node at its smallest smaller neighbour, which on a large mesh whose numbering wanders
     # strings the forest into long descending chains, and every hook's two finds then walk them --
-    # on a 28 M-face scan the hook alone was 5.5x the whole compressed sequence. A root is an
-    # ancestor, so lowering a parent to it with ``atomic_min`` keeps the forest valid for the
-    # concurrent path halving the finds do, and changes no root: the labels are the same. Below
-    # ``ECL_COMPRESS_FROM`` nodes the chains stay short and the extra launch is all it costs.
+    # on a 28 M-face scan the hook alone was 5.5x the whole compressed sequence. Every stored
+    # parent is an ancestor, so no root changes: the labels are the same. Below
+    # ``ECL_COMPRESS_FROM`` nodes the chains are short enough that the extra launch is most of what
+    # it costs (a grid's, as long as its rows, break even near 300 k faces).
     ecl_compress_node(parents, wp.int32(wp.tid()))
 
 
@@ -363,6 +372,37 @@ def ecl_init_parent_parity(out_words: wp.array[wp.int32]) -> None:
     # hook kernel below is edge-parallel and does the same work in one pass anyway.
     v = wp.int32(wp.tid())
     out_words[v] = parity_root_word(v)
+
+
+@wp.kernel
+def ecl_prehook_parity(
+    edges: wp.array2d[wp.int32],
+    signs: wp.array[wp.int32],
+    node_count: wp.int32,
+    words: wp.array[wp.int32],
+) -> None:
+    # ``ecl_init_parent_edges`` with parities, over ``ecl_init_parent_parity``'s forest: a word is
+    # ordered by its parent first, so one ``atomic_min`` leaves a node at its smallest smaller
+    # neighbour together with that edge's sign. A row ``ecl_hook_parity_checked`` would reject is
+    # skipped, for that launch to report.
+    e = wp.int32(wp.tid())
+    low = wp.min(edges[e, 0], edges[e, 1])
+    high = wp.max(edges[e, 0], edges[e, 1])
+    sign = signs[e]
+    if low >= 0 and low < high and high < node_count and (sign & 1) == sign:
+        wp.atomic_min(words, high, (low << 1) | sign)
+
+
+@wp.kernel
+def ecl_compress_parity(words: wp.array[wp.int32]) -> None:
+    # ``ecl_compress`` with parities: a node's word composed with its parent's at every step.
+    v = wp.int32(wp.tid())
+    word = words[v]
+    above = words[word >> 1]
+    while above >> 1 != word >> 1:
+        word = above ^ (word & 1)
+        words[v] = word
+        above = words[word >> 1]
 
 
 @wp.func
