@@ -149,14 +149,16 @@ class _EdgeIncidence(NamedTuple):
 # constant only bounds it.
 _QUADRIC_ROUNDS = 8
 
-# ``quadric_decimate`` records its pass once and replays it, and the recording fixes every face-,
-# corner- and edge-indexed width, the two sorts' included. So once the live face count has fallen
-# to ``_DECIMATION_RECAPTURE`` of the recorded width, *and* that frees at least
-# ``_DECIMATION_RECAPTURE_FACES`` faces of width, the pass is recorded again at the live width. The
-# second condition is the one that usually decides: below it the pass's launches are too small for
-# their width to show in the replay, and a recording costs a few replays.
-_DECIMATION_RECAPTURE = 0.5
-_DECIMATION_RECAPTURE_FACES = 250_000
+# Live faces below which ``quadric_decimate`` records its pass and replays it. A recording fixes
+# every face-, corner- and edge-indexed width, the two sorts' included, and saves only the host's
+# share of a pass, so a larger mesh has each pass issued at its live widths, its edges grouped by
+# buckets and their tables sized to the counted edges. New/old at ratios 0.5 / 0.1: 0.88 / 0.95 at
+# 870 k faces, 0.73 / 0.75 at 28 M; issued at every size, 82 k faces took 1.07 / 1.25.
+_DECIMATION_RECORD_BELOW_FACES = 100_000
+
+# An issued pass ranks its candidates by cost from the start where its surplus of faces is no more
+# than this share of them, about what one pass removes.
+_DECIMATION_SURPLUS_SHARE = 8
 
 # Rounds of ``_flip_interior_edges`` issued before the round is recorded and replayed. A replay
 # saves only the host's share of a round, and recording one costs more than issuing it, so a loop
@@ -3260,7 +3262,8 @@ class _DecimationBuffers:
     A decimation pass is dominated by the launches and wrapper calls that rebuild the geometry
     rather than by the device work itself, and that cost barely tracks the mesh size. So the pass is
     issued once against fixed-capacity buffers sized at the pass-0 width, and replayed as a captured
-    CUDA graph for every pass after, which pays for no Python at all on replay.
+    CUDA graph for every pass after, which pays for no Python at all on replay. On a large mesh the
+    device work is what costs, and its passes are issued one by one at the live widths.
 
     Nothing in a pass reads a count back: every size lives in ``state`` on the device, and each
     kernel stops at the live prefix it reads from there. Nor does a pass allocate, beyond the two
@@ -3324,8 +3327,6 @@ class _DecimationBuffers:
         # narrower pass allocates nothing.
         widths = [
             n,
-            2 * n,
-            n,
             n,
             v_cap if self._exact else 0,
             1 if self._exact else 0,
@@ -3337,18 +3338,11 @@ class _DecimationBuffers:
             2 * v_cap + 1,
             kernel_remesh.COLLAPSE_STATE_SIZE,
             _exclusive_scan_size(2 * v_cap + 1),
-            # The ``int32`` entries ``_allocate_face_buffers`` cuts at the full face count, and
-            # ``_allocate_edge_buffers`` at the full edge and corner counts.
-            _exclusive_scan_size(3 * self.n_faces)
-            + self.n_faces
-            + self.n_vertices
-            + _exclusive_scan_size(self.n_faces + self.n_vertices),
-            13 * n + 3 + n + _exclusive_scan_size(self._winner_word_count(n)),
+            # The ``int32`` entries ``_lay_out_face_tables`` cuts at the full face count.
+            self.n_faces + self.n_vertices + _exclusive_scan_size(self.n_faces + self.n_vertices),
         ]
         (
             self._faces_store,
-            self._order_store,
-            self._starts_store,
             self._corner_slots_store,
             self._hubs,
             self._hub_count,
@@ -3361,7 +3355,6 @@ class _DecimationBuffers:
             self._round_state,
             adjacency_scan_store,
             self._face_int_store,
-            self._edge_int_store,
         ) = _split_buffer(_launch.empty(sum(widths), dtype=wp.int32, device=device), *widths)
         self.vertices = _launch.zeros(v_cap, dtype=wp.vec3, device=device)
         _launch.copy(self.vertices, vertices, count=self.n_vertices)
@@ -3378,7 +3371,6 @@ class _DecimationBuffers:
         self._host_state: list[int] = seed
         self._count = self.state[3:5]
 
-        self._keys_store = _launch.empty(2 * n, dtype=wp.uint64, device=device)
         self._face_quadrics_store = _launch.empty(
             self.n_faces, dtype=kernel_remesh.SymmetricQuadric, device=device
         )
@@ -3398,19 +3390,9 @@ class _DecimationBuffers:
         # ``count_pass_edges_exact``).
         # Per-vertex state the pass accumulates into or starts from (with ``_collapse_remap``,
         # ``_feature_count`` and ``_locked``); ``begin_decimation_pass`` resets all of it.
-        # Each followed by the capacity-wide store of an edge-indexed table of its dtype.
-        self._positions, self._target_pos_store = _split_buffer(
-            _launch.empty(v_cap + n, dtype=wp.vec3, device=device), v_cap, n
-        )
+        self._positions = _launch.empty(v_cap, dtype=wp.vec3, device=device)
         self._quadrics = _launch.empty(v_cap, dtype=kernel_remesh.SymmetricQuadric, device=device)
-        self._min_key, self._lock_key_store = _split_buffer(
-            _launch.empty(v_cap + n, dtype=wp.int64, device=device), v_cap, n
-        )
-        self._edge_slots_store = _launch.empty(n, dtype=wp.vec2i, device=device)
-        self._sort_keys_store = _launch.empty(2 * n, dtype=wp.float32, device=device)
-        self._winner_words_store = _launch.empty(
-            self._winner_word_count(n), dtype=wp.uint32, device=device
-        )
+        self._min_key = _launch.empty(v_cap, dtype=wp.int64, device=device)
         # ``_adjacency_counts``: vertex-vertex then vertex-face incidence counts, one row per vertex
         # each and a closing zero, so one exclusive scan yields both CSRs' offset tables (see
         # ``kernels/remesh.py``).
@@ -3441,12 +3423,15 @@ class _DecimationBuffers:
         self.face_source = self._face_source_store
         self._face_source_scratch = self._face_source_scratch_store
 
-        # The capacity is the structural bound until the first grouping measures the true count.
+        # The stores of the edge sort's tables and of the edge-indexed ones, allocated by the first
+        # pass that needs them and at the width it has: ``_lay_out_sort_tables`` and
+        # ``_lay_out_edge_tables``.
+        self._sort_store = _launch.empty(0, dtype=wp.uint64, device=device)
+        self._edge_store = _launch.empty(0, dtype=wp.uint64, device=device)
         self.n_edges = 0
-        self._allocate_face_buffers(self.n_faces)
-        self._allocate_edge_buffers(self.n_corners)
+        self._lay_out_face_tables(self.n_faces)
 
-    def _allocate_face_buffers(self, faces: int) -> None:
+    def _lay_out_face_tables(self, faces: int) -> None:
         """
         Narrow every buffer indexed by face or corner to a capacity of ``faces``.
 
@@ -3460,35 +3445,66 @@ class _DecimationBuffers:
         self.n_corners = 3 * faces
         n = self.n_corners
         self.faces = odt.as_dense(self._faces_store[:n])
-        self._keys = odt.as_dense(self._keys_store[: 2 * n])
-        self._order = odt.as_dense(self._order_store[: 2 * n])
-        self._starts = odt.as_dense(self._starts_store[:n])
         self._corner_slots = odt.as_dense(self._corner_slots_store[:n])
         self._face_quadrics = odt.as_dense(self._face_quadrics_store[:faces])
         self._remapped = odt.as_dense(self._remapped_store[:n])
-        # The compaction's keep flags, faces first and vertices after, and their one scan, after
-        # the edge-start scan: every layout of the entries ``__init__`` sized the store for.
+        # The compaction's keep flags, faces first and vertices after, and their one scan.
         flagged = faces + self.n_vertices
-        start_store, self._compact_flags, compact_store = _split_buffer(
-            self._face_int_store, _exclusive_scan_size(n), flagged, _exclusive_scan_size(flagged)
+        self._compact_flags, compact_store = _split_buffer(
+            self._face_int_store, flagged, _exclusive_scan_size(flagged)
         )
-        self._start_scan = _exclusive_scan(n, device, self._scan_ticket, start_store)
         self._compact_scan = _exclusive_scan(flagged, device, self._scan_ticket, compact_store)
         if self._track_index:
             self.face_source = odt.as_dense(self._face_source_store[:faces])
             self._face_source_scratch = odt.as_dense(self._face_source_scratch_store[:faces])
 
-    def _allocate_edge_buffers(self, edges: int) -> None:
+    def _lay_out_sort_tables(self) -> None:
+        """Cut what a pass groups its edges by a radix sort with, for the current corner count."""
+        device = self._device
+        n = self.n_corners
+        # Double-width key and payload buffers, as ``radix_sort_pairs`` wants, then the marks of the
+        # edges' first corners and their scan.
+        widths = (2 * n, n, _exclusive_scan_size(n))
+        words = 2 * n + (sum(widths) + 1) // 2
+        if self._sort_store.size < words:
+            self._sort_store = _launch.empty(words, dtype=wp.uint64, device=device)
+        self._keys = _launch.view(self._sort_store, 0, 2 * n)
+        self._order, self._starts, start_store = _split_buffer(
+            _launch.alias(self._sort_store, wp.int32, 16 * n, sum(widths)), *widths
+        )
+        self._start_scan = _exclusive_scan(n, device, self._scan_ticket, start_store)
+
+    def _lay_out_edge_tables(self, edges: int) -> None:
         """
-        (Re)allocate every buffer indexed by unique edge at a capacity of ``edges``.
+        Cut every table indexed by unique edge at a capacity of ``edges``, all from one store.
 
         An edge collapse removes at least three undirected edges and adds none, so a count one pass
-        measured bounds every later one; until the first pass has run, ``3 * n_faces`` does.
+        measured bounds every later one, and a narrower pass allocates nothing.
         """
         device = self._device
         self.n_edges = edges
-        # Every ``int32`` table below, cut from one store in the order they are listed; every other
-        # dtype's table is a prefix of its own store.
+        words = self._winner_word_count(edges)
+        # Every ``int32`` table below, cut in the order they are listed, after the ``int64`` ones.
+        widths = (
+            2 * edges,
+            edges + 1,
+            2 * edges + 2,
+            2 * edges + self.n_corners,
+            edges,
+            edges,
+            edges,
+            edges,
+            2 * edges,
+            _exclusive_scan_size(words),
+            2 * edges,
+            2 * edges,
+            words,
+            3 * edges,
+        )
+        size = edges + (sum(widths) + 1) // 2
+        if self._edge_store.size < size:
+            self._edge_store = _launch.empty(size, dtype=wp.uint64, device=device)
+        self._lock_key = _launch.alias(self._edge_store, wp.int64, 0, edges)
         (
             unique_edges,
             self._edge_face_count,
@@ -3500,35 +3516,26 @@ class _DecimationBuffers:
             self._cost_rank,
             self._sort_order,
             winner_scan_store,
+            edge_slots,
+            sort_keys,
+            winner_words,
+            target_pos,
         ) = _split_buffer(
-            self._edge_int_store,
-            2 * edges,
-            edges + 1,
-            2 * edges + 2,
-            2 * edges + self.n_corners,
-            edges,
-            edges,
-            edges,
-            edges,
-            2 * edges,
-            _exclusive_scan_size(self._winner_word_count(edges)),
+            _launch.alias(self._edge_store, wp.int32, 8 * edges, sum(widths)), *widths
         )
         self._unique_edges = odt.as_array2d(unique_edges.reshape((edges, 2)), wp.int32)
         # One row longer than the edge capacity: the dummy slot an overflowing corner lands in
         # (``_edge_face_count`` likewise).
         self._edge_faces = odt.as_array2d(edge_faces.reshape((edges + 1, 2)), wp.int32)
-        self._edge_slots = _launch.view(self._edge_slots_store, 0, edges)
+        self._edge_slots = _launch.view_as(edge_slots, wp.vec2i)
         # ``_adjacency``: vertex-vertex entries (two per edge) followed by vertex-face entries (one
         # per corner).
-        self._target_pos = _launch.view(self._target_pos_store, 0, edges)
-        self._lock_key = _launch.view(self._lock_key_store, 0, edges)
+        self._target_pos = _launch.view_as(target_pos, wp.vec3)
         # ``radix_sort_pairs`` wants double-width key and payload buffers (``_sort_order`` too).
-        self._sort_keys = _launch.view(self._sort_keys_store, 0, 2 * edges)
+        self._sort_keys = _launch.view_as(sort_keys, wp.float32)
         # Two bitmasks of the round's winners in cost order, one word per 32: every winner, and the
         # winners that remove a single face.
-        self._winner_words = _launch.view(
-            self._winner_words_store, 0, self._winner_word_count(edges)
-        )
+        self._winner_words = _launch.view_as(winner_words, wp.uint32)
         self._winner_scan = _exclusive_scan(
             self._winner_words.size, device, self._scan_ticket, winner_scan_store
         )
@@ -3543,10 +3550,12 @@ class _DecimationBuffers:
         Run one decimation pass, and report whether another is worth running.
 
         The first pass is issued -- it is the one that measures the true edge count, which the
-        allocation could only bound structurally at ``3 * n_faces`` -- and the second is captured
-        at that narrower width and replayed by every pass after it. The one host readback per pass
-        is here rather than in the pass body, taken after it, and covers the "nothing legal left
-        to collapse" exit of this pass and the "target reached" exit of the next.
+        allocation could only bound structurally at ``3 * n_faces`` -- and so is every pass over a
+        large mesh, at the live width. The first pass after it over fewer than
+        ``_DECIMATION_RECORD_BELOW_FACES`` faces is captured at that narrower width and replayed by
+        every pass after it. The one host readback of a recorded pass is here rather than in its
+        body, taken after it, and covers the "nothing legal left to collapse" exit of this pass and
+        the "target reached" exit of the next.
 
         Without a conditional-graph device there is nothing to replay, so the width is re-tightened
         every pass instead and the pass is issued: that keeps the CPU path tracking the live mesh
@@ -3555,21 +3564,16 @@ class _DecimationBuffers:
         counts = self._host_state
         if int(counts[0]) <= self._target or int(counts[1]) == 0:
             return False
-        live = int(counts[0])
-        if (
-            self._graph is not None
-            and live <= _DECIMATION_RECAPTURE * self.n_faces
-            and self.n_faces - live >= _DECIMATION_RECAPTURE_FACES
-        ):
-            # Every per-face, per-corner and per-edge launch and both sorts run at the recorded
-            # width, which the live mesh has by now fallen well below: record the pass again at
-            # the live width.
-            self._graph = None
         if self._graph is not None:
             wp.capture_launch(self._graph)
         else:
             self._tighten(int(counts[0]), int(counts[2]))
-            if self._passes > 0 and self._device.is_cuda and wp.is_conditional_graph_supported():
+            if (
+                self._passes > 0
+                and int(counts[0]) < _DECIMATION_RECORD_BELOW_FACES
+                and self._device.is_cuda
+                and wp.is_conditional_graph_supported()
+            ):
                 with scoped_capture(self._device) as capture:
                     self._issue_pass()
                 self._graph = capture.graph
@@ -3583,17 +3587,21 @@ class _DecimationBuffers:
 
     def _tighten(self, faces: int, edges: int) -> None:
         """
-        Narrow the face- and edge-indexed buffers to the bounds the previous pass measured.
+        Lay out the face- and edge-indexed tables at the bounds the previous pass measured.
 
         A collapse removes faces and at least three undirected edges and adds neither, so the
         previous pass's counts bound every later one. The allocation can only bound the
         unique-edge count by ``3 * n_faces``, which is 2x the true value on a closed mesh -- and
-        every per-edge kernel, the candidate cost sort and each round's scan run at that width.
+        every per-edge kernel, the candidate cost sort and each round's scan run at that width. A
+        pass that groups its edges by buckets lays its edge tables out itself, at their own count.
         """
         if 0 < faces < self.n_faces:
-            self._allocate_face_buffers(faces)
-        if 0 < edges < self.n_edges:
-            self._allocate_edge_buffers(edges)
+            self._lay_out_face_tables(faces)
+        if self._by_buckets():
+            return
+        self._lay_out_sort_tables()
+        if self.n_edges == 0 or 0 < edges < self.n_edges:
+            self._lay_out_edge_tables(edges or self.n_corners)
 
     def result(self) -> tuple[wp.array[wp.vec3], wp.array[wp.int32], wp.array[wp.int32]]:
         """Copy the live prefixes out of the fixed buffers, which is the only place a size leaks."""
@@ -3622,17 +3630,21 @@ class _DecimationBuffers:
         """
         device = self._device
         v_cap = self.n_vertices + 1
+        # The buckets take no sort keys, and write every edge's face count outright.
+        buckets = self._by_buckets()
         _launch.launch(
             kernel_remesh.begin_decimation_pass,
-            dim=max(self.n_faces, self.n_edges + 1, 2 * v_cap + 1),
+            dim=max(self.n_faces, 0 if buckets else self.n_edges + 1, 2 * v_cap + 1),
             inputs=[
                 self.faces,
                 self.vertices,
                 self.state,
                 wp.uint64(v_cap),
-                self._keys,
-                self._order,
-                self._edge_face_count,
+                *(
+                    (None, None, None)
+                    if buckets
+                    else (self._keys, self._order, self._edge_face_count)
+                ),
                 self._adjacency_counts,
                 self._feature_count,
                 self._face_quadrics,
@@ -3744,14 +3756,7 @@ class _DecimationBuffers:
             self._issue_pass_tail_serial(csr_offsets)
             self._retain = [offsets, csr_offsets, face_offsets]
             return
-        _launch.launch(
-            kernel_remesh.rank_candidates,
-            dim=self.n_edges,
-            inputs=[self._sort_order],
-            outputs=[self._cost_rank],
-            device=device,
-        )
-        self._run_collapse_rounds(csr_offsets)
+        self._select_and_collapse(csr_offsets)
         # Rebuild the face and vertex buffers in place, publishing both new counts to ``state``:
         # the face compaction's ``flatnonzero`` and ``repair.remove_unreferenced_vertices`` with
         # their host readbacks removed, as one inclusive scan over both keep masks and one launch
@@ -3862,6 +3867,20 @@ class _DecimationBuffers:
         device = self._device
         n = self.n_corners
         v_cap = self.n_vertices + 1
+        if self._by_buckets():
+            if self._emit_bucketed_edges():
+                self._count_edges()
+                return False
+            # A hub, or a mesh in no index order: ``begin_decimation_pass`` wrote no keys.
+            self._lay_out_sort_tables()
+            self._lay_out_edge_tables(self.n_edges or n)
+            _launch.zero_(self._edge_face_count)
+            _launch.launch(
+                kernel_adjacency.face_edge_keys_and_order,
+                dim=self.n_faces,
+                inputs=[self.faces, wp.uint64(v_cap), self._keys, self._order],
+                device=device,
+            )
         _launch.radix_sort_pairs(self._keys, self._order, count=n, end_bit=self._key_bits)
         if device.is_cpu:
             # The CPU device runs a launch's threads in turn: one thread runs the launches and
@@ -3941,6 +3960,50 @@ class _DecimationBuffers:
             ],
             device=device,
         )
+        self._count_edges()
+        return False
+
+    def _by_buckets(self) -> bool:
+        """Whether the pass being issued groups its edges by buckets: a CUDA one, not recorded."""
+        return self._device.is_cuda and self.n_faces >= _DECIMATION_RECORD_BELOW_FACES
+
+    def _emit_bucketed_edges(self) -> bool:  # cuda only
+        """Write the pass's edge tables off its edges' buckets, or return ``False`` untouched."""
+        v_cap = self.n_vertices + 1
+        ends, edges, findings = _split_buffer(
+            _launch.zeros(2 * v_cap + 4, dtype=wp.int32, device=self._device),
+            v_cap + 1,
+            v_cap + 1,
+            2,
+        )
+        buckets = _launch.empty(self.n_corners, dtype=wp.vec2i, device=self._device)
+        if not mark_edge_buckets(
+            self.faces, v_cap, ends, findings, buckets, edges, check_first=True
+        ):
+            return False
+        # Readback: the edge count, which every table below and every launch over the edges takes.
+        self._lay_out_edge_tables(int(read_scalar(edges, -1)))
+        _launch.launch(
+            kernel_remesh.emit_bucketed_pass_edges,
+            dim=self.n_corners,
+            inputs=[self.faces, ends, buckets, edges, wp.int32(v_cap)],
+            outputs=[
+                self._unique_edges,
+                self._edge_face_count,
+                self._edge_faces,
+                self._adjacency_counts,
+                self._corner_slots,
+                self.state,
+            ],
+            device=self._device,
+        )
+        return True
+
+    def _count_edges(self) -> None:  # cuda only
+        """Count what every edge of the pass adds to its ends, and fill the two adjacencies."""
+        device = self._device
+        n = self.n_corners
+        v_cap = self.n_vertices + 1
         counts = [
             self.vertices,
             self.faces,
@@ -3985,9 +4048,42 @@ class _DecimationBuffers:
             ],
             device=device,
         )
-        return False
 
-    def _run_collapse_rounds(self, csr_offsets: wp.array[wp.int32]) -> None:  # cuda only
+    def _select_and_collapse(self, csr_offsets: wp.array[wp.int32]) -> None:  # cuda only
+        """
+        Run the pass's rounds, ranking the candidates by cost only where the ranks decide anything.
+
+        They only decide which winners a face budget trims, and writing them walks the edges in no
+        order. So a large mesh's pass with a surplus few passes remove runs its rounds without, and
+        runs on from where they stopped with the ranks if a round overshoots the budget
+        (``COLLAPSE_NEEDS_ORDER``).
+        """
+        device = self._device
+        live = self._host_state[0]
+        asked = int(kernel_remesh.COLLAPSE_NEEDS_ORDER)
+        if self._by_buckets() and live - self._target > live // _DECIMATION_SURPLUS_SHARE:
+            self._run_collapse_rounds(csr_offsets, None)
+            # Host readback: whether a round stopped for the ranks.
+            if int(read_scalar(self._round_state, asked)) == 0:
+                return
+            _launch.launch(
+                kernel_remesh.resume_collapse_rounds,
+                dim=1,
+                outputs=[self._round_state],
+                device=device,
+            )
+        _launch.launch(
+            kernel_remesh.rank_candidates,
+            dim=self.n_edges,
+            inputs=[self._sort_order],
+            outputs=[self._cost_rank],
+            device=device,
+        )
+        self._run_collapse_rounds(csr_offsets, self._cost_rank)
+
+    def _run_collapse_rounds(  # cuda only
+        self, csr_offsets: wp.array[wp.int32], rank: wp.array[wp.int32] | None
+    ) -> None:
         """
         Commit independent sets of collapses against one scoring, until a round finds nothing new.
 
@@ -4029,7 +4125,7 @@ class _DecimationBuffers:
                     csr_offsets,
                     self._adjacency,
                     self._locked,
-                    self._cost_rank,
+                    self._sort_order,
                     self._sort_keys,
                     self.state,
                     self._round_state,
@@ -4048,7 +4144,7 @@ class _DecimationBuffers:
                     self._lock_key,
                     self._min_key,
                     self._edge_face_count,
-                    self._cost_rank,
+                    rank,
                     self._survivor,
                     self._winner_words,
                 ],
@@ -4063,7 +4159,7 @@ class _DecimationBuffers:
                     self._removed,
                     self._target_pos,
                     self._edge_face_count,
-                    self._cost_rank,
+                    rank,
                     self._winner_words,
                     self._winner_scan.prefix,
                     self._winner_scan.chunk_offsets,

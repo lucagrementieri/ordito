@@ -1002,6 +1002,16 @@ def test_isotropic_remesh_arrival_order_agrees_with_the_default(
     assert np.allclose(fixed_values.numpy(), arrival_values.numpy(), rtol=1e-5, atol=1e-6)
 
 
+def _fan(device: str) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
+    """Return a flat fan whose hub, its last vertex, has more edges than an edge bucket takes."""
+    spokes = 300
+    angles = np.linspace(0.0, 2.0 * np.pi, spokes, endpoint=False)
+    rim_np = np.stack([np.cos(angles), np.sin(angles), np.zeros(spokes)], axis=1)
+    ring = np.arange(spokes)
+    faces_np = np.stack([np.full(spokes, spokes), ring, (ring + 1) % spokes], axis=1)
+    return numpy_to_warp(np.vstack([rim_np, np.zeros((1, 3))]), faces_np, device)
+
+
 @pytest.mark.parametrize("mesh_name", ["sphere_irregular", "saddle_graded", "fan"])
 def test_isotropic_remesh_groups_edges_alike_by_buckets_and_by_sort(
     mesh_name: str, request: pytest.FixtureRequest, device: str, monkeypatch: pytest.MonkeyPatch
@@ -1015,13 +1025,7 @@ def test_isotropic_remesh_groups_edges_alike_by_buckets_and_by_sort(
     the other.
     """
     if mesh_name == "fan":
-        spokes = 300
-        angles = np.linspace(0.0, 2.0 * np.pi, spokes, endpoint=False)
-        rim_np = np.stack([np.cos(angles), np.sin(angles), np.zeros(spokes)], axis=1)
-        vertices_np = np.vstack([rim_np, np.zeros((1, 3))])
-        ring = np.arange(spokes)
-        faces_np = np.stack([np.full(spokes, spokes), ring, (ring + 1) % spokes], axis=1)
-        vertices, faces = numpy_to_warp(vertices_np, faces_np, device)
+        vertices, faces = _fan(device)
         target = 1.0
     else:
         _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
@@ -2918,6 +2922,64 @@ def test_quadric_decimate_captures_its_pass(
     assert buffers._graph is None
     assert buffers.run_pass()  # captured, and replayed by every pass after
     assert buffers._graph is not None
+
+
+@pytest.mark.parametrize("target_ratio", [0.6, 0.2])
+@pytest.mark.parametrize("mesh_name", ["sphere_irregular", "saddle_graded", "fan"])
+def test_quadric_decimate_issued_passes_match_recorded_ones(
+    mesh_name: str,
+    target_ratio: float,
+    request: pytest.FixtureRequest,
+    device: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Not a library comparison: a CUDA device's issued and recorded passes give one mesh, bit for bit.
+
+    A large mesh's passes are issued, group their edges by buckets and rank the candidates by cost
+    only where a round overshoots the face budget; a small mesh's are recorded, sort and always
+    rank. The size gate is lifted for the one run and shut for the other. The ``fan``'s hub is past
+    a bucket's limit, so its first pass falls back on the sort.
+    """
+    if mesh_name == "fan":
+        vertices, faces = _fan(device)
+    else:
+        _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+        vertices, faces = mesh_wp.points, mesh_wp.indices
+    grouped: list[bool] = []
+    ranked: list[bool] = []
+    buffers = od.remesh._DecimationBuffers
+    by_buckets, run_rounds = buffers._emit_bucketed_edges, buffers._run_collapse_rounds
+
+    def noted_grouping(self: od.remesh._DecimationBuffers) -> bool:
+        grouped.append(by_buckets(self))
+        return grouped[-1]
+
+    def noted_rounds(
+        self: od.remesh._DecimationBuffers,
+        csr_offsets: wp.array[wp.int32],
+        rank: wp.array[wp.int32] | None,
+    ) -> None:
+        ranked.append(rank is not None)
+        run_rounds(self, csr_offsets, rank)
+
+    monkeypatch.setattr(buffers, "_emit_bucketed_edges", noted_grouping)
+    monkeypatch.setattr(buffers, "_run_collapse_rounds", noted_rounds)
+    results = []
+    for gate in (0, 1 << 40):
+        monkeypatch.setattr("ordito.remesh._DECIMATION_RECORD_BELOW_FACES", gate)
+        results.append(od.remesh.quadric_decimate(vertices, faces, target_ratio=target_ratio))
+        if wp.get_device(device).is_cuda:
+            assert (True in grouped) == (gate == 0)
+            assert (False in grouped) == (gate == 0 and mesh_name == "fan")
+            assert True in ranked or (gate == 0 and target_ratio == 0.6)
+            assert (False in ranked) == (gate == 0)
+        grouped.clear()
+        ranked.clear()
+    (vertices_a, faces_a), (vertices_b, faces_b) = results
+    assert faces_a.size < faces.size
+    np.testing.assert_array_equal(faces_a.numpy(), faces_b.numpy())
+    np.testing.assert_array_equal(vertices_a.numpy(), vertices_b.numpy())
 
 
 def test_quadric_decimate_padding_never_reaches_the_output(

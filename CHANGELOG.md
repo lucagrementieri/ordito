@@ -57,8 +57,8 @@ from the one matching its tag — so prose sections do not belong between them.
 - `proximity.signed_distance_on_mesh(sign_mode="winding")` takes 0.07-0.5 of the time on a CUDA device
   for 100 000 points and more, and 0.3-0.8 for a few thousand, with the same signs. That now includes
   calls with more than a quarter million points or a mesh of the caller's.
-- `remesh.quadric_decimate` takes 0.9 of the time on a CUDA device on a 28 M-face mesh, with the same
-  results.
+- `remesh.quadric_decimate` takes 0.65 of the time on a CUDA device on a 28 M-face mesh, in two thirds
+  of the memory, and 0.85-0.9 on meshes of about a million faces, with the same results.
 - `remesh.quadric_decimate` with `config.set_deterministic(True)` returns the same mesh on every run on
   a CUDA device. The rule that keeps thin parts apart still summed face directions in arrival order,
   so a mesh with folded or thin regions could come out in a few different versions.

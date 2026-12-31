@@ -45,6 +45,7 @@ from ordito.kernels.array import (
     lowbias32,
     next_row_entry,
     or_counted_bit,
+    ordered_float_bits,
     pack_edge_key,
     pack_index_triple,
     pack_nearest_key,
@@ -139,7 +140,10 @@ wp.set_module_options({"enable_backward": False})
 # faces those commits removed, which is what the next round's face budget is measured against.
 COLLAPSE_COMMITS = wp.int32(2)
 COLLAPSE_REMOVED_FACES = wp.int32(3)
-COLLAPSE_STATE_SIZE = 4
+# Raised by a round with no cost ranks whose winners overshoot the face budget: it commits none of
+# them, and the rounds stop to be run on with the ranks, negative from then on.
+COLLAPSE_NEEDS_ORDER = wp.int32(4)
+COLLAPSE_STATE_SIZE = 5
 
 # The flip loop's round state: the running total of committed flips (the commit's count), whether
 # the rounds have gone idle, and the total as the last refreshed round ended. A round that commits
@@ -3315,6 +3319,28 @@ def emit_edge_topology(
     )
 
 
+@wp.func
+def write_bucketed_edge(
+    h: wp.int32,
+    low: wp.int32,
+    high: wp.int32,
+    e: wp.int32,
+    count: wp.int32,
+    mate: wp.int32,
+    out_unique_edges: wp.array2d[wp.int32],
+    out_edge_face_count: wp.array[wp.int32],
+    out_edge_faces: wp.array2d[wp.int32],
+):
+    # What ``adjacency.bucketed_edge`` found of edge ``e``: its row, its face count, which so takes
+    # no atomic, and two of its faces, the lower first.
+    out_unique_edges[e, 0] = low
+    out_unique_edges[e, 1] = high
+    out_edge_face_count[e] = count
+    out_edge_faces[e, 0] = wp.min(h, mate) // 3
+    if count > 1:
+        out_edge_faces[e, 1] = wp.max(h, mate) // 3
+
+
 @wp.kernel
 def emit_bucketed_edge_topology(
     faces: wp.array[wp.int32],
@@ -3332,10 +3358,9 @@ def emit_bucketed_edge_topology(
     out_state: wp.array[wp.int32],
 ) -> None:
     # ``emit_edge_topology``'s tables off the buckets of ``adjacency.mark_bucketed_edges``, a thread
-    # a halfedge, over ``dim`` live ones. An edge's marked slot has its count and another of its
-    # halfedges at hand, so its face row takes no atomic; the lower face comes first. A non-empty
-    # ``out_state`` takes the edge count, or, where ``findings`` says the buckets were not written,
-    # none and ``COLLAPSE_PASS_UNFIT``.
+    # a halfedge, over ``dim`` live ones: an edge's marked slot writes its row
+    # (``write_bucketed_edge``). A non-empty ``out_state`` takes the edge count, or, where
+    # ``findings`` says the buckets were not written, none and ``COLLAPSE_PASS_UNFIT``.
     i = wp.int32(wp.tid())
     if i == 0:
         out_offsets[0] = 0
@@ -3350,12 +3375,9 @@ def emit_bucketed_edge_topology(
     out_inverse[h] = e
     if buckets[i][1] >= 0:
         return
-    out_unique_edges[e, 0] = low
-    out_unique_edges[e, 1] = high
-    out_edge_face_count[e] = count
-    out_edge_faces[e, 0] = wp.min(h, mate) // 3
-    if count > 1:
-        out_edge_faces[e, 1] = wp.max(h, mate) // 3
+    write_bucketed_edge(
+        h, low, high, e, count, mate, out_unique_edges, out_edge_face_count, out_edge_faces
+    )
     if ring != 0:
         count_edge_degrees(out_counts, low, high)
 
@@ -5847,6 +5869,11 @@ def boundary_quadric(
 #   [drop_locked_and_claim -> mark_collapse_winners -> scan -> commit_budgeted_collapses ->
 #    end_collapse_round]* -> remap_and_mark_faces -> scan -> compact_decimation_pass
 #
+# A large mesh's pass is issued instead, at the widths it has (``remesh._DECIMATION_RECORD_BELOW_
+# FACES``): ``adjacency``'s edge buckets and ``emit_bucketed_pass_edges`` stand for the corner sort
+# and the three steps after it, and ``rank_candidates`` runs only once a round overshoots the
+# budget (``COLLAPSE_NEEDS_ORDER``).
+#
 # **The per-pass adjacency is one buffer.** The vertex-vertex CSR and the vertex-face CSR are both
 # "count per vertex, scan, scatter", so their counts sit side by side in one array (vertex-vertex
 # rows first, then vertex-face rows at ``vertex_capacity``) and one exclusive scan yields both
@@ -5890,7 +5917,9 @@ def begin_decimation_pass(
     # The corner keys are ``adjacency.face_edge_keys`` over the fixed-capacity face buffer: three
     # keys per live face, and a maximal sentinel for each padded one, which sorts past every real
     # key so bounding the grouping by ``3 * n_faces`` excludes the padding exactly. The identity
-    # payload is what makes the radix sort an argsort (``array.sort_pair_indices``).
+    # payload is what makes the radix sort an argsort (``array.sort_pair_indices``). Neither is
+    # written with an empty ``out_keys``, for a pass whose edges the buckets group, nor is the edge
+    # incidence zeroed, which ``emit_bucketed_pass_edges`` writes whole.
     #
     # Each live face's plane quadric is written here too, from the positions the pass starts with:
     # ``gather_vertex_quadrics`` sums them per vertex once the vertex-face rows exist.
@@ -5905,11 +5934,13 @@ def begin_decimation_pass(
     if t < faces.shape[0] // 3:
         c = t * 3
         if t >= state[DECIMATION_FACES]:
-            out_keys[c + 0] = EDGE_KEY_PAD
-            out_keys[c + 1] = EDGE_KEY_PAD
-            out_keys[c + 2] = EDGE_KEY_PAD
+            if out_keys.shape[0] > 0:
+                out_keys[c + 0] = EDGE_KEY_PAD
+                out_keys[c + 1] = EDGE_KEY_PAD
+                out_keys[c + 2] = EDGE_KEY_PAD
         else:
-            write_face_edge_keys(faces, t, c, base, out_keys)
+            if out_keys.shape[0] > 0:
+                write_face_edge_keys(faces, t, c, base, out_keys)
             # The face's area-weighted plane quadric, zero for a degenerate face. Area weighting
             # is Garland-Heckbert's: a large triangle constrains its vertices more than a sliver.
             v0, v1, v2 = face_vertices_vec3d(vertices, faces, t)
@@ -5922,9 +5953,10 @@ def begin_decimation_pass(
                 out_face_quadrics[t] = plane_quadric(
                     normal, -wp.dot(normal, v0), double_area * wp.float64(0.5)
                 )
-        out_order[c + 0] = c + 0
-        out_order[c + 1] = c + 1
-        out_order[c + 2] = c + 2
+        if out_keys.shape[0] > 0:
+            out_order[c + 0] = c + 0
+            out_order[c + 1] = c + 1
+            out_order[c + 2] = c + 2
     if t < out_edge_face_count.shape[0]:
         out_edge_face_count[t] = 0
     if t < out_adjacency_counts.shape[0]:
@@ -5942,6 +5974,7 @@ def begin_decimation_pass(
         out_round_state[LOOP_CONDITION] = 1
         out_round_state[COLLAPSE_COMMITS] = 0
         out_round_state[COLLAPSE_REMOVED_FACES] = 0
+        out_round_state[COLLAPSE_NEEDS_ORDER] = 0
         out_state[DECIMATION_COMMITS] = 0
         out_state[DECIMATION_REMOVED_FACES] = 0
 
@@ -6200,6 +6233,35 @@ def emit_pass_edges(
         out_adjacency_counts,
         out_corner_slots,
         out_state,
+    )
+
+
+@wp.kernel
+def emit_bucketed_pass_edges(
+    faces: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    edges: wp.array[wp.int32],
+    vertex_capacity: wp.int32,
+    out_unique_edges: wp.array2d[wp.int32],
+    out_edge_face_count: wp.array[wp.int32],
+    out_edge_faces: wp.array2d[wp.int32],
+    out_adjacency_counts: wp.array[wp.int32],
+    out_corner_slots: wp.array[wp.int32],
+    out_state: wp.array[wp.int32],
+) -> None:
+    # ``emit_pass_edges``' tables off the buckets of ``adjacency.mark_bucketed_edges``, a thread a
+    # halfedge of a mesh with no padded face: the same rows in the same order
+    # (``write_bucketed_edge``).
+    i = wp.int32(wp.tid())
+    if i == 0:
+        out_state[DECIMATION_EDGES] = edges[edges.shape[0] - 1]
+    out_corner_slots[i] = wp.atomic_add(out_adjacency_counts, vertex_capacity + faces[i], 1)
+    if buckets[i][1] >= 0:
+        return
+    h, low, high, e, count, mate = bucketed_edge(faces, ends, buckets, edges, i)
+    write_bucketed_edge(
+        h, low, high, e, count, mate, out_unique_edges, out_edge_face_count, out_edge_faces
     )
 
 
@@ -7005,7 +7067,7 @@ def rank_candidates(order: wp.array[wp.int32], out_rank: wp.array[wp.int32]) -> 
 
 @wp.func
 def admit_candidate(
-    rank: wp.array[wp.int32],
+    sort_order: wp.array[wp.int32],
     sorted_cost: wp.array[wp.float32],
     state: wp.array[wp.int32],
     k: wp.int32,
@@ -7016,15 +7078,19 @@ def admit_candidate(
     # cheapest half of the live edges, and turn the cost its scoring left in ``lock_key`` into its
     # lock key for the pass, bucketed against the most expensive candidate of the half
     # (``bucketed_lock_key``). Ranking by cost rather than by edge index is the whole difference
-    # between a quadric decimation and a shortest-edge one.
+    # between a quadric decimation and a shortest-edge one. The sort is stable, so of
+    # the edges tied with the half's most expensive those up to its last one's index are in.
     if candidates[k] < 0:
         return
     pool = wp.max(wp.int32(1), state[DECIMATION_EDGES] // 2)
-    if rank[k] >= pool:
+    cost = wp.cast(wp.int32(lock_key[k]), wp.float32)
+    reference = sorted_cost[pool - 1]
+    place = ordered_float_bits(cost)
+    cut = ordered_float_bits(reference)
+    if place > cut or (place == cut and k > sort_order[pool - 1]):
         candidates[k] = -1
         return
-    cost = wp.cast(wp.int32(lock_key[k]), wp.float32)
-    lock_key[k] = bucketed_lock_key(k, cost, sorted_cost[pool - 1])
+    lock_key[k] = bucketed_lock_key(k, cost, reference)
 
 
 @wp.func
@@ -7062,7 +7128,7 @@ def drop_locked_and_claim_at(
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
     locked: wp.array[wp.int32],
-    rank: wp.array[wp.int32],
+    sort_order: wp.array[wp.int32],
     sorted_cost: wp.array[wp.float32],
     state: wp.array[wp.int32],
     round_state: wp.array[wp.int32],
@@ -7083,8 +7149,8 @@ def drop_locked_and_claim_at(
         out_winner_words[k] = wp.uint32(0)
     if k >= candidates.shape[0]:
         return
-    if round_state[LOOP_ROUND] == 0:
-        admit_candidate(rank, sorted_cost, state, k, candidates, lock_key)
+    if round_state[LOOP_ROUND] == 0 and round_state[COLLAPSE_NEEDS_ORDER] == 0:
+        admit_candidate(sort_order, sorted_cost, state, k, candidates, lock_key)
     s = unlocked_candidate(candidates, removed, offsets, columns, locked, k)
     out_survivor[k] = s
     if s >= 0:
@@ -7099,7 +7165,7 @@ def drop_locked_and_claim(
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
     locked: wp.array[wp.int32],
-    rank: wp.array[wp.int32],
+    sort_order: wp.array[wp.int32],
     sorted_cost: wp.array[wp.float32],
     state: wp.array[wp.int32],
     round_state: wp.array[wp.int32],
@@ -7116,7 +7182,7 @@ def drop_locked_and_claim(
         offsets,
         columns,
         locked,
-        rank,
+        sort_order,
         sorted_cost,
         state,
         round_state,
@@ -7125,6 +7191,15 @@ def drop_locked_and_claim(
         out_min_key,
         out_winner_words,
     )
+
+
+@wp.func
+def cost_place(rank: wp.array[wp.int32], k: wp.int32) -> wp.int32:
+    # Edge ``k``'s bit in the round's bitmasks: its place in the pass's cost order, or its own index
+    # where the pass has no order (an empty ``rank``), whose rounds commit whole or not at all.
+    if rank.shape[0] > 0:
+        return rank[k]
+    return k
 
 
 @wp.func
@@ -7154,7 +7229,7 @@ def mark_collapse_winners_at(
     if not endpoints_hold(min_key, s, removed[k], lock_key[k]):
         out_survivor[k] = -1
         return
-    p = rank[k]
+    p = cost_place(rank, k)
     set_bit(out_winner_words, p)
     if edge_face_count[k] == 1:
         set_bit(out_winner_words, (out_winner_words.shape[0] // 2) * 32 + p)
@@ -7203,6 +7278,17 @@ def winner_faces_before(
 
 
 @wp.func
+def winner_faces(
+    words: wp.array[wp.uint32], prefix: wp.array[wp.int32], chunk_offsets: wp.array[wp.int32]
+) -> wp.int32:
+    # Faces removed by all the round's winners (``winner_faces_before``).
+    last = words.shape[0] - 1
+    winners = scanned_prefix(prefix, chunk_offsets, words.shape[0] // 2)
+    single = scanned_prefix(prefix, chunk_offsets, last) + popcount32(words[last]) - winners
+    return 2 * winners - single
+
+
+@wp.func
 def commit_budgeted_collapses_at(
     survivor: wp.array[wp.int32],
     removed: wp.array[wp.int32],
@@ -7238,18 +7324,24 @@ def commit_budgeted_collapses_at(
     # that commit one collapse each. A winner that would overshoot is still committed when it is the
     # pass's first, so a pass with a surplus of one face on a closed mesh still finishes the job;
     # that cannot manufacture a commit, because the budget only *trims* a chosen independent set.
+    # With no ``rank`` nothing says which winners are cheaper: a round that would overshoot commits
+    # none and asks for the order.
     # ``out_count`` is ``[commits, removed faces]`` for the pass. Shared by
     # ``commit_budgeted_collapses`` and ``quadric_collapse_rounds``.
     if k < out_min_key.shape[0]:
         out_min_key[k] = UNCLAIMED_KEY
     if k >= survivor.shape[0]:
         return
+    removed_faces = round_state[COLLAPSE_REMOVED_FACES]
+    budget = state[DECIMATION_FACES] - target_faces - removed_faces
+    if rank.shape[0] == 0 and winner_faces(winner_words, prefix, chunk_offsets) > budget:
+        if k == 0 and budget > 0:
+            round_state[COLLAPSE_NEEDS_ORDER] = 1
+        return
     s = survivor[k]
     if s < 0:
         return
-    removed_faces = round_state[COLLAPSE_REMOVED_FACES]
-    budget = state[DECIMATION_FACES] - target_faces - removed_faces
-    before = winner_faces_before(rank[k], winner_words, prefix, chunk_offsets)
+    before = winner_faces_before(cost_place(rank, k), winner_words, prefix, chunk_offsets)
     own = wp.max(wp.int32(1), wp.min(edge_face_count[k], wp.int32(2)))
     if before + own > budget and not (removed_faces == 0 and before == 0 and budget > 0):
         return
@@ -7318,6 +7410,10 @@ def end_collapse_round_at(
     # It stops when the round committed nothing -- a further round cannot, since the state it
     # reads is then unchanged -- or at the round cap. A budget-exhausted pass stops through that
     # same test: its budget is zero, so nothing commits.
+    # A round that asks for the pass's cost order is run again with it, so it does not count.
+    if out_state[COLLAPSE_NEEDS_ORDER] > 0:
+        out_state[LOOP_CONDITION] = 0
+        return
     out_state[LOOP_ROUND] = out_state[LOOP_ROUND] + wp.int32(1)
     progressed = count[0] > out_state[COLLAPSE_COMMITS]
     out_state[COLLAPSE_COMMITS] = count[0]
@@ -7333,6 +7429,14 @@ def end_collapse_round(
     # dim=1, ``end_collapse_round_at``: the last launch of a round.
     _ = wp.int32(wp.tid())
     end_collapse_round_at(max_rounds, count, out_state)
+
+
+@wp.kernel
+def resume_collapse_rounds(out_state: wp.array[wp.int32]) -> None:
+    # Take the rounds up again where one asked for the cost ranks (``COLLAPSE_NEEDS_ORDER``). Where
+    # that was the pass's first, its candidates are cut already (``drop_locked_and_claim_at``).
+    out_state[COLLAPSE_NEEDS_ORDER] = -1
+    out_state[LOOP_CONDITION] = 1
 
 
 @wp.kernel
@@ -7544,7 +7648,7 @@ def quadric_pass_tail(
                 offsets,
                 columns,
                 locked,
-                rank,
+                sort_order,
                 sort_keys,
                 state,
                 round_state,

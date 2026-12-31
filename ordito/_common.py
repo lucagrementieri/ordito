@@ -1203,15 +1203,18 @@ def mark_edge_buckets(
     buckets: wp.array[wp.vec2i],
     edges: wp.array[wp.int32],
     exact: int = 0,
+    *,
+    check_first: bool = False,
 ) -> bool:
     """
     Write ``EdgeBuckets``' tables for a CUDA mesh, over zeroed ``ends``, ``findings`` and ``edges``.
 
     ``edges`` ends in the edge count. ``findings[0]`` is left raised, and nothing marked, where the
-    buckets will not do; ``False`` is returned where that is known without a readback of its own
-    (``_fill_edge_buckets``), and the edges are then the radix sort's.
+    buckets will not do; ``False`` is returned where that is known without a readback of its own, or
+    with ``check_first`` wherever it is so, by one (``_fill_edge_buckets``), and the edges are then
+    the radix sort's.
     """
-    if not _fill_edge_buckets(faces, n_vertices, ends, findings, buckets, check_first=False):
+    if not _fill_edge_buckets(faces, n_vertices, ends, findings, buckets, check_first=check_first):
         return False
     from ordito.kernels import adjacency as kernel_adjacency
 

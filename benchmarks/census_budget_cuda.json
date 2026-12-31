@@ -7786,7 +7786,7 @@
  "benchmarks/test_remesh.py::test_quadric_decimate[saddle-ordito-cuda-0.1]": {
   "counts": {
    "launch": 36,
-   "alloc": 15,
+   "alloc": 13,
    "memset": 3,
    "d2d": 4,
    "h2d": 1,
@@ -7797,7 +7797,7 @@
  "benchmarks/test_remesh.py::test_quadric_decimate[saddle-ordito-cuda-0.5]": {
   "counts": {
    "launch": 36,
-   "alloc": 15,
+   "alloc": 13,
    "memset": 3,
    "d2d": 4,
    "h2d": 1,
@@ -7808,7 +7808,7 @@
  "benchmarks/test_remesh.py::test_quadric_decimate[saddle_graded-ordito-cuda-0.1]": {
   "counts": {
    "launch": 36,
-   "alloc": 15,
+   "alloc": 13,
    "memset": 3,
    "d2d": 4,
    "h2d": 1,
@@ -7819,7 +7819,7 @@
  "benchmarks/test_remesh.py::test_quadric_decimate[saddle_graded-ordito-cuda-0.5]": {
   "counts": {
    "launch": 36,
-   "alloc": 15,
+   "alloc": 13,
    "memset": 3,
    "d2d": 4,
    "h2d": 1,

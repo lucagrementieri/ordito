@@ -7051,7 +7051,7 @@
  "benchmarks/test_remesh.py::test_quadric_decimate[saddle-ordito-cpu-0.1]": {
   "counts": {
    "launch": 48,
-   "alloc": 15,
+   "alloc": 13,
    "h2h": 5,
    "readback": 16,
    "sort": 32
@@ -7060,7 +7060,7 @@
  "benchmarks/test_remesh.py::test_quadric_decimate[saddle-ordito-cpu-0.5]": {
   "counts": {
    "launch": 15,
-   "alloc": 15,
+   "alloc": 13,
    "h2h": 5,
    "readback": 5,
    "sort": 10
@@ -7069,7 +7069,7 @@
  "benchmarks/test_remesh.py::test_quadric_decimate[saddle_graded-ordito-cpu-0.1]": {
   "counts": {
    "launch": 51,
-   "alloc": 15,
+   "alloc": 13,
    "h2h": 5,
    "readback": 17,
    "sort": 34
@@ -7078,7 +7078,7 @@
  "benchmarks/test_remesh.py::test_quadric_decimate[saddle_graded-ordito-cpu-0.5]": {
   "counts": {
    "launch": 24,
-   "alloc": 15,
+   "alloc": 13,
    "h2h": 5,
    "readback": 8,
    "sort": 16
