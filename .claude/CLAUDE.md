@@ -999,6 +999,10 @@ the helper or site named before building anything similar.
 - **A lattice whose nodes each search a tree is launched by bricks** of `4 x 8 x 8` nodes a block
   (`kernels/array.lattice_brick_node`, 0.35-0.9x), its searches past 256 k nodes and 512 k faces
   bounded by one a `4**3` cell (`_common.lattice_signed_distance`).
+- **A thread that evaluates a neighbourhood many times in nearly one place walks once**, for the ball
+  widened by a small margin, into a 48-slot list of its own, tests each evaluation off it and walks
+  again only past the margin (`kernels/curvature.list_samples_near`, 0.29-0.55x, 0.55-0.69x on the
+  CPU, bit-identical); an overflowing list goes back to the walk in the same loop.
 - **Cooperative BVH walks** pay only with few concurrent queries; do not re-run the tree-wide sweep.
 - A search that tests many balls inside one neighbourhood gathers its points once into the block's
   shared memory and tests there, where a grid walk a ball was most of it

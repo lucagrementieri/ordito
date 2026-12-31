@@ -14,6 +14,7 @@ import pytest
 import trimesh as tm
 import warp as wp
 from meshlib import mrmeshnumpy as mn
+from scipy.spatial import cKDTree
 
 import ordito as od
 import ordito.typing as odt
@@ -1733,11 +1734,18 @@ def test_point_principal_curvature_rejects_mismatched_tables(device: str) -> Non
 
 
 @pytest.mark.parametrize(
-    "mesh_name", ["sphere_irregular", "torus_irregular_holes", "saddle_graded"]
+    ("mesh_name", "filter_scale"),
+    [
+        ("sphere_irregular", 2.0),
+        ("torus_irregular_holes", 2.0),
+        ("saddle_graded", 2.0),
+        # Some 60 samples reach a point: more than ``kernels/curvature.MLS_LISTED_SAMPLES``.
+        ("sphere_irregular", 4.0),
+    ],
 )
 @pytest.mark.parity("mls_principal_curvature_apss", "pymeshlab")
 def test_mls_principal_curvature_apss_matches_pymeshlab(
-    request: pytest.FixtureRequest, tmp_path: Path, mesh_name: str
+    request: pytest.FixtureRequest, tmp_path: Path, mesh_name: str, filter_scale: float
 ) -> None:
     """
     Class B (values through their sum and product): ``method="apss"`` is MeshLab's APSS curvature.
@@ -1769,10 +1777,13 @@ def test_mls_principal_curvature_apss_matches_pymeshlab(
     mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
     points_np = np.asarray(mesh_tm.vertices, dtype=np.float32)
     normals_np = np.asarray(mesh_tm.vertex_normals, dtype=np.float32)
-    fields_pml = _pymeshlab_apss_fields_in_a_fresh_process(points_np, normals_np, tmp_path)
+    fields_pml = _pymeshlab_apss_fields_in_a_fresh_process(
+        points_np, normals_np, filter_scale, tmp_path
+    )
     pd1_wp, pd2_wp, pv1_wp, pv2_wp = od.curvature.mls_principal_curvature(
         wp.array(points_np, dtype=wp.vec3, device=mesh_wp.device),
         wp.array(normals_np, dtype=wp.vec3, device=mesh_wp.device),
+        filter_scale=filter_scale,
     )
     pv1_np = pv1_wp.numpy().astype(np.float64)
     pv2_np = pv2_wp.numpy().astype(np.float64)
@@ -1805,7 +1816,9 @@ fields = {}
 for kind in ("Mean", "Gauss"):
     meshset = ml.MeshSet()
     meshset.add_mesh(ml.Mesh(data["points"], v_normals_matrix=data["normals"]))
-    meshset.compute_curvature_and_color_apss_per_vertex(curvaturetype=kind)
+    meshset.compute_curvature_and_color_apss_per_vertex(
+        curvaturetype=kind, filterscale=float(data["filter_scale"])
+    )
     fields[kind] = meshset.current_mesh().vertex_scalar_array()
     fields["first"] = meshset.current_mesh().vertex_curvature_principal_dir1_matrix()
 np.savez(sys.argv[2], **fields)
@@ -1815,7 +1828,7 @@ os._exit(0)
 
 
 def _pymeshlab_apss_fields_in_a_fresh_process(
-    points_np: np.ndarray, normals_np: np.ndarray, tmp_path: Path
+    points_np: np.ndarray, normals_np: np.ndarray, filter_scale: float, tmp_path: Path
 ) -> dict[str, np.ndarray]:
     """
     Compute MeshLab's APSS ``"Mean"`` and ``"Gauss"`` fields and first directions in a new process.
@@ -1824,7 +1837,12 @@ def _pymeshlab_apss_fields_in_a_fresh_process(
     abort after a filter has run), so its result is read off the file it wrote.
     """
     source, result = tmp_path / "cloud.npz", tmp_path / "fields.npz"
-    np.savez(source, points=points_np.astype(np.float64), normals=normals_np.astype(np.float64))
+    np.savez(
+        source,
+        points=points_np.astype(np.float64),
+        normals=normals_np.astype(np.float64),
+        filter_scale=filter_scale,
+    )
     subprocess.run(
         [sys.executable, "-c", _APSS_IN_A_FRESH_PROCESS, str(source), str(result)], check=True
     )
@@ -1871,6 +1889,86 @@ def test_mls_principal_curvature_matches_the_analytic_torus(
     assert abs(np.median(ratio_np) - 1.0) < (0.01 if method == "apss" else 0.05)
     alignment_np = np.abs(np.einsum("ij,ij->i", pd1_wp.numpy(), meridian_np))
     assert np.median(alignment_np) > 0.99, f"median |cos| {np.median(alignment_np):.4f}"
+
+
+@pytest.mark.parametrize("filter_scale", [2.0, 4.0])
+def test_mls_principal_curvature_rimls_matches_its_definition(
+    device: str, filter_scale: float
+) -> None:
+    """
+    Not a library comparison: no reference computes RIMLS curvature (the test above says why).
+
+    The oracle is ``_rimls_curvatures``, the definition over every sample in NumPy ``float64``. The
+    cloud is a torus with its points and normals disturbed, so that projections travel up to 0.2 and
+    0.3 of the point's reach, far past what one list covers; at a ``filter_scale`` of 4 some 60
+    samples reach a point, more than a list holds. Measured 5.9e-08 of a point's larger curvature.
+    """
+    rng = np.random.default_rng(11)
+    points_wp, normals_wp, _, _, _ = _analytic_torus_cloud(device, 700)
+    points_np = points_wp.numpy() + rng.normal(scale=0.06, size=(700, 3)).astype(np.float32)
+    normals_np = normals_wp.numpy() + rng.normal(scale=0.3, size=(700, 3)).astype(np.float32)
+    normals_np /= np.linalg.norm(normals_np, axis=1, keepdims=True)
+    expected_np, moved_np = _rimls_curvatures(points_np, normals_np, filter_scale)
+    assert moved_np.max() > 0.2
+    _, _, pv1_wp, pv2_wp = od.curvature.mls_principal_curvature(
+        points_to_warp(points_np, device), points_to_warp(normals_np, device), "rimls", filter_scale
+    )
+    scale = np.abs(expected_np).max(axis=1, keepdims=True)
+    assert np.allclose(
+        np.column_stack([pv1_wp.numpy(), pv2_wp.numpy()]) / scale, expected_np / scale, atol=1e-5
+    )
+
+
+def _rimls_curvatures(
+    points_np: np.ndarray, normals_np: np.ndarray, filter_scale: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return RIMLS's principal curvatures and how far each projection moved over its reach."""
+    points = points_np.astype(np.float64)
+    normals = normals_np.astype(np.float64)
+    distances = np.asarray(cKDTree(points).query(points, k=16)[0])
+    # Twice the root-mean-square bound ``sqrt(d^2 / 16)`` of the farthest of the sixteen.
+    reach = filter_scale * 2.0 * distances[:, -1] / 4.0
+
+    def fit(x: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        offset = x - points
+        near = np.einsum("ij,ij->i", offset, offset) < reach**2
+        d, n, r2 = offset[near], normals[near], reach[near] ** 2
+        base = 1.0 - np.einsum("ij,ij->i", d, d) / r2
+        height = np.einsum("ij,ij->i", d, n)
+        value, gradient = 0.0, np.zeros(3)
+        refit, slope = np.ones(len(d)), np.zeros_like(d)
+        for refit_round in range(3):
+            previous = gradient
+            if refit_round > 0:
+                refit = np.exp(-np.sum((n - previous) ** 2, axis=1) / 0.75**2)
+            weight = base**4 * refit
+            slope = d * (-8.0 * base**3 / r2 * refit)[:, None]
+            value = weight @ height / weight.sum()
+            gradient = (height @ slope + weight @ n - value * slope.sum(axis=0)) / weight.sum()
+            if np.sum((gradient - previous) ** 2) <= 1e-3:
+                break
+        total = (base**4 * refit).sum()
+        # ``sum (f - value) d2w + sum (n dw' + dw n') - (sum dw) g' - g (sum dw)'``, over ``sum w``.
+        bend = refit * (height - value)
+        second = np.einsum("i,ij,ik->jk", bend * 48.0 * base**2 / r2**2, d, d)
+        second += np.eye(3) * (bend * -8.0 * base**3 / r2).sum()
+        cross = n.T @ slope - np.outer(gradient, slope.sum(axis=0))
+        return value, gradient, (second + cross + cross.T) / total
+
+    curvatures, moved = np.zeros((len(points), 2)), np.zeros(len(points))
+    for i, start in enumerate(points):
+        x = start
+        for _ in range(15):
+            value, gradient, _ = fit(x)
+            x = x - gradient / np.linalg.norm(gradient) * value
+            if abs(value) <= 1e-10 * reach[i]:
+                break
+        _, gradient, hessian = fit(x)
+        length = np.linalg.norm(gradient)
+        tangents = np.linalg.svd(gradient[None])[2][1:]
+        curvatures[i] = np.linalg.eigvalsh(tangents @ hessian @ tangents.T / length)[::-1]
+        moved[i] = np.linalg.norm(x - start) / reach[i]
+    return curvatures, moved
 
 
 def test_mls_principal_curvature_rimls_keeps_a_cube_edge_sharp(device: str) -> None:

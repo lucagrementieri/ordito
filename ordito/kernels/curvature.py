@@ -1653,7 +1653,8 @@ def ball_mean_curvature_tiled(
 # them, all in ``float64``. A point's neighbourhood is every sample whose own ball covers it (a
 # sample's ball radius is ``filter_scale`` times its spacing), weighted by
 # ``(1 - d^2 / r^2)^4``; the BVH holds those balls' boxes, so one point query walks exactly the
-# candidates.
+# candidates. A point evaluates its surface up to twenty times, moving by a small part of its reach
+# in all, so it walks once for the samples any of those places can need and evaluates off that list.
 # ---------------------------------------------------------------------------
 
 # How many steps a projection onto the MLS surface takes at most (MeshLab's default), and the step
@@ -1663,8 +1664,8 @@ def ball_mean_curvature_tiled(
 # the spacing (its documented intent) moved ``sphere_irregular``'s fields by 8e-06. At 1e-10 the
 # answer is MeshLab's to ``float32`` rounding and most points stop after a few steps (15 steps
 # cost 2.5x three on a 2 562-point sphere).
-# Leaf size of the BVH over the samples' ball boxes. Every MLS evaluation walks it to a point, up
-# to twenty times a point, and leaves of one end each walk at the boxes that hold the point:
+# Leaf size of the BVH over the samples' ball boxes. Leaves of one end each walk at the boxes that
+# hold the point (priced when every evaluation walked):
 # 0.81-0.88x the default leaf of 4 on CUDA (APSS and RIMLS, sphere_small to dragon), leaf 8 within
 # 2 % of it for RIMLS and leaf 2 1.2-1.4x. Values move by summation order alone, less than a
 # one-ulp move of the points moves them. The CPU keeps 4 (leaf 1 1.03-1.08x there).
@@ -1717,6 +1718,73 @@ def mls_sample_balls(
     out_upper[i] = points[i] + margin
 
 
+# How many samples a point lists, and how far it may move from where it listed them, over its reach.
+# At ``filter_scale`` 2 some 15 samples cover a point (34 at most on ``dragon``) and 99 % of the
+# projections move by under 0.045. The list took APSS to 0.40-0.55x and RIMLS to 0.29-0.33x of a
+# walk an evaluation on CUDA (0.55-0.69x on the CPU), bit for bit the same answers. Margins of
+# 0.0625, 0.125 and 0.25 list more to test: 1.02x, 1.08x and 1.2x of this one. 32 or 64 slots: par.
+MLS_LISTED_SAMPLES = 48
+MLS_LIST_MARGIN = wp.float64(0.03125)
+
+
+@wp.func
+def list_samples(
+    points: wp.array[wp.vec3],
+    radii: wp.array[wp.float64],
+    bvh_id: wp.uint64,
+    center: wp.vec3d,
+    margin: wp.float64,
+    out_samples: wp.array[wp.int32],
+) -> wp.int32:
+    # The samples whose balls come within ``margin`` of ``center``, in the walk's order, and their
+    # count: past ``MLS_LISTED_SAMPLES`` the list is cut and the evaluations walk instead.
+    probe = wp.vec3(center)
+    reach = wp.float32(margin) * wp.float32(1.01)
+    offset = wp.vec3(reach, reach, reach)
+    count = wp.int32(0)
+    query = wp.bvh_query_aabb(bvh_id, probe - offset, probe + offset)
+    i = wp.int32(0)
+    while wp.bvh_query_next(query, i):
+        bound = radii[i] + margin
+        if wp.length_sq(center - wp.vec3d(points[i])) < bound * bound:
+            if count < MLS_LISTED_SAMPLES:
+                out_samples[count] = i
+            count += 1
+    return count
+
+
+@wp.func
+def list_samples_near(
+    points: wp.array[wp.vec3],
+    radii: wp.array[wp.float64],
+    bvh_id: wp.uint64,
+    x: wp.vec3d,
+    margin: wp.float64,
+    count: wp.int32,
+    center: wp.vec3d,
+    samples: wp.array[wp.int32],
+) -> tuple[wp.int32, wp.vec3d]:
+    # The count and centre of a list that holds every sample covering ``x``: the one at hand while
+    # ``x`` is within ``margin`` of where it was listed, else a new one about ``x``. A count below
+    # zero is no list yet.
+    if count >= 0 and wp.length_sq(x - center) <= margin * margin:
+        return count, center
+    return list_samples(points, radii, bvh_id, x, margin, samples), x
+
+
+@wp.func
+def next_listed_sample(
+    samples: wp.array[wp.int32], count: wp.int32, slot: wp.ref[wp.int32], sample: wp.ref[wp.int32]
+) -> wp.bool:
+    # Step to the list's next sample; ``False`` at its end, and at once for a list that overflowed,
+    # whose evaluation then steps through the walk.
+    if slot >= count or count > MLS_LISTED_SAMPLES:
+        return False
+    sample = samples[slot]  # noqa: F841 — writes through the wp.ref parameter
+    slot += 1
+    return True
+
+
 @wp.func
 def mls_weight(
     x: wp.vec3d, sample: wp.vec3d, radius: wp.float64
@@ -1742,11 +1810,13 @@ def apss_moments(
     normals: wp.array[wp.vec3],
     radii: wp.array[wp.float64],
     bvh_id: wp.uint64,
+    samples: wp.array[wp.int32],
+    count: wp.int32,
     x: wp.vec3d,
 ) -> tuple[wp.int32, wp.int32, wp.vec3d, wp.vec3d, wp.float64, wp.float64, wp.float64]:
     # The weighted moments APSS fits at ``x``: how many samples' balls cover it (and one of them),
     # ``sum w p``, ``sum w n``, ``sum w n . p``, ``sum w p . p`` and ``sum w``.
-    count = wp.int32(0)
+    covered = wp.int32(0)
     first = wp.int32(-1)
     sum_p = wp.vec3d()
     sum_n = wp.vec3d()
@@ -1756,19 +1826,22 @@ def apss_moments(
     probe = wp.vec3(x)
     query = wp.bvh_query_aabb(bvh_id, probe, probe)
     i = wp.int32(0)
-    while wp.bvh_query_next(query, i):
+    slot = wp.int32(0)
+    while next_listed_sample(samples, count, slot, i) or (
+        count > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, i)
+    ):
         p = wp.vec3d(points[i])
         inside, w, _first, _second = mls_weight(x, p, radii[i])
         if inside:
             n = wp.vec3d(normals[i])
-            count += 1
+            covered += 1
             first = i
             sum_p += p * w
             sum_n += n * w
             sum_pn += w * wp.dot(n, p)
             sum_pp += w * wp.dot(p, p)
             sum_w += w
-    return count, first, sum_p, sum_n, sum_pn, sum_pp, sum_w
+    return covered, first, sum_p, sum_n, sum_pn, sum_pp, sum_w
 
 
 @wp.func
@@ -1816,17 +1889,26 @@ def apss_project(
     bvh_id: wp.uint64,
     x: wp.vec3d,
     tolerance: wp.float64,
-) -> wp.vec3d:
+    margin: wp.float64,
+    samples: wp.array[wp.int32],
+) -> tuple[wp.vec3d, wp.int32, wp.vec3d]:
     # vcg's ``APSS::project``: refit at the moving point and move ``x`` (the start, every round)
     # onto that sphere or plane, or by three Newton steps onto an undetermined one, until a round
-    # moves the point by at most ``tolerance``. A point no sample covers stays where it is.
+    # moves the point by at most ``tolerance``. A point no sample covers stays where it is. Returns
+    # the point with the count and centre of the list left in ``samples``.
     position = x
+    listed = wp.int32(-1)
+    center_listed = x
     for _ in range(MLS_PROJECTION_ITERATIONS):
+        listed, center_listed = list_samples_near(
+            points, radii, bvh_id, position, margin, listed, center_listed, samples
+        )
         count, first, sum_p, sum_n, sum_pn, sum_pp, sum_w = apss_moments(
-            points, normals, radii, bvh_id, position
+            points, normals, radii, bvh_id, samples, listed, position
         )
         if count == 0:
-            return x
+            position = x
+            break
         previous = position
         if count == 1:
             n = wp.vec3d(normals[first])
@@ -1854,7 +1936,7 @@ def apss_project(
                 position = step
         if wp.length_sq(previous - position) <= tolerance * tolerance:
             break
-    return position
+    return position, listed, center_listed
 
 
 @wp.func
@@ -1887,7 +1969,7 @@ def implicit_principal_curvatures(
     return wp.vec3(pd1), wp.vec3(pd2), wp.float32(larger), wp.float32(half_trace - spread)
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def apss_principal_curvature(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
@@ -1905,9 +1987,16 @@ def apss_principal_curvature(
     # partial derivatives, and each of three Hessian walks the second derivatives of one row.
     i = wp.int32(wp.tid())
     start = wp.vec3d(points[i])
-    x = apss_project(points, normals, radii, bvh_id, start, MLS_PROJECTION_TOLERANCE * radii[i])
+    samples = wp.zeros(shape=MLS_LISTED_SAMPLES, dtype=wp.int32)
+    margin = MLS_LIST_MARGIN * radii[i]
+    x, listed, center_listed = apss_project(
+        points, normals, radii, bvh_id, start, MLS_PROJECTION_TOLERANCE * radii[i], margin, samples
+    )
+    listed, center_listed = list_samples_near(
+        points, radii, bvh_id, x, margin, listed, center_listed, samples
+    )
     count, _first, sum_p, sum_n, sum_pn, sum_pp, sum_w = apss_moments(
-        points, normals, radii, bvh_id, x
+        points, normals, radii, bvh_id, samples, listed, x
     )
     if count < 2:
         write_no_principal_curvature(i, out_pd1, out_pd2, out_pv1, out_pv2)
@@ -1928,7 +2017,10 @@ def apss_principal_curvature(
     probe = wp.vec3(x)
     query = wp.bvh_query_aabb(bvh_id, probe, probe)
     j = wp.int32(0)
-    while wp.bvh_query_next(query, j):
+    slot = wp.int32(0)
+    while next_listed_sample(samples, listed, slot, j) or (
+        listed > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, j)
+    ):
         p = wp.vec3d(points[j])
         inside, _weight, first, _second = mls_weight(x, p, radii[j])
         if inside:
@@ -1990,7 +2082,10 @@ def apss_principal_curvature(
         d2_pn = wp.vec3d()
         d2_pp = wp.vec3d()
         query = wp.bvh_query_aabb(bvh_id, probe, probe)
-        while wp.bvh_query_next(query, j):
+        slot = wp.int32(0)
+        while next_listed_sample(samples, listed, slot, j) or (
+            listed > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, j)
+        ):
             p = wp.vec3d(points[j])
             inside, _weight, first, second = mls_weight(x, p, radii[j])
             if inside:
@@ -2109,6 +2204,8 @@ def rimls_potential(
     normals: wp.array[wp.vec3],
     radii: wp.array[wp.float64],
     bvh_id: wp.uint64,
+    samples: wp.array[wp.int32],
+    count: wp.int32,
     x: wp.vec3d,
 ) -> tuple[wp.bool, wp.float64, wp.vec3d, wp.vec3d, wp.float64, wp.vec3d, wp.bool]:
     # vcg's ``RIMLS::computePotentialAndGradient``: the robust implicit MLS value and gradient at
@@ -2135,7 +2232,10 @@ def rimls_potential(
         sum_w = wp.float64(0.0)
         query = wp.bvh_query_aabb(bvh_id, probe, probe)
         i = wp.int32(0)
-        while wp.bvh_query_next(query, i):
+        slot = wp.int32(0)
+        while next_listed_sample(samples, count, slot, i) or (
+            count > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, i)
+        ):
             p = wp.vec3d(points[i])
             inside, w, first, _second = mls_weight(x, p, radii[i])
             if inside:
@@ -2159,7 +2259,7 @@ def rimls_potential(
     return True, potential, gradient, sum_gw, sum_w, previous, refitted
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def rimls_principal_curvature(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
@@ -2180,9 +2280,16 @@ def rimls_principal_curvature(
     start = wp.vec3d(points[i])
     tolerance = MLS_PROJECTION_TOLERANCE * radii[i]
     x = start
+    samples = wp.zeros(shape=MLS_LISTED_SAMPLES, dtype=wp.int32)
+    margin = MLS_LIST_MARGIN * radii[i]
+    listed = wp.int32(-1)
+    center_listed = start
     for _ in range(MLS_PROJECTION_ITERATIONS):
+        listed, center_listed = list_samples_near(
+            points, radii, bvh_id, x, margin, listed, center_listed, samples
+        )
         ok, potential, gradient, _sum_gw, _sum_w, _previous, _refitted = rimls_potential(
-            points, normals, radii, bvh_id, x
+            points, normals, radii, bvh_id, samples, listed, x
         )
         if not ok:
             x = start
@@ -2190,8 +2297,11 @@ def rimls_principal_curvature(
         x = x - wp.normalize(gradient) * potential
         if wp.abs(potential) <= tolerance:
             break
+    listed, center_listed = list_samples_near(
+        points, radii, bvh_id, x, margin, listed, center_listed, samples
+    )
     ok, potential, gradient, sum_gw, sum_w, previous, refitted = rimls_potential(
-        points, normals, radii, bvh_id, x
+        points, normals, radii, bvh_id, samples, listed, x
     )
     if not ok or wp.length(gradient) <= wp.float64(1e-8):
         write_no_principal_curvature(i, out_pd1, out_pd2, out_pv1, out_pv2)
@@ -2206,7 +2316,10 @@ def rimls_principal_curvature(
     probe = wp.vec3(x)
     query = wp.bvh_query_aabb(bvh_id, probe, probe)
     j = wp.int32(0)
-    while wp.bvh_query_next(query, j):
+    slot = wp.int32(0)
+    while next_listed_sample(samples, listed, slot, j) or (
+        listed > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, j)
+    ):
         p = wp.vec3d(points[j])
         inside, _weight, first, second = mls_weight(x, p, radii[j])
         if inside:

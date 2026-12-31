@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `curvature.mls_principal_curvature` takes 0.3 times the time it did on the GPU with
+  `method="rimls"` and 0.4 to 0.55 times with `method="apss"`, and 0.55 to 0.7 times on the CPU. The
+  answers are the same bit for bit.
 - `curvature.principal_curvature` takes 0.2 to 0.6 times the time it did on the GPU with
   `method="pyvista"`, in less than half the memory, and 0.36 to 0.73 times with
   `method="normal_cycles"`; `method="meyer"` and `curvature.vertex_curvatures` take 0.8 times on the
