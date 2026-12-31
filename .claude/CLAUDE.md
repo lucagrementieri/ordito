@@ -873,6 +873,10 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
   threshold within a call gains nothing. An A/B whose worker holds the pool warm hides this: time a
   memory change at the default (`TRIM=1` in the sweep's worker). A table most callers drop gets a
   keyword that leaves it out (`query_nearest(return_distances=False)`, 0.84-0.95x on `lucy`).
+- **NumPy's LAPACK wakes every BLAS thread** (`eigh` from 26 rows, `svd` 46, `inv` / `solve` / products ~128), and they
+  spin for ~100 ms after it returns, slowing every host step of the call and of the next: a host product or
+  factorization inside a loop runs under `linalg._single_threaded_blas` (`eigsh` 30 -> 22.5 ms). A/B arms
+  interleaved in two processes disturb each other the same way.
 - A device reduction costs 0.1-0.3 ms flat; a readback wins below ~200 k `int32` elements (1 M `bool`).
 - Small constant tables cost more passed by value as vector arguments than uploaded. The creation builders are host-bound (NumPy / Python per-op overhead).
 
@@ -1229,6 +1233,10 @@ the helper or site named before building anything similar.
   (`_BatchedCg.give_up_past`; `arap` on CUDA 0.2-0.6x where its solves are long): the residual's rate names the
   rounds one solve would take, and the loop knows how many follow.
 - A shift-invert eigensolver applies the factor to the residuals, never the block (`linalg._BlockEigensolver`): `T X` drowns the wanted directions in the shifted null mode's rounding.
+- **Many eigenpairs come out of one block Krylov basis, 8 vectors a step, checked for missed copies**
+  (`linalg._KrylovBasis`; `eigsh` 0.4x at 20 pairs, 0.2x from 50, less memory; LOBPCG stays for one or two pairs and as
+  the fallback): its Ritz values are `A`'s, its floor is the factor's rounding (so its own shift), and an eigenvalue
+  repeated more than 8 times converges with a copy missing, silently, unless a second basis is grown against it.
 - The factored triangular solve does not run in one block on CUDA, nor behind a device-wide spin barrier; the CPU runs it as one serial launch.
 - **Blocked wavefront** wins for a 2-D DP with local dependencies and small per-step work; it loses where levels are already wide (the fill DP).
 - **Serial-order sweeps as a dataflow wavefront** (Gauss-Seidel, `filter_laplacian(method="pyvista")`): one launch a wave, bit-identical to the serial loop; batched waves per readback; capturing the batch lost; the volume-constrained path counts its waves once. The CPU runs the serial loop.

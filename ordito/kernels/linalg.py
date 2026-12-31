@@ -37,7 +37,13 @@ from ordito.kernels.array import (
     inverse_or_one,
     row_chunk_slots,
 )
-from ordito.kernels.reduce import block_chunk, block_max, block_sum, thread_fence
+from ordito.kernels.reduce import (
+    block_chunk,
+    block_max,
+    block_sum,
+    thread_fence,
+    warp_group_sum_float,
+)
 
 wp.set_module_options({"enable_backward": False})
 
@@ -1867,6 +1873,89 @@ def weighted_gram_partials(
         weighted = mass[r] * block_entries(right, right_rows, j, r)
         total += wp.outer(block_entries(left, left_rows, i, r), weighted)
     out_partials[chunk, i, j] = total
+
+
+@wp.func
+def basis_entries(basis: wp.array2d[wp.float64], first: wp.int32, r: wp.int32) -> wp.vec4d:
+    # ``block_entries`` of the four consecutive rows from ``first``.
+    return wp.vec4d(basis[first, r], basis[first + 1, r], basis[first + 2, r], basis[first + 3, r])
+
+
+@wp.func
+def warp_gram_sum(lanes: wp.int32, gram: wp.mat44d) -> wp.mat44d:
+    # The sum of a tile over the ``lanes`` threads of a warp (``reduce.warp_group_sum_float``).
+    total = wp.mat44d()
+    for a in range(4):
+        for b in range(4):
+            total[a, b] = warp_group_sum_float(lanes, gram[a, b])
+    return total
+
+
+# Vectors the eigensolver's Krylov basis grows by a step, in tiles of four. More find a repeated
+# eigenvalue's copies sooner and take a larger basis: at 4 / 8 / 12 / 16, 20 pairs of a 17.7
+# k-vertex patch take a basis of 88 / 128 / 156 / 192, where the solves cost about a fixed 0.13 ms
+# and 0.016 a vector.
+KRYLOV_TILES = 2
+
+
+@wp.kernel
+def krylov_gram_partials(
+    basis: wp.array2d[wp.float64],
+    images: wp.array2d[wp.float64],
+    mass: wp.array[wp.float64],
+    first_new: wp.int32,
+    lanes: wp.int32,
+    rows_per_lane: wp.int32,
+    out_partials: wp.array3d[wp.mat44d],
+) -> None:
+    # One warp's share of ``S M W^T``, and of ``S Z^T`` where ``images`` holds a ``Z``, for the new
+    # rows ``W`` of ``basis`` from ``first_new`` against all of its rows ``S`` up to and with them.
+    # The lanes take a run of the ``n`` columns each and the warp adds theirs up, so one thread is
+    # left a few partials to sum: over a thread a run, those sums took twice the products' time.
+    group, pair, lane = wp.tid()
+    start = (group * lanes + lane) * rows_per_lane
+    left_row = 4 * (pair // KRYLOV_TILES)
+    right = 4 * (pair % KRYLOV_TILES)
+    weight = wp.mat44d()
+    stiffness = wp.mat44d()
+    with_images = images.shape[0] > 0
+    for r in range(start, wp.min(start + rows_per_lane, basis.shape[1])):
+        left = basis_entries(basis, left_row, r)
+        weight += wp.outer(left, mass[r] * basis_entries(basis, first_new + right, r))
+        if with_images:
+            stiffness += wp.outer(left, basis_entries(images, right, r))
+    weight = warp_gram_sum(lanes, weight)
+    if with_images:
+        stiffness = warp_gram_sum(lanes, stiffness)
+    if lane == 0:
+        out_partials[group, 0, pair] = weight
+        if with_images:
+            out_partials[group, 1, pair] = stiffness
+
+
+@wp.kernel
+def krylov_recombine(
+    coefficients: wp.array2d[wp.mat44d],
+    first_new: wp.int32,
+    mass: wp.array[wp.float64],
+    basis: wp.array2d[wp.float64],
+    out_weighted: wp.array2d[wp.float64],
+) -> None:
+    # The new rows ``W`` of ``basis`` from ``first_new``, in place, as ``coefficients^T S`` over all
+    # rows ``S`` up to and with them: a Gram-Schmidt pass and the orthonormalization in one.
+    # ``out_weighted`` takes ``M W``, the right-hand sides of the next step's solve.
+    r = wp.int32(wp.tid())
+    first = wp.vec4d()
+    second = wp.vec4d()
+    for s in range(first_new // 4 + KRYLOV_TILES):
+        entries = basis_entries(basis, 4 * s, r)
+        first += entries @ coefficients[s, 0]
+        second += entries @ coefficients[s, 1]
+    for c in range(4):
+        basis[first_new + c, r] = first[c]
+        basis[first_new + 4 + c, r] = second[c]
+        out_weighted[c, r] = mass[r] * first[c]
+        out_weighted[4 + c, r] = mass[r] * second[c]
 
 
 @wp.kernel

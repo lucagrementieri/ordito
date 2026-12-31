@@ -11,6 +11,7 @@ from typing import Any, Literal, TypedDict, cast
 import igl
 import numpy as np
 import pytest
+import scipy.linalg as sla
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 import trimesh as tm
@@ -4185,6 +4186,49 @@ def test_eigsh_converges_on_repeated_eigenvalues_at_a_tight_tolerance(
         warnings.simplefilter("error", RuntimeWarning)
         values_wp, _ = od.linalg.eigsh(laplacian_wp, 10, mass_wp, tol=1e-11)
     assert np.allclose(values_wp.numpy(), np.sort(values_sp), rtol=1e-8, atol=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("copies", "from_basis"),
+    [pytest.param(1, True, id="one-body"), pytest.param(9, False, id="nine-equal-bodies")],
+)
+def test_eigsh_misses_no_copy_of_a_repeated_eigenvalue(
+    device: str, copies: int, from_basis: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Class A against ``scipy.linalg.eigh`` of one body, each eigenvalue taken once a body.
+
+    A Krylov basis grown from 8 vectors holds 8 copies of an eigenvalue: over nine equal
+    ellipsoids its 12 pairs all pass ``tol`` with the ninth copy of the first eigenvalue missing,
+    and without the check of ``_BlockEigensolver.from_krylov_basis`` the call returns the second
+    one's in its place, 0.8 of its size away. With it the call goes on to the block iteration. One
+    body alone keeps the basis's pairs.
+    """
+    vertices, faces = od.creation.icosphere(subdivisions=3, device=device)
+    body_np = vertices.numpy() * np.array([1.0, 1.31, 1.77], dtype=np.float32)
+    n = body_np.shape[0]
+    faces_np = np.concatenate([faces.numpy() + n * body for body in range(copies)])
+    points = wp.array(np.tile(body_np, (copies, 1)), dtype=wp.vec3, device=device)
+    indices = wp.array(faces_np, dtype=wp.int32, device=device)
+    laplacian_wp = od.laplacian.cotmatrix(points, indices, dtype=wp.float64)
+    mass_wp = od.laplacian.mass_matrix_entries(points, indices, dtype=wp.float64)
+    one_np = bsr_to_csr(laplacian_wp)[:n, :n].toarray()
+    values_sp = np.repeat(sla.eigh(one_np, np.diag(mass_wp.numpy()[:n]), eigvals_only=True), copies)
+    values_sp = np.sort(values_sp)[-12:]
+    assert_nonconstant(values_sp, 1e-3)
+
+    settled: list[bool] = []
+    solver = od.linalg._BlockEigensolver
+    take_basis = solver.from_krylov_basis
+
+    def noted(self: Any, tol: float, due: int, most: int) -> bool:
+        settled.append(take_basis(self, tol, due, most))
+        return settled[-1]
+
+    monkeypatch.setattr(solver, "from_krylov_basis", noted)
+    values_wp, _ = od.linalg.eigsh(laplacian_wp, 12, mass_wp, 1.0)
+    assert settled == [from_basis]
+    assert np.allclose(values_wp.numpy(), values_sp, rtol=1e-5, atol=1e-5)
 
 
 def test_eigsh_refuses_a_shift_inside_the_spectrum(

@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `linalg.eigsh` and `spectral.laplacian_eigenpairs` take about 0.4 times the time for 20 eigenpairs and 0.2 times
+  for 50 or more, in less memory, on both devices. The pairs meet the same tolerance.
 - Long conjugate-gradient solves on CUDA (`solve_spd`, `solve_spd_columns`) take about 0.87 times the time,
   with the same answers and iteration counts.
 - Calls on the CPU device cost less fixed time: kernels there are launched, and arrays allocated, filled

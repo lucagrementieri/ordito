@@ -463,7 +463,8 @@ CG_MULTIGRID_SIZE_FLOOR = 1.9
 CG_MULTIGRID_DOMINANCE = 2.15
 
 # ``eigsh``'s block carries ``k + max(EIGSH_GUARD_MIN, k // EIGSH_GUARD_DIVISOR)`` vectors (at most
-# ``n``). The vectors past the ``k`` wanted set the convergence rate, which goes as the ratio of the
+# ``n``); a Krylov basis hands over as many Ritz pairs. In the block iteration the vectors past the
+# ``k`` wanted set the convergence rate, which goes as the ratio of the
 # ``k``-th wanted distance from the shift to the first unwanted one; each costs a share of every
 # dense product, which grows as the block's square.
 EIGSH_GUARD_MIN = 8
@@ -472,10 +473,16 @@ EIGSH_GUARD_DIVISOR = 4
 # The shift-invert operator is factored at ``sigma`` moved outward, off the spectrum, by this
 # fraction of the pencil's mean distance from ``sigma`` (``tr(M^-1 A) / n - sigma``), so that an
 # eigenvalue at ``sigma`` itself -- a Laplacian's zero -- leaves it definite. The mean is set by
-# the operator's largest eigenvalues (a graded mesh's needles put it seven orders of magnitude above
-# its first nonzero one), so the fraction keeps the factor's condition number near its inverse,
-# well inside ``float64``, while the move stays far below any wanted eigenvalue.
+# the operator's largest eigenvalues, seven orders of magnitude above a graded mesh's first nonzero
+# one, so a larger move is no longer small beside that one and costs iterations.
+#
+# Its inverse is the factor's condition number, whose rounding is the least residual a Krylov basis
+# reaches: at 1e-10 / 1e-9 / 3e-9 / 1e-8 up to 5e-8 / 4e-9 / 2e-9 / 4e-10. So that basis takes the
+# larger one, which costs it no step where 1e-8 costs two to four; the block iteration works on
+# residuals, reaches any tolerance with the smaller, and one or two pairs took it 1.3-1.6x longer
+# with the larger.
 _EIGSH_SHIFT = 1e-10
+_EIGSH_KRYLOV_SHIFT = 3e-9
 # The projected eigenproblem's basis is scaled to a unit ``M``-Gram diagonal and orthonormalized on
 # the host by a Cholesky factor whose squared pivots must all exceed ``_EIGSH_CHOLESKY_PIVOT``.
 # Where one does not, the directions beside the block are first replaced by orthonormal
@@ -493,6 +500,20 @@ _EIGSH_RANK = 1e-10
 _EIGSH_GRAM_THREADS = 1 << 15
 # Seeds of the start block and of the probe each eigenvector's sign is fixed against.
 _EIGSH_SEED = 20261126
+# ``eigsh`` starts from a block Krylov basis (``_KrylovBasis``), whose first Ritz problem comes
+# after this many steps and this share of a step a wanted pair: 5 / 20 / 50 pairs of surfaces of
+# 2.5 k to 164 k vertices pass ``tol=1e-8`` after 9-10 / 15-20 / 27-31.
+_EIGSH_KRYLOV_STEPS = (7, 0.4)
+# A tighter ``tol`` goes to the random start block at once: such a basis cannot reach it.
+_EIGSH_KRYLOV_TOLERANCE = 5e-9
+# Fewer wanted pairs than this go to the random start block, which finds one or two in a round or
+# two; three take a basis 0.75-1.0 of the time.
+_EIGSH_KRYLOV_FROM = 3
+# The passes a new block may take before one leaves it orthonormal, and the threads of its products.
+_KRYLOV_PASSES = 4
+_KRYLOV_GRAM_THREADS = 1 << 15
+# The most steps the check for missed copies of a repeated eigenvalue takes (3-7 there).
+_EIGSH_CHECK_STEPS = 10
 
 
 def min_quad_with_fixed(
@@ -8228,8 +8249,8 @@ def eigsh(
         ``||A x|| + |lambda| ||M x||`` among them and the few next-nearest pairs the iteration
         carries beside them.
     maxiter
-        Iterations run at most; a solve still failing ``tol`` then warns and returns its current
-        pairs.
+        Iterations run at most, by either method (see Notes); a solve still failing ``tol`` then
+        warns and returns its current pairs.
 
     Returns
     -------
@@ -8267,15 +8288,28 @@ def eigsh(
 
     Notes
     -----
-    The iteration is LOBPCG (Knyazev 2001) preconditioned by the exact shift-invert operator
-    ``(A - tau M)^-1``, factored once by [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] with
-    ``tau`` a hair beyond ``sigma``. Each iteration solves for the residuals of the pairs that
-    have not met ``tol`` yet, projects the block out of the answers, and takes the Rayleigh-Ritz
-    pairs of ``A`` and ``M`` over the block, these new directions and the previous update. Where
-    the three are close to dependent the directions are made ``M``-orthonormal first (Stathopoulos
-    and Wu's SVQB, which drops those the block already spans). The factor only steers the search, so
-    the pairs are exact to ``tol`` whatever the factor's rounding. The dense products over ``n`` run
-    on the device in a fixed order; the small projected eigenproblems run on the host.
+    Both methods here work with the shift-invert operator ``(A - tau M)^-1``, factored once by
+    [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] with ``tau`` a hair beyond ``sigma``.
+
+    From three pairs on, the pairs are first taken from a block Krylov basis of that operator
+    (Grimes, Lewis and Simon 1994), a few vectors a step, each step's made ``M``-orthonormal
+    against all before it. Such a basis can miss a copy of an eigenvalue that repeats more often
+    than a step has vectors, so once its pairs meet ``tol`` a second one, grown from other random
+    vectors and orthogonal to the pairs found, has to show nothing nearer ``sigma`` than the last
+    of them.
+
+    Where it does, where the basis stops gaining digits, for one or two pairs, on an operator of
+    few rows and for a ``tol`` below what the factor's rounding lets such a basis reach, the
+    iteration is LOBPCG (Knyazev 2001) from a random block. Each iteration solves for the residuals
+    of the pairs that have not met ``tol`` yet, projects the block out of the answers, and takes
+    the Rayleigh-Ritz pairs of ``A`` and ``M`` over the block, these new directions and the
+    previous update. Where the three are close to dependent the directions are made
+    ``M``-orthonormal first (Stathopoulos and Wu's SVQB, which drops those the block already
+    spans).
+
+    The factor only steers either search, so the pairs are exact to ``tol`` whatever the factor's
+    rounding. The dense products over ``n`` run on the device in a fixed order; the small projected
+    eigenproblems run on the host.
 
     Examples
     --------
@@ -8312,16 +8346,44 @@ def eigsh(
         mass = wp.full(n, 1.0, dtype=wp.float64, device=device)
     elif not od.reduce.min(mass) > 0.0:
         raise ValueError("eigsh: mass must be positive")
-    factor = _shift_invert_factorization(matrix, mass, sigma, coordinates)
+    steps = _krylov_steps(n, k, tol, maxiter)
+    shift = _EIGSH_SHIFT if steps is None else _EIGSH_KRYLOV_SHIFT
+    factor = _shift_invert_factorization(matrix, mass, sigma, coordinates, shift)
     solver = _BlockEigensolver(matrix, mass, factor, k, sigma)
-    if not solver.iterate(tol, maxiter):
-        warnings.warn(
-            f"eigsh: the {k} eigenpairs nearest sigma={sigma} did not reach tol={tol} in "
-            f"{maxiter} iterations",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-    return solver.eigenpairs()
+    # NumPy's ``eigh`` takes every thread its BLAS has from 26 rows on, and they go on spinning for
+    # a tenth of a second after it returns: one is as fast at these sizes, and leaves the cores to
+    # the rest of the call, a quarter of which they cost.
+    with _single_threaded_blas():
+        settled = steps is not None and solver.from_krylov_basis(tol, *steps)
+        if not settled and not solver.iterate(tol, maxiter):
+            warnings.warn(
+                f"eigsh: the {k} eigenpairs nearest sigma={sigma} did not reach tol={tol} in "
+                f"{maxiter} iterations",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return solver.eigenpairs()
+
+
+def _krylov_steps(n: int, k: int, tol: float, maxiter: int) -> tuple[int, int] | None:
+    """
+    Return the Krylov steps before the first test of ``k`` pairs, and at most.
+
+    ``None`` where such a basis is not the way: too few pairs, a ``tol`` under the residual it
+    reaches, too few iterations allowed, or an operator it would span half of.
+    """
+    fixed, per_pair = _EIGSH_KRYLOV_STEPS
+    due = math.ceil(fixed + per_pair * k)
+    most = due + due // 2 + 2
+    if k < _EIGSH_KRYLOV_FROM or tol < _EIGSH_KRYLOV_TOLERANCE or most > maxiter:
+        return None
+    return (due, most) if 2 * _krylov_rows(k, most) <= n else None
+
+
+def _krylov_rows(k: int, most: int) -> int:
+    """Return the rows a basis of ``most`` steps takes, or the check of the pairs it leads to."""
+    width = 4 * int(kernel_linalg.KRYLOV_TILES)
+    return max(most, -(-(k + 3) // width) + _EIGSH_CHECK_STEPS) * width
 
 
 def _shift_invert_factorization(
@@ -8329,9 +8391,12 @@ def _shift_invert_factorization(
     mass: wp.array[wp.float64],
     sigma: float,
     coordinates: wp.array[wp.vec3] | None,
+    shift: float,
 ) -> SparseCholesky:
     """
     Factor ``-(A - tau M) / tau``, ``tau`` just past ``sigma`` on the side the spectrum is not.
+
+    By ``shift`` times the pencil's mean distance from ``sigma``.
 
     The scaled form is the shifted system ``kernels/linalg.SHIFTED_SYSTEM_VALUES`` writes over
     ``A``'s own pattern (``s A + M``); its solutions span what ``(A - tau M)^-1``'s do, which is all
@@ -8352,7 +8417,7 @@ def _shift_invert_factorization(
     # Read back: which side of sigma to factor at, and how far, are host choices.
     spread = od.reduce.sum(ratio) / n - sigma
     side = 1.0 if spread >= 0.0 else -1.0
-    offset = _EIGSH_SHIFT * (abs(spread) if spread != 0.0 else max(abs(sigma), 1.0))
+    offset = shift * (abs(spread) if spread != 0.0 else max(abs(sigma), 1.0))
     tau = sigma - side * offset
     if tau == 0.0:
         tau = sigma - 2.0 * side * offset
@@ -8393,11 +8458,8 @@ class _BlockEigensolver:
     the inverse of the shift's tiny distance from it, so ``T X`` buries every other direction under
     that one's rounding, where a residual has almost no component along a converged eigenvector.
 
-    Declined (2026-12-28): a block Krylov basis kept whole, 8 vectors a step and one Ritz problem
-    at the end. It needs 16 steps of 8 solves on a graded mesh against 14 of up to 28 here, but in
-    a NumPy prototype it stalled at a residual of 1e-6 once a direction the null mode dominates
-    was dropped, and did not converge in 60 steps on an icosphere, whose eigenvalues repeat more
-    often than a small block holds.
+    From a few pairs on ``from_krylov_basis`` is tried first, and this iteration is what follows
+    where that basis stalls or misses a copy of a repeated eigenvalue.
     """
 
     def __init__(
@@ -8416,9 +8478,73 @@ class _BlockEigensolver:
         self._k = k
         self._sigma = sigma
         self._p = p = min(n, k + max(EIGSH_GUARD_MIN, k // EIGSH_GUARD_DIVISOR))
-        self._basis: odt.ArrayNd = odt.empty_2d((3 * p, n), wp.float64, device=device)
-        self._images: odt.ArrayNd = odt.empty_2d((3 * p, n), wp.float64, device=device)
+        self._basis: odt.ArrayNd = odt.empty_2d((p, n), wp.float64, device=device)
+        self._images: odt.ArrayNd = odt.empty_2d((p, n), wp.float64, device=device)
         self._has_update = False
+        # The largest residual of a wanted pair, over the stopping scale, at the last test.
+        self._residual = math.inf
+
+    def from_krylov_basis(self, tol: float, due: int, most: int) -> bool:
+        """
+        Take the pairs from one block Krylov basis; whether they pass ``tol`` and none is missing.
+
+        A few vectors a step solve far less than the whole block a round does, and the projected
+        problem is met once or twice, not once a round. But a basis grown from ``b`` vectors holds
+        ``b`` copies of a repeated eigenvalue at most, but for what rounding adds, and every pair it
+        does hold may converge with another copy missing. So converged pairs are checked: a basis
+        grown from fresh random vectors, orthogonal to them, must settle on nothing nearer
+        ``sigma`` than the last of them. Anything else -- a basis that stalls, as with a dozen equal
+        components, or a missed copy -- is left to ``iterate``, whose block of more than ``k``
+        random vectors can hold any.
+        """
+        k, p = self._k, self._p
+        # Whole tiles of the pairs are deflated; the guards past the k-th always fill the last.
+        kept = -(-k // 4) * 4
+        basis = _KrylovBasis(self._matrix, self._mass, self._factor, _krylov_rows(k, most))
+        if not basis.start(_EIGSH_SEED):
+            return False
+        previous = math.inf
+        while True:
+            while basis.steps < due:
+                if not basis.grow():
+                    return False
+            self._values, combination = basis.ritz_pairs(self._sigma, p)
+            basis.combine(combination, self._basis)
+            if self._unconverged(tol).size == 0:
+                break
+            # A step takes about a digit off the residual once the wanted part has settled.
+            due += max(1, math.ceil(math.log10(self._residual / tol)))
+            if not self._residual < 0.3 * previous or due > most:
+                return False
+            previous = self._residual
+        # The slack of a value that is zero: every other one carries it too, below its own digits.
+        slack = 1e-6 * abs(self._values[k - 1] - self._sigma) + tol * float(
+            np.max(np.abs(self._values - self._sigma))
+        )
+        limit = float(abs(self._values[k - 1] - self._sigma)) - slack
+        basis.restart(self._basis, self._values[:kept])
+        if not basis.start(_EIGSH_SEED + 2):
+            return False
+        last = math.inf
+        for _ in range(_EIGSH_CHECK_STEPS):
+            nearest = basis.nearest_new(self._sigma)
+            if not nearest >= limit:
+                return False
+            # The nearest value falls towards its limit, ever more slowly.
+            if nearest - 2.0 * (last - nearest) > limit or last - nearest <= 1e-3 * nearest:
+                return True
+            last = nearest
+            if not basis.grow():
+                return False
+        return False
+
+    def _start_from_random_block(self) -> None:
+        """Set the block to the Ritz vectors of ``p`` random ones, with room for ``W`` and ``P``."""
+        n, k = self._mass.size, self._k
+        device = self._mass.device
+        self._p = p = min(n, k + max(EIGSH_GUARD_MIN, k // EIGSH_GUARD_DIVISOR))
+        self._basis = odt.empty_2d((3 * p, n), wp.float64, device=device)
+        self._images = odt.empty_2d((3 * p, n), wp.float64, device=device)
         _launch.launch(
             kernel_linalg.random_block,
             dim=(p, n),
@@ -8433,7 +8559,8 @@ class _BlockEigensolver:
             raise RuntimeError("eigsh: the random start block is rank deficient")
 
     def iterate(self, tol: float, maxiter: int) -> bool:
-        """Run LOBPCG steps until the ``k`` wanted pairs pass ``tol``; whether they did."""
+        """Run LOBPCG steps from a random block until the ``k`` pairs pass ``tol``; if they did."""
+        self._start_from_random_block()
         for _ in range(maxiter):
             active = self._unconverged(tol)
             if active.size == 0:
@@ -8474,6 +8601,7 @@ class _BlockEigensolver:
         scale = float(np.max(image + np.abs(self._values) * weighted))
         # Spelled as the negation of "passes", so a ``NaN`` residual counts as unconverged.
         unconverged = ~(error <= tol * scale)
+        self._residual = float(np.max(error[: self._k])) / scale if scale > 0.0 else math.inf
         if not unconverged[: self._k].any():
             return np.zeros(0, dtype=np.int32)
         return np.flatnonzero(unconverged).astype(np.int32)
@@ -8664,6 +8792,246 @@ class _BlockEigensolver:
         return wp.array(values[order], dtype=wp.float64, device=device), vectors
 
 
+class _KrylovBasis:
+    """
+    An ``M``-orthonormal basis grown by blocks of ``T M`` times its last block, ``T`` a factor's.
+
+    Each new block is orthogonalized against the whole basis twice, the second pass from vectors
+    orthonormal to rounding already, and the projection ``S A S^T`` grows with it, so the Ritz
+    problem is on the host whenever it is asked for. The Ritz values are ``A``'s and not ``T``'s,
+    whose matrix over the basis a near-null mode fills with rounding (``_BlockEigensolver``).
+    """
+
+    def __init__(
+        self,
+        matrix: odt.BsrMatrix[wp.float64],
+        mass: wp.array[wp.float64],
+        factor: SparseCholesky,
+        rows: int,
+    ) -> None:
+        n, device = mass.size, mass.device
+        self._matrix = matrix
+        self._mass = mass
+        self._factor = factor
+        self._width = 4 * int(kernel_linalg.KRYLOV_TILES)
+        self._rows: odt.ArrayNd = odt.empty_2d((rows, n), wp.float64, device=device)
+        # ``M`` times the last block, between two steps; ``A`` times the new one, within one.
+        self._weighted: odt.ArrayNd = odt.empty_2d((self._width, n), wp.float64, device=device)
+        self._own_rows = _launch.array(
+            np.arange(self._width, dtype=np.int32), dtype=wp.int32, device=device
+        )
+        self._size = 0
+        self._projection = np.zeros((0, 0))
+        self._deflated = 0
+        self.steps = 0
+
+    def start(self, seed: int) -> bool:
+        """Grow by ``T`` times a random block; whether it is independent of the basis."""
+        _launch.launch(
+            kernel_linalg.random_block,
+            dim=self._weighted.shape,
+            inputs=[wp.int32(seed)],
+            outputs=[self._weighted],
+            device=self._mass.device,
+        )
+        return self.grow()
+
+    def restart(self, vectors: odt.ArrayNd, values: npt.NDArray[np.float64]) -> None:
+        """Replace the basis by the first ``values.size`` of an operator's Ritz vectors."""
+        count = values.size
+        _launch.copy(odt.as_dense(self._rows[:count]), odt.as_dense(vectors[:count]))
+        self._size = self._deflated = count
+        self._projection = np.diag(values)
+
+    def grow(self) -> bool:
+        """Append ``T M`` times the last block; ``False`` where the basis cannot be extended."""
+        size, width = self._size, self._width
+        n, device = self._mass.size, self._mass.device
+        if size + width > self._rows.shape[0]:
+            return False
+        block = odt.as_dense(self._rows[size : size + width])
+        self._factor.solve(self._weighted, block, refine=False)
+        # Two passes, or more while a block is close to dependent: a first one of vectors that one
+        # mode dominates leaves the others to the next.
+        for _ in range(_KRYLOV_PASSES):
+            overlap = self._gram(None)[0]
+            triangle, independent = _block_orthonormalizer(overlap, size)
+            if triangle is None:
+                return False
+            self._recombine(overlap[:size], triangle)
+            if independent:
+                break
+        else:
+            return False
+        _launch.launch(
+            kernel_linalg.csr_block_product,
+            dim=(width, n),
+            inputs=[
+                self._matrix.offsets,
+                self._matrix.columns,
+                self._matrix.values,
+                block,
+                self._own_rows,
+            ],
+            outputs=[self._weighted],
+            device=device,
+        )
+        overlap, image = self._gram(self._weighted)
+        triangle, independent = _block_orthonormalizer(overlap, size)
+        if triangle is None or not independent:
+            return False
+        self._recombine(overlap[:size], triangle)
+        # The projection of the block as the last pass left it, from the images of the one before.
+        across, own = image[:size], image[size:]
+        held = self._projection @ overlap[:size]
+        side = (across - held) @ triangle
+        corner = own - overlap[:size].T @ across - across.T @ overlap[:size]
+        corner = triangle.T @ (corner + overlap[:size].T @ held) @ triangle
+        grown = np.empty((size + width, size + width))
+        grown[:size, :size] = self._projection
+        grown[:size, size:] = side
+        grown[size:, :size] = side.T
+        grown[size:, size:] = 0.5 * (corner + corner.T)
+        self._projection = grown
+        self._size = size + width
+        self.steps += 1
+        return True
+
+    def ritz_pairs(
+        self, sigma: float, count: int
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """Return the ``count`` Ritz pairs nearest ``sigma``, the vectors as columns."""
+        return _nearest_eigenpairs(self._projection, count, sigma)
+
+    def nearest_new(self, sigma: float) -> float:
+        """Return the least distance from ``sigma`` of a Ritz value of what ``restart`` left out."""
+        part = self._projection[self._deflated :, self._deflated :]
+        return float(np.min(np.abs(np.linalg.eigvalsh(part) - sigma)))
+
+    def combine(self, combination: npt.NDArray[np.float64], out: odt.ArrayNd) -> None:
+        """Write ``combination^T S`` to the first rows of ``out``."""
+        count = combination.shape[1]
+        rows = _launch.array(
+            np.arange(self._size, dtype=np.int32), dtype=wp.int32, device=out.device
+        )
+        padded = np.zeros((self._size, -(-count // 4) * 4))
+        padded[:, :count] = combination
+        _launch.launch(
+            kernel_linalg.ritz_vectors,
+            dim=(padded.shape[1] // 4, self._mass.size),
+            inputs=[
+                self._rows,
+                rows,
+                _tiled_matrix(padded, out.device),
+                wp.int32(0),
+                wp.int32(count),
+                wp.int32(-1),
+            ],
+            outputs=[out],
+            device=out.device,
+        )
+
+    def _gram(self, images: odt.ArrayNd | None) -> npt.NDArray[np.float64]:
+        """Return ``S M W^T``, and ``S Z^T`` with ``images`` ``Z``, for the new block ``W``."""
+        n, device = self._mass.size, self._mass.device
+        lanes = 32 if wp.get_device(device).is_cuda else 1
+        tiles, across = (self._size + self._width) // 4, self._width // 4
+        pairs = tiles * across
+        groups = max(1, min(_KRYLOV_GRAM_THREADS // (pairs * lanes), n // (16 * lanes)))
+        partials = odt.empty_3d(
+            (groups, 1 if images is None else 2, pairs), wp.mat44d, device=device
+        )
+        _launch.launch(
+            kernel_linalg.krylov_gram_partials,
+            dim=(groups, pairs, lanes),
+            inputs=[
+                self._rows,
+                images,
+                self._mass,
+                wp.int32(self._size),
+                wp.int32(lanes),
+                wp.int32(-(-n // (groups * lanes))),
+            ],
+            outputs=[partials],
+            device=device,
+        )
+        # Read back: the small factorization and the projected problem are the host's.
+        grams = read_array(partials if groups == 1 else _sum_chunks(partials))
+        return (
+            grams.reshape(-1, tiles, across, 4, 4)
+            .transpose(0, 1, 3, 2, 4)
+            .reshape(-1, 4 * tiles, 4 * across)
+        )
+
+    def _recombine(
+        self, overlap: npt.NDArray[np.float64], triangle: npt.NDArray[np.float64]
+    ) -> None:
+        """Replace the new block ``W`` by ``triangle^T (W - overlap^T S)``, ``M W`` beside it."""
+        _launch.launch(
+            kernel_linalg.krylov_recombine,
+            dim=self._mass.size,
+            inputs=[
+                _tiled_matrix(np.vstack([-overlap @ triangle, triangle]), self._mass.device),
+                wp.int32(self._size),
+                self._mass,
+                self._rows,
+            ],
+            outputs=[self._weighted],
+            device=self._mass.device,
+        )
+
+
+def _tiled_matrix(matrix: npt.NDArray[np.float64], device: wp.DeviceLike) -> wp.array[wp.mat44d]:
+    """Upload a host matrix of whole tiles as one ``mat44d`` a tile."""
+    rows, columns = matrix.shape
+    table = matrix.reshape(rows // 4, 4, columns // 4, 4).transpose(0, 2, 1, 3)
+    return wp.array(np.ascontiguousarray(table), dtype=wp.mat44d, device=device)
+
+
+def _block_orthonormalizer(
+    overlap: npt.NDArray[np.float64], size: int
+) -> tuple[npt.NDArray[np.float64] | None, bool]:
+    """
+    Return the combinations that orthonormalize a new block, from ``S M W^T`` with ``W`` last.
+
+    And whether they are accurate. Vectors close to dependent take a shifted Cholesky factor
+    instead (Fukaya et al. 2020), whose combinations are only better conditioned: another pass
+    settles them. ``None`` where the block holds a zero or a value that is not finite.
+    """
+    held, own = overlap[:size], overlap[size:]
+    gram = own - held.T @ held
+    diagonal = np.diag(gram)
+    if not np.all(np.isfinite(gram)) or not np.all(np.diag(own) > 0.0):
+        return None, False
+    # What the projection leaves of a vector is lost in its rounding below this share.
+    floor = 1e-15 * np.diag(own)
+    scale = 1.0 / np.sqrt(np.maximum(diagonal, floor))
+    unit = gram * np.outer(scale, scale)
+    unit = 0.5 * (unit + unit.T)
+    independent = bool(np.all(diagonal > _EIGSH_CHOLESKY_PIVOT * np.diag(own)))
+    lower = None
+    if independent:
+        try:
+            lower = np.linalg.cholesky(unit)
+            independent = float(np.min(np.diag(lower))) ** 2 > _EIGSH_CHOLESKY_PIVOT
+        except np.linalg.LinAlgError:
+            independent = False
+    if lower is None or not independent:
+        count = unit.shape[0]
+        spread, vectors = np.linalg.eigh(unit)
+        return scale[:, None] * vectors / np.sqrt(np.maximum(spread, 1e-13 * count)), False
+    return scale[:, None] * np.linalg.inv(lower).T, True
+
+
+def _nearest_eigenpairs(
+    matrix: npt.NDArray[np.float64], count: int, sigma: float
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Return a symmetric matrix's ``count`` eigenpairs nearest ``sigma``, nearest first."""
+    values, vectors = np.linalg.eigh(matrix)
+    nearest = np.argsort(np.abs(values - sigma), kind="stable")[:count]
+    return values[nearest], vectors[:, nearest]
+
+
 def _ritz_pairs_nearest(
     stiffness: npt.NDArray[np.float64], weight: npt.NDArray[np.float64], sigma: float, count: int
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
@@ -8681,9 +9049,8 @@ def _ritz_pairs_nearest(
         orthonormal = np.zeros((weight.shape[0], int(np.count_nonzero(rank))))
         orthonormal[kept] = scale[:, None] * (directions[:, rank] / np.sqrt(spread[rank]))
     projected = orthonormal.T @ stiffness @ orthonormal
-    values, vectors = np.linalg.eigh(0.5 * (projected + projected.T))
-    nearest = np.argsort(np.abs(values - sigma), kind="stable")[:count]
-    return values[nearest], orthonormal @ vectors[:, nearest]
+    values, vectors = _nearest_eigenpairs(0.5 * (projected + projected.T), count, sigma)
+    return values, orthonormal @ vectors
 
 
 def _unit_scale(
