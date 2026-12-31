@@ -770,6 +770,109 @@ def test_query_nearest_k1_descends_any_point_tree(
     assert np.all(np.isinf(distances_wp.numpy()[~within]))
 
 
+def _uneven_cloud(name: str) -> np.ndarray:
+    """``(n, 3)`` clouds a lattice over their box does not tell apart, and tiny ones."""
+    rng = np.random.default_rng(97)
+    bulk = rng.random((6000, 3))
+    clouds = {
+        "outliers": lambda: np.concatenate([bulk, 1e5 * rng.standard_normal((20, 3))]),
+        "clump": lambda: np.concatenate([bulk, 0.5 + 1e-3 * rng.random((6000, 3))]),
+        "duplicates": lambda: np.repeat(bulk[:700], 9, axis=0),
+        "lattice": lambda: np.argwhere(np.ones((18, 18, 18))) / 16.0,
+        "coincident": lambda: np.full((300, 3), 2.5),
+        "line": lambda: bulk[:2000] * [1.0, 0.0, 0.0],
+        **{f"n_{n}": partial(lambda n: bulk[:n], n) for n in (2, 3, 8, 9, 33)},
+    }
+    points = clouds[name]().astype(np.float32)
+    return np.ascontiguousarray(points[rng.permutation(points.shape[0])])
+
+
+@pytest.mark.parametrize(
+    "cloud",
+    ["outliers", "clump", "duplicates", "lattice", "coincident", "line"]
+    + [f"n_{n}" for n in (2, 3, 8, 9, 33)],
+)
+def test_nearest_point_of_an_uneven_cloud(device: str, cloud: str) -> None:
+    """
+    Class A against ``KDTree``: one nearest point over clouds with outliers, clumps and ties.
+
+    The ``k = 1`` search from near, far and exact queries, with a radius a row (half of them under
+    the answer), the self-excluding search of ``nearest_neighbor_distance``, ``closest_pair`` and
+    both directions of a pair. Points tie here, so the index is checked by the distance it gives:
+    a wrong one, the point itself in a self search or a point the walk pruned, fails it.
+    """
+    points = _uneven_cloud(cloud)
+    rng = np.random.default_rng(98)
+    picked = points[rng.integers(0, points.shape[0], 900)]
+    queries = np.concatenate(
+        [picked[:300], picked[300:600] + 0.01 * rng.random((300, 3)), 9.0 * rng.random((300, 3))]
+    ).astype(np.float32)
+    points_wp, queries_wp = points_to_warp(points, device), points_to_warp(queries, device)
+    wide = points.astype(np.float64)
+    distances_kd = np.asarray(KDTree(wide).query(queries.astype(np.float64))[0])
+
+    indices_wp, distances_wp = od.neighbors.query_nearest(points_wp, queries_wp, backend="bvh")
+    assert np.allclose(distances_wp.numpy(), distances_kd, rtol=1e-5, atol=1e-5)
+    named = np.linalg.norm(wide[indices_wp.numpy()] - queries, axis=1)
+    assert np.allclose(named, distances_kd, rtol=1e-5, atol=1e-5)
+
+    radii = np.where(np.arange(900) % 2 == 0, 0.5, 2.0) * np.maximum(distances_kd, 1e-3)
+    radii_wp = wp.array(radii.astype(np.float32), dtype=wp.float32, device=device)
+    indices_wp, distances_wp = od.neighbors.query_nearest(
+        points_wp, queries_wp, backend="bvh", max_radius=radii_wp
+    )
+    inside = distances_kd <= radii
+    assert np.array_equal(indices_wp.numpy() >= 0, inside)
+    assert np.any(inside)
+    assert np.allclose(distances_wp.numpy()[inside], distances_kd[inside], rtol=1e-5, atol=1e-5)
+
+    others_kd = np.asarray(KDTree(wide).query(wide, k=2)[0])[:, 1]
+    others_wp = od.neighbors.nearest_neighbor_distance(points_wp)
+    assert np.allclose(others_wp.numpy(), others_kd, rtol=1e-5, atol=1e-5)
+    index_a, index_b, distance = od.neighbors.closest_pair(points_wp)
+    assert index_a != index_b
+    assert np.isclose(distance, others_kd.min(), rtol=1e-5, atol=1e-5)
+    assert np.isclose(np.linalg.norm(wide[index_a] - wide[index_b]), distance, atol=1e-5)
+
+    _, both_wp = _common.nearest_both_ways(queries_wp, points_wp)
+    back_kd = np.asarray(KDTree(queries.astype(np.float64)).query(wide)[0])
+    assert np.allclose(
+        both_wp.numpy(), np.concatenate([distances_kd, back_kd]), rtol=1e-5, atol=1e-5
+    )
+
+
+@pytest.mark.parametrize("prebuilt", [False, True])
+def test_nearest_point_among_points_that_are_not_finite(device: str, prebuilt: bool) -> None:
+    """
+    Class A against ``KDTree`` over the finite points: the others change no row's answer.
+
+    A query that is not finite has no nearest point, over the call's tree or a caller's.
+    """
+    rng = np.random.default_rng(99)
+    points = rng.random((5000, 3), dtype=np.float32)
+    queries = rng.random((600, 3), dtype=np.float32) * 2.0
+    bad = rng.choice(5000, 40, replace=False)
+    points[bad, rng.integers(0, 3, 40)] = np.tile([np.nan, np.inf, -np.inf, np.nan], 10)
+    queries[::50, 1] = np.tile([np.nan, np.inf, -np.inf], 4)
+    points_wp = points_to_warp(points, device)
+    finite = np.flatnonzero(np.isfinite(points).all(axis=1))
+    asked = np.isfinite(queries).all(axis=1)
+    distances_kd, rows_kd = KDTree(points[finite]).query(queries[asked])
+    # A caller's tree holds the finite points alone: Warp's build has no box for the others.
+    if prebuilt:
+        points_wp = points_to_warp(points[finite], device)
+    indices_wp, distances_wp = od.neighbors.query_nearest(
+        points_wp,
+        points_to_warp(queries, device),
+        backend="bvh",
+        accelerator=od.neighbors.bvh_from_points(points_wp) if prebuilt else None,
+    )
+    assert np.array_equal(indices_wp.numpy()[asked], rows_kd if prebuilt else finite[rows_kd])
+    assert np.allclose(distances_wp.numpy()[asked], distances_kd, rtol=1e-5, atol=1e-5)
+    assert np.all(indices_wp.numpy()[~asked] == -1)
+    assert np.all(np.isinf(distances_wp.numpy()[~asked]))
+
+
 @pytest.mark.parametrize("backend", ["hashgrid", "bvh"])
 @pytest.mark.parametrize("k", [1, 3])
 def test_query_nearest_max_radius_is_inclusive(
@@ -2050,13 +2153,13 @@ def test_query_nearest_descends_for_a_large_cloud_off_the_points(
     monkeypatch.setattr(od.neighbors, "_KNN_START_SAMPLE_MIN_QUERIES", 1)
     monkeypatch.setattr(od.neighbors, "_nearest_descends", lambda *_args: False)
     trees: list[object] = []
-    real_tree = od.neighbors.bvh_from_points
+    real_tree = od.neighbors.searched_cloud
 
-    def counting_tree(*args: Any, **kwargs: Any) -> wp.Bvh:
+    def counting_tree(*args: Any) -> _common.SearchedCloud:
         trees.append(args)
-        return real_tree(*args, **kwargs)
+        return real_tree(*args)
 
-    monkeypatch.setattr(od.neighbors, "bvh_from_points", counting_tree)
+    monkeypatch.setattr(od.neighbors, "searched_cloud", counting_tree)
     rng = np.random.default_rng(43)
     points_np = rng.random((6000, 3), dtype=np.float32)
     points_wp = points_to_warp(points_np, device)

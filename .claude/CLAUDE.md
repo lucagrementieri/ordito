@@ -1024,6 +1024,12 @@ the helper or site named before building anything similar.
   a trial solve sorts out the operators whose patches are too ill-conditioned (factor those at once).
   A patch lists the patches it reads and answers at once while none has written since it settled
   (0.75-0.9x more on 164 k vertices, the same iterates).
+- **A nearest-point search of a cloud builds no `wp.Bvh` on CUDA** (`_common.searched_cloud`,
+  `kernels/neighbors.nearest_point`; 0.26-0.9x from 3 k to 14 M points, 0.002x on a clump or
+  outliers, whose Warp build alone takes 140-450 ms): the points in `robust_curve_order(even=True)`, 8 a leaf,
+  one bottom-up pass, the walk shared by the warp's last lanes. It also hands over the order for a
+  search from the cloud itself. Both directions of a pair are one launch at every size
+  (`_common.nearest_both_ways`), which retired the grid seeded by the forward answer.
 - **Many walks of one tree take a copy of it laid out for them** (`_common.ray_tree`,
   `kernels/algorithms/packed_tree.py`): both children's boxes in the node, the leaves' positions in
   tree order. The ray bundles 0.27-0.87x with the same values; from ~10 M bundled rays eight

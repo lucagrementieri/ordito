@@ -7,11 +7,13 @@ from ordito.constants import FLOAT32_INF_CONSTANT, INT64_MAX, TILE_1D
 from ordito.kernels import array as kernel_array
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels.algorithms import bfs as kernel_bfs
+from ordito.kernels.algorithms.packed_tree import nearest_in_point_tree
 from ordito.kernels.array import (
     append_slot,
     declare_block_dims,
     ordered_item,
     popcount32,
+    query_point,
     row_chunk_entries,
     walk_item,
 )
@@ -1490,7 +1492,9 @@ def query_bvh_nearest_neighbors(
 # ``kernels/proximity.py``'s node helpers (re-probe at every Warp upgrade), and tests the points
 # themselves rather than the tree's item bounds, so a tree built over padded boxes still answers
 # exactly. The stack is Warp's ``BVH_QUERY_STACK_SIZE``, as in the mesh query: no Warp builder
-# puts an internal node below depth 31, and a pop pushes at most two children.
+# puts an internal node below depth 31, and a pop pushes at most two children. The point ``skip``
+# is never accepted: a self-query passes its own index and needs no second slot to step past
+# itself, where a duplicate of it (another index, distance zero) is accepted like any point.
 _BVH_NEAREST_POINT = """
 const wp::BVH& bvh = *(const wp::BVH*)bvh_id;
 int stack[BVH_QUERY_STACK_SIZE];
@@ -1513,7 +1517,7 @@ while (count) {
             const int item = wp::bvh_load_int(bvh.primitive_indices, slot);
             const wp::vec3 p = *wp::data_at_byte_offset(points, wp::byte_offset(points, item));
             const float d = wp::length_sq(p - q);
-            if (d < best_sq) {
+            if (d < best_sq && item != skip) {
                 best_sq = d;
                 best = item;
             }
@@ -1545,8 +1549,32 @@ return best;
 
 @wp.func_native(_BVH_NEAREST_POINT)
 def bvh_nearest_index(
-    bvh_id: wp.uint64, points: wp.array[wp.vec3], q: wp.vec3, max_dist: wp.float32
+    bvh_id: wp.uint64, points: wp.array[wp.vec3], q: wp.vec3, skip: wp.int32, max_dist: wp.float32
 ) -> wp.int32: ...
+
+
+@wp.func
+def descent_limit(max_radius: wp.float32) -> wp.float32:
+    # A descent keeps a point only below its limit, and a limit under ~1e-19 squares to zero: it
+    # looks a hair past ``max_radius``, whose inclusive test is ``point_within``'s.
+    return wp.float32(1.000001) * max_radius + wp.float32(1.0e-18)
+
+
+@wp.func
+def point_within(
+    points: wp.array[wp.vec3], nearest: wp.int32, q: wp.vec3, max_radius: wp.float32
+) -> tuple[wp.int32, wp.float32]:
+    # A descent's answer and its distance, ``(-1, inf)`` where it is none or out of range. The
+    # distance is recomputed with the ball searches' own ``wp.length``, so a row answers the same
+    # whichever search decided it.
+    index = wp.int32(-1)
+    distance = wp.float32(FLOAT32_INF_CONSTANT)
+    if nearest >= 0:
+        d = wp.length(points[nearest] - q)
+        if d <= max_radius:
+            index = nearest
+            distance = d
+    return index, distance
 
 
 @wp.func
@@ -1556,62 +1584,47 @@ def bvh_nearest_point(
     # The nearest point to ``q`` within ``max_radius`` by ``bvh_nearest_index``'s descent over the
     # point tree ``bvh_id``: ``(-1, inf)`` when none is in range. Its cost follows the tree's depth
     # rather than the distance to the answer, which is what neither the grid's cell walk nor the
-    # BVH's radius deepening does. The distance is recomputed with the ball searches' own
-    # ``wp.length``, so a row answers the same whichever search decided it.
-    index = wp.int32(-1)
-    distance = wp.float32(FLOAT32_INF_CONSTANT)
-    # The descent keeps a point only below its limit, and a limit under ~1e-19 squares to zero: it
-    # looks a hair past ``max_radius``, whose inclusive test is the one below.
-    nearest = bvh_nearest_index(bvh_id, points, q, 1.000001 * max_radius + 1.0e-18)
-    if nearest >= 0:
-        d = wp.length(points[nearest] - q)
-        if d <= max_radius:
-            index = nearest
-            distance = d
-    return index, distance
-
-
-# ``bvh_nearest_index`` with one item never accepted: the nearest *other* point of a cloud, its
-# ``skip`` the query's own index, so a self-query needs no second slot to step past itself. Every
-# other line is the shared descent's; a duplicate of the query (another index, distance zero) is
-# accepted like any point.
-_BVH_NEAREST_OTHER_POINT = _BVH_NEAREST_POINT.replace(
-    "if (d < best_sq) {", "if (d < best_sq && item != skip) {"
-)
-assert _BVH_NEAREST_OTHER_POINT != _BVH_NEAREST_POINT, "the leaf test's spelling moved"
-
-
-@wp.func_native(_BVH_NEAREST_OTHER_POINT)
-def bvh_nearest_other_index(
-    bvh_id: wp.uint64, points: wp.array[wp.vec3], q: wp.vec3, skip: wp.int32, max_dist: wp.float32
-) -> wp.int32: ...
+    # BVH's radius deepening does.
+    nearest = bvh_nearest_index(bvh_id, points, q, -1, descent_limit(max_radius))
+    return point_within(points, nearest, q, max_radius)
 
 
 @wp.func
-def nearest_other_point(
-    bvh_id: wp.uint64, points: wp.array[wp.vec3], i: wp.int32
+def nearest_point(
+    bvh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    points: wp.array[wp.vec3],
+    q: wp.vec3,
+    skip: wp.int32,
+    max_radius: wp.float32,
 ) -> tuple[wp.int32, wp.float32]:
-    # Point ``i``'s nearest other point of ``points`` (the point tree ``bvh_id`` built over them)
-    # and its ``wp.length`` distance, ``(-1, inf)`` in a one-point cloud: a ``k = 2`` self-query's
-    # second column in one unbounded descent. ``nearest_other_distances`` and
-    # ``closest_pair_key`` both read it, the second twice for its winner.
-    q = points[i]
-    index = bvh_nearest_other_index(bvh_id, points, q, i, wp.float32(FLOAT32_INF_CONSTANT))
-    distance = wp.float32(FLOAT32_INF_CONSTANT)
-    if index >= 0:
-        distance = wp.length(points[index] - q)
-    return index, distance
+    # ``bvh_nearest_point`` over whichever tree ``_common.searched_cloud`` holds, passing over the
+    # point ``skip`` (``-1`` for none): ``tree`` on CUDA, Warp's where it is ``None``. The lanes of
+    # a warp share their walks of ``tree``, so every one calls this, those with no query for
+    # ``no_point``.
+    nearest = wp.int32(-1)
+    if tree:
+        nearest = nearest_in_point_tree(tree, q, skip, descent_limit(max_radius))
+    elif wp.isfinite(q):
+        nearest = bvh_nearest_index(bvh_id, points, q, skip, descent_limit(max_radius))
+    return point_within(points, nearest, q, max_radius)
 
 
-# Its own module for ``descent_block_dim``'s wide launch, as ``query_nearest_via_bvh``.
-@wp.kernel(module="unique")
+@wp.kernel
 def nearest_other_distances(
-    bvh_id: wp.uint64, points: wp.array[wp.vec3], out_distances: wp.array[wp.float32]
+    bvh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    points: wp.array[wp.vec3],
+    order: wp.array[wp.int32],
+    lanes: wp.int32,
+    out_distances: wp.array[wp.float32],
 ) -> None:
-    # ``neighbors.nearest_neighbor_distance``: each point's distance to its nearest other point.
-    i = wp.int32(wp.tid())
-    _index, distance = nearest_other_point(bvh_id, points, i)
-    out_distances[i] = distance
+    # ``neighbors.nearest_neighbor_distance``: each point's distance to its nearest other point,
+    # ``inf`` in a one-point cloud: a ``k = 2`` self-query's second column in one unbounded descent.
+    q, i = query_point(points, order, walk_item(wp.int32(wp.tid()), lanes))
+    _index, distance = nearest_point(bvh_id, tree, points, q, i, wp.float32(FLOAT32_INF_CONSTANT))
+    if i >= 0:
+        out_distances[i] = distance
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2653,7 +2666,7 @@ def nearest_point_via_bvh(
     out_distances: wp.array2d[wp.float32],
 ) -> None:
     # The ``k = 1`` rows the grid deferred, all ``DEFERRED_FAR_ROW`` (a nearest point inside the
-    # walk certifies a ``k = 1`` row); ``query_nearest_via_bvh`` answers every row instead.
+    # walk certifies a ``k = 1`` row); ``query_nearest_by_descent`` answers every row instead.
     # Thread ``t`` takes row ``order[t]``, the grid's order.
     item = walk_item(wp.int32(wp.tid()), lanes)
     if item < 0:
@@ -2667,7 +2680,7 @@ def nearest_point_via_bvh(
     out_distances[tid, 0] = distance
 
 
-# ``query_nearest_via_bvh``'s block width once a launch has ``DESCENT_WIDE_BLOCKS_PER_SM`` such
+# ``query_nearest_by_descent``'s block width once a launch has ``DESCENT_WIDE_BLOCKS_PER_SM`` such
 # blocks per SM, else the default 256. The descent chases nodes through L1, and fewer warps
 # resident per SM (one 1024-thread block at its 40 registers, against six of 256) thrash it less:
 # 0.75-0.87x the 256-wide kernel on queries a Chamfer cloud sends (a contiguous run of the scan, 1 %
@@ -2683,8 +2696,8 @@ def descent_block_dim(m: int, device: wp.Device | None) -> int:
     """
     Block width of a ``k = 1`` descent launch over ``m`` queries: wide once it fills the device.
 
-    The CPU device takes the default. Read by every launch of ``query_nearest_via_bvh`` and
-    ``nearest_points_both_ways``.
+    The CPU device takes the default, and so does ``_common.searched_cloud``'s own tree: the wide
+    block is for Warp's.
     """
     wide = int(DESCENT_WIDE_BLOCK_DIM)
     if (
@@ -2699,8 +2712,9 @@ def descent_block_dim(m: int, device: wp.Device | None) -> int:
 # Its own module (``module="unique"``): a launch's block width is a compile-time parameter of the
 # module launched, so the wide launch builds this kernel alone at 1024 rather than all of this one.
 @wp.kernel(module="unique")
-def query_nearest_via_bvh(
+def query_nearest_by_descent(
     bvh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     queries: wp.array[wp.vec3],
     query_max_radius: wp.float32,
@@ -2710,26 +2724,27 @@ def query_nearest_via_bvh(
     out_indices: wp.array2d[wp.int32],
     out_distances: wp.array2d[wp.float32],
 ) -> None:
-    # ``query_nearest``'s ``k = 1`` BVH-backend search, every row by the point tree's descent,
-    # thread ``t`` answering row ``order[t]`` (``_common.search_order``; row ``t`` without one).
-    # Differs from ``nearest_point_via_bvh`` only in answering every row rather than the grid's
-    # deferred ones, which saves a ``DEFERRED_FAR_ROW`` pre-fill of the output.
-    item = walk_item(wp.int32(wp.tid()), lanes)
-    if item < 0:
-        return
-    row = ordered_item(order, item)
-    max_radius = row_max_radius(query_max_radius, row_radii, row)
-    index, distance = bvh_nearest_point(bvh_id, points, queries[row], max_radius)
-    out_indices[row, 0] = index
-    out_distances[row, 0] = distance
+    # ``query_nearest``'s ``k = 1`` search by the point tree's descent, every row, thread ``t``
+    # answering row ``order[t]`` (``_common.search_order``; row ``t`` without one). Differs from
+    # ``nearest_point_via_bvh`` only in answering every row rather than the grid's deferred ones,
+    # which saves a ``DEFERRED_FAR_ROW`` pre-fill of the output.
+    q, row = query_point(queries, order, walk_item(wp.int32(wp.tid()), lanes))
+    max_radius = wp.float32(0.0)
+    if row >= 0:
+        max_radius = row_max_radius(query_max_radius, row_radii, row)
+    index, distance = nearest_point(bvh_id, tree, points, q, -1, max_radius)
+    if row >= 0:
+        out_indices[row, 0] = index
+        out_distances[row, 0] = distance
 
 
-# Its own module for the same reason as ``query_nearest_via_bvh``.
-@wp.kernel(module="unique")
+@wp.kernel
 def nearest_points_both_ways(
-    first_tree: wp.uint64,
+    first_bvh: wp.uint64,
+    first_tree: wp.array[wp.vec4],
     first_points: wp.array[wp.vec3],
-    second_tree: wp.uint64,
+    second_bvh: wp.uint64,
+    second_tree: wp.array[wp.vec4],
     second_points: wp.array[wp.vec3],
     first_order: wp.array[wp.int32],
     second_order: wp.array[wp.int32],
@@ -2737,34 +2752,30 @@ def nearest_points_both_ways(
     out_indices: wp.array[wp.int32],
     out_distances: wp.array[wp.float32],
 ) -> None:
-    # Two unbounded ``query_nearest_via_bvh`` searches in one launch, for a pair of clouds measured
-    # against each other (``metrics``' symmetric cloud distances): thread ``t`` below
-    # ``first_points``' length finds its point's nearest in ``second_points`` (``second_tree``
+    # Two unbounded ``query_nearest_by_descent`` searches in one launch, for a pair of clouds
+    # measured against each other (``_common.nearest_both_ways``): thread ``t`` below
+    # ``first_points``' length finds its point's nearest in ``second_points`` (the ``second`` tree
     # built over them), the rest find ``second_points``' nearest in ``first_points``, writing one
-    # concatenated row (also ``neighbors.mutual_nearest``'s two directions); each side's rows are
-    # taken in its ``_common.search_order``. Differs from
-    # ``query_nearest_via_bvh`` only in that choice of side and in having no radius;
-    # ``proximity.closest_faces_both_ways`` is the mesh pair's counterpart.
-    tid = walk_item(wp.int32(wp.tid()), lanes)
-    if tid < 0:
-        return
+    # concatenated row; each side's rows are taken in its order. The mesh pair's counterpart is
+    # ``proximity.closest_faces_both_ways``.
+    thread = wp.int32(wp.tid())
+    item = walk_item(thread, lanes)
     n_first = first_points.shape[0]
     index = wp.int32(-1)
     distance = wp.float32(0.0)
-    row = wp.int32(0)
-    if tid < n_first:
-        row = ordered_item(first_order, tid)
-        index, distance = bvh_nearest_point(
-            second_tree, second_points, first_points[row], wp.float32(wp.inf)
-        )
+    row = wp.int32(-1)
+    unbounded = wp.float32(FLOAT32_INF_CONSTANT)
+    if thread // lanes < n_first:
+        q, i = query_point(first_points, first_order, item)
+        index, distance = nearest_point(second_bvh, second_tree, second_points, q, -1, unbounded)
+        row = i
     else:
-        i = ordered_item(second_order, tid - n_first)
-        index, distance = bvh_nearest_point(
-            first_tree, first_points, second_points[i], wp.float32(wp.inf)
-        )
-        row = n_first + i
-    out_indices[row] = index
-    out_distances[row] = distance
+        q, i = query_point(second_points, second_order, wp.where(item < 0, item, item - n_first))
+        index, distance = nearest_point(first_bvh, first_tree, first_points, q, -1, unbounded)
+        row = wp.where(i < 0, i, n_first + i)
+    if row >= 0:
+        out_indices[row] = index
+        out_distances[row] = distance
 
 
 @wp.kernel
@@ -2891,6 +2902,7 @@ def nearest_key_pair(
 @wp.kernel
 def closest_pair_key(
     bvh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
     distances: wp.array[wp.float32],
     n_blocks: wp.int32,
@@ -2905,8 +2917,9 @@ def closest_pair_key(
     if lane == 0:
         key = commit_nearest_key(out_result, block_best, n_blocks)
         if key != NO_NEAREST_KEY:
-            partner, _distance = nearest_other_point(
-                bvh_id, points, kernel_array.unpack_nearest_index(key)
+            winner = kernel_array.unpack_nearest_index(key)
+            partner, _distance = nearest_point(
+                bvh_id, tree, points, points[winner], winner, wp.float32(FLOAT32_INF_CONSTANT)
             )
             out_result[1] = wp.int64(partner)
 
@@ -3621,9 +3634,7 @@ def _declare_block_dims() -> None:
     declare_block_dims(query_geodesic_ball_collect_patches, (kernel_bfs.PATCH_SOURCES,))
     declare_block_dims(query_certified_balls, (kernel_bfs.CERTIFIED_SOURCES,))
     declare_block_dims(query_truncated_balls, (kernel_bfs.CERTIFIED_SOURCES,))
-    declare_block_dims(query_nearest_via_bvh, (DESCENT_WIDE_BLOCK_DIM,))
-    declare_block_dims(nearest_points_both_ways, (DESCENT_WIDE_BLOCK_DIM,))
-    declare_block_dims(nearest_other_distances, (DESCENT_WIDE_BLOCK_DIM,))
+    declare_block_dims(query_nearest_by_descent, (DESCENT_WIDE_BLOCK_DIM,))
 
 
 _declare_block_dims()

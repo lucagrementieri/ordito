@@ -19,6 +19,7 @@ import warp as wp
 from meshlib import mrmeshpy as mm
 
 import ordito as od
+from ordito import _common
 from ordito.kernels import registration as kernel_registration
 from tests.conversions import (
     points_to_meshlib,
@@ -1998,14 +1999,17 @@ def test_icp_point_to_plane_accepts_non_unit_target_normals(
     assert np.isclose(cost_scaled, cost_unit, rtol=1e-4, atol=1e-8)
 
 
+@pytest.mark.parametrize("prebuilt", [False, True], ids=["own_tree", "callers_bvh"])
 @pytest.mark.parametrize("ordered", [False, True], ids=["index_order", "ordered"])
-def test_correspondence_pass_matches_query_nearest(device: str, ordered: bool) -> None:
+def test_correspondence_pass_matches_query_nearest(
+    device: str, ordered: bool, prebuilt: bool
+) -> None:
     """
     Ordito against ordito: the ICP loops' cloud correspondence search against ``query_nearest``.
 
     Both ICP loops search a point-cloud target inside their own correspondence pass
-    (``kernel_registration.icp_match``), over the point tree ``query_nearest``'s ``k = 1``
-    BVH-backend search builds, so the two must agree exactly; ``query_nearest`` carries
+    (``kernel_registration.icp_match``), over the tree ``query_nearest``'s ``k = 1`` BVH-backend
+    search builds or a caller's, so the two must agree exactly; ``query_nearest`` carries
     the oracle in ``tests/test_neighbors.py``. The distances must also equal a radius-deepening
     walk over a caller's ``wp.Bvh`` to the bit. The queries sit both on and well off the cloud so
     that walk takes more than its first radius on some rows, and the point-to-plane pass moves
@@ -2019,7 +2023,8 @@ def test_correspondence_pass_matches_query_nearest(device: str, ordered: bool) -
     ).astype(np.float32)
     target_wp = points_to_warp(target_np, device)
     queries_wp = points_to_warp(queries_np, device)
-    target_tree = od.registration._target_tree(target_wp)  # pyright: ignore[reportPrivateUsage]
+    bvh = od.neighbors.bvh_from_points(target_wp, leaf_size=1) if prebuilt else None
+    target = _common.searched_cloud(target_wp, bvh)
     # A thread takes the query ``order`` names; an empty order is index order.
     order_wp = wp.array(rng.permutation(200).astype(np.int32), dtype=wp.int32, device=device)
     if not ordered:
@@ -2040,8 +2045,8 @@ def test_correspondence_pass_matches_query_nearest(device: str, ordered: bool) -
             kernel_registration.point_to_plane_correspondence_pass,
             dim=200 * lanes,
             inputs=[
-                target_tree.id,
-                None,
+                target.id,
+                target.tree,
                 target_wp,
                 queries_wp,
                 step_wp,

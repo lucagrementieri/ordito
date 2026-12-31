@@ -1671,6 +1671,13 @@ def robust_curve_order(points: wp.array[wp.vec3], *, even: bool = False) -> wp.a
     common box should be a cube. With ``even`` they stand at the quantiles themselves, so that a
     clump is ordered as finely as the rest: the order for runs of points, whose boxes may be long.
     """
+    return _launch.view(_robust_curve_keys(points, even)[1], 0, points.size)
+
+
+def _robust_curve_keys(
+    points: wp.array[wp.vec3], even: bool
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32]]:
+    """[`robust_curve_order`][ordito._common.robust_curve_order]'s sort, ``(2 * n,)`` buffers."""
     n = points.size
     device = points.device
     keys, order = _launch.sort_buffers(n, wp.int32, device)
@@ -1682,7 +1689,7 @@ def robust_curve_order(points: wp.array[wp.vec3], *, even: bool = False) -> wp.a
         device=device,
     )
     _launch.radix_sort_pairs(keys, order, count=n, end_bit=30)
-    return _launch.view(order, 0, n)
+    return keys, order
 
 
 def axis_quantiles(points: wp.array[wp.vec3]) -> odt.Array2dFloat32:
@@ -2256,6 +2263,94 @@ def linear_tree(  # cuda only
         device=device,
     )
     return tree
+
+
+class SearchedCloud(NamedTuple):
+    """A cloud as ``kernels/neighbors.nearest_point`` searches it (``searched_cloud``)."""
+
+    bvh: wp.Bvh | None
+    """Warp's tree over the points: the caller's, or the one a CPU search walks."""
+    tree: wp.array[wp.vec4] | None
+    """The tree a CUDA search walks in its place."""
+    order: wp.array[wp.int32] | None
+    """``(n,)`` the points along the curve ``tree`` was built over, for a search from them."""
+
+    @property
+    def id(self) -> wp.uint64:
+        """``bvh``'s id, null for ``None``."""
+        return wp.uint64(0 if self.bvh is None else self.bvh.id)
+
+
+def searched_cloud(points: wp.array[wp.vec3], bvh: wp.Bvh | None = None) -> SearchedCloud:
+    """
+    Return the tree nearest-point searches of ``points`` descend, ``bvh`` where it is given.
+
+    Without one, a tree of the points is built: on CUDA straight from their order along a curve,
+    with no ``wp.Bvh``, whose build outliers or a clump can slow a hundredfold. ``points`` must not
+    be empty.
+    """
+    if bvh is not None:
+        return SearchedCloud(bvh, None, None)
+    if not wp.get_device(points.device).is_cuda:
+        # One point a leaf: the fastest to descend.
+        return SearchedCloud(wp.Bvh(points, points, leaf_size=1), None, None)
+    n = points.size
+    device = points.device
+    keys, order = _robust_curve_keys(points, even=True)
+    rows = kernel_packed_tree.NODE_ROWS + kernel_packed_tree.POINT_ROWS
+    tree = _launch.empty(rows * n, dtype=wp.vec4, device=device)
+    _launch.launch(
+        kernel_packed_tree.build_point_tree,
+        dim=n,
+        inputs=[points, keys, order, _launch.zeros(n, dtype=wp.int32, device=device)],
+        outputs=[tree],
+        device=device,
+    )
+    return SearchedCloud(None, tree, _launch.view(order, 0, n))
+
+
+def nearest_both_ways(
+    first: wp.array[wp.vec3], second: wp.array[wp.vec3]
+) -> tuple[odt.Array1dInt32, odt.Array1dFloat32]:
+    """
+    Both directions of a cloud pair's nearest-point search in one launch, over two trees.
+
+    ``(n_first + n_second,)`` indices and distances: each ``first`` point's nearest in ``second``,
+    then each ``second`` point's nearest in ``first``. Two small searches launched apart are each
+    too few threads to fill the device. Neither cloud may be empty.
+    """
+    # Lazy: ``kernels/neighbors`` is a module most of what loads this one never reaches.
+    from ordito.kernels import neighbors as kernel_neighbors
+
+    device = first.device
+    # The CPU's orders are chosen before its trees are built; on CUDA the trees bring their own.
+    is_cuda = wp.get_device(device).is_cuda
+    order_first = None if is_cuda else search_order(first)
+    order_second = None if is_cuda else search_order(second)
+    first_cloud = searched_cloud(first)
+    second_cloud = searched_cloud(second)
+    n_rows = first.size + second.size
+    indices = _launch.empty(n_rows, dtype=wp.int32, device=device)
+    distances = _launch.empty(n_rows, dtype=wp.float32, device=device)
+    lanes = _launch.walk_lanes(n_rows, device)
+    _launch.launch(
+        kernel_neighbors.nearest_points_both_ways,
+        dim=n_rows * lanes,
+        inputs=[
+            first_cloud.id,
+            first_cloud.tree,
+            first,
+            second_cloud.id,
+            second_cloud.tree,
+            second,
+            first_cloud.order if is_cuda else order_first,
+            second_cloud.order if is_cuda else order_second,
+            wp.int32(lanes),
+        ],
+        outputs=[indices, distances],
+        device=device,
+    )
+    return indices, distances
 
 
 def vote_tree(mesh: wp.Mesh, n_points: int) -> wp.array[wp.vec4] | None:

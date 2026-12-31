@@ -433,10 +433,8 @@ def test_chamfer_points_to_points_coincident(bench_case: BenchCase) -> None:
     Symmetric point-cloud Chamfer on a coincident pair, the other end of the displacement axis.
 
     The shifted ``chamfer_points_to_points`` rows put every answer several spacings away; here
-    every answer is a fraction of one, which is where a seeded hash grid answers the backward half
-    faster than the closest-point descent on a large cloud, and where ``metrics`` chooses it. The
-    choice reads the forward answer back, so the two rows together price what it wins and what it
-    costs.
+    every answer is a fraction of one, where the searches are short and the trees' builds are most
+    of the call.
     """
     skip_larger_than(bench_case, "dragon")
     cloud_a, cloud_b = _jittered_clouds_wp(bench_case)

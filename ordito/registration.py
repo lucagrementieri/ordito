@@ -21,6 +21,7 @@ from ordito._common import (
     require_nonempty_mesh,
     require_same_device,
     search_order,
+    searched_cloud,
     searched_mesh,
 )
 from ordito.constants import TILE_1D
@@ -1479,9 +1480,10 @@ class _IcpTarget(NamedTuple):
     """The search state of an ICP target, the same through every round."""
 
     id: wp.uint64
-    """The mesh's or the point tree's id; null for a mesh searched by ``tree`` alone."""
+    """The ``wp.Mesh``'s or ``wp.Bvh``'s id; null for a target searched by ``tree`` alone."""
     tree: wp.array[wp.vec4] | None
-    """[`searched_mesh`][ordito._common.searched_mesh]'s tree of a mesh target."""
+    """[`searched_mesh`][ordito._common.searched_mesh]'s tree of a mesh target, or
+    [`searched_cloud`][ordito._common.searched_cloud]'s of a point cloud."""
     query_max: float
     """The search radius of a mesh target."""
     is_cloud: bool
@@ -1516,8 +1518,7 @@ def _resolve_icp_target(
     Returns
     -------
     _IcpTarget
-        The faces' tree for a mesh target, the point tree of
-        [`_target_tree`][ordito.registration._target_tree] for a point cloud.
+        The faces' tree for a mesh target, the points' for a point cloud.
 
     Raises
     ------
@@ -1531,8 +1532,10 @@ def _resolve_icp_target(
                 f"{caller}: target_index must be a wp.Bvh over target_vertices for a point-cloud "
                 f"target, got {type(target_index).__name__}"
             )
-        cloud = target_index if target_index is not None else _target_tree(target_vertices)
-        return _IcpTarget(wp.uint64(cloud.id), None, 0.0, True, cloud)
+        # Only the *source* moves between rounds, so one tree serves them all, and a descent of it
+        # costs no more where the source still sits far off the target.
+        cloud = searched_cloud(target_vertices, target_index)
+        return _IcpTarget(cloud.id, cloud.tree, 0.0, True, cloud.bvh)
 
     assert target_faces is not None
     require_nonempty_mesh(target_faces, caller)
@@ -1545,21 +1548,6 @@ def _resolve_icp_target(
     # An unbounded closest-point query: the correspondence gate is ``max_distance``, applied to
     # the distance the query returns, so the query itself needs no radius.
     return _IcpTarget(mesh_id(mesh), tree, math.inf, False, mesh)
-
-
-def _target_tree(target_vertices: wp.array[wp.vec3]) -> wp.Bvh:
-    """
-    Precompute the nearest-vertex search structure for a point-cloud target.
-
-    Only the *source* moves between ICP iterations, so the target's tree is loop-invariant, and
-    hoisting it turns each iteration's correspondence step into a single launch with no host
-    synchronisation at all. The search is a nearest-point descent rather than a radius-deepening
-    walk: the source sits off the target until the fit converges, and a walk pays for that
-    distance where the descent does not -- and it needs neither the bounding box nor the density
-    estimate the walk seeds from. One point a leaf, as ``query_nearest`` builds for the same
-    search.
-    """
-    return od.neighbors.bvh_from_points(target_vertices, leaf_size=1)
 
 
 def _is_mesh_target(target_faces: wp.array[wp.int32] | None) -> bool:

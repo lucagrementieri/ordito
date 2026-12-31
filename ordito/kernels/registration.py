@@ -14,18 +14,18 @@ from ordito.kernels.array import (
     binary_search_index_left,
     declare_block_dims,
     float_from_ordered_bits,
+    no_point,
     ordered_item,
     walk_item,
+    walk_row,
 )
-from ordito.kernels.neighbors import bvh_nearest_point
+from ordito.kernels.neighbors import nearest_point
 from ordito.kernels.predicates import largest_entry, normalize_or_zero, scaled_svd3
 from ordito.kernels.proximity import (
     closest_offset_d,
     closest_point_query,
     nearest_offset_listed,
     nearest_offset_within,
-    no_point,
-    walk_row,
 )
 from ordito.kernels.reduce import (
     ITEMS_PER_BLOCK_1D,
@@ -825,10 +825,11 @@ def icp_match(
     # index (``-1`` for a miss). ``cloud`` selects the target, warp-uniformly, and with it what
     # ``index_id`` is: a point-cloud target's point ``wp.Bvh`` answers the nearest vertex
     # (unbounded, so it always hits), whose position is the match; a mesh target's ``wp.Mesh`` the
-    # closest point on the surface within ``query_max``, whose index is the face, over ``tree``
-    # where there is one (``proximity.closest_face``). The one target dispatch both ICP loops share.
+    # closest point on the surface within ``query_max``, whose index is the face; either over
+    # ``tree`` where there is one (``neighbors.nearest_point``, ``proximity.closest_face``). The one
+    # target dispatch both ICP loops share.
     if cloud:
-        index, distance = bvh_nearest_point(index_id, target_points, q, FLOAT32_INF_CONSTANT)
+        index, distance = nearest_point(index_id, tree, target_points, q, -1, FLOAT32_INF_CONSTANT)
         return target_points[wp.max(index, wp.int32(0))], distance, index
     return closest_point_query(index_id, tree, q, query_max)
 
@@ -883,8 +884,6 @@ def point_to_plane_correspondence_at(
     if item >= 0:
         q = transform_point_mat44(points[item], step[0])
         out_points[item] = q
-    elif cloud:
-        return
     closest, distance, index = icp_match(index_id, tree, target_points, cloud, q, query_max)
     if item < 0:
         return
@@ -952,8 +951,6 @@ def point_to_point_correspondence_at(
     q = no_point()
     if item >= 0:
         q = transform_point_mat44(source[item], total[0])
-    elif cloud:
-        return
     closest, distance, index = icp_match(index_id, tree, target_points, cloud, q, query_max)
     if item < 0:
         return

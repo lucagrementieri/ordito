@@ -237,7 +237,9 @@ def test_chamfer_distances_do_not_depend_on_the_search_order(
     monkeypatch.setattr(_common, "SEARCH_ORDER_MIN_QUERIES", 0)
     monkeypatch.setattr(_common, "SEARCH_ORDER_LONG_FRACTION", 0.0)
     hilbert = distances()
-    assert len(orders) == (1 if single_directional else 2)
+    # Two clouds searched both ways on CUDA each take the order of their own tree instead.
+    own = geometry == "points_to_points" and wp.get_device(vertices_wp.device).is_cuda
+    assert len(orders) == (1 if single_directional else 0 if own else 2)
     for index_np, hilbert_np in zip(index_order, hilbert, strict=True):
         assert np.ptp(index_np) > 1e-3
         assert np.array_equal(index_np, hilbert_np)
@@ -372,7 +374,7 @@ def test_chamfer_points_to_points_matches_pytorch3d(device: str) -> None:
 def _pairing(
     sphere_irregular: tuple[tm.Trimesh, wp.Mesh], pairing: str
 ) -> tuple[np.ndarray, np.ndarray]:
-    """``(x, y)`` for the three pairings that decide the backward cloud search."""
+    """``(x, y)``: a cloud and its jittered copy, the copy moved off, and half of the cloud."""
     vertices_np = np.asarray(sphere_irregular[0].vertices, dtype=np.float32)
     rng = np.random.default_rng(31)
     jittered_np = (vertices_np + rng.normal(scale=1e-4, size=vertices_np.shape)).astype(np.float32)
@@ -384,54 +386,27 @@ def _pairing(
     return vertices_np[vertices_np[:, 0] < 0.0], jittered_np
 
 
-# Whether the backward half takes the hash grid seeded by the forward answer, when that is small
-# against the cloud's spacing and covers nearly every query, or an unseeded search -- ``partial`` is
-# the pairing whose small forward answer the coverage test rejects. The forward half never is.
-_BACKWARD_SEEDED = {"coincident": True, "displaced": False, "partial": False}
-
-
 @pytest.mark.parametrize("pairing", ["coincident", "displaced", "partial"])
-@pytest.mark.parametrize("size_gate", [False, True])
-def test_chamfer_points_to_points_matches_kdtree_on_either_backward_search(
-    device: str,
-    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
-    pairing: str,
-    size_gate: bool,
-    monkeypatch: pytest.MonkeyPatch,
+def test_chamfer_points_to_points_matches_kdtree_near_and_far(
+    device: str, sphere_irregular: tuple[tm.Trimesh, wp.Mesh], pairing: str
 ) -> None:
     """
     Class A: every per-point distance, both directions, against ``scipy.spatial.KDTree``.
 
-    The backward search is chosen from the forward answer, so each pairing is one arm of that
-    choice and the spy asserts the arm was taken -- a pairing that silently took the other search
-    would leave one of the two unexercised. The fixture is far below the cloud size the choice is
-    considered at, so ``size_gate=False`` lowers that threshold to reach it; with the threshold in
-    place every pairing takes both directions' descents in one launch, with no
-    ``query_nearest`` call, and so does every pairing on the CPU, where the choice is never made.
+    Both directions are one launch over two trees, so the pairings are the ways the two can differ:
+    near everywhere, far everywhere, and near one way only.
     """
-    if not size_gate:
-        monkeypatch.setattr(od.metrics, "_GRID_BACKWARD_MIN_POINTS", 0)
     x_np, y_np = _pairing(sphere_irregular, pairing)
     distance_xy_np = KDTree(y_np).query(x_np)[0]
     distance_yx_np = KDTree(x_np).query(y_np)[0]
     assert np.ptp(distance_yx_np) > 1e-5  # not a constant answer (7.4)
 
-    seeded: list[bool] = []
-    query_nearest = cast("Callable[..., object]", od.neighbors.query_nearest)
-
-    def spy(*args: object, **kwargs: object):
-        seeded.append("initial_radius" in kwargs)
-        return query_nearest(*args, **kwargs)
-
-    monkeypatch.setattr(od.neighbors, "query_nearest", spy)
     forward_wp, backward_wp = od.metrics.chamfer_points_to_points(
         points_to_warp(x_np, device),
         points_to_warp(y_np, device),
         point_reduction=None,
         squared=True,
     )
-    chooses = not size_gate and wp.get_device(device).is_cuda
-    assert seeded == ([False, _BACKWARD_SEEDED[pairing]] if chooses else [])
     assert np.allclose(np.sqrt(forward_wp.numpy()), distance_xy_np, rtol=1e-5, atol=1e-6)
     assert np.allclose(np.sqrt(backward_wp.numpy()), distance_yx_np, rtol=1e-5, atol=1e-6)
 
@@ -443,20 +418,15 @@ def test_chamfer_points_to_points_matches_kdtree_on_either_backward_search(
 
 
 @pytest.mark.parametrize("pairing", ["coincident", "displaced", "partial"])
-def test_chamfer_points_to_points_loss_grad_on_either_backward_search(
-    device: str,
-    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
-    pairing: str,
-    monkeypatch: pytest.MonkeyPatch,
+def test_chamfer_points_to_points_loss_grad_near_and_far(
+    device: str, sphere_irregular: tuple[tm.Trimesh, wp.Mesh], pairing: str
 ) -> None:
     """
     Class A: the loss and both gradients against the closed form over ``KDTree``'s assignment.
 
-    The differentiable form reads the backward search's *index*, so this is the check that the
-    grid arm hands the tape the same assignment the descent would -- on a jittered pair, where no
-    two candidates tie. The size threshold is lowered so the fixture reaches the choice.
+    The differentiable form reads the searches' *indices*, so this is the check of those, on a
+    jittered pair, where no two candidates tie.
     """
-    monkeypatch.setattr(od.metrics, "_GRID_BACKWARD_MIN_POINTS", 0)
     x_np, y_np = (a.astype(np.float64) for a in _pairing(sphere_irregular, pairing))
     n, m = len(x_np), len(y_np)
     nn_xy = KDTree(y_np).query(x_np)[1]
@@ -1261,7 +1231,7 @@ def test_chamfer_points_to_points_loss_grad_matches_pytorch3d(
     """
     Class A: pytorch3d's own autograd through ``loss.chamfer_distance`` is the gradient oracle.
 
-    Unlike the closed-form check on either backward search above, this covers both reductions and
+    Unlike the closed-form check above, this covers both reductions and
     both directions, and backpropagates through pytorch3d's own nearest-neighbor assignment and
     reduction rather than a hand-derived formula. No restriction to
     a single direction is needed here (contrast the mesh comparison below): both directions are

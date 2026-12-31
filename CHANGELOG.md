@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `neighbors.nearest_neighbor_distance`, `closest_pair` and `mutual_nearest`, `query_nearest` with one
+  neighbour, the Chamfer and Hausdorff metrics of point clouds and `registration.icp` onto a point cloud are
+  up to four times faster on the GPU, and hundreds of times on clouds with a dense clump or a few far
+  outliers. The distances are the same; of exactly tied points another may be named. Two-way
+  searches of clouds past a million points take up to two and a half times the memory they did.
 - Closest-point calls given no `mesh=`, `validation.face_self_intersecting_mask`, and the neighbourhood
   sums and counts over a radius are no longer slow on the GPU when a few triangles or points lie far
   from the rest: up to thirty times faster on such meshes and five on such clouds. Of equally near

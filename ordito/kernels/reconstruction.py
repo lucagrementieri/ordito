@@ -34,6 +34,7 @@ from ordito.kernels.array import (
     lattice_holds,
     lowest_bit64,
     next_up,
+    no_point,
     ordered_float_bits,
     ordered_item,
     pack_triangle_key,
@@ -69,7 +70,6 @@ from ordito.kernels.proximity import (
     bvh_root,
     closest_point_weights,
     next_run_met,
-    no_point,
     run_box_ballot,
 )
 from ordito.kernels.reduce import (

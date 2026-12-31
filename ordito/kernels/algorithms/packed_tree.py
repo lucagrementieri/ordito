@@ -187,21 +187,7 @@ def build_packed_tree(mesh_id: wp.uint64, padded: wp.bool, out_tree: wp.array[wp
 # 1.02-1.10x; leaves of 1, 2, 3 and 6 faces 1.23, 1.07, 1.06 and 1.0x of 4's.
 LINEAR_LEAF = 4
 
-_LINEAR = (
-    STORE_FACE
-    + """
-#if defined(__CUDA_ARCH__)
-const int n = faces.shape[0] / 3;
-wp::vec4* const tree = out_tree.data;
-wp::vec4* const rows = tree + 4 * n;
-const int face = order.data[i];
-wp::vec3 p[3];
-for (int c = 0; c < 3; ++c)
-    p[c] = vertices.data[faces.data[3 * face + c]];
-store_face(rows + 3 * i, p, face, false);
-if (i == 0)
-    keep_mesh(tree, vertices.data, faces.data);
-const auto close_leaf = [&](int last) { ((int*)(rows + 3 * last + 1))[3] = 1; };
+_CLIMB = """
 // How high positions ``k`` and ``k + 1`` part; past either end, higher than any.
 const auto parting = [&](int k) -> uint64_t {
     if (k < 0 || k >= n - 1)
@@ -209,12 +195,11 @@ const auto parting = [&](int k) -> uint64_t {
     const uint32_t apart = keys.data[k] ^ keys.data[k + 1];
     return apart != 0 ? uint64_t(apart) << 32 : uint64_t(uint32_t(k ^ (k + 1)));
 };
-wp::vec3 lower = wp::min(p[0], wp::min(p[1], p[2])), upper = wp::max(p[0], wp::max(p[1], p[2]));
 int first = i, last = i, row = -1;
 uint64_t before = parting(i - 1), after = parting(i);
 while (true) {
     const bool leaf = last - first < LEAF;
-    const int reference = leaf ? ~(4 * n + 3 * first) : row;
+    const int reference = leaf ? ~(LEAF_AT(first)) : row;
     if (first == 0 && last == n - 1) {
         if (leaf)
             close_leaf(last);
@@ -249,6 +234,25 @@ while (true) {
 }
 #endif
 """
+
+_LINEAR = (
+    STORE_FACE
+    + """
+#if defined(__CUDA_ARCH__)
+const int n = faces.shape[0] / 3;
+wp::vec4* const tree = out_tree.data;
+wp::vec4* const rows = tree + 4 * n;
+const int face = order.data[i];
+wp::vec3 p[3];
+for (int c = 0; c < 3; ++c)
+    p[c] = vertices.data[faces.data[3 * face + c]];
+store_face(rows + 3 * i, p, face, false);
+if (i == 0)
+    keep_mesh(tree, vertices.data, faces.data);
+const auto close_leaf = [&](int last) { ((int*)(rows + 3 * last + 1))[3] = 1; };
+wp::vec3 lower = wp::min(p[0], wp::min(p[1], p[2])), upper = wp::max(p[0], wp::max(p[1], p[2]));
+"""
+    + _CLIMB.replace("LEAF_AT(first)", "4 * n + 3 * first")
 ).replace("LEAF", str(LINEAR_LEAF))
 
 
@@ -543,7 +547,7 @@ def packed_tree_face(hit: wp.vec4) -> wp.int32:
 SHARE_ROUND = 16
 SHARE_LANES = 8
 
-_TREE_READS = (
+_TREE_NODES = (
     WALK_DEPTH
     + """
 #if defined(__CUDA_ARCH__)
@@ -572,6 +576,12 @@ const auto children_of = [&](int node, const wp::vec3& q) {
     return Children { ax * ax + ay * ay + az * az, bx * bx + by * by + bz * bz,
                       reference(child.x), reference(child.y) };
 };
+"""
+)
+
+_TREE_READS = (
+    _TREE_NODES
+    + """
 // Hands each face of a leaf to ``take(distance_sq, v, w, face)``.
 const auto test_leaf = [&](int leaf, const wp::vec3& q, auto take) {
     for (const wp::vec4* at = tree.data + ~leaf;; at += 3) {
@@ -589,9 +599,7 @@ const auto test_leaf = [&](int leaf, const wp::vec3& q, auto take) {
 """
 )
 
-_CLOSEST_HEAD = (
-    _TREE_READS
-    + """
+_CLOSEST_HEAD = """
 float best = max_dist * max_dist;
 wp::vec4 nearest(-1.0f, 0.0f, 0.0f, 0.0f);
 int stack[TREE_DEPTH];
@@ -628,7 +636,6 @@ const auto open_it = [&]() {
     return into_a ? child.a : into_b ? child.b : DONE;
 };
 """
-)
 
 _CLOSEST_SHARED = """
 // A kernel over two meshes has lanes walking either tree.
@@ -654,6 +661,7 @@ while (walking) {
     const auto from_owner = [&](auto value) { return __shfl_sync(lanes, value, owner); };
     const wp::vec3 q(from_owner(p[0]), from_owner(p[1]), from_owner(p[2]));
     float limit = from_owner(best);
+    OWNER_LEAVES
     // The nearest face this lane has found and its place: the owner's own comes before all.
     wp::vec4 found = nearest;
     float found_sq = mine ? limit : FLT_MAX;
@@ -778,9 +786,10 @@ return nearest;
 
 
 @wp.func_native(
-    snippet=_CLOSEST_HEAD
+    snippet=_TREE_READS
+    + _CLOSEST_HEAD
     + "#if defined(__CUDA_ARCH__)"
-    + _CLOSEST_SHARED
+    + _CLOSEST_SHARED.replace("OWNER_LEAVES", "")
     + "#else"
     + _CLOSEST_ALONE
     + "#endif\n"
@@ -790,7 +799,7 @@ def packed_tree_closest(tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float3
 
 # The same where no lane helps another, for a loop of searches a thread: the wider kernel costs it
 # more than the sharing saves (``visibility.shrink_tangent_sphere``).
-@wp.func_native(_CLOSEST_HEAD + _CLOSEST_ALONE)
+@wp.func_native(_TREE_READS + _CLOSEST_HEAD + _CLOSEST_ALONE)
 def packed_tree_closest_alone(
     tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32
 ) -> wp.vec4: ...
@@ -1051,3 +1060,94 @@ def rounding_slack(q: wp.vec3, reach: wp.float32) -> wp.float32:
     # What a ``float32`` test may be off by for rounding the ``float64`` point it is about to ``q``
     # (half a unit in the last place a coordinate) and a distance under ``reach``.
     return wp.float32(2e-7) * wp.max(wp.abs(q)) + wp.float32(1e-6) * reach
+
+
+# The tree over a cloud's points (CUDA): ``build_linear_tree``'s pass over the points' own order
+# along a curve, a leaf's points a ``wp.vec4`` each, the position and the index, whose sign bit
+# marks the leaf's last. A point that is not finite has an empty box, so no walk comes to it but
+# through a leaf it shares.
+POINT_ROWS = 1
+POINT_LEAF = 8
+
+_POINTS = """
+#if defined(__CUDA_ARCH__)
+const auto bits = [](int k) { return wp::cast<float, int>(k); };
+const int n = points.shape[0];
+wp::vec4* const tree = out_tree.data;
+wp::vec4* const rows = tree + 4 * n;
+const int point = order.data[i];
+const wp::vec3 p = points.data[point];
+rows[i] = wp::vec4(p[0], p[1], p[2], bits(point));
+const auto close_leaf = [&](int last) {
+    ((int*)(rows + last))[3] = order.data[last] | (int)0x80000000;
+};
+const bool finite = wp::isfinite(p);
+wp::vec3 lower = finite ? p : wp::vec3(FLT_MAX), upper = finite ? p : wp::vec3(-FLT_MAX);
+""" + _CLIMB.replace("LEAF_AT(first)", "4 * n + first").replace("LEAF", str(POINT_LEAF))
+
+
+@wp.func_native(_POINTS)
+def climb_point_tree(
+    points: wp.array[wp.vec3],
+    keys: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    i: wp.int32,
+    ends: wp.array[wp.int32],
+    out_tree: wp.array[wp.vec4],
+) -> None: ...
+
+
+@wp.kernel
+def build_point_tree(
+    points: wp.array[wp.vec3],
+    keys: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    out_tree: wp.array[wp.vec4],
+) -> None:
+    # dim == n_points, ``keys`` sorted with ``order``.
+    climb_point_tree(points, keys, order, wp.int32(wp.tid()), ends, out_tree)
+
+
+_POINT_LEAVES = (
+    _TREE_NODES
+    + """
+int passed = skip;
+const auto test_leaf = [&](int leaf, const wp::vec3& q, auto take) {
+    for (const wp::vec4* at = tree.data + ~leaf;; ++at) {
+        const auto a = load(at);
+        const int item = reference(a.w), point = item & 0x7fffffff;
+        if (point != passed)
+            take(wp::length_sq(wp::vec3(a.x, a.y, a.z) - q), 0.0f, 0.0f,
+                 wp::cast<float, int>(point));
+        if (item < 0)
+            return;
+    }
+};
+"""
+)
+
+
+# The nearest point to ``p`` within ``max_dist`` but the one of index ``skip``: as
+# ``packed_tree_closest``, the index where that has the face, over a tree of points.
+@wp.func_native(
+    snippet=_POINT_LEAVES
+    + _CLOSEST_HEAD
+    + "#if defined(__CUDA_ARCH__)"
+    + _CLOSEST_SHARED.replace("OWNER_LEAVES", "passed = from_owner(skip);")
+    + "#else"
+    + _CLOSEST_ALONE
+    + "#endif\n"
+)
+def point_tree_closest(
+    tree: wp.array[wp.vec4], p: wp.vec3, skip: wp.int32, max_dist: wp.float32
+) -> wp.vec4: ...
+
+
+@wp.func
+def nearest_in_point_tree(
+    tree: wp.array[wp.vec4], p: wp.vec3, skip: wp.int32, max_dist: wp.float32
+) -> wp.int32:
+    # ``point_tree_closest``'s index, ``-1`` for none.
+    hit = point_tree_closest(tree, p, skip, max_dist)
+    return wp.where(hit[0] >= 0.0, packed_tree_face(hit), -1)

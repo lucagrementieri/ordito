@@ -46,8 +46,10 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    SearchedCloud,
     bounds_and_search_order,
     is_scattered,
+    nearest_both_ways,
     offsets_buffer,
     point_runs,
     read_array,
@@ -58,6 +60,7 @@ from ordito._common import (
     scan_count,
     search_order,
     search_order_and_spread,
+    searched_cloud,
     space_filling_order,
     tiled_ball_walk,
     warp_ball_order,
@@ -146,29 +149,26 @@ _BALL_LEAF_SIZE = 1
 _NEAREST_LEAF_SIZES = ((100_000, 16), (2_000_000, 32))
 _NEAREST_LEAF_SIZE_LARGE = 64
 
-# Cloud size from which ``nearest_neighbor_distance`` and ``closest_pair`` take the grid's ``k=2``
-# self-query on CUDA rather than one self-excluding descent a point over a one-point-a-leaf tree,
-# and ``mutual_nearest`` its two grid searches rather than one two-way descent. Self-query CUDA
-# call time descent / grid: 0.83-0.85x at 8 k points, 0.67-0.74x at 36 k, 0.74-0.79x on
-# dragon (437 k) and 0.50-0.52x on it scrambled, 0.81-0.88x at 0.5-1 M (happy_buddha, a lucy
-# stride), then 1.05-1.08x at 2 M and 1.26x on lucy (14 M), where the tree's build alone is the
-# grid's whole call. ``mutual_nearest`` against a jittered copy: 0.67-0.75x up to 36 k points and
-# on scrambled dragon, 0.94x on dragon, at par at 1-2 M, 1.16x on lucy. Since the grid answers
-# ``k = 1`` a warp at a time (2026-12-30, ``_KNN_SHARED_FROM``) grid / descent of one search is
-# 1.1-1.8x below 200 k points, 0.97-1.2x at 0.4-1 M, 0.65x at 2 M and 0.41x on lucy: same gate.
-_DESCENT_MAX_POINTS_CUDA = 1 << 20
+# ``nearest_neighbor_distance`` and ``closest_pair`` descend one tree of the cloud
+# (``_common.searched_cloud``), ``mutual_nearest`` two, at every size on CUDA (2026-12-31, ms, the
+# grid's searches -> the tree): self on 2 M, 5 M and all 14 M points of lucy 2.0 -> 1.0, 4.2 -> 2.2
+# and 10 -> 5.9, on 2 M filling a cube 4.7 -> 1.2; mutual, against a copy 0.0003, 0.005 and 0.05 of
+# the cloud's size off, 3.9 -> 2.1, 6.2 -> 4.3 and 17.6 -> 10 on 2 M of lucy, 14.8 -> 14.2, 57 -> 40
+# and 278 -> 129 on all of it. Kept loss: 2 M filling a cube, the nearest copy, 1.7 -> 1.9.
+#
 # The CPU's self-query gate: descent / grid 0.51-0.54x at 8 k points, 0.72-0.78x at 36 k,
 # 0.74-0.85x on scrambled dragon, 0.77-0.80x on happy_buddha (543 k), then 1.04-1.10x at 1 M and
 # 1.09-1.12x at 2 M. ``mutual_nearest`` keeps the grid on the CPU, whose threads run in turn so
 # one two-way launch buys nothing: 0.61x at 8 k points but 1.23x on bunny and 1.31x on scrambled
 # dragon.
 _SELF_DESCENT_MAX_POINTS_CPU = 3 << 18
-# ``query_nearest``'s ``k = 1`` default: the descent below ``_DESCENT_MAX_POINTS_CUDA`` on CUDA
-# and below this on the CPU, the grid past them. Jittered queries (a tenth of the spacing), descent
-# / grid, CUDA: 0.72-0.74x to 36 k points, par on dragon, 0.66x on it scrambled, 0.94-0.95x at
-# 1-2 M; an exact self-match 0.70x on bunny, 0.86x on dragon, par at 543 k, 0.86x at 1 M. CPU:
-# 0.68x at 8 k, then 1.25-1.75x from 36 k to 1 M (the grid's one-ring walk is cheap there and the
-# CPU gains nothing from the descent's occupancy).
+# ``query_nearest``'s ``k = 1`` default: the descent below ``_DESCENT_MAX_POINTS_CUDA`` on CUDA and
+# ``_NEAREST_DESCENT_MAX_POINTS_CPU`` on the CPU, the grid past them. CUDA, descent / the grid's
+# shared pass (``_KNN_SHARED_FROM``), 2026-12-31: 0.45-0.6x at 0.4-1 M points, 0.78-0.93x on 2 M and
+# 5 M of lucy and 1.13-1.26x on all of it, but 1.56-1.7x on 2 M filling a cube. CPU, jittered
+# queries: 0.68x at 8 k, then 1.25-1.75x from 36 k to 1 M (the grid's one-ring walk is cheap there
+# and the CPU gains nothing from the descent's occupancy).
+_DESCENT_MAX_POINTS_CUDA = 1 << 20
 _NEAREST_DESCENT_MAX_POINTS_CPU = 1 << 14
 # ``_common.search_order``'s gates for ``query_nearest``'s cell walks and ball searches (every
 # path but the ``k = 1`` descent, which keeps the module's), whose test rides on the box's
@@ -184,9 +184,10 @@ _KNN_ORDER_MIN_QUERIES = 1 << 16
 _KNN_ORDER_ALWAYS_QUERIES_CUDA = 1 << 18
 # Which of three searches an unconfigured ``query_nearest`` takes on CUDA, as ``(k, m)`` pairs, the
 # first whose ``k`` is no more than the call's deciding. Up to ``_KNN_RUNS_TO`` queries, or a
-# quarter as many as there are points, a warp a query searches a tree of boxes over runs of the
-# points (``_nearest_in_runs``), with no grid; from ``_KNN_SHARED_FROM`` the queries are answered a
-# warp at a time out of one gathered neighbourhood (``kernel_neighbors.shared_nearest_kernel``);
+# quarter as many as there are points (a sixteenth where ``k = 1`` descends), a warp a query walks
+# a tree of boxes over runs of the points (``_nearest_in_runs``), with no grid; from
+# ``_KNN_SHARED_FROM`` the queries are answered a warp at a time out of one gathered neighbourhood
+# (``kernel_neighbors.shared_nearest_kernel``);
 # between them each query walks the grid's cells. CUDA self queries, ms runs / shared / walk:
 #
 #     k             2                  8                  30                 64
@@ -199,18 +200,21 @@ _KNN_ORDER_ALWAYS_QUERIES_CUDA = 1 << 18
 # The shared column predates its rows' sort by key, 0.7-0.9 of it at ``k`` 30 and 64; on a surface
 # the runs and the shared pass still meet at about 100 k queries, on a uniform cube at 85 k.
 #
-# ``k = 1`` takes the point tree's descent past the runs' queries, up to
+# ``k = 1`` takes the descent of the call's own tree past the runs' queries, up to
 # ``_DESCENT_MAX_POINTS_CUDA`` points, and the shared pass past them (a fold of its own,
-# ``kernel_neighbors.shared_nearest_point``). Jittered queries by the jitter in spacings, call, ms,
-# descent / shared: ``lucy`` 0.1 14.5/5.9, 3 17/8.6, 10 25/18, 60 87/56; 2 M points 2.05/1.28,
-# 2.6/2.05, 3.8/3.1, 10.4/8.3. Against the walk 0.7x at 2 M, 1.05x at 1 M, 1.4x at 164 k.
+# ``kernel_neighbors.shared_nearest_point``). Runs / descent, near queries and queries a twentieth
+# of the cloud off, 2026-12-31: bunny (36 k) at 4 000 queries 1.07 and 0.86x, at 16 000 1.26 and
+# 0.88x; dragon at 16 000 0.91 and 0.70x, at 60 000 1.38 and 0.78x, at 100 000 1.8 and 0.98x; 3 M
+# points of lucy to 60 000 0.89 and 0.47x.
 # Kept loss: queries about five spacings off a cloud of millions at ``k`` 4-12, where the shared
 # pass certifies next to nothing and the runs then answer it all (``lucy``, ``k = 8``, 71 -> 96 ms).
-_KNN_RUNS_TO = ((6, 1 << 17), (2, 1 << 16), (1, 1 << 14))
+_KNN_RUNS_TO = ((6, 1 << 17), (2, 1 << 16), (1, 1 << 12))
 _KNN_SHARED_FROM = ((8, 1 << 17), (2, 3 << 19), (1, 1 << 20))
 # Points a query from which neighbouring queries no longer share enough of them, and from which the
 # grid over all of them costs more than it saves.
 _KNN_POINTS_PER_QUERY = 4
+# The same against the descent of the call's own tree (``_KNN_RUNS_TO``).
+_DESCENT_POINTS_PER_QUERY = 16
 # Rows the shared pass finds in crowded cells, as a share of the queries, from which their order
 # along the box's lattice is taken for no order, and the runs sort one of their own.
 _KNN_CROWDED_SHARE = 1 / 4
@@ -1701,9 +1705,12 @@ def query_nearest(
     unconfigured = (
         backend is None and accelerator is None and initial_radius is None and grid_bins is None
     )
-    if k == 1 and unconfigured and _nearest_descends(points, _NEAREST_DESCENT_MAX_POINTS_CPU):
-        # With nothing chosen for the grid, one nearest point is the point tree's descent below
-        # the size where its build is the call (``_DESCENT_MAX_POINTS_CUDA``).
+    if (
+        k == 1
+        and unconfigured
+        and _nearest_descends(points, _NEAREST_DESCENT_MAX_POINTS_CPU, _DESCENT_MAX_POINTS_CUDA)
+    ):
+        # With nothing chosen for the grid, one nearest point is the point tree's descent.
         kind = "bvh"
 
     device = points.device
@@ -1730,17 +1737,19 @@ def query_nearest(
     neighbor_indices = odt.empty_2d((m, k), wp.int32, device=device)
     neighbor_distances = odt.empty_2d((m, k), wp.float32, device=device)
     is_cuda = wp.get_device(device).is_cuda
+    descends = kind == "bvh" and k == 1
+    points_per_query = _DESCENT_POINTS_PER_QUERY if descends else _KNN_POINTS_PER_QUERY
     if (
         unconfigured
         and is_cuda
         and k <= kernel_box_runs.MAX_NEIGHBORS
-        and (m <= n // _KNN_POINTS_PER_QUERY or m <= _from_least_k(_KNN_RUNS_TO, k))
+        and (m <= n // points_per_query or m <= _from_least_k(_KNN_RUNS_TO, k))
     ):
         _nearest_in_runs(
             points, queries, k, bound, row_radii, None, None, neighbor_indices, neighbor_distances
         )
         return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
-    if kind == "bvh" and k == 1:
+    if descends:
         # One nearest point is a nearest-point descent of the tree: it needs no radius to deepen,
         # so neither the bounding box nor the density estimate (two reductions and their
         # readbacks) is computed, and a query far off the cloud costs what an on-surface one does.
@@ -2002,29 +2011,31 @@ def _descend_to_nearest(
     """
     Answer a ``k = 1`` search by the point tree's descent, the queries taken in ``order``.
 
-    ``tree`` is built over ``points`` when not supplied, with one point a leaf. ``order`` and
-    ``spread`` are ``search_order_and_spread``'s.
+    ``tree`` is a caller's, or ``None`` for [`searched_cloud`][ordito._common.searched_cloud]'s own.
+    ``order`` and ``spread`` are ``search_order_and_spread``'s.
     """
     device = points.device
-    if tree is None:
-        tree = bvh_from_points(points, leaf_size=1)
+    cloud = searched_cloud(points, tree)
     m = queries.size
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
     _launch.launch(
-        kernel_neighbors.query_nearest_via_bvh,
+        kernel_neighbors.query_nearest_by_descent,
         dim=m * lanes,
         inputs=[
-            tree.id,
+            cloud.id,
+            cloud.tree,
             points,
             queries,
             wp.float32(max_radius),
             row_radii,
-            order,
+            # A search from the cloud itself takes the order its tree was built in.
+            order if cloud.order is None or not _is_same_array(points, queries) else cloud.order,
             wp.int32(lanes),
         ],
         outputs=[neighbor_indices, neighbor_distances],
         device=device,
-        block_dim=kernel_neighbors.descent_block_dim(m, device),
+        # Fewer walks at once suit Warp's tree, not the call's own, whose lanes share theirs.
+        block_dim=256 if tree is None else kernel_neighbors.descent_block_dim(m, device),
     )
 
 
@@ -2596,7 +2607,7 @@ def nearest_neighbor_distance(points: wp.array[wp.vec3]) -> wp.array[wp.float32]
         return _launch.full(n, math.inf, dtype=wp.float32, device=device)
 
     if _nearest_descends(points, _SELF_DESCENT_MAX_POINTS_CPU):
-        distances, _tree = _nearest_other_distances(points)
+        distances, _cloud = _nearest_other_distances(points)
         return distances
     _indices, distances = query_nearest(points, points, k=2)
     # Column 1 of the ``(n, 2)`` table, which is a *strided* view -- so it is copied into a dense
@@ -2674,9 +2685,9 @@ def closest_pair(points: wp.array[wp.vec3]) -> tuple[int, int, float]:
     n_blocks = kernel_reduce.blocks_1d(n)
     result = _launch.full(3, INT64_MAX, dtype=wp.int64, device=device)
     if _nearest_descends(points, _SELF_DESCENT_MAX_POINTS_CPU):
-        distances, tree = _nearest_other_distances(points)
+        distances, cloud = _nearest_other_distances(points)
         kernel = kernel_neighbors.closest_pair_key
-        inputs = [tree.id, points, distances]
+        inputs = [cloud.id, cloud.tree, points, distances]
     else:
         indices, distances = query_nearest(points, points, k=2)
         # Column 1 of the table, as strided views -- column 0 is each point itself. The kernel
@@ -2692,26 +2703,28 @@ def closest_pair(points: wp.array[wp.vec3]) -> tuple[int, int, float]:
     return key & 0xFFFFFFFF, index_b, distance
 
 
-def _nearest_other_distances(points: wp.array[wp.vec3]) -> tuple[wp.array[wp.float32], wp.Bvh]:
+def _nearest_other_distances(
+    points: wp.array[wp.vec3],
+) -> tuple[wp.array[wp.float32], SearchedCloud]:
     """
-    Each point's distance to its nearest other point, and the point tree that answered it.
+    Each point's distance to its nearest other point, and the tree that answered it.
 
-    One descent a point over a tree with one point a leaf, never accepting the point itself: a
-    ``k=2`` self-query's second column without the first, the table or the grid search's sizing.
+    One descent a point, never accepting the point itself: a ``k=2`` self-query's second column
+    without the first, the table or the grid search's sizing.
     """
     device = points.device
     n = points.size
-    tree = bvh_from_points(points, leaf_size=1)
+    cloud = searched_cloud(points)
     distances = _launch.empty(n, dtype=wp.float32, device=device)
+    lanes = _launch.walk_lanes(n, device)
     _launch.launch(
         kernel_neighbors.nearest_other_distances,
-        dim=n,
-        inputs=[tree.id, points],
+        dim=n * lanes,
+        inputs=[cloud.id, cloud.tree, points, cloud.order, wp.int32(lanes)],
         outputs=[distances],
         device=device,
-        block_dim=kernel_neighbors.descent_block_dim(n, device),
     )
-    return distances, tree
+    return distances, cloud
 
 
 def mutual_nearest(
@@ -2783,29 +2796,11 @@ def mutual_nearest(
             _launch.empty(0, dtype=wp.float32, device=device),
         )
     if _nearest_descends(a, 0) and _nearest_descends(b, 0):
-        # Both directions in one launch over two point trees, ``a``'s rows first: two nearest
-        # searches launched apart are each too few threads to fill the device. The leading rows
-        # serve as ``a``'s answer as they stand, the kernels reading only their own index.
-        # The orders are chosen before the trees are built, as ``metrics``' pairs choose them.
-        order_a, spread_a = search_order_and_spread(a, b.size)
-        order_b, spread_b = search_order_and_spread(b, n_a)
-        tree_a = bvh_from_points(a, leaf_size=1)
-        tree_b = bvh_from_points(b, leaf_size=1)
+        # The leading rows serve as ``a``'s answer, the kernels reading only their own index.
+        nearest_in_b, distances = nearest_both_ways(a, b)
         n_rows = n_a + b.size
-        nearest_in_b = _launch.empty(n_rows, dtype=wp.int32, device=device)
-        distances = _launch.empty(n_rows, dtype=wp.float32, device=device)
-        lanes = _launch.walk_lanes(n_rows, device, tree_items=min(spread_a, spread_b))
-        _launch.launch(
-            kernel_neighbors.nearest_points_both_ways,
-            dim=n_rows * lanes,
-            inputs=[tree_a.id, a, tree_b.id, b, order_a, order_b, wp.int32(lanes)],
-            outputs=[nearest_in_b, distances],
-            device=device,
-            block_dim=kernel_neighbors.descent_block_dim(n_rows, device),
-        )
         nearest_in_a = _launch.view(nearest_in_b, n_a, n_rows)
     else:
-        # Past the size where the trees' builds are the call, the grid's two searches.
         nearest_in_b, distances = query_nearest(b, a)
         nearest_in_a, _ = query_nearest(a, b)
     flags = _launch.empty(n_a, dtype=wp.int32, device=device)
@@ -2829,17 +2824,18 @@ def mutual_nearest(
     return a_indices, b_indices, pair_distances
 
 
-def _nearest_descends(points: wp.array[wp.vec3], max_points_cpu: int) -> bool:
+def _nearest_descends(
+    points: wp.array[wp.vec3], max_points_cpu: int, max_points_cuda: int | None = None
+) -> bool:
     """
-    Whether a nearest search over ``points`` built by the call descends a point tree.
+    Whether a nearest search over ``points`` built by the call descends a tree of them.
 
-    Below ``_DESCENT_MAX_POINTS_CUDA`` on CUDA, or ``max_points_cpu`` on the CPU, a tree with one
-    point a leaf and one descent a query beat the grid's search; past it the tree's build is the
-    call.
+    Below ``max_points_cpu`` on the CPU, and on CUDA below ``max_points_cuda``, at any size by
+    default: past them the grid's search is the faster.
     """
-    device = wp.get_device(points.device)
-    limit = _DESCENT_MAX_POINTS_CUDA if device.is_cuda else max_points_cpu
-    return points.size < limit
+    if not wp.get_device(points.device).is_cuda:
+        return points.size < max_points_cpu
+    return max_points_cuda is None or points.size < max_points_cuda
 
 
 def geodesic_ball(

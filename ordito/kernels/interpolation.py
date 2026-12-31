@@ -8,6 +8,7 @@ from ordito.kernels.array import (
     declare_map_signatures,
     divide_if_positive,
     map_probe,
+    query_point,
     trilinear_cell,
     trilinear_corner,
     trilinear_weight,
@@ -25,7 +26,7 @@ from ordito.kernels.neighbors import (
     warp_ball_fill,
     warp_ball_item,
 )
-from ordito.kernels.proximity import closest_point_query, query_point
+from ordito.kernels.proximity import closest_point_query
 from ordito.kernels.reduce import GroupSumPass, group_sum_value, peer_counted_add, sync_block
 from ordito.kernels.triangles import face_vertices, point_barycentric
 

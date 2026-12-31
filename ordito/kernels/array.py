@@ -3289,6 +3289,34 @@ def walk_item(thread: wp.int32, lanes: wp.int32) -> wp.int32:
     return item
 
 
+# What a lane without a query of its own asks a nearest search for: a point near nothing, so that it
+# is in the call to help with the other lanes' walks (``packed_tree.packed_tree_closest``).
+# A function, since a vector constant cannot hold an infinity.
+@wp.func
+def no_point() -> wp.vec3:
+    return wp.vec3(wp.inf, wp.inf, wp.inf)
+
+
+@wp.func
+def walk_row(order: wp.array[wp.int32], item: wp.int32) -> wp.int32:
+    # ``ordered_item`` of a walk's item (``walk_item``), an idle lane's ``-1`` as it is.
+    if item < 0:
+        return item
+    return ordered_item(order, item)
+
+
+@wp.func
+def query_point(
+    points: wp.array[wp.vec3], order: wp.array[wp.int32], item: wp.int32
+) -> tuple[wp.vec3, wp.int32]:
+    # The point searched for by walk ``item`` (``walk_item``) and its row, in ``order`` (index order
+    # for ``None``); ``no_point`` and ``-1`` for an idle lane.
+    row = walk_row(order, item)
+    if row < 0:
+        return no_point(), row
+    return points[row], row
+
+
 # Points a staged chunk holds.
 STAGED_CHUNK = wp.int32(16)
 

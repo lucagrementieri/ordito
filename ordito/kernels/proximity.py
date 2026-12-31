@@ -39,15 +39,17 @@ from ordito.kernels.array import (
     lattice_holds,
     lattice_position,
     lift_vec2,
+    no_point,
     ordered_item,
     popcount32,
+    query_point,
     trimmed_curve_code,
     walk_item,
 )
 from ordito.kernels.neighbors import (
     MAX_SEARCH_ATTEMPTS,
     attempt_radius,
-    bvh_nearest_point,
+    nearest_point,
     next_search_radius,
     search_radius_bounds,
 )
@@ -187,34 +189,6 @@ def closest_face_alone(
     # ``closest_face``'s face, by ``packed_tree_closest_alone``.
     face, _u, _v = closest_face_by(packed_tree_closest_alone, mesh_id, tree, p, max_dist)
     return face
-
-
-# What a lane without a query of its own asks ``closest_face`` for: a point near nothing, so that it
-# is in the call to help with the other lanes' walks (``packed_tree_closest``).
-# A function, since a vector constant cannot hold an infinity.
-@wp.func
-def no_point() -> wp.vec3:
-    return wp.vec3(wp.inf, wp.inf, wp.inf)
-
-
-@wp.func
-def walk_row(order: wp.array[wp.int32], item: wp.int32) -> wp.int32:
-    # ``ordered_item`` of a walk's item (``walk_item``), an idle lane's ``-1`` as it is.
-    if item < 0:
-        return item
-    return ordered_item(order, item)
-
-
-@wp.func
-def query_point(
-    points: wp.array[wp.vec3], order: wp.array[wp.int32], item: wp.int32
-) -> tuple[wp.vec3, wp.int32]:
-    # The point searched for by walk ``item`` (``walk_item``) and its row, in ``order`` (index order
-    # for ``None``); ``no_point`` and ``-1`` for an idle lane.
-    row = walk_row(order, item)
-    if row < 0:
-        return no_point(), row
-    return points[row], row
 
 
 @wp.func
@@ -925,7 +899,8 @@ def closest_faces_and_nearest_points(
     mesh_id: wp.uint64,
     tree: wp.array[wp.vec4],
     points: wp.array[wp.vec3],
-    points_tree: wp.uint64,
+    points_bvh: wp.uint64,
+    points_tree: wp.array[wp.vec4],
     vertices: wp.array[wp.vec3],
     points_order: wp.array[wp.int32],
     vertices_order: wp.array[wp.int32],
@@ -937,29 +912,26 @@ def closest_faces_and_nearest_points(
     # point-to-mesh distances): thread ``t`` below ``points``' length runs
     # ``closest_faces_both_ways``' query of ``mesh_id`` (built over ``vertices``) and writes the
     # closest face, the rest run ``neighbors.nearest_points_both_ways``' descent of
-    # ``points_tree`` (built over ``points``) for a vertex and write the nearest point. The two
+    # ``points``' tree for a vertex and write the nearest point. The two
     # searches are those kernels' own; this one differs only in pairing one of each. Each side's
     # rows are taken in its ``_common.search_order`` (index order for ``None``).
     thread = wp.int32(wp.tid())
     idle = walk_item(thread, lanes) < 0
     tid = thread // lanes
     n_points = points.shape[0]
-    if idle and tid >= n_points:
-        return
     index = wp.int32(-1)
     distance = wp.float32(0.0)
     row = wp.int32(0)
     if tid < n_points:
         p, row = query_point(points, points_order, wp.where(idle, -1, tid))
         _closest, distance, index = closest_point_query(mesh_id, tree, p, wp.float32(wp.inf))
-        if idle:
-            return
     else:
-        i = ordered_item(vertices_order, tid - n_points)
-        index, distance = bvh_nearest_point(points_tree, points, vertices[i], wp.float32(wp.inf))
+        p, i = query_point(vertices, vertices_order, wp.where(idle, -1, tid - n_points))
+        index, distance = nearest_point(points_bvh, points_tree, points, p, -1, wp.float32(wp.inf))
         row = n_points + i
-    out_distance[row] = distance
-    out_index[row] = index
+    if not idle:
+        out_distance[row] = distance
+        out_index[row] = index
 
 
 @wp.kernel
