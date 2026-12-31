@@ -302,12 +302,12 @@ def heat_operators(
     [`HeatSolver`][ordito.heat.HeatSolver] does) also replays the solves' recorded loops rather
     than recording them again -- and, as with the polynomial's vectors below, two solves against
     one operator must run on one stream. A `HeatSolver` also factors a system it solves a second
-    time, which no preconditioner competes with. The Poisson solve is the long one -- ``-L`` is the
-    ill-conditioned operator here, where the heat system's mass term keeps it close to diagonal --
-    so it takes the polynomial preconditioner and the heat system keeps Jacobi, which a
-    well-conditioned solve of a few tens of iterations cannot beat. The polynomial holds working
-    vectors of its own, so two solves against one ``poisson_preconditioner`` must run on one
-    stream, as every caller here does.
+    time (on the CPU, the first), which no preconditioner competes with. The Poisson solve is the
+    long one -- ``-L`` is the ill-conditioned operator here, where the heat system's mass term keeps
+    it close to diagonal -- so it takes the polynomial preconditioner and the heat system keeps
+    Jacobi, which a well-conditioned solve of a few tens of iterations cannot beat. The polynomial
+    holds working vectors of its own, so two solves against one ``poisson_preconditioner`` must run
+    on one stream, as every caller here does.
 
     !!! note
         ``solve_spd`` **warm-starts from whatever the solution buffer already holds**, so reusing
@@ -408,9 +408,9 @@ def heat_geodesic(
     distance field by solving a Poisson problem. Both solves are sparse, symmetric positive
     (semi-)definite systems, solved on the mesh's device by conjugate gradient -- or by a sparse
     Cholesky factorization where one is held or needed, as [`HeatSolver`][ordito.heat.HeatSolver]
-    decides: once a system is solved a second time on a `Trimesh`, and at once for both when the
-    heat solve's iterate fails its accuracy check. The result is an *approximation* of the true
-    geodesic distance (typically a few percent error).
+    decides: once a system is solved a second time on a `Trimesh`, and at once for both on the CPU
+    or when the heat solve's iterate fails its accuracy check. The result is an *approximation* of
+    the true geodesic distance (typically a few percent error).
 
     The method leaves its discretization choices open, and ``method`` makes them as one of three
     libraries does, so the field is that library's up to its direct solves' rounding:
@@ -443,8 +443,8 @@ def heat_geodesic(
 
     Takes the mesh as an [`ordito.mesh.Trimesh`][ordito.mesh.Trimesh] or as its ``vertices`` and
     ``faces``. The `Trimesh` form keeps what the method builds for the mesh -- the
-    [`heat_operators`][ordito.heat.heat_operators] and, once a system is solved a second time or
-    the heat solve needs one, its sparse Cholesky factorization (see
+    [`heat_operators`][ordito.heat.heat_operators] and, once a system is solved a second time (on
+    the CPU, the first) or the heat solve needs one, its sparse Cholesky factorization (see
     [`HeatSolver`][ordito.heat.HeatSolver]) -- so distance from many source sets on one mesh pays
     for them once. The ``vertices, faces`` form builds them for the call and drops them.
 
@@ -1594,7 +1594,7 @@ def _solve_poisson_zero_set(
     """
     Solve the Poisson problem with ``fixed_mask``'s vertices (the curve) pinned to zero.
 
-    By a factorization when ``factor``.
+    By a factorization when ``factor``, and always on the CPU.
 
     ``linalg.min_quad_with_fixed`` minimizes ``0.5 x' Q x`` and has no place for a linear term, so
     the pieces underneath it are used directly: the free partition and the free-free block come
@@ -1620,8 +1620,9 @@ def _solve_poisson_zero_set(
 
     solution = _launch.zeros((1, n_free), dtype=wp.float64, device=device)
     direct = None
-    if factor:
+    if factor or wp.get_device(device).is_cpu:
         # The diffusion before it failed its check on this mesh: so would this iteration's speed.
+        # On the CPU a factorization costs less than the iteration on any mesh.
         direct = twl.OperatorFactorization(
             operator_uu, twl.free_coordinates(vertices, fixed_mask, free_map, n_free)
         )
@@ -3505,12 +3506,13 @@ class HeatSolver:
     objects.
 
     A system is factored (an [`OperatorFactorization`][ordito.linalg.OperatorFactorization]
-    kept here) in two cases. On its **second** solve, because the first one does not repay a
-    factorization's analysis and every later one does, whatever the conditioning -- the
-    rent-or-buy choice, made online. And at once when a diffusion's settled conjugate-gradient
-    iterate fails its backward-error check
+    kept here) in two cases. On its **second** solve, because on a CUDA device the first one does
+    not repay a factorization's analysis and every later one does, whatever the conditioning -- the
+    rent-or-buy choice, made online; on the CPU, where the first one does too, on its first. And at
+    once when a diffusion's settled conjugate-gradient iterate fails its backward-error check
     ([`solve_spd_settled`][ordito.linalg.solve_spd_settled]), which only a factorization answers
-    correctly. A one-shot solve on a well-conditioned mesh therefore costs what the iteration costs.
+    correctly. A one-shot solve on a well-conditioned mesh therefore costs what the cheaper of the
+    two costs.
     Each decision is logged at ``DEBUG`` on the ``ordito.heat`` logger.
 
     Attributes
@@ -3569,7 +3571,7 @@ class HeatSolver:
 
     Examples
     --------
-    A mesh's solver factors a system on its second solve and keeps the factorization until released:
+    A mesh's solver factors a system by its second solve and keeps the factorization until released:
 
     ```python
     import warp as wp
@@ -3839,7 +3841,8 @@ class HeatSolver:
         Whether a settled diffusion on this mesh failed its backward-error check, or would have.
 
         The second on a CUDA device, where a mesh of needles is recognized and its system factored
-        with no iteration.
+        with no iteration. On the CPU, where a system is factored at its first solve, only one
+        that is not positive definite can be.
         """
         return self._ill_conditioned
 
@@ -3874,7 +3877,7 @@ class HeatSolver:
 
         What [`heat_geodesic`][ordito.heat.heat_geodesic] solves; once both are factored a call on
         this solver's mesh runs no iteration. Without this, each is factored on its second solve
-        (or at once when its iterate fails the check).
+        (or at once on the CPU, or when its iterate fails the check).
 
         Returns
         -------
@@ -4371,9 +4374,9 @@ class HeatSolver:
 
         ``settle_rounds`` defaults to the vertex systems' window (``_vertex_time``).
         """
+        was_refused = self._slot(role, matrix).factorization.refused
         kept = self._kept(role, matrix)
         held = kept.factorization.factorization is not None
-        was_refused = kept.factorization.refused
         twl.solve_spd_settled(
             matrix,
             rhs,
@@ -4403,15 +4406,20 @@ class HeatSolver:
             _LOGGER.debug("HeatSolver: the %s system is too large to factor; marched it", role)
 
     def _kept(self, role: str, matrix: odt.SparseMatrix) -> _KeptSystem:
-        """Count a solve of ``role``'s system, factoring it on its second (rent or buy)."""
+        """
+        Count a solve of ``role``'s system, factoring it on its second (rent or buy).
+
+        On the CPU it is factored on its first: a factorization costs fewer rounds there than any
+        of these solves takes.
+        """
         kept = self._slot(role, matrix)
         kept.solves += 1
         if (
-            kept.solves >= 2
+            (kept.solves >= 2 or matrix.device.is_cpu)
             and kept.factorization.factorization is None
             and kept.factorization.factor(self._sharing(role))
         ):
-            _LOGGER.debug("HeatSolver: factored the %s system on its second solve", role)
+            _LOGGER.debug("HeatSolver: factored the %s system on its solve %d", role, kept.solves)
         return kept
 
     def _slot(self, role: str, matrix: odt.SparseMatrix) -> _KeptSystem:
@@ -4490,7 +4498,8 @@ class PointCloudHeatSolver:
     The neighbourhoods, frames and stars are built on construction; the cover, its operators and
     their factorizations on first use, kept for the solver's lifetime as a
     [`Trimesh`][ordito.mesh.Trimesh]'s [`HeatSolver`][ordito.heat.HeatSolver] keeps them (a system
-    solved a second time is factored). Every field is per point, and runs in ``float64``.
+    solved a second time, or once on the CPU, is factored). Every field is per point, and runs in
+    ``float64``.
 
     Parameters
     ----------
@@ -5264,7 +5273,8 @@ class _StackedFactorization(twl.OperatorFactorization):
     solves of either reuse it -- and solves the stack as the vector field's solve and one solve
     of the scalar fields as columns. Below that the stack is factored whole, as one operator:
     there one analysis costs less than two (a 4 624-vertex stack of the vector and two heat
-    systems 6.1 ms whole, 7.5 ms by blocks).
+    systems 6.1 ms whole, 7.5 ms by blocks). The CPU factors every stack by its blocks (whole over
+    by blocks, a transport 2.0-2.2x at 1 000 and 2 562 vertices).
     """
 
     _marches = False
@@ -5362,7 +5372,8 @@ class _StackedFactorization(twl.OperatorFactorization):
     def _by_blocks(self) -> bool:
         """Whether the stack is factored by its blocks rather than whole."""
         return (
-            self.matrix.nrow * self.matrix.block_shape[0] >= _STACK_BLOCKS_FROM
+            self.matrix.device.is_cpu
+            or self.matrix.nrow * self.matrix.block_shape[0] >= _STACK_BLOCKS_FROM
             or self._vector.factorization is not None
             or self._heat.factorization is not None
         )

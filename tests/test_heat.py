@@ -2747,8 +2747,9 @@ def test_diffuse_tangent_field_rejects_a_source_of_the_wrong_length(
 
     Both forms raise ``ValueError`` -- the solve would otherwise index the source past its end. The
     rejected `Trimesh` call must not count as one of its ``HeatSolver``'s solves: the next valid
-    call is then still the first, which iterates and builds nothing, and the one after it is the
-    second, which factors the vector system (its scalar expansion, ``2 * n_vertices`` rows).
+    call is then still the first, which on CUDA iterates and builds nothing, and the one after it
+    is the second, which factors the vector system (its scalar expansion, ``2 * n_vertices`` rows).
+    The CPU factors it on the first.
     """
     mesh_wp = trimesh_to_warp(tm.creation.icosphere(subdivisions=2), device)
     n_vertices = mesh_wp.points.size
@@ -2762,7 +2763,8 @@ def test_diffuse_tangent_field_rejects_a_source_of_the_wrong_length(
     source_np = np.zeros((n_vertices, 2))
     source_np[0] = (1.0, 0.0)
     source_wp = wp.array(source_np, dtype=wp.vec2d, device=device)
-    for expected in ([], [2 * n_vertices]):
+    first = [] if wp.get_device(device).is_cuda else [2 * n_vertices]
+    for expected in (first, [2 * n_vertices]):
         od.heat.diffuse_tangent_field(mesh, source_wp)
         assert built == expected
 
@@ -2917,12 +2919,13 @@ def test_diffuse_stacked_factors_a_small_stack_whole(
     """
     Ordito against ordito: under ``_STACK_BLOCKS_FROM`` rows the stack is factored as one.
 
-    On a small mesh one analysis of the whole stack costs less than two of its blocks, so a
+    On a small mesh one analysis of the whole stack costs CUDA less than two of its blocks, so a
     2 562-vertex stack of the vector and two heat systems is factored whole (``4 n_vertices``
     rows) -- unless the heat system is already factored, when the blocks reuse it and only the
-    vector system (``2 n_vertices``) is built. Both answers agree with the iterated first solve to
-    the settle's tolerance; ``test_diffuse_stacked_factors_its_two_distinct_blocks`` pins the
-    blocks' answer against the separate entry points.
+    vector system (``2 n_vertices``) is built. The CPU always takes the blocks. Both answers agree
+    with the first solve (iterated on CUDA) to the settle's tolerance;
+    ``test_diffuse_stacked_factors_its_two_distinct_blocks`` pins the blocks' answer against the
+    separate entry points.
     """
     mesh_tm = tm.creation.icosphere(4)
     vertices_wp, faces_wp = numpy_to_warp(mesh_tm.vertices, mesh_tm.faces.ravel(), device)
@@ -2938,7 +2941,8 @@ def test_diffuse_stacked_factors_a_small_stack_whole(
         solution_wp = wp.zeros(4 * n, dtype=wp.float64, device=device)
         solver.diffuse_stacked(rhs_wp, solution_wp, 2)
         stacked_np.append(solution_wp.numpy())
-    assert built == ([2 * n] if heat_factored else [4 * n])
+    whole = [4 * n] if wp.get_device(device).is_cuda else [n, 2 * n]
+    assert built == ([2 * n] if heat_factored else whole)
     scale = np.abs(stacked_np[0]).max()
     assert np.allclose(stacked_np[1], stacked_np[0], rtol=1e-5, atol=1e-6 * scale)
     mesh.release_factorizations()
@@ -3078,8 +3082,8 @@ def test_heat_solver_factor_prepares_both_systems(
     Not a library comparison: ``HeatSolver.factor`` builds both systems before the first call.
 
     After it the first ``heat_geodesic`` on the mesh builds nothing (no iteration either), where
-    without it the first call iterates and the second factors. The answer agrees with the
-    ``vertices, faces`` form's iteration to the solves' tolerance; its oracle is
+    without it the first call iterates and the second factors (on the CPU the first). The answer
+    agrees with the ``vertices, faces`` form's to the solves' tolerance; its oracle is
     ``test_heat_geodesic_matches_igl_far_from_the_sources``.
     """
     _, vertices_wp, faces_wp = icosphere5
@@ -3087,15 +3091,17 @@ def test_heat_solver_factor_prepares_both_systems(
     iterated = od.heat.heat_geodesic(vertices_wp, faces_wp, sources_wp).numpy()
     built = _count_factorizations(monkeypatch)
     mesh = od.Trimesh(vertices_wp, faces_wp)
-    assert mesh.heat_solver().factor()
+    # The solver ``heat_geodesic``'s default method runs on.
+    solver = mesh.heat_solver(method="meshlab")
+    assert solver.factor()
     assert built == [vertices_wp.size] * 2
-    assert mesh.heat_solver().factor()
+    assert solver.factor()
     assert built == [vertices_wp.size] * 2
     factored = od.heat.heat_geodesic(mesh, sources_wp).numpy()
     assert built == [vertices_wp.size] * 2
     assert np.allclose(factored, iterated, rtol=1e-5, atol=1e-6 * np.ptp(iterated))
     mesh.release_factorizations()
-    assert mesh.heat_solver().nbytes == 0
+    assert mesh.heat_solver(method="meshlab").nbytes == 0
 
 
 def test_trimesh_factors_on_the_second_solve_and_reuses_it(
@@ -3104,10 +3110,11 @@ def test_trimesh_factors_on_the_second_solve_and_reuses_it(
     """
     Not a library comparison: a solver-state invariant.
 
-    On a well-conditioned mesh the first call iterates and builds nothing (it costs what a one-shot
-    call costs); the second factors each system it solves -- the heat system and the Poisson
-    system, two -- and the third builds none and reuses both. The ``vertices, faces`` form never
-    factors here, however often it is called. The answers carry their oracle in
+    On a well-conditioned mesh the first call on CUDA iterates and builds nothing (it costs what a
+    one-shot call costs); the second factors each system it solves -- the heat system and the
+    Poisson system, two -- and the third builds none and reuses both. The ``vertices, faces`` form
+    never factors there, however often it is called. The CPU factors both on every first call,
+    where that costs less than iterating. The answers carry their oracle in
     ``test_heat_geodesic_matches_igl_far_from_the_sources``; here they only agree with each other
     to the solves' tolerances.
     """
@@ -3116,11 +3123,13 @@ def test_trimesh_factors_on_the_second_solve_and_reuses_it(
     sources_wp = wp.array(np.array([0], dtype=np.int32), dtype=wp.int32, device=vertices_wp.device)
     for _ in range(2):
         od.heat.heat_geodesic(vertices_wp, faces_wp, sources_wp)
-    assert built == []
+    first = [] if wp.get_device(vertices_wp.device).is_cuda else [vertices_wp.size] * 2
+    assert built == first * 2
+    built.clear()
 
     mesh = od.Trimesh(vertices_wp, faces_wp)
     distances = []
-    for expected in ([], [vertices_wp.size] * 2, [vertices_wp.size] * 2):
+    for expected in (first, [vertices_wp.size] * 2, [vertices_wp.size] * 2):
         distances.append(od.heat.heat_geodesic(mesh, sources_wp).numpy())
         assert built == expected
     span = np.ptp(distances[0])
@@ -3212,7 +3221,8 @@ def test_an_unfactorable_ill_conditioned_mesh_solves_poisson_by_multigrid(
     size test bypassed) its settled iterate fails its backward-error check, the fallback is refused
     and the heat is marched then. Either way every entry is within ``1e-6`` of itself of the direct
     solve's, with no warning, and the solver says it is ill-conditioned exactly when an iterate was
-    rejected (with a caller's own time too). Its Poisson solve, offered no factorization, must take
+    rejected (with a caller's own time too) -- never on the CPU, which asks for the factorization
+    first and so marches at once either way. Its Poisson solve, offered no factorization, must take
     one multigrid hierarchy (kept for the next solve) and recover a field ``u`` from ``-L u`` up to
     its constant. Mutation probes: keying multigrid on ``ill_conditioned`` alone (the old rule)
     builds no hierarchy when probed; keying the flag on a built factorization alone leaves
@@ -3241,7 +3251,8 @@ def test_an_unfactorable_ill_conditioned_mesh_solves_poisson_by_multigrid(
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         solver.diffuse(wp.array(rhs_np, dtype=wp.float64, device=device), heat_wp)
-    assert solver.ill_conditioned != probed
+    rejected = not probed and wp.get_device(device).is_cuda
+    assert solver.ill_conditioned == rejected
     assert solver.nbytes == 0
     expected_np = spla.spsolve(bsr_to_csr(solver.operators[0]).tocsc(), rhs_np)
     assert expected_np.min() < 1e-15 * expected_np.max()
@@ -3251,7 +3262,7 @@ def test_an_unfactorable_ill_conditioned_mesh_solves_poisson_by_multigrid(
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         timed.diffuse(wp.array(rhs_np, dtype=wp.float64, device=device), heat_wp)
-    assert timed.ill_conditioned != probed
+    assert timed.ill_conditioned == rejected
 
     poisson = solver.operators[3]
     offsets = poisson.offsets.numpy()[: n_vertices + 1]
@@ -3282,7 +3293,8 @@ def test_a_vector_diffusion_past_the_budget_is_marched(
     expansion, or (``probed`` off, the size test bypassed) its settled iterate fails its check,
     the fallback is refused and the field is marched then. Every vertex's vector, magnitudes
     spanning 1e-16, is within ``1e-6`` of itself of the direct solve's (measured 3.5e-9), with no
-    warning, and the solver says it is ill-conditioned exactly when an iterate was rejected.
+    warning, and the solver says it is ill-conditioned exactly when an iterate was rejected (never
+    on the CPU, which asks for the factorization first).
     Mutation probe: returning the rejected iterate (the old fallback) misses a vector by 6 % of
     itself.
     """
@@ -3300,7 +3312,7 @@ def test_a_vector_diffusion_past_the_budget_is_marched(
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         solver.diffuse_tangent(wp.array(rhs_np, dtype=wp.vec2d, device=device), field_wp)
-    assert solver.ill_conditioned != probed
+    assert solver.ill_conditioned == (not probed and wp.get_device(device).is_cuda)
     system_sp = bsr_to_csr(od.array.scalar_expansion(solver.vector_operators[0]))
     expected_np = spla.spsolve(system_sp.tocsc(), rhs_np.ravel()).reshape(n_vertices, 2)
     magnitude_np = np.linalg.norm(expected_np, axis=1)
@@ -3341,8 +3353,8 @@ def test_a_stacked_diffusion_its_patches_solve_is_not_analysed(
     Not a library comparison: what a solve asks of its factorization is not observable elsewhere.
 
     With every system declared one that might not fit the budget, ``log_map``'s stacked diffusion
-    must not pay for the analysis that settles it where the patches solve the stack (CUDA); the CPU,
-    which has no patches, must ask. Asking first, as the stack once did, fails the CUDA case.
+    must not pay for the analysis that settles it where the patches solve the stack (CUDA), nor on
+    the CPU, which factors it outright. Asking first, as the stack once did, fails the CUDA case.
     """
     _, mesh_wp = sphere_round
     monkeypatch.setattr(od.linalg, "_FACTOR_ROW_BYTES", 1 << 40)
@@ -3357,7 +3369,7 @@ def test_a_stacked_diffusion_its_patches_solve_is_not_analysed(
     monkeypatch.setattr(od.linalg, "factorization_nbytes", counting)
     logarithm = od.heat.log_map(mesh_wp.points, mesh_wp.indices, 0)
     assert np.isfinite(logarithm.numpy()).all()
-    assert (not analyses) == wp.get_device(mesh_wp.device).is_cuda
+    assert analyses == []
 
 
 @pytest.mark.parametrize("on_trimesh", [False, True], ids=["vertices_faces", "trimesh"])
@@ -3389,7 +3401,8 @@ def test_nothing_is_logged_where_nothing_was_factored(
     """
     Not a library comparison: a one-shot call on a well-conditioned mesh builds nothing to drop.
 
-    So the ``vertices, faces`` form logs nothing at ``INFO``.
+    So the ``vertices, faces`` form logs nothing at ``INFO`` on CUDA; the CPU, which factors at
+    once, says so once a call.
     The well-shaped sphere: on the irregular one's needles CUDA factors at the first solve.
     """
     _, mesh_wp = sphere_well_shaped
@@ -3398,7 +3411,8 @@ def test_nothing_is_logged_where_nothing_was_factored(
         od.heat.heat_geodesic(mesh_wp.points, mesh_wp.indices, sources)
         od.heat.transport_tangent_vectors(mesh_wp.points, mesh_wp.indices, sources, vectors)
         od.heat.log_map(mesh_wp.points, mesh_wp.indices, 0)
-    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
+    logged = [r for r in caplog.records if r.levelno >= logging.INFO]
+    assert len(logged) == (0 if wp.get_device(mesh_wp.device).is_cuda else 3)
 
 
 def test_release_factorizations_frees_them(
@@ -3408,7 +3422,7 @@ def test_release_factorizations_frees_them(
     Not a library comparison: ``Trimesh.release_factorizations`` drops what the solvers kept.
 
     After two calls the mesh holds two factorizations; released, it holds none, and the next call
-    starts counting afresh (it iterates, building nothing).
+    starts counting afresh (on CUDA it iterates, building nothing; the CPU builds both again).
     The well-shaped sphere: on the irregular one's needles CUDA factors at the first solve.
     """
     _, mesh_wp = sphere_well_shaped
@@ -3425,7 +3439,7 @@ def test_release_factorizations_frees_them(
     assert mesh.heat_solver(method="meshlab") is not solver
     assert mesh.heat_solver(method="meshlab").nbytes == 0
     od.heat.heat_geodesic(mesh, sources)
-    assert len(built) == 2
+    assert len(built) == (2 if wp.get_device(mesh_wp.device).is_cuda else 4)
 
 
 # ---------------------------------------------------------------------------
@@ -3912,8 +3926,9 @@ def test_rejected_sources_do_not_count_as_a_solve(
     Not a library comparison: a rejected ``heat_geodesic`` leaves its `Trimesh`'s solver untouched.
 
     The sources are checked before the heat solve, so the next valid call is the solver's first --
-    it iterates and builds nothing -- and the one after factors both systems, as
-    ``test_trimesh_factors_on_the_second_solve_and_reuses_it`` pins without the rejected call.
+    on CUDA it iterates and builds nothing -- and the one after factors both systems, as
+    ``test_trimesh_factors_on_the_second_solve_and_reuses_it`` pins without the rejected call. The
+    CPU factors them on the first.
     """
     mesh_wp = trimesh_to_warp(tm.creation.icosphere(subdivisions=2), device)
     n_vertices = mesh_wp.points.size
@@ -3922,7 +3937,8 @@ def test_rejected_sources_do_not_count_as_a_solve(
     with pytest.raises(ValueError, match="vertex index"):
         od.heat.heat_geodesic(mesh, wp.array([n_vertices], dtype=wp.int32, device=device))
     sources_wp = wp.array([0], dtype=wp.int32, device=device)
-    for expected in ([], [n_vertices] * 2):
+    first = [] if wp.get_device(device).is_cuda else [n_vertices] * 2
+    for expected in (first, [n_vertices] * 2):
         od.heat.heat_geodesic(mesh, sources_wp)
         assert built == expected
 
