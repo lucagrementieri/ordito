@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `curvature.vertex_curvatures` and `principal_curvature(method="meyer")` are two to seven times
+  faster on the GPU, in a quarter of the memory on a large scan. Their values agree with the old ones to
+  `float32` rounding, and are closer to exact on needle triangles. Where a boundary vertex's mean
+  curvature normal lies in its plane, `H`, whose sign is then arbitrary, is now always negative, on both
+  devices.
 - `points.point_boundary_mask` is about four times faster on the GPU and the CPU, neighbour search
   aside, and seven times on a 14-million-point scan. `point_covariances`, `estimate_normals`,
   `smooth_points_bilateral` and `orient_normals` are up to three times faster on the GPU with about

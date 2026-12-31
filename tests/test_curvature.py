@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from fractions import Fraction
 from pathlib import Path
 from typing import Literal
 
@@ -15,6 +16,7 @@ from meshlib import mrmeshnumpy as mn
 
 import ordito as od
 import ordito.typing as odt
+from ordito.kernels import predicates as kernel_predicates
 from tests.comparisons import assert_nonconstant, by_warps_and_by_walks
 from tests.conftest import (
     MESHES,
@@ -590,6 +592,113 @@ def test_vertex_curvatures_match_pymeshlab(request: pytest.FixtureRequest, mesh_
         rtol=1e-5,
         atol=1e-5 * gaussian_scale,
     )
+
+
+def test_vertex_curvatures_match_pymeshlab_on_faces_of_no_area(device: str) -> None:
+    """
+    Class A: MeshLab's Gaussian curvature where edges have no length.
+
+    Merging the ends of 120 edges of a noisy sphere leaves faces of no area, whose angles vcg reads
+    as one radian, zero or ``pi - 1`` by which edge vanished and by a rounding: ordito sums those
+    in a pass of their own. ``1e-4`` a vertex, as MeshLab rounds its angles and areas to ``float``
+    (``8.1e-5`` measured, away from these faces too). Mutation probe: leaving that pass out moves
+    325 of the 421 vertices the faces touch by more than ``1e-2`` of their curvature.
+    """
+    rng = np.random.default_rng(3)
+    sphere_tm = tm.creation.icosphere(subdivisions=4)
+    faces_np = np.asarray(sphere_tm.faces, dtype=np.int32)
+    vertices_np = np.asarray(sphere_tm.vertices, dtype=np.float32)
+    vertices_np += (0.004 * rng.normal(size=vertices_np.shape)).astype(np.float32)
+    merged_np = faces_np[rng.permutation(len(faces_np))[:120]]
+    vertices_np[merged_np[:, 0]] = vertices_np[merged_np[:, 1]]
+    meshset_pml = trimesh_to_pymeshlab(tm.Trimesh(vertices_np, faces_np, process=False))
+    meshset_pml.compute_scalar_by_discrete_curvature_per_vertex(curvaturetype="Gaussian Curvature")
+    gaussian_pml = meshset_pml.current_mesh().vertex_scalar_array()
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np.ravel(), device)
+    _, gaussian_wp = od.curvature.vertex_curvatures(vertices_wp, faces_wp)
+    corners_np = vertices_np[faces_np]
+    flat_np = (corners_np == np.roll(corners_np, -1, axis=1)).all(axis=2).any(axis=1)
+    assert flat_np.sum() > 200  # non-vacuity
+    assert_nonconstant(gaussian_pml, tol=1e-1)
+    assert np.allclose(gaussian_wp.numpy(), gaussian_pml, rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize("exponent", [-12, 40])
+@pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular"])
+def test_vertex_curvatures_scale_to_the_bit(
+    request: pytest.FixtureRequest, mesh_name: str, exponent: int
+) -> None:
+    """
+    Not a library comparison: a mesh ``2**k`` times the size has ``2**-k`` and ``4**-k`` curvatures.
+
+    On CUDA the walk runs in pairs of ``float32``, whose range the squares of a small or a large
+    mesh's areas would leave, so it takes each face in units of its own size: a power of two then
+    changes no bit of the answer. The fixtures' needles are the hard case (areas far below their
+    edges squared).
+    """
+    _, mesh_wp = request.getfixturevalue(mesh_name)
+    mean_wp, gaussian_wp = od.curvature.vertex_curvatures(mesh_wp.points, mesh_wp.indices)
+    scale = 2.0**exponent
+    scaled_wp = points_to_warp(mesh_wp.points.numpy() * np.float32(scale), mesh_wp.device)
+    scaled_mean_wp, scaled_gaussian_wp = od.curvature.vertex_curvatures(scaled_wp, mesh_wp.indices)
+    assert_nonconstant(gaussian_wp.numpy(), tol=1e-1)
+    assert np.array_equal(scaled_mean_wp.numpy().astype(np.float64) * scale, mean_wp.numpy())
+    assert np.array_equal(
+        scaled_gaussian_wp.numpy().astype(np.float64) * scale**2, gaussian_wp.numpy()
+    )
+
+
+@wp.kernel(module="unique")  # pyright: ignore[reportUntypedFunctionDecorator]
+def _carried_operations(
+    a0: wp.array[wp.float32],
+    a1: wp.array[wp.float32],
+    b0: wp.array[wp.float32],
+    b1: wp.array[wp.float32],
+    out_values: wp.array2d[wp.float64],
+) -> None:
+    i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    x = kernel_predicates.carried_difference(a0[i], a1[i])
+    y = kernel_predicates.carried_difference(b0[i], b1[i])
+    product = kernel_predicates.carried_product(x, y)
+    square = kernel_predicates.carried_product(x, x)
+    total = kernel_predicates.carried_sum(product, square)
+    root = kernel_predicates.carried_reciprocal_root(square)
+    value = kernel_predicates.product_sum_value
+    out_values[i, 0] = value(x)  # pyright: ignore[reportIndexIssue]
+    out_values[i, 1] = value(total)  # pyright: ignore[reportIndexIssue]
+    out_values[i, 2] = value(product)  # pyright: ignore[reportIndexIssue]
+    out_values[i, 3] = value(root)  # pyright: ignore[reportIndexIssue]
+
+
+def test_carried_arithmetic_is_far_below_float32(device: str) -> None:
+    """
+    Not a library comparison: ``predicates``' carried operations against exact rational ones.
+
+    ``vertex_curvatures`` forms its faces' terms with them, in pairs of ``float32`` on CUDA. A
+    difference is exact; a sum, a product and a reciprocal root stay within ``2**-43`` of the
+    operands' size (``2**-45`` measured), where ``float32`` is ``2**-24``.
+    """
+    rng = np.random.default_rng(5)
+    n = 500
+    shifts_np = rng.normal(size=(2, n, 1)) * 10.0 ** rng.uniform(-3.0, 3.0, size=(2, n, 1))
+    pairs_np = (rng.normal(size=(2, n, 2)) + shifts_np).astype(np.float32)
+    operands_np = pairs_np.transpose(1, 0, 2).reshape(n, 4)
+    values_wp = odt.empty_2d((n, 4), wp.float64, device=device)
+    wp.launch(
+        _carried_operations,
+        dim=n,
+        inputs=[wp.array(column, dtype=wp.float32, device=device) for column in operands_np.T],
+        outputs=[values_wp],
+        device=device,
+    )
+    bound = Fraction(1, 2**43)
+    for (a0, a1, b0, b1), row in zip(operands_np.tolist(), values_wp.numpy().tolist(), strict=True):
+        x, y = Fraction(a0) - Fraction(a1), Fraction(b0) - Fraction(b1)
+        difference, total, product, root = map(Fraction, row)
+        assert abs(difference - x) <= abs(x) * Fraction(1, 2**47)
+        assert abs(product - x * y) <= abs(x * y) * bound
+        assert abs(total - (x * y + x * x)) <= (abs(x * y) + x * x) * bound
+        assert abs(root * abs(x) - 1) <= bound
 
 
 @pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular"])

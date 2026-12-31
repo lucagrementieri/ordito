@@ -264,24 +264,23 @@ def _one_ring_principal_curvatures(
     pv1 = _launch.empty(n_vertices, dtype=wp.float32, device=device)
     pv2 = _launch.empty(n_vertices, dtype=wp.float32, device=device)
     if method in ("pyvista", "meyer"):
-        mates = od.halfedge.halfedge_mates(
-            faces, n_vertices, vertex_faces=(vertex_faces, vf_offsets)
-        )
+        kernel = kernel_curvature.meyer_principal_curvatures
+        inputs = [vertices, faces, vertex_faces, vf_offsets]
+        if method == "pyvista":
+            kernel = kernel_curvature.vtk_principal_curvatures
+            mates = od.halfedge.halfedge_mates(
+                faces, n_vertices, vertex_faces=(vertex_faces, vf_offsets)
+            )
+            face_terms = _launch.empty((faces.size // 3, 4), dtype=wp.float64, device=device)
+            _launch.launch(
+                kernel_curvature.vtk_face_terms,
+                dim=faces.size // 3,
+                inputs=[vertices, faces, mates],
+                outputs=[face_terms],
+                device=device,
+            )
+            inputs += [mates, face_terms]
         if n_vertices > 0:
-            if method == "pyvista":
-                kernel = kernel_curvature.vtk_principal_curvatures
-                face_terms = _launch.empty((faces.size // 3, 4), dtype=wp.float64, device=device)
-                _launch.launch(
-                    kernel_curvature.vtk_face_terms,
-                    dim=faces.size // 3,
-                    inputs=[vertices, faces, mates],
-                    outputs=[face_terms],
-                    device=device,
-                )
-            else:
-                kernel = kernel_curvature.meyer_principal_curvatures
-                face_terms = _meyer_face_terms(vertices, faces)
-            inputs = [vertices, faces, vertex_faces, vf_offsets, mates, face_terms]
             _launch.launch(
                 kernel, dim=n_vertices, inputs=inputs, outputs=[pd1, pd2, pv1, pv2], device=device
             )
@@ -481,33 +480,14 @@ def vertex_curvatures(
     if n_vertices == 0:
         return mean, gaussian
     vertex_faces, vf_offsets = od.adjacency.vertex_face_adjacency(faces, n_vertices=n_vertices)
-    mates = od.halfedge.halfedge_mates(faces, n_vertices, vertex_faces=(vertex_faces, vf_offsets))
-    face_terms = _meyer_face_terms(vertices, faces)
     _launch.launch(
         kernel_curvature.meyer_vertex_curvatures,
         dim=n_vertices,
-        inputs=[vertices, faces, vertex_faces, vf_offsets, mates, face_terms],
+        inputs=[vertices, faces, vertex_faces, vf_offsets],
         outputs=[mean, gaussian],
         device=device,
     )
     return mean, gaussian
-
-
-def _meyer_face_terms(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
-) -> wp.array[wp.float64, Literal[2]]:
-    """``(n_faces, 5)`` angle terms of Meyer et al.'s walk, formed once a face, not a corner."""
-    n_faces = faces.size // 3
-    face_terms = _launch.empty((n_faces, 5), dtype=wp.float64, device=vertices.device)
-    if n_faces > 0:
-        _launch.launch(
-            kernel_curvature.meyer_face_terms,
-            dim=n_faces,
-            inputs=[vertices, faces],
-            outputs=[face_terms],
-            device=vertices.device,
-        )
-    return face_terms
 
 
 def vertex_defects(

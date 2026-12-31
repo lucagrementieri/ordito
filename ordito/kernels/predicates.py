@@ -265,6 +265,154 @@ def add_offset_product(
 def product_sum_value(carried: wp.float64) -> wp.float64: ...
 
 
+# Arithmetic on numbers in that carried form, for a chain of ``float64`` operations that is most of
+# a CUDA kernel's time (``curvature.meyer_curvatures``): 6 to 11 ``float32`` operations each, to a
+# few units in ``2**-46`` of the operands. The range is ``float32``'s, for the pair's low half too:
+# a caller first scales its lengths by a power of two (``power_of_two_below``). Never apply an
+# operator to a carried number: only these functions, ``wp.where`` and a copy are defined on it.
+_CARRIED_HALVES = """
+const float ah = __int_as_float(__double2hiint(a));
+const float al = __int_as_float(__double2loint(a));
+"""
+_CARRIED_HALVES_B = """
+const float bh = __int_as_float(__double2hiint(b));
+const float bl = __int_as_float(__double2loint(b));
+"""
+# ``high + low``, the second much the smaller, as a pair again.
+_CARRIED_RETURN = """
+const float sum = __fadd_rn(high, low);
+return __hiloint2double(__float_as_int(sum), __float_as_int(__fsub_rn(low, __fsub_rn(sum, high))));
+"""
+
+
+def _carried_snippet(cuda: str, cpu: str) -> str:
+    return f"#if defined(__CUDA_ARCH__)\n{cuda}\n#else\n{cpu}\n#endif\n"
+
+
+@wp.func_native(
+    _carried_snippet(
+        """
+const float high = __fsub_rn(a, b);
+const float moved = __fsub_rn(high, a);
+const float low = __fsub_rn(__fsub_rn(a, __fsub_rn(high, moved)), __fadd_rn(b, moved));
+"""
+        + _CARRIED_RETURN,
+        "return double(a) - double(b);",
+    )
+)
+def carried_difference(a: wp.float32, b: wp.float32) -> wp.float64:
+    # ``a - b``, exactly.
+    ...
+
+
+@wp.func_native(
+    _carried_snippet(
+        _CARRIED_HALVES
+        + _CARRIED_HALVES_B
+        + """
+const float high = __fadd_rn(ah, bh);
+const float moved = __fsub_rn(high, ah);
+const float lost = __fadd_rn(__fsub_rn(ah, __fsub_rn(high, moved)), __fsub_rn(bh, moved));
+const float low = __fadd_rn(lost, __fadd_rn(al, bl));
+"""
+        + _CARRIED_RETURN,
+        "return a + b;",
+    )
+)
+def carried_sum(a: wp.float64, b: wp.float64) -> wp.float64: ...
+
+
+@wp.func_native(
+    _carried_snippet(
+        _CARRIED_HALVES
+        + _CARRIED_HALVES_B
+        + """
+const float high = __fmul_rn(ah, bh);
+const float low = __fmaf_rn(ah, bl, __fmaf_rn(al, bh, __fmaf_rn(ah, bh, -high)));
+"""
+        + _CARRIED_RETURN,
+        "return a * b;",
+    )
+)
+def carried_product(a: wp.float64, b: wp.float64) -> wp.float64: ...
+
+
+@wp.func_native(
+    _carried_snippet(
+        _CARRIED_HALVES
+        + """
+return __hiloint2double(
+    __float_as_int(__fmul_rn(ah, factor)), __float_as_int(__fmul_rn(al, factor)));
+""",
+        "return a * double(factor);",
+    )
+)
+def carried_scaled(a: wp.float64, factor: wp.float32) -> wp.float64:
+    # ``a`` times a power of two, or its negative.
+    ...
+
+
+@wp.func_native(
+    _carried_snippet(
+        _CARRIED_HALVES
+        + """
+// One Newton step, to second order, off the ``float32`` root's own residual.
+const float high = rsqrtf(ah);
+const float square = __fmul_rn(ah, high);
+const float rest = __fmaf_rn(al, high, __fmaf_rn(ah, high, -square));
+const float residual = __fmaf_rn(-high, rest, __fmaf_rn(-high, square, 1.0f));
+const float low = __fmul_rn(__fmul_rn(high, residual), __fmaf_rn(0.375f, residual, 0.5f));
+"""
+        + _CARRIED_RETURN,
+        "return 1.0 / ::sqrt(a);",
+    )
+)
+def carried_reciprocal_root(a: wp.float64) -> wp.float64:
+    # ``1 / sqrt(a)`` of a positive ``a``.
+    ...
+
+
+@wp.func_native(_carried_snippet("return __int_as_float(__double2hiint(a));", "return (float)a;"))
+def carried_high(a: wp.float64) -> wp.float32:
+    # ``a`` rounded to ``float32``: its sign and size, for a branch.
+    ...
+
+
+@wp.func_native(
+    _carried_snippet(
+        "const float high = (float)a;\nconst float low = (float)(a - double(high));"
+        + _CARRIED_RETURN,
+        "return a;",
+    )
+)
+def carried(a: wp.float64) -> wp.float64:
+    # An ordinary ``float64`` in the carried form.
+    ...
+
+
+@wp.func
+def carried_dot(a: wp.vec3d, b: wp.vec3d) -> wp.float64:
+    return carried_sum(
+        carried_sum(carried_product(a[0], b[0]), carried_product(a[1], b[1])),
+        carried_product(a[2], b[2]),
+    )
+
+
+@wp.func
+def carried_cross(a: wp.vec3d, b: wp.vec3d) -> wp.vec3d:
+    return wp.vec3d(
+        carried_sum(carried_product(a[1], b[2]), carried_scaled(carried_product(a[2], b[1]), -1.0)),
+        carried_sum(carried_product(a[2], b[0]), carried_scaled(carried_product(a[0], b[2]), -1.0)),
+        carried_sum(carried_product(a[0], b[1]), carried_scaled(carried_product(a[1], b[0]), -1.0)),
+    )
+
+
+@wp.func
+def power_of_two_below(x: wp.float32) -> wp.float32:
+    # The largest power of two not above ``|x|``; zero for zero and a subnormal.
+    return wp.cast(wp.cast(x, wp.int32) & 0x7F800000, wp.float32)
+
+
 @wp.func
 def symmetric_eigen(a: Any):
     # Eigenvectors, as columns, and eigenvalues, descending, of a symmetric 3x3 matrix of any

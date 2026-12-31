@@ -3,8 +3,14 @@ import warp as wp
 from ordito.constants import TOLERANCE_MERGE_CONSTANT, TOLERANCE_ZERO_CONSTANT
 from ordito.kernels.adjacency import unshared_projection, unshared_vertex
 from ordito.kernels.algorithms.bfs import ball_row_bounds
-from ordito.kernels.array import declare_block_dims, declare_map_signatures, map_probe
-from ordito.kernels.halfedge import halfedge_destination, halfedge_prev
+from ordito.kernels.algorithms.portable_trigonometry import cos_polynomial, sin_polynomial
+from ordito.kernels.array import (
+    declare_block_dims,
+    declare_map_signatures,
+    map_probe,
+    splitmix64_finalize,
+)
+from ordito.kernels.halfedge import halfedge_destination, halfedge_prev, vertex_face_halfedge_mate
 from ordito.kernels.linalg import solve_normal_equations
 from ordito.kernels.neighbors import (
     WARP_BALL_BLOCK_DIM,
@@ -24,6 +30,17 @@ from ordito.kernels.normals import gathered_angle_weighted_normal
 from ordito.kernels.predicates import (
     angle_defect,
     any_perpendicular,
+    carried,
+    carried_cross,
+    carried_difference,
+    carried_dot,
+    carried_high,
+    carried_product,
+    carried_reciprocal_root,
+    carried_scaled,
+    carried_sum,
+    power_of_two_below,
+    product_sum_value,
     reference_tangent,
     segment_aabb,
     symmetric_eigen,
@@ -534,75 +551,151 @@ def vtk_principal_curvatures(
     write_directionless_principal_curvature(v, first, second, out_pd1, out_pd2, out_pv1, out_pv2)
 
 
-@wp.func
-def meyer_third_angle(a0: wp.float64, a1: wp.float64) -> wp.float64:
-    # A face's third angle as vcg forms it, ``pi - a0 - a1``, rather than its own arccosine.
-    return wp.float64(wp.pi) - (a0 + a1)
-
-
-@wp.kernel
-def meyer_face_terms(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], out_face_terms: wp.array2d[wp.float64]
-) -> None:
-    # The arccosines and tangents of ``meyer_corner_terms``, once a face: its angles ``a0`` and
-    # ``a1`` (the third is ``meyer_third_angle``) and the tangents of all three. Each face is
-    # walked by its three corners' vertices, and each walk formed these itself: tabulated, the
-    # walk keeps only its corner's own divisions. Bit-identical to forming them in the walk;
-    # kernel 0.50x on CUDA and CPU at 2.5 k to 870 k faces, for 40 bytes a face.
-    f = wp.int32(wp.tid())
-    p0, p1, p2 = face_vertices_vec3d(vertices, faces, f)
-    a0 = unsigned_angle_d(p1 - p0, p2 - p0)
-    a1 = unsigned_angle_d(p0 - p1, p2 - p1)
-    out_face_terms[f, 0] = a0
-    out_face_terms[f, 1] = a1
-    out_face_terms[f, 2] = wp.tan(a0)
-    out_face_terms[f, 3] = wp.tan(a1)
-    out_face_terms[f, 4] = wp.tan(meyer_third_angle(a0, a1))
+# The cotangent (``2**26.5``) from which vcg's arccosine rounds an angle to exactly zero.
+ZERO_ANGLE_COTANGENT = wp.float32(94906264.0)
+# The cosine to the vertex normal within which the Laplacian's projection on it is rounding.
+LEAST_PROJECTION = wp.float32(1e-11)
 
 
 @wp.func
-def meyer_corner_terms(
-    p0: wp.vec3d,
-    p1: wp.vec3d,
-    p2: wp.vec3d,
-    k: wp.int32,
-    face_terms: wp.array2d[wp.float64],
-    f: wp.int32,
-) -> tuple[wp.float64, wp.vec3d, wp.float64, wp.bool]:
-    # One face's share at its corner ``k`` of Meyer et al.'s operators, as vcg's
-    # ``UpdateCurvature::MeanAndGaussian`` forms it: the mixed area (a non-obtuse face's
-    # circumcentric part ``(|e_prev|^2 cot a_next + |e_next|^2 cot a_prev) / 8``; an obtuse face's
-    # quarter of its area at the obtuse corner and an eighth at the others), the cotangent
-    # Laplacian's term ``(e_prev cot a_next - e_next cot a_prev) / 4``, the corner's angle, and
-    # whether the face is degenerate (an angle of exactly zero), which keeps its area but no other
-    # term. The angles and their tangents are face ``f``'s row of ``meyer_face_terms``; ``e_prev``
-    # runs from the previous corner to ``k``, ``e_next`` from ``k`` to the next.
-    a0 = face_terms[f, 0]
-    a1 = face_terms[f, 1]
-    a2 = meyer_third_angle(a0, a1)
-    here = corner_at(p0, p1, p2, k)
-    after = corner_at(p0, p1, p2, k + 1)
-    before = corner_at(p0, p1, p2, k + 2)
-    angles = wp.vec3d(a0, a1, a2)
-    a_here = angles[k]
-    tan_next = face_terms[f, 2 + (k + 1) % 3]
-    tan_prev = face_terms[f, 2 + (k + 2) % 3]
-    e_prev = here - before
-    e_next = after - here
-    half = wp.float64(wp.pi) * wp.float64(0.5)
-    double_area = wp.length(wp.cross(p1 - p0, p2 - p0))
-    area = double_area / wp.float64(8.0)
-    if a0 < half and a1 < half and a2 < half:
-        area = (wp.dot(e_prev, e_prev) / tan_next + wp.dot(e_next, e_next) / tan_prev) / wp.float64(
-            8.0
+def meyer_corner(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], f: wp.int32, k: wp.int32
+) -> tuple[wp.float32, wp.vec3d, wp.vec3d, wp.vec3d, wp.float64, wp.vec3d, wp.bool]:
+    # Face ``f`` seen from its corner ``k``, every ``float64`` in ``predicates``' carried form: a
+    # power of two its lengths are divided by, the edges to the next and to the previous corner,
+    # their cross product and its length, the cotangents of the corner's own angle, the next one's
+    # and the previous one's, and whether the face is degenerate, an angle of zero as vcg rounds
+    # it. The cotangents are dot products over the shared double area, so no angle is formed; a
+    # face of no area reads degenerate, its cotangents zero (``meyer_rare_terms``).
+    here = vertices[faces[3 * f + k]]
+    ahead = vertices[faces[3 * f + (k + 1) % 3]]
+    behind = vertices[faces[3 * f + (k + 2) % 3]]
+    unit = power_of_two_below(wp.max(wp.max(wp.abs(ahead - here)), wp.max(wp.abs(behind - here))))
+    inverse = wp.where(unit > wp.float32(0.0), wp.float32(1.0) / unit, wp.float32(0.0))
+    to_next = wp.vec3d(
+        carried_scaled(carried_difference(ahead[0], here[0]), inverse),
+        carried_scaled(carried_difference(ahead[1], here[1]), inverse),
+        carried_scaled(carried_difference(ahead[2], here[2]), inverse),
+    )
+    to_prev = wp.vec3d(
+        carried_scaled(carried_difference(behind[0], here[0]), inverse),
+        carried_scaled(carried_difference(behind[1], here[1]), inverse),
+        carried_scaled(carried_difference(behind[2], here[2]), inverse),
+    )
+    cross = carried_cross(to_next, to_prev)
+    squared = carried_dot(cross, cross)
+    double_area = wp.float64(0.0)
+    cotangents = wp.vec3d()
+    degenerate = wp.bool(True)
+    if carried_high(squared) > wp.float32(0.0):
+        scale = carried_reciprocal_root(squared)
+        double_area = carried_product(squared, scale)
+        along = carried_dot(to_next, to_prev)
+        less = carried_scaled(along, -1.0)
+        cotangents = wp.vec3d(
+            carried_product(scale, along),
+            carried_product(scale, carried_sum(carried_dot(to_next, to_next), less)),
+            carried_product(scale, carried_sum(carried_dot(to_prev, to_prev), less)),
         )
-    elif a_here >= half:
-        area = double_area / wp.float64(4.0)
-    degenerate = a0 == wp.float64(0.0) or a1 == wp.float64(0.0) or a2 == wp.float64(0.0)
+        largest = wp.max(
+            carried_high(cotangents[0]),
+            wp.max(carried_high(cotangents[1]), carried_high(cotangents[2])),
+        )
+        degenerate = largest >= ZERO_ANGLE_COTANGENT
+    return unit, to_next, to_prev, cross, double_area, cotangents, degenerate
+
+
+@wp.func
+def carried_add(a: wp.vec3d, b: wp.vec3d, factor: wp.float32) -> wp.vec3d:
+    # ``a + factor * b`` by component, ``factor`` a power of two or its negative.
+    return wp.vec3d(
+        carried_sum(a[0], carried_scaled(b[0], factor)),
+        carried_sum(a[1], carried_scaled(b[1], factor)),
+        carried_sum(a[2], carried_scaled(b[2], factor)),
+    )
+
+
+@wp.func
+def carried_combination(a: wp.vec3d, s: wp.float64, b: wp.vec3d, t: wp.float64) -> wp.vec3d:
+    # ``s * a + t * b``.
+    return wp.vec3d(
+        carried_sum(carried_product(a[0], s), carried_product(b[0], t)),
+        carried_sum(carried_product(a[1], s), carried_product(b[1], t)),
+        carried_sum(carried_product(a[2], s), carried_product(b[2], t)),
+    )
+
+
+@wp.func
+def bounded_cotangent(angle: wp.float64) -> wp.float64:
+    # ``1 / tan(angle)`` of an angle in ``(0, pi)``, from its quarter by two doublings:
+    # ``wp.tan``'s reduction of large arguments cost a CUDA kernel registers and a local array.
+    quarter = wp.float64(0.25) * angle
+    s = sin_polynomial(quarter, wp.float64(0.0), 0)
+    c = cos_polynomial(quarter, wp.float64(0.0))
+    half_s = wp.float64(2.0) * s * c
+    half_c = wp.float64(1.0) - wp.float64(2.0) * s * s
+    return (wp.float64(0.5) * (half_c - half_s) * (half_c + half_s)) / (half_s * half_c)
+
+
+@wp.func
+def meyer_rare_terms(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    vertex_faces: wp.array[wp.int32],
+    vf_offsets: wp.array[wp.int32],
+    rim: wp.bool,
+    v: wp.int32,
+) -> tuple[wp.float64, wp.vec3d, wp.float64]:
+    # What ``meyer_curvatures`` leaves to a second pass over the few vertices that have it: eight
+    # times a mixed area, minus four times a Laplacian, and an angle.
+    #
+    # - The faces of no area. vcg's angles of one are its first two corners' clamped arccosines,
+    #   one radian where an edge has no length, and ``pi`` less their sum: only a zero among them
+    #   makes the face degenerate, so the others add their terms.
+    # - Where ``rim``, vcg's rim angle: at a vertex with one outgoing and one incoming rim edge,
+    #   each on a face that is not degenerate, the angle between them.
+    area = wp.float64(0.0)
     laplacian = wp.vec3d()
-    if not degenerate:
-        laplacian = (e_prev / tan_next - e_next / tan_prev) / wp.float64(4.0)
-    return area, laplacian, a_here, degenerate
+    angle = wp.float64(0.0)
+    rim_out = wp.int32(-1)
+    rim_in = wp.int32(-1)
+    rim_outs = wp.int32(0)
+    for slot in range(vf_offsets[v], vf_offsets[v + 1]):
+        f = vertex_faces[slot]
+        k = local_corner(faces, f, v)
+        _unit, _next, _prev, _cross, double_area, _cotangents, degenerate = meyer_corner(
+            vertices, faces, f, k
+        )
+        if carried_high(double_area) == wp.float32(0.0):
+            p0, p1, p2 = face_vertices_vec3d(vertices, faces, f)
+            a0 = unsigned_angle_d(p1 - p0, p2 - p0)
+            a1 = unsigned_angle_d(p0 - p1, p2 - p1)
+            a2 = wp.float64(wp.pi) - (a0 + a1)
+            degenerate = wp.min(a0, wp.min(a1, a2)) == wp.float64(0.0)
+            if not degenerate:
+                here = corner_at(p0, p1, p2, k)
+                to_next = corner_at(p0, p1, p2, k + 1) - here
+                to_prev = corner_at(p0, p1, p2, k + 2) - here
+                after = bounded_cotangent(wp.where(k == 0, a1, wp.where(k == 1, a2, a0)))
+                before = bounded_cotangent(wp.where(k == 0, a2, wp.where(k == 1, a0, a1)))
+                if wp.max(a0, wp.max(a1, a2)) < wp.float64(wp.pi) * wp.float64(0.5):
+                    area += wp.dot(to_prev, to_prev) * after + wp.dot(to_next, to_next) * before
+                laplacian -= to_prev * after + to_next * before
+                angle += wp.where(k == 0, a0, wp.where(k == 1, a1, a2))
+        if rim and not degenerate:
+            h = 3 * f + k
+            enters = halfedge_prev(h)
+            if vertex_face_halfedge_mate(faces, vertex_faces, vf_offsets, h) == -1:
+                rim_out = halfedge_destination(faces, h)
+                rim_outs += 1
+            if vertex_face_halfedge_mate(faces, vertex_faces, vf_offsets, enters) == -1:
+                rim_in = faces[enters]
+    if rim_outs == 1 and rim_in >= 0:
+        here = wp.vec3d(vertices[v])
+        angle += unsigned_angle_d(
+            wp.vec3d(vertices[rim_out]) - here, wp.vec3d(vertices[rim_in]) - here
+        )
+    return area, laplacian, angle
 
 
 @wp.func
@@ -611,55 +704,107 @@ def meyer_curvatures(
     faces: wp.array[wp.int32],
     vertex_faces: wp.array[wp.int32],
     vf_offsets: wp.array[wp.int32],
-    mates: wp.array[wp.int32],
-    face_terms: wp.array2d[wp.float64],
     v: wp.int32,
 ) -> tuple[wp.float64, wp.float64]:
-    # The pointwise curvatures of Meyer et al. as vcg forms them, gathered per vertex over its face
-    # row in ``float64``, each face's angle terms read off ``meyer_face_terms``:
+    # The pointwise curvatures of Meyer et al. as vcg's ``UpdateCurvature::MeanAndGaussian`` forms
+    # them, gathered per vertex over its face row in ``float64``:
     # ``K = (2 pi - sum of angles - rim angle) / A`` and ``H = +-|sum of Laplacian terms| / A``,
     # ``A`` the mixed area, the sign that of the terms' projection on the area-weighted vertex
-    # normal (``-`` where it is not positive). The rim angle is vcg's: at a vertex with one
-    # outgoing and one incoming rim edge, the angle between them (vcg takes it from a
-    # non-degenerate face's rim edge). A vertex whose mixed area is at most ``DBL_EPSILON`` reads
-    # zero for both.
+    # normal (``-`` where it is not positive). A face adds to ``A`` its circumcentric part at the
+    # vertex, ``(|e_prev|^2 cot a_next + |e_next|^2 cot a_prev) / 8``, or where it is obtuse a
+    # quarter of its area at the obtuse corner and an eighth at the others; to the Laplacian
+    # ``(e_prev cot a_next - e_next cot a_prev) / 4``; and its angle. A degenerate face adds its
+    # area alone. A vertex whose mixed area is at most ``DBL_EPSILON`` reads zero for both.
+    #
+    # The angles are not formed one by one: ``cot a + i`` is the corner's turn as a complex number,
+    # the ring's product has the sum for its argument, and a ``float32`` sum counts the whole turns.
+    # Nor is the mesh paired: a rim edge of ``v`` leaves its neighbours' signed hashes unbalanced
+    # (a chance balance is one in ``2**64``), and only then are the halfedges looked up.
+    #
+    # The faces' terms and their sums are ``predicates``' carried numbers: ``float64`` arithmetic
+    # was nine tenths of the kernel on CUDA. Lengths are in units of the first face's (``unit``).
+    unit = wp.float32(0.0)
     area = wp.float64(0.0)
     laplacian = wp.vec3d()
-    gaussian = wp.float64(2.0) * wp.float64(wp.pi)
     normal = wp.vec3d()
-    rim_out = wp.int32(-1)
-    rim_in = wp.int32(-1)
-    rim_outs = wp.int32(0)
+    turn_x = carried(wp.float64(1.0))
+    turn_y = wp.float64(0.0)
+    angles = wp.float32(0.0)
+    balance = wp.uint64(0)
+    flat = wp.bool(False)
     for slot in range(vf_offsets[v], vf_offsets[v + 1]):
         f = vertex_faces[slot]
         k = local_corner(faces, f, v)
-        p0, p1, p2 = face_vertices_vec3d(vertices, faces, f)
-        corner_area, corner_laplacian, angle, degenerate = meyer_corner_terms(
-            p0, p1, p2, k, face_terms, f
+        balance += splitmix64_finalize(wp.uint64(faces[3 * f + (k + 1) % 3] + 1))
+        balance -= splitmix64_finalize(wp.uint64(faces[3 * f + (k + 2) % 3] + 1))
+        face_unit, to_next, to_prev, cross, double_area, cotangents, degenerate = meyer_corner(
+            vertices, faces, f, k
         )
-        area += corner_area
-        normal += wp.cross(p1 - p0, p2 - p0)
+        if unit == wp.float32(0.0):
+            unit = face_unit
+        ratio = wp.where(unit > wp.float32(0.0), face_unit / unit, wp.float32(0.0))
+        normal = carried_add(normal, cross, ratio * ratio)
+        here = cotangents[0]
+        after = cotangents[1]
+        before = cotangents[2]
+        flat = flat or carried_high(double_area) == wp.float32(0.0)
+        # Eight times the corner's share of the mixed area.
+        share = carried_scaled(
+            double_area,
+            wp.where(carried_high(here) > wp.float32(0.0), wp.float32(1.0), wp.float32(2.0)),
+        )
+        if (
+            carried_high(here) > wp.float32(0.0)
+            and carried_high(after) > wp.float32(0.0)
+            and carried_high(before) > wp.float32(0.0)
+        ):
+            share = carried_sum(
+                carried_product(carried_dot(to_prev, to_prev), after),
+                carried_product(carried_dot(to_next, to_next), before),
+            )
+        area = carried_sum(area, carried_scaled(share, ratio * ratio))
         if not degenerate:
-            laplacian += corner_laplacian
-            gaussian -= angle
-            h = 3 * f + k
-            if mates[h] == -1:
-                rim_out = halfedge_destination(faces, h)
-                rim_outs += 1
-            if mates[halfedge_prev(h)] == -1:
-                rim_in = faces[halfedge_prev(h)]
-    if rim_outs == 1 and rim_in >= 0:
-        here = wp.vec3d(vertices[v])
-        gaussian -= unsigned_angle_d(
-            wp.vec3d(vertices[rim_out]) - here, wp.vec3d(vertices[rim_in]) - here
-        )
+            laplacian = carried_add(
+                laplacian, carried_combination(to_prev, after, to_next, before), -ratio
+            )
+            x = carried_sum(carried_product(turn_x, here), carried_scaled(turn_y, -1.0))
+            y = carried_sum(carried_product(turn_y, here), turn_x)
+            # Only the direction is read: kept near unit length, which ``n`` cotangents would leave.
+            shrink = wp.float32(1.0) / power_of_two_below(
+                wp.max(wp.abs(carried_high(x)), wp.abs(carried_high(y)))
+            )
+            turn_x = carried_scaled(x, shrink)
+            turn_y = carried_scaled(y, shrink)
+            angles += wp.atan2(wp.float32(1.0), carried_high(here))
+    full = wp.float64(2.0) * wp.float64(wp.pi)
+    angle = wp.atan2(product_sum_value(turn_y), product_sum_value(turn_x))
+    turns = wp.round((angles - wp.float32(angle)) / (wp.float32(2.0) * wp.pi))
+    gaussian = full * wp.float64(wp.float32(1.0) - turns) - angle
     mean = wp.float64(0.0)
-    if area > wp.float64(2.220446049250313e-16):
-        sign = wp.where(
-            wp.dot(laplacian, normal) > wp.float64(0.0), wp.float64(1.0), wp.float64(-1.0)
+    length = wp.float64(unit)
+    mixed = length * length * product_sum_value(area) * wp.float64(0.125)
+    if (flat or balance != wp.uint64(0)) and unit > wp.float32(0.0):
+        rare_area, rare_laplacian, rare_angle = meyer_rare_terms(
+            vertices, faces, vertex_faces, vf_offsets, balance != wp.uint64(0), v
         )
-        mean = sign * wp.length(laplacian) / area
-        gaussian = gaussian / area
+        mixed += rare_area * wp.float64(0.125)
+        gaussian -= rare_angle
+        laplacian = wp.vec3d(
+            carried_sum(laplacian[0], carried(rare_laplacian[0] / length)),
+            carried_sum(laplacian[1], carried(rare_laplacian[1] / length)),
+            carried_sum(laplacian[2], carried(rare_laplacian[2] / length)),
+        )
+    if mixed > wp.float64(2.220446049250313e-16):
+        size_sq = carried_dot(laplacian, laplacian)
+        mean = length * wp.sqrt(product_sum_value(size_sq)) / (wp.float64(4.0) * mixed)
+        # On a flat rim the Laplacian lies in the surface and its projection is rounding: within
+        # that it is not positive.
+        across = carried_high(carried_dot(laplacian, normal))
+        least = LEAST_PROJECTION * wp.sqrt(carried_high(size_sq))
+        least *= wp.sqrt(carried_high(carried_dot(normal, normal)))
+        if across <= least:
+            mean = wp.float64(0.0) - mean
+        gaussian = gaussian / mixed
     else:
         gaussian = wp.float64(0.0)
     return mean, gaussian
@@ -671,17 +816,13 @@ def meyer_vertex_curvatures(
     faces: wp.array[wp.int32],
     vertex_faces: wp.array[wp.int32],
     vf_offsets: wp.array[wp.int32],
-    mates: wp.array[wp.int32],
-    face_terms: wp.array2d[wp.float64],
     out_mean: wp.array[wp.float32],
     out_gaussian: wp.array[wp.float32],
 ) -> None:
     # ``curvature.vertex_curvatures``: ``meyer_curvatures`` as they are.
     # ``meyer_principal_curvatures`` is the same per-vertex walk writing the principal pair instead.
     v = wp.int32(wp.tid())
-    mean, gaussian = meyer_curvatures(
-        vertices, faces, vertex_faces, vf_offsets, mates, face_terms, v
-    )
+    mean, gaussian = meyer_curvatures(vertices, faces, vertex_faces, vf_offsets, v)
     out_mean[v] = wp.float32(mean)
     out_gaussian[v] = wp.float32(gaussian)
 
@@ -692,8 +833,6 @@ def meyer_principal_curvatures(
     faces: wp.array[wp.int32],
     vertex_faces: wp.array[wp.int32],
     vf_offsets: wp.array[wp.int32],
-    mates: wp.array[wp.int32],
-    face_terms: wp.array2d[wp.float64],
     out_pd1: wp.array[wp.vec3],
     out_pd2: wp.array[wp.vec3],
     out_pv1: wp.array[wp.float32],
@@ -702,9 +841,7 @@ def meyer_principal_curvatures(
     # ``principal_curvature(method="meyer")``: the extremes of ``meyer_curvatures``, rounded once,
     # and zero directions (Meyer et al. form none).
     v = wp.int32(wp.tid())
-    mean, gaussian = meyer_curvatures(
-        vertices, faces, vertex_faces, vf_offsets, mates, face_terms, v
-    )
+    mean, gaussian = meyer_curvatures(vertices, faces, vertex_faces, vf_offsets, v)
     first, second = extreme_curvatures(mean, gaussian)
     write_directionless_principal_curvature(v, first, second, out_pd1, out_pd2, out_pv1, out_pv2)
 

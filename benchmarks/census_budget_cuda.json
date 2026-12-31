@@ -1717,8 +1717,8 @@
  },
  "benchmarks/test_curvature.py::test_principal_curvature_meyer[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 7,
+   "launch": 3,
+   "alloc": 5,
    "memset": 1,
    "scan": 1
   }
@@ -1749,8 +1749,8 @@
  },
  "benchmarks/test_curvature.py::test_vertex_curvatures[sphere_small-ordito-cuda]": {
   "counts": {
-   "launch": 5,
-   "alloc": 5,
+   "launch": 3,
+   "alloc": 3,
    "memset": 1,
    "scan": 1
   }

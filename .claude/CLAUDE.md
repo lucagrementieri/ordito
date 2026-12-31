@@ -886,6 +886,12 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
   (`predicates.add_offset_product`, ~2**-44 of the terms; the point-cloud frames 0.58x on `lucy`), the
   CPU summing in `float64`. It pays where the `float64` arithmetic is the time: forming the stars'
   projections so gained nothing, their time being shuffles and loads.
+- **A whole chain of `float64` that is a kernel's time runs in the same carried pairs**
+  (`predicates.carried_sum`, `carried_product`, `carried_reciprocal_root`, ...; Meyer's curvatures
+  0.14-0.6x, with no table a face and no pairing, equal to `float64` after rounding). Probe it by running the
+  kernel in plain `float32` first: 90 % of its time went. Scale each item to its own size by a power
+  of two, sum angles as the argument of a product of `(cot, 1)`, and leave the rare cases (faces of
+  no area, rims, told by a signed hash a vertex) to a second pass inside the `if` they need.
 - A fused term sum's fold width follows its term's latency: a dependent-load term takes a narrower `TermSum` (`tiles_per_block`), a fold over CSR rows `kernels/reduce.spanned_blocks_1d`.
 - A tile kernel whose reduced extent is under one tile loses ~49x; clamp with `reduce.block_chunk`.
 - A hot unrolled walk over a 2-D array's columns reads them off a row base formed once (`kernels/clustering.row_coordinate`; `arr[i, c]` re-forms the address per element), on CUDA in 16-byte quads two rows a trip (`row_quad`, 0.24x); the CPU keeps scalar loads (quads spill).
