@@ -2953,7 +2953,7 @@
   "counts": {
    "launch": 51,
    "alloc": 49,
-   "memset": 17,
+   "memset": 16,
    "d2h": 10,
    "scan": 3,
    "sort": 6
@@ -2972,7 +2972,7 @@
   "counts": {
    "launch": 58,
    "alloc": 49,
-   "memset": 18,
+   "memset": 17,
    "d2d": 1,
    "d2h": 11,
    "scan": 3,
@@ -2983,7 +2983,7 @@
   "counts": {
    "launch": 63,
    "alloc": 59,
-   "memset": 20,
+   "memset": 19,
    "d2d": 1,
    "d2h": 11,
    "scan": 4,
@@ -2994,7 +2994,7 @@
   "counts": {
    "launch": 7,
    "alloc": 14,
-   "memset": 2,
+   "memset": 1,
    "d2h": 1,
    "scan": 1,
    "sort": 1
@@ -3004,7 +3004,7 @@
   "counts": {
    "launch": 63,
    "alloc": 56,
-   "memset": 19,
+   "memset": 17,
    "d2d": 1,
    "d2h": 10,
    "scan": 3,
@@ -3015,7 +3015,7 @@
   "counts": {
    "launch": 58,
    "alloc": 58,
-   "memset": 16,
+   "memset": 15,
    "h2d": 1,
    "d2h": 9,
    "scan": 3,

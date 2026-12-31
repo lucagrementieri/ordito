@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `points.point_boundary_mask` is about four times faster on the GPU and the CPU, neighbour search
+  aside, and seven times on a 14-million-point scan. `point_covariances`, `estimate_normals`,
+  `smooth_points_bilateral` and `orient_normals` are up to three times faster on the GPU with about
+  thirty neighbours. The answers are the same, except that no gap of `point_boundary_mask` measures more
+  than a full turn any longer (a zero normal could give one).
 - `neighbors.nearest_neighbor_distance`, `closest_pair` and `mutual_nearest`, `query_nearest` with one
   neighbour, the Chamfer and Hausdorff metrics of point clouds and `registration.icp` onto a point cloud are
   up to four times faster on the GPU, and hundreds of times on clouds with a dense clump or a few far

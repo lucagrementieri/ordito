@@ -353,6 +353,41 @@ def row_chunk_entries(entries: wp.array[wp.int32], k: wp.int32, end: wp.int32) -
     return wp.vec4i(entries[slots[0]], entries[slots[1]], entries[slots[2]], entries[slots[3]])
 
 
+# Four of a row's points, a row each.
+mat43 = wp.types.matrix(shape=(4, 3), dtype=wp.float32)
+
+
+@wp.func
+def table_row_entries(rows: wp.array2d[wp.int32], row: wp.int32, step: wp.int32) -> wp.vec4i:
+    # Entries ``4 * step`` to ``4 * step + 3`` of row ``row`` of an index table padded with ``-1``
+    # (``neighbors.query_nearest``'s), for a walk of the row in ``(rows.shape[1] + 3) // 4`` steps:
+    # ``row_chunk_slots``' loads in flight together, a slot past the row's end read as ``-1``.
+    k = rows.shape[1]
+    first = 4 * step
+    slots = row_chunk_slots(first, k)
+    return wp.vec4i(
+        rows[row, slots[0]],
+        wp.where(first + 1 < k, rows[row, slots[1]], -1),
+        wp.where(first + 2 < k, rows[row, slots[2]], -1),
+        wp.where(first + 3 < k, rows[row, slots[3]], -1),
+    )
+
+
+@wp.func
+def table_row_points(
+    points: wp.array[wp.vec3], rows: wp.array2d[wp.int32], row: wp.int32, step: wp.int32
+) -> tuple[wp.vec4i, mat43]:
+    # ``table_row_entries`` and the points they name, whose gathers are in flight together too. An
+    # entry of ``-1`` comes with a point that is not to be read.
+    entries = table_row_entries(rows, row, step)
+    return entries, wp.matrix_from_rows(
+        points[wp.max(entries[0], 0)],
+        points[wp.max(entries[1], 0)],
+        points[wp.max(entries[2], 0)],
+        points[wp.max(entries[3], 0)],
+    )
+
+
 @wp.kernel
 def flag_wrapped_scan(inclusive: wp.array[wp.int32], out_flag: wp.array[wp.int32]) -> None:
     # Set ``out_flag[0]`` when an ``int32`` inclusive scan of non-negative counts wrapped. The

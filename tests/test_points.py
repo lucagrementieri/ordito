@@ -1645,10 +1645,8 @@ def test_point_boundary_mask_matches_open3d(device: str, max_gap: float, knn: in
     A spherical cap, its normals radial: Open3D's ``radius`` and ``max_nn`` are the table's
     ``max_radius`` and ``k``. The threshold is swept across two values that flag different rims,
     and both answers are mixed (non-vacuity). Open3D's ``float32`` tensors sort true ``atan2``
-    angles where ordito searches pseudo-angles; no gap here lies within rounding of either
-    threshold. The table's width picks the kernel (a stored row of 32 or 64 slots, or none past
-    that, ``kernels/points.BOUNDARY_ROW_SIZES``); the radius keeps every row under ~20 entries,
-    so the three widths have one answer.
+    angles where ordito marks the sectors they fall in; no gap here lies within rounding of either
+    threshold. The radius keeps every row under ~20 entries, so the three widths have one answer.
     """
     radius = 0.12
     sphere_np = _fibonacci_sphere(4000)
@@ -1667,6 +1665,48 @@ def test_point_boundary_mask_matches_open3d(device: str, max_gap: float, knn: in
         points_wp, wp.array(normals_np, dtype=wp.vec3, device=device), neighbor_idx_wp, max_gap
     )
     assert np.array_equal(boundary_wp.numpy(), boundary_o3d)
+
+
+@pytest.mark.parametrize("width", [1, 3, 8, 21, 70])
+@pytest.mark.parametrize(
+    "max_gap", [-1.0, 0.0, 0.05, 0.12, 0.3, math.pi / 2.0, 2.0, 3.0, 6.0, 6.25, 6.4, math.inf]
+)
+def test_point_boundary_mask_matches_sorted_angles(device: str, max_gap: float, width: int) -> None:
+    """
+    Class A: NumPy's sorted angles over tables with holes, at thresholds of any width.
+
+    The points lie in the plane ``z = 0``, so the angles are ``arctan2``'s. The thresholds run from
+    under the narrowest gap a row of 70 can have, where every angle of a row is measured, to past a
+    full turn, which no gap exceeds; a row of one neighbour has a gap of a full turn, an empty row
+    none. Rows whose widest gap lies within rounding of the threshold are left out of the
+    comparison (none is, at these seeds, but at ``0``).
+    """
+    rng = np.random.default_rng(11)
+    n = 600
+    points_np = np.c_[rng.random((n, 2)), np.zeros(n)].astype(np.float32)
+    table_np = rng.integers(0, n, size=(n, width)).astype(np.int32)
+    table_np[rng.random(table_np.shape) < 0.25] = -1
+    table_np[5] = -1
+    # Neighbours crowded to one side, so wide gaps occur in wide tables too.
+    table_np[::3] = np.where(
+        points_np[table_np[::3], 0] > points_np[::3, None, 0], table_np[::3], -1
+    )
+    widest_np = np.full(n, -np.inf)
+    for v in range(n):
+        row = table_np[v][(table_np[v] >= 0) & (table_np[v] != v)]
+        if row.size > 0:
+            offset = points_np[row] - points_np[v]
+            angles = np.sort(np.arctan2(offset[:, 1], offset[:, 0]).astype(np.float64))
+            widest_np[v] = np.diff(angles, append=angles[0] + 2.0 * np.pi).max()
+    decided = np.abs(widest_np - max_gap) > 1e-5 if math.isfinite(max_gap) else np.ones(n, bool)
+    assert decided.sum() > 0.95 * n
+
+    points_wp = points_to_warp(points_np, device)
+    normals_wp = wp.full(n, wp.vec3(0.0, 0.0, 2.0), dtype=wp.vec3, device=device)
+    mask_wp = od.point_boundary_mask(
+        points_wp, normals_wp, odt.as_array2d(wp.array(table_np, device=device), wp.int32), max_gap
+    )
+    assert np.array_equal(mask_wp.numpy()[decided], (widest_np > max_gap)[decided])
 
 
 @pytest.mark.parametrize(

@@ -14,6 +14,7 @@ from ordito.kernels.array import (
     LOOP_ROUND,
     RegisterBlockedTable,
     atomic_max_unless_above,
+    atomic_min_unless_below,
     declare_block_dims,
     declare_lazy_kernels,
     declare_map_signatures,
@@ -31,6 +32,8 @@ from ordito.kernels.array import (
     popcount32,
     popcount_below,
     scanned_count,
+    table_row_entries,
+    table_row_points,
     to_vec3,
     to_vec3d,
     unpack_ranked_index,
@@ -402,23 +405,48 @@ def neighborhood_mean_and_scatter(
     # slots skipped), two passes so the scatter is centred before it is summed. A self-query row
     # holds the point itself once, which counts like any neighbour. Shared by every per-point
     # neighbourhood fit: ``estimate_point_normals``, ``point_covariances``, ``point_frames``.
-    k = neighbor_idx.shape[1]
+    steps = (neighbor_idx.shape[1] + 3) // 4
     mean = wp.vec3(0.0, 0.0, 0.0)
     count = wp.float32(0.0)
-    for i in range(k):
-        nb = neighbor_idx[v, i]
-        if nb >= 0:
-            mean += points[nb]
-            count += 1.0
+    for step in range(steps):
+        nbs, near = table_row_points(points, neighbor_idx, v, step)
+        for i in range(4):
+            if nbs[i] >= 0:
+                mean += near[i]
+                count += 1.0
     scatter = wp.mat33(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     if count > 0.0:
         mean = mean / count
-        for i in range(k):
-            nb = neighbor_idx[v, i]
-            if nb >= 0:
-                e = points[nb] - mean
-                scatter += wp.outer(e, e)
+        for step in range(steps):
+            nbs, near = table_row_points(points, neighbor_idx, v, step)
+            for i in range(4):
+                if nbs[i] >= 0:
+                    e = near[i] - mean
+                    scatter += wp.outer(e, e)
     return mean, scatter, count
+
+
+@wp.func
+def positive_offset_counts(
+    points: wp.array[wp.vec3],
+    neighbor_idx: wp.array2d[wp.int32],
+    v: wp.int32,
+    first: wp.vec3,
+    second: wp.vec3,
+) -> tuple[wp.float32, wp.float32]:
+    # How many of row ``v``'s offsets from the point project strictly positively onto each of two
+    # directions, in one walk of the row.
+    p = points[v]
+    on_first = wp.float32(0.0)
+    on_second = wp.float32(0.0)
+    for step in range((neighbor_idx.shape[1] + 3) // 4):
+        nbs, near = table_row_points(points, neighbor_idx, v, step)
+        for i in range(4):
+            if nbs[i] >= 0:
+                offset = near[i] - p
+                on_first += wp.where(wp.dot(first, offset) > 0.0, 1.0, 0.0)
+                on_second += wp.where(wp.dot(second, offset) > 0.0, 1.0, 0.0)
+    return on_first, on_second
 
 
 @wp.func
@@ -435,13 +463,7 @@ def shot_oriented(
     # neighbours bulge toward. The point itself, in a self-query row, counts toward the half and
     # never as positive. Shared by the normal (``estimate_point_normals``) and both signed axes of
     # ``point_frames``.
-    k = neighbor_idx.shape[1]
-    positive = wp.float32(0.0)
-    for i in range(k):
-        nb = neighbor_idx[v, i]
-        if nb >= 0:
-            if wp.dot(direction, points[nb] - points[v]) > 0.0:
-                positive += 1.0
+    positive, _same = positive_offset_counts(points, neighbor_idx, v, direction, direction)
     return wp.where(positive < 0.5 * count, -direction, direction)
 
 
@@ -552,12 +574,11 @@ def point_frames(
     # The matrix in ``float64``: in ``float32`` the congruence of ``symmetric_eigen`` rounds as much
     # as the covariance did, and the eigenvalues are compared at ``1e-5``.
     axes, spread = symmetric_eigen(wp.mat33d(scatter / count))
-    major = shot_oriented(
-        points, neighbor_idx, v, wp.normalize(to_vec3(mat33d_column(axes, 0))), count
-    )
-    normal = shot_oriented(
-        points, neighbor_idx, v, wp.normalize(to_vec3(mat33d_column(axes, 2))), count
-    )
+    major = wp.normalize(to_vec3(mat33d_column(axes, 0)))
+    normal = wp.normalize(to_vec3(mat33d_column(axes, 2)))
+    on_major, on_normal = positive_offset_counts(points, neighbor_idx, v, major, normal)
+    major = wp.where(on_major < 0.5 * count, -major, major)
+    normal = wp.where(on_normal < 0.5 * count, -normal, normal)
     out_frames[v] = wp.matrix_from_rows(major, wp.cross(normal, major), normal)
     out_eigenvalues[v] = to_vec3(spread)
 
@@ -575,8 +596,6 @@ def point_frames(
 # The neighbours a star's scratch rows hold: ``points.local_triangulation`` refuses a wider
 # table. geometry-central takes 30.
 LOCAL_TRIANGULATION_MAX_NEIGHBORS = 64
-# ``point_boundary_flags``' stored row sizes, narrowest first; ``0`` stores none.
-BOUNDARY_ROW_SIZES = (32, 64, 0)
 # geometry-central's ``DEGENERATE_THRESH``, in units of the neighbourhood's radius: a neighbour
 # this close to the point is pushed out to ten times it, and of two neighbours this close to one
 # direction the farther is dropped.
@@ -1353,7 +1372,8 @@ def laplacian_point_pass(
     # uniform weights: ``p + factor * (mean - p)`` over the row's entries other than the point
     # itself and the ``-1`` slots; a row with none keeps its point. The pass streams the table
     # (bandwidth-bound): loading every entry at a clamped address and selecting after, as
-    # latency-bound rows do, cost 1.10x on ``dragon`` and 1.01x on ``lucy`` (2026-11-22).
+    # latency-bound rows do, cost 1.10x on ``dragon`` and 1.01x on ``lucy`` (2026-11-22), and four
+    # entries a step (``array.table_row_points``) 1.06x and 0.99x at 11 columns (2026-12-31).
     v = wp.int32(wp.tid())
     p = points[v]
     total = wp.vec3(0.0, 0.0, 0.0)
@@ -1390,26 +1410,28 @@ def mls_projection(
     # per-point fit calls, so those pay no ``exp`` per entry; that is all the two differ by.
     v = wp.int32(wp.tid())
     p = points[v]
-    k = neighbor_idx.shape[1]
+    steps = (neighbor_idx.shape[1] + 3) // 4
     mean = wp.vec3(0.0, 0.0, 0.0)
     total = wp.float32(0.0)
     count = wp.float32(0.0)
-    for i in range(k):
-        nb = neighbor_idx[v, i]
-        if nb >= 0:
-            w = wp.exp(-wp.length_sq(points[nb] - p) * inverse_squared_scale)
-            mean += w * points[nb]
-            total += w
-            count += 1.0
+    for step in range(steps):
+        nbs, near = table_row_points(points, neighbor_idx, v, step)
+        for i in range(4):
+            if nbs[i] >= 0:
+                w = wp.exp(-wp.length_sq(near[i] - p) * inverse_squared_scale)
+                mean += w * near[i]
+                total += w
+                count += 1.0
     scatter = wp.mat33(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     if total > 0.0:
         mean = mean / total
-        for i in range(k):
-            nb = neighbor_idx[v, i]
-            if nb >= 0:
-                w = wp.exp(-wp.length_sq(points[nb] - p) * inverse_squared_scale)
-                e = points[nb] - mean
-                scatter += w * wp.outer(e, e)
+        for step in range(steps):
+            nbs, near = table_row_points(points, neighbor_idx, v, step)
+            for i in range(4):
+                if nbs[i] >= 0:
+                    w = wp.exp(-wp.length_sq(near[i] - p) * inverse_squared_scale)
+                    e = near[i] - mean
+                    scatter += w * wp.outer(e, e)
     if count < wp.float32(MIN_COVARIANCE_NEIGHBORS):
         out_points[v] = p
         out_normals[v] = wp.vec3(0.0, 0.0, 1.0)
@@ -1444,188 +1466,152 @@ def bilateral_point_pass(
     weighted = wp.vec3(0.0, 0.0, 0.0)
     if length > 0.0:
         n = n / length
-        for i in range(neighbor_idx.shape[1]):
-            nb = neighbor_idx[v, i]
-            if nb >= 0:
-                offset = p - points[nb]
-                height = wp.dot(offset, n)
-                w = wp.exp(-wp.length_sq(offset) * inverse_spatial) * wp.exp(
-                    -height * height * inverse_range
-                )
-                weighted += w * points[nb]
-                total += w
-                count += 1.0
+        for step in range((neighbor_idx.shape[1] + 3) // 4):
+            nbs, near = table_row_points(points, neighbor_idx, v, step)
+            for i in range(4):
+                if nbs[i] >= 0:
+                    offset = p - near[i]
+                    height = wp.dot(offset, n)
+                    w = wp.exp(-wp.length_sq(offset) * inverse_spatial) * wp.exp(
+                        -height * height * inverse_range
+                    )
+                    weighted += w * near[i]
+                    total += w
+                    count += 1.0
     if count > 1.0 and total > 0.0:
         out_points[v] = weighted / total
     else:
         out_points[v] = p
 
 
-@wp.func
-def tangent_pseudo_angle(offset: wp.vec3, axis_u: wp.vec3, axis_v: wp.vec3) -> wp.float32:
-    # A value in ``(-2, 2]`` increasing with ``atan2(offset . v, offset . u)`` over ``(-pi, pi]``,
-    # with no transcendental: the angular order of a row's offsets in the tangent plane, read in
-    # ``point_boundary_flags``' quadratic next-angle search. A zero offset maps to ``0``, as
-    # ``atan2(0, 0)`` does.
-    x = wp.dot(offset, axis_u)
-    y = wp.dot(offset, axis_v)
-    l1 = wp.abs(x) + wp.abs(y)
-    if l1 <= 0.0:
-        return wp.float32(0.0)
-    t = wp.float32(1.0) - x / l1
-    return wp.where(y < 0.0, -t, t)
+# The sectors ``point_boundary_flags`` marks its neighbours' directions in, a bit each.
+BOUNDARY_SECTORS = 64
+BOUNDARY_SECTOR = wp.float32(2.0 * math.pi / BOUNDARY_SECTORS)
+# What the sector an angle is put in, and a gap between two sectors, may be off by: far above
+# ``float32``'s rounding of an angle, far below a sector.
+BOUNDARY_SECTOR_SLACK = wp.float32(1e-4)
 
 
 @wp.func
 def tangent_angle(offset: wp.vec3, axis_u: wp.vec3, axis_v: wp.vec3) -> wp.float32:
-    # ``atan2(offset . v, offset . u)``: the true angle ``tangent_pseudo_angle`` orders.
-    return wp.atan2(wp.dot(offset, axis_v), wp.dot(offset, axis_u))
+    # The offset's angle in the plane of the two axes; ``0`` for one with none there, whatever the
+    # signs of its zeros (``atan2`` would put it at ``pi`` or ``-pi`` for some).
+    x = wp.dot(offset, axis_u)
+    y = wp.dot(offset, axis_v)
+    return wp.where(x == 0.0 and y == 0.0, 0.0, wp.atan2(y, x))
 
 
 @wp.func
-def widest_stored_gap(
-    keys: wp.array[wp.float32], angles: wp.array[wp.float32], m: wp.int32, first_angle: wp.float32
-) -> wp.float32:
-    # ``point_boundary_flags``' widest gap over a stored row: each offset's successor is the first
-    # of the smallest keys above its own, the last closing the wrap-around to ``first_angle``.
-    widest = wp.float32(0.0)
-    for i in range(m):
-        key = keys[i]
-        successor = wp.int32(-1)
-        successor_key = wp.float32(0.0)
-        for j in range(m):
-            other_key = keys[j]
-            if other_key > key and (successor < 0 or other_key < successor_key):
-                successor = j
-                successor_key = other_key
-        gap = wp.float32(0.0)
-        if successor >= 0:
-            gap = angles[successor] - angles[i]
-        else:
-            gap = wp.float32(2.0 * wp.pi) - angles[i] + first_angle
-        widest = wp.max(widest, gap)
-    return widest
-
-
-@wp.func
-def widest_searched_gap(
+def next_tangent_angle(
     points: wp.array[wp.vec3],
     neighbor_idx: wp.array2d[wp.int32],
     v: wp.int32,
     axis_u: wp.vec3,
     axis_v: wp.vec3,
-    first_angle: wp.float32,
+    after: wp.float32,
 ) -> wp.float32:
-    # ``widest_stored_gap`` with no stored row, for a table wider than any: each offset's key and
-    # its candidates' recomputed in the quadratic search, and only the gap it closes takes two
-    # ``atan2``s.
+    # The least of row ``v``'s ``tangent_angle``s above ``after``, infinity where there is none.
     p = points[v]
-    k = neighbor_idx.shape[1]
-    widest = wp.float32(0.0)
-    for i in range(k):
-        nb = neighbor_idx[v, i]
-        if nb >= 0 and nb != v:
-            key = tangent_pseudo_angle(points[nb] - p, axis_u, axis_v)
-            successor = wp.int32(-1)
-            successor_key = wp.float32(0.0)
-            for j in range(k):
-                other = neighbor_idx[v, j]
-                if other >= 0 and other != v:
-                    other_key = tangent_pseudo_angle(points[other] - p, axis_u, axis_v)
-                    if other_key > key and (successor < 0 or other_key < successor_key):
-                        successor = other
-                        successor_key = other_key
-            angle = tangent_angle(points[nb] - p, axis_u, axis_v)
-            gap = wp.float32(0.0)
-            if successor >= 0:
-                gap = tangent_angle(points[successor] - p, axis_u, axis_v) - angle
-            else:
-                gap = wp.float32(2.0 * wp.pi) - angle + first_angle
-            widest = wp.max(widest, gap)
-    return widest
+    least = wp.float32(wp.inf)
+    for step in range((neighbor_idx.shape[1] + 3) // 4):
+        nbs, near = table_row_points(points, neighbor_idx, v, step)
+        for i in range(4):
+            angle = tangent_angle(near[i] - p, axis_u, axis_v)
+            if nbs[i] >= 0 and nbs[i] != v and angle > after and angle < least:
+                least = angle
+    return least
 
 
-def _point_boundary_kernel(row_size: int, name: str) -> wp.Kernel:
+@wp.func
+def empty_sector_runs(sectors: wp.uint64, length: wp.int32) -> wp.uint64:
+    # A bit for every sector that begins a run of at least ``length`` empty ones, the sectors a
+    # circle: ``length`` in ``[0, 64]``, every bit set for ``0``. Runs of twice the length are two
+    # runs side by side, so six steps reach any.
+    runs = ~wp.uint64(0)
+    run = wp.int32(0)
+    if length > 0:
+        runs = ~sectors
+        run = wp.int32(1)
+    for _step in range(6):
+        shift = wp.min(run, length - run)
+        if shift > 0:
+            runs = runs & ((runs >> wp.uint64(shift)) | (runs << wp.uint64(64 - shift)))
+            run += shift
+    return runs
+
+
+@wp.kernel
+def point_boundary_flags(
+    points: wp.array[wp.vec3],
+    normals: wp.array[wp.vec3],
+    neighbor_idx: wp.array2d[wp.int32],
+    threshold: wp.float32,
+    undecided_run: wp.int32,
+    certain_run: wp.int32,
+    out_mask: wp.array[wp.bool],
+) -> None:
     # PCL's ``BoundaryEstimation`` as Open3D's ``compute_boundary_points`` runs it: the row's
     # offsets, the point itself and ``-1`` slots left out, projected into the plane of the point's
     # normal; the point is on the boundary when the widest angular gap between consecutive offsets,
-    # the wrap-around included, exceeds ``threshold``. Open3D heap-sorts each row's angles in a
-    # scratch tensor; here each offset finds its successor in a quadratic search over
-    # pseudo-angles, whose order is ``atan2``'s with no transcendental. A row with no other entry
-    # is not a boundary point, as Open3D leaves it.
+    # the wrap-around included, exceeds ``threshold``. A row with no other entry is not a boundary
+    # point, as Open3D leaves it.
     #
-    # A table of at most ``row_size`` columns stores each row's keys and angles once, so the search
-    # reads them (dragon at 30 columns 0.15x the search with none). The row is zero-filled, so a
-    # 64-slot row cost 30 columns 1.3x, and a second row in one kernel cost them 1.18x though never
-    # taken: each width is a kernel of its own (``POINT_BOUNDARY_KERNELS``), ``row_size`` ``0`` the
-    # search with no row, for wider tables. The three differ by that alone.
-    def _kernel(
-        points: wp.array[wp.vec3],
-        normals: wp.array[wp.vec3],
-        neighbor_idx: wp.array2d[wp.int32],
-        threshold: wp.float32,
-        out_mask: wp.array[wp.bool],
-    ) -> None:
-        v = wp.int32(wp.tid())
-        # An orthonormal basis of the plane of the unit normal: its cross product with the axis
-        # least aligned with it. Any basis gives the same gaps.
-        normal = wp.normalize(normals[v])
-        a = wp.abs(normal)
-        helper = wp.vec3(1.0, 0.0, 0.0)
-        if a[1] <= a[0] and a[1] <= a[2]:
-            helper = wp.vec3(0.0, 1.0, 0.0)
-        elif a[2] < a[0]:
-            helper = wp.vec3(0.0, 0.0, 1.0)
-        axis_u = wp.normalize(wp.cross(normal, helper))
-        axis_v = wp.cross(normal, axis_u)
-        # The row's first offset at the smallest angle, and its angle, which closes the
-        # wrap-around gap.
-        p = points[v]
-        first = wp.int32(-1)
-        first_key = wp.float32(0.0)
-        for i in range(neighbor_idx.shape[1]):
-            nb = neighbor_idx[v, i]
-            if nb >= 0 and nb != v:
-                key = tangent_pseudo_angle(points[nb] - p, axis_u, axis_v)
-                if first < 0 or key < first_key:
-                    first = nb
-                    first_key = key
-        if first < 0:
-            out_mask[v] = False
-            return
-        first_angle = tangent_angle(points[first] - p, axis_u, axis_v)
-        widest = wp.float32(0.0)
-        if wp.static(row_size > 0):
-            # The row's offsets other than the point and ``-1`` slots, in table order, as their
-            # ``tangent_pseudo_angle`` and ``tangent_angle``.
-            keys = wp.zeros(shape=row_size, dtype=wp.float32)
-            angles = wp.zeros(shape=row_size, dtype=wp.float32)
-            m = wp.int32(0)
-            for i in range(neighbor_idx.shape[1]):
-                nb = neighbor_idx[v, i]
-                if nb >= 0 and nb != v:
-                    offset = points[nb] - p
-                    keys[m] = tangent_pseudo_angle(offset, axis_u, axis_v)
-                    angles[m] = tangent_angle(offset, axis_u, axis_v)
-                    m += 1
-            widest = widest_stored_gap(keys, angles, m, first_angle)
-        else:
-            widest = widest_searched_gap(points, neighbor_idx, v, axis_u, axis_v, first_angle)
-        out_mask[v] = widest > threshold
-
-    return wp.kernel(_kernel, name=name)
-
-
-POINT_BOUNDARY_KERNELS = {
-    row_size: _point_boundary_kernel(row_size, f"point_boundary_flags_row{row_size}")
-    for row_size in BOUNDARY_ROW_SIZES
-}
-
-
-def point_boundary_kernel(width: int) -> wp.Kernel:
-    """Return the ``POINT_BOUNDARY_KERNELS`` entry for ``width`` columns: the narrowest row."""
-    row_size = next(size for size in BOUNDARY_ROW_SIZES if size == 0 or width <= size)
-    return POINT_BOUNDARY_KERNELS[row_size]
+    # Open3D sorts each row's angles. Here one pass marks the sectors they fall in, and two
+    # consecutive ones ``d`` sectors apart are ``(d - 1, d + 1)`` sectors of angle apart: a run of
+    # ``certain_run`` empty sectors is a gap past the threshold, and where no run reaches
+    # ``undecided_run`` there is none (``points.point_boundary_mask`` forms the two). Only the
+    # angles before a run between the two are walked in order, a pass over the row a step.
+    v = wp.int32(wp.tid())
+    # An orthonormal basis of the plane of the unit normal: its cross product with the axis
+    # least aligned with it. Any basis gives the same gaps.
+    normal = wp.normalize(normals[v])
+    a = wp.abs(normal)
+    helper = wp.vec3(1.0, 0.0, 0.0)
+    if a[1] <= a[0] and a[1] <= a[2]:
+        helper = wp.vec3(0.0, 1.0, 0.0)
+    elif a[2] < a[0]:
+        helper = wp.vec3(0.0, 0.0, 1.0)
+    axis_u = wp.normalize(wp.cross(normal, helper))
+    axis_v = wp.cross(normal, axis_u)
+    p = points[v]
+    sectors = wp.uint64(0)
+    for step in range((neighbor_idx.shape[1] + 3) // 4):
+        nbs, near = table_row_points(points, neighbor_idx, v, step)
+        for i in range(4):
+            angle = tangent_angle(near[i] - p, axis_u, axis_v)
+            if nbs[i] >= 0 and nbs[i] != v and angle == angle:
+                sector = wp.int32((angle + wp.float32(wp.pi)) / BOUNDARY_SECTOR)
+                sectors = sectors | (wp.uint64(1) << wp.uint64(wp.clamp(sector, 0, 63)))
+    if sectors == wp.uint64(0):
+        out_mask[v] = False
+        return
+    if empty_sector_runs(sectors, certain_run) != wp.uint64(0):
+        out_mask[v] = True
+        return
+    # The marked sectors a run of ``undecided_run`` follows.
+    runs = empty_sector_runs(sectors, undecided_run)
+    undecided = sectors & ((runs >> wp.uint64(1)) | (runs << wp.uint64(63)))
+    exceeds = wp.bool(False)
+    while undecided != wp.uint64(0) and not exceeds:
+        sector = lowest_bit64(undecided)
+        undecided = undecided & (undecided - wp.uint64(1))
+        start = wp.float32(sector) * BOUNDARY_SECTOR - wp.float32(wp.pi)
+        end = start + BOUNDARY_SECTOR + BOUNDARY_SECTOR_SLACK
+        # Every gap measured is one of the row's, so an angle of the sector next door does no harm.
+        angle = next_tangent_angle(
+            points, neighbor_idx, v, axis_u, axis_v, start - BOUNDARY_SECTOR_SLACK
+        )
+        while angle < end and not exceeds:
+            following = next_tangent_angle(points, neighbor_idx, v, axis_u, axis_v, angle)
+            gap = following - angle
+            if following == wp.float32(wp.inf):
+                first = next_tangent_angle(
+                    points, neighbor_idx, v, axis_u, axis_v, wp.float32(-4.0)
+                )
+                gap = wp.float32(2.0 * wp.pi) - angle + first
+            exceeds = gap > threshold
+            angle = following
+    out_mask[v] = exceeds
 
 
 # Hoppe et al.'s Riemannian graph over a neighbour table and its minimum spanning forest. Slot
@@ -1681,6 +1667,15 @@ def normal_forest_flatten(
         out_hooked[0] = wp.int32(0)
 
 
+@wp.func
+def normal_edge_key(
+    normals: wp.array[wp.vec3], v: wp.int32, nb: wp.int32, slot: wp.int32
+) -> wp.uint64:
+    # Slot ``slot``'s Boruvka key: ``ordered_float_bits`` of its edge's weight over the slot.
+    weight = wp.float32(1.0) - wp.abs(wp.dot(normals[v], normals[nb]))
+    return (wp.uint64(ordered_float_bits(weight)) << wp.uint64(32)) | wp.uint64(slot)
+
+
 @wp.kernel
 def normal_forest_candidates(
     normals: wp.array[wp.vec3],
@@ -1699,17 +1694,33 @@ def normal_forest_candidates(
     k = neighbor_idx.shape[1]
     c0 = labels[v]
     own = wp.uint64(UINT64_MAX_CONSTANT) + wp.uint64(0)
-    for j in range(k):
-        slot = v * k + j
-        nb = neighbor_idx[v, j]
-        if nb >= 0 and nb != v:
-            c1 = labels[nb]
-            if c1 != c0:
-                # The edge's Boruvka key: ``ordered_float_bits`` of its weight over its slot.
-                weight = wp.float32(1.0) - wp.abs(wp.dot(normals[v], normals[nb]))
-                key = (wp.uint64(ordered_float_bits(weight)) << wp.uint64(32)) | wp.uint64(slot)
-                own = wp.min(own, key)
-                wp.atomic_min(best, c1, key)
+    # CUDA loads the table and the labels four entries a step, waiting on each otherwise, and reads
+    # a tree's slot before it bids (a call at 30 neighbours 0.6x); either costs the CPU 1.1x.
+    if device_is_cpu() != 0:
+        for j in range(k):
+            nb = neighbor_idx[v, j]
+            if nb >= 0 and nb != v:
+                c1 = labels[nb]
+                if c1 != c0:
+                    key = normal_edge_key(normals, v, nb, v * k + j)
+                    own = wp.min(own, key)
+                    wp.atomic_min(best, c1, key)
+    else:
+        for step in range((k + 3) // 4):
+            nbs = table_row_entries(neighbor_idx, v, step)
+            # An absent entry reads as the point itself, an edge of its own tree.
+            nbs = wp.vec4i(
+                wp.where(nbs[0] < 0, v, nbs[0]),
+                wp.where(nbs[1] < 0, v, nbs[1]),
+                wp.where(nbs[2] < 0, v, nbs[2]),
+                wp.where(nbs[3] < 0, v, nbs[3]),
+            )
+            trees = wp.vec4i(labels[nbs[0]], labels[nbs[1]], labels[nbs[2]], labels[nbs[3]])
+            for i in range(4):
+                if trees[i] != c0:
+                    key = normal_edge_key(normals, v, nbs[i], v * k + 4 * step + i)
+                    own = wp.min(own, key)
+                    atomic_min_unless_below(best, trees[i], key)
     if own == UINT64_MAX_CONSTANT:
         row_internal[v] = wp.int32(1)
     else:
@@ -1907,11 +1918,18 @@ def local_outlier_factors(
         i = offset + k
         row_total = wp.float32(0.0)
         row_count = wp.int32(0)
-        for s in range(neighbor_idx.shape[1]):
-            j = neighbor_idx[i, s]
-            if j >= 0:
-                row_total += standard_distance[j]
-                row_count += 1
+        for step in range((neighbor_idx.shape[1] + 3) // 4):
+            nbs = table_row_entries(neighbor_idx, i, step)
+            near = wp.vec4(
+                standard_distance[wp.max(nbs[0], 0)],
+                standard_distance[wp.max(nbs[1], 0)],
+                standard_distance[wp.max(nbs[2], 0)],
+                standard_distance[wp.max(nbs[3], 0)],
+            )
+            for s in range(4):
+                if nbs[s] >= 0:
+                    row_total += near[s]
+                    row_count += 1
         plof = wp.float32(0.0)
         if row_count > 0 and row_total > 0.0:
             plof = standard_distance[i] * wp.float32(row_count) / row_total - 1.0

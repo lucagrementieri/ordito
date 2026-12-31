@@ -1107,6 +1107,12 @@ the helper or site named before building anything similar.
 **Latency-bound kernels**
 
 - A latency-bound row loads branch-free at clamped addresses (`kernels/array.row_chunk_slots` / `row_chunk_entries`); it loses on wide bandwidth-bound launches and on ~6-entry operator rows below `2**18` rows; the CPU keeps the entry-a-step walk, bound per kernel. Price against a do-nothing kernel first.
+- **A walk of a neighbour table's wide rows gathers four entries a step**
+  (`kernels/array.table_row_points`, `table_row_entries`; 0.36-0.65x of the fits and 0.58x of
+  `orient_normals` on `lucy` at 30 columns, bit-identical): nothing at 10, where the pass streams.
+- **A test on a row's sorted order asks a bitmask first**: the angles' sectors as 64 bits, a run of
+  empty ones deciding all but the near ties (`kernels/points.point_boundary_flags`, with the line
+  above 0.14x of a quadratic search on `lucy`, 0.2x on the CPU, no stored row).
 - A thread a row writing its segment in turn collapses past L2: a thread a slot (`kernels/array.outer_product_slot`) on CUDA, the row walk on CPU.
 - A row gather in a triplet sort's order loses to the regrouped sum (`energies.*_values`).
 - A one-block round loop costs its candidates, not its ring (`ear_clip_tail`), and its containment

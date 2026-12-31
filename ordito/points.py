@@ -1866,10 +1866,24 @@ def point_boundary_mask(
     _require_point_rows(n, normals=normals, neighbor_idx=neighbor_idx)
     out_mask = _launch.empty(n, dtype=wp.bool, device=device)
     if n > 0:
+        # A gap over ``r`` empty sectors is wider than ``r`` of them and narrower than ``r + 2``:
+        # the shortest runs that may, and that must, exceed ``max_gap``.
+        sector = 2.0 * math.pi / kernel_points.BOUNDARY_SECTORS
+        slack = float(kernel_points.BOUNDARY_SECTOR_SLACK)
+        gap = min(max(max_gap, 0.0), 4.0 * math.pi)
+        undecided_run = math.floor((gap - slack) / sector) - 1
+        certain_run = math.ceil((gap + slack) / sector)
         _launch.launch(
-            kernel_points.point_boundary_kernel(int(neighbor_idx.shape[1])),
+            kernel_points.point_boundary_flags,
             dim=n,
-            inputs=[points, normals, neighbor_idx, wp.float32(max_gap)],
+            inputs=[
+                points,
+                normals,
+                neighbor_idx,
+                wp.float32(max_gap),
+                min(max(undecided_run, 0), kernel_points.BOUNDARY_SECTORS),
+                min(max(certain_run, 0), kernel_points.BOUNDARY_SECTORS),
+            ],
             outputs=[out_mask],
             device=device,
         )
