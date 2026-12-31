@@ -750,7 +750,10 @@ def _fill_case(case: str, device: str) -> tuple[sp.csr_matrix, wp.array[wp.vec3]
 
 
 @pytest.mark.parametrize("case", ["sphere", "cap", "two_components"])
-def test_symbolic_structure_is_the_factors_fill(device: str, case: str) -> None:
+@pytest.mark.parametrize("coarse", [True, False])
+def test_symbolic_structure_is_the_factors_fill(
+    monkeypatch: pytest.MonkeyPatch, device: str, case: str, coarse: bool
+) -> None:
     """
     Not a library comparison: each supernode's rows are its columns' fill in the exact factor.
 
@@ -759,9 +762,16 @@ def test_symbolic_structure_is_the_factors_fill(device: str, case: str) -> None:
     a dense boolean elimination.
 
     Refinement would hide a missing fill entry (the factor would only be approximate and the
-    solve would iterate to the same answer), so the structure is checked directly: a dropped
-    row or one too many both fail.
+    solve would iterate to the same answer), so the structure is checked directly. With leaves of
+    32 rows and tops merged up to 512 a dropped row or one too many both fail. At the device's own
+    sizes no row may be dropped, and at most 2 % be one too many: a supernode whose columns the
+    pattern does not connect passes all its rows to one parent, which is what a supernodal
+    structure does (22 of 1 951 on ``two_components`` and 1 on ``cap``, at the CPU's sizes).
     """
+    if coarse:
+        for suffix in ("", "_CPU"):
+            monkeypatch.setattr(od.cholesky, f"CHOLESKY_LEAF_ROWS{suffix}", 32)
+            monkeypatch.setattr(od.cholesky, f"CHOLESKY_TOP_ROWS{suffix}", 512)
     system_np, points = _fill_case(case, device)
     n = system_np.shape[0]
     plan = od.cholesky._plan_cholesky(scipy_to_bsr(system_np, device), points)  # pyright: ignore[reportPrivateUsage]
@@ -777,11 +787,15 @@ def test_symbolic_structure_is_the_factors_fill(device: str, case: str) -> None:
     row_offsets = plan.row_offsets.numpy()
     rows = plan.rows.numpy()
     assert ncol.size > 16
+    surplus = total = 0
     for k in range(ncol.size):
         last = c0[k] + ncol[k]
         expected = last + np.flatnonzero(pattern[last:, c0[k] : last].any(axis=1))
         got = rows[row_offsets[k] : row_offsets[k] + front_size[k] - ncol[k]]
-        assert np.array_equal(got, expected)
+        assert np.setdiff1d(expected, got).size == 0
+        surplus += got.size - expected.size
+        total += expected.size
+    assert surplus <= (0 if coarse else 0.02 * total)
 
 
 def _sinuous_ribbon() -> tuple[np.ndarray, np.ndarray]:
@@ -996,9 +1010,11 @@ def test_landmark_coordinates_match_breadth_first_distances(device: str) -> None
     coordinates = od.cholesky._landmark_coordinates(system, labels)  # pyright: ignore[reportPrivateUsage]
     coordinates_np = coordinates.numpy().view(np.float32).reshape(-1, 3)
     expected = np.zeros((n, 3))
+    on_cpu = wp.get_device(device).is_cpu
+    leaf_rows = od.cholesky.CHOLESKY_LEAF_ROWS_CPU if on_cpu else od.cholesky.CHOLESKY_LEAF_ROWS
     searched = 0
     for start, size in zip(starts[:-1], sizes, strict=True):
-        if size <= od.cholesky.CHOLESKY_LEAF_ROWS:
+        if size <= leaf_rows:
             continue
         searched += 1
         block = pattern[start : start + size][:, start : start + size]

@@ -1198,6 +1198,9 @@ the helper or site named before building anything similar.
   method. What follows a failed trial is the factorization where positions order it, and always on
   the CPU (`min_quad_with_fixed` 0.02-0.9x on CUDA, 0.03-0.4x on the CPU); without positions CUDA
   escalates, as before.
+- A factorization's merged top is a CUDA device (fewer levels a solve): on the CPU it cost the cube of
+  its rows for nothing (`cholesky.CHOLESKY_TOP_ROWS_CPU`, 512 -> 64, 0.2-0.95x of every caller). On CUDA
+  a smaller one trades one factorization against every later solve, and was declined.
 - A shift-invert eigensolver applies the factor to the residuals, never the block (`linalg._BlockEigensolver`): `T X` drowns the wanted directions in the shifted null mode's rounding.
 - The factored triangular solve does not run in one block on CUDA, nor behind a device-wide spin barrier; the CPU runs it as one serial launch.
 - **Blocked wavefront** wins for a 2-D DP with local dependencies and small per-step work; it loses where levels are already wide (the fill DP).

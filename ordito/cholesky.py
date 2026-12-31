@@ -65,11 +65,17 @@ from ordito.kernels import cholesky as kernel_cholesky
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import scatter as kernel_scatter
 
-# Largest leaf of the nested-dissection tree, in rows.
+# Largest leaf of the nested-dissection tree, in rows, on CUDA and on the CPU device. There a leaf
+# of 32 is 1.02-1.05x of a factorization and 1.05-1.25x of a refactorization, one of 8 no better.
 CHOLESKY_LEAF_ROWS = 32
+CHOLESKY_LEAF_ROWS_CPU = 16
 # The top of each dissection tree is merged into one supernode while it holds at most this many
-# rows: fewer levels for every solve, one dense front for the factorization.
+# rows: fewer levels for every solve, one dense front for the factorization. A front costs the cube
+# of its rows on the CPU, which has nothing to gain from fewer levels: merging up to 512 took 10x
+# the factorization of 500 rows, 5.5x of 1 000 and 2.6x of 5 000. On CUDA 256 was declined: it
+# takes 0.66-0.95x of factoring up to 17 000 rows and 1.05-1.17x of each solve that follows.
 CHOLESKY_TOP_ROWS = 512
+CHOLESKY_TOP_ROWS_CPU = 64
 # Device memory a factorization may take at its peak, in bytes -- what it holds once built plus the
 # transient arena its first numeric factorization works in (or a first solve's scratch, when that
 # is larger); ``sparse_cholesky`` refuses a larger one.
@@ -550,7 +556,9 @@ def sparse_cholesky(
     expandable
         Order with leaves and merged tops of half
         [`CHOLESKY_LEAF_ROWS`][ordito.cholesky.CHOLESKY_LEAF_ROWS] and
-        [`CHOLESKY_TOP_ROWS`][ordito.cholesky.CHOLESKY_TOP_ROWS] rows, for a factorization whose
+        [`CHOLESKY_TOP_ROWS`][ordito.cholesky.CHOLESKY_TOP_ROWS] rows (or the CPU's
+        [`CHOLESKY_LEAF_ROWS_CPU`][ordito.cholesky.CHOLESKY_LEAF_ROWS_CPU] and
+        [`CHOLESKY_TOP_ROWS_CPU`][ordito.cholesky.CHOLESKY_TOP_ROWS_CPU]), for a factorization whose
         [`with_expanded_operator`][ordito.cholesky.SparseCholesky.with_expanded_operator] will
         derive a 2 x 2 block expansion's analysis: doubled, its supernodes are then as fine as an
         ordering of the expansion's own rows.
@@ -974,11 +982,11 @@ def _analyse(
     Analyse ``matrix``'s pattern, ordered by ``coordinates`` with components ``labels``.
 
     The dissection's leaves and each tree's merged top hold at most ``CHOLESKY_LEAF_ROWS`` and
-    ``CHOLESKY_TOP_ROWS`` rows divided by ``granularity``. With ``expanding``, ``matrix`` is
-    the 2 x 2 block expansion of that plan's pattern and the analysis is derived from that
-    plan's (``_expanded_structure``): ``coordinates``, ``labels`` and ``granularity`` are not
-    read. With ``probe``, it stops at the budget test and returns the first factorization's peak
-    device memory instead, refusing nothing.
+    ``CHOLESKY_TOP_ROWS`` rows (the CPU's ``*_CPU``) divided by ``granularity``. With
+    ``expanding``, ``matrix`` is the 2 x 2 block expansion of that plan's pattern and the analysis
+    is derived from that plan's (``_expanded_structure``): ``coordinates``, ``labels`` and
+    ``granularity`` are not read. With ``probe``, it stops at the budget test and returns the first
+    factorization's peak device memory instead, refusing nothing.
     """
     n = int(matrix.nrow)
     device = matrix.device
@@ -1020,13 +1028,15 @@ def _analyse(
         )
         _launch.array_scan(flags, ends, inclusive=True)
         components = (component_keys, flags, ends)
+        cuda = wp.get_device(device).is_cuda
+        leaf_rows = CHOLESKY_LEAF_ROWS if cuda else CHOLESKY_LEAF_ROWS_CPU
+        top_rows = CHOLESKY_TOP_ROWS if cuda else CHOLESKY_TOP_ROWS_CPU
         node, tree, state, depths = _nested_dissection(
-            offsets, columns, n, coordinates, CHOLESKY_LEAF_ROWS // granularity
+            offsets, columns, n, coordinates, leaf_rows // granularity
         )
         s = _structure(
-            offsets, columns, n, node, tree, state, depths, ends,
-            CHOLESKY_TOP_ROWS // granularity,
-        )  # fmt: skip
+            offsets, columns, n, node, tree, state, depths, ends, top_rows // granularity
+        )
     n_sn, n_levels = s.n_sn, s.n_levels
     panel = kernel_cholesky.PANEL
 
@@ -2511,9 +2521,9 @@ def _landmark_coordinates(
         sizes = np.bincount(labels_np, minlength=n)
         first = np.full(n, n, np.int64)
         np.minimum.at(first, labels_np, np.arange(n, dtype=np.int64))
-        searched = np.flatnonzero(sizes > CHOLESKY_LEAF_ROWS)
+        searched = np.flatnonzero(sizes > CHOLESKY_LEAF_ROWS_CPU)
         if searched.size:
-            inside = sizes[labels_np] > CHOLESKY_LEAF_ROWS
+            inside = sizes[labels_np] > CHOLESKY_LEAF_ROWS_CPU
             hops = _hop_distances(offsets_np, columns_np, n, first[searched])
             hop_a = _hop_distances(
                 offsets_np, columns_np, n, _farthest_rows(hops, labels_np, inside, searched)

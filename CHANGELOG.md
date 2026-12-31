@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `cholesky.sparse_cholesky` on the CPU orders small systems for the CPU: 0.2 to 0.55 times the time
+  up to about 3 000 rows and 0.85 to 0.95 times beyond, and so for what factors there (`arap`, `lscm`,
+  `harmonic`, `smooth_region`, the heat solvers).
 - `linalg.min_quad_with_fixed` (and every solve under `preconditioner="adaptive"`) tells a long solve
   from a short one after 50 rounds instead of 150, and factors a long one at once where the vertices'
   `coordinates` are given, or on the CPU. On the GPU with coordinates, 0.02 to 0.9 times the time on
