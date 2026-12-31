@@ -907,13 +907,19 @@ def _order_every_search(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     monkeypatch.setattr(_common, "SEARCH_ORDER_LONG_FRACTION", 0.0)
     monkeypatch.setattr(od.neighbors, "_KNN_ORDER_MIN_QUERIES", 0)
     orders: list[int] = []
-    space_filling_order = _common.space_filling_order
 
-    def spy(points: wp.array[wp.vec3]) -> wp.array[wp.int32]:
-        orders.append(points.size)
-        return space_filling_order(points)
+    # The tree searches take the first order, the grid's the second.
+    for name in ("space_filling_order", "robust_curve_order"):
+        order_of = cast("Callable[[wp.array[wp.vec3]], wp.array[wp.int32]]", getattr(_common, name))
 
-    monkeypatch.setattr(_common, "space_filling_order", spy)
+        def spy(
+            points: wp.array[wp.vec3],
+            order_of: Callable[[wp.array[wp.vec3]], wp.array[wp.int32]] = order_of,
+        ) -> wp.array[wp.int32]:
+            orders.append(points.size)
+            return order_of(points)
+
+        monkeypatch.setattr(_common, name, spy)
     return orders
 
 

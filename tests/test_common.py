@@ -118,14 +118,20 @@ def test_a_recording_leaves_the_legacy_stream_to_other_threads(device: str) -> N
     assert np.array_equal(actual_np, np.full(1024, 2.0, dtype=np.float32))
 
 
-@pytest.mark.parametrize("cloud", ["even", "outliers", "clump", "plane", "same", "broken"])
-def test_even_curve_order(device: str, cloud: str) -> None:
+@pytest.mark.parametrize(
+    ("cloud", "even"),
+    [
+        *((cloud, True) for cloud in ("even", "outliers", "clump", "plane", "same", "broken")),
+        *((cloud, False) for cloud in ("even", "outliers", "plane", "same", "broken")),
+    ],
+)
+def test_robust_curve_order(device: str, cloud: str, even: bool) -> None:
     """
     Not a library comparison: no reference orders a cloud along a curve of quantiles.
 
     Every point is listed once, whatever the cloud, and consecutive points lie close: against the
     cloud's own random order their median step is under 0.1 (measured 0.01-0.08), where the order
-    over the box leaves the points of a clump at 1.0.
+    over the box leaves the points of a clump at 1.0. A clump is ordered with ``even`` only.
     """
     rng = np.random.default_rng(46)
     n = 20_000
@@ -143,7 +149,7 @@ def test_even_curve_order(device: str, cloud: str) -> None:
         points_np[50::100, 1] = np.inf
     points_np = points_np.astype(np.float32)
     points_wp = wp.array(points_np, dtype=wp.vec3, device=device)
-    order_np = _common.even_curve_order(points_wp).numpy()
+    order_np = _common.robust_curve_order(points_wp, even=even).numpy()
     assert np.array_equal(np.sort(order_np), np.arange(n))
     if cloud in ("same", "broken"):
         return

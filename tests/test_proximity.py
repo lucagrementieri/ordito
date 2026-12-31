@@ -396,6 +396,38 @@ def test_closest_point_on_mesh_matches_references(
     assert np.allclose(closest_np, closest_pv, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("n_queries", [10, 1000, 30_000])
+def test_closest_point_on_mesh_with_far_parts(
+    icosphere: tuple[tm.Trimesh, wp.Mesh], n_queries: int
+) -> None:
+    """
+    Ordito against ordito: two faces a thousand radii off leave the distances as they are.
+
+    With no ``mesh`` the faces are searched in the order of a lattice that ignores such parts
+    (``_common.axis_quantiles``), as runs or as a tree by the count of queries; with one, Warp's
+    tree answers. Some queries stand by a far face, whose cell of the lattice is a squashed one.
+    """
+    mesh_tm, mesh_wp = icosphere
+    corner_np = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    vertices_np = np.concatenate([mesh_tm.vertices, corner_np + 1e3, corner_np - 1e3])
+    faces_np = np.concatenate(
+        [mesh_tm.faces, np.arange(6).reshape(2, 3) + mesh_tm.vertices.shape[0]]
+    )
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, mesh_wp.device)
+    points_np = np.random.default_rng(5).uniform(-1.5, 1.5, (n_queries, 3))
+    points_np[::5] += 1e3
+    points_wp = points_to_warp(points_np, mesh_wp.device)
+    far_wp = wp.Mesh(points=vertices_wp, indices=faces_wp)
+    _, distances_wp, faces_near_wp = od.proximity.closest_point_on_mesh(
+        vertices_wp, faces_wp, points_wp
+    )
+    _, distances_tree_wp, _ = od.proximity.closest_point_on_mesh(
+        vertices_wp, faces_wp, points_wp, mesh=far_wp
+    )
+    assert np.allclose(distances_wp.numpy(), distances_tree_wp.numpy(), rtol=1e-5, atol=1e-4)
+    assert np.array_equal(faces_near_wp.numpy() >= mesh_tm.faces.shape[0], points_np[:, 0] > 100.0)
+
+
 @pytest.mark.parametrize("max_dist", [None, 0.05], ids=["unbounded", "bounded"])
 @pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular"])
 def test_closest_point_on_mesh_seeded_is_the_unseeded_answer(

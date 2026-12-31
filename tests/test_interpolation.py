@@ -529,8 +529,10 @@ def test_transfer_onto_vertices_prebuilt_mesh_changes_no_answer(device: str) -> 
     """
     Ordito against ordito: a prebuilt ``mesh=`` only spares the BVH build.
 
-    The source's own ``Trimesh.warp_mesh`` must give the values and distances the arrays give, bit
-    for bit, on targets off the source surface (so the distances are not all zero).
+    The source's own ``Trimesh.warp_mesh`` must give the values and distances the arrays give, on
+    targets off the source surface (so the distances are not all zero). To rounding only: a target
+    beside an edge is as near to both its faces, and the two trees name another of them at times
+    (260 of these 642), whose weights round apart (6e-8).
     """
     source_vertices, source_faces = od.creation.icosphere(subdivisions=2, device=device)
     target_vertices, _ = od.creation.icosphere(subdivisions=3, radius=1.1, device=device)
@@ -547,8 +549,8 @@ def test_transfer_onto_vertices_prebuilt_mesh_changes_no_answer(device: str) -> 
         mesh=od.Trimesh(source_vertices, source_faces).warp_mesh,
     )
     assert plain[1].numpy().min() > 0.0
-    assert np.array_equal(given[0].numpy(), plain[0].numpy())
-    assert np.array_equal(given[1].numpy(), plain[1].numpy())
+    assert np.allclose(given[0].numpy(), plain[0].numpy(), rtol=0.0, atol=5e-7)
+    assert np.allclose(given[1].numpy(), plain[1].numpy(), rtol=0.0, atol=5e-7)
 
 
 def test_transfer_onto_vertices_survives_a_sliver_source_face(device: str):

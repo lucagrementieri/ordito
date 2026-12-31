@@ -31,7 +31,7 @@ the default one up to a million faces, where Warp's takes 0.6-0.8x.
 
 import warp as wp
 
-from ordito.kernels.array import CURVE_MORTON, morton_frame, point_curve_code
+from ordito.kernels.array import CURVE_MORTON, trimmed_curve_code
 from ordito.kernels.predicates import triangle_aabb
 from ordito.kernels.triangles import face_vertices
 
@@ -268,18 +268,18 @@ def climb_linear_tree(
 def linear_tree_keys(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
-    corners: wp.array[wp.float32],
+    quantiles: wp.array2d[wp.float32],
     out_keys: wp.array[wp.int32],
     out_order: wp.array[wp.int32],
 ) -> None:
-    # dim == n_faces: the Morton code of each face's box centre over the vertices' box
-    # (``_common.vertices_box``) and the face, into the radix sort's double-width buffers.
+    # dim == n_faces: the Morton code of each face's box centre over a lattice fitted to the bulk of
+    # the vertices (``kernels/array.trimmed_cell``) and the face, into the radix sort's double-width
+    # buffers.
     f = wp.int32(wp.tid())
-    lower, inv_extent = morton_frame(corners)
     a, b, c = face_vertices(vertices, faces, f)
     face_lower, face_upper = triangle_aabb(a, b, c)
-    out_keys[f] = point_curve_code(
-        wp.float32(0.5) * (face_lower + face_upper), lower, inv_extent, CURVE_MORTON
+    out_keys[f] = trimmed_curve_code(
+        wp.float32(0.5) * (face_lower + face_upper), quantiles, CURVE_MORTON
     )
     out_order[f] = f
 

@@ -1657,18 +1657,42 @@ def space_filling_order(
     return _launch.view(order, 0, n)
 
 
-def even_curve_order(points: wp.array[wp.vec3]) -> wp.array[wp.int32]:
+def robust_curve_order(points: wp.array[wp.vec3], *, even: bool = False) -> wp.array[wp.int32]:
     """
     Return ``(n,)`` the points' indices along a Hilbert curve, however unevenly they are spread.
 
-    [`space_filling_order`][ordito._common.space_filling_order] over a lattice whose planes stand
-    at quantiles of the points' coordinates (``kernels/array.CURVE_QUANTILES``) rather than evenly
-    over their box, so that outliers and clumps do not leave most of the points in a few cells of
-    it, in no order. It needs no box, and no readback.
+    [`space_filling_order`][ordito._common.space_filling_order] over a lattice placed by quantiles
+    of the points' coordinates (``kernels/array.CURVE_QUANTILES``) rather than by their box, so
+    that outliers do not leave most of the points in a few cells of it, in no order. It needs no
+    box, and no readback.
+
+    By default the planes stand evenly over the bulk of the points, and what lies past it is
+    squashed into the outer layers: the order for work shared by a block of neighbours, whose
+    common box should be a cube. With ``even`` they stand at the quantiles themselves, so that a
+    clump is ordered as finely as the rest: the order for runs of points, whose boxes may be long.
     """
     n = points.size
     device = points.device
-    quantiles = _launch.empty((3, kernel_array.CURVE_QUANTILES), dtype=wp.float32, device=device)
+    keys, order = _launch.sort_buffers(n, wp.int32, device)
+    _launch.launch(
+        kernel_array.point_quantile_curve_keys,
+        dim=n,
+        inputs=[points, axis_quantiles(points), wp.int32(even)],
+        outputs=[keys, order],
+        device=device,
+    )
+    _launch.radix_sort_pairs(keys, order, count=n, end_bit=30)
+    return _launch.view(order, 0, n)
+
+
+def axis_quantiles(points: wp.array[wp.vec3]) -> odt.Array2dFloat32:
+    """
+    Return ``(3, CURVE_QUANTILES)`` ascending samples of each coordinate, left on the device.
+
+    What ``kernels/array.trimmed_curve_code`` places a lattice by. ``points`` must be non-empty.
+    """
+    device = points.device
+    quantiles = odt.empty_2d((3, kernel_array.CURVE_QUANTILES), wp.float32, device=device)
     _launch.launch(
         kernel_array.axis_quantiles,
         dim=(3, kernel_array.CURVE_QUANTILES),
@@ -1676,16 +1700,7 @@ def even_curve_order(points: wp.array[wp.vec3]) -> wp.array[wp.int32]:
         outputs=[quantiles],
         device=device,
     )
-    keys, order = _launch.sort_buffers(n, wp.int32, device)
-    _launch.launch(
-        kernel_array.point_quantile_curve_keys,
-        dim=n,
-        inputs=[points, quantiles],
-        outputs=[keys, order],
-        device=device,
-    )
-    _launch.radix_sort_pairs(keys, order, count=n, end_bit=30)
-    return _launch.view(order, 0, n)
+    return quantiles
 
 
 # ``search_order``'s gates (CUDA calls of ``query_nearest(k=1)`` and ``closest_point_on_mesh``,
@@ -1757,7 +1772,7 @@ def warp_ball_order(queries: wp.array[wp.vec3]) -> wp.array[wp.int32] | None:
     """
     if queries.size < WARP_BALL_MIN_QUERIES or not wp.get_device(queries.device).is_cuda:
         return None
-    return space_filling_order(queries)
+    return robust_curve_order(queries)
 
 
 def ball_graph_forest(
@@ -2225,7 +2240,7 @@ def linear_tree(  # cuda only
     _launch.launch(
         kernel_packed_tree.linear_tree_keys,
         dim=n_faces,
-        inputs=[vertices, faces, vertices_box(vertices)],
+        inputs=[vertices, faces, axis_quantiles(vertices)],
         outputs=[keys, order],
         device=device,
     )
@@ -2786,7 +2801,7 @@ def face_runs(  # cuda only
         _launch.launch(
             kernel_proximity.face_curve_keys,
             dim=n_faces,
-            inputs=[vertices, faces, vertices_box(vertices), keys, order],
+            inputs=[vertices, faces, axis_quantiles(vertices), keys, order],
             device=device,
         )
         _launch.radix_sort_pairs(keys, order, count=n_faces, end_bit=30)
@@ -2835,18 +2850,6 @@ def point_runs(  # cuda only
         device=points.device,
     )
     return ordered, lowers, uppers
-
-
-def vertices_box(vertices: wp.array[wp.vec3]) -> wp.array[wp.float32]:
-    """``[lower, -upper]`` of the vertices, left on the device."""
-    corners = _launch.full(6, math.inf, dtype=wp.float32, device=vertices.device)
-    _launch.launch(
-        kernel_reduce.minmax_vec3_chunked,
-        dim=kernel_reduce.chunks_1d(vertices.size),
-        inputs=[vertices, corners],
-        device=vertices.device,
-    )
-    return corners
 
 
 # Threads of a launch of closest-face walks from the nodes of a lattice, more than elsewhere
@@ -3069,7 +3072,7 @@ def bounds_and_search_order(
     bounds = (wp.vec3(*values[:3]), wp.vec3(*(-value for value in values[3:6])))
     if mode == _ORDER_NONE or (test and not _counts_scattered(values[6])):
         return bounds, None
-    return bounds, space_filling_order(queries)
+    return bounds, robust_curve_order(queries)
 
 
 def _search_order_mode(

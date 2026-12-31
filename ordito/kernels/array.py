@@ -2335,7 +2335,7 @@ def point_curve_keys(
     out_order[i] = i
 
 
-# A lattice whose planes stand at quantiles of a cloud's coordinates (``_common.even_curve_order``),
+# The quantiles of a cloud's coordinates a lattice is placed by (``_common.robust_curve_order``),
 # read off this many strided points, a power of two. A lattice over the bounding box is as fine as
 # the cloud is even: a few outliers a thousand radii off, or a clump, leave most of the points in
 # a handful of its cells and so in no order, and a search over runs of them reads every one.
@@ -2363,9 +2363,14 @@ def axis_quantiles(points: wp.array[wp.vec3], out_quantiles: wp.array2d[wp.float
 
 
 @wp.func
+def tail_share(beyond: wp.float32, spacing: wp.float32) -> wp.float32:
+    # The half-line past the outermost plane, squashed into one share: half of it a ``spacing`` off.
+    return wp.where(beyond > 0.0, beyond / (beyond + spacing), wp.float32(0.0))
+
+
+@wp.func
 def quantile_cell(quantiles: wp.array2d[wp.float32], axis: wp.int32, x: wp.float32) -> wp.int32:
-    # The layer of ``x`` among ``2**10``, an equal number of them between two quantiles; past the
-    # outermost ones the whole half-line takes one such share, a typical spacing half of it.
+    # The layer of ``x`` among ``2**10``, an equal number of them between two quantiles.
     first = wp.float32(quantiles[axis, 0])
     last = wp.float32(quantiles[axis, CURVE_QUANTILES - 1])
     spacing = (
@@ -2373,12 +2378,9 @@ def quantile_cell(quantiles: wp.array2d[wp.float32], axis: wp.int32, x: wp.float
     ) * (wp.float32(2.0) / wp.float32(CURVE_QUANTILES))
     place = wp.float32(0.0)
     if x < first:
-        place = spacing / (spacing + (first - x))
+        place = wp.float32(1.0) - tail_share(first - x, spacing)
     elif x >= last:
-        beyond = x - last
-        place = wp.float32(CURVE_QUANTILES)
-        if beyond > 0.0:
-            place += beyond / (beyond + spacing)
+        place = wp.float32(CURVE_QUANTILES) + tail_share(x - last, spacing)
     else:
         low = wp.int32(0)
         step = wp.int32(CURVE_QUANTILES // 2)
@@ -2388,26 +2390,74 @@ def quantile_cell(quantiles: wp.array2d[wp.float32], axis: wp.int32, x: wp.float
         below = wp.float32(quantiles[axis, low])
         place = wp.float32(low + 1) + (x - below) / (quantiles[axis, low + 1] - below)
     return wp.int32(
-        wp.clamp(place * (wp.float32(1024.0) / wp.float32(CURVE_QUANTILES + 1)), 0.0, 1023.0)
+        wp.clamp(
+            place * (wp.float32(1024.0) / wp.float32(CURVE_QUANTILES + 1)),
+            wp.float32(0.0),
+            wp.float32(1023.0),
+        )
     )
+
+
+# Interquartile ranges past the quartiles that a trimmed lattice may reach.
+CURVE_TRIM_RANGES = wp.float32(4.0)
+
+
+@wp.func
+def trimmed_cell(quantiles: wp.array2d[wp.float32], axis: wp.int32, x: wp.float32) -> wp.int32:
+    # The layer of ``x`` among ``2**10`` of one width between the outermost quantiles that lie
+    # within ``CURVE_TRIM_RANGES`` of the quartiles, but for eight a side for what is past them.
+    low = wp.float32(quantiles[axis, CURVE_QUANTILES // 4])
+    high = wp.float32(quantiles[axis, 3 * CURVE_QUANTILES // 4])
+    reach = CURVE_TRIM_RANGES * (high - low)
+    first = wp.float32(quantiles[axis, 0])
+    last = wp.float32(quantiles[axis, CURVE_QUANTILES - 1])
+    if reach > 0.0:
+        first = wp.max(first, low - reach)
+        last = wp.min(last, high + reach)
+    width = (last - first) / wp.float32(1008.0)
+    place = wp.float32(0.0)
+    if x < first:
+        place = wp.float32(8.0) * (wp.float32(1.0) - tail_share(first - x, wp.float32(8.0) * width))
+    elif x > last:
+        place = wp.float32(1016.0) + wp.float32(8.0) * tail_share(x - last, wp.float32(8.0) * width)
+    elif width > 0.0:
+        place = wp.float32(8.0) + (x - first) / width
+    return wp.int32(wp.clamp(place, wp.float32(0.0), wp.float32(1023.0)))
+
+
+@wp.func
+def trimmed_curve_code(
+    point: wp.vec3, quantiles: wp.array2d[wp.float32], curve: wp.int32
+) -> wp.int32:
+    # ``point_curve_code`` over the trimmed lattice (``_common.axis_quantiles``).
+    cell = wp.vec3i(
+        trimmed_cell(quantiles, 0, point[0]),
+        trimmed_cell(quantiles, 1, point[1]),
+        trimmed_cell(quantiles, 2, point[2]),
+    )
+    return wp.int32(curve_index(cell, 10, curve))
 
 
 @wp.kernel
 def point_quantile_curve_keys(
     points: wp.array[wp.vec3],
     quantiles: wp.array2d[wp.float32],
+    even: wp.int32,
     out_keys: wp.array[wp.int32],
     out_order: wp.array[wp.int32],
 ) -> None:
-    # ``point_curve_keys`` along the Hilbert curve of the quantiles' lattice.
+    # ``point_curve_keys`` along the Hilbert curve of the quantiles' lattice, or of the trimmed one.
     i = wp.int32(wp.tid())
     p = points[i]
-    cell = wp.vec3i(
-        quantile_cell(quantiles, 0, p[0]),
-        quantile_cell(quantiles, 1, p[1]),
-        quantile_cell(quantiles, 2, p[2]),
-    )
-    out_keys[i] = wp.int32(hilbert_index(cell, 10))
+    if even != 0:
+        cell = wp.vec3i(
+            quantile_cell(quantiles, 0, p[0]),
+            quantile_cell(quantiles, 1, p[1]),
+            quantile_cell(quantiles, 2, p[2]),
+        )
+        out_keys[i] = wp.int32(hilbert_index(cell, 10))
+    else:
+        out_keys[i] = trimmed_curve_code(p, quantiles, CURVE_HILBERT)
     out_order[i] = i
 
 

@@ -1231,7 +1231,8 @@ def test_face_self_intersecting_mask_walk_matches_the_slot_table(
     ``float32``, where the CPU asks a tree for each face's box and decides every pair in
     ``float64``. The sizes sit either side of a warp and of a block, a quarter of the faces repeat
     a corner of the one before, whose pair must not count, and the last soup has more crossing
-    pairs than the walk's list holds, so it takes the slot table on CUDA too.
+    pairs than the walk's list holds, so it takes the slot table on CUDA too. The largest soup has
+    two faces a thousand boxes off, which leave a lattice over its box no order of the others.
     """
     if device == "cpu":
         pytest.skip("the CPU's slot table is the oracle")
@@ -1240,6 +1241,8 @@ def test_face_self_intersecting_mask_walk_matches_the_slot_table(
     shared_np = corners_np[2::4, 1:2][: corners_np[3::4].shape[0]]
     corners_np[3::4] += shared_np - corners_np[3::4, :1]
     corners_np[3::4, :1] = shared_np
+    if n_faces == 6000:
+        corners_np[-2:] += np.array([1e3, -1e3])[:, None, None]
     vertices_np, faces_np = corners_np.reshape(-1, 3), np.arange(3 * n_faces, dtype=np.int32)
     masks = [
         od.validation.face_self_intersecting_mask(*numpy_to_warp(vertices_np, faces_np, d)).numpy()

@@ -47,7 +47,6 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     bounds_and_search_order,
-    even_curve_order,
     is_scattered,
     offsets_buffer,
     point_runs,
@@ -55,6 +54,7 @@ from ordito._common import (
     read_scalar,
     read_values,
     require_same_device,
+    robust_curve_order,
     scan_count,
     search_order,
     search_order_and_spread,
@@ -2057,7 +2057,7 @@ def _nearest_in_runs(  # cuda only
     is [`query_nearest`][ordito.neighbors.query_nearest]'s per-row radius, or ``None``.
     """
     if point_order is None and points.size >= _RUNS_ORDER_POINTS_FROM:
-        point_order = even_curve_order(points)
+        point_order = robust_curve_order(points, even=True)
     tree = point_runs(points, point_order)
     if rows is None:
         rows = point_order if _is_same_array(queries, points) else search_order(queries)

@@ -941,8 +941,10 @@ the helper or site named before building anything similar.
   large cloud stay with the shared pass above.
 - **A space-filling order over a bounding box is no order for a cloud with outliers or a clump**: most
   points share a few cells of its 30-bit lattice, and what is built on it (runs of boxes, a warp's
-  shared neighbourhood) reads them all. `_common.even_curve_order` puts the planes at sampled
-  quantiles, at no cost (0.9-1.0x on even clouds, to 0.01x on such ones). A grid walk has the same
+  shared neighbourhood, the runs or the tree over a mesh with a stray far part) reads them all.
+  `_common.robust_curve_order` places it by sampled quantiles, at no cost (0.8-1.0x on even inputs,
+  to 0.01x on such ones): evenly over the bulk for work a warp shares, at the quantiles (`even`) for
+  runs of points; a face order takes `kernels/array.trimmed_curve_code`. A grid walk has the same
   cliff in its cells: count what a row reads and hand it over (`kernels/neighbors.CROWDED_WALK`).
   Price a search on such clouds, not on scans alone.
 - **A fold over the balls of many queries streams a warp's common box through a 64-point shared

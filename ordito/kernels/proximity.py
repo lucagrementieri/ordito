@@ -39,10 +39,9 @@ from ordito.kernels.array import (
     lattice_holds,
     lattice_position,
     lift_vec2,
-    morton_frame,
     ordered_item,
-    point_curve_code,
     popcount32,
+    trimmed_curve_code,
     walk_item,
 )
 from ordito.kernels.neighbors import (
@@ -2418,21 +2417,17 @@ WINDING_NUMBER_TILED = RegisterBlockedTable(
 def face_curve_keys(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
-    corners: wp.array[wp.float32],
+    quantiles: wp.array2d[wp.float32],
     out_keys: wp.array[wp.int32],
     out_order: wp.array[wp.int32],
 ) -> None:
-    # dim == n_faces: the Hilbert code of each face centroid over the vertices' box, and the
-    # face's own index, into the radix sort's double-width buffers. ``corners`` is
-    # ``kernel_reduce.minmax_vec3_chunked``'s ``[lower, -upper]``, read here so no readback sits
-    # between the reduction and the sort; ``kernels/array.point_curve_code`` keys every point
-    # (``_common.space_filling_order``) on the same lattice. A Hilbert run is a more compact patch
-    # than a Morton one, so the tree's nodes have shorter boundaries (fewer cap edges per query;
-    # see the measurements above).
+    # dim == n_faces: the Hilbert code of each face centroid over a lattice fitted to the bulk of
+    # the vertices (``kernels/array.trimmed_cell``), and the face's own index, into the radix sort's
+    # double-width buffers. A Hilbert run is a more compact patch than a Morton one, so the tree's
+    # nodes have shorter boundaries.
     f = wp.int32(wp.tid())
-    lower, inv_extent = morton_frame(corners)
     a, b, c = kernel_triangles.face_vertices(vertices, faces, f)
-    out_keys[f] = point_curve_code((a + b + c) / 3.0, lower, inv_extent, CURVE_HILBERT)
+    out_keys[f] = trimmed_curve_code((a + b + c) / 3.0, quantiles, CURVE_HILBERT)
     out_order[f] = f
 
 

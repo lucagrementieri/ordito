@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- Closest-point calls given no `mesh=`, `validation.face_self_intersecting_mask`, and the neighbourhood
+  sums and counts over a radius are no longer slow on the GPU when a few triangles or points lie far
+  from the rest: up to thirty times faster on such meshes and five on such clouds. Of equally near
+  faces another may be named.
 - `neighbors.query_nearest` is no longer slow on the GPU on unevenly spread clouds, such as a scan with a
   few far outliers or a dense clump: it is up to a hundred times faster on those. The distances are the
   same; among equally near points another may be named.

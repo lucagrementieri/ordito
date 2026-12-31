@@ -1601,12 +1601,14 @@ def test_signed_distance_level_set_winding_lattice_with_many_holes_is_the_sample
     sphere_irregular: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch, groups_from: int
 ) -> None:
     """
-    Ordito against ordito: many holes, their cones walked by group or flat, bit for bit.
+    Ordito against ordito: many holes, their cones walked by group or flat, face for face.
 
     Removing faces that share no vertex leaves one boundary component per face, past
     ``CONE_GROUP_SIZE`` several times over, so the grouped walk bounds some groups whole and walks
     others, and refines its bounds before a fallback; the flat walk is the reference it must
-    match, both against sampling every node.
+    match, both against sampling every node. The vertices agree to rounding: the two forms search
+    different trees, which name another of two equally near faces at times (three coordinates move,
+    by an ulp), where a wrong sign moves a vertex by about a cell, 0.18.
     """
     mesh_tm, mesh_wp = sphere_irregular
     faces_np = np.asarray(mesh_tm.faces)
@@ -1635,8 +1637,10 @@ def test_signed_distance_level_set_winding_lattice_with_many_holes_is_the_sample
         sampled_vertices_wp, sampled_faces_wp = _sampled_level_set(
             monkeypatch, vertices_wp, faces_wp, iso, shape, bounds
         )
-        assert np.array_equal(lattice_vertices_wp.numpy(), sampled_vertices_wp.numpy()), cells
         assert np.array_equal(lattice_faces_wp.numpy(), sampled_faces_wp.numpy()), cells
+        assert np.allclose(
+            lattice_vertices_wp.numpy(), sampled_vertices_wp.numpy(), rtol=0.0, atol=1e-6
+        ), cells
         compared += int(sampled_faces_wp.size > 0)
     assert compared >= 2, "the comparison has surfaces to compare"
 
