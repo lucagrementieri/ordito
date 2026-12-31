@@ -893,6 +893,10 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
   of two, sum angles as the argument of a product of `(cot, 1)`, and leave the rare cases (faces of
   no area, rims, told by a signed hash a vertex) to a second pass inside the `if` they need. The same
   hash halves an edge walk: where it is zero each edge leaves the vertex in one face.
+- **An evaluation about the point it stands at has fewer sums**: with every sample's offset taken from
+  the current position, a fitted function's third-order moments are symmetric and its own terms in the
+  position vanish (`kernels/curvature.apss_principal_curvature`, 105 sums a sample -> 75 and four
+  passes -> three; with the pairs above 0.31-0.59x, on top of one list a point).
 - **A vertex pass over its edges needs no pairing of the mesh**: every face on an edge at `v` is in
   `v`'s row, so its ids in registers find the other face (`kernels/curvature.ring_edge_partner`; with
   `carried_angle` and no face table VTK's curvatures 0.2-0.6x, normal cycles 0.36-0.73x).

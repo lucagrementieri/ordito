@@ -971,14 +971,14 @@ def mls_principal_curvature(
     pv1 = _launch.empty(n, dtype=wp.float32, device=device)
     pv2 = _launch.empty(n, dtype=wp.float32, device=device)
     neighbor_idx, _ = od.neighbors.query_nearest(points, points, min(16, n))
-    radii = _launch.empty(n, dtype=wp.float64, device=device)
+    reaches, inverse_radii = _launch.carve_typed([(wp.float32, n), (wp.float64, n)], device)
     lower = _launch.empty(n, dtype=wp.vec3, device=device)
     upper = _launch.empty(n, dtype=wp.vec3, device=device)
     _launch.launch(
         kernel_curvature.mls_sample_balls,
         dim=n,
         inputs=[points, odt.as_array2d(neighbor_idx, wp.int32), wp.float64(filter_scale)],
-        outputs=[radii, lower, upper],
+        outputs=[reaches, inverse_radii, lower, upper],
         device=device,
     )
     leaf_size = (
@@ -992,7 +992,7 @@ def mls_principal_curvature(
         if method == "apss"
         else kernel_curvature.rimls_principal_curvature,
         dim=n,
-        inputs=[points, normals, radii, bvh.id],
+        inputs=[points, normals, reaches, inverse_radii, bvh.id],
         outputs=[pd1, pd2, pv1, pv2],
         device=device,
     )

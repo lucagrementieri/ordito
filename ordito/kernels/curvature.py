@@ -29,12 +29,16 @@ from ordito.kernels.neighbors import (
 from ordito.kernels.normals import gathered_angle_weighted_normal
 from ordito.kernels.predicates import (
     add_carried_product,
+    add_carried_products,
+    add_carried_vectors,
     add_scaled_carried,
+    add_scaled_carrieds,
     angle_defect,
     any_perpendicular,
     carried,
     carried_angle,
     carried_cross,
+    carried_decay,
     carried_difference,
     carried_dot,
     carried_high,
@@ -43,9 +47,11 @@ from ordito.kernels.predicates import (
     carried_reciprocal_root,
     carried_scaled,
     carried_sum,
+    carried_vector,
     exact_product,
     power_of_two_below,
     product_sum_value,
+    product_sum_values,
     reference_tangent,
     segment_aabb,
     symmetric_eigen,
@@ -1650,11 +1656,14 @@ def ball_mean_curvature_tiled(
 # ---------------------------------------------------------------------------
 # mls_principal_curvature: the MLS surfaces of Guennebaud and Gross (APSS) and of Oztireli,
 # Guennebaud and Gross (RIMLS), as MeshLab's ``filter_mls`` (Gael Guennebaud's ``GaelMls``) forms
-# them, all in ``float64``. A point's neighbourhood is every sample whose own ball covers it (a
-# sample's ball radius is ``filter_scale`` times its spacing), weighted by
+# them, to ``float64``'s accuracy. A point's neighbourhood is every sample whose own ball covers it
+# (a sample's ball radius is ``filter_scale`` times its spacing), weighted by
 # ``(1 - d^2 / r^2)^4``; the BVH holds those balls' boxes, so one point query walks exactly the
 # candidates. A point evaluates its surface up to twenty times, moving by a small part of its reach
 # in all, so it walks once for the samples any of those places can need and evaluates off that list.
+# The sums over samples are carried (``predicates.carried_sum``), what is formed from them once a
+# point ``float64``: 0.31-0.59x of ``float64`` throughout on CUDA, 99.6 % of the curvatures or more
+# equal to its own after rounding, and par on the CPU. Blocks of 64 or 128 threads: 0.95-1.05x.
 # ---------------------------------------------------------------------------
 
 # How many steps a projection onto the MLS surface takes at most (MeshLab's default), and the step
@@ -1665,10 +1674,9 @@ def ball_mean_curvature_tiled(
 # answer is MeshLab's to ``float32`` rounding and most points stop after a few steps (15 steps
 # cost 2.5x three on a 2 562-point sphere).
 # Leaf size of the BVH over the samples' ball boxes. Leaves of one end each walk at the boxes that
-# hold the point (priced when every evaluation walked):
-# 0.81-0.88x the default leaf of 4 on CUDA (APSS and RIMLS, sphere_small to dragon), leaf 8 within
-# 2 % of it for RIMLS and leaf 2 1.2-1.4x. Values move by summation order alone, less than a
-# one-ulp move of the points moves them. The CPU keeps 4 (leaf 1 1.03-1.08x there).
+# hold the point: leaves of 2 and 4 take 1.04-1.13x of the call on CUDA (bunny to dragon). Values
+# move by summation order alone, less than a one-ulp move of the points moves them. The CPU keeps 4
+# (leaf 1 1.03-1.08x there).
 MLS_BVH_LEAF_SIZE_CUDA = 1
 MLS_BVH_LEAF_SIZE_CPU = 4
 
@@ -1677,7 +1685,8 @@ MLS_PROJECTION_TOLERANCE = wp.float64(1e-10)
 # APSS's spherical parameter: 1 fits pure spheres (MeshLab's default).
 APSS_SPHERICAL_PARAMETER = wp.float64(1.0)
 # RIMLS's normal sharpness ``sigma_n`` (MeshLab's default) and its refitting rounds.
-RIMLS_SIGMA_N = wp.float64(0.75)
+RIMLS_SIGMA_N = 0.75
+RIMLS_INVERSE_SIGMA2 = wp.float64(1.0 / RIMLS_SIGMA_N**2)
 RIMLS_MAX_REFITS = 3
 RIMLS_REFIT_THRESHOLD = wp.float64(1e-3)
 # vcg's APSS status: a sphere, a plane, or a sphere too flat to place.
@@ -1691,14 +1700,17 @@ def mls_sample_balls(
     points: wp.array[wp.vec3],
     neighbor_indices: wp.array2d[wp.int32],
     filter_scale: wp.float64,
-    out_radii: wp.array[wp.float64],
+    out_reaches: wp.array[wp.float32],
+    out_inverse_radii: wp.array[wp.float64],
     out_lower: wp.array[wp.vec3],
     out_upper: wp.array[wp.vec3],
 ) -> None:
     # Each sample's ball: ``filter_scale`` times its spacing ``2 sqrt(d_k^2 / k)``, ``d_k`` the
     # distance to the farthest of its ``k`` nearest samples (itself included), as vcg's
-    # ``computeVertexRadius`` sets it; the distance re-formed in ``float64``. The box is widened by
-    # a few ulp so the ``float32`` box test never drops a sample the ``float64`` ball test keeps.
+    # ``computeVertexRadius`` sets it; the distance re-formed in ``float64``. ``out_reaches`` is a
+    # little over that radius, for the ``float32`` tests that list candidates, and
+    # ``out_inverse_radii`` one over it, carried, for the test that decides (a ball of no radius
+    # covers nothing).
     i = wp.int32(wp.tid())
     here = wp.vec3d(points[i])
     count = wp.int32(0)
@@ -1711,8 +1723,9 @@ def mls_sample_balls(
     radius = wp.float64(0.0)
     if count > 0:
         radius = filter_scale * (wp.float64(2.0) * wp.sqrt(farthest / wp.float64(count)))
-    out_radii[i] = radius
+    out_inverse_radii[i] = carried(wp.float64(1.0) / radius)
     reach = wp.float32(radius) * wp.float32(1.0001) + wp.float32(1e-30)
+    out_reaches[i] = reach
     margin = wp.vec3(reach, reach, reach)
     out_lower[i] = points[i] - margin
     out_upper[i] = points[i] + margin
@@ -1724,52 +1737,58 @@ def mls_sample_balls(
 # walk an evaluation on CUDA (0.55-0.69x on the CPU), bit for bit the same answers. Margins of
 # 0.0625, 0.125 and 0.25 list more to test: 1.02x, 1.08x and 1.2x of this one. 32 or 64 slots: par.
 MLS_LISTED_SAMPLES = 48
-MLS_LIST_MARGIN = wp.float64(0.03125)
+MLS_LIST_MARGIN = wp.float32(0.03125)
 
 
 @wp.func
 def list_samples(
     points: wp.array[wp.vec3],
-    radii: wp.array[wp.float64],
+    reaches: wp.array[wp.float32],
     bvh_id: wp.uint64,
-    center: wp.vec3d,
-    margin: wp.float64,
+    start: wp.vec3,
+    moved: wp.vec3,
+    margin: wp.float32,
     out_samples: wp.array[wp.int32],
-) -> wp.int32:
-    # The samples whose balls come within ``margin`` of ``center``, in the walk's order, and their
-    # count: past ``MLS_LISTED_SAMPLES`` the list is cut and the evaluations walk instead.
-    probe = wp.vec3(center)
-    reach = wp.float32(margin) * wp.float32(1.01)
-    offset = wp.vec3(reach, reach, reach)
+) -> tuple[wp.int32, wp.float32]:
+    # The samples whose balls come within ``margin`` of ``start + moved``, in the walk's order,
+    # their count and their largest reach: past ``MLS_LISTED_SAMPLES`` the list is cut and the
+    # evaluations walk instead. ``float32``: ``reaches`` stand a ten-thousandth over the radii.
+    probe = start + moved
+    width = margin * wp.float32(1.01)
+    offset = wp.vec3(width, width, width)
     count = wp.int32(0)
+    largest = wp.float32(0.0)
     query = wp.bvh_query_aabb(bvh_id, probe - offset, probe + offset)
     i = wp.int32(0)
     while wp.bvh_query_next(query, i):
-        bound = radii[i] + margin
-        if wp.length_sq(center - wp.vec3d(points[i])) < bound * bound:
+        reach = reaches[i]
+        bound = reach + margin
+        if wp.length_sq((points[i] - start) - moved) < bound * bound:
             if count < MLS_LISTED_SAMPLES:
                 out_samples[count] = i
             count += 1
-    return count
+            largest = wp.max(largest, reach)
+    return count, largest
 
 
 @wp.func
 def list_samples_near(
     points: wp.array[wp.vec3],
-    radii: wp.array[wp.float64],
+    reaches: wp.array[wp.float32],
     bvh_id: wp.uint64,
-    x: wp.vec3d,
-    margin: wp.float64,
+    start: wp.vec3,
+    moved: wp.vec3,
+    margin: wp.float32,
     count: wp.int32,
-    center: wp.vec3d,
+    center: wp.vec3,
     samples: wp.array[wp.int32],
-) -> tuple[wp.int32, wp.vec3d]:
-    # The count and centre of a list that holds every sample covering ``x``: the one at hand while
-    # ``x`` is within ``margin`` of where it was listed, else a new one about ``x``. A count below
-    # zero is no list yet.
-    if count >= 0 and wp.length_sq(x - center) <= margin * margin:
+) -> tuple[wp.int32, wp.vec3]:
+    # The count and centre of a list that holds every sample covering ``start + moved``: the one at
+    # hand while that is within ``margin`` of where it was listed, else a new one about it.
+    if wp.length_sq(moved - center) <= margin * margin:
         return count, center
-    return list_samples(points, radii, bvh_id, x, margin, samples), x
+    listed, _largest = list_samples(points, reaches, bvh_id, start, moved, margin, samples)
+    return listed, moved
 
 
 @wp.func
@@ -1786,36 +1805,78 @@ def next_listed_sample(
 
 
 @wp.func
-def mls_weight(
-    x: wp.vec3d, sample: wp.vec3d, radius: wp.float64
-) -> tuple[wp.bool, wp.float64, wp.float64, wp.float64]:
-    # Whether ``sample``'s ball covers ``x``, and its weight ``(1 - d^2 s)^4`` with ``s = 1 / r^2``
-    # and the weight's first and second derivatives in ``d^2`` scaled as vcg caches them: the
-    # weight's gradient is ``(x - sample) * first`` and the ``(j, k)`` Hessian entry
-    # ``(x - sample)_j (x - sample)_k second + [j == k] first``.
-    d2 = wp.length_sq(x - sample)
-    inv = wp.float64(1.0) / radius
-    s = inv * inv
-    aux = wp.max(wp.float64(1.0) - d2 * s, wp.float64(0.0))
-    square = aux * aux
-    weight = square * square
-    first = wp.float64(-2.0) * s * (wp.float64(4.0) * aux * square)
-    second = wp.float64(4.0) * s * s * (wp.float64(12.0) * square)
-    return d2 < radius * radius, weight, first, second
+def mls_sample(
+    point: wp.vec3,
+    inverse_radius: wp.float64,
+    start: wp.vec3,
+    back: wp.vec3d,
+    unit: wp.float32,
+    inverse_unit: wp.float32,
+) -> tuple[wp.vec3d, wp.float64, wp.float64, wp.float64]:
+    # A sample seen from the position an evaluation stands at, all carried: its offset from there
+    # and that offset's squared length ``d^2``, ``s = 1 / r^2``, and the root ``1 - d^2 s`` of its
+    # weight, positive where its ball covers the position. ``back`` is the way from the position to
+    # ``start``. The weight is the root to the fourth, its gradient in the position
+    # ``offset * 8 s root^3`` and its Hessian
+    # ``offset offset^T 48 s^2 root^2 - I 8 s root^3``.
+    offset = wp.vec3d(
+        carried_sum(carried_scaled(carried_difference(point[0], start[0]), inverse_unit), back[0]),
+        carried_sum(carried_scaled(carried_difference(point[1], start[1]), inverse_unit), back[1]),
+        carried_sum(carried_scaled(carried_difference(point[2], start[2]), inverse_unit), back[2]),
+    )
+    square = carried_dot(offset, offset)
+    inverse = carried_scaled(inverse_radius, unit)
+    s = carried_product(inverse, inverse)
+    root = carried_sum(
+        carried(wp.float64(1.0)), carried_scaled(carried_product(square, s), wp.float32(-1.0))
+    )
+    return offset, square, s, root
+
+
+@wp.func
+def offset_along(offset: wp.vec3d, normal: wp.vec3) -> wp.float64:
+    # ``offset . normal``, carried.
+    total = add_scaled_carried(wp.float64(0.0), offset[0], normal[0])
+    total = add_scaled_carried(total, offset[1], normal[1])
+    return carried_sum(add_scaled_carried(total, offset[2], normal[2]), wp.float64(0.0))
+
+
+@wp.func
+def scaled_products(offset: wp.vec3d, factor: wp.float64) -> tuple[wp.vec3d, wp.vec3d]:
+    # ``factor offset offset^T``, carried: its diagonal and the entries ``symmetric_matrix`` names.
+    x = carried_product(factor, offset[0])
+    y = carried_product(factor, offset[1])
+    z = carried_product(factor, offset[2])
+    return (
+        wp.vec3d(
+            carried_product(x, offset[0]),
+            carried_product(y, offset[1]),
+            carried_product(z, offset[2]),
+        ),
+        wp.vec3d(
+            carried_product(y, offset[2]),
+            carried_product(z, offset[0]),
+            carried_product(x, offset[1]),
+        ),
+    )
 
 
 @wp.func
 def apss_moments(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
-    radii: wp.array[wp.float64],
+    inverse_radii: wp.array[wp.float64],
     bvh_id: wp.uint64,
     samples: wp.array[wp.int32],
     count: wp.int32,
-    x: wp.vec3d,
+    start: wp.vec3,
+    position: wp.vec3d,
+    unit: wp.float32,
+    inverse_unit: wp.float32,
 ) -> tuple[wp.int32, wp.int32, wp.vec3d, wp.vec3d, wp.float64, wp.float64, wp.float64]:
-    # The weighted moments APSS fits at ``x``: how many samples' balls cover it (and one of them),
-    # ``sum w p``, ``sum w n``, ``sum w n . p``, ``sum w p . p`` and ``sum w``.
+    # The weighted moments APSS fits at ``position``, about it: how many samples' balls cover it
+    # (and one of them), ``sum w p``, ``sum w n``, ``sum w n . p``, ``sum w p . p`` and ``sum w``.
+    # Lengths are in ``unit``s and ``position`` is relative to ``start``.
     covered = wp.int32(0)
     first = wp.int32(-1)
     sum_p = wp.vec3d()
@@ -1823,34 +1884,51 @@ def apss_moments(
     sum_pn = wp.float64(0.0)
     sum_pp = wp.float64(0.0)
     sum_w = wp.float64(0.0)
-    probe = wp.vec3(x)
+    back = carried_vector(-position)
+    probe = start + wp.vec3(position) * unit
     query = wp.bvh_query_aabb(bvh_id, probe, probe)
     i = wp.int32(0)
     slot = wp.int32(0)
     while next_listed_sample(samples, count, slot, i) or (
         count > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, i)
     ):
-        p = wp.vec3d(points[i])
-        inside, w, _first, _second = mls_weight(x, p, radii[i])
-        if inside:
-            n = wp.vec3d(normals[i])
+        p, square, _s, root = mls_sample(
+            points[i], inverse_radii[i], start, back, unit, inverse_unit
+        )
+        if carried_high(root) > wp.float32(0.0):
+            n = normals[i]
+            w = carried_product(root, root)
+            w = carried_product(w, w)
             covered += 1
             first = i
-            sum_p += p * w
-            sum_n += n * w
-            sum_pn += w * wp.dot(n, p)
-            sum_pp += w * wp.dot(p, p)
-            sum_w += w
-    return covered, first, sum_p, sum_n, sum_pn, sum_pp, sum_w
+            sum_p = add_carried_products(sum_p, p, w)
+            sum_n = add_scaled_carrieds(sum_n, w, n)
+            sum_pn = add_carried_product(sum_pn, w, offset_along(p, n))
+            sum_pp = add_carried_product(sum_pp, w, square)
+            sum_w = add_scaled_carried(sum_w, w, wp.float32(1.0))
+    return (
+        covered,
+        first,
+        product_sum_values(sum_p),
+        product_sum_values(sum_n),
+        product_sum_value(sum_pn),
+        product_sum_value(sum_pp),
+        product_sum_value(sum_w),
+    )
 
 
 @wp.func
 def apss_sphere(
-    sum_p: wp.vec3d, sum_n: wp.vec3d, sum_pn: wp.float64, sum_pp: wp.float64, sum_w: wp.float64
+    sum_p: wp.vec3d,
+    sum_n: wp.vec3d,
+    sum_pn: wp.float64,
+    sum_pp: wp.float64,
+    sum_w: wp.float64,
+    flat: wp.float64,
 ) -> tuple[wp.vec3d, wp.float64, wp.float64, wp.int32, wp.vec3d, wp.float64]:
     # vcg's ``APSS::fit`` from two or more samples' moments: the algebraic sphere
     # ``u0 + u13 . x + u4 |x|^2`` and its status, normalized as vcg normalizes a plane or a sphere
-    # too flat to place, and the centre and radius of a placed one.
+    # too flat to place (``u4`` within ``flat``), and the centre and radius of a placed one.
     inv = wp.float64(1.0) / sum_w
     quad = (
         APSS_SPHERICAL_PARAMETER
@@ -1863,7 +1941,7 @@ def apss_sphere(
     status = APSS_UNDETERMINED
     center = wp.vec3d()
     radius = wp.float64(0.0)
-    if wp.abs(quad) > wp.float64(1e-7):
+    if wp.abs(quad) > flat:
         status = APSS_SPHERE
         b = wp.float64(1.0) / quad
         center = linear * (wp.float64(-0.5) * b)
@@ -1882,81 +1960,52 @@ def apss_sphere(
 
 
 @wp.func
-def apss_project(
-    points: wp.array[wp.vec3],
-    normals: wp.array[wp.vec3],
-    radii: wp.array[wp.float64],
-    bvh_id: wp.uint64,
+def apss_step(
     x: wp.vec3d,
-    tolerance: wp.float64,
-    margin: wp.float64,
-    samples: wp.array[wp.int32],
-) -> tuple[wp.vec3d, wp.int32, wp.vec3d]:
-    # vcg's ``APSS::project``: refit at the moving point and move ``x`` (the start, every round)
-    # onto that sphere or plane, or by three Newton steps onto an undetermined one, until a round
-    # moves the point by at most ``tolerance``. A point no sample covers stays where it is. Returns
-    # the point with the count and centre of the list left in ``samples``.
-    position = x
-    listed = wp.int32(-1)
-    center_listed = x
-    for _ in range(MLS_PROJECTION_ITERATIONS):
-        listed, center_listed = list_samples_near(
-            points, radii, bvh_id, position, margin, listed, center_listed, samples
-        )
-        count, first, sum_p, sum_n, sum_pn, sum_pp, sum_w = apss_moments(
-            points, normals, radii, bvh_id, samples, listed, position
-        )
-        if count == 0:
-            position = x
-            break
-        previous = position
-        if count == 1:
-            n = wp.vec3d(normals[first])
-            position = x - n * (wp.dot(x, n) - wp.dot(wp.vec3d(points[first]), n))
-        else:
-            linear, constant, quad, status, center, radius = apss_sphere(
-                sum_p, sum_n, sum_pn, sum_pp, sum_w
-            )
-            if status == APSS_SPHERE:
-                position = center + wp.normalize(x - center) * radius
-            elif status == APSS_PLANE:
-                position = x - linear * (wp.dot(x, linear) + constant)
-            else:
-                direction = linear + x * (wp.float64(2.0) * quad)
-                inverse_length = wp.float64(1.0) / wp.length(direction)
-                direction = direction * inverse_length
-                value = constant + wp.dot(linear, x) + quad * wp.dot(x, x)
-                step = x + direction * (-value * wp.min(inverse_length, wp.float64(1.0)))
-                for _newton in range(2):
-                    inverse_length = wp.float64(1.0) / wp.length(
-                        linear + step * (wp.float64(2.0) * quad)
-                    )
-                    value = constant + wp.dot(linear, step) + quad * wp.dot(step, step)
-                    step = step + direction * (-value * wp.min(inverse_length, wp.float64(1.0)))
-                position = step
-        if wp.length_sq(previous - position) <= tolerance * tolerance:
-            break
-    return position, listed, center_listed
+    linear: wp.vec3d,
+    constant: wp.float64,
+    quad: wp.float64,
+    status: wp.int32,
+    center: wp.vec3d,
+    radius: wp.float64,
+) -> wp.vec3d:
+    # ``x`` moved onto a fitted sphere or plane, or by three Newton steps onto a sphere too flat to
+    # place.
+    if status == APSS_SPHERE:
+        return center + wp.normalize(x - center) * radius
+    if status == APSS_PLANE:
+        return x - linear * (wp.dot(x, linear) + constant)
+    direction = linear + x * (wp.float64(2.0) * quad)
+    inverse_length = wp.float64(1.0) / wp.length(direction)
+    direction = direction * inverse_length
+    value = constant + wp.dot(linear, x) + quad * wp.dot(x, x)
+    step = x + direction * (-value * wp.min(inverse_length, wp.float64(1.0)))
+    for _newton in range(2):
+        inverse_length = wp.float64(1.0) / wp.length(linear + step * (wp.float64(2.0) * quad))
+        value = constant + wp.dot(linear, step) + quad * wp.dot(step, step)
+        step = step + direction * (-value * wp.min(inverse_length, wp.float64(1.0)))
+    return step
 
 
 @wp.func
 def implicit_principal_curvatures(
-    gradient: wp.vec3d, hessian: wp.mat33d
+    gradient: wp.vec3d, hessian: wp.mat33d, inverse_unit: wp.float32
 ) -> tuple[wp.vec3, wp.vec3, wp.float32, wp.float32]:
     # The principal pair of the level set through a point of an implicit function, from its
-    # gradient and Hessian there: the shape operator is the Hessian projected on the tangent plane
-    # over the gradient's length, a symmetric 2x2 in any tangent frame, and its eigenpairs are the
-    # curvatures (positive where the level set bends away from the gradient) and their directions.
-    # vcg's ``implicits::WeingartenMap`` forms the same operator as ``(I - n n^T) H / |g|``; its
-    # trace and determinant give the same pair, which it orders by magnitude.
-    length = wp.length(gradient)
-    normal = gradient / length
+    # gradient and symmetric Hessian there: the shape operator is the Hessian projected on the
+    # tangent plane over the gradient's length, a symmetric 2x2 in any tangent frame, and its
+    # eigenpairs are the curvatures (positive where the level set bends away from the gradient) and
+    # their directions. vcg's ``implicits::WeingartenMap`` forms the same operator as
+    # ``(I - n n^T) H / |g|``; its trace and determinant give the same pair, which it orders by
+    # magnitude. ``inverse_unit`` is one over the length the derivatives are taken in.
+    inverse_length = wp.float64(1.0) / wp.length(gradient)
+    normal = gradient * inverse_length
     t1 = any_perpendicular(normal)
     t2 = wp.cross(normal, t1)
-    symmetric = (hessian + wp.transpose(hessian)) * wp.float64(0.5)
-    m00 = wp.dot(t1, symmetric * t1) / length
-    m01 = wp.dot(t1, symmetric * t2) / length
-    m11 = wp.dot(t2, symmetric * t2) / length
+    bent1 = hessian * t1
+    m00 = wp.dot(t1, bent1) * inverse_length
+    m01 = wp.dot(t2, bent1) * inverse_length
+    m11 = wp.dot(t2, hessian * t2) * inverse_length
     half_trace = (m00 + m11) * wp.float64(0.5)
     half_diff = (m00 - m11) * wp.float64(0.5)
     spread = wp.sqrt(half_diff * half_diff + m01 * m01)
@@ -1966,232 +2015,351 @@ def implicit_principal_curvatures(
     )
     pd1 = wp.normalize(t1 * wp.float64(first[0]) + t2 * wp.float64(first[1]))
     pd2 = wp.cross(normal, pd1)
-    return wp.vec3(pd1), wp.vec3(pd2), wp.float32(larger), wp.float32(half_trace - spread)
+    return (
+        wp.vec3(pd1),
+        wp.vec3(pd2),
+        wp.float32(larger) * inverse_unit,
+        wp.float32(half_trace - spread) * inverse_unit,
+    )
+
+
+@wp.func
+def symmetric_matrix(diagonal: wp.vec3d, off: wp.vec3d) -> wp.mat33d:
+    # The symmetric matrix of a diagonal and the entries ``(1, 2)``, ``(2, 0)`` and ``(0, 1)``.
+    return wp.mat33d(
+        diagonal[0], off[2], off[1], off[2], diagonal[1], off[0], off[1], off[0], diagonal[2]
+    )
 
 
 @wp.kernel(enable_backward=False)
 def apss_principal_curvature(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
-    radii: wp.array[wp.float64],
+    reaches: wp.array[wp.float32],
+    inverse_radii: wp.array[wp.float64],
     bvh_id: wp.uint64,
     out_pd1: wp.array[wp.vec3],
     out_pd2: wp.array[wp.vec3],
     out_pv1: wp.array[wp.float32],
     out_pv2: wp.array[wp.float32],
 ) -> None:
-    # ``mls_principal_curvature(method="apss")``: project the point onto the APSS surface, refit
-    # there, and take vcg's ``mlsGradient`` and ``mlsHessian`` -- the derivatives of the fitted
-    # sphere's value at the point with the fit's own dependence on the point carried through every
-    # moment -- to ``implicit_principal_curvatures``. The gradient walk gathers each moment's three
-    # partial derivatives, and each of three Hessian walks the second derivatives of one row.
+    # ``mls_principal_curvature(method="apss")``: project the point onto the APSS surface as vcg's
+    # ``APSS::project`` does, refit there, and take the fitted sphere's value's gradient and
+    # Hessian, the fit's own dependence on the point carried through every moment (vcg's
+    # ``mlsGradient`` and ``mlsHessian``), to ``implicit_principal_curvatures``.
+    #
+    # Everything is taken about the position the point has moved to, where the sphere's own terms in
+    # the position vanish, and in a power of two near the samples' reach.
     i = wp.int32(wp.tid())
-    start = wp.vec3d(points[i])
+    start = points[i]
     samples = wp.zeros(shape=MLS_LISTED_SAMPLES, dtype=wp.int32)
-    margin = MLS_LIST_MARGIN * radii[i]
-    x, listed, center_listed = apss_project(
-        points, normals, radii, bvh_id, start, MLS_PROJECTION_TOLERANCE * radii[i], margin, samples
+    margin = MLS_LIST_MARGIN * reaches[i]
+    listed, largest = list_samples(points, reaches, bvh_id, start, wp.vec3(), margin, samples)
+    listed_at = wp.vec3()
+    unit = power_of_two_below(wp.max(largest, reaches[i]))
+    inverse_unit = wp.float32(1.0) / unit
+    flat = wp.float64(1e-7) * wp.float64(unit)
+    tolerance = MLS_PROJECTION_TOLERANCE * wp.float64(reaches[i] * inverse_unit)
+
+    # Refit at the moving position and move ``start``, every round, onto that sphere or plane, until
+    # a round moves the position by at most the tolerance. A point no sample covers stays.
+    position = wp.vec3d()
+    for _ in range(MLS_PROJECTION_ITERATIONS):
+        listed, listed_at = list_samples_near(
+            points,
+            reaches,
+            bvh_id,
+            start,
+            wp.vec3(position) * unit,
+            margin,
+            listed,
+            listed_at,
+            samples,
+        )
+        count, one, sum_p, sum_n, sum_pn, sum_pp, sum_w = apss_moments(
+            points,
+            normals,
+            inverse_radii,
+            bvh_id,
+            samples,
+            listed,
+            start,
+            position,
+            unit,
+            inverse_unit,
+        )
+        if count == 0:
+            position = wp.vec3d()
+            break
+        step = wp.vec3d()
+        if count == 1:
+            axis = wp.vec3d(normals[one])
+            across = (wp.vec3d(start) - wp.vec3d(points[one])) * wp.float64(inverse_unit)
+            step = -position - axis * wp.dot(across, axis)
+        else:
+            linear, constant, quad, status, center, radius = apss_sphere(
+                sum_p, sum_n, sum_pn, sum_pp, sum_w, flat
+            )
+            step = apss_step(-position, linear, constant, quad, status, center, radius)
+        position = position + step
+        if wp.length_sq(step) <= tolerance * tolerance:
+            break
+    listed, listed_at = list_samples_near(
+        points, reaches, bvh_id, start, wp.vec3(position) * unit, margin, listed, listed_at, samples
     )
-    listed, center_listed = list_samples_near(
-        points, radii, bvh_id, x, margin, listed, center_listed, samples
-    )
-    count, _first, sum_p, sum_n, sum_pn, sum_pp, sum_w = apss_moments(
-        points, normals, radii, bvh_id, samples, listed, x
+    count, _one, sum_p, sum_n, sum_pn, sum_pp, sum_w = apss_moments(
+        points, normals, inverse_radii, bvh_id, samples, listed, start, position, unit, inverse_unit
     )
     if count < 2:
         write_no_principal_curvature(i, out_pd1, out_pd2, out_pv1, out_pv2)
         return
     linear, constant, quad, _status, _center, _radius = apss_sphere(
-        sum_p, sum_n, sum_pn, sum_pp, sum_w
+        sum_p, sum_n, sum_pn, sum_pp, sum_w, flat
     )
-    inv = wp.float64(1.0) / sum_w
-    nume = sum_pn - inv * wp.dot(sum_p, sum_n)
-    deno = sum_pp - inv * wp.dot(sum_p, sum_p)
 
-    # First derivatives of the moments, one row (or entry) per axis ``k``.
-    d_p = wp.mat33d()
-    d_n = wp.mat33d()
+    # The moments' first derivatives, ``g = 8 s root^3`` the weight's slope: ``sum g p``,
+    # ``sum g p p^T`` (its diagonal, and the entries ``symmetric_matrix`` names), ``sum g p_k n``,
+    # ``sum g (n . p) p`` and ``sum g |p|^2 p``. The second derivatives' part on the diagonal takes
+    # ``sum g``, ``sum g n`` and ``sum g n . p`` besides.
     d_w = wp.vec3d()
+    d_p_diagonal = wp.vec3d()
+    d_p_off = wp.vec3d()
+    d_n0 = wp.vec3d()
+    d_n1 = wp.vec3d()
+    d_n2 = wp.vec3d()
     d_pn = wp.vec3d()
     d_pp = wp.vec3d()
-    probe = wp.vec3(x)
+    slope_w = wp.float64(0.0)
+    slope_n = wp.vec3d()
+    slope_pn = wp.float64(0.0)
+    back = carried_vector(-position)
+    probe = start + wp.vec3(position) * unit
     query = wp.bvh_query_aabb(bvh_id, probe, probe)
     j = wp.int32(0)
     slot = wp.int32(0)
     while next_listed_sample(samples, listed, slot, j) or (
         listed > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, j)
     ):
-        p = wp.vec3d(points[j])
-        inside, _weight, first, _second = mls_weight(x, p, radii[j])
-        if inside:
-            n = wp.vec3d(normals[j])
-            dw = (x - p) * first
-            d_w += dw
-            d_p += wp.outer(dw, p)
-            d_n += wp.outer(dw, n)
-            d_pn += dw * wp.dot(n, p)
-            d_pp += dw * wp.dot(p, p)
+        p, square, s, root = mls_sample(
+            points[j], inverse_radii[j], start, back, unit, inverse_unit
+        )
+        if carried_high(root) > wp.float32(0.0):
+            n = normals[j]
+            g = carried_scaled(
+                carried_product(s, carried_product(root, carried_product(root, root))),
+                wp.float32(8.0),
+            )
+            along = offset_along(p, n)
+            gp = wp.vec3d(
+                carried_product(g, p[0]), carried_product(g, p[1]), carried_product(g, p[2])
+            )
+            d_w = add_carried_vectors(d_w, gp)
+            d_p_diagonal = wp.vec3d(
+                add_carried_product(d_p_diagonal[0], gp[0], p[0]),
+                add_carried_product(d_p_diagonal[1], gp[1], p[1]),
+                add_carried_product(d_p_diagonal[2], gp[2], p[2]),
+            )
+            d_p_off = wp.vec3d(
+                add_carried_product(d_p_off[0], gp[1], p[2]),
+                add_carried_product(d_p_off[1], gp[2], p[0]),
+                add_carried_product(d_p_off[2], gp[0], p[1]),
+            )
+            d_n0 = add_scaled_carrieds(d_n0, gp[0], n)
+            d_n1 = add_scaled_carrieds(d_n1, gp[1], n)
+            d_n2 = add_scaled_carrieds(d_n2, gp[2], n)
+            d_pn = add_carried_products(d_pn, gp, along)
+            d_pp = add_carried_products(d_pp, gp, square)
+            slope_w = add_scaled_carried(slope_w, g, wp.float32(1.0))
+            slope_n = add_scaled_carrieds(slope_n, g, n)
+            slope_pn = add_carried_product(slope_pn, g, along)
+    d_w = product_sum_values(d_w)
+    d_p = symmetric_matrix(product_sum_values(d_p_diagonal), product_sum_values(d_p_off))
+    d_n = wp.matrix_from_rows(
+        product_sum_values(d_n0), product_sum_values(d_n1), product_sum_values(d_n2)
+    )
+    d_pn = product_sum_values(d_pn)
+    d_pp = product_sum_values(d_pp)
+    slope_w = product_sum_value(slope_w)
+    slope_n = product_sum_values(slope_n)
+    slope_pn = product_sum_value(slope_pn)
+    slope_pp = d_p[0, 0] + d_p[1, 1] + d_p[2, 2]
 
-    # The fit's first derivatives and the gradient, as ``APSS::mlsGradient`` forms them.
-    d_nume = wp.vec3d()
-    d_deno = wp.vec3d()
-    d_quad = wp.vec3d()
-    d_linear = wp.mat33d()
-    d_constant = wp.vec3d()
-    gradient = wp.vec3d()
-    for k in range(3):
-        dp = wp.vec3d(d_p[k, 0], d_p[k, 1], d_p[k, 2])
-        dn = wp.vec3d(d_n[k, 0], d_n[k, 1], d_n[k, 2])
-        nk = d_pn[k] - inv * inv * (
-            sum_w * (wp.dot(dp, sum_n) + wp.dot(sum_p, dn)) - d_w[k] * wp.dot(sum_p, sum_n)
-        )
-        dk = d_pp[k] - inv * inv * (
-            wp.float64(2.0) * sum_w * wp.dot(dp, sum_p) - d_w[k] * wp.dot(sum_p, sum_p)
-        )
-        qk = APSS_SPHERICAL_PARAMETER * wp.float64(0.5) * (deno * nk - dk * nume) / (deno * deno)
-        lk = ((dn - (dp * quad + sum_p * qk) * wp.float64(2.0)) - linear * d_w[k]) * inv
-        ck = -inv * (
-            wp.dot(lk, sum_p)
-            + qk * sum_pp
-            + wp.dot(linear, dp)
-            + quad * d_pp[k]
-            + d_w[k] * constant
-        )
-        d_nume[k] = nk
-        d_deno[k] = dk
-        d_quad[k] = qk
-        d_constant[k] = ck
-        for c in range(3):
-            d_linear[k, c] = lk[c]
-        gradient[k] = (
-            ck + wp.dot(lk, x) + qk * wp.dot(x, x) + linear[k] + wp.float64(2.0) * x[k] * quad
-        )
-    if wp.length(gradient) <= wp.float64(1e-8):
+    # The fit's first derivatives, off ``W q = half a / W b``, ``W u13 = sum w n - 2 q sum w p`` and
+    # ``W u0 = -(u13 . sum w p + q sum w |p|^2)`` with ``a = W sum w n . p - sum w p . sum w n`` and
+    # ``b = W sum w |p|^2 - |sum w p|^2``. As in vcg, ``q``'s derivatives are the raw quotient's and
+    # the rest take the normalized sphere's coefficients.
+    half = APSS_SPHERICAL_PARAMETER * wp.float64(0.5)
+    inv = wp.float64(1.0) / sum_w
+    inverse_b = wp.float64(1.0) / (sum_w * sum_pp - wp.dot(sum_p, sum_p))
+    raw = half * (sum_w * sum_pn - wp.dot(sum_p, sum_n)) * inverse_b
+    two = wp.float64(2.0)
+    b_1 = d_w * sum_pp + d_pp * sum_w - (d_p * sum_p) * two
+    q_1 = ((d_w * sum_pn + d_pn * sum_w - d_p * sum_n - d_n * sum_p) * half - b_1 * raw) * inverse_b
+    linear_1 = (d_n - (wp.outer(q_1, sum_p) + d_p * quad) * two - wp.outer(d_w, linear)) * inv
+    constant_1 = (linear_1 * sum_p + d_p * linear + q_1 * sum_pp + d_pp * quad + d_w * constant) * (
+        -inv
+    )
+    gradient = constant_1 + linear
+    if wp.length_sq(gradient) <= wp.float64(1e-16):
         write_no_principal_curvature(i, out_pd1, out_pd2, out_pv1, out_pv2)
         return
 
-    # Second derivatives, one row ``r`` of the Hessian a walk, as ``APSS::mlsHessian`` forms them
-    # (its ``j``; ``k`` the column).
-    hessian = wp.mat33d()
-    deno2 = deno * deno
-    inv4 = inv * inv * inv * inv
-    for r in range(3):
-        d2_p = wp.mat33d()
-        d2_n = wp.mat33d()
-        d2_w = wp.vec3d()
-        d2_pn = wp.vec3d()
-        d2_pp = wp.vec3d()
-        query = wp.bvh_query_aabb(bvh_id, probe, probe)
-        slot = wp.int32(0)
-        while next_listed_sample(samples, listed, slot, j) or (
-            listed > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, j)
-        ):
-            p = wp.vec3d(points[j])
-            inside, _weight, first, second = mls_weight(x, p, radii[j])
-            if inside:
-                n = wp.vec3d(normals[j])
-                d2w = (x - p) * ((x[r] - p[r]) * second)
-                d2w[r] = d2w[r] + first
-                d2_w += d2w
-                d2_p += wp.outer(d2w, p)
-                d2_n += wp.outer(d2w, n)
-                d2_pn += d2w * wp.dot(n, p)
-                d2_pp += d2w * wp.dot(p, p)
-        dp_r = wp.vec3d(d_p[r, 0], d_p[r, 1], d_p[r, 2])
-        dn_r = wp.vec3d(d_n[r, 0], d_n[r, 1], d_n[r, 2])
-        dl_r = wp.vec3d(d_linear[r, 0], d_linear[r, 1], d_linear[r, 2])
-        for k in range(3):
-            dp = wp.vec3d(d_p[k, 0], d_p[k, 1], d_p[k, 2])
-            dn = wp.vec3d(d_n[k, 0], d_n[k, 1], d_n[k, 2])
-            dl = wp.vec3d(d_linear[k, 0], d_linear[k, 1], d_linear[k, 2])
-            d2p = wp.vec3d(d2_p[k, 0], d2_p[k, 1], d2_p[k, 2])
-            d2n = wp.vec3d(d2_n[k, 0], d2_n[k, 1], d2_n[k, 2])
-            d2_nume = d2_pn[k] - inv4 * (
-                wp.float64(-2.0)
-                * sum_w
-                * d_w[r]
-                * (sum_w * (wp.dot(dp, sum_n) + wp.dot(sum_p, dn)) - d_w[k] * wp.dot(sum_p, sum_n))
-                + sum_w
-                * sum_w
-                * (
-                    d_w[r] * (wp.dot(dp, sum_n) + wp.dot(sum_p, dn))
-                    + sum_w
-                    * (
-                        wp.dot(d2p, sum_n)
-                        + wp.dot(sum_p, d2n)
-                        + wp.dot(dp_r, dn)
-                        + wp.dot(dp, dn_r)
-                    )
-                    - d2_w[k] * wp.dot(sum_p, sum_n)
-                    - d_w[k] * (wp.dot(dp_r, sum_n) + wp.dot(sum_p, dn_r))
-                )
-            )
-            d2_deno = d2_pp[k] - inv4 * (
-                wp.float64(-2.0)
-                * sum_w
-                * d_w[r]
-                * (wp.float64(2.0) * sum_w * wp.dot(dp, sum_p) - d_w[k] * wp.dot(sum_p, sum_p))
-                + sum_w
-                * sum_w
-                * (
-                    wp.float64(2.0) * d_w[r] * wp.dot(dp, sum_p)
-                    + wp.float64(2.0) * sum_w * (wp.dot(dp_r, dp) + wp.dot(d2p, sum_p))
-                    - d2_w[k] * wp.dot(sum_p, sum_p)
-                    - d_w[k] * (wp.float64(2.0) * wp.dot(dp_r, sum_p))
-                )
-            )
-            d2_quad = (
-                APSS_SPHERICAL_PARAMETER
-                * wp.float64(0.5)
-                * (
-                    deno2
-                    * (
-                        d2_nume * deno
-                        + d_deno[r] * d_nume[k]
-                        - d2_deno * nume
-                        - d_deno[k] * d_nume[r]
-                    )
-                    - wp.float64(2.0) * deno * d_deno[r] * (deno * d_nume[k] - d_deno[k] * nume)
-                )
-                / (deno2 * deno2)
-            )
-            d2_linear = (
-                -dl * d_w[r]
-                + (
-                    d2n
-                    - (dp * d_quad[r] + d2p * quad + sum_p * d2_quad + dp_r * d_quad[k])
-                    * wp.float64(2.0)
-                )
-                - linear * d2_w[k]
-                - dl_r * d_w[k]
-            ) * inv
-            d2_constant = (
-                -d_constant[k] * d_w[r]
-                - (
-                    wp.dot(dl, dp_r)
-                    + wp.dot(d2_linear, sum_p)
-                    + d2_quad * sum_pp
-                    + d_quad[k] * d_pp[r]
-                    + wp.dot(linear, d2p)
-                    + wp.dot(dl_r, dp)
-                    + d_pp[k] * d_quad[r]
-                    + d2_pp[k] * quad
-                    + d2_w[k] * constant
-                    + d_w[k] * d_constant[r]
-                )
-            ) * inv
-            diagonal = wp.where(r == k, wp.float64(2.0) * quad, wp.float64(0.0))
-            hessian[r, k] = (
-                dl[r]
-                + wp.float64(2.0) * d_quad[k] * x[r]
-                + d2_constant
-                + wp.dot(d2_linear, x)
-                + d2_quad * wp.dot(x, x)
-                + dl_r[k]
-                + diagonal
-                + wp.float64(2.0) * x[k] * d_quad[r]
-            )
-    pd1, pd2, pv1, pv2 = implicit_principal_curvatures(gradient, hessian)
+    # The moments' second derivatives, ``h = 48 s^2 root^2`` the weight's bend: ``sum h p p^T``, it
+    # with ``n . p`` and with ``|p|^2``, ``sum h p_k^2 p`` and ``sum h p_0 p_1 p_2`` (every entry of
+    # ``sum h p p p``), and in a pass of its own ``sum h (p p^T)_m n``.
+    w_diagonal = wp.vec3d()
+    w_off = wp.vec3d()
+    pn_diagonal = wp.vec3d()
+    pn_off = wp.vec3d()
+    pp_diagonal = wp.vec3d()
+    pp_off = wp.vec3d()
+    p_0 = wp.vec3d()
+    p_1 = wp.vec3d()
+    p_2 = wp.vec3d()
+    p_012 = wp.float64(0.0)
+    query = wp.bvh_query_aabb(bvh_id, probe, probe)
+    slot = wp.int32(0)
+    while next_listed_sample(samples, listed, slot, j) or (
+        listed > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, j)
+    ):
+        p, square, s, root = mls_sample(
+            points[j], inverse_radii[j], start, back, unit, inverse_unit
+        )
+        if carried_high(root) > wp.float32(0.0):
+            bent = carried_product(s, root)
+            h = carried_product(carried(wp.float64(48.0)), carried_product(bent, bent))
+            along = offset_along(p, normals[j])
+            diagonal, off = scaled_products(p, h)
+            w_diagonal = add_carried_vectors(w_diagonal, diagonal)
+            w_off = add_carried_vectors(w_off, off)
+            pn_diagonal = add_carried_products(pn_diagonal, diagonal, along)
+            pn_off = add_carried_products(pn_off, off, along)
+            pp_diagonal = add_carried_products(pp_diagonal, diagonal, square)
+            pp_off = add_carried_products(pp_off, off, square)
+            p_0 = add_carried_products(p_0, p, diagonal[0])
+            p_1 = add_carried_products(p_1, p, diagonal[1])
+            p_2 = add_carried_products(p_2, p, diagonal[2])
+            p_012 = add_carried_product(p_012, off[0], p[0])
+    w_diagonal = product_sum_values(w_diagonal)
+    w_off = product_sum_values(w_off)
+    pn_diagonal = product_sum_values(pn_diagonal)
+    pn_off = product_sum_values(pn_off)
+    pp_diagonal = product_sum_values(pp_diagonal)
+    pp_off = product_sum_values(pp_off)
+    p_0 = product_sum_values(p_0)
+    p_1 = product_sum_values(p_1)
+    p_2 = product_sum_values(p_2)
+    p_012 = product_sum_value(p_012)
+
+    n_00 = wp.vec3d()
+    n_11 = wp.vec3d()
+    n_22 = wp.vec3d()
+    n_12 = wp.vec3d()
+    n_20 = wp.vec3d()
+    n_01 = wp.vec3d()
+    query = wp.bvh_query_aabb(bvh_id, probe, probe)
+    slot = wp.int32(0)
+    while next_listed_sample(samples, listed, slot, j) or (
+        listed > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, j)
+    ):
+        p, _square, s, root = mls_sample(
+            points[j], inverse_radii[j], start, back, unit, inverse_unit
+        )
+        if carried_high(root) > wp.float32(0.0):
+            n = normals[j]
+            bent = carried_product(s, root)
+            h = carried_product(carried(wp.float64(48.0)), carried_product(bent, bent))
+            diagonal, off = scaled_products(p, h)
+            n_00 = add_scaled_carrieds(n_00, diagonal[0], n)
+            n_11 = add_scaled_carrieds(n_11, diagonal[1], n)
+            n_22 = add_scaled_carrieds(n_22, diagonal[2], n)
+            n_12 = add_scaled_carrieds(n_12, off[0], n)
+            n_20 = add_scaled_carrieds(n_20, off[1], n)
+            n_01 = add_scaled_carrieds(n_01, off[2], n)
+
+    # The Hessian, an entry ``(r, k)`` at a time: the same three products differentiated once more.
+    hessian_diagonal = wp.vec3d()
+    hessian_off = wp.vec3d()
+    for entry in range(6):
+        c = wp.int32(entry) % 3
+        r = c
+        k = c
+        w_rk = w_diagonal[c] - slope_w
+        pn_rk = pn_diagonal[c] - slope_pn
+        pp_rk = pp_diagonal[c] - slope_pp
+        p_rk = p_0
+        n_rk = n_00
+        if entry == 1:
+            p_rk = p_1
+            n_rk = n_11
+        if entry == 2:
+            p_rk = p_2
+            n_rk = n_22
+        p_rk = p_rk - d_w
+        n_rk = product_sum_values(n_rk) - slope_n
+        if entry >= 3:
+            r = (c + 1) % 3
+            k = (c + 2) % 3
+            w_rk = w_off[c]
+            pn_rk = pn_off[c]
+            pp_rk = pp_off[c]
+            p_rk = wp.vec3d(p_012, p_1[2], p_2[1])
+            n_rk = n_12
+            if entry == 4:
+                p_rk = wp.vec3d(p_0[2], p_012, p_2[0])
+                n_rk = n_20
+            if entry == 5:
+                p_rk = wp.vec3d(p_0[1], p_1[0], p_012)
+                n_rk = n_01
+            n_rk = product_sum_values(n_rk)
+        p_r = d_p[r]
+        p_k = d_p[k]
+        a_2 = (
+            w_rk * sum_pn
+            + d_w[r] * d_pn[k]
+            + d_w[k] * d_pn[r]
+            + sum_w * pn_rk
+            - wp.dot(p_rk, sum_n)
+            - wp.dot(p_k, d_n[r])
+            - wp.dot(p_r, d_n[k])
+            - wp.dot(sum_p, n_rk)
+        )
+        b_2 = (
+            w_rk * sum_pp
+            + d_w[r] * d_pp[k]
+            + d_w[k] * d_pp[r]
+            + sum_w * pp_rk
+            - two * (wp.dot(p_rk, sum_p) + wp.dot(p_k, p_r))
+        )
+        q_2 = (half * a_2 - q_1[r] * b_1[k] - q_1[k] * b_1[r] - raw * b_2) * inverse_b
+        linear_2 = (
+            n_rk
+            - (sum_p * q_2 + p_r * q_1[k] + p_k * q_1[r] + p_rk * quad) * two
+            - linear * w_rk
+            - linear_1[r] * d_w[k]
+            - linear_1[k] * d_w[r]
+        ) * inv
+        constant_2 = -inv * (
+            wp.dot(linear_2, sum_p)
+            + wp.dot(linear_1[k], p_r)
+            + wp.dot(linear_1[r], p_k)
+            + wp.dot(linear, p_rk)
+            + q_2 * sum_pp
+            + q_1[k] * d_pp[r]
+            + q_1[r] * d_pp[k]
+            + quad * pp_rk
+            + w_rk * constant
+            + d_w[k] * constant_1[r]
+            + d_w[r] * constant_1[k]
+        )
+        value = constant_2 + linear_1[r, k] + linear_1[k, r]
+        if entry < 3:
+            hessian_diagonal[c] = value + two * quad
+        else:
+            hessian_off[c] = value
+    pd1, pd2, pv1, pv2 = implicit_principal_curvatures(
+        gradient, symmetric_matrix(hessian_diagonal, hessian_off), inverse_unit
+    )
     out_pd1[i] = pd1
     out_pd2[i] = pd2
     out_pv1[i] = pv1
@@ -2199,31 +2367,47 @@ def apss_principal_curvature(
 
 
 @wp.func
+def rimls_refit(normal: wp.vec3, back: wp.vec3d) -> wp.float64:
+    # RIMLS's refitting weight ``exp(-|n - g|^2 / sigma_n^2)``, ``back`` the last gradient ``-g``.
+    x = carried_sum(exact_product(normal[0], wp.float32(1.0)), back[0])
+    y = carried_sum(exact_product(normal[1], wp.float32(1.0)), back[1])
+    z = carried_sum(exact_product(normal[2], wp.float32(1.0)), back[2])
+    offset = wp.vec3d(x, y, z)
+    return carried_decay(
+        carried_product(carried_dot(offset, offset), carried(RIMLS_INVERSE_SIGMA2))
+    )
+
+
+@wp.func
 def rimls_potential(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
-    radii: wp.array[wp.float64],
+    inverse_radii: wp.array[wp.float64],
     bvh_id: wp.uint64,
     samples: wp.array[wp.int32],
     count: wp.int32,
-    x: wp.vec3d,
+    start: wp.vec3,
+    position: wp.vec3d,
+    unit: wp.float32,
+    inverse_unit: wp.float32,
 ) -> tuple[wp.bool, wp.float64, wp.vec3d, wp.vec3d, wp.float64, wp.vec3d, wp.bool]:
     # vcg's ``RIMLS::computePotentialAndGradient``: the robust implicit MLS value and gradient at
-    # ``x``, refitted while the gradient moves (at least once, at most ``RIMLS_MAX_REFITS`` times),
-    # each refit down-weighting samples whose normal differs from the previous gradient by
-    # ``exp(-|n - g|^2 / sigma_n^2)``. Returns whether any sample weighs, the value, the gradient,
-    # ``sum grad w`` and ``sum w`` of the last round, and the gradient that round weighed by
-    # (``refitted`` false when the last round was the unweighted first).
-    inverse_sigma2 = wp.float64(1.0) / (RIMLS_SIGMA_N * RIMLS_SIGMA_N)
+    # ``position``, refitted while the gradient moves (at least once, at most ``RIMLS_MAX_REFITS``
+    # times), each refit weighing the samples by ``rimls_refit``. Returns whether any sample weighs,
+    # the value, the gradient, ``sum grad w`` and ``sum w`` of the last round, and the gradient that
+    # round weighed by, negated (``refitted`` false when the last round was the unweighted first).
+    # Lengths are in ``unit``s and ``position`` is relative to ``start``.
     gradient = wp.vec3d()
-    previous = wp.vec3d()
+    against = wp.vec3d()
     potential = wp.float64(0.0)
     sum_gw = wp.vec3d()
     sum_w = wp.float64(0.0)
     refitted = wp.bool(False)
-    probe = wp.vec3(x)
+    back = carried_vector(-position)
+    probe = start + wp.vec3(position) * unit
     for refit_round in range(RIMLS_MAX_REFITS):
         previous = gradient
+        against = carried_vector(-previous)
         refitted = refit_round > 0
         sum_gw = wp.vec3d()
         sum_gwf = wp.vec3d()
@@ -2236,34 +2420,43 @@ def rimls_potential(
         while next_listed_sample(samples, count, slot, i) or (
             count > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, i)
         ):
-            p = wp.vec3d(points[i])
-            inside, w, first, _second = mls_weight(x, p, radii[i])
-            if inside:
-                n = wp.vec3d(normals[i])
-                f = wp.dot(x - p, n)
-                refit = wp.float64(1.0)
+            p, _square, s, root = mls_sample(
+                points[i], inverse_radii[i], start, back, unit, inverse_unit
+            )
+            if carried_high(root) > wp.float32(0.0):
+                n = normals[i]
+                cube = carried_product(root, carried_product(root, root))
                 if refitted:
-                    refit = wp.exp(-wp.length_sq(n - previous) * inverse_sigma2)
-                gw = (x - p) * (first * refit)
-                sum_gw += gw
-                sum_gwf += gw * f
-                sum_n += n * (w * refit)
-                potential += w * refit * f
-                sum_w += w * refit
+                    cube = carried_product(cube, rimls_refit(n, against))
+                w = carried_product(cube, root)
+                g = carried_scaled(carried_product(cube, s), wp.float32(8.0))
+                # How far the position stands over the sample's plane.
+                f = carried_scaled(offset_along(p, n), wp.float32(-1.0))
+                sum_gw = add_carried_products(sum_gw, p, g)
+                sum_gwf = add_carried_products(sum_gwf, p, carried_product(g, f))
+                sum_n = add_scaled_carrieds(sum_n, w, n)
+                potential = add_carried_product(potential, w, f)
+                sum_w = add_scaled_carried(sum_w, w, wp.float32(1.0))
+        sum_gw = product_sum_values(sum_gw)
+        sum_w = product_sum_value(sum_w)
         if sum_w == wp.float64(0.0):
-            return False, potential, gradient, sum_gw, sum_w, previous, refitted
-        potential = potential / sum_w
-        gradient = (-sum_gw * potential + sum_gwf + sum_n) * (wp.float64(1.0) / sum_w)
+            return False, potential, gradient, sum_gw, sum_w, against, refitted
+        inverse = wp.float64(1.0) / sum_w
+        potential = product_sum_value(potential) * inverse
+        gradient = (
+            product_sum_values(sum_gwf) - sum_gw * potential + product_sum_values(sum_n)
+        ) * inverse
         if wp.length_sq(gradient - previous) <= RIMLS_REFIT_THRESHOLD:
             break
-    return True, potential, gradient, sum_gw, sum_w, previous, refitted
+    return True, potential, gradient, sum_gw, sum_w, against, refitted
 
 
 @wp.kernel(enable_backward=False)
 def rimls_principal_curvature(
     points: wp.array[wp.vec3],
     normals: wp.array[wp.vec3],
-    radii: wp.array[wp.float64],
+    reaches: wp.array[wp.float32],
+    inverse_radii: wp.array[wp.float64],
     bvh_id: wp.uint64,
     out_pd1: wp.array[wp.vec3],
     out_pd2: wp.array[wp.vec3],
@@ -2277,76 +2470,103 @@ def rimls_principal_curvature(
     # the refitting weight off the weight's own second-derivative term on the diagonal; it is
     # applied to every term here, so the Hessian is the derivative of the gradient it pairs with.
     i = wp.int32(wp.tid())
-    start = wp.vec3d(points[i])
-    tolerance = MLS_PROJECTION_TOLERANCE * radii[i]
-    x = start
+    start = points[i]
     samples = wp.zeros(shape=MLS_LISTED_SAMPLES, dtype=wp.int32)
-    margin = MLS_LIST_MARGIN * radii[i]
-    listed = wp.int32(-1)
-    center_listed = start
+    margin = MLS_LIST_MARGIN * reaches[i]
+    listed, largest = list_samples(points, reaches, bvh_id, start, wp.vec3(), margin, samples)
+    listed_at = wp.vec3()
+    unit = power_of_two_below(wp.max(largest, reaches[i]))
+    inverse_unit = wp.float32(1.0) / unit
+    tolerance = MLS_PROJECTION_TOLERANCE * wp.float64(reaches[i] * inverse_unit)
+    position = wp.vec3d()
     for _ in range(MLS_PROJECTION_ITERATIONS):
-        listed, center_listed = list_samples_near(
-            points, radii, bvh_id, x, margin, listed, center_listed, samples
+        listed, listed_at = list_samples_near(
+            points,
+            reaches,
+            bvh_id,
+            start,
+            wp.vec3(position) * unit,
+            margin,
+            listed,
+            listed_at,
+            samples,
         )
-        ok, potential, gradient, _sum_gw, _sum_w, _previous, _refitted = rimls_potential(
-            points, normals, radii, bvh_id, samples, listed, x
+        ok, potential, gradient, _sum_gw, _sum_w, _against, _refitted = rimls_potential(
+            points,
+            normals,
+            inverse_radii,
+            bvh_id,
+            samples,
+            listed,
+            start,
+            position,
+            unit,
+            inverse_unit,
         )
         if not ok:
-            x = start
+            position = wp.vec3d()
             break
-        x = x - wp.normalize(gradient) * potential
+        position = position - wp.normalize(gradient) * potential
         if wp.abs(potential) <= tolerance:
             break
-    listed, center_listed = list_samples_near(
-        points, radii, bvh_id, x, margin, listed, center_listed, samples
+    listed, listed_at = list_samples_near(
+        points, reaches, bvh_id, start, wp.vec3(position) * unit, margin, listed, listed_at, samples
     )
-    ok, potential, gradient, sum_gw, sum_w, previous, refitted = rimls_potential(
-        points, normals, radii, bvh_id, samples, listed, x
+    ok, potential, gradient, sum_gw, sum_w, against, refitted = rimls_potential(
+        points, normals, inverse_radii, bvh_id, samples, listed, start, position, unit, inverse_unit
     )
-    if not ok or wp.length(gradient) <= wp.float64(1e-8):
+    if not ok or wp.length_sq(gradient) <= wp.float64(1e-16):
         write_no_principal_curvature(i, out_pd1, out_pd2, out_pv1, out_pv2)
         return
-    inverse_sigma2 = wp.float64(1.0) / (RIMLS_SIGMA_N * RIMLS_SIGMA_N)
-    # Column ``k`` of each: ``sum d(grad w)/dx_k``, ``sum n (grad w)_k``, ``sum grad w n_k`` and
-    # ``sum d(grad w)/dx_k f``.
-    d_gw = wp.mat33d()
-    n_gw = wp.mat33d()
-    gw_n = wp.mat33d()
-    d_gwf = wp.mat33d()
-    probe = wp.vec3(x)
+    # With ``g`` and ``h`` the weight's slope and bend and ``f`` the sample's plane at the position,
+    # ``sum (f - value) (h p p^T - g I)`` and ``sum g n p^T``.
+    diagonal = wp.vec3d()
+    off = wp.vec3d()
+    level = wp.float64(0.0)
+    turn_0 = wp.vec3d()
+    turn_1 = wp.vec3d()
+    turn_2 = wp.vec3d()
+    back = carried_vector(-position)
+    lowered = carried(-potential)
+    probe = start + wp.vec3(position) * unit
     query = wp.bvh_query_aabb(bvh_id, probe, probe)
     j = wp.int32(0)
     slot = wp.int32(0)
     while next_listed_sample(samples, listed, slot, j) or (
         listed > MLS_LISTED_SAMPLES and wp.bvh_query_next(query, j)
     ):
-        p = wp.vec3d(points[j])
-        inside, _weight, first, second = mls_weight(x, p, radii[j])
-        if inside:
-            n = wp.vec3d(normals[j])
-            refit = wp.float64(1.0)
+        p, _square, s, root = mls_sample(
+            points[j], inverse_radii[j], start, back, unit, inverse_unit
+        )
+        if carried_high(root) > wp.float32(0.0):
+            n = normals[j]
+            bend = carried_product(s, carried_product(root, root))
             if refitted:
-                refit = wp.exp(-wp.length_sq(n - previous) * inverse_sigma2)
-            diff = x - p
-            f = wp.dot(diff, n)
-            gw = diff * (first * refit)
-            # ``d(grad w)/dx_k = (diff diff_k second + e_k first) refit``, all k at once.
-            d_grad = wp.outer(diff, diff) * (second * refit) + wp.identity(
-                n=3, dtype=wp.float64
-            ) * (first * refit)
-            d_gw += d_grad
-            n_gw += wp.outer(n, gw)
-            gw_n += wp.outer(gw, n)
-            d_gwf += d_grad * f
+                bend = carried_product(bend, rimls_refit(n, against))
+            g = carried_scaled(carried_product(bend, root), wp.float32(8.0))
+            above = carried_sum(carried_scaled(offset_along(p, n), wp.float32(-1.0)), lowered)
+            h = carried_product(
+                carried(wp.float64(48.0)), carried_product(carried_product(bend, s), above)
+            )
+            p_diagonal, p_off = scaled_products(p, h)
+            diagonal = add_carried_vectors(diagonal, p_diagonal)
+            off = add_carried_vectors(off, p_off)
+            level = add_carried_product(level, g, above)
+            turn_0 = add_scaled_carrieds(turn_0, carried_product(g, p[0]), n)
+            turn_1 = add_scaled_carrieds(turn_1, carried_product(g, p[1]), n)
+            turn_2 = add_scaled_carrieds(turn_2, carried_product(g, p[2]), n)
+    level = product_sum_value(level)
+    turn = wp.matrix_from_rows(
+        product_sum_values(turn_0), product_sum_values(turn_1), product_sum_values(turn_2)
+    ) - wp.outer(sum_gw, gradient)
     hessian = (
-        d_gw * (-potential)
-        + n_gw
-        + gw_n
-        + d_gwf
-        - wp.outer(sum_gw, gradient)
-        - wp.outer(gradient, sum_gw)
+        symmetric_matrix(
+            product_sum_values(diagonal) - wp.vec3d(level, level, level), product_sum_values(off)
+        )
+        + turn
+        + wp.transpose(turn)
     ) * (wp.float64(1.0) / sum_w)
-    pd1, pd2, pv1, pv2 = implicit_principal_curvatures(gradient, hessian)
+    pd1, pd2, pv1, pv2 = implicit_principal_curvatures(gradient, hessian, inverse_unit)
     out_pd1[i] = pd1
     out_pd2[i] = pd2
     out_pv1[i] = pv1

@@ -718,6 +718,10 @@ def _carried_operations(
     angle = kernel_predicates.carried_angle(x, y)
     out_values[i, 4] = value(quotient)  # pyright: ignore[reportIndexIssue]
     out_values[i, 5] = value(angle)  # pyright: ignore[reportIndexIssue]
+    size = kernel_predicates.carried_scaled(square, wp.float32(16.0))
+    decay = kernel_predicates.carried_decay(size)
+    out_values[i, 6] = value(size)  # pyright: ignore[reportIndexIssue]
+    out_values[i, 7] = value(decay)  # pyright: ignore[reportIndexIssue]
 
 
 def test_carried_arithmetic_is_far_below_float32(device: str) -> None:
@@ -727,14 +731,15 @@ def test_carried_arithmetic_is_far_below_float32(device: str) -> None:
     ``vertex_curvatures`` forms its faces' terms with them, in pairs of ``float32`` on CUDA. A
     difference is exact; a sum, a product, a quotient and a reciprocal root stay within ``2**-43``
     of the operands' size (``2**-45`` measured), where ``float32`` is ``2**-24``. An arctangent, of
-    any quadrant and slope, is within ``2**-41`` of itself of ``math.atan2`` (``2**-42``).
+    any quadrant and slope, is within ``2**-41`` of itself of ``math.atan2`` (``2**-42``), and
+    ``exp(-a)`` within ``2**-39`` of itself up to an ``a`` of 60 (``2**-40.6``).
     """
     rng = np.random.default_rng(5)
     n = 500
     shifts_np = rng.normal(size=(2, n, 1)) * 10.0 ** rng.uniform(-3.0, 3.0, size=(2, n, 1))
     pairs_np = (rng.normal(size=(2, n, 2)) + shifts_np).astype(np.float32)
     operands_np = pairs_np.transpose(1, 0, 2).reshape(n, 4)
-    values_wp = odt.empty_2d((n, 6), wp.float64, device=device)
+    values_wp = odt.empty_2d((n, 8), wp.float64, device=device)
     wp.launch(
         _carried_operations,
         dim=n,
@@ -753,6 +758,9 @@ def test_carried_arithmetic_is_far_below_float32(device: str) -> None:
         assert abs(quotient * y - x) <= abs(x) * bound
         angle = math.atan2(x, y)
         assert abs(row[5] - angle) <= abs(angle) * 2.0**-41
+        decay = math.exp(-row[6])
+        assert abs(row[7] - decay) <= (decay * 2.0**-39 if row[6] < 60.0 else 1e-26)
+    assert np.histogram(values_wp.numpy()[:, 6], [0.0, 0.1, 1.0, 60.0, np.inf])[0].min() > 10
 
 
 @pytest.mark.parametrize("mesh_name", ["saddle_graded", "sphere_irregular"])
@@ -1891,25 +1899,32 @@ def test_mls_principal_curvature_matches_the_analytic_torus(
     assert np.median(alignment_np) > 0.99, f"median |cos| {np.median(alignment_np):.4f}"
 
 
-@pytest.mark.parametrize("filter_scale", [2.0, 4.0])
+@pytest.mark.parametrize(("filter_scale", "size"), [(2.0, 1.0), (4.0, 1.0), (4.0, 1e-9)])
 def test_mls_principal_curvature_rimls_matches_its_definition(
-    device: str, filter_scale: float
+    device: str, filter_scale: float, size: float
 ) -> None:
     """
     Not a library comparison: no reference computes RIMLS curvature (the test above says why).
 
     The oracle is ``_rimls_curvatures``, the definition over every sample in NumPy ``float64``. The
-    cloud is a torus with its points and normals disturbed, so that projections travel up to 0.2 and
+    cloud is a torus with its points and normals disturbed, so that projections travel up to 0.2 to
     0.3 of the point's reach, far past what one list covers; at a ``filter_scale`` of 4 some 60
-    samples reach a point, more than a list holds. Measured 5.9e-08 of a point's larger curvature.
+    samples reach a point, more than a list holds, and twenty points stand in one place, where a
+    sample has no reach of its own and the point sees others' (at 2 a sample beside them reaches
+    exactly to them). Measured 5.9e-08 of a point's larger curvature, also for a cloud a billionth
+    the size.
     """
     rng = np.random.default_rng(11)
     points_wp, normals_wp, _, _, _ = _analytic_torus_cloud(device, 700)
     points_np = points_wp.numpy() + rng.normal(scale=0.06, size=(700, 3)).astype(np.float32)
     normals_np = normals_wp.numpy() + rng.normal(scale=0.3, size=(700, 3)).astype(np.float32)
     normals_np /= np.linalg.norm(normals_np, axis=1, keepdims=True)
+    if filter_scale > 2.0:
+        points_np[:20] = points_np[0]
+    points_np *= np.float32(size)
     expected_np, moved_np = _rimls_curvatures(points_np, normals_np, filter_scale)
-    assert moved_np.max() > 0.2
+    assert moved_np.max() > 0.15
+    assert np.all(expected_np.any(axis=1))
     _, _, pv1_wp, pv2_wp = od.curvature.mls_principal_curvature(
         points_to_warp(points_np, device), points_to_warp(normals_np, device), "rimls", filter_scale
     )
@@ -1922,7 +1937,7 @@ def test_mls_principal_curvature_rimls_matches_its_definition(
 def _rimls_curvatures(
     points_np: np.ndarray, normals_np: np.ndarray, filter_scale: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return RIMLS's principal curvatures and how far each projection moved over its reach."""
+    """Return RIMLS's principal curvatures and how far each projection moved over the reach."""
     points = points_np.astype(np.float64)
     normals = normals_np.astype(np.float64)
     distances = np.asarray(cKDTree(points).query(points, k=16)[0])
@@ -1967,7 +1982,7 @@ def _rimls_curvatures(
         length = np.linalg.norm(gradient)
         tangents = np.linalg.svd(gradient[None])[2][1:]
         curvatures[i] = np.linalg.eigvalsh(tangents @ hessian @ tangents.T / length)[::-1]
-        moved[i] = np.linalg.norm(x - start) / reach[i]
+        moved[i] = np.linalg.norm(x - start) / max(reach[i], np.median(reach))
     return curvatures, moved
 
 

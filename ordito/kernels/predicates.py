@@ -473,6 +473,48 @@ def carried_dot(a: wp.vec3d, b: wp.vec3d) -> wp.float64:
 
 
 @wp.func
+def add_carried_products(sums: wp.vec3d, a: wp.vec3d, b: wp.float64) -> wp.vec3d:
+    # ``sums + a * b``, a component at a time, all carried (``product_sum_values`` reads it).
+    return wp.vec3d(
+        add_carried_product(sums[0], a[0], b),
+        add_carried_product(sums[1], a[1], b),
+        add_carried_product(sums[2], a[2], b),
+    )
+
+
+@wp.func
+def add_carried_vectors(sums: wp.vec3d, a: wp.vec3d) -> wp.vec3d:
+    # ``sums + a``, both carried.
+    return wp.vec3d(
+        add_scaled_carried(sums[0], a[0], wp.float32(1.0)),
+        add_scaled_carried(sums[1], a[1], wp.float32(1.0)),
+        add_scaled_carried(sums[2], a[2], wp.float32(1.0)),
+    )
+
+
+@wp.func
+def add_scaled_carrieds(sums: wp.vec3d, a: wp.float64, b: wp.vec3) -> wp.vec3d:
+    # ``sums + a * b``, ``sums`` and ``a`` carried.
+    return wp.vec3d(
+        add_scaled_carried(sums[0], a, b[0]),
+        add_scaled_carried(sums[1], a, b[1]),
+        add_scaled_carried(sums[2], a, b[2]),
+    )
+
+
+@wp.func
+def product_sum_values(sums: wp.vec3d) -> wp.vec3d:
+    return wp.vec3d(
+        product_sum_value(sums[0]), product_sum_value(sums[1]), product_sum_value(sums[2])
+    )
+
+
+@wp.func
+def carried_vector(a: wp.vec3d) -> wp.vec3d:
+    return wp.vec3d(carried(a[0]), carried(a[1]), carried(a[2]))
+
+
+@wp.func
 def carried_cross(a: wp.vec3d, b: wp.vec3d) -> wp.vec3d:
     return wp.vec3d(
         carried_sum(carried_product(a[1], b[2]), carried_scaled(carried_product(a[2], b[1]), -1.0)),
@@ -552,6 +594,63 @@ def carried_angle(y: wp.float64, x: wp.float64) -> wp.float64:
     if carried_high(x) < wp.float32(0.0):
         angle = carried_sum(carried(_HALF_TURN), carried_scaled(angle, -1.0))
     return wp.where(carried_high(y) < wp.float32(0.0), carried_scaled(angle, -1.0), angle)
+
+
+# ``2**(-j / 16)`` as ``float32`` pairs, high and low.
+_DECAY_STEP = """
+#if defined(__CUDA_ARCH__)
+static __constant__ const float steps[16][2] = {
+    {1.0f, 0.0f}, {0.957603276f, 4.92266405e-09f},
+    {0.917004049f, -5.61963898e-09f}, {0.878126085f, -4.61788519e-09f},
+    {0.840896428f, -1.23776633e-08f}, {0.805245161f, 4.91810859e-09f},
+    {0.771105409f, 4.03545242e-09f}, {0.738413095f, -2.25044943e-08f},
+    {0.707106769f, 1.21016175e-08f}, {0.677127779f, -5.06167463e-09f},
+    {0.648419797f, -2.00949977e-08f}, {0.620928884f, 2.24841905e-08f},
+    {0.594603539f, 1.89881764e-08f}, {0.56939429f, 2.69311116e-08f},
+    {0.545253873f, -6.53876997e-09f}, {0.522136867f, 2.41673508e-08f}};
+return __hiloint2double(__float_as_int(steps[j][0]), __float_as_int(steps[j][1]));
+#else
+return 0.0;
+#endif
+"""
+_DECAY_STEP_LOG = wp.float64(math.log(2.0) / 16.0)
+
+
+@wp.func_native(_DECAY_STEP)
+def _decay_step(j: wp.int32) -> wp.float64: ...
+
+
+@wp.func
+def carried_decay(a: wp.float64) -> wp.float64:
+    # ``exp(-a)``, ``a >= 0``, to ``2**-40`` of itself up to ``a = 60`` and zero past 87 on CUDA:
+    # a power of two, the nearest of sixteen steps to the next one, and the series of what is left,
+    # whose first two terms alone need the pair.
+    if not _carried_in_pairs():
+        return wp.exp(-a)
+    size = carried_high(a)
+    if not (size < wp.float32(87.0)):
+        return wp.float64(0.0)
+    n = wp.int32(size * wp.float32(23.083120) + wp.float32(0.5))
+    t = carried_sum(
+        a,
+        carried_scaled(
+            carried_product(exact_product(wp.float32(n), 1.0), carried(_DECAY_STEP_LOG)), -1.0
+        ),
+    )
+    x = carried_high(t)
+    tail = (
+        x
+        * x
+        * x
+        * (wp.float32(1.0 / 6.0) - x * (wp.float32(1.0 / 24.0) - x * wp.float32(1.0 / 120.0)))
+    )
+    rest = carried_sum(
+        carried_scaled(t, -1.0),
+        carried_sum(carried_scaled(carried_product(t, t), 0.5), exact_product(tail, -1.0)),
+    )
+    step = _decay_step(n & 15)
+    power = wp.cast((127 - (n >> 4)) << 23, wp.float32)
+    return carried_scaled(carried_sum(step, carried_product(step, rest)), power)
 
 
 @wp.func
