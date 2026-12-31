@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `linalg.min_quad_with_fixed` (and every solve under `preconditioner="adaptive"`) tells a long solve
+  from a short one after 50 rounds instead of 150, and factors a long one at once where the vertices'
+  `coordinates` are given, or on the CPU. On the GPU with coordinates, 0.02 to 0.9 times the time on
+  the scans and the graded meshes; without them, 0.6 to 0.95 times. On the CPU 0.03 to 0.4 times.
+  Systems that settle in a few rounds take what they did. Pass `coordinates` where you have them.
 - `smoothing.smooth_region` solves regions of 2 000 to 300 000 free vertices (from 1 000 on the CPU)
   by a sparse factorization instead of iterating: 0.2 to 0.9 times the time on the GPU, the most with
   cotangent weights, and 0.05 to 0.7 times on the CPU. `holes.refill_region(refine="density")`,

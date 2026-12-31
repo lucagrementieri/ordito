@@ -1192,6 +1192,12 @@ the helper or site named before building anything similar.
   region smoother 0.12-0.9x from 2 000 to 300 000 unknowns, 0.06-0.7x on the CPU): the positions cut
   the factorization 2-5x, and an older decline had priced it without them. A Laplacian the V-cycle
   settles in ~16 rounds stays iterated (par). Price a direct solve with coordinates, always.
+- **An iteration that is a trial looks at its own progress on the device, once, and gives up there**
+  (`conjugate_gradient.cg_close_round`'s `look`: 40 % of the tolerance's digits after 50 rounds, or
+  stop; `linalg._AdaptiveCg`): a trial run to its cap was most of what a long solve paid before its real
+  method. What follows a failed trial is the factorization where positions order it, and always on
+  the CPU (`min_quad_with_fixed` 0.02-0.9x on CUDA, 0.03-0.4x on the CPU); without positions CUDA
+  escalates, as before.
 - A shift-invert eigensolver applies the factor to the residuals, never the block (`linalg._BlockEigensolver`): `T X` drowns the wanted directions in the shifted null mode's rounding.
 - The factored triangular solve does not run in one block on CUDA, nor behind a device-wide spin barrier; the CPU runs it as one serial launch.
 - **Blocked wavefront** wins for a 2-D DP with local dependencies and small per-step work; it loses where levels are already wide (the fill DP).

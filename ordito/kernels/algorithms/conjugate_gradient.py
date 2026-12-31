@@ -590,6 +590,7 @@ def cg_publish_column(
 
 @wp.func
 def cg_close_round(
+    first_dots: wp.vec3d,
     first_step: wp.vec3d,
     t: wp.int32,
     n_columns: wp.int32,
@@ -600,6 +601,7 @@ def cg_close_round(
     atol_sq: wp.array[wp.float64],
     round_index: wp.int32,
     maxiter: wp.int32,
+    look: wp.vec2d,
     out_iterations: wp.array[wp.int32],
     out_state: wp.array[wp.int32],
 ) -> None:
@@ -611,24 +613,27 @@ def cg_close_round(
     # the caller's own; every other column's is decided by the same ``cg_step_scalars`` its own
     # blocks ran, so a column at its round-off floor -- which takes no step there -- does not
     # count or keep the loop alive here either.
+    #
+    # ``look`` is ``(round, factor)``: at that round the loop also stops if a column's ``r.r`` is
+    # still over ``factor`` times its squared tolerance (``linalg._AdaptiveCg``'s probe). Round 0
+    # never comes, and leaves the loop its tolerance and its cap.
     stepped = wp.int32(0)
     if first_step[2] != wp.float64(0.0):
         stepped = 1
+    looks = round_index == wp.int32(look[0])
+    far = looks and not (first_dots[2] <= look[1] * atol_sq[0])
     for col in range(1, n_columns):
+        col_dots = cg_fold_column(col, t, n_blocks, partials)
+        far = far or (looks and not (col_dots[2] <= look[1] * atol_sq[col]))
         col_step = cg_step_scalars(
-            cg_fold_column(col, t, n_blocks, partials),
-            gamma_old[col],
-            alpha_old[col],
-            atol_sq[col],
-            round_index,
-            maxiter,
+            col_dots, gamma_old[col], alpha_old[col], atol_sq[col], round_index, maxiter
         )
         if col_step[2] != wp.float64(0.0):
             stepped = 1
     if t == 0:
         out_iterations[0] = out_iterations[0] + stepped
         keep = wp.int32(0)
-        if stepped != 0 and round_index < maxiter:
+        if stepped != 0 and round_index < maxiter and not far:
             keep = 1
         out_state[LOOP_CONDITION] = keep
 
@@ -639,6 +644,7 @@ def cg_coefficients_column(
     t: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
+    look: wp.vec2d,
     n_blocks: wp.int32,
     partials: wp.array3d[wp.float64],
     gamma_old: wp.array[wp.float64],
@@ -662,6 +668,7 @@ def cg_coefficients_column(
         cg_publish_column(c, dots, step, gamma_new, alpha_new, dots_out)
     if c == 0:
         cg_close_round(
+            dots,
             step,
             t,
             n_columns,
@@ -672,6 +679,7 @@ def cg_coefficients_column(
             atol_sq,
             round_index,
             maxiter,
+            look,
             iterations,
             state,
         )
@@ -681,6 +689,7 @@ def cg_coefficients_column(
 def cg_coefficients(
     n_columns: wp.int32,
     maxiter: wp.int32,
+    look: wp.vec2d,
     n_blocks: wp.int32,
     partials: wp.array3d[wp.float64],
     gamma_old: wp.array[wp.float64],
@@ -700,7 +709,7 @@ def cg_coefficients(
     # thread. Taken where a column is longer than ``linalg.CG_FOLD_MAX_BLOCKS`` tiles.
     c, t = wp.tid()
     cg_coefficients_column(
-        c, t, n_columns, maxiter, n_blocks, partials, gamma_old, alpha_old, atol_sq, state,
+        c, t, n_columns, maxiter, look, n_blocks, partials, gamma_old, alpha_old, atol_sq, state,
         out_coefficients, out_gamma_new, out_alpha_new, out_dots, out_iterations,
     )  # fmt: skip
 
@@ -715,6 +724,7 @@ def cg_update_block(
     n: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
+    look: wp.vec2d,
     fold: wp.int32,
     n_blocks: wp.int32,
     jacobi: wp.int32,
@@ -767,6 +777,7 @@ def cg_update_block(
             cg_publish_column(c, dots, step, gamma_new, alpha_new, dots_out)
         if c == 0 and blk == 0:
             cg_close_round(
+                dots,
                 step,
                 t,
                 n_columns,
@@ -777,6 +788,7 @@ def cg_update_block(
                 atol_sq,
                 round_index,
                 maxiter,
+                look,
                 iterations,
                 state,
             )
@@ -789,6 +801,7 @@ def cg_update(
     n: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
+    look: wp.vec2d,
     fold: wp.int32,
     n_blocks: wp.int32,
     jacobi: wp.int32,
@@ -847,7 +860,7 @@ def cg_update(
     # identity.
     c, blk, t = wp.tid()
     cg_update_block(
-        c, blk, t, stride, span, n, n_columns, maxiter, fold, n_blocks, jacobi, partials,
+        c, blk, t, stride, span, n, n_columns, maxiter, look, fold, n_blocks, jacobi, partials,
         coefficients, gamma_old, alpha_old, atol_sq, inv_diag, w, p, s, r, u, state, out_x,
         out_scaled, out_gamma_new, out_alpha_new, out_dots, out_iterations,
     )  # fmt: skip
@@ -861,6 +874,7 @@ def cg_round_serial_body(
     update_span: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
+    look: wp.vec2d,
     fold: wp.int32,
     n_blocks: wp.int32,
     update_blocks: wp.int32,
@@ -904,14 +918,14 @@ def cg_round_serial_body(
     if fold == 0:
         for c in range(n_columns):
             cg_coefficients_column(
-                c, 0, n_columns, maxiter, n_blocks, out_partials, gamma_old, alpha_old,
+                c, 0, n_columns, maxiter, look, n_blocks, out_partials, gamma_old, alpha_old,
                 atol_sq, state, out_coefficients, gamma_new, alpha_new, out_dots,
                 out_iterations,
             )  # fmt: skip
     for c in range(n_columns):
         for blk in range(update_blocks):
             cg_update_block(
-                c, blk, 0, stride, update_span, n, n_columns, maxiter, fold, n_blocks, jacobi,
+                c, blk, 0, stride, update_span, n, n_columns, maxiter, look, fold, n_blocks, jacobi,
                 out_partials, out_coefficients, gamma_old, alpha_old, atol_sq, inv_diag,
                 out_w, p, s, r, u, state, out_x, out_scaled, gamma_new,
                 alpha_new, out_dots, out_iterations,
@@ -926,6 +940,7 @@ def cg_round_serial(
     update_span: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
+    look: wp.vec2d,
     fold: wp.int32,
     n_blocks: wp.int32,
     update_blocks: wp.int32,
@@ -960,6 +975,7 @@ def cg_round_serial(
         update_span,
         n_columns,
         maxiter,
+        look,
         fold,
         n_blocks,
         update_blocks,
@@ -1559,6 +1575,7 @@ def cg_solve_serial(
     update_span: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
+    look: wp.vec2d,
     fold: wp.int32,
     n_blocks: wp.int32,
     update_blocks: wp.int32,
@@ -1643,12 +1660,15 @@ def cg_solve_serial(
     done = wp.int32(0)
     while done < maxiter:
         block = wp.min(check_every, maxiter - done)
+        if done < wp.int32(look[0]):
+            # Ends at the look, which only the condition as that round leaves it carries.
+            block = wp.min(block, wp.int32(look[0]) - done)
         for _ in range(block):
             cg_round_serial_body(
-                n, stride, span, update_span, n_columns, maxiter, fold, n_blocks, update_blocks,
-                jacobi, offsets, columns, values, atol_sq, inv_diag, u, p, s, r, gamma_old,
-                alpha_old, gamma_new, alpha_new, state, out_w, out_partials, out_coefficients,
-                out_x, out_scaled, out_dots, out_iterations,
+                n, stride, span, update_span, n_columns, maxiter, look, fold, n_blocks,
+                update_blocks, jacobi, offsets, columns, values, atol_sq, inv_diag, u, p, s, r,
+                gamma_old, alpha_old, gamma_new, alpha_new, state, out_w, out_partials,
+                out_coefficients, out_x, out_scaled, out_dots, out_iterations,
             )  # fmt: skip
             if polynomial != 0:
                 for c in range(n_columns):
@@ -1728,7 +1748,9 @@ def _register_overloads() -> None:
     CG_UPDATE = OverloadTable(
         cg_update,
         {
-            d: [wp.int32] * 8
+            d: [wp.int32] * 5
+            + [wp.vec2d]
+            + [wp.int32] * 3
             + [wp.array3d[f64], wp.array2d[f64], wp.array[f64], wp.array[f64], wp.array[f64]]
             + [wp.array[d]] * 6
             + [wp.array[wp.int32], wp.array[d], wp.array[d]]
@@ -1739,7 +1761,9 @@ def _register_overloads() -> None:
     CG_ROUND_SERIAL = OverloadTable(
         cg_round_serial,
         {
-            (d, v): [wp.int32] * 10
+            (d, v): [wp.int32] * 6
+            + [wp.vec2d]
+            + [wp.int32] * 4
             + [wp.array[wp.int32], wp.array[wp.int32], wp.array[v], wp.array[f64]]
             + [wp.array[d]] * 5
             + [wp.array[f64]] * 4
@@ -1752,7 +1776,9 @@ def _register_overloads() -> None:
     CG_SOLVE_SERIAL = OverloadTable(
         cg_solve_serial,
         {
-            (d, v): [i32] * 12
+            (d, v): [i32] * 6
+            + [wp.vec2d]
+            + [i32] * 6
             + [f64, i32, f64, i32, i32]
             + [wp.array[i32], wp.array[i32], wp.array[v]]
             + [wp.array[d]] * 3

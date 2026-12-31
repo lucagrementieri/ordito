@@ -243,6 +243,9 @@ _FACTOR_ROW_BYTES = 8192
 # analysis (124 ms on ``lucy``): a tube eight vertices around needs 1.2 KiB a row at 2.2 M rows, one
 # of 128 3.0, spheres of 164 k to 2.6 M vertices 3.7 to 4.7.
 _FACTOR_ROW_BYTES_LEAST = 1024
+# And about what a row of a surface ordered by its positions takes (3.7 to 4.7 KiB): the size to
+# which an operator with positions is expected to fit.
+_FACTOR_ROW_BYTES_ORDERED = 4096
 
 # Rounds a solve holding a fallback factorization (``solve_spd_columns(factorization=...)``, which
 # every ``min_quad_with_fixed`` solve does) iterates before it stops and factors instead: the rent
@@ -300,6 +303,16 @@ CG_HOST_ROUNDS = 16
 # between the two classes the suite's solves fall into: the short ones finish in under a hundred
 # Jacobi rounds, the long ones take several hundred to a few thousand.
 CG_CHEBYSHEV_PROBE_ITERATIONS = 150
+
+# Rounds the probe runs before it looks at how far it has come, and the share of the tolerance's
+# digits it must have by then to go on to ``CG_CHEBYSHEV_PROBE_ITERATIONS``. The loop looks for
+# itself (``kernels/algorithms/conjugate_gradient.cg_close_round``), so one that goes on pays
+# nothing. Of the pinned cotangent Laplacians of eight meshes at a tolerance of ``1e-10``, those
+# that end within 114 rounds stand at 7e-5 or less after 50, and those that take 124 or more at
+# 1.2e-4 or more, but for two of the graded saddle's. Where nothing is factored, the long solves of
+# 17 k to 440 k rows take 0.68-0.96x on CUDA of what a probe run to its end left them.
+CG_PROBE_PEEK_ROUNDS = 50
+CG_PROBE_PEEK_SHARE = 0.4
 
 # Rows from which ``preconditioner="adaptive"`` escalates to a multigrid V-cycle rather than the
 # Chebyshev polynomial. A solve its probe did not finish is a long one, and on a large system the
@@ -485,7 +498,9 @@ def min_quad_with_fixed(
     ``"chebyshev"``), or fails the
     componentwise backward-error test, is replaced by a solve through a
     [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] factorization of ``Q_uu``, built for the
-    call and dropped.
+    call and dropped. Under ``"adaptive"`` a solve its Jacobi probe does not finish is factored
+    there and then where ``coordinates`` are given, or on the CPU, if the system is likely to fit
+    the memory budget.
 
     Parameters
     ----------
@@ -1786,7 +1801,9 @@ def solve_spd_columns(
         [ordito.linalg.chebyshev_preconditioner] applies -- the choice for a long solve of a
         symmetric Laplacian-like system, and a loss on a short one -- ``"adaptive"`` for Jacobi
         under a probe of
-        [`CG_CHEBYSHEV_PROBE_ITERATIONS`][ordito.linalg.CG_CHEBYSHEV_PROBE_ITERATIONS] rounds that
+        [`CG_CHEBYSHEV_PROBE_ITERATIONS`][ordito.linalg.CG_CHEBYSHEV_PROBE_ITERATIONS] rounds, or
+        of [`CG_PROBE_PEEK_ROUNDS`][ordito.linalg.CG_PROBE_PEEK_ROUNDS] if those show it far from
+        converging, that
         escalates, warm-started, only if the probe has not converged -- to that polynomial, or
         from [`CG_ADAPTIVE_MULTIGRID_FROM`][ordito.linalg.CG_ADAPTIVE_MULTIGRID_FROM] rows to the
         V-cycle below; the choice for a caller whose solves may be short or long -- ``"multigrid"``
@@ -1815,7 +1832,10 @@ def solve_spd_columns(
         and its result must have converged and pass a componentwise backward-error test
         ([`VERIFIED_BACKWARD_ERROR`][ordito.linalg.VERIFIED_BACKWARD_ERROR]); one that does not is
         solved again by factoring ``matrix`` into ``factorization``, where the caller keeps
-        it. An operator that cannot be factored keeps iterating, warm-started, to the full
+        it. Under ``"adaptive"`` that happens as soon as the Jacobi probe fails, with no
+        escalation, where the factorization holds the rows' positions or is on the CPU, and the
+        operator is likely to fit the memory budget. An operator that cannot be factored keeps
+        iterating, warm-started, to the full
         ``maxiter`` -- unless it is not definite in ``float64``, which no iteration solves either.
         The verification reads back one flag whatever ``check_every`` is.
 
@@ -1961,9 +1981,11 @@ def _solve_columns_verified(
     (``CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS`` under a polynomial preconditioner), about what the
     factorization would cost, and its result is kept only if it converged and passes the
     componentwise backward-error test. Otherwise the factorization is bought and solves the
-    system from zero. An operator that cannot be factored has only the iteration left, which then
-    continues from its iterate to the full cap and warns if it still fails -- unless the refusal was
-    the operator's definiteness, when it warns at once.
+    system from zero. Under ``"adaptive"`` it is bought in place of the escalation where it is the
+    cheaper of the two (``OperatorFactorization._replaces_escalation``). An operator that cannot be
+    factored has only the iteration left, which then continues from its iterate to the full cap and
+    warns if it still fails -- unless the refusal was the operator's definiteness, when it warns at
+    once.
     """
     n = int(rhs.shape[1])
     cap = maxiter if maxiter is not None else CG_MAXITER_FACTOR * n
@@ -1976,6 +1998,15 @@ def _solve_columns_verified(
     rent = min(cap, CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS if polynomial else CG_FACTOR_AFTER_ROUNDS)
     verdict: int | None = None
     if preconditioner == "adaptive":
+        # Against the escalation, probe included, ``min_quad_with_fixed`` on cotangent Laplacians
+        # with 2 vertices to 10 % of them pinned: on CUDA with positions 0.02-0.33x on scans of
+        # 440 k and 540 k rows, 0.2-0.9x on 17-36 k, 0.99-1.06x on the well-shaped sphere of 160 k,
+        # whose V-cycle takes 16 rounds. With no positions the factorization costs 2-5x as much
+        # there and lost on most of them. On the CPU 0.03-0.4x with them, and about as
+        # much without.
+        buys = factorization._replaces_escalation()  # pyright: ignore[reportPrivateUsage]
+        if buys:
+            rent = min(rent, CG_CHEBYSHEV_PROBE_ITERATIONS)
         # The probe's escalation test and the verification share one read: the verification's
         # flag also says whether a column stayed outside its threshold, which is the probe's own
         # question, so a solve that settles inside the probe is decided by a single readback.
@@ -1987,6 +2018,7 @@ def _solve_columns_verified(
             maxiter=rent,
             check_every=_supported_check_every(check_every),
             cached=True,
+            escalate=not buys,
         )
         result = adaptive(
             verify=lambda probe: _verdict(matrix, rhs, solution, probe, tol, factorization)
@@ -2539,6 +2571,23 @@ class OperatorFactorization:
             if not self._fits:
                 self._refused = True
         return not self._fits
+
+    def _replaces_escalation(self) -> bool:
+        """
+        Whether factoring is likely cheaper than any iteration past a Jacobi probe that failed.
+
+        On the CPU it always is; on CUDA where the rows' positions, known, order it. And it must be
+        likely to fit the memory budget, from the row count alone with nothing analysed: an
+        operator answered for may still be refused by its analysis, which costs a small part of
+        the iteration it then goes back to.
+        """
+        ordered = self._coordinates is not None
+        if self._refused or not (ordered or self._matrix.device.is_cpu):
+            return False
+        width = 2 if odt.has_blocks(self._matrix, wp.mat22d) else 1
+        row_bytes = _FACTOR_ROW_BYTES_ORDERED if ordered else _FACTOR_ROW_BYTES
+        needed = int(self._matrix.nrow) * width * width * row_bytes
+        return needed <= od.cholesky.CHOLESKY_MEMORY_BUDGET
 
     def _ordering_points(self) -> wp.array[wp.vec3] | None:
         """Return the rows' positions, formed from the partition the first time they are needed."""
@@ -3167,8 +3216,7 @@ def _march_settled(
             # A large band takes a multigrid V-cycle once Jacobi has shown it slow: the adaptive
             # probe escalates warm, and a march whose band escalated starts its later large bands
             # under the V-cycle (their conditioning is the operator's).
-            iterations = _solve_large_band(system, band_rhs, x, escalated)
-            escalated = escalated or iterations > CG_CHEBYSHEV_PROBE_ITERATIONS
+            iterations, escalated = _solve_large_band(system, band_rhs, x, escalated)
         else:
             iterations = int(
                 solve_spd(system, band_rhs, x, tol=_MARCH_TOLERANCE, name="solve_spd_settled")[0]
@@ -3228,26 +3276,41 @@ def _solve_large_band(  # cuda only
     rhs: wp.array[wp.float64],
     x: wp.array[wp.float64],
     escalated: bool,
-) -> int:
+) -> tuple[int, bool]:
     """
-    Solve a large band of ``_march_settled`` into ``x`` (its guess); return the rounds.
+    Solve a large band of ``_march_settled`` into ``x`` (its guess).
 
-    Jacobi under the adaptive probe, escalating warm to a multigrid V-cycle (``solve_spd_columns``
-    at ``"adaptive"``, past ``CG_ADAPTIVE_MULTIGRID_FROM`` rows) -- or the V-cycle at once when an
-    earlier band of the march ``escalated``. A rounds count past ``CG_CHEBYSHEV_PROBE_ITERATIONS``
-    says this one did.
+    Jacobi under the adaptive probe, escalating warm to a multigrid V-cycle (past
+    ``CG_ADAPTIVE_MULTIGRID_FROM`` rows) -- or the V-cycle at once when an earlier band of the
+    march ``escalated``. Returns the rounds, and whether this band or an earlier one escalated.
     """
     m = int(system.nrow)
-    iterations, _, _ = solve_spd_columns(
+    rhs_row = odt.as_array2d(rhs.reshape((1, m)), wp.float64)
+    x_row = odt.as_array2d(x.reshape((1, m)), wp.float64)
+    if escalated:
+        iterations, _, _ = solve_spd_columns(
+            system,
+            rhs_row,
+            x_row,
+            tol=_MARCH_TOLERANCE,
+            maxiter=CG_MAXITER_FACTOR * m,
+            check_every=CG_CHECK_EVERY_FALLBACK,
+            preconditioner="multigrid",
+        )
+        return int(iterations), True
+    adaptive = _AdaptiveCg(
         system,
-        odt.as_array2d(rhs.reshape((1, m)), wp.float64),
-        odt.as_array2d(x.reshape((1, m)), wp.float64),
+        rhs_row,
+        x_row,
         tol=_MARCH_TOLERANCE,
         maxiter=CG_MAXITER_FACTOR * m,
         check_every=CG_CHECK_EVERY_FALLBACK,
-        preconditioner="multigrid" if escalated else "adaptive",
+        cached=True,
     )
-    return int(iterations)
+    iterations, _, _ = adaptive()
+    # Host scalars: the cadence is a positive one.
+    assert not isinstance(iterations, wp.array)
+    return iterations, adaptive.escalated
 
 
 class _StampedFlag:
@@ -3770,7 +3833,8 @@ class _AdaptiveCg:
 
     Runs up to [`CG_CHEBYSHEV_PROBE_ITERATIONS`][ordito.linalg.CG_CHEBYSHEV_PROBE_ITERATIONS]
     Jacobi rounds; a solve that converges there never pays for an escalation, and one that does
-    not continues from the iterate the probe left, with the rest of the budget, under
+    not (or has shown after [`CG_PROBE_PEEK_ROUNDS`][ordito.linalg.CG_PROBE_PEEK_ROUNDS] rounds
+    that it will not) continues from the iterate the probe left, with the rest of the budget, under
     ``"chebyshev"`` -- or ``"multigrid"`` from
     [`CG_ADAPTIVE_MULTIGRID_FROM`][ordito.linalg.CG_ADAPTIVE_MULTIGRID_FROM] rows. Callable like
     ``_BatchedCg``, returning the last solve's three values; as host scalars
@@ -3780,6 +3844,7 @@ class _AdaptiveCg:
 
     With ``cached`` the two states are ``_cached_solver``'s, kept per operator; without, they are
     bound to the caller's ``rhs`` / ``solution`` for a hoisted state to drive repeatedly.
+    ``escalate=False`` leaves out the escalation, for a caller that answers a failed probe itself.
     """
 
     def __init__(
@@ -3792,6 +3857,7 @@ class _AdaptiveCg:
         maxiter: int,
         check_every: int,
         cached: bool,
+        escalate: bool = True,
     ) -> None:
         self._matrix = matrix
         self._rhs = rhs
@@ -3800,17 +3866,34 @@ class _AdaptiveCg:
         self._maxiter = maxiter
         self._check_every = check_every
         self._cached = cached
+        self._escalate = escalate
         self._probe_cap = min(maxiter, CG_CHEBYSHEV_PROBE_ITERATIONS)
-        self._probe = self._state("diag", self._probe_cap)
+        # A cap inside the probe leaves nothing to escalate to: its rounds are all the solve has.
+        self._final = escalate and maxiter <= self._probe_cap
+        # The probe's look, in the squared norms the loop keeps: on the way at a constant rate, its
+        # residual relative to the right-hand side is under the tolerance's power
+        # ``CG_PROBE_PEEK_SHARE``. A zero tolerance is never on the way. The round after the rounds
+        # looked at is the one that measures what they left.
+        look = None
+        if not self._final:
+            factor = 0.0 if tol <= 0.0 else tol ** (2.0 * (CG_PROBE_PEEK_SHARE - 1.0))
+            look = (float(CG_PROBE_PEEK_ROUNDS + 1), factor)
+        self._probe = self._state("diag", self._probe_cap, look=look)
         # Built on the first escalation: a solve that never escalates never pays the polynomial's
         # setup (its bound's launches and buffers).
         self._escalation: _BatchedCg | None = None
         # The last call's verdict on the probe, when a ``verify`` decided it and the probe's
         # result is what that call returned; ``None`` otherwise.
         self.verdict: int | None = None
+        # Whether the last call went on under the escalation.
+        self.escalated = False
 
     def _state(
-        self, preconditioner: str, maxiter: int, vectors_from: _BatchedCg | None = None
+        self,
+        preconditioner: str,
+        maxiter: int,
+        vectors_from: _BatchedCg | None = None,
+        look: tuple[float, float] | None = None,
     ) -> _BatchedCg:
         if self._cached:
             return _cached_solver(
@@ -3821,6 +3904,7 @@ class _AdaptiveCg:
                 check_every=self._check_every,
                 preconditioner=preconditioner,
                 vectors_from=vectors_from,
+                look=look,
             )
         return _BatchedCg(
             self._matrix,
@@ -3831,6 +3915,7 @@ class _AdaptiveCg:
             check_every=self._check_every,
             preconditioner=preconditioner,
             vectors_from=vectors_from,
+            look=look,
         )
 
     def _run(self, state: _BatchedCg):
@@ -3847,20 +3932,23 @@ class _AdaptiveCg:
         other verdict is kept in ``verdict`` with the probe's result returned.
         """
         self.verdict = None
+        self.escalated = False
         result = self._run(self._probe)
-        if self._probe_cap >= self._maxiter:
+        if self._final:
             return result
         if verify is not None:
-            verdict = verify(result)
-            if verdict != int(kernel_linalg.BACKWARD_ERROR_UNCONVERGED):
-                self.verdict = verdict
+            self.verdict = verify(result)
+            unconverged = self.verdict == int(kernel_linalg.BACKWARD_ERROR_UNCONVERGED)
+            if not unconverged or not self._escalate:
                 return result
+            self.verdict = None
         else:
             # One readback: the probe's residual against its tolerance. It is the price of
             # deciding, and a solve short enough to finish inside the probe pays nothing else.
             residual, tolerance = _cg_residual_and_tolerance(result)
-            if residual <= tolerance:
+            if residual <= tolerance or not self._escalate:
                 return result
+        self.escalated = True
         if self._escalation is None:
             # The escalation never runs while the probe does: it borrows the probe's vectors.
             escalation = (
@@ -3876,10 +3964,11 @@ class _AdaptiveCg:
                 self._escalation = self._state(
                     "chebyshev", self._maxiter - self._probe_cap, vectors_from=self._probe
                 )
+        probed = result[0]
         iterations, residual, tolerance = self._run(self._escalation)
-        if isinstance(iterations, wp.array):
+        if isinstance(iterations, wp.array) or isinstance(probed, wp.array):
             return iterations, residual, tolerance
-        return int(iterations) + self._probe_cap, residual, tolerance
+        return iterations + probed, residual, tolerance
 
 
 class _BatchedCg:
@@ -3941,6 +4030,7 @@ class _BatchedCg:
         own_storage: bool = False,
         row_path: tuple[bool, int] | None = None,
         vectors_from: _BatchedCg | None = None,
+        look: tuple[float, float] | None = None,
     ) -> None:
         device = matrix.device
         self._device = device
@@ -3956,6 +4046,10 @@ class _BatchedCg:
         self._n_columns, self._n = int(solution.shape[0]), int(solution.shape[1])
         self._tol = float(tol)
         self._maxiter = int(maxiter)
+        # A round at which the loop also stops if a column's squared residual is still over a
+        # multiple of its squared tolerance; round 0 never comes.
+        self._look_round = 0 if look is None else int(look[0])
+        self._look = wp.vec2d(0.0, 0.0) if look is None else wp.vec2d(*look)
         self._check_every = int(check_every)
 
         # Every vector the iteration reduces is one this class owns, so the column pitch is ours to
@@ -4341,6 +4435,7 @@ class _BatchedCg:
                     wp.int32(tile),
                     wp.int32(self._n_columns),
                     wp.int32(self._maxiter),
+                    self._look,
                     wp.int32(1 if self._fold else 0),
                     wp.int32(self._blocks),
                     wp.int32(self._stride // tile),
@@ -4469,6 +4564,7 @@ class _BatchedCg:
                 inputs=[
                     wp.int32(self._n_columns),
                     wp.int32(self._maxiter),
+                    self._look,
                     wp.int32(self._blocks),
                     self._partials,
                     self._gamma_old,
@@ -4498,6 +4594,7 @@ class _BatchedCg:
                 wp.int32(self._n),
                 wp.int32(self._n_columns),
                 wp.int32(self._maxiter),
+                self._look,
                 wp.int32(1 if self._fold else 0),
                 wp.int32(self._blocks),
                 wp.int32(1 if jacobi else 0),
@@ -4714,6 +4811,7 @@ class _BatchedCg:
                 wp.int32(tile),
                 wp.int32(self._n_columns),
                 wp.int32(self._maxiter),
+                self._look,
                 wp.int32(1 if self._fold else 0),
                 wp.int32(self._blocks),
                 wp.int32(self._stride // tile),
@@ -4770,7 +4868,9 @@ class _BatchedCg:
         The condition is the device-side loop's own, so this stops exactly where that loop would,
         at most ``check_every - 1`` idle rounds later -- a round after the one that stopped the
         loop takes no step, because every column is then inside its tolerance or past the cap.
-        The block is trimmed against ``maxiter``, so no more than ``maxiter`` rounds are issued.
+        The block is trimmed against ``maxiter``, so no more than ``maxiter`` rounds are issued,
+        and against the round of the state's ``look``, which only the condition as that round
+        leaves it carries.
 
         Returns ``warp.optim.linear.cg``'s three host scalars. The count is the rounds that took a
         step, and the residual is the one the last step left.
@@ -4782,6 +4882,8 @@ class _BatchedCg:
         head = None
         while done < self._maxiter:
             block = min(check_every, self._maxiter - done)
+            if done < self._look_round:
+                block = min(block, self._look_round - done)
             for _ in range(block):
                 self._iteration()
             done += block
@@ -4996,6 +5098,7 @@ def _cached_solver(
     narrow_values: bool = False,
     pooled: bool = False,
     vectors_from: _BatchedCg | None = None,
+    look: tuple[float, float] | None = None,
 ) -> _BatchedCg:
     """
     Return the ``_BatchedCg`` state for this operator and configuration, built on first use.
@@ -5045,6 +5148,7 @@ def _cached_solver(
         preconditioner._pool_shape() if squared else preconditioner,  # pyright: ignore[reportPrivateUsage]
         settle,
         narrow_values,
+        look,
     )
     key = (*config, id(matrix.offsets), id(matrix.columns), id(matrix.values))
     entries = {} if squared else _SOLVER_CACHE.setdefault(matrix, {})
@@ -5094,6 +5198,7 @@ def _cached_solver(
                     own_storage=True,
                     row_path=row_path,
                     vectors_from=vectors_from,
+                    look=look,
                 )
             else:
                 pooled_state.refresh(matrix, preconditioner)
@@ -5119,6 +5224,7 @@ def _cached_solver(
             narrow_values=narrow_values,
             row_path=row_path,
             vectors_from=vectors_from,
+            look=look,
         )
         while len(entries) >= _SOLVER_CACHE_ENTRIES:
             entries.pop(next(iter(entries)))

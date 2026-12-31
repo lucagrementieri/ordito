@@ -4110,10 +4110,11 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle-ordito-cpu-pin1pct]": {
   "counts": {
-   "launch": 8,
-   "alloc": 12,
-   "readback": 4,
-   "scan": 1
+   "launch": 112,
+   "alloc": 40,
+   "readback": 9,
+   "scan": 19,
+   "sort": 18
   }
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle-ordito-cpu-pin50pct]": {
@@ -4126,14 +4127,48 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle_graded-ordito-cpu-pin1pct]": {
   "counts": {
-   "launch": 116,
-   "alloc": 45,
-   "readback": 11,
+   "launch": 112,
+   "alloc": 40,
+   "readback": 9,
    "scan": 19,
    "sort": 18
   }
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle_graded-ordito-cpu-pin50pct]": {
+  "counts": {
+   "launch": 5,
+   "alloc": 8,
+   "readback": 3,
+   "scan": 1
+  }
+ },
+ "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle-ordito-cpu-pin1pct]": {
+  "counts": {
+   "launch": 113,
+   "alloc": 40,
+   "readback": 5,
+   "scan": 19,
+   "sort": 18
+  }
+ },
+ "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle-ordito-cpu-pin50pct]": {
+  "counts": {
+   "launch": 5,
+   "alloc": 8,
+   "readback": 3,
+   "scan": 1
+  }
+ },
+ "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle_graded-ordito-cpu-pin1pct]": {
+  "counts": {
+   "launch": 113,
+   "alloc": 40,
+   "readback": 5,
+   "scan": 19,
+   "sort": 18
+  }
+ },
+ "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle_graded-ordito-cpu-pin50pct]": {
   "counts": {
    "launch": 5,
    "alloc": 8,

@@ -1826,13 +1826,13 @@ def test_a_slow_march_band_escalates_to_a_v_cycle(
     assert expected_np.min() < 1e-15 * expected_np.max()
     monkeypatch.setattr(od.cholesky, "CHOLESKY_MEMORY_BUDGET", 1024)
     monkeypatch.setattr(od.linalg, "_MARCH_MULTIGRID_FROM", 0)
-    bands: list[tuple[bool, int]] = []
+    bands: list[tuple[bool, bool]] = []
     large = od.linalg._solve_large_band
 
-    def spying(system: Any, rhs: Any, x: Any, escalated: bool) -> int:
-        rounds = large(system, rhs, x, escalated)
-        bands.append((escalated, rounds))
-        return rounds
+    def spying(system: Any, rhs: Any, x: Any, escalated: bool) -> tuple[int, bool]:
+        rounds, escalates = large(system, rhs, x, escalated)
+        bands.append((escalated, escalates))
+        return rounds, escalates
 
     monkeypatch.setattr(od.linalg, "_solve_large_band", spying)
     solution_wp = wp.zeros(n, dtype=wp.float64, device=device)
@@ -1845,9 +1845,8 @@ def test_a_slow_march_band_escalates_to_a_v_cycle(
         settle_rounds=192,
     )
     if wp.get_device(device).is_cuda:
-        probe = od.linalg.CG_CHEBYSHEV_PROBE_ITERATIONS
-        assert any(not escalated and rounds > probe for escalated, rounds in bands)
-        assert any(escalated for escalated, _ in bands)
+        assert any(not before and after for before, after in bands)
+        assert any(before for before, _ in bands)
     else:
         assert bands == []
     assert np.all(np.abs(solution_wp.numpy() - expected_np) <= 1e-6 * np.abs(expected_np))
@@ -2349,6 +2348,106 @@ def test_heavy_row_rounds_launch_only_the_bsr_mv_overloads_registered_at_import(
         assert all((tile > 0) == expect_tiled for tile in dtype_tiles)
     assert len(registered) >= 2
     assert set(kernel.overloads) == registered
+
+
+@pytest.mark.usefixtures("batched_engine")
+@pytest.mark.parametrize("check_every", [0, 10])
+def test_the_adaptive_probe_stops_early_only_where_it_is_far_off(
+    device: str, check_every: int
+) -> None:
+    """
+    Ordito against ordito: a probe that passes its look is the uninterrupted Jacobi solve.
+
+    The grid Laplacian at a shift of 0.05 takes between ``CG_PROBE_PEEK_ROUNDS`` and
+    ``CG_CHEBYSHEV_PROBE_ITERATIONS`` Jacobi rounds, so the look finds it on its way: the rounds and
+    every bit of the answer are ``"diag"``'s (which other tests hold to numpy), on the device-side
+    loop and the host's, for a state that is kept and one solving into its caller's buffer, first
+    call and second. At 1e-5 it is far off, and stops with the round after the look's.
+    """
+    matrix_wp, rhs_wp, _, _ = _grid_laplacian_system(device, shift=0.05)
+    straight_wp = odt.as_array2d(wp.zeros_like(rhs_wp), wp.float64)
+    keywords: dict[str, Any] = {"tol": 1e-10, "maxiter": 5000, "check_every": check_every}
+
+    def rounds(result: tuple[Any, Any, Any]) -> int:
+        counted = result[0]
+        return int(counted.numpy()[0]) if isinstance(counted, wp.array) else int(counted)
+
+    expected = rounds(
+        od.linalg.solve_spd_columns(
+            matrix_wp, rhs_wp, straight_wp, preconditioner="diag", **keywords
+        )
+    )
+    assert od.linalg.CG_PROBE_PEEK_ROUNDS + 5 < expected < od.linalg.CG_CHEBYSHEV_PROBE_ITERATIONS
+    for cached in (True, False):
+        solution_wp = odt.as_array2d(wp.zeros_like(rhs_wp), wp.float64)
+        solver = od.linalg._AdaptiveCg(
+            matrix_wp,
+            rhs_wp,
+            solution_wp,
+            tol=1e-10,
+            maxiter=5000,
+            check_every=od.linalg._supported_check_every(check_every),
+            cached=cached,
+        )
+        for _ in range(2):
+            solution_wp.zero_()
+            assert rounds(solver()) == expected
+            assert not solver.escalated
+            assert np.array_equal(solution_wp.numpy(), straight_wp.numpy())
+    far_wp, _, _, _ = _grid_laplacian_system(device, shift=1e-5)
+    solver = od.linalg._AdaptiveCg(
+        far_wp,
+        rhs_wp,
+        odt.as_array2d(wp.zeros_like(rhs_wp), wp.float64),
+        tol=1e-10,
+        maxiter=5000,
+        check_every=od.linalg._supported_check_every(check_every),
+        cached=False,
+        escalate=False,
+    )
+    assert rounds(solver()) == od.linalg.CG_PROBE_PEEK_ROUNDS + 1
+
+
+@pytest.mark.parametrize("positioned", [True, False])
+def test_a_verified_solve_factors_what_its_probe_does_not_finish(
+    device: str, monkeypatch: pytest.MonkeyPatch, positioned: bool
+) -> None:
+    """
+    Class A, against ``numpy.linalg.solve``: where a verified adaptive solve factors, not escalates.
+
+    A barely shifted grid is far from done at the probe's look. With the rows' positions, and on
+    the CPU without them, the solve is factored there with no escalation run; on CUDA without them
+    it escalates first. One shifted enough to finish inside the probe is never factored. The
+    answers are the reference's each way.
+    """
+    escalations: list[bool] = []
+    called = od.linalg._AdaptiveCg.__call__
+
+    def spying(self: Any, verify: Any = None) -> Any:
+        result = called(self, verify)
+        escalations.append(self.escalated)
+        return result
+
+    monkeypatch.setattr(od.linalg._AdaptiveCg, "__call__", spying)
+    k = 24
+    grid_np = np.stack(np.meshgrid(np.arange(k), np.arange(k), [0], indexing="ij"), -1)
+    points_wp = wp.array(grid_np.reshape(-1, 3), dtype=wp.vec3, device=device)
+    for shift, long in ((1e-5, True), (1.0, False)):
+        matrix_wp, rhs_wp, dense_np, rhs_np = _grid_laplacian_system(device, k=k, shift=shift)
+        held = od.linalg.OperatorFactorization(
+            matrix_wp, coordinates=points_wp if positioned else None
+        )
+        solution_wp = odt.as_array2d(wp.zeros_like(rhs_wp), wp.float64)
+        escalations.clear()
+        od.linalg.solve_spd_columns(
+            matrix_wp, rhs_wp, solution_wp, preconditioner="adaptive", factorization=held
+        )
+        factors = long and (positioned or wp.get_device(device).is_cpu)
+        assert escalations == [long and not factors]
+        assert (held.factorization is not None) == factors
+        assert np.allclose(
+            solution_wp.numpy(), np.linalg.solve(dense_np, rhs_np.T).T, rtol=1e-7, atol=1e-7
+        )
 
 
 @pytest.mark.parametrize("shift", [1.0, 1e-4])

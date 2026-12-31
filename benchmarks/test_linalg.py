@@ -272,6 +272,27 @@ def test_min_quad_with_fixed(bench_case: BenchCase, fixed_fraction: float) -> No
     assert n_free > 0, "a fully-pinned system returns without solving, so there is nothing to time"
 
 
+@pytest.mark.benchmark(group="min_quad_with_fixed_positioned")
+@pytest.mark.benchaxis("quality")
+@pytest.mark.benchlibs("ordito")
+@pytest.mark.parametrize("fixed_fraction", _FIXED_FRACTIONS, ids=["pin1pct", "pin50pct"])
+def test_min_quad_with_fixed_positioned(bench_case: BenchCase, fixed_fraction: float) -> None:
+    """
+    The one-shot solve given the vertices' positions, which order the factorization behind it.
+
+    Read against ``min_quad_with_fixed``: a solve its Jacobi probe does not finish is factored at
+    once here, where that row escalates first on CUDA.
+    """
+    operator = _operator(bench_case)
+    fixed_mask, fixed_values = _fixed(bench_case, fixed_fraction)
+    solution, _free_map, _n_free = bench_case.run(
+        lambda: od.linalg.min_quad_with_fixed(
+            operator, fixed_mask, fixed_values, coordinates=bench_case.vertices_wp
+        )
+    )
+    assert solution.shape[0] == _N_RHS
+
+
 @pytest.mark.benchmark(group="min_quad_with_fixed_precompute")
 @pytest.mark.benchaxis("quality")
 @pytest.mark.benchlibs("ordito")

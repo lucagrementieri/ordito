@@ -4518,14 +4518,12 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle_graded-ordito-cuda-pin1pct]": {
   "counts": {
-   "launch": 382,
-   "alloc": 55,
-   "memset": 34,
+   "launch": 41,
+   "alloc": 16,
+   "memset": 10,
    "d2d": 2,
-   "d2h": 10,
-   "sync": 2,
-   "scan": 19,
-   "sort": 18
+   "d2h": 5,
+   "scan": 1
   }
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle_graded-ordito-cuda-pin50pct]": {
