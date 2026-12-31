@@ -1,5 +1,6 @@
 import math
 from collections.abc import Callable
+from fractions import Fraction
 from typing import Literal, cast
 
 import igl
@@ -1530,6 +1531,48 @@ def test_local_triangulation_takes_the_frames_it_would_form(
     own_np = od.local_triangulation(points_wp, neighbor_idx_wp, normals_wp).numpy()
     assert np.unique(framed_np.reshape(-1, 3)[:, 0]).shape[0] == points_wp.shape[0]
     assert np.array_equal(framed_np, own_np)
+
+
+@wp.kernel(module="unique")  # pyright: ignore[reportUntypedFunctionDecorator]
+def _offset_product_sums(
+    a: wp.array[wp.float32], b: wp.array[wp.float32], out_sums: wp.array[wp.float64]
+) -> None:
+    row = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    first = row * 40
+    total = wp.float64(0.0)
+    for j in range(40):
+        i = first + j  # pyright: ignore[reportOperatorIssue]
+        total = kernel_predicates.add_offset_product(total, a[i], a[first], b[i], b[first])
+    out_sums[row] = kernel_predicates.product_sum_value(total)  # pyright: ignore[reportIndexIssue]
+
+
+def test_offset_products_sum_far_below_float32(device: str) -> None:
+    """
+    Not a library comparison: ``predicates.add_offset_product`` against exact rational sums.
+
+    The frames' scatter is carried in pairs of ``float32`` on CUDA. Over scales of ``1e-7`` to
+    ``1e7`` and origins up to a thousand spreads away, a sum of 40 products stays within
+    ``2**-42`` of the terms' absolute sum (``2**-44.6`` measured); plain ``float32`` is ``2**-22``.
+    """
+    rng = np.random.default_rng(0)
+    scales = 10.0 ** rng.uniform(-7.0, 7.0, size=(200, 1, 1))
+    shifts = rng.normal(size=(200, 1, 2)) * 10.0 ** rng.uniform(-2.0, 3.0, size=(200, 1, 1))
+    pairs_np = ((rng.normal(size=(200, 40, 2)) + shifts) * scales).astype(np.float32)
+    sums_wp = warp_empty(200, wp.float64, device)
+    wp.launch(
+        _offset_product_sums,
+        dim=200,
+        inputs=[
+            wp.array(pairs_np[..., 0].ravel(), dtype=wp.float32, device=device),
+            wp.array(pairs_np[..., 1].ravel(), dtype=wp.float32, device=device),
+        ],
+        outputs=[sums_wp],
+        device=device,
+    )
+    for row_np, value in zip(pairs_np, sums_wp.numpy().tolist(), strict=True):
+        exact = [[Fraction(x) for x in pair] for pair in row_np.tolist()]
+        terms = [(a - exact[0][0]) * (b - exact[0][1]) for a, b in exact]
+        assert abs(Fraction(value) - sum(terms)) <= sum(map(abs, terms)) / 2**42
 
 
 def test_local_triangulation_skips_a_point_on_its_neighbours(device: str) -> None:

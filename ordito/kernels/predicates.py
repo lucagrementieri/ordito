@@ -215,6 +215,56 @@ def descending_pair(x: Any, y: Any, a: wp.vec3, b: wp.vec3):
     return x, y, a, b
 
 
+# A sum of ``float32`` products carried in the bits of a ``float64``. ``float64`` runs at a
+# sixty-fourth of the ``float32`` rate on CUDA, so there the bits are two ``float32``s, the sum and
+# what it has lost: a product's rounding error is a fused multiply-add away and an addition's six
+# operations (Dekker, Knuth), and the pair holds ~48 bits where ``float64`` holds 53. The CPU, whose
+# ``float64`` is as fast, sums in it. Zero bits are zero either way. The products keep ``float32``'s
+# range: offsets between ``1e-15`` and ``1e19``.
+_ADD_OFFSET_PRODUCT = """
+#if defined(__CUDA_ARCH__)
+// Each offset exactly, as its rounded value and that value's error.
+const float ah = __fsub_rn(a, a0);
+const float av = __fsub_rn(ah, a);
+const float al = __fsub_rn(__fsub_rn(a, __fsub_rn(ah, av)), __fadd_rn(a0, av));
+const float bh = __fsub_rn(b, b0);
+const float bv = __fsub_rn(bh, b);
+const float bl = __fsub_rn(__fsub_rn(b, __fsub_rn(bh, bv)), __fadd_rn(b0, bv));
+const float product = __fmul_rn(ah, bh);
+const float low = __fmaf_rn(ah, bl, __fmaf_rn(al, bh, __fmaf_rn(ah, bh, -product)));
+const float total = __int_as_float(__double2hiint(carried));
+const float next = __fadd_rn(total, product);
+const float added = __fsub_rn(next, total);
+const float lost = __fadd_rn(__fsub_rn(total, __fsub_rn(next, added)), __fsub_rn(product, added));
+const float rest = __fadd_rn(__int_as_float(__double2loint(carried)), __fadd_rn(lost, low));
+return __hiloint2double(__float_as_int(next), __float_as_int(rest));
+#else
+return carried + (double(a) - double(a0)) * (double(b) - double(b0));
+#endif
+"""
+
+_PRODUCT_SUM_VALUE = """
+#if defined(__CUDA_ARCH__)
+return double(__int_as_float(__double2hiint(carried)))
+    + double(__int_as_float(__double2loint(carried)));
+#else
+return carried;
+#endif
+"""
+
+
+@wp.func_native(_ADD_OFFSET_PRODUCT)
+def add_offset_product(
+    carried: wp.float64, a: wp.float32, a0: wp.float32, b: wp.float32, b0: wp.float32
+) -> wp.float64:
+    # ``carried + (a - a0) * (b - b0)`` in the carried form (``product_sum_value`` reads it).
+    ...
+
+
+@wp.func_native(_PRODUCT_SUM_VALUE)
+def product_sum_value(carried: wp.float64) -> wp.float64: ...
+
+
 @wp.func
 def symmetric_eigen(a: Any):
     # Eigenvectors, as columns, and eigenvalues, descending, of a symmetric 3x3 matrix of any

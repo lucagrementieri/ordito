@@ -55,8 +55,10 @@ from ordito.kernels.neighbors import (
     warp_ball_item,
 )
 from ordito.kernels.predicates import (
+    add_offset_product,
     plane_basis,
     point_plane_dot,
+    product_sum_value,
     scaled_svd3,
     symmetric_eigen,
     triangle_normal,
@@ -640,33 +642,41 @@ def cloud_frame(
     if normals.shape[0] > 0:
         normal = wp.normalize(wp.vec3d(normals[p]))
     else:
-        center = wp.vec3d(points[p])
-        # The scatter's diagonal and its ``(yz, xz, xy)``: six ``float64`` products a neighbour.
-        squares = wp.vec3d()
-        crossed = wp.vec3d()
+        # The scatter's upper triangle, six products a neighbour (``add_offset_product``), over the
+        # entries ``cloud_neighbor`` keeps.
+        here = points[p]
+        xx = wp.float64(0.0)
+        xy = wp.float64(0.0)
+        xz = wp.float64(0.0)
+        yy = wp.float64(0.0)
+        yz = wp.float64(0.0)
+        zz = wp.float64(0.0)
         kept = wp.int32(0)
-        for j in range(neighbor_idx.shape[1]):
-            q = cloud_neighbor(neighbor_idx, p, p, j, kept)
-            if q >= 0:
-                kept += 1
-                offset = wp.vec3d(points[q]) - center
-                squares += wp.cw_mul(offset, offset)
-                crossed += wp.cw_mul(
-                    wp.vec3d(offset[1], offset[2], offset[0]),
-                    wp.vec3d(offset[2], offset[0], offset[1]),
-                )
+        valid = wp.float32(0.0)
+        for step in range((neighbor_idx.shape[1] + 3) // 4):
+            nbs, near = table_row_points(points, neighbor_idx, p, step)
+            for i in range(4):
+                valid += wp.where(nbs[i] >= 0, 1.0, 0.0)
+                if nbs[i] >= 0 and nbs[i] != p and kept < neighbor_idx.shape[1] - 1:
+                    kept += 1
+                    there = near[i]
+                    xx = add_offset_product(xx, there[0], here[0], there[0], here[0])
+                    xy = add_offset_product(xy, there[0], here[0], there[1], here[1])
+                    xz = add_offset_product(xz, there[0], here[0], there[2], here[2])
+                    yy = add_offset_product(yy, there[1], here[1], there[1], here[1])
+                    yz = add_offset_product(yz, there[1], here[1], there[2], here[2])
+                    zz = add_offset_product(zz, there[2], here[2], there[2], here[2])
+        sxy = product_sum_value(xy)
+        sxz = product_sum_value(xz)
+        syz = product_sum_value(yz)
         axes, _spread = symmetric_eigen(
             wp.mat33d(
-                squares[0], crossed[2], crossed[1],
-                crossed[2], squares[1], crossed[0],
-                crossed[1], crossed[0], squares[2],
+                product_sum_value(xx), sxy, sxz,
+                sxy, product_sum_value(yy), syz,
+                sxz, syz, product_sum_value(zz),
             )
         )  # fmt: skip
         unsigned = wp.normalize(mat33d_column(axes, 2))
-        valid = wp.float32(0.0)
-        for j in range(neighbor_idx.shape[1]):
-            if neighbor_idx[p, j] >= 0:
-                valid += 1.0
         signed = shot_oriented(points, neighbor_idx, p, to_vec3(unsigned), valid)
         normal = wp.where(wp.dot(to_vec3d(signed), unsigned) < wp.float64(0.0), -unsigned, unsigned)
     basis_x, basis_y = plane_basis(normal)
@@ -1138,7 +1148,9 @@ def local_triangulation_stars_warp(
     # after one more shuffle round.
     #
     # ``lucy``, 30 neighbours: 79 ms with ``float64`` keys and a drop a round, 58 with ``float32``
-    # angles, 26 so.
+    # angles, 26 so. Projecting the neighbours without ``float64`` either (sums carried in pairs,
+    # ``predicates.add_offset_product``, under a wider bound) was still 26 with its exact fallback
+    # left out and 29 with it: the time left is the shuffles' and the loads'.
     t = wp.int32(wp.tid())
     p = t >> 5
     lane = t & 31

@@ -255,7 +255,7 @@ from the one matching its tag — so prose sections do not belong between them.
   cloud a hundredth of a unit across. Every size now gives the same axes. `estimate_normals` takes
   a quarter more time on the CPU for it.
 - `points.point_frames` and `smooth_points_mls` take about a fifth of the time on a CUDA device,
-  `points.local_triangulation` two fifths, with a sixth of the device memory for its stars, and
+  `points.local_triangulation` a third, with a sixth of the device memory for its stars, and
   `curvature.principal_curvatures(method="normal_cycles")` two thirds. Values move within rounding.
 - Ball queries over a hash grid take a twentieth to nine tenths of the time on a CUDA device from
   65 536 queries, least where the balls hold the most points, with the same answers:

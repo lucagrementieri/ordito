@@ -882,6 +882,10 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
   of a launch past a few million threads append, `append_block_slots`, one atomic a block (one
   address takes ~0.7 atomics a ns: 7.7 of a 9 ms launch); a read before `atomic_min` (`array.atomic_min_unless_below`) pays only where many threads hit one slot.
 - **`float64` runs at 1/64 of the `float32` rate**: put a `float32` filter with a rigorous bound ahead of a latency-bound chain (`predicates.orient3d_filtered_f32`); take constant divisions out of a wide integrand's loop (`reduce.store_folded_sum`); table a long row's `float64` transcendentals across the device first. A ring sum of `float32` terms stays `float32`, taken relative to the ring's own vertex: a `float64` accumulator alone doubled a ring kernel (`kernels/smoothing.equal_area_position`, `ring_push`).
+- **A `float64` sum of products of `float32` offsets is carried in two `float32`s**
+  (`predicates.add_offset_product`, ~2**-44 of the terms; the point-cloud frames 0.58x on `lucy`), the
+  CPU summing in `float64`. It pays where the `float64` arithmetic is the time: forming the stars'
+  projections so gained nothing, their time being shuffles and loads.
 - A fused term sum's fold width follows its term's latency: a dependent-load term takes a narrower `TermSum` (`tiles_per_block`), a fold over CSR rows `kernels/reduce.spanned_blocks_1d`.
 - A tile kernel whose reduced extent is under one tile loses ~49x; clamp with `reduce.block_chunk`.
 - A hot unrolled walk over a 2-D array's columns reads them off a row base formed once (`kernels/clustering.row_coordinate`; `arr[i, c]` re-forms the address per element), on CUDA in 16-byte quads two rows a trip (`row_quad`, 0.24x); the CPU keeps scalar loads (quads spill).
