@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `smoothing.smooth_region` solves regions of 2 000 to 300 000 free vertices (from 1 000 on the CPU)
+  by a sparse factorization instead of iterating: 0.2 to 0.9 times the time on the GPU, the most with
+  cotangent weights, and 0.05 to 0.7 times on the CPU. `holes.refill_region(refine="density")`,
+  `holes.stitch_smooth` and the refined hole fills gain with it on patches that large. Positions agree
+  with the iteration's to its tolerance.
 - Smoothing or refining a small region of a large mesh costs the region's size rather than the mesh's:
   `smoothing.smooth_region`, `smoothing.smooth_region_fixed_rim` (from a million faces on the GPU and
   32 000 on the CPU), `remesh.subdivide_region_to_size` and `remesh.refine_region_to_density` (from

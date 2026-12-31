@@ -547,6 +547,7 @@ def normal_equations_setup(
     out_sol_x: wp.array[wp.float64],
     out_sol_y: wp.array[wp.float64],
     out_sol_z: wp.array[wp.float64],
+    out_points: wp.array[wp.vec3],
 ) -> None:
     # Everything of the normal equations ``(M^T M) x = M^T b`` one free unknown ``i`` owns, from
     # the rows ``least_squares_rows`` wrote. The rows of M touching column ``i`` are ``i``'s own and
@@ -575,12 +576,15 @@ def normal_equations_setup(
     #   which clamp the surface across the rim where ``L_ff``'s square alone only pins it, and a
     #   stiffened band along the rim stands in for them in the preconditioner.
     #
-    # And the solve's initial guess (``gather_free_positions``).
+    # And the solve's initial guess (``gather_free_positions``), with the same positions in
+    # ``out_points`` (unless empty) for a factorization's ordering.
     i = wp.int32(wp.tid())
     ri = selected_row(free_mask, free_map, i)
     if ri < 0:
         return
     gather_free_positions(points, i, ri, out_sol_x, out_sol_y, out_sol_z)
+    if out_points.shape[0] > 0:
+        out_points[ri] = points[i]
     start = offsets[i]
     end = offsets[i + 1]
     sum_i = row_sums[i]

@@ -3075,8 +3075,22 @@ def _grid_beside_a_free_fragment() -> tuple[
     return bumpy_np, faces_np, interior_np, vertices_np, both_faces_np, free_np
 
 
+def _factor_from(monkeypatch: pytest.MonkeyPatch, n_free: int) -> list[int]:
+    """Factor every region solve from ``n_free`` free vertices; returns the rows factored so far."""
+    monkeypatch.setattr(od.smoothing, "_SMOOTH_REGION_FACTOR_FROM_CUDA", n_free)
+    monkeypatch.setattr(od.smoothing, "_SMOOTH_REGION_FACTOR_FROM_CPU", n_free)
+    rows: list[int] = []
+
+    def factor(matrix: Any, coordinates: Any) -> od.cholesky.SparseCholesky:
+        rows.append(int(matrix.nrow))
+        return od.cholesky.sparse_cholesky(matrix, coordinates)
+
+    monkeypatch.setattr(od.smoothing, "sparse_cholesky", factor)
+    return rows
+
+
 @pytest.mark.parametrize("edge_weights", ["cotan", "unit"])
-@pytest.mark.parametrize("form", ["polynomial", "multigrid", "multigrid_chebyshev"])
+@pytest.mark.parametrize("form", ["polynomial", "multigrid", "multigrid_chebyshev", "factored"])
 @pytest.mark.parity("smooth_region", "meshlib")
 def test_smooth_region_matches_meshlib(
     device: str, edge_weights: str, form: str, monkeypatch: pytest.MonkeyPatch
@@ -3094,9 +3108,11 @@ def test_smooth_region_matches_meshlib(
     Parametrized over the preconditioner form too: a region this small takes the polynomial, and
     lowering the free-vertex gate makes it take the V-cycle form large regions take
     (here a one-level hierarchy, its dense coarse solve; ``tests/test_linalg.py`` covers two
-    levels), and at the sizes where the V-cycle is wrapped in a degree-3 Chebyshev iteration.
+    levels), at the sizes where the V-cycle is wrapped in a degree-3 Chebyshev iteration, and
+    factored, as regions between the two are.
     """
-    if form != "polynomial":
+    factored = _factor_from(monkeypatch, 0 if form == "factored" else 1 << 62)
+    if form.startswith("multigrid"):
         monkeypatch.setattr(od.smoothing, "_SMOOTH_REGION_MULTIGRID_FROM", 0)
     if form == "multigrid_chebyshev":
         monkeypatch.setattr(od.smoothing, "_SMOOTH_REGION_CHEBYSHEV_FROM_COTAN", 0)
@@ -3104,6 +3120,7 @@ def test_smooth_region_matches_meshlib(
     vertices_np, faces_np, free_np, v_wp, f_wp, free_wp = _sphere_region_wp(device)
 
     result_wp = od.smoothing.smooth_region(v_wp, f_wp, free_wp, edge_weights=edge_weights)
+    assert factored == ([int(free_np.sum())] if form == "factored" else [])
 
     mesh_ml = numpy_to_meshlib(vertices_np, faces_np)
     ew_ml = mm.EdgeWeights.Cotan if edge_weights == "cotan" else mm.EdgeWeights.Unit
@@ -3154,9 +3171,9 @@ def test_smooth_region_on_a_hub_matches_meshlib(
 
 
 @pytest.mark.parametrize("edge_weights", ["cotan", "unit"])
-@pytest.mark.parametrize("multigrid_from", [None, 0], ids=["polynomial", "multigrid"])
+@pytest.mark.parametrize("form", ["polynomial", "multigrid", "factored"])
 def test_smooth_region_leaves_an_unanchored_fragment_in_place(
-    device: str, multigrid_from: int | None, edge_weights: str, monkeypatch: pytest.MonkeyPatch
+    device: str, form: str, edge_weights: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Not a library comparison: no reference places a free component that touches no fixed vertex.
@@ -3167,11 +3184,12 @@ def test_smooth_region_leaves_an_unanchored_fragment_in_place(
     are decoupled). Without the pinning the V-cycle form moved such a fragment by twice the dragon
     scan's diagonal, and its singular block stalled the cotangent solve; the polynomial moved it
     too, by less. The faceless vertex has an empty row, which a pinning that also wrote its
-    right-hand side made inconsistent (every solve ran to its cap). Both preconditioner forms and
-    both weightings are run.
+    right-hand side made inconsistent (every solve ran to its cap). Both preconditioner forms, the
+    factored solve and both weightings are run.
     """
-    if multigrid_from is not None:
-        monkeypatch.setattr(od.smoothing, "_SMOOTH_REGION_MULTIGRID_FROM", multigrid_from)
+    factored = _factor_from(monkeypatch, 0 if form == "factored" else 1 << 62)
+    if form == "multigrid":
+        monkeypatch.setattr(od.smoothing, "_SMOOTH_REGION_MULTIGRID_FROM", 0)
     bumpy_np, faces_np, interior_np, vertices_np, both_faces_np, free_np = (
         _grid_beside_a_free_fragment()
     )
@@ -3196,6 +3214,28 @@ def test_smooth_region_leaves_an_unanchored_fragment_in_place(
     assert np.array_equal(both_wp[n_grid : 2 * n_grid], fragment_np)
     assert np.array_equal(both_wp[2 * n_grid :], faceless_np)
     assert np.allclose(both_wp[:n_grid], alone_wp, rtol=1e-5, atol=1e-5)
+    assert len(factored) == (2 if form == "factored" else 0)
+
+
+def test_smooth_region_iterates_where_the_factorization_is_refused(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: a region whose factor is over its budget gets the iteration's answer.
+
+    The refusal is found after the system is built, in the factorization's own form, so the solve
+    starts over; its answer must be the one a call that never tried gives, to the bit.
+    """
+    _, _, free_np, vertices, faces, free = _sphere_region_wp(device)
+    tried = _factor_from(monkeypatch, 0)
+    with monkeypatch.context() as budget:
+        budget.setattr(od.cholesky, "CHOLESKY_MEMORY_BUDGET", 1)
+        refused = od.smoothing.smooth_region(vertices, faces, free)
+    assert tried == [int(free_np.sum())]
+    _factor_from(monkeypatch, 1 << 62)
+    iterated = od.smoothing.smooth_region(vertices, faces, free)
+    assert np.array_equal(refused.numpy(), iterated.numpy())
+    assert np.abs(iterated.numpy() - vertices.numpy()).max() > 1e-3
 
 
 def test_smooth_region_v_cycle_operator_stiffens_a_band_along_the_rim(

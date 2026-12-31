@@ -92,6 +92,18 @@ from ordito.kernels import triangles as kernel_triangles
 from ordito.normals import mean_vertex_normals
 from ordito.triangles import face_normals_and_areas
 
+# Free-vertex counts between which ``smooth_region`` factors its normal equations (ordered by the
+# free vertices' positions, which halves its cost or better) instead of iterating, the first per
+# device. ``smooth_region`` on the top of bunny, dragon and lucy, factored over iterated: CUDA
+# cotangent 0.37-0.86x from 1 500 to 3 000 free vertices, 0.35-0.48x at 10 000, 0.19-0.32x at
+# 100 000, 0.16-0.43x at 300 000; unit 0.75-0.95x, 0.60-0.72x, 0.45-0.65x, 0.87-1.03x; both
+# 1.1-1.7x at 500 (but 1.0x on dragon's cotangent). A cap of a regular sphere, which iterates in
+# few rounds, 1.15-1.29x at 5 000 and par from 10 000. CPU 0.66-1.1x at 1 000, 0.3-0.5x at 2 000,
+# 0.06x at 22 000. Past the second count the factorization would not fit its memory budget.
+_SMOOTH_REGION_FACTOR_FROM_CUDA = 2_000
+_SMOOTH_REGION_FACTOR_FROM_CPU = 1_000
+_SMOOTH_REGION_FACTOR_TO = 300_000
+
 # Free-vertex count from which ``smooth_region`` preconditions its normal equations with a V-cycle
 # on the free rows' Laplacian (``squared_laplacian_preconditioner(method="multigrid")``) instead of
 # the setup-free Chebyshev polynomial.
@@ -4087,15 +4099,7 @@ def _solve_region_fixed_rim(
         maxiter=10 * n_free,
         preconditioner=rim_preconditioner,
     )
-    out = _launch.empty(n, dtype=wp.vec3, device=device)
-    _launch.launch(
-        kernel_smoothing.scatter_free_solution,
-        dim=n,
-        inputs=[free_mask, free_map, vertices, sol[0], sol[1], sol[2]],
-        outputs=[out],
-        device=device,
-    )
-    return out
+    return _with_free_solution(vertices, free_mask, free_map, sol)
 
 
 def _solve_region_smooth(
@@ -4104,8 +4108,14 @@ def _solve_region_smooth(
     free_mask: wp.array[wp.bool],
     region: _RegionTopology,
     edge_weights: str,
+    direct: bool = True,
 ) -> wp.array[wp.vec3]:
-    """Solve [`smooth_region`][ordito.smoothing.smooth_region] on a derived region."""
+    """
+    Solve [`smooth_region`][ordito.smoothing.smooth_region] on a derived region.
+
+    By a sparse factorization where the region's size suggests one and ``direct`` allows it, and by
+    iteration otherwise, or where the factorization is refused.
+    """
     device = vertices.device
     n = vertices.size
     free_map, n_free = region.free_map, region.n_free
@@ -4123,12 +4133,20 @@ def _solve_region_smooth(
     # are never built as matrices of their own -- ``normal_equations_*`` assemble the product's CSR
     # directly from the rows, and ``M^T b`` with it.
     capacity = region.pattern_capacity
+    factor_from = (
+        _SMOOTH_REGION_FACTOR_FROM_CPU
+        if wp.get_device(device).is_cpu
+        else _SMOOTH_REGION_FACTOR_FROM_CUDA
+    )
+    direct = direct and factor_from <= n_free <= _SMOOTH_REGION_FACTOR_TO
     # The preconditioner's form (``_SMOOTH_REGION_MULTIGRID_FROM``): the polynomial takes the
     # factor, its transpose and their ``float32`` copies; the V-cycle takes ``L_ff`` (into
-    # ``factor``) and ``D`` (into ``ratios``) alone.
-    laplacian_form = n_free >= _SMOOTH_REGION_MULTIGRID_FROM
-    banded = laplacian_form or n_free >= _SMOOTH_REGION_RIM_POLYNOMIAL_FROM
+    # ``factor``) and ``D`` (into ``ratios``) alone. A factored solve has no preconditioner, and
+    # takes ``L_ff`` for the pattern its components are read off.
+    laplacian_form = direct or n_free >= _SMOOTH_REGION_MULTIGRID_FROM
+    banded = not direct and (laplacian_form or n_free >= _SMOOTH_REGION_RIM_POLYNOMIAL_FROM)
     polynomial_capacity = 0 if laplacian_form else capacity
+    ordering_points = _launch.empty(n_free if direct else 0, dtype=wp.vec3, device=device)
     # The assembly's buffers, dropped together, in one allocation per dtype and initial value.
     # ``float64``: the ``(3, n_free)`` ``M^T b`` (one contiguous block, so the three columns
     # batch; every free row writes all three components), the factor and its transpose, ``D`` and
@@ -4218,6 +4236,7 @@ def _solve_region_smooth(
             sol[0],
             sol[1],
             sol[2],
+            ordering_points,
         ],
         device=device,
     )
@@ -4272,6 +4291,13 @@ def _solve_region_smooth(
     )
     del row_columns, row_values
     system = _csr_matrix(n_free, system_offsets, columns, values)
+    if direct:
+        try:
+            sparse_cholesky(system, ordering_points).solve(atb, sol, tol=twl.CG_TOLERANCE)
+        except ValueError:
+            # Past the memory budget, or not definite in ``float64``: the iteration's.
+            return _solve_region_smooth(vertices, faces, free_mask, region, edge_weights, False)
+        return _with_free_solution(vertices, free_mask, free_map, sol)
     # The normal equations here are the worst-conditioned system this package solves: squared,
     # fourth order, so neither Jacobi nor a hierarchy built on ``M^T M`` itself gets near the
     # iteration count of the Laplacian underneath it. The free rows of ``M`` are ``D^-1 L_ff``, and
@@ -4310,13 +4336,23 @@ def _solve_region_smooth(
         maxiter=10 * n_free,
         preconditioner=preconditioner,
     )
-    out = _launch.empty(n, dtype=wp.vec3, device=device)
+    return _with_free_solution(vertices, free_mask, free_map, sol)
+
+
+def _with_free_solution(
+    vertices: wp.array[wp.vec3],
+    free_mask: wp.array[wp.bool],
+    free_map: wp.array[wp.int32],
+    solution: odt.ArrayNdFloat64,
+) -> wp.array[wp.vec3]:
+    """Copy ``vertices`` with the free ones at their column of the ``(3, n_free)`` ``solution``."""
+    out = _launch.empty(vertices.size, dtype=wp.vec3, device=vertices.device)
     _launch.launch(
         kernel_smoothing.scatter_free_solution,
-        dim=n,
-        inputs=[free_mask, free_map, vertices, sol[0], sol[1], sol[2]],
+        dim=vertices.size,
+        inputs=[free_mask, free_map, vertices, solution[0], solution[1], solution[2]],
         outputs=[out],
-        device=device,
+        device=vertices.device,
     )
     return out
 

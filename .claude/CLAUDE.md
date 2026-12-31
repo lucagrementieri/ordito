@@ -1187,6 +1187,11 @@ the helper or site named before building anything similar.
 **Solvers and sweeps**
 
 - A single-level polynomial preconditioner wins on long solves; a Chebyshev multigrid smoother loses. A small synthetic system can mislead.
+- **An ill-conditioned system over mesh vertices is factored on its first solve, ordered by their
+  positions** (`smoothing._solve_region_smooth`, `sparse_cholesky(system, positions)`; the squared
+  region smoother 0.12-0.9x from 2 000 to 300 000 unknowns, 0.06-0.7x on the CPU): the positions cut
+  the factorization 2-5x, and an older decline had priced it without them. A Laplacian the V-cycle
+  settles in ~16 rounds stays iterated (par). Price a direct solve with coordinates, always.
 - A shift-invert eigensolver applies the factor to the residuals, never the block (`linalg._BlockEigensolver`): `T X` drowns the wanted directions in the shifted null mode's rounding.
 - The factored triangular solve does not run in one block on CUDA, nor behind a device-wide spin barrier; the CPU runs it as one serial launch.
 - **Blocked wavefront** wins for a 2-D DP with local dependencies and small per-step work; it loses where levels are already wide (the fill DP).

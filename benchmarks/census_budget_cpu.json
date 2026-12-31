@@ -3067,12 +3067,12 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth[rim_short-ordito-cpu-refined]": {
   "counts": {
-   "launch": 216,
-   "alloc": 94,
+   "launch": 286,
+   "alloc": 122,
    "h2h": 2,
-   "readback": 69,
-   "scan": 26,
-   "sort": 10
+   "readback": 71,
+   "scan": 39,
+   "sort": 23
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_meshlib[rim_short-ordito-cpu]": {
@@ -3093,22 +3093,22 @@
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cpu-derived]": {
   "counts": {
-   "launch": 69,
-   "alloc": 59,
+   "launch": 139,
+   "alloc": 87,
    "h2h": 2,
-   "readback": 19,
-   "scan": 15,
-   "sort": 4
+   "readback": 21,
+   "scan": 28,
+   "sort": 17
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_dense-ordito-cpu-explicit]": {
   "counts": {
-   "launch": 69,
-   "alloc": 59,
+   "launch": 139,
+   "alloc": 87,
    "h2h": 2,
-   "readback": 18,
-   "scan": 15,
-   "sort": 4
+   "readback": 20,
+   "scan": 28,
+   "sort": 17
   }
  },
  "benchmarks/test_holes.py::test_fill_smooth_target_edge[holes_many-ordito-cpu-derived]": {
@@ -3243,12 +3243,12 @@
  },
  "benchmarks/test_holes.py::test_stitch_smooth[rim_short-ordito-cpu]": {
   "counts": {
-   "launch": 196,
-   "alloc": 103,
+   "launch": 266,
+   "alloc": 131,
    "h2h": 3,
-   "readback": 59,
-   "scan": 27,
-   "sort": 13
+   "readback": 61,
+   "scan": 40,
+   "sort": 26
   }
  },
  "benchmarks/test_holes.py::test_stitch_smooth_meshlib[rim_short-ordito-cpu]": {
@@ -8257,20 +8257,20 @@
  },
  "benchmarks/test_smoothing.py::test_refine_and_smooth_region[hemisphere-ordito-cpu]": {
   "counts": {
-   "launch": 241,
-   "alloc": 130,
-   "readback": 78,
-   "scan": 39,
-   "sort": 14
+   "launch": 311,
+   "alloc": 158,
+   "readback": 80,
+   "scan": 52,
+   "sort": 27
   }
  },
  "benchmarks/test_smoothing.py::test_refine_and_smooth_region[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 348,
-   "alloc": 178,
-   "readback": 116,
-   "scan": 54,
-   "sort": 20
+   "launch": 418,
+   "alloc": 206,
+   "readback": 118,
+   "scan": 67,
+   "sort": 33
   }
  },
  "benchmarks/test_smoothing.py::test_relax_approx[sphere_small-ordito-cpu]": {
