@@ -33,6 +33,7 @@ import warp as wp
 
 from ordito.kernels.array import CURVE_MORTON, trimmed_curve_code
 from ordito.kernels.predicates import triangle_aabb
+from ordito.kernels.reduce import warp_flag_rank
 from ordito.kernels.triangles import face_vertices
 
 wp.set_module_options({"enable_backward": False})
@@ -185,23 +186,34 @@ def build_packed_tree(mesh_id: wp.uint64, padded: wp.bool, out_tree: wp.array[wp
 # the copied tree: 0.96-1.02x to a million faces, 0.75-0.85x on ``lucy``, whose equal codes Warp's
 # builder orders poorly. Hilbert codes were 0.96-1.04x; face centroids in place of box centres
 # 1.02-1.10x; leaves of 1, 2, 3 and 6 faces 1.23, 1.07, 1.06 and 1.0x of 4's.
+#
+# The climb starts from every face (``build_linear_tree``), so a node's row is a face's position and
+# most rows, those inside a leaf, are never read; or, for a large mesh, from the leaves
+# (``build_linear_leaves``), which are listed first and number the rows: the same tree in 70 bytes a
+# face for 112. ``row[3]`` keeps in its third component the position its right child starts at.
 LINEAR_LEAF = 4
 
-_CLIMB = """
-// How high positions ``k`` and ``k + 1`` part; past either end, higher than any.
+# How high positions ``k`` and ``k + 1`` part; past either end, higher than any.
+_PARTING = """
 const auto parting = [&](int k) -> uint64_t {
     if (k < 0 || k >= n - 1)
         return ~uint64_t(0);
     const uint32_t apart = keys.data[k] ^ keys.data[k + 1];
     return apart != 0 ? uint64_t(apart) << 32 : uint64_t(uint32_t(k ^ (k + 1)));
 };
+"""
+
+# The climb of thread ``i`` from its own of ``units`` with the box ``lower`` to ``upper``. The units
+# are the items or the leaves: ``one_leaf(first, last)`` says whether a run of them is a leaf,
+# ``rows_at`` where its items' rows are, ``starts_at`` a unit's first position, ``part`` how high
+# two neighbours part, and ``close_leaf`` marks a leaf's last item.
+_CLIMB = """
 int first = i, last = i, row = -1;
-uint64_t before = parting(i - 1), after = parting(i);
+uint64_t before = part(i - 1), after = part(i);
 while (true) {
-    const bool leaf = last - first < LEAF;
-    const int reference = leaf ? ~(LEAF_AT(first)) : row;
-    if (first == 0 && last == n - 1) {
-        if (leaf)
+    const int reference = one_leaf(first, last) ? ~rows_at(first) : row;
+    if (first == 0 && last == units - 1) {
+        if (reference < 0)
             close_leaf(last);
         tree[0] = wp::vec4(bits(reference), 0.0f, 0.0f, 0.0f);
         return;
@@ -212,28 +224,55 @@ while (true) {
     node[left ? 0 : 1] = make_float4(lower[0], upper[0], lower[1], upper[1]);
     ((float2*)(node + 2))[left ? 0 : 1] = make_float2(lower[2], upper[2]);
     ((int*)(node + 3))[left ? 0 : 1] = reference;
+    if (left)
+        ((int*)(node + 3))[2] = starts_at(row);
     __threadfence();
     const int other = atomicExch(ends.data + row, (left ? first : last) + 1) - 1;
     if (other < 0)
         return;
     __threadfence();
     (left ? last : first) = other;
-    if (last - first >= LEAF) {
-        if (row - first <= LEAF)
+    if (!one_leaf(first, last)) {
+        if (one_leaf(first, row - 1))
             close_leaf(row - 1);
-        if (last - row < LEAF)
+        if (one_leaf(row, last))
             close_leaf(last);
     }
     const float4 xy = __ldcg(node + (left ? 1 : 0)), z = __ldcg(node + 2);
     lower = wp::min(lower, wp::vec3(xy.x, xy.z, left ? z.z : z.x));
     upper = wp::max(upper, wp::vec3(xy.y, xy.w, left ? z.w : z.y));
     if (left)
-        after = parting(last);
+        after = part(last);
     else
-        before = parting(first - 1);
+        before = part(first - 1);
 }
 #endif
 """
+
+# The climb from every item, ``ROWS`` rows each, and from every listed leaf.
+_CLIMB_ITEMS = (
+    _PARTING
+    + """
+const int units = n;
+const auto one_leaf = [](int first, int last) { return last - first < LEAF; };
+const auto rows_at = [&](int k) { return 4 * units + ROWS * k; };
+const auto starts_at = [](int k) { return k; };
+const auto& part = parting;
+"""
+    + _CLIMB
+)
+_CLIMB_LEAVES = (
+    _PARTING
+    + """
+const int units = leaves;
+const auto one_leaf = [](int first, int last) { return first == last; };
+const auto starts_at = [&](int k) { return starts.data[k]; };
+const auto rows_at = [&](int k) { return 4 * units + ROWS * starts_at(k); };
+const auto part = [&](int k) { return parting(k < 0 ? -1 : starts_at(k + 1) - 1); };
+const auto close_leaf = [](int) {};
+"""
+    + _CLIMB
+)
 
 _LINEAR = (
     STORE_FACE
@@ -252,8 +291,90 @@ if (i == 0)
 const auto close_leaf = [&](int last) { ((int*)(rows + 3 * last + 1))[3] = 1; };
 wp::vec3 lower = wp::min(p[0], wp::min(p[1], p[2])), upper = wp::max(p[0], wp::max(p[1], p[2]));
 """
-    + _CLIMB.replace("LEAF_AT(first)", "4 * n + 3 * first")
+    + _CLIMB_ITEMS.replace("ROWS", str(FACE_ROWS))
 ).replace("LEAF", str(LINEAR_LEAF))
+
+# A leaf's faces, loaded together: a leaf of fewer repeats its last.
+_LINEAR_LEAVES = (
+    STORE_FACE
+    + """
+#if defined(__CUDA_ARCH__)
+const int n = faces.shape[0] / 3;
+wp::vec4* const tree = out_tree.data;
+const int from = starts.data[i], held = starts.data[i + 1] - from;
+wp::vec4* const rows = tree + 4 * leaves + 3 * from;
+int face[LEAF];
+wp::vec3i corner[LEAF];
+wp::vec3 p[LEAF][3];
+for (int k = 0; k < LEAF; ++k)
+    face[k] = order.data[from + wp::min(k, held - 1)];
+for (int k = 0; k < LEAF; ++k)
+    corner[k] = *(const wp::vec3i*)(faces.data + 3 * face[k]);
+for (int k = 0; k < LEAF; ++k)
+    for (int c = 0; c < 3; ++c)
+        p[k][c] = vertices.data[corner[k][c]];
+wp::vec3 lower = p[0][0], upper = p[0][0];
+for (int k = 0; k < LEAF; ++k) {
+    lower = wp::min(lower, wp::min(p[k][0], wp::min(p[k][1], p[k][2])));
+    upper = wp::max(upper, wp::max(p[k][0], wp::max(p[k][1], p[k][2])));
+    if (k < held)
+        store_face(rows + 3 * k, p[k], face[k], k == held - 1);
+}
+if (i == 0)
+    keep_mesh(tree, vertices.data, faces.data);
+"""
+    + _CLIMB_LEAVES.replace("ROWS", str(FACE_ROWS))
+).replace("LEAF", str(LINEAR_LEAF))
+
+# Whether position ``i`` starts a leaf of at most ``leaf`` items: whether the node that parts it
+# from the position before spans more. The two ends of the sequence do.
+_STARTS_LEAF = (
+    _PARTING
+    + """
+if (i <= 0 || i >= n)
+    return i == 0 || i == n;
+const uint64_t apart = parting(i - 1);
+int spanned = 2;
+for (int k = i - 2; spanned <= leaf && parting(k) < apart; --k)
+    ++spanned;
+for (int k = i; spanned <= leaf && parting(k) < apart; ++k)
+    ++spanned;
+return spanned > leaf;
+"""
+)
+
+
+@wp.func_native(_STARTS_LEAF)
+def starts_tree_leaf(
+    keys: wp.array[wp.int32], n: wp.int32, leaf: wp.int32, i: wp.int32
+) -> wp.bool: ...
+
+
+@wp.kernel
+def count_tree_leaves(
+    keys: wp.array[wp.int32], n: wp.int32, leaf: wp.int32, out_counts: wp.array[wp.int32]
+) -> None:
+    # dim == whole warps over ``n + 1`` positions: the leaf starts a warp holds, the end among them.
+    i = wp.int32(wp.tid())
+    rank = warp_flag_rank(starts_tree_leaf(keys, n, leaf, i))
+    if i % 32 == 0:
+        out_counts[i // 32] = rank[1]
+
+
+@wp.kernel
+def list_tree_leaves(
+    keys: wp.array[wp.int32],
+    n: wp.int32,
+    leaf: wp.int32,
+    counted: wp.array[wp.int32],
+    out_starts: wp.array[wp.int32],
+) -> None:
+    # ``count_tree_leaves``' launch again, its counts scanned inclusively: the starts, ascending.
+    i = wp.int32(wp.tid())
+    starts = starts_tree_leaf(keys, n, leaf, i)
+    rank = warp_flag_rank(starts)
+    if starts:
+        out_starts[counted[i // 32] - rank[1] + rank[0]] = i
 
 
 @wp.func_native(_LINEAR)
@@ -299,6 +420,36 @@ def build_linear_tree(
 ) -> None:
     # dim == n_faces, ``keys`` sorted with ``order``.
     climb_linear_tree(vertices, faces, keys, order, wp.int32(wp.tid()), ends, out_tree)
+
+
+@wp.func_native(_LINEAR_LEAVES)
+def climb_linear_leaves(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    keys: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
+    leaves: wp.int32,
+    i: wp.int32,
+    ends: wp.array[wp.int32],
+    out_tree: wp.array[wp.vec4],
+) -> None: ...
+
+
+@wp.kernel
+def build_linear_leaves(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    keys: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
+    leaves: wp.int32,
+    ends: wp.array[wp.int32],
+    out_tree: wp.array[wp.vec4],
+) -> None:
+    # dim == leaves, ``starts`` holding their first positions and the end.
+    i = wp.int32(wp.tid())
+    climb_linear_leaves(vertices, faces, keys, order, starts, leaves, i, ends, out_tree)
 
 
 # A corner's position and a point of a face, of the mesh a closest-point walk just searched: the one
@@ -1083,7 +1234,35 @@ const auto close_leaf = [&](int last) {
 };
 const bool finite = wp::isfinite(p);
 wp::vec3 lower = finite ? p : wp::vec3(FLT_MAX), upper = finite ? p : wp::vec3(-FLT_MAX);
-""" + _CLIMB.replace("LEAF_AT(first)", "4 * n + first").replace("LEAF", str(POINT_LEAF))
+""" + _CLIMB_ITEMS.replace("ROWS", str(POINT_ROWS)).replace("LEAF", str(POINT_LEAF))
+
+_POINTS_BY_LEAF = (
+    """
+#if defined(__CUDA_ARCH__)
+const auto bits = [](int k) { return wp::cast<float, int>(k); };
+const int n = points.shape[0];
+wp::vec4* const tree = out_tree.data;
+const int from = starts.data[i], held = starts.data[i + 1] - from;
+wp::vec4* const rows = tree + 4 * leaves + from;
+int point[LEAF];
+wp::vec3 p[LEAF];
+for (int k = 0; k < LEAF; ++k)
+    point[k] = order.data[from + wp::min(k, held - 1)];
+for (int k = 0; k < LEAF; ++k)
+    p[k] = points.data[point[k]];
+wp::vec3 lower(FLT_MAX), upper(-FLT_MAX);
+for (int k = 0; k < LEAF; ++k) {
+    if (wp::isfinite(p[k])) {
+        lower = wp::min(lower, p[k]);
+        upper = wp::max(upper, p[k]);
+    }
+    const int item = k == held - 1 ? point[k] | (int)0x80000000 : point[k];
+    if (k < held)
+        rows[k] = wp::vec4(p[k][0], p[k][1], p[k][2], bits(item));
+}
+"""
+    + _CLIMB_LEAVES.replace("ROWS", str(POINT_ROWS))
+).replace("LEAF", str(POINT_LEAF))
 
 
 @wp.func_native(_POINTS)
@@ -1107,6 +1286,33 @@ def build_point_tree(
 ) -> None:
     # dim == n_points, ``keys`` sorted with ``order``.
     climb_point_tree(points, keys, order, wp.int32(wp.tid()), ends, out_tree)
+
+
+@wp.func_native(_POINTS_BY_LEAF)
+def climb_point_leaves(
+    points: wp.array[wp.vec3],
+    keys: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
+    leaves: wp.int32,
+    i: wp.int32,
+    ends: wp.array[wp.int32],
+    out_tree: wp.array[wp.vec4],
+) -> None: ...
+
+
+@wp.kernel
+def build_point_leaves(
+    points: wp.array[wp.vec3],
+    keys: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
+    leaves: wp.int32,
+    ends: wp.array[wp.int32],
+    out_tree: wp.array[wp.vec4],
+) -> None:
+    # dim == leaves, as ``build_linear_leaves``.
+    climb_point_leaves(points, keys, order, starts, leaves, wp.int32(wp.tid()), ends, out_tree)
 
 
 _POINT_LEAVES = (

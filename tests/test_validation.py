@@ -14,7 +14,8 @@ from meshlib import mrmeshpy as mm
 
 import ordito as od
 import ordito.typing as odt
-from tests.comparisons import undirected_edges
+from ordito import _common
+from tests.comparisons import lexsort_rows, undirected_edges
 from tests.conftest import CLOSED_MESHES, MESHES
 from tests.conversions import (
     faces_igl,
@@ -1221,7 +1222,7 @@ def test_face_self_intersecting_mask_tangential_contact_divergence(
      (2000, 1.0, False)],
 )  # fmt: skip
 def test_face_self_intersecting_mask_walk_matches_the_slot_table(
-    device: str, n_faces: int, size: float, listed: bool
+    device: str, monkeypatch: pytest.MonkeyPatch, n_faces: int, size: float, listed: bool
 ) -> None:
     """
     Ordito against ordito: the CUDA walk's mask is the CPU's, on soups of crossing triangles.
@@ -1232,7 +1233,8 @@ def test_face_self_intersecting_mask_walk_matches_the_slot_table(
     ``float64``. The sizes sit either side of a warp and of a block, a quarter of the faces repeat
     a corner of the one before, whose pair must not count, and the last soup has more crossing
     pairs than the walk's list holds, so it takes the slot table on CUDA too. The largest soup has
-    two faces a thousand boxes off, which leave a lattice over its box no order of the others.
+    two faces a thousand boxes off, which leave a lattice over its box no order of the others. A
+    tree climbed from its leaves, a large mesh's, lists the same number of pairs.
     """
     if device == "cpu":
         pytest.skip("the CPU's slot table is the oracle")
@@ -1256,6 +1258,11 @@ def test_face_self_intersecting_mask_walk_matches_the_slot_table(
     inputs = numpy_to_warp(vertices_np, faces_np, device)
     pairs = od.validation._crossing_pairs(*inputs)  # pyright: ignore[reportPrivateUsage]
     assert (pairs is not None) == listed
+    monkeypatch.setattr(_common, "_TREE_BY_LEAVES_FROM", 2)
+    by_leaves = od.validation._crossing_pairs(*inputs)  # pyright: ignore[reportPrivateUsage]
+    assert (by_leaves is None) == (pairs is None)
+    if pairs is not None and by_leaves is not None:
+        assert np.array_equal(lexsort_rows(pairs.numpy()), lexsort_rows(by_leaves.numpy()))
 
 
 @pytest.mark.parametrize("mesh_name", MESHES)

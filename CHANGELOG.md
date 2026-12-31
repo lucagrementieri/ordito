@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- On the GPU, nearest-point searches of clouds of a million points and more take about 0.8 times the
+  time they did (`neighbors.nearest_neighbor_distance`, `neighbors.mutual_nearest`, the cloud metrics)
+  and closest-point searches of meshes past 800 000 faces 0.9 to 1.0 times, in less memory. The
+  answers are the same.
 - `neighbors.query_nearest` takes `return_distances=False`, which returns the indices alone. A search
   of a large cloud for a neighbour table then takes up to a sixth less time on the GPU and nearly
   half the memory.

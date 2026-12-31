@@ -9,8 +9,8 @@ if any one's box meets it, and a face a leaf holds is read once and tested by ev
 keep the walk short:
 
 - **a pair is met once.** A lane passes over the subtrees that end before its own face. A node's row
-  is its right child's first face, so its left child ends just before that and its right child where
-  the node does: the walk carries the end along.
+  keeps where its right child starts, so its left child ends just before that and its right child
+  where the node does: the walk carries the end along.
 - **most pairs are settled in ``float32``.** Two triangles are apart when some direction separates
   their projections by more than the projections' rounding, whatever the direction, so a rounded
   one serves: the two normals and, for faces nearly coplanar, the edges' normals within each plane.
@@ -45,8 +45,8 @@ _CANDIDATES = (
     + """
 const auto load = [](const wp::vec4* at) { return __ldg((const float4*)at); };
 const auto bits = [](float x) { return wp::cast<int, float>(x); };
-const int n = tree.shape[0] / 7;
-const wp::vec4* const rows = tree.data + 4 * n;
+const int nodes = tree.shape[0] - 3 * n;
+const wp::vec4* const rows = tree.data + nodes;
 const int lane = threadIdx.x & 31;
 const bool mine = i < n;
 const wp::vec4* const own = rows + 3 * (mine ? i : 0);
@@ -71,7 +71,7 @@ while (true) {
     if (node >= 0) {
         const wp::vec4* const row = tree.data + 4 * node;
         const float4 a = load(row), b = load(row + 1), z = load(row + 2), child = load(row + 3);
-        const bool meets_a = mine & (node - 1 > i) & (lower[0] <= a.y) & (upper[0] >= a.x)
+        const bool meets_a = mine & (bits(child.z) - 1 > i) & (lower[0] <= a.y) & (upper[0] >= a.x)
             & (lower[1] <= a.w) & (upper[1] >= a.z) & (lower[2] <= z.y) & (upper[2] >= z.x);
         const bool meets_b = mine & (last > i) & (lower[0] <= b.y) & (upper[0] >= b.x)
             & (lower[1] <= b.w) & (upper[1] >= b.z) & (lower[2] <= z.w) & (upper[2] >= z.z);
@@ -81,7 +81,7 @@ while (true) {
                 stack[held] = bits(child.y);
                 stack_last[held++] = last;
             }
-            last = node - 1;
+            last = bits(child.z) - 1;
             node = bits(child.x);
             continue;
         }
@@ -90,7 +90,7 @@ while (true) {
             continue;
         }
     } else {
-        for (int slot = (~node - 4 * n) / 3;; ++slot) {
+        for (int slot = (~node - nodes) / 3;; ++slot) {
             const wp::vec4* const at = rows + 3 * slot;
             const float4 a = load(at), b = load(at + 1), c = load(at + 2);
             const wp::vec3 q0(a.x, a.y, a.z), q1(b.x, b.y, b.z), q2(c.x, c.y, c.z);
@@ -164,6 +164,7 @@ while (true) {
 @wp.func_native(_CANDIDATES)
 def walk_self_crossings(
     tree: wp.array[wp.vec4],
+    n: wp.int32,
     i: wp.int32,
     out_pairs: wp.array[wp.vec2i],
     out_count: wp.array[wp.int64],
@@ -172,9 +173,12 @@ def walk_self_crossings(
 
 @wp.kernel
 def self_crossing_candidates(
-    tree: wp.array[wp.vec4], out_pairs: wp.array[wp.vec2i], out_count: wp.array[wp.int64]
+    tree: wp.array[wp.vec4],
+    n_faces: wp.int32,
+    out_pairs: wp.array[wp.vec2i],
+    out_count: wp.array[wp.int64],
 ) -> None:
     # A lane a face in the tree's order, whole blocks: a lane past the last face walks along, since
     # every step is a vote of the warp's 32 lanes. ``out_count`` is the pairs found, which may be
     # more than ``out_pairs`` holds; the excess is not written.
-    walk_self_crossings(tree, wp.int32(wp.tid()), out_pairs, out_count)
+    walk_self_crossings(tree, n_faces, wp.int32(wp.tid()), out_pairs, out_count)

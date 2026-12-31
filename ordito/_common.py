@@ -2326,6 +2326,18 @@ def linear_tree(  # cuda only
         device=device,
     )
     _launch.radix_sort_pairs(keys, order, count=n_faces, end_bit=30)
+    if n_faces >= _TREE_BY_LEAVES_FROM:
+        starts, leaves, ends = _tree_leaves(keys, order, n_faces, kernel_packed_tree.LINEAR_LEAF)
+        rows = kernel_packed_tree.NODE_ROWS * leaves + kernel_packed_tree.FACE_ROWS * n_faces
+        tree = _launch.empty(rows, dtype=wp.vec4, device=device)
+        _launch.launch(
+            kernel_packed_tree.build_linear_leaves,
+            dim=leaves,
+            inputs=[vertices, faces, keys, order, starts, leaves, ends],
+            outputs=[tree],
+            device=device,
+        )
+        return tree
     rows = kernel_packed_tree.NODE_ROWS + kernel_packed_tree.FACE_ROWS
     tree = _launch.empty(rows * n_faces, dtype=wp.vec4, device=device)
     ends = _launch.zeros(n_faces, dtype=wp.int32, device=device)
@@ -2337,6 +2349,52 @@ def linear_tree(  # cuda only
         device=device,
     )
     return tree
+
+
+# Items from which a linear tree is climbed from its leaves, listed first by two more launches, a
+# scan and a readback, so that it holds a row a node its walks open and not one an item: 72 bytes a
+# face for 112 and 30 a point for 80, the same tree. From every item / from the leaves, 2026-12-31,
+# RTX 5090, ms at Warp's default pool threshold: ``nearest_neighbor_distance`` of 0.5 M points 0.38
+# / 0.41, 1 M 0.69 / 0.60, 4 M 2.96 / 2.29, ``lucy``'s 14 M 9.5 / 7.3; ``closest_point_on_mesh``
+# from 200 k points on ``dragon`` 0.96 / 0.84; ``transfer_onto_vertices`` on ``lucy`` 24.2 / 22.6.
+# Below, the extra calls cost 40 us. Declined: runs of 4 faces or 8 points in sorted order as the
+# leaves, which need no list but split what is near (closest points 1.4-3.4x).
+_TREE_BY_LEAVES_FROM = 3 << 18
+
+
+def _tree_leaves(  # cuda only
+    keys: wp.array[wp.int32], order: wp.array[wp.int32], n: int, leaf: int
+) -> tuple[wp.array[wp.int32], int, wp.array[wp.int32]]:
+    """
+    Return ``(starts, leaves, ends)``, what a climb from a tree's leaves takes.
+
+    The leaves of at most ``leaf`` items of the tree over the ``n`` sorted ``keys``, their first
+    positions and the end, and a zeroed slot each. Both arrays take the halves of ``sort_buffers``'
+    pair that the sort is done with.
+    """
+    device = keys.device
+    dim = _launch.whole_blocks(n + 1, 32)
+    counts = _launch.empty(dim // 32, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_packed_tree.count_tree_leaves,
+        dim=dim,
+        inputs=[keys, n, leaf],
+        outputs=[counts],
+        device=device,
+    )
+    # Host readback: the count sizes the tree, whose compactness is the point of the list.
+    leaves = scan_count(counts) - 1
+    starts = _launch.view(keys, n, 2 * n)
+    _launch.launch(
+        kernel_packed_tree.list_tree_leaves,
+        dim=dim,
+        inputs=[keys, n, leaf, counts],
+        outputs=[starts],
+        device=device,
+    )
+    ends = _launch.view(order, n, n + leaves)
+    _launch.zero_(ends)
+    return starts, leaves, ends
 
 
 class SearchedCloud(NamedTuple):
@@ -2371,6 +2429,18 @@ def searched_cloud(points: wp.array[wp.vec3], bvh: wp.Bvh | None = None) -> Sear
     n = points.size
     device = points.device
     keys, order = _robust_curve_keys(points, even=True)
+    if n >= _TREE_BY_LEAVES_FROM:
+        starts, leaves, ends = _tree_leaves(keys, order, n, kernel_packed_tree.POINT_LEAF)
+        rows = kernel_packed_tree.NODE_ROWS * leaves + kernel_packed_tree.POINT_ROWS * n
+        tree = _launch.empty(rows, dtype=wp.vec4, device=device)
+        _launch.launch(
+            kernel_packed_tree.build_point_leaves,
+            dim=leaves,
+            inputs=[points, keys, order, starts, leaves, ends],
+            outputs=[tree],
+            device=device,
+        )
+        return SearchedCloud(None, tree, _launch.view(order, 0, n))
     rows = kernel_packed_tree.NODE_ROWS + kernel_packed_tree.POINT_ROWS
     tree = _launch.empty(rows * n, dtype=wp.vec4, device=device)
     _launch.launch(

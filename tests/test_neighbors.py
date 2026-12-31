@@ -2242,6 +2242,38 @@ def test_query_nearest_descends_for_a_large_cloud_off_the_points(
         assert np.allclose(distances_wp.numpy().ravel(), distances_np, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("n_points", [2, 8, 9, 33, 20000])
+def test_point_tree_from_its_leaves_answers_alike(
+    device: str, monkeypatch: pytest.MonkeyPatch, n_points: int
+) -> None:
+    """
+    Ordito against ordito, then Class A against SciPy's k-d tree: the two climbs of a point tree.
+
+    They build one tree, so even the neighbour named among coincident points is the same. The cloud
+    holds a clump, whose equal codes only positions part, and a point that is not finite.
+    """
+    rng = np.random.default_rng(107)
+    points_np = rng.random((n_points, 3), dtype=np.float32)
+    points_np[: n_points // 3] = points_np[0]
+    if n_points > 8:
+        points_np[n_points // 2] = np.nan
+    finite_np = np.isfinite(points_np).all(axis=1)
+    points_wp = points_to_warp(points_np, device)
+    some_wp = points_to_warp(points_np[: n_points // 2 + 1], device)
+    answers: list[list[np.ndarray]] = []
+    for gate in (1 << 30, 2):
+        monkeypatch.setattr(_common, "_TREE_BY_LEAVES_FROM", gate)
+        both = _common.nearest_both_ways(points_wp, some_wp)
+        own = od.neighbors.nearest_neighbor_distance(points_wp)
+        answers.append([array.numpy() for array in (*both, own)])
+    for by_items, by_leaves in zip(*answers, strict=True):
+        assert np.array_equal(by_items, by_leaves, equal_nan=True)
+    distances_np, _ = KDTree(points_np[finite_np]).query(points_np[finite_np], k=[2])
+    distances_np = np.ravel(distances_np)
+    assert np.ptp(distances_np) > 1e-3 or n_points == 2
+    assert np.allclose(answers[1][2][finite_np], distances_np, rtol=1e-5, atol=1e-6)
+
+
 @pytest.mark.parametrize("backend", ["bvh", "hashgrid"])
 def test_query_nearest_degenerate_clouds(device: str, backend: Literal["bvh", "hashgrid"]):
     """Coincident, collinear and planar clouds: zero-extent axes must not break the search."""

@@ -762,9 +762,10 @@ def test_exact_offsets_past_a_full_list_match_the_walk(
     assert np.allclose(walked[0], listed[0], rtol=0.0, atol=1e-7)
 
 
+@pytest.mark.parametrize("by_leaves", [False, True], ids=["faces", "leaves"])
 @pytest.mark.parametrize("case", ["ladder", "stacked", "flat", "line"])
 def test_linear_tree_of_awkward_faces_matches_igl(
-    device: str, monkeypatch: pytest.MonkeyPatch, case: str
+    device: str, monkeypatch: pytest.MonkeyPatch, case: str, by_leaves: bool
 ) -> None:
     """
     Class A: distances against igl's AABB tree where the faces' codes make the tree a hard one.
@@ -772,8 +773,10 @@ def test_linear_tree_of_awkward_faces_matches_igl(
     ``ladder`` parts one face from the rest at each of the thirty bits of a code and has 4 096 in
     the last cell, so walks that start there hold more nodes than Warp's builders allow a tree to be
     deep; every face of ``stacked`` but one has the same code; ``flat`` and ``line`` have axes with
-    no extent. The CPU answers from a ``wp.Mesh``.
+    no extent. The climb starts from the faces or from the leaves. The CPU answers from a
+    ``wp.Mesh``.
     """
+    monkeypatch.setattr(_common, "_TREE_BY_LEAVES_FROM", 2 if by_leaves else 1 << 30)
     rng = np.random.default_rng(43)
     small = 1e-4 * np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]])
     if case == "ladder":
@@ -808,16 +811,17 @@ def test_linear_tree_of_awkward_faces_matches_igl(
     assert np.allclose(distance.numpy(), np.sqrt(squared_igl), rtol=1e-5, atol=1e-6)
 
 
-@pytest.mark.parametrize("linear", [False, True], ids=["runs", "linear"])
+@pytest.mark.parametrize("built", ["runs", "faces", "leaves"])
 @pytest.mark.parametrize("max_dist", [None, 0.2])
 @pytest.mark.parametrize("n_faces", [1, 4, 5, 31, 32, 33, 1023, 1024, 1025, 32769])
 def test_closest_point_with_no_mesh_matches_igl(
-    device: str, monkeypatch: pytest.MonkeyPatch, n_faces: int, max_dist: float | None, linear: bool
+    device: str, monkeypatch: pytest.MonkeyPatch, n_faces: int, max_dist: float | None, built: str
 ) -> None:
     """
     Class A: distances against igl's AABB tree, at the face counts where a tree changes shape.
 
-    The linear tree is one leaf up to four faces, then a node. A run is 32 faces and a level 32
+    The linear tree is one leaf up to four faces, then a node, and climbs from its faces or its
+    leaves. A run is 32 faces and a level 32
     runs, a mesh below 1 024 faces keeps its own order, and 32 769 faces have a third level. A lost
     child, a level's wrong first box or a box missing a face leaves some query with a farther face.
     The CPU answers from a ``wp.Mesh``.
@@ -840,8 +844,9 @@ def test_closest_point_with_no_mesh_matches_igl(
 
     if wp.get_device(device).is_cuda:
         monkeypatch.setattr(wp, "Mesh", refuse)
-    if linear:
+    if built != "runs":
         monkeypatch.setattr(od.proximity, "searches_face_runs", lambda *_: False)
+        monkeypatch.setattr(_common, "_TREE_BY_LEAVES_FROM", 2 if built == "leaves" else 1 << 30)
     closest, distance, face, weights = od.proximity.closest_point_on_mesh(
         vertices_wp, faces_wp, points_wp, max_dist=max_dist, return_barycentric=True
     )

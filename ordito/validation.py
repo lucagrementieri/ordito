@@ -779,7 +779,7 @@ def _crossing_pairs(  # cuda only
     _launch.launch(
         kernel_self_crossing.self_crossing_candidates,
         dim=_launch.whole_blocks(n_faces, kernel_self_crossing.CANDIDATES_BLOCK_DIM),
-        inputs=[tree],
+        inputs=[tree, wp.int32(n_faces)],
         outputs=[pairs, count],
         device=device,
     )
