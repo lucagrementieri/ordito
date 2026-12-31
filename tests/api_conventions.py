@@ -1049,6 +1049,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``cursor`` counts a bin's edges yet to come down to 0.
     ("algorithms.ray_winding", "fill_edge_bins"): frozenset({"cursor"}),
     ("grouping", "hash_insert"): frozenset({"slot_counts"}),
+    # ``slot_key`` is the open-addressing table itself, claimed by a compare-and-swap in the kernel.
+    ("grouping", "hash_insert_repeats"): frozenset({"slot_key", "slot_counts"}),
     # The deterministic orientation's Boruvka rounds (``face_flip_mask``, ``face_orientation_bits``)
     # carry their forest across launches: ``parents`` is the component forest each round hooks and
     # every flatten compresses in place (``ecl_compress``'s case), ``best`` each component's

@@ -292,15 +292,21 @@ def test_unique_rows_vec3(device: str):
         )
 
 
-def test_hashed_occurrence_counts_match_numpy(device: str) -> None:
+@pytest.mark.parametrize("large", [False, True])
+def test_hashed_occurrence_counts_match_numpy(
+    monkeypatch: pytest.MonkeyPatch, device: str, large: bool
+) -> None:
     """
     Class B (slot order, sort of the non-zero slots) against ``numpy.unique(return_counts=True)``.
 
     The table's slots are unordered and empty slots count zero, so the multiset of non-zero counts
-    is the comparable answer; the counts must also sum to the key count.
+    is the comparable answer; the counts must also sum to the key count. Both ways of counting run,
+    with a key that comes once and ``-1``, which the table cannot hold, among them.
     """
+    monkeypatch.setattr(od.grouping, "_COUNTS_FROM_KEYS_FROM", 0 if large else 1 << 20)
     rng = np.random.default_rng(47)
     keys_np = rng.integers(0, 2**40, size=25).astype(np.uint64)[rng.integers(0, 25, size=400)]
+    keys_np = np.append(keys_np, np.array([2**50, 2**64 - 1, 2**64 - 1], dtype=np.uint64))
     counts_np = np.unique(keys_np, return_counts=True)[1]
     assert counts_np.max() > 1
 

@@ -373,6 +373,12 @@ def _unique_sorted(
     return unique, inverse, counts
 
 
+# Keys from which ``hashed_occurrence_counts`` leaves a key's first arrival to a pass over the
+# table: there an atomic is a memory access of its own (0.26-0.7x on CUDA, 0.6-0.8x on the CPU),
+# where on a table the cache holds the pass is a launch more (1.1-1.4x).
+_COUNTS_FROM_KEYS_FROM = 1 << 20
+
+
 def hashed_occurrence_counts(keys: wp.array[wp.uint64] | wp.array[wp.int64]) -> wp.array[wp.int32]:
     """
     Occurrence count of every distinct 64-bit key, in no particular order.
@@ -390,7 +396,7 @@ def hashed_occurrence_counts(keys: wp.array[wp.uint64] | wp.array[wp.int64]) -> 
     Returns
     -------
     wp.array[wp.int32]
-        ``(m,)`` per-slot counts, ``m`` somewhat over ``2 * n``, on ``keys.device``. Their
+        ``(m,)`` per-slot counts, ``m`` between ``n`` and about ``4 * n``, on ``keys.device``. Their
         nonzero entries are the counts of the distinct keys; which slot holds which key is
         unspecified.
 
@@ -413,17 +419,26 @@ def hashed_occurrence_counts(keys: wp.array[wp.uint64] | wp.array[wp.int64]) -> 
     ```
     """
     n = keys.size
-    mask = kernel_grouping.hash_table_mask(n)
+    large = n >= _COUNTS_FROM_KEYS_FROM
+    # A large table is filled to three quarters at most in place of a half: its size is its cost.
+    mask = kernel_grouping.hash_table_mask((2 * n + 2) // 3 if large else n)
     # One slot past the table is the one key's that collides with the empty-slot sentinel; see
     # ``hash_insert``. The counts are the caller's, so the keys' table is an allocation of its own.
     slot_key = _launch.zeros(mask + 2, dtype=wp.int64, device=keys.device)
     slot_counts = _launch.zeros(mask + 2, dtype=wp.int32, device=keys.device)
     _launch.launch(
-        kernel_grouping.HASH_INSERT[wp.int64],
+        (kernel_grouping.HASH_INSERT_REPEATS if large else kernel_grouping.HASH_INSERT)[wp.int64],
         dim=n,
         inputs=[keys.view(wp.int64), slot_key, slot_counts, wp.int32(mask)],
         device=keys.device,
     )
+    if large:
+        _launch.launch(
+            kernel_grouping.COUNT_FIRST_ARRIVALS[wp.int64],
+            dim=mask + 1,
+            inputs=[slot_key, slot_counts],
+            device=keys.device,
+        )
     return slot_counts
 
 

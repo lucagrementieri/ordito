@@ -575,6 +575,43 @@ def hash_insert(
 
 
 @wp.kernel
+def hash_insert_repeats(
+    data: wp.array[wp.Int],
+    slot_key: wp.array[wp.Int],
+    slot_counts: wp.array[wp.int32],
+    mask: wp.int32,
+) -> None:
+    # ``hash_insert`` for a table past the cache, where each atomic is a memory access of its own
+    # and most keys of an edge list come once or twice: the thread that stores a key leaves its
+    # count alone, since the key in the slot says it came, and ``count_first_arrivals`` adds it. A
+    # held slot never changes again, so the claim is tried on an empty one only.
+    i = wp.int32(wp.tid())
+    encoded = encode_key(data[i])
+    empty = empty_key(encoded)
+    slot = mask + 1
+    if encoded != empty:
+        slot = hash_slot(data[i], mask)
+        while True:
+            held = slot_key[slot]
+            if held == empty:
+                held = wp.atomic_cas(slot_key, slot, empty, encoded)
+                if held == empty:
+                    return
+            if held == encoded:
+                break
+            slot = next_slot(slot, mask)
+    wp.atomic_add(slot_counts, slot, wp.int32(1))
+
+
+@wp.kernel
+def count_first_arrivals(slot_key: wp.array[wp.Int], out_counts: wp.array[wp.int32]) -> None:
+    # The arrivals ``hash_insert_repeats`` left to the keys themselves: one a held slot.
+    slot = wp.int32(wp.tid())
+    if slot_key[slot] != empty_key(slot_key[slot]):
+        out_counts[slot] += 1
+
+
+@wp.kernel
 def float_keys_and_identity(
     data: wp.array[wp.Float], out_keys: wp.array[wp.Float], out_order: wp.array[wp.int32]
 ) -> None:
@@ -875,6 +912,8 @@ _TABLE_DTYPES = (wp.int64,)
 # this module's own consumers, since each of them issues two or three generic launches.
 MARK_GROUP_STARTS: OverloadTable
 HASH_INSERT: OverloadTable
+HASH_INSERT_REPEATS: OverloadTable
+COUNT_FIRST_ARRIVALS: OverloadTable
 KEYS_AND_IDENTITY: OverloadTable
 FLOAT_KEYS_AND_IDENTITY: OverloadTable
 MARK_SORTED_RUN_STARTS: OverloadTable
@@ -888,16 +927,20 @@ ROW_VECTOR_DTYPES = {2: wp.vec2i, 3: wp.vec3i, 4: wp.vec4i}
 
 def _register_overloads() -> None:
     """Instantiate every concrete overload of this module's generic kernels."""
-    global MARK_GROUP_STARTS, HASH_INSERT
+    global MARK_GROUP_STARTS, HASH_INSERT, HASH_INSERT_REPEATS, COUNT_FIRST_ARRIVALS
     global KEYS_AND_IDENTITY, FLOAT_KEYS_AND_IDENTITY
     global MARK_SORTED_RUN_STARTS, EMIT_SORTED_UNIQUE, EMIT_SORTED_UNIQUE_ROWS
     MARK_GROUP_STARTS = OverloadTable(
         mark_group_starts,
         {d: [wp.array[d], wp.int32, wp.int32, wp.array[wp.int32]] for d in _KEY_DTYPES},
     )
-    HASH_INSERT = OverloadTable(
-        hash_insert,
-        {d: [wp.array[d], wp.array[d], wp.array[wp.int32], wp.int32] for d in _TABLE_DTYPES},
+    table_arguments = {
+        d: [wp.array[d], wp.array[d], wp.array[wp.int32], wp.int32] for d in _TABLE_DTYPES
+    }
+    HASH_INSERT = OverloadTable(hash_insert, table_arguments)
+    HASH_INSERT_REPEATS = OverloadTable(hash_insert_repeats, table_arguments)
+    COUNT_FIRST_ARRIVALS = OverloadTable(
+        count_first_arrivals, {d: [wp.array[d], wp.array[wp.int32]] for d in _TABLE_DTYPES}
     )
     # The sorted ``unique_1d``'s keys and identity: the shared library's table, which covers every
     # dtype Warp's radix sort orders directly.
