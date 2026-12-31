@@ -726,6 +726,22 @@ def robust_laplacian(
     # The rounding pass is queued ahead of the pattern build: the device runs this long ``float64``
     # pass while the host issues the sorts (built first, ``dragon`` paid 1.02-1.03x the call).
     rows = _intrinsic_rounding_rows(n_vertices, intrinsic_faces, lengths)
+    if pattern is None and _corner_rings_fit(intrinsic_faces, n_vertices):
+        # Large meshes' rows need no pattern. Each table goes as soon as it is read.
+        worst = _launch.zeros(1, dtype=wp.float64, device=device)
+        _launch.launch(
+            kernel_laplacian.worst_rounding_ratio,
+            dim=n_vertices,
+            inputs=[rows.out, rows.launch_pass, wp.float64(_INTRINSIC_ROUNDING_LIMIT)],
+            outputs=[worst],
+            device=device,
+        )
+        del rows
+        entries = cotmatrix_entries_intrinsic(lengths, dtype=dtype)
+        del lengths
+        laplacian = cotmatrix(vertices, intrinsic_faces, entries, dtype)
+        _warn_of_rounding(worst)
+        return laplacian
     if pattern is None:
         # The half-cotangents are written by the pattern's key pass.
         entries, pattern = _cotmatrix_entries_and_pattern(
@@ -755,8 +771,12 @@ def robust_laplacian(
         outputs=[values, worst],
         device=device,
     )
-    laplacian = od.array.bsr_from_csr(n_vertices, n_vertices, offsets, columns, values)
-    # Warn when rounding the ``float32`` lengths alone can move an operator row noticeably.
+    _warn_of_rounding(worst)
+    return od.array.bsr_from_csr(n_vertices, n_vertices, offsets, columns, values)
+
+
+def _warn_of_rounding(worst: wp.array[wp.float64]) -> None:
+    """Warn when rounding the ``float32`` lengths alone can move an operator row noticeably."""
     # Host readback: the one number the warning decides on.
     ratio = float(read_scalar(worst))
     if ratio > _INTRINSIC_ROUNDING_LIMIT:
@@ -764,9 +784,8 @@ def robust_laplacian(
             f"robust_laplacian: rounding the float32 edge lengths alone can move an operator row "
             f"by {ratio:.2g} of its scale: needle triangles are not determined by their lengths "
             "to float32 precision. cotmatrix, built from positions, does not have this limit.",
-            stacklevel=2,
+            stacklevel=3,
         )
-    return laplacian
 
 
 def _intrinsic_rounding_rows(

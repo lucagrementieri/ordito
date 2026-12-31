@@ -1208,7 +1208,8 @@ def test_robust_laplacian_rounding_filter_keeps_every_row_near_the_limit(
     quarter of it, the margin the filter claims -- and on these needle fixtures the filter must
     flag some rows and leave others. A filter whose bound were too small would leave a row at the
     limit unflagged and fail the first assert. The filtered call must also give the unfiltered one's
-    operator and warning, bit for bit.
+    operator and warning, bit for bit, and so must a large mesh's, whose rows CUDA forms from its
+    corners with the check in a launch of its own.
     """
     _, mesh_wp = request.getfixturevalue(mesh_name)
     vertices, faces = mesh_wp.points, mesh_wp.indices
@@ -1235,8 +1236,9 @@ def test_robust_laplacian_rounding_filter_keeps_every_row_near_the_limit(
     assert 0 < int(flagged.sum()) < int(weighted.sum())
     assert ratio[~flagged].max() < 0.25 * limit
     results = []
-    for threshold in (0, 10**12):
+    for threshold, rings_from in ((0, 10**12), (10**12, 10**12), (0, 0)):
         monkeypatch.setattr(od.laplacian, "_ROUNDING_FILTER_FROM_FACES", threshold)
+        monkeypatch.setattr(od.laplacian, "_CORNER_RINGS_FROM_FACES", rings_from)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             matrix = od.laplacian.robust_laplacian(vertices, faces, use_intrinsic_delaunay=False)
@@ -1247,7 +1249,7 @@ def test_robust_laplacian_rounding_filter_keeps_every_row_near_the_limit(
                 [str(w.message) for w in caught if "robust_laplacian:" in str(w.message)],
             )
         )
-    assert results[0] == results[1]
+    assert results[0] == results[1] == results[2]
 
 
 def test_robust_laplacian_warning_repeats_run_to_run(

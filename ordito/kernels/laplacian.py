@@ -1183,6 +1183,37 @@ def cotmatrix_rows(
     )
 
 
+@wp.func
+def commit_rounding_ratio(
+    rounding: wp.array[wp.vec2d],
+    rounding_sums: GroupSumPass,
+    i: wp.int32,
+    limit: wp.float64,
+    out_max: wp.array[wp.float64],
+) -> None:
+    # Row ``i``'s ``error / scale`` into the largest past ``limit`` (``out_max`` stays ``0`` when no
+    # row exceeds it): only a row carrying weight past the limit takes the one-address atomic, and a
+    # maximum is exact in any order. Read through the consumer-fused finish
+    # (``read_group_sum_vector``), so with the setting on no finish launch or result buffer is
+    # needed either.
+    row = read_group_sum_vector(rounding, rounding_sums, i)
+    if row[1] > wp.float64(0.0):
+        ratio = row[0] / row[1]
+        if ratio > limit:
+            wp.atomic_max(out_max, 0, ratio)
+
+
+@wp.kernel
+def worst_rounding_ratio(
+    rounding: wp.array[wp.vec2d],
+    rounding_sums: GroupSumPass,
+    limit: wp.float64,
+    out_max: wp.array[wp.float64],
+) -> None:
+    # ``cotmatrix_rows_and_rounding_ratio``'s second half, for rows formed from the corners.
+    commit_rounding_ratio(rounding, rounding_sums, wp.int32(wp.tid()), limit, out_max)
+
+
 @wp.kernel
 def cotmatrix_rows_and_rounding_ratio(
     offsets: wp.array[wp.int32],
@@ -1199,20 +1230,12 @@ def cotmatrix_rows_and_rounding_ratio(
     out_max: wp.array[wp.float64],
 ) -> None:
     # ``cotmatrix_rows`` for ``laplacian.robust_laplacian``, which also commits row ``i``'s
-    # rounding ratio: the two passes ran over the same vertices. The rows are read through the
-    # consumer-fused finish (``read_group_sum_vector``), so with the setting on no finish launch or
-    # result buffer is needed either. The ratio goes into the largest ``error / scale`` past
-    # ``limit`` (``out_max`` stays ``0`` when no row exceeds it): only a row carrying weight past
-    # the limit takes the one-address atomic, and a maximum is exact in any order.
+    # rounding ratio: the two passes ran over the same vertices.
     i = wp.int32(wp.tid())
     signed_cotmatrix_rows(
         i, offsets, columns, run_start, keys, count, order, cot_entries, 0, out_values
     )
-    row = read_group_sum_vector(rounding, rounding_sums, i)
-    if row[1] > wp.float64(0.0):
-        ratio = row[0] / row[1]
-        if ratio > limit:
-            wp.atomic_max(out_max, 0, ratio)
+    commit_rounding_ratio(rounding, rounding_sums, i, limit, out_max)
 
 
 @wp.func

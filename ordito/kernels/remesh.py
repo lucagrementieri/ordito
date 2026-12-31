@@ -4674,7 +4674,7 @@ def intrinsic_delaunay_candidates(
     edge_lengths: wp.array2d[wp.float32],
     twin: wp.array[wp.int32],
     active: wp.array[wp.int32],
-    out_new_length: wp.array[wp.float32],
+    out_new_length_bits: wp.array[wp.int32],
     out_face_claim: wp.array[wp.int32],
     out_touched: wp.array[wp.int32],
     out_counts: wp.array[wp.int32],
@@ -4722,7 +4722,7 @@ def intrinsic_delaunay_candidates(
             # expression rounds differently, which is enough to move later rounds' edges that sit
             # on the bound. Where both sides of the edge are listed, both threads write the same
             # value.
-            out_new_length[h0] = flipped
+            out_new_length_bits[h0] = wp.cast(flipped, wp.int32)
             f0 = side // 3
             f1 = other // 3
             if wp.atomic_min(out_face_claim, f0, h0) != INT32_MAX_CONSTANT:
@@ -4741,13 +4741,12 @@ def intrinsic_delaunay_candidates(
 def commit_intrinsic_flips(
     touched: wp.array[wp.int32],
     face_claim: wp.array[wp.int32],
-    new_length: wp.array[wp.float32],
     flip_round_index: wp.int32,
     faces: wp.array[wp.int32],
     edge_lengths: wp.array2d[wp.float32],
     twin: wp.array[wp.int32],
+    remap: wp.array[wp.int32],
     out_flip_round: wp.array[wp.int32],
-    out_remap: wp.array[wp.int32],
     out_counts: wp.array[wp.int32],
 ) -> None:
     # Rewrites connectivity, edge lengths and this flip's own six halfedge slots in one launch, and
@@ -4760,9 +4759,10 @@ def commit_intrinsic_flips(
     # write to redirect it -- a genuine cross-thread race, not merely a stale value. So this thread
     # reads and writes only cells it exclusively owns (its own two faces' rows, locked by the claim
     # test below): each of the four carried slots takes the *pre-round* neighbor halfedge as a
-    # placeholder, and ``out_remap[old_slot] = new_slot`` -- keyed by this face's own *old* slot
+    # placeholder, and ``remap[old_slot] = new_slot`` -- keyed by this face's own *old* slot
     # number, also exclusively owned -- is what ``fixup_twin_remap`` reads on behalf of a neighbor
-    # to learn that old slot became this one.
+    # to learn that old slot became this one. Until then the slots hold the lengths the candidates
+    # would take (``out_new_length_bits``), of which a flip reads its own.
     #
     # Launched over the claimed faces: a flip is the thread of its lower halfedge's face, and it
     # commits once it won both its faces' claims -- ``commit_flips_at``'s test minus the new-edge
@@ -4782,7 +4782,7 @@ def commit_intrinsic_flips(
 
     quad, corners = intrinsic_flip_corners(faces, h, h1)
     sides = intrinsic_flip_sides(edge_lengths, f0, f1, corners)
-    diagonal = new_length[h]
+    diagonal = wp.cast(remap[h], wp.float32)
     old_da = f0 * 3 + corners[1]
     old_cd = f0 * 3 + corners[0]
     old_ab = f1 * 3 + corners[3]
@@ -4808,10 +4808,10 @@ def commit_intrinsic_flips(
     twin[f1 * 3 + 1] = neighbors[3]
     twin[f1 * 3 + 2] = neighbors[1]
 
-    out_remap[old_da] = f0 * 3 + 1
-    out_remap[old_ab] = f0 * 3 + 2
-    out_remap[old_bc] = f1 * 3 + 1
-    out_remap[old_cd] = f1 * 3 + 2
+    remap[old_da] = f0 * 3 + 1
+    remap[old_ab] = f0 * 3 + 2
+    remap[old_bc] = f1 * 3 + 1
+    remap[old_cd] = f1 * 3 + 2
     out_flip_round[f0] = flip_round_index
     out_flip_round[f1] = flip_round_index
     append_slot(out_counts, 1)

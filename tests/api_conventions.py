@@ -866,7 +866,7 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # shared-run extraction and a syntactic scan, resolved the way that section resolves it: the
     # extraction wins and the convention goes on binding the parameter unenforced. The staleness
     # half is what reported it, which is the argument for keeping that half.
-    ("remesh", "commit_intrinsic_flips"): frozenset({"edge_lengths", "twin"}),
+    ("remesh", "commit_intrinsic_flips"): frozenset({"edge_lengths", "remap", "twin"}),
     # The other half of the same round's twin-table update: each face that flipped corrects the twin
     # pointers across its carried sides, its own or the neighbor's.
     ("remesh", "fixup_twin_remap"): frozenset({"twin"}),

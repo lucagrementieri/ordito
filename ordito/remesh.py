@@ -4681,9 +4681,13 @@ def intrinsic_delaunay(
     # ambiguous (see ``kernel_remesh.pair_intrinsic_twins``). The same launch copies the faces
     # into the buffer the loop flips in place and arms the claim table for the first round;
     # ``fixup_twin_remap`` re-arms it for every later one.
+    if mates is None:
+        # Before the loop's tables, which would stand under the pairing's own.
+        mates = od.halfedge.halfedge_mates(faces, n_vertices)
     twin = _launch.full(n_half, -1, dtype=wp.int32, device=device)
-    # Every other ``int32`` table of the loop in one allocation. ``remap`` is read only where a
-    # round wrote it, and the face lists only up to the count read back.
+    # Every other table of the loop in one allocation. ``remap`` is read only where a round wrote
+    # it, and carries the candidates' new lengths to the commit first; the face lists are read only
+    # up to the count read back.
     # The flipped faces are the caller's, so they are an allocation of their own.
     intrinsic_faces = _launch.empty(n_half, dtype=wp.int32, device=device)
     face_claim, flip_round, touched, spare, remap = _split_buffer(
@@ -4697,12 +4701,12 @@ def intrinsic_delaunay(
     _launch.launch(
         kernel_remesh.pair_intrinsic_twins,
         dim=n_half,
-        inputs=[faces, od.halfedge.halfedge_mates(faces, n_vertices) if mates is None else mates],
+        inputs=[faces, mates],
         outputs=[twin, intrinsic_faces, face_claim, flip_round],
         device=device,
     )
+    del mates
 
-    new_length = _launch.empty(n_half, dtype=wp.float32, device=device)
     # The faces the running round has claimed, and the flips of every round so far.
     counts = _launch.zeros(2, dtype=wp.int32, device=device)
     active = None
@@ -4717,7 +4721,7 @@ def intrinsic_delaunay(
             kernel_remesh.intrinsic_delaunay_candidates,
             dim=3 * n_active,
             inputs=[intrinsic_faces, lengths, twin, active],
-            outputs=[new_length, face_claim, touched, counts],
+            outputs=[remap, face_claim, touched, counts],
             device=device,
         )
         # The stop test and the width of the round's other two launches; when nothing was claimed
@@ -4728,8 +4732,8 @@ def intrinsic_delaunay(
         _launch.launch(
             kernel_remesh.commit_intrinsic_flips,
             dim=n_active,
-            inputs=[touched, face_claim, new_length, round_index, intrinsic_faces, lengths, twin],
-            outputs=[flip_round, remap, counts],
+            inputs=[touched, face_claim, round_index, intrinsic_faces, lengths, twin, remap],
+            outputs=[flip_round, counts],
             device=device,
         )
         _launch.launch(
