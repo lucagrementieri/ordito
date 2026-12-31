@@ -487,8 +487,17 @@ def symmetric_eigen(a: Any):
     largest = largest_entry(a)
     one = type(largest)(1.0)
     two = type(largest)(2.0)
-    scale = wp.where(largest > type(largest)(0.0), largest, one)
-    rough, _values = wp.eig3(wp.mat33(a / scale))
+    # The matrix over a power of two near its largest entry: a division of each entry was most of
+    # the ``float64`` arithmetic. Only a size out of ``float32``'s range takes one.
+    size = wp.float32(largest)
+    unit = power_of_two_below(size)
+    scale = type(largest)(unit)
+    inverse = type(largest)(wp.float32(1.0) / unit)
+    if not (size > wp.float32(1e-30) and size < wp.float32(1e30)):
+        scale = wp.where(largest > type(largest)(0.0), largest, one)
+        inverse = one / scale
+    a = a * inverse
+    rough, _values = wp.eig3(wp.mat33(a))
     turn = wp.quat_from_matrix(rough)
     x = type(largest)(turn[0])
     y = type(largest)(turn[1])
@@ -498,9 +507,9 @@ def symmetric_eigen(a: Any):
     q0 = type(a[0])(one - g * (y * y + z * z), g * (x * y + z * w), g * (x * z - y * w))
     q1 = type(a[0])(g * (x * y - z * w), one - g * (x * x + z * z), g * (y * z + x * w))
     q2 = type(a[0])(g * (x * z + y * w), g * (y * z - x * w), one - g * (x * x + y * y))
-    a0 = a * q0 / scale
-    a1 = a * q1 / scale
-    a2 = a * q2 / scale
+    a0 = a * q0
+    a1 = a * q1
+    a2 = a * q2
     d0 = wp.dot(q0, a0)
     d1 = wp.dot(q1, a1)
     d2 = wp.dot(q2, a2)
@@ -534,7 +543,7 @@ def symmetric_eigen(a: Any):
     v0 = q * type(a[0])(r0)
     v1 = q * type(a[0])(r1)
     v2 = q * type(a[0])(r2)
-    return wp.matrix_from_cols(v0, v1, v2), type(a[0])(d0, d1, d2) * largest
+    return wp.matrix_from_cols(v0, v1, v2), type(a[0])(d0, d1, d2) * scale
 
 
 @wp.func

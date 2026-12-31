@@ -892,6 +892,8 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
   kernel in plain `float32` first: 90 % of its time went. Scale each item to its own size by a power
   of two, sum angles as the argument of a product of `(cot, 1)`, and leave the rare cases (faces of
   no area, rims, told by a signed hash a vertex) to a second pass inside the `if` they need.
+- **A `float64` chain divides by no scale**: over a power of two near the size, exact, every division
+  by it is a product (`predicates.symmetric_eigen`, 18 divisions gone, `point_frames` 0.63x on `lucy`).
 - **A dense fit sums each distinct moment once, carried, and solves by `L D L^T`**
   (`kernels/curvature.quadric_fit`, 0.23-0.5x of point fits, 0.6x on the CPU; well-conditioned values
   bit-identical): `ata += outer(r, r)` sums 25 entries of 12 moments, and a small `float64` Householder

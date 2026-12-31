@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `points.point_frames` and `points.smooth_points_mls` take 0.63 to 0.9 times the time they did on the
+  GPU, and `principal_curvature(method="normal_cycles")` 0.95 times from 400 000 vertices. The answers
+  agree to rounding.
 - `curvature.point_principal_curvature` is two to four times faster on the GPU and 1.6 times on the
   CPU, and `principal_curvature`'s default fit takes 0.73 to 0.86 times the time it did. The values are
   the same where the fit is well conditioned, and move by less than they differ between the CPU and the

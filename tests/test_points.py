@@ -1416,7 +1416,19 @@ def _symmetric_eigen(
 
 @pytest.mark.parametrize(
     "spectrum",
-    ["generic", "sheet", "line", "nearly_equal", "equal", "rank_one", "zero", "indefinite", "tiny"],
+    [
+        "generic",
+        "sheet",
+        "line",
+        "nearly_equal",
+        "equal",
+        "rank_one",
+        "zero",
+        "indefinite",
+        "tiny",
+        "below_float32",
+        "above_float32",
+    ],
 )
 def test_symmetric_eigen_matches_numpy(device: str, spectrum: str) -> None:
     """
@@ -1442,6 +1454,9 @@ def test_symmetric_eigen_matches_numpy(device: str, spectrum: str) -> None:
         "zero": np.zeros((n, 3)),
         "indefinite": uniform - 0.5,
         "tiny": 1e-20 * uniform,
+        # Out of ``float32``'s range, where the scale is no power of two.
+        "below_float32": 1e-60 * uniform,
+        "above_float32": 1e60 * uniform,
     }
     matrices_np = np.einsum("nij,nj,nkj->nik", frames_np, spectra[spectrum], frames_np)
     matrices_np = 0.5 * (matrices_np + matrices_np.transpose(0, 2, 1))
