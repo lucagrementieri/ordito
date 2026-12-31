@@ -11,7 +11,6 @@ from ordito.kernels.array import (
     splitmix64_finalize,
 )
 from ordito.kernels.halfedge import halfedge_destination, halfedge_prev, vertex_face_halfedge_mate
-from ordito.kernels.linalg import solve_normal_equations
 from ordito.kernels.neighbors import (
     WARP_BALL_BLOCK_DIM,
     WARP_BALL_POINTS,
@@ -28,6 +27,8 @@ from ordito.kernels.neighbors import (
 )
 from ordito.kernels.normals import gathered_angle_weighted_normal
 from ordito.kernels.predicates import (
+    add_carried_product,
+    add_scaled_carried,
     angle_defect,
     any_perpendicular,
     carried,
@@ -39,6 +40,7 @@ from ordito.kernels.predicates import (
     carried_reciprocal_root,
     carried_scaled,
     carried_sum,
+    exact_product,
     power_of_two_below,
     product_sum_value,
     reference_tangent,
@@ -61,6 +63,11 @@ wp.set_module_options({"enable_backward": False})
 # kernel runs in float32, but the least-squares solve is done in float64 for conditioning.
 vec5d = wp.types.vector(length=5, dtype=wp.float64)
 mat55d = wp.types.matrix(shape=(5, 5), dtype=wp.float64)
+# The pivot of the quadric fit's system, whose entries are about one, under which ``quadric_fit``
+# leaves it to ``ill_conditioned_quadric_fit``. Any value from 1e-10 up times the same.
+LEAST_FIT_PIVOT = wp.float64(1e-6)
+# So does a radius more than ``2**12`` times the first neighbour's distance (here squared).
+LARGEST_FIT_SPREAD = wp.float32(16777216.0)
 
 # ---------------------------------------------------------------------------
 # principal_curvature helpers
@@ -109,6 +116,253 @@ def _eigvec_2x2(
 
 
 @wp.func
+def ill_conditioned_quadric_fit(
+    vertices: wp.array[wp.vec3],
+    vertex_normals: wp.array[wp.vec3],
+    neighbor_indices: wp.array[wp.int32],
+    start: wp.int32,
+    end: wp.int32,
+    i: wp.int32,
+    filtered: wp.bool,
+    normal: wp.vec3,
+    t1: wp.vec3,
+    t2: wp.vec3,
+    inv_radius: wp.float64,
+) -> tuple[vec5d, wp.bool]:
+    # ``quadric_fit`` where the system is close to singular, or is (every neighbour on two lines
+    # through the point, say): its sums in ``float64``, and ``linalg.solve_normal_equations``'
+    # Householder reduction and singularity test. It is applied to the matrix and the right-hand
+    # side in place, as an explicit ``Q`` nearly doubled the registers of the whole kernel.
+    ata = mat55d()
+    atb = vec5d()
+    vertex = vertices[i]
+    for k in range(start, end):
+        j = neighbor_indices[k]
+        if j < 0 or j == i:
+            continue
+        if filtered and wp.dot(vertex_normals[j], normal) <= wp.float32(0.0):
+            continue
+        diff = vertices[j] - vertex
+        u = wp.float64(wp.dot(diff, t1)) * inv_radius
+        v_c = wp.float64(wp.dot(diff, t2)) * inv_radius
+        w = wp.float64(wp.dot(diff, normal)) * inv_radius
+        r = vec5d(u * u, u * v_c, v_c * v_c, u, v_c)
+        ata += wp.outer(r, r)
+        atb += r * w
+    for k in range(5):
+        size = wp.float64(0.0)
+        for row in range(k, 5):
+            size += ata[row, k] * ata[row, k]
+        size = wp.sqrt(size)
+        if size < wp.float64(1e-14):
+            return atb, False
+        head = ata[k, k] + wp.where(ata[k, k] < wp.float64(0.0), -size, size)
+        # ``2 / |h|^2`` of the reflection's vector ``h``, whose head is ``head``.
+        scale = wp.float64(1.0) / (size * wp.abs(head))
+        for column in range(k + 1, 5):
+            along = head * ata[k, column]
+            for row in range(k + 1, 5):
+                along += ata[row, k] * ata[row, column]
+            along = along * scale
+            ata[k, column] = ata[k, column] - along * head
+            for row in range(k + 1, 5):
+                ata[row, column] = ata[row, column] - along * ata[row, k]
+        along = head * atb[k]
+        for row in range(k + 1, 5):
+            along += ata[row, k] * atb[row]
+        along = along * scale
+        atb[k] = atb[k] - along * head
+        for row in range(k + 1, 5):
+            atb[row] = atb[row] - along * ata[row, k]
+        ata[k, k] = ata[k, k] - head
+    for step in range(5):
+        k = 4 - step
+        entry = atb[k]
+        for column in range(k + 1, 5):
+            entry -= ata[k, column] * atb[column]
+        atb[k] = entry / ata[k, k]
+    return atb, True
+
+
+@wp.func
+def quadric_fit(
+    vertices: wp.array[wp.vec3],
+    vertex_normals: wp.array[wp.vec3],
+    neighbor_indices: wp.array[wp.int32],
+    start: wp.int32,
+    end: wp.int32,
+    i: wp.int32,
+    normal: wp.vec3,
+    t1: wp.vec3,
+    t2: wp.vec3,
+) -> tuple[vec5d, wp.float64, wp.bool]:
+    # The least-squares quadric ``w = a u^2 + b u v + c v^2 + d u + e v`` over a neighbourhood, in
+    # the frame ``(t1, t2, normal)`` of its point ``i``: its coefficients in units of the
+    # neighbourhood's radius, one over that radius, and whether there is a fit.
+    #
+    # The units are not a tolerance choice, they are what makes the fit scale-free: the design row
+    # is ``[u^2, u v, v^2, u, v]``, so at mesh scale ``h`` the normal matrix's diagonal spans
+    # ``h^8`` to ``h^2`` and the singularity test -- absolute, and necessarily so, since it cannot
+    # see the caller's units -- starts rejecting well-conditioned fits outright. Without them a
+    # small enough mesh returns zero curvature everywhere, silently.
+    #
+    # The normal equations' entries are the moments ``t_ab = sum u^a v^b`` and
+    # ``h_ab = sum w u^a v^b``, each summed once, as ``predicates``' carried numbers: summing the
+    # matrix in ``float64`` and reducing it with an explicit ``Q`` was three quarters of the CUDA
+    # kernel. One sweep takes the count, the radius and the sums, in units of a power of two near
+    # the first neighbour's distance, which is exact; the rest of the division by the radius is
+    # taken on the sums. A first neighbour far nearer than the farthest would leave ``float32``'s
+    # range by the fourth power, and goes to ``ill_conditioned_quadric_fit``.
+    #
+    # A neighbour whose normal turns away is left out, as in libigl's ``applyProjOnPlane``, but
+    # only if that leaves six entries, the point included (its normal always passes): otherwise the
+    # sums start again with them all. The neighbour's normal is not normalized, as only the sign of
+    # the product is read.
+    vertex = vertices[i]
+    present = wp.int32(0)
+    farthest = wp.float32(0.0)
+    inv_unit = wp.float32(0.0)
+    filtered = wp.bool(True)
+    while True:
+        present = wp.int32(0)
+        n_valid = wp.int32(0)
+        t40 = wp.float64(0.0)
+        t31 = wp.float64(0.0)
+        t22 = wp.float64(0.0)
+        t13 = wp.float64(0.0)
+        t04 = wp.float64(0.0)
+        t30 = wp.float64(0.0)
+        t21 = wp.float64(0.0)
+        t12 = wp.float64(0.0)
+        t03 = wp.float64(0.0)
+        t20 = wp.float64(0.0)
+        t11 = wp.float64(0.0)
+        t02 = wp.float64(0.0)
+        h20 = wp.float64(0.0)
+        h11 = wp.float64(0.0)
+        h02 = wp.float64(0.0)
+        h10 = wp.float64(0.0)
+        h01 = wp.float64(0.0)
+        for k in range(start, end):
+            j = neighbor_indices[k]
+            if j < 0:
+                continue
+            present += 1
+            if j == i:
+                n_valid += 1  # the point's own normal always passes
+                continue
+            diff = vertices[j] - vertex
+            reach = wp.dot(diff, diff)
+            farthest = wp.max(farthest, reach)
+            if inv_unit == wp.float32(0.0) and reach > wp.float32(0.0):
+                inv_unit = wp.float32(1.0) / power_of_two_below(wp.sqrt(reach))
+            if not filtered or wp.dot(vertex_normals[j], normal) > wp.float32(0.0):
+                n_valid += 1
+                u = wp.dot(diff, t1) * inv_unit
+                v_c = wp.dot(diff, t2) * inv_unit
+                w = wp.dot(diff, normal) * inv_unit
+                uu = exact_product(u, u)
+                uv = exact_product(u, v_c)
+                vv = exact_product(v_c, v_c)
+                t40 = add_carried_product(t40, uu, uu)
+                t31 = add_carried_product(t31, uu, uv)
+                t22 = add_carried_product(t22, uu, vv)
+                t13 = add_carried_product(t13, uv, vv)
+                t04 = add_carried_product(t04, vv, vv)
+                t30 = add_scaled_carried(t30, uu, u)
+                t21 = add_scaled_carried(t21, uu, v_c)
+                t12 = add_scaled_carried(t12, vv, u)
+                t03 = add_scaled_carried(t03, vv, v_c)
+                t20 = carried_sum(t20, uu)
+                t11 = carried_sum(t11, uv)
+                t02 = carried_sum(t02, vv)
+                h20 = add_scaled_carried(h20, uu, w)
+                h11 = add_scaled_carried(h11, uv, w)
+                h02 = add_scaled_carried(h02, vv, w)
+                h10 = carried_sum(h10, exact_product(u, w))
+                h01 = carried_sum(h01, exact_product(v_c, w))
+        if not filtered or n_valid >= 6 or n_valid == present:
+            break
+        filtered = False
+    # The neighbourhood includes the point itself, so a determined five-parameter fit needs six
+    # entries. Every neighbour coinciding with the point leaves no frame and a singular system.
+    if present < 6 or farthest <= wp.float32(0.0):
+        return vec5d(), wp.float64(0.0), False
+    inv_radius = wp.float64(1.0) / wp.float64(wp.sqrt(farthest))
+    ratio = inv_radius / wp.float64(inv_unit)
+    square = ratio * ratio
+    cube = square * ratio
+    fourth = square * square
+    t40 = product_sum_value(t40) * fourth
+    t31 = product_sum_value(t31) * fourth
+    t22 = product_sum_value(t22) * fourth
+    t13 = product_sum_value(t13) * fourth
+    t04 = product_sum_value(t04) * fourth
+    t30 = product_sum_value(t30) * cube
+    t21 = product_sum_value(t21) * cube
+    t12 = product_sum_value(t12) * cube
+    t03 = product_sum_value(t03) * cube
+    t20 = product_sum_value(t20) * square
+    t11 = product_sum_value(t11) * square
+    t02 = product_sum_value(t02) * square
+    # fmt: off
+    ata = mat55d(
+        t40, t31, t22, t30, t21,
+        t31, t22, t13, t21, t12,
+        t22, t13, t04, t12, t03,
+        t30, t21, t12, t20, t11,
+        t21, t12, t03, t11, t02,
+    )
+    # fmt: on
+    x = vec5d(
+        product_sum_value(h20) * cube,
+        product_sum_value(h11) * cube,
+        product_sum_value(h02) * cube,
+        product_sum_value(h10) * square,
+        product_sum_value(h01) * square,
+    )
+    # ``L D L^T`` in place: the pivots on the diagonal, ``L`` below it.
+    least = wp.float64(1.0)
+    for j in range(5):
+        pivot = ata[j, j]
+        for m in range(j):
+            pivot -= ata[j, m] * ata[j, m] * ata[m, m]
+        least = wp.min(least, pivot)
+        pivot = wp.max(pivot, LEAST_FIT_PIVOT)
+        ata[j, j] = pivot
+        for row in range(j + 1, 5):
+            entry = ata[row, j]
+            for m in range(j):
+                entry -= ata[row, m] * ata[j, m] * ata[m, m]
+            ata[row, j] = entry / pivot
+    if least < LEAST_FIT_PIVOT or farthest * inv_unit * inv_unit > LARGEST_FIT_SPREAD:
+        solution, ok = ill_conditioned_quadric_fit(
+            vertices,
+            vertex_normals,
+            neighbor_indices,
+            start,
+            end,
+            i,
+            filtered,
+            normal,
+            t1,
+            t2,
+            inv_radius,
+        )
+        return solution, inv_radius, ok
+    for row in range(5):
+        for m in range(row):
+            x[row] = x[row] - ata[row, m] * x[m]
+    for row in range(5):
+        x[row] = x[row] / ata[row, row]
+    for step in range(5):
+        row = 4 - step
+        for m in range(row + 1, 5):
+            x[row] = x[row] - ata[m, row] * x[m]
+    return x, inv_radius, True
+
+
+@wp.func
 def monge_principal_curvature(
     vertices: wp.array[wp.vec3],
     vertex_normals: wp.array[wp.vec3],
@@ -132,43 +386,9 @@ def monge_principal_curvature(
     zero = wp.vec3()
     vertex = vertices[i]
     normal = wp.normalize(vertex_normals[i])
-
-    # Count neighbors passing projection-plane filter, including self (self always passes,
-    # dot=1).
-    # Matches libigl's applyProjOnPlane which includes vv[self] because dot(n_i, n_i) = 1 > 0.
-    # The neighbour normal is not normalized here or in the fit loop below: only the *sign* of the
-    # dot product is read, and scaling by a positive length cannot change it.
-    #
-    # The same sweep takes the neighbourhood's radius, which the fit below divides its local
-    # coordinates by. That is not a tolerance choice, it is what makes the fit scale-free: the
-    # design row is ``[u^2, u v, v^2, u, v]``, so at mesh scale ``h`` the normal matrix's diagonal
-    # spans ``h^8`` to ``h^2`` and ``solve_normal_equations``' singularity test -- absolute, and
-    # necessarily so, since it cannot see the caller's units -- starts rejecting well-conditioned
-    # fits outright. Without the division a small enough mesh returns zero curvature everywhere,
-    # silently.
-    present = wp.int32(0)
-    n_valid = wp.int32(0)
-    ring_radius = wp.float32(0.0)
-    for k in range(start, end):
-        j = neighbor_indices[k]
-        if j < 0:
-            continue
-        present = present + 1
-        if j == i:
-            n_valid = n_valid + 1  # self always passes
-            continue
-        ring_radius = wp.max(ring_radius, wp.length(vertices[j] - vertex))
-        if wp.dot(vertex_normals[j], normal) > wp.float32(0.0):
-            n_valid = n_valid + 1
-
-    # The neighbourhood includes the centre point itself, which the fit loop below skips, so a
-    # determined 5-parameter quadric fit needs 6 entries. Anything short of that leaves the normal
-    # equations rank-deficient and ``solve_normal_equations`` would report it -- this only saves
-    # running a solve whose answer is already known. Every neighbour coinciding with the centre
-    # leaves no frame and an exactly singular system: the same answer.
-    if present < 6 or ring_radius <= wp.float32(0.0):
+    if normal == zero:
+        # An unreferenced vertex, say. Its frame has no second axis, so its system is singular.
         return zero, zero, wp.float32(0.0), wp.float32(0.0)
-    inv_radius = wp.float64(1.0) / wp.float64(ring_radius)
 
     # Build the tangent frame from the reference neighbour (the lowest-indexed mesh-adjacency
     # neighbor on a mesh, matching libigl's computeReferenceFrame, adjacency_list[i][0]). When
@@ -192,35 +412,9 @@ def monge_principal_curvature(
     )
     t2 = wp.normalize(wp.cross(normal, t1))
 
-    # Mirror libigl: only apply the filter if it leaves at least 6 neighbours. libigl also requires
-    # the filtered set to be strictly smaller than the full one, which is not repeated here because
-    # it cannot change the answer -- when every neighbour passes, filtering removes nothing.
-    use_filter = n_valid >= 6
-
-    # Least-squares quadric fit: accumulate the normal equations AᵀA x = Aᵀb.
-    ata = mat55d()
-    atb = vec5d()
-
-    for k in range(start, end):
-        j = neighbor_indices[k]
-        if j < 0 or j == i:
-            continue  # padding, or self, which contributes (0,0,0) and would degenerate the frame
-        if use_filter and wp.dot(vertex_normals[j], normal) <= wp.float32(0.0):
-            continue
-
-        # Local coordinates in units of the ring radius, per the comment above the sweep that
-        # measured it.
-        diff = vertices[j] - vertex
-        u = wp.float64(wp.dot(diff, t1)) * inv_radius
-        v_c = wp.float64(wp.dot(diff, t2)) * inv_radius
-        w = wp.float64(wp.dot(diff, normal)) * inv_radius
-
-        # row of A: [u², uv, v², u, v]
-        r = vec5d(u * u, u * v_c, v_c * v_c, u, v_c)
-        ata += wp.outer(r, r)
-        atb += r * w
-
-    solution, ok = solve_normal_equations(ata, atb)
+    solution, inv_radius, ok = quadric_fit(
+        vertices, vertex_normals, neighbor_indices, start, end, i, normal, t1, t2
+    )
     if not ok:
         return zero, zero, wp.float32(0.0), wp.float32(0.0)
 

@@ -892,6 +892,11 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
   kernel in plain `float32` first: 90 % of its time went. Scale each item to its own size by a power
   of two, sum angles as the argument of a product of `(cot, 1)`, and leave the rare cases (faces of
   no area, rims, told by a signed hash a vertex) to a second pass inside the `if` they need.
+- **A dense fit sums each distinct moment once, carried, and solves by `L D L^T`**
+  (`kernels/curvature.quadric_fit`, 0.23-0.5x of point fits, 0.6x on the CPU; well-conditioned values
+  bit-identical): `ata += outer(r, r)` sums 25 entries of 12 moments, and a small `float64` Householder
+  with an explicit `Q` is hundreds of operations and most of the kernel's registers (168 -> 99). A
+  small pivot goes to the `float64` sums and the reflections in place, so what is singular is unchanged.
 - A fused term sum's fold width follows its term's latency: a dependent-load term takes a narrower `TermSum` (`tiles_per_block`), a fold over CSR rows `kernels/reduce.spanned_blocks_1d`.
 - A tile kernel whose reduced extent is under one tile loses ~49x; clamp with `reduce.block_chunk`.
 - A hot unrolled walk over a 2-D array's columns reads them off a row base formed once (`kernels/clustering.row_coordinate`; `arr[i, c]` re-forms the address per element), on CUDA in 16-byte quads two rows a trip (`row_quad`, 0.24x); the CPU keeps scalar loads (quads spill).

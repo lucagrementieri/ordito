@@ -265,6 +265,61 @@ def add_offset_product(
 def product_sum_value(carried: wp.float64) -> wp.float64: ...
 
 
+# As ``_ADD_OFFSET_PRODUCT``, of a carried number and a ``float32`` or of two carried numbers.
+_ADD_CARRIED_PRODUCT = """
+#if defined(__CUDA_ARCH__)
+const float ah = __int_as_float(__double2hiint(a));
+const float al = __int_as_float(__double2loint(a));
+{factor}
+const float product = __fmul_rn(ah, bh);
+const float low = {low};
+const float total = __int_as_float(__double2hiint(carried));
+const float next = __fadd_rn(total, product);
+const float added = __fsub_rn(next, total);
+const float lost = __fadd_rn(__fsub_rn(total, __fsub_rn(next, added)), __fsub_rn(product, added));
+const float rest = __fadd_rn(__int_as_float(__double2loint(carried)), __fadd_rn(lost, low));
+return __hiloint2double(__float_as_int(next), __float_as_int(rest));
+#else
+return carried + a * double(b);
+#endif
+"""
+
+
+@wp.func_native(
+    _ADD_CARRIED_PRODUCT.format(
+        factor="const float bh = b;", low="__fmaf_rn(al, bh, __fmaf_rn(ah, bh, -product))"
+    )
+)
+def add_scaled_carried(carried: wp.float64, a: wp.float64, b: wp.float32) -> wp.float64:
+    # ``carried + a * b``, ``a`` carried.
+    ...
+
+
+@wp.func_native(
+    _ADD_CARRIED_PRODUCT.format(
+        factor="""const float bh = __int_as_float(__double2hiint(b));
+const float bl = __int_as_float(__double2loint(b));""",
+        low="__fmaf_rn(ah, bl, __fmaf_rn(al, bh, __fmaf_rn(ah, bh, -product)))",
+    )
+)
+def add_carried_product(carried: wp.float64, a: wp.float64, b: wp.float64) -> wp.float64:
+    # ``carried + a * b``, both carried.
+    ...
+
+
+@wp.func_native("""
+#if defined(__CUDA_ARCH__)
+const float high = __fmul_rn(a, b);
+return __hiloint2double(__float_as_int(high), __float_as_int(__fmaf_rn(a, b, -high)));
+#else
+return double(a) * double(b);
+#endif
+""")
+def exact_product(a: wp.float32, b: wp.float32) -> wp.float64:
+    # ``a * b``, carried, with no rounding.
+    ...
+
+
 # Arithmetic on numbers in that carried form, for a chain of ``float64`` operations that is most of
 # a CUDA kernel's time (``curvature.meyer_curvatures``): 6 to 11 ``float32`` operations each, to a
 # few units in ``2**-46`` of the operands. The range is ``float32``'s, for the pair's low half too:

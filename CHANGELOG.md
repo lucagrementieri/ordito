@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `curvature.point_principal_curvature` is two to four times faster on the GPU and 1.6 times on the
+  CPU, and `principal_curvature`'s default fit takes 0.73 to 0.86 times the time it did. The values are
+  the same where the fit is well conditioned, and move by less than they differ between the CPU and the
+  GPU where it is not.
 - `curvature.vertex_curvatures` and `principal_curvature(method="meyer")` are two to seven times
   faster on the GPU, in a quarter of the memory on a large scan. Their values agree with the old ones to
   `float32` rounding, and are closer to exact on needle triangles. Where a boundary vertex's mean

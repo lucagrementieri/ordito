@@ -1607,6 +1607,66 @@ def test_point_principal_curvature_skips_padding_and_declines_small_rows(device:
         assert not np.any(output_wp.numpy())
 
 
+@pytest.mark.parametrize("scale", [1.0, 1e-6, 1e6])
+def test_point_principal_curvature_is_the_least_squares_quadric(device: str, scale: float) -> None:
+    """
+    Not a library comparison: NumPy's least-squares quadric over each row, by ``np.linalg.lstsq``.
+
+    Every way through the fit: a plain row, one whose first neighbour is ``1e-11`` of the others'
+    distance off (its unit would take the others' fourth powers out of ``float32``), one where
+    some normals turn away and are left out, one where so many do that all are kept, one whose
+    neighbours lie on two lines through the point (a singular system, answered with zeros) and one
+    whose own normal is zero. Agreement ``1.2e-6`` at worst, the curvatures of order one. Mutation
+    probes: without the bound on the spread the second case is ``nan`` on CUDA; keeping every
+    neighbour, or never starting again without the filter, moves the third or the fourth by over
+    ``1``.
+    """
+    rng = np.random.default_rng(11)
+    n_neighbors = 24
+    a, b, c = 0.7, -0.4, -0.2
+    cases = ("plain", "near", "turned", "mostly turned", "two lines", "no normal")
+    points_np, normals_np, rows_np, expected_np = [], [], [], []
+    for case in cases:
+        uv = rng.uniform(-1.0, 1.0, size=(n_neighbors, 2)) * 0.3
+        if case == "near":
+            uv[0] *= 1e-11 / np.linalg.norm(uv[0])
+        if case == "two lines":
+            uv[::2, 0] = 0.0
+            uv[1::2, 1] = 0.0
+        height = a * uv[:, 0] ** 2 + b * uv.prod(axis=1) + c * uv[:, 1] ** 2
+        height += 0.1 * uv[:, 0] ** 3
+        patch = np.vstack([np.zeros(3), np.column_stack([uv, height])]).astype(np.float32)
+        normals = np.tile([0.0, 0.0, 1.0], (n_neighbors + 1, 1))
+        turned = {"turned": 9, "mostly turned": n_neighbors - 3}.get(case, 0)
+        normals[1 + n_neighbors - turned :] *= -1.0
+        # The turned points stand off the patch, so that leaving them out shows.
+        patch[1 + n_neighbors - turned :, 2] += 0.2
+        kept = slice(1, None if case == "mostly turned" else 1 + n_neighbors - turned)
+        if case == "no normal":
+            normals[0] = 0.0
+        u, v, w = patch[kept].astype(np.float64).T
+        design = np.column_stack([u * u, u * v, v * v, u, v])
+        (qa, qb, qc, qd, qe), *_ = np.linalg.lstsq(design, w, rcond=None)
+        first = np.array([[1.0 + qd * qd, qd * qe], [qd * qe, 1.0 + qe * qe]])
+        second = np.array([[2.0 * qa, qb], [qb, 2.0 * qc]]) / np.sqrt(1.0 + qd * qd + qe * qe)
+        pair = np.sort(-np.linalg.eigvals(np.linalg.solve(first, second)).real)[::-1]
+        expected_np.append(np.zeros(2) if case in ("two lines", "no normal") else pair / scale)
+        start = len(points_np) * (n_neighbors + 1)
+        points_np.append(patch * np.float32(scale))
+        normals_np.append(normals)
+        rows_np.append(np.arange(start, start + n_neighbors + 1))
+    n_points = len(cases) * (n_neighbors + 1)
+    table_np = np.full((n_points, n_neighbors + 1), -1, dtype=np.int32)
+    table_np[:: n_neighbors + 1] = rows_np
+    _, _, pv1_wp, pv2_wp = od.curvature.point_principal_curvature(
+        points_to_warp(np.vstack(points_np), device),
+        points_to_warp(np.vstack(normals_np), device),
+        odt.as_array2d(wp.array(table_np, dtype=wp.int32, device=device), wp.int32),
+    )
+    pairs_np = np.column_stack([pv1_wp.numpy(), pv2_wp.numpy()])[:: n_neighbors + 1]
+    assert np.allclose(pairs_np * scale, np.array(expected_np) * scale, rtol=1e-5, atol=1e-5)
+
+
 def test_point_principal_curvature_rejects_mismatched_tables(device: str) -> None:
     """A normal table or neighbour table without one row per point raises ``ValueError``."""
     points, normals, _, _, _ = _analytic_torus_cloud(device, 50)
