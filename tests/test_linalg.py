@@ -2353,18 +2353,20 @@ def test_heavy_row_rounds_launch_only_the_bsr_mv_overloads_registered_at_import(
 @pytest.mark.usefixtures("batched_engine")
 @pytest.mark.parametrize("check_every", [0, 10])
 def test_the_adaptive_probe_stops_early_only_where_it_is_far_off(
-    device: str, check_every: int
+    device: str, monkeypatch: pytest.MonkeyPatch, check_every: int
 ) -> None:
     """
-    Ordito against ordito: a probe that passes its look is the uninterrupted Jacobi solve.
+    Ordito against ordito: a probe that passes its looks is the uninterrupted Jacobi solve.
 
-    The grid Laplacian at a shift of 0.05 takes between ``CG_PROBE_PEEK_ROUNDS`` and
-    ``CG_CHEBYSHEV_PROBE_ITERATIONS`` Jacobi rounds, so the look finds it on its way: the rounds and
+    The grid Laplacian at a shift of 0.2 takes more than ``CG_PROBE_LOOK_FROM`` Jacobi rounds and
+    fewer than ``CG_ESCALATION_ROUNDS``, so the looks find it on its way: the rounds and
     every bit of the answer are ``"diag"``'s (which other tests hold to numpy), on the device-side
     loop and the host's, for a state that is kept and one solving into its caller's buffer, first
-    call and second. At 1e-5 it is far off, and stops with the round after the look's.
+    call and second. At 1e-5 it is far off, and stops with the round after the first look's.
+    A probe first looked at two thirds of the way finishes though it takes more rounds than the
+    limit: what is left of it is under half of that.
     """
-    matrix_wp, rhs_wp, _, _ = _grid_laplacian_system(device, shift=0.05)
+    matrix_wp, rhs_wp, _, _ = _grid_laplacian_system(device, shift=0.2)
     straight_wp = odt.as_array2d(wp.zeros_like(rhs_wp), wp.float64)
     keywords: dict[str, Any] = {"tol": 1e-10, "maxiter": 5000, "check_every": check_every}
 
@@ -2377,8 +2379,15 @@ def test_the_adaptive_probe_stops_early_only_where_it_is_far_off(
             matrix_wp, rhs_wp, straight_wp, preconditioner="diag", **keywords
         )
     )
-    assert od.linalg.CG_PROBE_PEEK_ROUNDS + 5 < expected < od.linalg.CG_CHEBYSHEV_PROBE_ITERATIONS
-    for cached in (True, False):
+    first = od.linalg.CG_PROBE_LOOK_FROM
+    assert first + 35 < expected < od.linalg.CG_ESCALATION_ROUNDS[0]
+    late = 2 * expected // 3
+    for cached, look_from, worth in (
+        (True, first, None),
+        (False, first, None),
+        (False, late, expected - 10),
+    ):
+        monkeypatch.setattr(od.linalg, "CG_PROBE_LOOK_FROM", look_from)
         solution_wp = odt.as_array2d(wp.zeros_like(rhs_wp), wp.float64)
         solver = od.linalg._AdaptiveCg(
             matrix_wp,
@@ -2388,12 +2397,14 @@ def test_the_adaptive_probe_stops_early_only_where_it_is_far_off(
             maxiter=5000,
             check_every=od.linalg._supported_check_every(check_every),
             cached=cached,
+            replacement_rounds=worth,
         )
         for _ in range(2):
             solution_wp.zero_()
             assert rounds(solver()) == expected
             assert not solver.escalated
             assert np.array_equal(solution_wp.numpy(), straight_wp.numpy())
+    monkeypatch.setattr(od.linalg, "CG_PROBE_LOOK_FROM", first)
     far_wp, _, _, _ = _grid_laplacian_system(device, shift=1e-5)
     solver = od.linalg._AdaptiveCg(
         far_wp,
@@ -2403,9 +2414,9 @@ def test_the_adaptive_probe_stops_early_only_where_it_is_far_off(
         maxiter=5000,
         check_every=od.linalg._supported_check_every(check_every),
         cached=False,
-        escalate=False,
+        replacement_rounds=100,
     )
-    assert rounds(solver()) == od.linalg.CG_PROBE_PEEK_ROUNDS + 1
+    assert rounds(solver()) == first + 1
 
 
 @pytest.mark.parametrize("positioned", [True, False])
@@ -2429,7 +2440,7 @@ def test_a_verified_solve_factors_what_its_probe_does_not_finish(
         return result
 
     monkeypatch.setattr(od.linalg._AdaptiveCg, "__call__", spying)
-    k = 24
+    k = 40
     grid_np = np.stack(np.meshgrid(np.arange(k), np.arange(k), [0], indexing="ij"), -1)
     points_wp = wp.array(grid_np.reshape(-1, 3), dtype=wp.vec3, device=device)
     for shift, long in ((1e-5, True), (1.0, False)):
@@ -2547,7 +2558,7 @@ def test_adaptive_escalates_to_a_v_cycle_on_a_large_system(
     Class A, against ``numpy.linalg.solve``: ``"adaptive"``'s escalation picks its preconditioner.
 
     A probe that does not converge escalates to the Chebyshev polynomial below
-    ``CG_ADAPTIVE_MULTIGRID_FROM`` rows and to a multigrid V-cycle from it. The probe is cut to five
+    ``CG_ADAPTIVE_MULTIGRID_FROM`` rows and to a multigrid V-cycle from it. The probe is cut to six
     rounds so a small grid Laplacian escalates, the gate is put on either side of it, and the
     hierarchy builds are counted: one when large, none otherwise; the answer is the reference's
     either way.
@@ -2560,7 +2571,7 @@ def test_adaptive_escalates_to_a_v_cycle_on_a_large_system(
         return hierarchy(*args, **kwargs)
 
     monkeypatch.setattr(od.linalg, "_multigrid_hierarchy", recording)
-    monkeypatch.setattr(od.linalg, "CG_CHEBYSHEV_PROBE_ITERATIONS", 5)
+    monkeypatch.setattr(od.linalg, "CG_ESCALATION_ROUNDS", (3, 1, 3))
     monkeypatch.setattr(od.linalg, "CG_ADAPTIVE_MULTIGRID_FROM", 0 if large else 1 << 40)
     monkeypatch.setattr(od.linalg, "_SOLVER_POOL", {})
     matrix_wp, rhs_wp, dense_np, rhs_np = _grid_laplacian_system(device)
@@ -2583,7 +2594,7 @@ def test_adaptive_escalates_to_the_polynomial_without_a_hierarchy(
     state runs Jacobi, which ``"adaptive"``'s probe has just failed with, so the escalation takes
     the polynomial instead: the large system of lucy with half its unknowns pinned ran into the
     factorization fallback without it (2.6 s at the polynomial, 6.6 s through Jacobi and the
-    factorization). The hierarchy is refused by patching, the probe cut to five rounds and the
+    factorization). The hierarchy is refused by patching, the probe cut to six rounds and the
     gate put at zero; the polynomial's setup must run once and the answer reach the reference.
     """
     built: list[int] = []
@@ -2596,7 +2607,7 @@ def test_adaptive_escalates_to_the_polynomial_without_a_hierarchy(
 
     monkeypatch.setattr(od.linalg, "_JacobiChebyshev", _Recording)
     monkeypatch.setattr(od.linalg, "_multigrid_hierarchy", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(od.linalg, "CG_CHEBYSHEV_PROBE_ITERATIONS", 5)
+    monkeypatch.setattr(od.linalg, "CG_ESCALATION_ROUNDS", (3, 1, 3))
     monkeypatch.setattr(od.linalg, "CG_ADAPTIVE_MULTIGRID_FROM", 0)
     monkeypatch.setattr(od.linalg, "_SOLVER_POOL", {})
     matrix_wp, rhs_wp, dense_np, rhs_np = _grid_laplacian_system(device)

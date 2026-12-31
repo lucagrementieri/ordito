@@ -588,6 +588,27 @@ def cg_publish_column(
         out_alpha_new[c] = step[0]
 
 
+# Rounds between two looks of a probe (``cg_look_factor``).
+LOOK_EVERY = 10
+
+
+@wp.func
+def cg_look_factor(look: wp.vec3d, round_index: wp.int32) -> wp.float64:
+    # How many times its squared tolerance a column's ``r.r`` may be at this round of a probe, or 0
+    # where nothing is asked. The round measures what ``k = round_index - 1`` rounds left. Having
+    # come ``ln(r)`` of the ``ln(tol)`` it has to go, at a constant rate it takes
+    # ``k ln(tol) / ln(r)`` rounds in all, which is under ``rounds`` where ``r`` is under
+    # ``tol ** (k / rounds)``: over the tolerance and squared, ``digits`` being ``-2 ln(tol)``, the
+    # exponential of ``digits (1 - k / rounds)``.
+    # One round in ``LOOK_EVERY`` asks, which leaves the exponential out of the others.
+    since = round_index - wp.int32(look[0])
+    if look[0] == wp.float64(0.0) or since < 0 or since % LOOK_EVERY != 0:
+        return wp.float64(0.0)
+    k = wp.float64(round_index - 1)
+    rounds = wp.max(look[1], k + wp.float64(0.5) * look[1])
+    return wp.exp(look[2] * (wp.float64(1.0) - k / rounds))
+
+
 @wp.func
 def cg_close_round(
     first_dots: wp.vec3d,
@@ -601,7 +622,7 @@ def cg_close_round(
     atol_sq: wp.array[wp.float64],
     round_index: wp.int32,
     maxiter: wp.int32,
-    look: wp.vec2d,
+    look: wp.vec3d,
     out_iterations: wp.array[wp.int32],
     out_state: wp.array[wp.int32],
 ) -> None:
@@ -614,17 +635,18 @@ def cg_close_round(
     # blocks ran, so a column at its round-off floor -- which takes no step there -- does not
     # count or keep the loop alive here either.
     #
-    # ``look`` is ``(round, factor)``: at that round the loop also stops if a column's ``r.r`` is
-    # still over ``factor`` times its squared tolerance (``linalg._AdaptiveCg``'s probe). Round 0
-    # never comes, and leaves the loop its tolerance and its cap.
+    # ``look`` is ``(first, rounds, digits)``: from round ``first`` on the loop also stops once a
+    # column, going on at the rate it came at, takes more than ``rounds`` (``cg_look_factor``;
+    # ``linalg._AdaptiveCg``'s probe). A first round of 0 leaves the loop its tolerance and its cap.
     stepped = wp.int32(0)
     if first_step[2] != wp.float64(0.0):
         stepped = 1
-    looks = round_index == wp.int32(look[0])
-    far = looks and not (first_dots[2] <= look[1] * atol_sq[0])
+    factor = cg_look_factor(look, round_index)
+    looks = factor > wp.float64(0.0)
+    far = looks and not (first_dots[2] <= factor * atol_sq[0])
     for col in range(1, n_columns):
         col_dots = cg_fold_column(col, t, n_blocks, partials)
-        far = far or (looks and not (col_dots[2] <= look[1] * atol_sq[col]))
+        far = far or (looks and not (col_dots[2] <= factor * atol_sq[col]))
         col_step = cg_step_scalars(
             col_dots, gamma_old[col], alpha_old[col], atol_sq[col], round_index, maxiter
         )
@@ -644,7 +666,7 @@ def cg_coefficients_column(
     t: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
-    look: wp.vec2d,
+    look: wp.vec3d,
     n_blocks: wp.int32,
     partials: wp.array3d[wp.float64],
     gamma_old: wp.array[wp.float64],
@@ -689,7 +711,7 @@ def cg_coefficients_column(
 def cg_coefficients(
     n_columns: wp.int32,
     maxiter: wp.int32,
-    look: wp.vec2d,
+    look: wp.vec3d,
     n_blocks: wp.int32,
     partials: wp.array3d[wp.float64],
     gamma_old: wp.array[wp.float64],
@@ -724,7 +746,7 @@ def cg_update_block(
     n: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
-    look: wp.vec2d,
+    look: wp.vec3d,
     fold: wp.int32,
     n_blocks: wp.int32,
     jacobi: wp.int32,
@@ -801,7 +823,7 @@ def cg_update(
     n: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
-    look: wp.vec2d,
+    look: wp.vec3d,
     fold: wp.int32,
     n_blocks: wp.int32,
     jacobi: wp.int32,
@@ -874,7 +896,7 @@ def cg_round_serial_body(
     update_span: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
-    look: wp.vec2d,
+    look: wp.vec3d,
     fold: wp.int32,
     n_blocks: wp.int32,
     update_blocks: wp.int32,
@@ -940,7 +962,7 @@ def cg_round_serial(
     update_span: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
-    look: wp.vec2d,
+    look: wp.vec3d,
     fold: wp.int32,
     n_blocks: wp.int32,
     update_blocks: wp.int32,
@@ -1575,7 +1597,7 @@ def cg_solve_serial(
     update_span: wp.int32,
     n_columns: wp.int32,
     maxiter: wp.int32,
-    look: wp.vec2d,
+    look: wp.vec3d,
     fold: wp.int32,
     n_blocks: wp.int32,
     update_blocks: wp.int32,
@@ -1661,7 +1683,7 @@ def cg_solve_serial(
     while done < maxiter:
         block = wp.min(check_every, maxiter - done)
         if done < wp.int32(look[0]):
-            # Ends at the look, which only the condition as that round leaves it carries.
+            # Ends at the first look, not up to a cadence past it.
             block = wp.min(block, wp.int32(look[0]) - done)
         for _ in range(block):
             cg_round_serial_body(
@@ -1749,7 +1771,7 @@ def _register_overloads() -> None:
         cg_update,
         {
             d: [wp.int32] * 5
-            + [wp.vec2d]
+            + [wp.vec3d]
             + [wp.int32] * 3
             + [wp.array3d[f64], wp.array2d[f64], wp.array[f64], wp.array[f64], wp.array[f64]]
             + [wp.array[d]] * 6
@@ -1762,7 +1784,7 @@ def _register_overloads() -> None:
         cg_round_serial,
         {
             (d, v): [wp.int32] * 6
-            + [wp.vec2d]
+            + [wp.vec3d]
             + [wp.int32] * 4
             + [wp.array[wp.int32], wp.array[wp.int32], wp.array[v], wp.array[f64]]
             + [wp.array[d]] * 5
@@ -1777,7 +1799,7 @@ def _register_overloads() -> None:
         cg_solve_serial,
         {
             (d, v): [i32] * 6
-            + [wp.vec2d]
+            + [wp.vec3d]
             + [i32] * 6
             + [f64, i32, f64, i32, i32]
             + [wp.array[i32], wp.array[i32], wp.array[v]]

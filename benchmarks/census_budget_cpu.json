@@ -4136,10 +4136,11 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle_graded-ordito-cpu-pin50pct]": {
   "counts": {
-   "launch": 5,
-   "alloc": 8,
-   "readback": 3,
-   "scan": 1
+   "launch": 112,
+   "alloc": 40,
+   "readback": 9,
+   "scan": 19,
+   "sort": 18
   }
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle-ordito-cpu-pin1pct]": {
@@ -4170,10 +4171,11 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle_graded-ordito-cpu-pin50pct]": {
   "counts": {
-   "launch": 5,
-   "alloc": 8,
-   "readback": 3,
-   "scan": 1
+   "launch": 113,
+   "alloc": 40,
+   "readback": 5,
+   "scan": 19,
+   "sort": 18
   }
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed_precompute[saddle-ordito-cpu-pin1pct]": {

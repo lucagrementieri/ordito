@@ -4528,11 +4528,11 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle_graded-ordito-cuda-pin50pct]": {
   "counts": {
-   "launch": 10,
-   "alloc": 10,
-   "memset": 5,
-   "d2d": 1,
-   "d2h": 3,
+   "launch": 41,
+   "alloc": 16,
+   "memset": 10,
+   "d2d": 2,
+   "d2h": 5,
    "scan": 1
   }
  },

@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `linalg.solve_spd_columns(preconditioner="adaptive")` and `linalg.min_quad_with_fixed` predict how many
+  rounds their first iteration has left and switch method where that costs less, in place of one test at a
+  fixed round: 0.43 to 0.98 times the time on systems that take over 100 rounds, a 440 k-vertex scan up to
+  1.04, a half-pinned graded mesh without `coordinates` 1.17. The constant `linalg.CG_CHEBYSHEV_PROBE_ITERATIONS` is replaced by `linalg.CG_ESCALATION_ROUNDS`
+  and `linalg.CG_PROBE_LOOK_FROM`.
 - `cholesky.sparse_cholesky`, and every direct solve through it, no longer slows down on a system in
   thousands of small pieces, such as `linalg.min_quad_with_fixed(solver="direct")` with most vertices
   pinned. Without `coordinates` all the pieces shared one dense front of thousands of rows: a sphere of
