@@ -5,13 +5,14 @@ Private kernel launcher: ``wp.launch`` / ``wp.launch_tiled`` with the per-call r
 re-resolves the device, re-checks that the module is loaded and current, re-reads the kernel's
 hooks, and marshals every argument through ``pack_arg``'s general type dispatch. For the short
 launches that make up most of this package's host time that resolution *is* the launch, so
-[`launch`][ordito._launch.launch] resolves it once per ``(kernel, CUDA context, block_dim)`` and
-keeps one packer per parameter, then calls the native launch directly.
+[`launch`][ordito._launch.launch] resolves it once per ``(kernel, device, block_dim)`` and keeps one
+packer per parameter, then calls the native launch -- on the CPU device, the compiled kernel
+itself -- directly.
 
-It is ``wp.launch`` exactly wherever it can be: anything the cache does not cover -- the CPU device,
-a generic kernel, an explicit stream, an adjoint or recorded launch, an active tape, an API
-(APIC) capture, deterministic or clustered kernels, ``verify_cuda`` / ``print_launches``, an
-argument that is not already the parameter's exact type -- goes to ``wp.launch`` unchanged, and
+It is ``wp.launch`` exactly wherever it can be: anything the cache does not cover -- a generic
+kernel, an explicit stream, an adjoint or recorded launch, an active tape, an API (APIC) capture,
+deterministic or clustered kernels, cooperative CPU blocks, ``verify_cuda`` / ``print_launches``,
+an argument that is not already the parameter's exact type -- goes to ``wp.launch`` unchanged, and
 so does every launch whose module has been modified since the cache entry was made. A launch
 recorded into a CUDA graph capture keeps the cached path and registers its module executable with
 the graph, as ``wp.launch`` does. An argument a
@@ -57,8 +58,8 @@ DType = TypeVar("DType")
 ArrayT = TypeVar("ArrayT", bound="wp.array[Any, Any]")
 
 
-class _Entry:  # cuda only
-    """One kernel's launch state on one CUDA context and block size."""
+class _Entry:
+    """One kernel's launch state on one device and block size."""
 
     __slots__ = (
         "exec_",
@@ -68,6 +69,7 @@ class _Entry:  # cuda only
         "key",
         "module",
         "n_args",
+        "on_cpu",
         "packers",
         "pool",
         "tid_limit",
@@ -87,11 +89,13 @@ class _Entry:  # cuda only
         self.hooks = hooks
         self.module = kernel.module
         self.key = (context, block_dim)
+        # Only a CUDA device has a context.
+        self.on_cpu = context is None
         self.n_args = len(kernel.adj.args)
         self.kernel_dim = kernel.adj.kernel_dim
         self.tid_limit = kernel.adj.tid_extent_limit_candidate
         self.packers = tuple(_packer(kernel, arg) for arg in kernel.adj.args)
-        block = _Block.build(kernel, self.kernel_dim)
+        block = _Block.build(kernel, self.kernel_dim, on_cpu=self.on_cpu)
         if block is not None:
             block.compile(kernel, hooks, context, block_dim)
         # A list, so a launch takes the block with an atomic ``pop``: a second thread launching the
@@ -108,6 +112,10 @@ class _Entry:  # cuda only
 # alignment) plus a pointer table built once into it; a launch fills the whole buffer with one
 # ``struct.pack_into``. That replaces a ctypes struct per argument -- for a freshly allocated array,
 # the ``array_t`` Warp builds and caches on it -- and the pointer table built per call.
+#
+# A CPU kernel is a C function of two pointers, its launch bounds and one struct of its arguments,
+# which it reads before it returns: there the block holds the arguments as that struct lays them
+# out, and a launch is the same ``pack_into`` and a call of the function.
 
 _ARRAY_FORMAT = "QQ4i4iHH4x"  # ``array_t``: data, grad, shape[4], strides[4], ndim, flags
 _ARRAY_NULL = (0,) * 12
@@ -130,9 +138,12 @@ _KIND_ARRAY, _KIND_SCALAR, _KIND_VALUE, _KIND_STRUCT = 0, 1, 2, 3
 class _Block:
     """A kernel's parameters as one buffer, filled per launch by one ``struct.pack_into``."""
 
-    __slots__ = ("buffer", "kinds", "pack_into", "params", "run")
+    __slots__ = ("buffer", "kinds", "on_cpu", "pack_into", "params", "run")
 
-    def __init__(self, layout: struct.Struct, kinds: tuple[Any, ...], offsets: list[int]) -> None:
+    def __init__(
+        self, layout: struct.Struct, kinds: tuple[Any, ...], offsets: list[int], *, on_cpu: bool
+    ) -> None:
+        self.on_cpu = on_cpu
         self.pack_into = layout.pack_into
         self.kinds = kinds
         self.buffer = ctypes.create_string_buffer(max(layout.size, 8))
@@ -140,16 +151,25 @@ class _Block:
         self.params = (ctypes.c_void_p * len(offsets))(*[base + o for o in offsets])
 
     @staticmethod
-    def build(kernel: Any, kernel_dim: int) -> _Block | None:
+    def build(kernel: Any, kernel_dim: int, *, on_cpu: bool) -> _Block | None:
         """Return the block for ``kernel``, or ``None`` if a parameter type has no packed form."""
         bounds_size = ctypes.sizeof(_bounds_classes[kernel_dim])
         fmt = ["=", f"{kernel_dim}i", "4x" if kernel_dim % 2 else "", "QQ"]
         offsets = [0]
         kinds = []
         offset = bounds_size
-        for arg in kernel.adj.args:
+        # The CPU kernel's argument struct, declared field by field as Warp declares it.
+        fields: list[tuple[str, Any]] = []
+        for j, arg in enumerate(kernel.adj.args):
             arg_type = arg.type
-            pad = -offset % 8
+            if on_cpu:
+                fields.append((f"a{j}", _field_type(arg_type)))
+                if fields[j][1] is None:
+                    return None
+                declared: Any = type("Arguments", (ctypes.Structure,), {"_fields_": fields})
+                pad = bounds_size + getattr(declared, f"a{j}").offset - offset
+            else:
+                pad = -offset % 8
             if pad:
                 fmt.append(f"{pad}x")
                 offset += pad
@@ -183,7 +203,7 @@ class _Block:
         layout = struct.Struct("".join(fmt))
         if layout.size != offset or bounds_size != struct.calcsize("".join(fmt[:4])):
             return None
-        return _Block(layout, tuple(kinds), offsets)
+        return _Block(layout, tuple(kinds), offsets, on_cpu=on_cpu)
 
     def compile(self, kernel: Any, hooks: Any, context: Any, block_dim: int) -> None:
         """
@@ -191,13 +211,13 @@ class _Block:
 
         The generated function is straight-line code -- one type test per argument, the values
         handed to ``pack_into`` as locals -- closing over everything fixed for the entry (the
-        native launch, context, function handle, shared memory and block size), so a launch is one
-        Python call, one ``pack_into`` and the native call. It returns ``False`` without launching
-        when an argument has no packed form: not exactly the parameter's array class and rank, a
-        gradient-carrying array, a dtype or value type that is not Warp-equal to the parameter's,
-        an instance of another struct, an array on another device under a strict access mode, or
-        a value outside its C type. A struct's own array members are not checked, as in Warp's
-        launch.
+        native launch, context, function handle, shared memory and block size; on the CPU, the
+        kernel's function), so a launch is one Python call, one ``pack_into`` and the native call.
+        It returns ``False`` without launching when an argument has no packed form: not exactly the
+        parameter's array class and rank, a gradient-carrying array, a dtype or value type that is
+        not Warp-equal to the parameter's, an instance of another struct, an array on another
+        device under a strict access mode, or a value outside its C type. A struct's own array
+        members are not checked, as in Warp's launch.
         """
         kernel_dim = kernel.adj.kernel_dim
         env: dict[str, Any] = {
@@ -213,9 +233,13 @@ class _Block:
             "kernel": kernel,
             "hooks": hooks,
             "context": context,
-            "forward": hooks.forward,
+            "forward": cpu_function(hooks) if self.on_cpu else hooks.forward,
             "smem": hooks.forward_smem_bytes,
         }
+        if self.on_cpu:
+            base = ctypes.addressof(self.buffer)
+            env["bounds"] = ctypes.c_void_p(base)
+            env["arguments"] = ctypes.c_void_p(base + ctypes.sizeof(_bounds_classes[kernel_dim]))
         extents = [f"e{d}" for d in range(kernel_dim)]
         body = [
             "def run(extent, inputs, outputs, device, strict, max_blocks, stream):",
@@ -280,16 +304,42 @@ class _Block:
             f"        pack_into(buffer, 0, {', '.join(values)})",
             "    except _error:",
             "        return False",
-            "    if launch_native(context, forward, size, max_blocks, "
-            f"{block_dim}, 1, 1, smem, params, stream, None):",
-            "        raise_error(kernel, device, hooks, False)",
-            "    return True",
         ]
+        if self.on_cpu:
+            body.append("    forward(bounds, arguments)")
+        else:
+            body += [
+                "    if launch_native(context, forward, size, max_blocks, "
+                f"{block_dim}, 1, 1, smem, params, stream, None):",
+                "        raise_error(kernel, device, hooks, False)",
+            ]
+        body.append("    return True")
         exec("\n".join(body), env)
         self.run = env["run"]
 
 
-def _packer(kernel: Any, arg: Any) -> Any:  # cuda only
+def cpu_function(hooks: Any) -> Any:
+    """
+    Return a CPU kernel's compiled function, called with its bounds and its argument struct.
+
+    Every cached CPU launch calls what this returned when its entry was made, which is where
+    ``benchmarks/census.py`` counts them.
+    """
+    return hooks.forward
+
+
+def _field_type(arg_type: Any) -> Any:
+    """Return the ctypes type of a kernel argument, or ``None`` where it has no packed form."""
+    if _types.is_array(arg_type):
+        return _types.array_t
+    if isinstance(arg_type, _codegen.Struct):
+        return arg_type.ctype
+    if isinstance(arg_type, type) and issubclass(arg_type, ctypes.Array):
+        return arg_type
+    return getattr(arg_type, "_type_", None)
+
+
+def _packer(kernel: Any, arg: Any) -> Any:
     """Return a function packing one argument value for ``arg``, or ``None`` on a miss."""
     arg_type = arg.type
     label = arg.label
@@ -360,7 +410,7 @@ def _accept(accepted: set[Any], candidate: Any, target: Any) -> bool:
     return False
 
 
-def _entry(kernel: Any, device: Any, block_dim: int) -> _Entry | Literal[False] | None:  # cuda only
+def _entry(kernel: Any, device: Any, block_dim: int) -> _Entry | Literal[False] | None:
     """
     Return ``kernel``'s cache entry on ``device``.
 
@@ -383,7 +433,7 @@ def _entry(kernel: Any, device: Any, block_dim: int) -> _Entry | Literal[False] 
     return entry
 
 
-def _remember(kernel: Any, device: Any, block_dim: int) -> None:  # cuda only
+def _remember(kernel: Any, device: Any, block_dim: int) -> None:
     """After a ``wp.launch`` of ``kernel``, cache its launch state if it is eligible."""
     module = kernel.module
     key = (device.context, block_dim)
@@ -393,11 +443,13 @@ def _remember(kernel: Any, device: Any, block_dim: int) -> None:  # cuda only
     cache = kernel.__dict__.setdefault("_od_launch", {})
     hooks = exec_.get_kernel_hooks(kernel)
     det = hooks.det_launch_meta
-    if (
-        hooks.forward is None
-        or hooks.cluster_dim > 1
-        or (det is not None and det.needs_deterministic)
-        or not kernel.grid_stride
+    if hooks.forward is None or (
+        device.is_cuda
+        and (
+            hooks.cluster_dim > 1
+            or (det is not None and det.needs_deterministic)
+            or not kernel.grid_stride
+        )
     ):
         cache[key] = False
         return
@@ -453,6 +505,7 @@ def launch(
             and not runtime.captures
             and not config.verify_cuda
             and not config.print_launches
+            and not (entry.on_cpu and config.enable_cpu_blocks)
             and module.hashers is entry.hashers
             and module.execs.get(entry.key) is entry.exec_
             and not module.has_unresolved_static_expressions
@@ -472,7 +525,7 @@ def launch(
                             device,
                             config.launch_array_access_mode is not _RELAXED,
                             max_blocks,
-                            device._stream.cuda_stream,
+                            None if entry.on_cpu else device._stream.cuda_stream,
                         ):
                             return None
                     finally:
@@ -483,7 +536,7 @@ def launch(
         device = None if runtime is None else runtime.get_device(device)  # pyright: ignore[reportUnnecessaryComparison]
     if (
         device is None
-        or not device.is_cuda
+        or (device.is_cpu and wp.config.enable_cpu_blocks)
         or stream is not None
         or adjoint
         or record_cmd
@@ -510,12 +563,15 @@ def launch(
             max_blocks,
             block_dim,
         )
-    if block_dim <= 0:
+    asked_block_dim = block_dim
+    if device.is_cpu:
+        block_dim = 1  # Warp's own width for a CPU launch without cooperative blocks
+    elif block_dim <= 0:
         block_dim = 256
     entry = _entry(kernel, device, block_dim)
     if not entry:
         return _slow(kernel, dim, inputs, outputs, device, max_blocks, block_dim, entry)
-    kernel_any.__dict__["_od_hot"] = (device, block_dim, entry)
+    kernel_any.__dict__["_od_hot"] = (device, asked_block_dim, entry)
 
     extent = _extent(dim, entry)
     if extent is None:
@@ -541,8 +597,8 @@ def launch(
         )
     strict = wp.config.launch_array_access_mode is not _RELAXED
     hooks = entry.hooks
-    current: Any = device._stream  # always set on a CUDA device; Warp types it optional for the CPU
-    if runtime.captures:
+    current: Any = device._stream  # set on a CUDA device, ``None`` on the CPU
+    if runtime.captures and not entry.on_cpu:
         # A CUDA graph capture records the launch itself (and copies its parameters into the
         # graph node), so the only thing ``wp.launch`` adds is keeping the module executable alive
         # until the graph is released.
@@ -560,11 +616,19 @@ def launch(
         if block is not None:
             try:
                 if block.run(
-                    extent, inputs, outputs, device, strict, max_blocks, current.cuda_stream
+                    extent,
+                    inputs,
+                    outputs,
+                    device,
+                    strict,
+                    max_blocks,
+                    None if entry.on_cpu else current.cuda_stream,
                 ):
                     return None
             finally:
                 pool.append(block)
+    if entry.on_cpu:
+        return _slow(kernel, dim, inputs, outputs, device, max_blocks, block_dim, entry)
 
     shape, size, coord_mult = extent
     bounds = _bounds_classes[len(shape)](shape)
@@ -622,7 +686,7 @@ def launch(
     return None
 
 
-def _extent(dim: Any, entry: _Entry) -> tuple[tuple[int, ...], int, int] | None:  # cuda only
+def _extent(dim: Any, entry: _Entry) -> tuple[tuple[int, ...], int, int] | None:
     """
     Return ``dim`` as ``(shape, size, coord_mult)``, as ``_build_launch_bounds_from_tuple`` sets it.
 
@@ -693,7 +757,7 @@ def _fallback(
     )
 
 
-def _slow(  # cuda only
+def _slow(
     kernel: odt.Kernel,
     dim: int | Sequence[int],
     inputs: Sequence[Any],
@@ -734,10 +798,12 @@ def launch_tiled(
         # strides by ``wp.block_dim()`` (it already runs at width 1 on the CPU device), so the
         # narrower block is the same walk; only float reduction order moves.
         block_dim = DEBUG_MAX_BLOCK_DIM
-    if device.is_cpu or kwargs:
+    if kwargs or (device.is_cpu and wp.config.enable_cpu_blocks):
         return wp.launch_tiled(kernel, dim=dim, inputs=inputs, outputs=outputs, device=device,
                                block_dim=block_dim, **kwargs)  # fmt: skip
     dim = (dim,) if isinstance(dim, int) else tuple(dim)
+    if device.is_cpu:
+        block_dim = 1  # one lane a block, as ``wp.launch_tiled`` resolves it there
     return launch(kernel, (*dim, block_dim), inputs, outputs, device=device, block_dim=block_dim)
 
 
@@ -836,13 +902,18 @@ _scan_dispatch: dict[Any, tuple[Any, int, int, tuple[int, ...]] | None] = {}
 
 def _plain_cuda(runtime: Any, *arrays: Any) -> bool:
     """Whether every array is a contiguous ``wp.array`` on one CUDA device, outside API capture."""
+    return _plain(runtime, *arrays) and arrays[0].device.is_cuda
+
+
+def _plain(runtime: Any, *arrays: Any) -> bool:
+    """Whether every array is a contiguous ``wp.array`` on one device, outside API capture."""
     if runtime is None or runtime._apic_capture is not None:
         return False
     device = arrays[0].device
     for arr in arrays:
         if type(arr) is not _ARRAY or not arr.is_contiguous or arr.device is not device:
             return False
-    return device.is_cuda
+    return True
 
 
 def _scan_native(dtype: Any) -> tuple[Any, int, int, tuple[int, ...]] | None:  # cuda only
@@ -1278,7 +1349,7 @@ def radix_sort_pairs(
 
 
 def copy(dest: Any, src: Any, dest_offset: int = 0, src_offset: int = 0, count: int = 0) -> None:
-    """``wp.copy``, calling the native device-to-device copy directly for one CUDA device."""
+    """``wp.copy``, calling the native copy directly between contiguous arrays on one device."""
     runtime = _ctx.runtime
     if (
         type(dest_offset) is int
@@ -1287,7 +1358,7 @@ def copy(dest: Any, src: Any, dest_offset: int = 0, src_offset: int = 0, count: 
         and dest_offset >= 0
         and src_offset >= 0
         and count >= 0
-        and _plain_cuda(runtime, dest, src)
+        and _plain(runtime, dest, src)
     ):
         itemsize = _type_size(src.dtype)
         if _type_size(dest.dtype) == itemsize:
@@ -1297,6 +1368,13 @@ def copy(dest: Any, src: Any, dest_offset: int = 0, src_offset: int = 0, count: 
                 if count == 0:
                     return
                 device = dest.device
+                if device.is_cpu:
+                    runtime.core.wp_memcpy_h2h(
+                        dest.ptr + dest_offset * itemsize,
+                        src.ptr + src_offset * itemsize,
+                        count * itemsize,
+                    )
+                    return
                 if not runtime.core.wp_memcpy_d2d(
                     device.context,
                     dest.ptr + dest_offset * itemsize,
@@ -1356,28 +1434,43 @@ def copy_to_host(dest: Any, src: Any, src_offset: int, count: int) -> None:  # c
 
 
 def fill_(arr: Any, value: Any) -> None:
-    """``arr.fill_(value)``, as one native memset or memtile for a contiguous CUDA scalar array."""
+    """``arr.fill_(value)``, as one native memset or memtile for a contiguous scalar array."""
     runtime = _ctx.runtime
-    if arr.size and _plain_cuda(runtime, arr):
+    if arr.size and _plain(runtime, arr):
         dtype = arr.dtype
         ctor: Any = getattr(dtype, "_type_", None)
         if ctor in _SCALAR_CHARS and dtype not in _HALF and not issubclass(dtype, ctypes.Array):
             device = arr.device
             if _is_zero(value):
-                runtime.core.wp_memset_device(
-                    device.context, arr.ptr, 0, arr.size * _type_size(dtype), _WP_CURRENT_STREAM
-                )
+                _clear(runtime, device, arr.ptr, arr.size * _type_size(dtype))
                 arr._is_read = False
                 return
             value_type = type(value)
             if value_type in _SCALAR_PY or value_type is dtype:
                 cvalue = ctor(value if value_type in _SCALAR_PY else value.value)
-                runtime.core.wp_memtile_device(
-                    device.context, arr.ptr, ctypes.byref(cvalue), ctypes.sizeof(cvalue), arr.size
-                )
+                if device.is_cpu:
+                    runtime.core.wp_memtile_host(
+                        arr.ptr, ctypes.byref(cvalue), ctypes.sizeof(cvalue), arr.size
+                    )
+                else:
+                    runtime.core.wp_memtile_device(
+                        device.context,
+                        arr.ptr,
+                        ctypes.byref(cvalue),
+                        ctypes.sizeof(cvalue),
+                        arr.size,
+                    )
                 arr._is_read = False
                 return
     arr.fill_(value)
+
+
+def _clear(runtime: Any, device: Any, ptr: Any, n_bytes: int) -> None:
+    """Zero ``n_bytes`` from ``ptr`` with the device's native memset."""
+    if device.is_cpu:
+        runtime.core.wp_memset_host(ptr, 0, n_bytes)
+    else:
+        runtime.core.wp_memset_device(device.context, ptr, 0, n_bytes, _WP_CURRENT_STREAM)
 
 
 def pattern(values: Sequence[Any], dtype: Any, device: Any) -> Any:
@@ -1415,13 +1508,10 @@ def pattern(values: Sequence[Any], dtype: Any, device: Any) -> Any:
 
 
 def zero_(arr: Any) -> None:
-    """``arr.zero_()``, as one native memset for a contiguous CUDA array."""
+    """``arr.zero_()``, as one native memset for a contiguous array."""
     runtime = _ctx.runtime
-    if arr.size and _plain_cuda(runtime, arr):
-        device = arr.device
-        runtime.core.wp_memset_device(
-            device.context, arr.ptr, 0, arr.size * _type_size(arr.dtype), _WP_CURRENT_STREAM
-        )
+    if arr.size and _plain(runtime, arr):
+        _clear(runtime, arr.device, arr.ptr, arr.size * _type_size(arr.dtype))
         arr._is_read = False
         return
     arr.zero_()
@@ -1430,8 +1520,8 @@ def zero_(arr: Any) -> None:
 # -- allocation ------------------------------------------------------------------------------------
 #
 # ``wp.empty`` builds an array through ``wp.array.__init__`` -> ``_init_new``: a dozen attribute
-# writes, a shape canonicalisation, a stride loop, an allocator lookup and an APIC probe. For a
-# CUDA allocation outside any capture every one of those is fixed by ``(dtype, rank, context)``
+# writes, a shape canonicalisation, a stride loop, an allocator lookup and an APIC probe. For an
+# allocation outside any capture every one of those is fixed by ``(dtype, rank, context)``
 # except the shape, the strides, the size and the pointer, so ``empty`` stamps a cached template of
 # a real array's attributes and patches those four -- the same trick ``array.split`` uses for views.
 # ``__del__`` reads only ``device``, ``ptr``, ``deleter``, ``_allocator`` and ``capacity``, all of
@@ -1512,9 +1602,7 @@ def _unguarded(allocator: Any) -> Any | None:  # cuda only
     return shim
 
 
-def _template(
-    dtype: Any, ndim: int, device: Any
-) -> tuple[dict[str, Any], Any, int, bool] | None:  # cuda only
+def _template(dtype: Any, ndim: int, device: Any) -> tuple[dict[str, Any], Any, int, bool] | None:
     key = (dtype, ndim, device.context)
     template = _alloc_templates.get(key)
     # A template records the allocator it was made with; ``wp.set_mempool_enabled`` or a custom
@@ -1531,7 +1619,8 @@ def _template(
         if shim is not None:
             state["_allocator"] = shim
             state["deleter"] = shim.deallocate
-        template = (state, allocator, _type_size(dtype), shim is None)
+        guarded = shim is None and device.is_cuda
+        template = (state, allocator, _type_size(dtype), guarded)
         _alloc_templates[key] = template
         del probe
     return template
@@ -1548,20 +1637,14 @@ def empty(
 def empty(
     shape: Any = 0, dtype: Any = float, device: wp.DeviceLike = None, **kwargs: Any
 ) -> wp.array[Any]:
-    """``wp.empty``, stamped from a cached template for a CUDA allocation outside capture."""
+    """``wp.empty``, stamped from a cached template for an allocation outside capture."""
     if type(device) is not _Device:
         # ``_ctx.runtime`` is ``None`` until ``wp.init()``; Warp annotates it as always set.
         device = None if _ctx.runtime is None else _ctx.runtime.get_device(device)  # pyright: ignore[reportUnnecessaryComparison]
     runtime = _ctx.runtime
     if kwargs and device is not None and device.is_cuda and kwargs.keys() == {"pinned"}:
         kwargs = {}  # ``pinned`` is a host-memory property; Warp ignores it on a CUDA device
-    if (
-        kwargs
-        or device is None
-        or not device.is_cuda
-        or runtime.captures
-        or runtime._apic_capture is not None
-    ):
+    if kwargs or device is None or runtime.captures or runtime._apic_capture is not None:
         return wp.empty(shape, dtype=dtype, device=device, **kwargs)
     dtype = _PY_DTYPES.get(dtype, dtype)
     if type(shape) is int:
@@ -1625,15 +1708,13 @@ def zeros(
 def zeros(
     shape: Any = 0, dtype: Any = float, device: wp.DeviceLike = None, **kwargs: Any
 ) -> wp.array[Any]:
-    """``wp.zeros`` through [`empty`][ordito._launch.empty] plus one device memset."""
+    """``wp.zeros`` through [`empty`][ordito._launch.empty] plus one native memset."""
     if kwargs:
         return wp.zeros(shape, dtype=dtype, device=device, **kwargs)
     arr = empty(shape, dtype=dtype, device=device)
     arr_device: Any = arr.device
-    if arr.capacity and arr_device.is_cuda and type(arr) is _ARRAY and not _ctx.runtime.captures:
-        _ctx.runtime.core.wp_memset_device(
-            arr_device.context, arr.ptr, 0, arr.capacity, _WP_CURRENT_STREAM
-        )
+    if arr.capacity and type(arr) is _ARRAY and not _ctx.runtime.captures:
+        _clear(_ctx.runtime, arr_device, arr.ptr, arr.capacity)
     elif arr.capacity:
         arr.zero_()
     return arr
@@ -2036,7 +2117,7 @@ def array(
     if type(device) is not _Device:
         # ``_ctx.runtime`` is ``None`` until ``wp.init()``; Warp annotates it as always set.
         device = None if _ctx.runtime is None else _ctx.runtime.get_device(device)  # pyright: ignore[reportUnnecessaryComparison]
-    layout = None if kwargs or device is None or not device.is_cuda else _upload_layout(dtype)
+    layout = None if kwargs or device is None else _upload_layout(dtype)
     if (
         layout is not None
         and len(layout[1]) > 1
@@ -2068,7 +2149,10 @@ def array(
                     if out.capacity != host.nbytes:
                         return wp.array(data, dtype=dtype, device=device)
                     runtime = _ctx.runtime
-                    target: Any = device  # a CUDA ``Device``: it has a context and a stream
+                    target: Any = device  # Warp types a ``Device``'s context and stream optional
+                    if target.is_cpu:
+                        runtime.core.wp_memcpy_h2h(out.ptr, host.ctypes.data, host.nbytes)
+                        return out
                     if not runtime.core.wp_memcpy_h2d(
                         target.context,
                         out.ptr,

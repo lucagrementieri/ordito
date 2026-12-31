@@ -856,6 +856,7 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
 | primitive | cost |
 |---|---|
 | `wp.launch`, flat in `dim` | ~12 µs (`_launch.launch` 4.5-6 µs) |
+| the same on the CPU device | 7-15 µs (`_launch.launch` 1-3 µs) |
 | each launch argument | ~1 µs; generic kernel +12 µs |
 | `wp.empty` / `wp.zeros` / `wp.copy` | 6 / 9 / 4.5 µs |
 | `array_cast` / `array_sum` | 21 µs / 40 µs (avoid) |

@@ -136,6 +136,64 @@ def _struct_argument(
     out[i] = value + wp.float32(shift)  # pyright: ignore[reportIndexIssue, reportArgumentType]
 
 
+@wp.struct
+class _Narrow:
+    """A struct whose alignment is under the 8 bytes a CUDA parameter starts at."""
+
+    flag: wp.int8
+    weight: wp.float32
+
+
+@wp.kernel  # pyright: ignore[reportUntypedFunctionDecorator]  # wp.kernel has no return annotation
+def _narrow_arguments(
+    first: wp.int8,
+    second: wp.int16,
+    third: wp.int8,
+    pair: wp.vec2,
+    narrow: _Narrow,  # pyright: ignore[reportGeneralTypeIssues]  # ``@wp.struct`` binds a value
+    fourth: wp.uint8,
+    wide: wp.float64,
+    last: wp.bool,
+    out: wp.array[wp.float64],
+) -> None:
+    i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    # Warp's own constructors are annotated for Python numbers only.
+    total = wp.float64(first) + wp.float64(second) * wp.float64(3.0)  # pyright: ignore[reportArgumentType]
+    total += wp.float64(third) + wp.float64(pair[1])  # pyright: ignore[reportArgumentType]
+    total += wp.float64(narrow.flag) + wp.float64(narrow.weight)
+    total += wp.float64(fourth) + wide  # pyright: ignore[reportArgumentType]
+    total += wp.where(last, wp.float64(0.5), wp.float64(0.0))
+    out[i] = total + wp.float64(i)  # pyright: ignore[reportIndexIssue, reportArgumentType]
+
+
+def test_launch_lays_out_arguments_narrower_than_a_pointer(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Arguments of 1, 2 and 4 bytes side by side, which a CPU kernel's argument struct packs tightly.
+
+    A CUDA parameter starts at 8 bytes whatever its size and a CPU one at its own alignment, so a
+    block laid out by the other rule reads neighbours' bytes here.
+    """
+    narrow = _Narrow()
+    narrow.flag = -3
+    narrow.weight = 0.25
+    args = [-5, 300, 7, wp.vec2(9.0, 0.125), narrow, 200, 1.0 / 3.0, True]
+    expected = wp.zeros(5, dtype=wp.float64, device=device)
+    # The first cached-path launch goes through ``wp.launch`` and makes the entry the rest take.
+    _launch.launch(_narrow_arguments, dim=5, inputs=[*args, expected], device=device)
+    wp.launch(_narrow_arguments, dim=5, inputs=[*args, expected], device=device)
+
+    def refused(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("a packable launch went to wp.launch")
+
+    monkeypatch.setattr(wp, "launch", refused)
+    for _ in range(3):
+        got = wp.zeros(5, dtype=wp.float64, device=device)
+        _launch.launch(_narrow_arguments, dim=5, inputs=[*args, got], device=device)
+        assert np.array_equal(got.numpy(), expected.numpy())
+
+
 def test_launch_packs_a_struct_argument(device: str) -> None:
     """
     A ``@wp.struct`` argument takes the packed block and matches ``wp.launch``, field by field.
@@ -143,7 +201,8 @@ def test_launch_packs_a_struct_argument(device: str) -> None:
     The fields change between launches of the same instance (as a group sum's ``phase`` does), so
     a block that kept a stale image of the struct would fail on the second set.
     """
-    assert _launch._Block.build(_struct_argument, 1) is not None  # pyright: ignore[reportPrivateUsage]
+    on_cpu = wp.get_device(device).is_cpu
+    assert _launch._Block.build(_struct_argument, 1, on_cpu=on_cpu) is not None  # pyright: ignore[reportPrivateUsage]
     n = 97
     bundle = _Bundle()
     bundle.values = wp.array(np.arange(5, dtype=np.float32), device=device)

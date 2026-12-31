@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- Calls on the CPU device cost less fixed time: kernels there are launched, and arrays allocated, filled
+  and copied, without Warp's per-call resolution. A mesh of a few thousand faces runs in 0.8 times the
+  time on average.
 - On the CPU the heat method's functions (`heat_geodesic`, `heat_signed_distance`, `extend_scalar`,
   `transport_tangent_vectors`, `log_map` and their point-cloud forms) factor their systems on the first
   call instead of iterating: 0.1 to 0.6 times the time on most meshes. A `Trimesh` therefore holds the

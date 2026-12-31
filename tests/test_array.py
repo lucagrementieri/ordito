@@ -2145,7 +2145,8 @@ def test_search_order_orders_only_scrambled_queries(
     size. The scrambled order must come back as a permutation whose consecutive points are near
     neighbours again, the coherent one as ``None``; past the CUDA gate every order is taken, and on
     the CPU none is, whatever the size. ``bounds_and_search_order`` must choose as ``search_order``
-    does and read the box ``bounds.aabb`` reads, and both must take a caller's gates.
+    does, order as closely and read the box ``bounds.aabb`` reads, and both must take a caller's
+    gates.
     """
     t_np = np.linspace(0.0, 40.0 * np.pi, 4096)
     helix_np = np.stack([np.cos(t_np), np.sin(t_np), 0.05 * t_np], axis=1).astype(np.float32)
@@ -2172,7 +2173,10 @@ def test_search_order_orders_only_scrambled_queries(
         assert bounds == od.bounds.aabb(helix_wp)
         assert (folded_wp is not None) == scattered
         if folded_wp is not None:
-            assert np.array_equal(folded_wp.numpy(), order_np)
+            # Its curve is placed by the cloud's quantiles, ``search_order``'s by its box.
+            folded_np = folded_wp.numpy()
+            assert np.array_equal(np.sort(folded_np), np.arange(len(helix_np)))
+            assert mean_step(scrambled_np[folded_np]) < 0.1 * mean_step(scrambled_np)
     assert _common.bounds_and_search_order(helix_wp, scrambled_wp, min_queries=1 << 13)[1] is None
 
     monkeypatch.setattr(_common, "SEARCH_ORDER_ALWAYS_QUERIES_CUDA", 0)

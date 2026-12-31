@@ -60,6 +60,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -215,8 +216,9 @@ def pytest_configure() -> None:
         raise pytest.UsageError(f"census: Warp no longer exports {missing}; update _NATIVE")
     for name, key in _NATIVE.items():
         _count_native(core, name, key)
-    # A CPU kernel is called through its forward hook from these two module functions, never
-    # through ``wp_cpu_launch_kernel`` (which only a recorded CPU graph uses).
+    # A CPU kernel is called through its forward hook, never through ``wp_cpu_launch_kernel``
+    # (which only a recorded CPU graph uses): from these two module functions for ``wp.launch``,
+    # and from ``ordito._launch``'s cached path through what its ``cpu_function`` returned.
     for name in ("invoke", "invoke_cpu_blocks"):
         if not hasattr(context, name):
             raise pytest.UsageError(f"census: warp._src.context.{name} is gone; update the plugin")
@@ -225,6 +227,15 @@ def pytest_configure() -> None:
     from ordito import (
         _launch,
     )  # after the native patch, so its cached entry points are the counted ones
+
+    cpu_function = _launch.cpu_function
+
+    def counted_cpu_function(hooks: Any) -> Any:
+        functions = SimpleNamespace(forward=cpu_function(hooks))
+        _count_native(functions, "forward", "launch")
+        return functions.forward
+
+    _launch.cpu_function = counted_cpu_function
 
     for owner, name in ((_launch, "launch"), (_launch, "launch_tiled"), (wp, "launch")):
         _record_launches(owner, name)

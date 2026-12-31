@@ -442,7 +442,7 @@
   "counts": {
    "launch": 267,
    "alloc": 381,
-   "memset": 99,
+   "memset": 103,
    "d2d": 6,
    "h2d": 27,
    "d2h": 76,
@@ -466,7 +466,7 @@
   "counts": {
    "launch": 266,
    "alloc": 366,
-   "memset": 99,
+   "memset": 101,
    "d2d": 6,
    "h2d": 20,
    "d2h": 68,
@@ -490,7 +490,7 @@
   "counts": {
    "launch": 133,
    "alloc": 232,
-   "memset": 45,
+   "memset": 53,
    "d2d": 4,
    "h2d": 27,
    "d2h": 48,
@@ -503,7 +503,7 @@
   "counts": {
    "launch": 90,
    "alloc": 144,
-   "memset": 32,
+   "memset": 36,
    "d2d": 2,
    "h2d": 15,
    "d2h": 27,
@@ -528,7 +528,7 @@
   "counts": {
    "launch": 266,
    "alloc": 366,
-   "memset": 99,
+   "memset": 101,
    "d2d": 6,
    "h2d": 20,
    "d2h": 68,
@@ -2121,7 +2121,7 @@
   "counts": {
    "launch": 20,
    "alloc": 48,
-   "memset": 11,
+   "memset": 13,
    "h2d": 7,
    "d2h": 13,
    "h2h": 4,
@@ -2133,7 +2133,7 @@
   "counts": {
    "launch": 27,
    "alloc": 128,
-   "memset": 11,
+   "memset": 27,
    "h2d": 3,
    "d2h": 13,
    "h2h": 32,
@@ -2625,6 +2625,7 @@
   "counts": {
    "launch": 15,
    "alloc": 12,
+   "memset": 2,
    "h2d": 1,
    "d2h": 3,
    "scan": 3,
@@ -7012,6 +7013,7 @@
   "counts": {
    "launch": 1,
    "alloc": 8,
+   "memset": 1,
    "d2d": 9,
    "h2d": 2,
    "d2h": 2,
@@ -7022,6 +7024,7 @@
   "counts": {
    "launch": 1,
    "alloc": 8,
+   "memset": 1,
    "d2d": 9,
    "h2d": 2,
    "d2h": 2,
@@ -7032,6 +7035,7 @@
   "counts": {
    "launch": 1,
    "alloc": 6,
+   "memset": 1,
    "h2d": 1,
    "d2h": 2,
    "h2h": 1
@@ -7041,6 +7045,7 @@
   "counts": {
    "launch": 1,
    "alloc": 6,
+   "memset": 1,
    "h2d": 1,
    "d2h": 2,
    "h2h": 1
@@ -7331,7 +7336,7 @@
   "counts": {
    "launch": 29,
    "alloc": 13,
-   "memset": 4,
+   "memset": 5,
    "h2d": 1,
    "d2h": 21,
    "scan": 1,
@@ -7342,7 +7347,7 @@
   "counts": {
    "launch": 29,
    "alloc": 13,
-   "memset": 4,
+   "memset": 5,
    "h2d": 1,
    "d2h": 14,
    "scan": 1,
@@ -7967,7 +7972,7 @@
   "counts": {
    "launch": 41,
    "alloc": 88,
-   "memset": 21,
+   "memset": 23,
    "d2d": 6,
    "h2d": 9,
    "d2h": 19,
