@@ -315,6 +315,24 @@ def test_min_quad_with_fixed_precompute(bench_case: BenchCase, fixed_fraction: f
     assert data.n_free > 0
 
 
+@pytest.mark.benchmark(group="min_quad_with_fixed_precompute_scattered")
+@pytest.mark.benchaxis("quality")
+@pytest.mark.benchlibs("ordito")
+def test_min_quad_with_fixed_precompute_scattered(bench_case: BenchCase) -> None:
+    """
+    The factorization of what 80 % of the vertices pinned leave: thousands of small components.
+
+    With no positions given, the ordering must keep the components apart by itself. Left in one
+    place they shared a dense front of thousands of rows.
+    """
+    operator = _operator(bench_case)
+    fixed_mask, _ = _fixed(bench_case, 0.8)
+    data = bench_case.run(
+        lambda: od.linalg.min_quad_with_fixed_precompute(operator, fixed_mask), rounds=3
+    )
+    assert data.n_free > 0
+
+
 @pytest.mark.benchmark(group="free_partition")
 @pytest.mark.benchaxis("quality")
 @pytest.mark.benchlibs("ordito")

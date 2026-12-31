@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `cholesky.sparse_cholesky`, and every direct solve through it, no longer slows down on a system in
+  thousands of small pieces, such as `linalg.min_quad_with_fixed(solver="direct")` with most vertices
+  pinned. Without `coordinates` all the pieces shared one dense front of thousands of rows: a sphere of
+  164 k vertices, 80 % pinned, took 18 s on the CPU and now takes 45 ms (55 ms to 3.3 on the GPU).
+  Other systems of that kind take 0.35 to 0.95 times the time; connected ones are unchanged.
 - `linalg.min_quad_with_fixed` with many vertices pinned (about half) no longer factors a system its
   iteration has solved but for a few coordinates near zero: some rounds more settle them, in 0.4 to 0.6
   times the time on the GPU, or 0.1 to 0.6 times where no `coordinates` are given.

@@ -2222,6 +2222,15 @@ def dissection_dense_root(
     out_tree[t, 4] = root
 
 
+# A separator of under so many rows, and each node hanging from one, counts so many rows more
+# against the merged top's limit. The splits of a system in thousands of pieces cut one or two of
+# them each, so whole depths of such separators, or of leaves under one, fitted the limit and merged
+# into a front of 512 rows, nearly all zeros: 1.5-2.9x of the solve that leaves them apart (80 to
+# 90 % of a scan's vertices pinned). A mesh's own separators are wider.
+SLIVER_ROWS = wp.int32(8)
+SLIVER_COST = wp.int32(32)
+
+
 @wp.kernel
 def top_depth_rows(
     tree: wp.array2d[wp.int32],
@@ -2229,11 +2238,16 @@ def top_depth_rows(
     width: wp.int32,
     out_rows: wp.array[wp.int32],
 ) -> None:
-    # Each tree's rows at each depth, ``root * width + depth``: the top merge's cumulative counts.
+    # Each tree's rows at each depth, ``root * width + depth``: the top merge's cumulative counts,
+    # with ``SLIVER_COST`` on top for a sliver and for each node under one.
     t = wp.int32(wp.tid())
     if t >= state[DISSECTION_NODES]:
         return
-    wp.atomic_add(out_rows, tree[t, 4] * width + tree[t, 3], tree[t, 1])
+    rows = tree[t, 1]
+    parent_rows = tree[wp.where(tree[t, 2] < 0, t, tree[t, 2]), 1]
+    if wp.min(rows, parent_rows) < SLIVER_ROWS:
+        rows += SLIVER_COST
+    wp.atomic_add(out_rows, tree[t, 4] * width + tree[t, 3], rows)
 
 
 @wp.kernel
@@ -3359,16 +3373,22 @@ def farthest_rows(
     out_key: wp.array[wp.uint64],
 ) -> None:
     # With ``store`` set, the last search's ``distance`` as a landmark coordinate (zero off the
-    # searched components); with ``search`` set, per component the row farthest by
-    # ``min(first, second)``, the lowest such row on a tie: the larger distance in the high word,
-    # the complemented row in the low one. ``first`` or ``second`` may be ``out_coordinate``
-    # itself: row ``v`` reads it only at ``v``, after its own store. An array a flag leaves off may
-    # be ``None``.
+    # searched components), plus the row's label over ``n`` where no search follows; with
+    # ``search`` set, per component the row farthest by ``min(first, second)``, the lowest such row
+    # on a tie: the larger distance in the high word, the complemented row in the low one.
+    # ``first`` or ``second`` may be ``out_coordinate`` itself: row ``v`` reads it only at ``v``,
+    # after its own store. An array a flag leaves off may be ``None``.
     v = wp.int32(wp.tid())
+    if search == 0:
+        # The last axis also sets the components apart. Left in one place, thousands of small ones
+        # were all cut by one split, and its separator was a front of a row or two from each.
+        # Under a hop apart: spread over the rows' count, a few of them turned a large component's
+        # first cuts to this axis, and its factor grew 2x and more.
+        shift = wp.float32(labels[v]) / wp.float32(labels.shape[0])
+        out_coordinate[v] = wp.float32(wp.max(distance[v], 0)) + shift
+        return
     if store != 0:
         out_coordinate[v] = wp.float32(wp.max(distance[v], 0))
-    if search == 0:
-        return
     value = wp.min(first[v], second[v])
     if value < wp.float32(0.0):
         return
@@ -3385,7 +3405,7 @@ def farthest_seeds(
     out_seed: wp.array[wp.int32],
 ) -> None:
     # Each label slot's next seed: its lowest row on the first search, else its farthest row;
-    # ``-1`` for a component of at most ``min_size`` rows (it keeps zero coordinates). A slot
+    # ``-1`` for a component of at most ``min_size`` rows (its rows all share one place). A slot
     # holding rows is a label, the smallest row of its component (the labels counted by
     # ``scatter.count_occurrences``), so that lowest row is ``c`` itself.
     c = wp.int32(wp.tid())

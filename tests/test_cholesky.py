@@ -38,13 +38,13 @@ def _poisson_system(mesh_wp: wp.Mesh) -> odt.BsrMatrix[wp.float64]:
 @pytest.mark.parametrize("ordering", ["geometric", "pattern"])
 @pytest.mark.parametrize(
     ("mesh_name", "rtol"),
-    [("sphere_irregular", 1e-12), ("saddle_graded", 1e-11), ("two_components", 1e-12)],
+    [("sphere_irregular", 1e-11), ("saddle_graded", 1e-11), ("two_components", 1e-12)],
 )
 def test_sparse_cholesky_matches_spsolve(
     request: pytest.FixtureRequest, device: str, mesh_name: str, rtol: float, ordering: str
 ) -> None:
     """
-    Class A at 1e-12 componentwise: the heat system ``M - tL`` against SciPy's direct solve.
+    Class A at 1e-12 or 1e-11 componentwise: the heat system ``M - tL`` against SciPy's solve.
 
     The right-hand side is one source's indicator per component, so the solution decays by orders
     of magnitude away from it and a componentwise comparison is the meaningful one. Both orderings
@@ -53,7 +53,10 @@ def test_sparse_cholesky_matches_spsolve(
     On ``saddle_graded`` the bar is 1e-11, set by the system rather than the solver: there both
     answers have a componentwise backward error of 5e-16 (ordito 4.3e-16 to 5.0e-16, SciPy 5.2e-16
     to 5.3e-16), and the operator's componentwise conditioning turns that into forward differences
-    up to 1.67e-12. So the backward error is asserted too, against SciPy's own.
+    up to 1.67e-12. So the backward error is asserted too, against SciPy's own. The same holds of
+    ``sphere_irregular``: against a solution refined in extended precision SciPy is off by 3.7e-13
+    and ordito by 0.5e-13 to 1.2e-12 over the leaf and top sizes tried, each with a backward error
+    of 4e-16 to 4e-15.
 
     ``two_components`` is two disconnected surfaces in one operator: the first bisection crosses no
     pattern edge, so it makes no separator and the two halves are the roots of two dissection
@@ -984,11 +987,12 @@ def test_landmark_coordinates_match_breadth_first_distances(device: str) -> None
     Class A: the landmark coordinates of many components against SciPy's breadth-first distances.
 
     A pattern of 300 components -- paths of 40 to 79 rows with chords inside each, and paths of
-    at most ``CHOLESKY_LEAF_ROWS`` rows that keep zero coordinates -- so the host's simultaneous
+    at most ``CHOLESKY_LEAF_ROWS`` rows, not searched -- so the host's simultaneous
     searches (the CPU path, linear in the pattern) and the device's both meet ties and small
     components. The reference runs each landmark's search per component with
     [`scipy.sparse.csgraph.shortest_path`][] and picks the next landmark as the sequence does:
-    farthest by the nearer of the last two, the lowest row on a tie.
+    farthest by the nearer of the last two, the lowest row on a tie. The last axis is shifted by
+    each component's lowest row over the row count, which keeps the components apart.
     """
     rng = np.random.default_rng(29)
     sizes = np.where(np.arange(300) % 3 == 0, rng.integers(5, 33, 300), rng.integers(40, 80, 300))
@@ -1029,4 +1033,36 @@ def test_landmark_coordinates_match_breadth_first_distances(device: str) -> None
         expected[start : start + size] = np.stack([a, b, c], 1)
     assert searched > 150
     assert np.ptp(expected[:, 2]) > 20.0
-    assert np.array_equal(coordinates_np, expected.astype(np.float32))
+    expected[:, 2] += np.repeat(starts[:-1], sizes) / n
+    assert np.array_equal(np.floor(coordinates_np), np.floor(expected))
+    assert np.allclose(coordinates_np, expected, rtol=0.0, atol=1e-5)
+
+
+def test_many_small_components_make_no_wide_supernode(device: str) -> None:
+    """
+    Not a library comparison: thousands of small components are ordered apart, with no positions.
+
+    No reference exposes a supernodal structure. The factor of 4 000 disconnected paths of 1 to 12
+    rows needs no front wider than a merged top, on either device. With every component at one place
+    the splits cut through all of them, and the widest supernode held over 1 200 columns.
+    """
+    rng = np.random.default_rng(5)
+    sizes = rng.integers(1, 13, 4_000)
+    n = int(sizes.sum())
+    scrambled = rng.permutation(n)
+    last = np.cumsum(sizes)[:-1] - 1
+    row, col = (
+        scrambled[np.delete(np.arange(n - 1), last)],
+        scrambled[np.delete(np.arange(1, n), last)],
+    )
+    path = sp.csr_matrix((np.full(row.size, -1.0), (row, col)), shape=(n, n))
+    system_np = sp.csr_matrix(path + path.T + 3.0 * sp.identity(n, format="csr"))
+    system = scipy_to_bsr(system_np, device)
+    plan = od.cholesky._plan_cholesky(system)  # pyright: ignore[reportPrivateUsage]
+    assert int(plan.ncol.numpy().max()) <= od.cholesky.CHOLESKY_TOP_ROWS
+    rhs_np = rng.standard_normal(n)
+    solution = wp.zeros(n, dtype=wp.float64, device=device)
+    od.cholesky.sparse_cholesky(system).solve(
+        wp.array(rhs_np, dtype=wp.float64, device=device), solution
+    )
+    assert np.allclose(solution.numpy(), spla.spsolve(system_np.tocsc(), rhs_np), rtol=1e-9)

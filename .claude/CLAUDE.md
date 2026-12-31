@@ -1200,6 +1200,11 @@ the helper or site named before building anything similar.
   escalates, as before.
 - A converged iterate that only fails the componentwise test goes on for a few rounds, once an operator,
   before it is factored (`linalg.CG_POLISH_ROUNDS`, 0.09-0.6x with half the vertices pinned).
+- **An embedding of a graph gives each component a place of its own, under one step from the others**
+  (`cholesky._landmark_coordinates`): in one place, every cut went through thousands of small ones and
+  its separator was a dense front of 4 000 rows (18 s -> 45 ms on the CPU); spread wide, a few of them
+  turned a large component's cuts (`dragon` over its budget). Price a factorization on a system in
+  pieces (80-90 % pinned) too: there a merged top is zeros (`kernels/cholesky.SLIVER_ROWS`).
 - A factorization's merged top is a CUDA device (fewer levels a solve): on the CPU it cost the cube of
   its rows for nothing (`cholesky.CHOLESKY_TOP_ROWS_CPU`, 512 -> 64, 0.2-0.95x of every caller). On CUDA
   a smaller one trades one factorization against every later solve, and was declined.

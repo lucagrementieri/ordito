@@ -2502,7 +2502,12 @@ def _upload(device: wp.DeviceLike, dtype: Any, *tables: npt.NDArray[Any]) -> lis
 def _landmark_coordinates(
     matrix: odt.BsrMatrix[wp.float64], labels: wp.array[wp.int32]
 ) -> wp.array[wp.vec3]:
-    """Return hop distances from three mutually far vertices per component: a pattern embedding."""
+    """
+    Return hop distances from three mutually far vertices per component: a pattern embedding.
+
+    The last axis is shifted by the component's label, its lowest row, over the row count, so that
+    no two components share a place: one too small to search has all its rows at its own.
+    """
     n = int(matrix.nrow)
     device = matrix.device
     coordinates = _launch.zeros(n, dtype=wp.vec3, device=device)
@@ -2522,6 +2527,7 @@ def _landmark_coordinates(
         first = np.full(n, n, np.int64)
         np.minimum.at(first, labels_np, np.arange(n, dtype=np.int64))
         searched = np.flatnonzero(sizes > CHOLESKY_LEAF_ROWS_CPU)
+        placed = np.zeros((n, 3), dtype=np.float32)
         if searched.size:
             inside = sizes[labels_np] > CHOLESKY_LEAF_ROWS_CPU
             hops = _hop_distances(offsets_np, columns_np, n, first[searched])
@@ -2535,7 +2541,9 @@ def _landmark_coordinates(
             hop_c = _hop_distances(
                 offsets_np, columns_np, n, _farthest_rows(nearer, labels_np, inside, searched)
             )
-            coordinates.numpy()[inside] = np.stack([hop_a[inside], hop_b[inside], hop_c[inside]], 1)
+            placed[inside] = np.stack([hop_a[inside], hop_b[inside], hop_c[inside]], 1)
+        placed[:, 2] += labels_np.astype(np.float32) / np.float32(n)
+        coordinates.numpy()[:] = placed
         return coordinates
     axes = coordinates.view(wp.float32)
     size = _launch.zeros(n, dtype=wp.int32, device=device)
