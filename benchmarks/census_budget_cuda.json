@@ -1677,22 +1677,22 @@
  },
  "benchmarks/test_curvature.py::test_principal_curvature[sphere_large-ordito-cuda-3]": {
   "counts": {
-   "launch": 16,
-   "alloc": 26,
+   "launch": 17,
+   "alloc": 27,
    "memset": 5,
    "d2d": 2,
-   "d2h": 4,
+   "d2h": 5,
    "scan": 1,
    "sort": 3
   }
  },
  "benchmarks/test_curvature.py::test_principal_curvature[sphere_large-ordito-cuda-8]": {
   "counts": {
-   "launch": 16,
-   "alloc": 26,
+   "launch": 17,
+   "alloc": 27,
    "memset": 5,
    "d2d": 2,
-   "d2h": 4,
+   "d2h": 5,
    "scan": 1,
    "sort": 3
   }

@@ -29,6 +29,7 @@ from ordito.kernels.reduce import (
     warp_lane_rank,
     warp_min_vec3,
 )
+from ordito.kernels.triangles import corner_triple
 
 wp.set_module_options({"enable_backward": False})
 
@@ -2900,6 +2901,92 @@ def chunk_source(
     return source, slot
 
 
+@wp.kernel(enable_backward=False)
+def count_small_faces(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    area: wp.float32,
+    samples: wp.int32,
+    out_count: wp.array[wp.int32],
+) -> None:
+    # Of ``samples`` faces spread over the mesh, how many are smaller than ``area``: one block, its
+    # lanes striding the samples by ``wp.block_dim()``.
+    _block, lane = wp.tid()
+    n_faces = wp.int64(faces.shape[0] // 3)
+    count = wp.int32(0)
+    for s in range(lane, samples, wp.block_dim()):
+        f = wp.int32((wp.int64(s) * n_faces) // wp.int64(samples))
+        a, b, c = corner_triple(faces, f)
+        origin = vertices[a]
+        cross = wp.cross(vertices[b] - origin, vertices[c] - origin)
+        count += wp.int32(wp.length(cross) < wp.float32(2.0) * area)
+    total = wp.tile_sum(wp.tile(count))[0]
+    if lane == 0:
+        out_count[0] = total
+
+
+@wp.func
+def truncated_patch_source(
+    lane: wp.int32,
+    vertices: wp.array[wp.vec3],
+    adj_offsets: wp.array[wp.int32],
+    adj_columns: wp.array[wp.int32],
+    radius: wp.float32,
+    first: wp.int32,
+    chunk_end: wp.int32,
+    order: wp.array[wp.int32],
+    table: wp.array[wp.int32],
+    members: wp.array[wp.int32],
+    row_starts: wp.array[wp.int32],
+    entries: wp.array[wp.int32],
+    cursors: wp.array[wp.int32],
+    positions: wp.array[wp.vec3],
+) -> tuple[wp.int32, wp.int32]:
+    # ``(source, size)``: the lane's source, ``order[first + lane]`` or ``-1`` past the chunk, and
+    # the size of the patch the block gathers around its sources, as many rings of the graph as the
+    # pools hold (``bfs.shared_patch_build``), the vertices' ``positions`` beside it.
+    i = wp.int32(-1)
+    if first + lane < chunk_end:
+        i = order[first + lane]
+    size = kernel_bfs.shared_patch_build(
+        i,
+        lane,
+        wp.bool(True),
+        vertices,
+        adj_offsets,
+        adj_columns,
+        radius,
+        table,
+        members,
+        row_starts,
+        entries,
+        cursors,
+    )
+    for local in range(lane, size, wp.block_dim()):
+        positions[local] = vertices[members[local]]
+    block_barrier()
+    return i, size
+
+
+@wp.func
+def store_or_list_ball(
+    i: wp.int32,
+    count: wp.int32,
+    clipped: wp.bool,
+    counts: wp.array[wp.int32],
+    overflow: wp.array[wp.int32],
+    listed: wp.array[wp.int32],
+    n_listed: wp.array[wp.int32],
+) -> None:
+    # A ball read off a truncated patch, or, at ``count < 0``, its source listed for the walk.
+    if count < 0:
+        listed[append_slot(n_listed, 0)] = i
+        return
+    counts[i] = count
+    if clipped:
+        wp.atomic_add(overflow, 0, 1)
+
+
 # Its own module: a launch's block width is a compile-time parameter of the module launched.
 @wp.kernel(module="unique", enable_backward=False)
 def query_certified_balls(
@@ -2922,35 +3009,29 @@ def query_certified_balls(
     out_listed: wp.array[wp.int32],
     out_n_listed: wp.array[wp.int32],
 ) -> None:
-    # The first pass over a chunk whose balls mostly fill their rows, tiled, for the geodesic and
-    # the edge-path walk alike: a block of sources near each other gathers the rings of the graph
-    # around them, as many as its patch holds, and each lane reads its ball off it breadth first
-    # wherever that is provably the walk's answer (``bfs.certified_ball_collect``). The other
-    # sources are listed for the walk itself. Correcting the labels of an edge-path ball on the
-    # patch instead, in the same kernel, cost 2.4x this pass where 2 % of the sources needed it: a
-    # correcting lane holds its warp (``lucy`` at 3 % of its diagonal, 2026-12-27).
+    # The first pass over a chunk of edge-path balls that mostly fill their rows, tiled: a block of
+    # sources near each other shares a truncated patch, and each lane reads its ball off it breadth
+    # first wherever that is provably the walk's answer (``bfs.certified_ball_collect``). The other
+    # sources are listed for the walk itself. Correcting the labels of a ball on the patch instead,
+    # in the same kernel, cost 2.4x this pass where 2 % of the sources needed it: a correcting lane
+    # holds its warp (``lucy`` at 3 % of its diagonal, 2026-12-27).
     block, lane = wp.tid()
-    position = chunk_start + block * wp.block_dim() + lane
-    i = wp.int32(-1)
-    if position < chunk_end:
-        i = order[position]
-    size = kernel_bfs.shared_patch_build(
-        i,
+    i, size = truncated_patch_source(
         lane,
-        wp.bool(True),
         vertices,
         adj_offsets,
         adj_columns,
         radius,
+        chunk_start + block * wp.block_dim(),
+        chunk_end,
+        order,
         patch_tables[block],
         patch_members[block],
         patch_rows[block],
         patch_entries[block],
         patch_cursors[block],
+        patch_positions[block],
     )
-    for local in range(lane, size, wp.block_dim()):
-        patch_positions[block, local] = vertices[patch_members[block, local]]
-    block_barrier()
     if i < 0:
         return
     count = wp.int32(-1)
@@ -2966,12 +3047,72 @@ def query_certified_balls(
             patch_entries[block],
             out_rows[i - chunk_start],
         )
-    if count < 0:
-        out_listed[append_slot(out_n_listed, 0)] = i
+    store_or_list_ball(i, count, clipped, out_counts, out_overflow, out_listed, out_n_listed)
+
+
+# Its own module: a launch's block width is a compile-time parameter of the module launched.
+@wp.kernel(module="unique", enable_backward=False)
+def query_truncated_balls(
+    vertices: wp.array[wp.vec3],
+    adj_offsets: wp.array[wp.int32],
+    adj_columns: wp.array[wp.int32],
+    radius: wp.float32,
+    min_count: wp.int32,
+    chunk_start: wp.int32,
+    chunk_end: wp.int32,
+    order: wp.array[wp.int32],
+    patch_tables: wp.array2d[wp.int32],
+    patch_members: wp.array2d[wp.int32],
+    patch_rows: wp.array2d[wp.int32],
+    patch_entries: wp.array2d[wp.int32],
+    patch_cursors: wp.array2d[wp.int32],
+    patch_positions: wp.array2d[wp.vec3],
+    out_rows: wp.array2d[wp.int32],
+    out_counts: wp.array[wp.int32],
+    out_overflow: wp.array[wp.int32],
+    out_listed: wp.array[wp.int32],
+    out_n_listed: wp.array[wp.int32],
+) -> None:
+    # ``query_certified_balls`` for the geodesic walk, whose test is a vertex's own distance: a ball
+    # is the walk's wherever it does not meet the patch's cut (``bfs.truncated_patch_collect``), so
+    # 11-17 % of the sources of ``dragon`` and ``happy_buddha`` are left at 3 % of their diagonals
+    # where the certificate of path lengths left 60 %. Those, and a source short of ``min_count``,
+    # are listed. For smaller balls ``query_geodesic_ball_collect_patches`` is the faster form.
+    block, lane = wp.tid()
+    i, size = truncated_patch_source(
+        lane,
+        vertices,
+        adj_offsets,
+        adj_columns,
+        radius,
+        chunk_start + block * wp.block_dim(),
+        chunk_end,
+        order,
+        patch_tables[block],
+        patch_members[block],
+        patch_rows[block],
+        patch_entries[block],
+        patch_cursors[block],
+        patch_positions[block],
+    )
+    if i < 0:
         return
-    out_counts[i] = count
-    if clipped:
-        wp.atomic_add(out_overflow, 0, 1)
+    count = wp.int32(-1)
+    clipped = wp.bool(False)
+    if size >= 0:
+        count, clipped = kernel_bfs.truncated_patch_collect(
+            i,
+            radius,
+            patch_tables[block],
+            patch_members[block],
+            patch_positions[block],
+            patch_rows[block],
+            patch_entries[block],
+            out_rows[i - chunk_start],
+        )
+    if count < min_count:
+        count = wp.int32(-1)
+    store_or_list_ball(i, count, clipped, out_counts, out_overflow, out_listed, out_n_listed)
 
 
 @wp.kernel(enable_backward=False)
@@ -3328,6 +3469,7 @@ def _declare_block_dims() -> None:
         declare_block_dims(kernel, (WARP_BALL_BLOCK_DIM,))
     declare_block_dims(query_geodesic_ball_collect_patches, (kernel_bfs.PATCH_SOURCES,))
     declare_block_dims(query_certified_balls, (kernel_bfs.CERTIFIED_SOURCES,))
+    declare_block_dims(query_truncated_balls, (kernel_bfs.CERTIFIED_SOURCES,))
     declare_block_dims(query_nearest_via_bvh, (DESCENT_WIDE_BLOCK_DIM,))
     declare_block_dims(nearest_points_both_ways, (DESCENT_WIDE_BLOCK_DIM,))
     declare_block_dims(nearest_other_distances, (DESCENT_WIDE_BLOCK_DIM,))

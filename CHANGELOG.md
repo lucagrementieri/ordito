@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `neighbors.geodesic_ball` and `GeodesicBallWalk`, and with them `smoothing.relax_approx` and
+  `curvature.principal_curvature`, are faster on large meshes on the GPU when a ball holds a few hundred
+  vertices or more. The balls are the same.
 - `curvature.discrete_gaussian_curvature`, `points.normal_outlier_mask` and
   `interpolation.interpolate_from_points` are faster on clouds of a million points or more on the GPU,
   most of all with many points in a ball. The curvature agrees to rounding; the others are the same.

@@ -51,7 +51,9 @@ PATCH_SLOTS = 2048
 _PATCH_SPAN = wp.float32(3.0)
 _PatchBits = wp.types.vector(length=PATCH_VERTICES // 32, dtype=wp.uint32)
 
-# The same for ``certified_ball_collect``'s truncated patches, whose balls fill their rows. The
+# The same for the truncated patches of ``certified_ball_collect`` and ``truncated_patch_collect``,
+# whose balls fill their rows (the latter's walk at 1 280 / 1 536 / 2 048 vertices, 8-20 mean edges:
+# ``lucy`` 607-996 / 611-927 / 612-921 ms, ``dragon`` 33-39 / 31-36 / 30-35; 32 sources lost). The
 # local index and a path length in ``2 ** CERTIFIED_LEVEL_BITS``-ths of the radius share a queue
 # word, so there are at most ``2 ** CERTIFIED_LOCAL_BITS`` vertices.
 CERTIFIED_SOURCES = 64
@@ -60,6 +62,7 @@ CERTIFIED_ENTRIES = 7 * CERTIFIED_VERTICES
 CERTIFIED_SLOTS = 4096
 CERTIFIED_LOCAL_BITS = 11
 CERTIFIED_LEVEL_BITS = 20
+PATCH_OUTSIDE = wp.int32(-2)
 _CERTIFIED_LEVELS = wp.int32(1 << CERTIFIED_LEVEL_BITS)
 _CertifiedBits = wp.types.vector(length=CERTIFIED_VERTICES // 32, dtype=wp.uint32)
 
@@ -459,6 +462,13 @@ def patch_slot(vertex: wp.int32, table: wp.array[wp.int32]) -> wp.int32:
 
 
 @wp.func
+def beyond_box(p: wp.vec3, lower: wp.vec3, upper: wp.vec3, radius: wp.float32) -> wp.bool:
+    # Whether ``p`` lies ``radius`` or more from the box, and so in no ball about a point of it.
+    outside = wp.max(wp.max(lower - p, p - upper), wp.vec3(0.0, 0.0, 0.0))
+    return wp.length(outside) >= radius
+
+
+@wp.func
 def patch_insert(
     vertex: wp.int32,
     vertices: wp.array[wp.vec3],
@@ -476,8 +486,7 @@ def patch_insert(
     # not there yet. ``False`` when the patch has no room for it, or for its row: it then reads as
     # outside the patch, or as a member whose row start is ``-1``.
     p = vertices[vertex]
-    outside = wp.max(wp.max(lower - p, p - upper), wp.vec3(0.0, 0.0, 0.0))
-    if wp.length(outside) >= radius:
+    if beyond_box(p, lower, upper, radius):
         return wp.bool(True)
     slot = patch_slot(vertex, table)
     while table[2 * slot] != vertex:
@@ -525,8 +534,9 @@ def shared_patch_build(
 
     Returns ``-1`` where the sources spread too far apart to share a patch or it outgrows its
     capacities; with ``truncate`` a patch that outgrows them ends there instead, some rings of
-    neighbours out from the sources: ``-1`` in a row is then any vertex it does not hold, and a
-    row start of ``-1`` a row it does not. Every lane of the block must call it, and it returns past
+    neighbours out from the sources: a row then lists a vertex in no source's ball as
+    ``PATCH_OUTSIDE`` and any other the patch does not hold as ``-1``, and a row start of ``-1`` is
+    a row it does not hold. Every lane of the block must call it, and it returns past
     a barrier.
     """
     width = wp.block_dim()
@@ -606,10 +616,12 @@ def shared_patch_build(
             continue
         row_starts[local] = start | (degree << 16)
         for k in range(degree):
-            slot = patch_slot(adj_columns[begin + k], table)
-            entries[start + k] = wp.where(
-                table[2 * slot] == wp.int32(-1), wp.int32(-1), table[2 * slot + 1]
-            )
+            neighbor = adj_columns[begin + k]
+            slot = patch_slot(neighbor, table)
+            entry = wp.where(table[2 * slot] == wp.int32(-1), wp.int32(-1), table[2 * slot + 1])
+            if truncate and entry < 0 and beyond_box(vertices[neighbor], lower, upper, radius):
+                entry = PATCH_OUTSIDE
+            entries[start + k] = entry
     block_barrier()
     return size
 
@@ -676,6 +688,73 @@ def shared_patch_collect(
 
 
 @wp.func
+def truncated_patch_collect(
+    source: wp.int32,
+    radius: wp.float32,
+    table: wp.array[wp.int32],
+    members: wp.array[wp.int32],
+    positions: wp.array[wp.vec3],
+    row_starts: wp.array[wp.int32],
+    entries: wp.array[wp.int32],
+    queue: wp.array[wp.int32],
+) -> tuple[wp.int32, wp.bool]:
+    """
+    ``shared_patch_collect`` over a truncated patch; a count of ``-1`` where it meets the cut.
+
+    Every vertex the walk reaches is tested by its own distance to the source, so the ball is the
+    plain walk's, vertex for vertex in its order, unless a row it needs is missing or lists a
+    vertex the patch has no room for. A vertex is tested when first seen, not in a pass over the
+    patch ahead of the walk, which would read ``CERTIFIED_VERTICES`` positions for a ball of a third
+    as many. ``positions`` are the patch's own. ``certified_ball_collect`` is the edge-path form.
+    """
+    seen = _CertifiedBits()
+    own = table[2 * patch_slot(source, table) + 1]
+    if own < 0:
+        return wp.int32(-1), wp.bool(False)
+    center = positions[own]
+    seen[own >> 5] = wp.uint32(1) << wp.uint32(own & 31)
+    queue[0] = own
+    q_head = wp.int32(0)
+    q_tail = wp.int32(1)
+    clipped = wp.bool(False)
+    cut = wp.bool(False)
+    while q_head < q_tail and not clipped and not cut:
+        row = row_starts[queue[q_head]]
+        q_head += wp.int32(1)
+        if row < 0:
+            return wp.int32(-1), wp.bool(False)
+        start = row & wp.int32(0xFFFF)
+        end = start + (row >> 16)
+        for k in range(start, end, 4):
+            ring = row_chunk_entries(entries, k, end)
+            for c in range(4):
+                local = ring[c]
+                if k + c >= end or clipped or cut or local == PATCH_OUTSIDE:
+                    continue
+                if local < 0:
+                    cut = wp.bool(True)
+                    continue
+                word = seen[local >> 5]
+                bit = wp.uint32(1) << wp.uint32(local & 31)
+                if (word & bit) != wp.uint32(0):
+                    continue
+                seen[local >> 5] = word | bit
+                if wp.length(positions[local] - center) < radius:
+                    if q_tail == queue.shape[0]:
+                        clipped = wp.bool(True)
+                    else:
+                        queue[q_tail] = local
+                        q_tail += wp.int32(1)
+            if clipped or cut:
+                break
+    if cut:
+        return wp.int32(-1), wp.bool(False)
+    for k in range(q_tail):
+        queue[k] = members[queue[k]]
+    return q_tail, clipped
+
+
+@wp.func
 def certified_ball_collect(
     source: wp.int32,
     radius: wp.float32,
@@ -687,17 +766,15 @@ def certified_ball_collect(
     queue: wp.array[wp.int32],
 ) -> tuple[wp.int32, wp.bool]:
     """
-    Read a source's ball off a truncated ``shared_patch_build`` patch; ``-1`` where it cannot tell.
+    Read an edge-path ball off a truncated ``shared_patch_build`` patch, ``-1`` where it cannot.
 
     A plain breadth-first walk, no distance test: every vertex is queued when first seen, with the
     length of the tree path that found it, and the walk gives up when one of these is not under
-    ``radius`` or a row it needs is cut. Where it does not, both balls of ``neighbors`` list exactly
-    its queue. *Within a Euclidean radius* (``per_source_bfs_collect``): a path is no shorter than
-    the straight line, so every vertex passes that test. *Within an edge-path radius*
-    (``neighbors.query_edge_path_ball_collect``): labels start at the tree's lengths and only fall,
-    so no relaxation of a new vertex is refused, and a vertex queued again finds all its neighbours
-    known: new vertices come in breadth-first order. That is most balls that fill their row, whose
-    radius is well past the vertices it holds.
+    ``radius`` or a row it needs is cut. Where it does not, the walk
+    (``neighbors.query_edge_path_ball_collect``) lists exactly its queue: labels start at the tree's
+    lengths and only fall, so no relaxation of a new vertex is refused, and a vertex queued again
+    finds all its neighbours known: new vertices come in breadth-first order. That is most balls
+    that fill their row, whose radius is well past the vertices it holds.
 
     A length is held in ``2 ** CERTIFIED_LEVEL_BITS``-ths of the radius, each edge rounded up by at
     least one, which covers the rounding of a ``float32`` path sum and of a straight line's length.

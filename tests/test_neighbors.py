@@ -2755,11 +2755,13 @@ def test_geodesic_ball_walk_patches_match_the_plain_walk(
     )
     radius = radius_scale * float(od.edges.mean_edge_length(vertices_wp, faces_wp))
     monkeypatch.setattr(od.neighbors, "_GEODESIC_BALL_CHUNK", max(33, vertices_wp.size // 3))
+    # Never the truncated patches of the test below, which larger balls would take.
+    monkeypatch.setattr(od.neighbors, "_TRUNCATED_BALL_FROM_VERTICES", 1 << 40)
     walked: list[tuple[list[np.ndarray], np.ndarray, int]] = []
     for scattered in (True, False):
         monkeypatch.setattr(od.neighbors, "is_scattered", lambda _points, s=scattered: s)
         walk = od.neighbors.GeodesicBallWalk(vertices_wp, faces_wp, radius, min_count)
-        assert (walk._patches is None) == scattered  # pyright: ignore[reportPrivateUsage]
+        walk._certified._judged = True  # pyright: ignore[reportPrivateUsage]
         rows: list[np.ndarray] = []
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -2767,6 +2769,7 @@ def test_geodesic_ball_walk_patches_match_the_plain_walk(
                 counts_np = walk.counts.numpy()[start : start + m]
                 rows_np = walk.rows.numpy()[:m]
                 rows.append(rows_np[np.arange(rows_np.shape[1])[None, :] < counts_np[:, None]])
+        assert (walk._patches is None) == scattered  # pyright: ignore[reportPrivateUsage]
         overflow = int(walk._overflow.numpy()[0])  # pyright: ignore[reportPrivateUsage]
         walked.append((rows, walk.counts.numpy(), overflow))
     (plain_rows, plain_counts, plain_clipped), (rows, counts, clipped) = walked
@@ -2791,13 +2794,12 @@ def test_ball_walk_certified_pass_matches_the_plain_walk(
     """
     Ordito against ordito: balls read breadth first off a truncated patch are the plain walk's.
 
-    ``kernels/neighbors.query_certified_balls`` is taken where most balls fill their row, so the
-    choice is forced: every chunk runs it, and what it leaves goes to the walk. The radii run from
-    balls that end at the radius, which the pass must leave to the walk, to balls the whole mesh
-    fits in, which it must answer itself. The icosphere outgrows a patch, whose cut the walk off it
-    must notice, and so does the fan's hub, by its row alone; the two fixtures fit in one. Rows must
-    agree entry for entry, clipped sources in
-    number.
+    ``kernels/neighbors.query_truncated_balls`` and ``query_certified_balls`` are taken where most
+    balls are large, so the choice is forced: every chunk runs them, and what they leave goes to the
+    walk. The radii run from balls that end at the radius, which the edge-path pass must leave to
+    the walk, to balls the whole mesh fits in, which both must answer themselves. The icosphere
+    outgrows a patch, whose cut the walk off it must notice, and so does the fan's hub, by its row
+    alone; the two fixtures fit in one. Rows must agree entry for entry, clipped sources in number.
     """
     if mesh_name == "icosphere_5":
         mesh_tm = tm.creation.icosphere(subdivisions=5)
@@ -2824,6 +2826,7 @@ def test_ball_walk_certified_pass_matches_the_plain_walk(
     monkeypatch.setattr(od.neighbors, "_EDGE_PATH_BALL_CHUNK", chunk)
     monkeypatch.setattr(od.neighbors, "_EDGE_PATH_BALL_LAUNCH", chunk // 2)
     monkeypatch.setattr(od.neighbors, "is_scattered", lambda _points: False)
+    monkeypatch.setattr(od.neighbors, "_TRUNCATED_BALL_FROM_VERTICES", 1 << 40)
 
     def walked(certified: bool) -> tuple[list[np.ndarray], np.ndarray, int, int]:
         walk: Any = (
@@ -2837,7 +2840,7 @@ def test_ball_walk_certified_pass_matches_the_plain_walk(
             walk._certified.judge(vertices_wp, n)
             walk._overflow.zero_()
             assert walk._certified._listed is not None
-        walk._certified._judged = True
+        walk._certified._expected = walk._certified._judged = True
         rows: list[np.ndarray] = []
         left = 0
         with warnings.catch_warnings():
@@ -2854,11 +2857,38 @@ def test_ball_walk_certified_pass_matches_the_plain_walk(
     assert len(rows) >= 3
     if radius_fraction == 3.0 and mesh_name != "fan":
         assert left == 0 if mesh_name != "icosphere_5" else left < counts.shape[0] // 2
-    if radius_fraction == 0.1:
+    if radius_fraction == 0.1 and walk_name == "edge_path":
         assert left > 0
     assert np.array_equal(counts, plain_counts)
     assert all(np.array_equal(a, b) for a, b in zip(rows, plain_rows, strict=True))
     assert clipped == plain_clipped
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="the certified pass is a CUDA form")
+@pytest.mark.parametrize("walk_name", ["geodesic", "edge_path"])
+@pytest.mark.parametrize(("radius_scale", "large"), [(3.0, False), (16.0, True)])
+def test_ball_walk_expects_large_balls(
+    monkeypatch: pytest.MonkeyPatch, walk_name: str, radius_scale: float, large: bool
+) -> None:
+    """
+    Ordito against ordito: a walk takes the truncated patches from its first chunk for large balls.
+
+    A sphere's ball of three mean edges holds some thirty vertices and one of sixteen overfills its
+    row. The rows of either form are the test above's concern.
+    """
+    vertices_wp, faces_wp = od.creation.icosphere(5, device="cuda:0")
+    monkeypatch.setattr(od.neighbors, "_GEODESIC_BALL_CHUNK", vertices_wp.size // 3)
+    monkeypatch.setattr(od.neighbors, "_EDGE_PATH_BALL_CHUNK", vertices_wp.size // 3)
+    radius = radius_scale * float(od.edges.mean_edge_length(vertices_wp, faces_wp))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if walk_name == "geodesic":
+            walk: Any = od.neighbors.GeodesicBallWalk(vertices_wp, faces_wp, radius, 1)
+            next(iter(walk.chunks()))
+        else:
+            walk = od.neighbors.EdgePathBallWalk(faces_wp, vertices_wp.size, radius)
+            next(iter(walk.chunks(vertices_wp)))
+    assert (walk._certified._listed is not None) == large
 
 
 def test_geodesic_ball_refuses_a_list_past_its_offsets(
