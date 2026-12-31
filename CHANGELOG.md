@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `linalg.min_quad_with_fixed` with many vertices pinned (about half) no longer factors a system its
+  iteration has solved but for a few coordinates near zero: some rounds more settle them, in 0.4 to 0.6
+  times the time on the GPU, or 0.1 to 0.6 times where no `coordinates` are given.
 - `cholesky.sparse_cholesky` on the CPU orders small systems for the CPU: 0.2 to 0.55 times the time
   up to about 3 000 rows and 0.85 to 0.95 times beyond, and so for what factors there (`arap`, `lscm`,
   `harmonic`, `smooth_region`, the heat solvers).

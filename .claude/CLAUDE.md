@@ -1198,6 +1198,8 @@ the helper or site named before building anything similar.
   method. What follows a failed trial is the factorization where positions order it, and always on
   the CPU (`min_quad_with_fixed` 0.02-0.9x on CUDA, 0.03-0.4x on the CPU); without positions CUDA
   escalates, as before.
+- A converged iterate that only fails the componentwise test goes on for a few rounds, once an operator,
+  before it is factored (`linalg.CG_POLISH_ROUNDS`, 0.09-0.6x with half the vertices pinned).
 - A factorization's merged top is a CUDA device (fewer levels a solve): on the CPU it cost the cube of
   its rows for nothing (`cholesky.CHOLESKY_TOP_ROWS_CPU`, 512 -> 64, 0.2-0.95x of every caller). On CUDA
   a smaller one trades one factorization against every later solve, and was declined.

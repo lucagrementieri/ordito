@@ -2450,6 +2450,55 @@ def test_a_verified_solve_factors_what_its_probe_does_not_finish(
         )
 
 
+@pytest.mark.parametrize("check_every", [0, 10])
+def test_a_verified_solve_polishes_once_before_it_factors(
+    device: str, monkeypatch: pytest.MonkeyPatch, check_every: int
+) -> None:
+    """
+    Class A, against a known solution: a converged iterate with badly solved small entries goes on.
+
+    The solution is of order one but for a patch at 1e-6, so rounds that converge in norm leave the
+    patch wrong by more than the componentwise test allows. The first such solve of an operator
+    settles it with a second run and builds no factor; the next one is factored. A point source's
+    solution decays past what any run settles, so its first solve runs twice and is factored.
+    """
+    runs: list[Any] = []
+    called = od.linalg._AdaptiveCg.__call__
+
+    def spying(self: Any, verify: Any = None) -> Any:
+        result = called(self, verify)
+        runs.append(result[0])
+        return result
+
+    monkeypatch.setattr(od.linalg._AdaptiveCg, "__call__", spying)
+    k = 24
+    matrix_wp, _, dense_np, _ = _grid_laplacian_system(device, k=k, shift=1.0)
+    patch_np = np.random.default_rng(0).uniform(0.5, 1.0, (k, k))
+    patch_np[8:14, 8:14] *= 1e-6
+    source_np = np.zeros(k * k)
+    source_np[0] = 1.0
+    for rhs_np, expected_np, solves in (
+        (dense_np @ patch_np.ravel(), patch_np.ravel(), [(False, 2), (True, 1)]),
+        (source_np, np.linalg.solve(dense_np, source_np), [(True, 2)]),
+    ):
+        rhs_wp = odt.as_array2d(wp.array(rhs_np[None], dtype=wp.float64, device=device), wp.float64)
+        held = od.linalg.OperatorFactorization(matrix_wp)
+        for factored, n_runs in solves:
+            solution_wp = odt.as_array2d(
+                wp.zeros((1, k * k), dtype=wp.float64, device=device), wp.float64
+            )
+            runs.clear()
+            rounds, _, _ = od.linalg.solve_spd_columns(
+                matrix_wp, rhs_wp, solution_wp, preconditioner="adaptive", factorization=held,
+                check_every=check_every,
+            )  # fmt: skip
+            assert (held.factorization is not None) == factored
+            assert len(runs) == n_runs
+            if check_every > 0:
+                assert rounds == (0 if factored else sum(runs))
+            assert np.allclose(solution_wp.numpy()[0], expected_np, rtol=1e-6, atol=1e-20)
+
+
 @pytest.mark.parametrize("shift", [1.0, 1e-4])
 def test_adaptive_preconditioner_escalates_only_past_its_probe(device: str, shift: float) -> None:
     """

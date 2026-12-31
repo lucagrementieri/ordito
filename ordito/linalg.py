@@ -314,6 +314,15 @@ CG_CHEBYSHEV_PROBE_ITERATIONS = 150
 CG_PROBE_PEEK_ROUNDS = 50
 CG_PROBE_PEEK_SHARE = 0.4
 
+# What a verified adaptive solve does when it converged and only the backward-error test failed, as
+# with half a cotangent Laplacian's vertices pinned: a few coordinates near zero are not solved to
+# their own size. It goes on for at most this many rounds towards this share of its tolerance, and
+# is factored only if the test still fails. On spheres and saddles with 30 to 80 % pinned, 9 to 22
+# rounds settled all of 15 such solves; a share of 1e-2 left 6 of them to the factorization, 1e-3
+# one. At 50 % it takes 0.4-0.6x of going on to factor, 0.09-0.56x with no positions given.
+CG_POLISH_ROUNDS = 40
+CG_POLISH_TOLERANCE = 1e-4
+
 # Rows from which ``preconditioner="adaptive"`` escalates to a multigrid V-cycle rather than the
 # Chebyshev polynomial. A solve its probe did not finish is a long one, and on a large system the
 # V-cycle's setup is the cheaper half: ``min_quad_with_fixed`` on a cotangent Laplacian, CUDA,
@@ -1981,11 +1990,12 @@ def _solve_columns_verified(
     (``CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS`` under a polynomial preconditioner), about what the
     factorization would cost, and its result is kept only if it converged and passes the
     componentwise backward-error test. Otherwise the factorization is bought and solves the
-    system from zero. Under ``"adaptive"`` it is bought in place of the escalation where it is the
-    cheaper of the two (``OperatorFactorization._replaces_escalation``). An operator that cannot be
-    factored has only the iteration left, which then continues from its iterate to the full cap and
-    warns if it still fails -- unless the refusal was the operator's definiteness, when it warns at
-    once.
+    system from zero; under ``"adaptive"`` an operator's first converged iterate to fail that test
+    goes on for ``CG_POLISH_ROUNDS`` first. There too it is bought in place of the escalation
+    where it is the cheaper of the two (``OperatorFactorization._replaces_escalation``). An
+    operator that cannot be factored has only the iteration left, which then continues from its
+    iterate to the full cap and warns if it still fails -- unless the refusal was the operator's
+    definiteness, when it warns at once.
     """
     n = int(rhs.shape[1])
     cap = maxiter if maxiter is not None else CG_MAXITER_FACTOR * n
@@ -1997,6 +2007,7 @@ def _solve_columns_verified(
     )
     rent = min(cap, CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS if polynomial else CG_FACTOR_AFTER_ROUNDS)
     verdict: int | None = None
+    polishes = False
     if preconditioner == "adaptive":
         # Against the escalation, probe included, ``min_quad_with_fixed`` on cotangent Laplacians
         # with 2 vertices to 10 % of them pinned: on CUDA with positions 0.02-0.33x on scans of
@@ -2024,6 +2035,9 @@ def _solve_columns_verified(
             verify=lambda probe: _verdict(matrix, rhs, solution, probe, tol, factorization)
         )
         verdict = adaptive.verdict
+        # Once an operator: rounds on every later solve would cost more than the factorization
+        # they put off. Not past an escalation, whose solves the rounds of Jacobi do not finish.
+        polishes = not (adaptive.escalated or factorization._polished) and cap > rent  # pyright: ignore[reportPrivateUsage]
     else:
         result = _cg_columns(
             matrix,
@@ -2040,6 +2054,23 @@ def _solve_columns_verified(
         verdict = _verdict(matrix, rhs, solution, result, tol, factorization)
     if verdict == 0:
         return result
+    if polishes and verdict == int(kernel_linalg.BACKWARD_ERROR_FAILED):
+        factorization._polished = True  # pyright: ignore[reportPrivateUsage]
+        polished = _AdaptiveCg(
+            matrix,
+            rhs,
+            solution,
+            tol=CG_POLISH_TOLERANCE * tol,
+            maxiter=min(CG_POLISH_ROUNDS, cap - rent),
+            check_every=_supported_check_every(check_every),
+            cached=True,
+        )()
+        # Judged against the caller's threshold, not its own. Host counts add up; a device count is
+        # the last run's, as an escalated solve's is.
+        rounds = polished[0] if isinstance(polished[0], wp.array) else result[0] + polished[0]
+        result = (rounds, polished[1], result[2])
+        if _verdict(matrix, rhs, solution, result, tol, factorization) == 0:
+            return result
     if factorization.factor():
         # From zero, not from the rejected iterate: refinement corrects an initial guess through
         # its residual, and the error of that correction scales with the residual's size, so a bad
@@ -2421,6 +2452,9 @@ class OperatorFactorization:
         self._fits: bool | None = None
         # Whether a settled iterate of this operator failed its backward-error check.
         self._iterate_rejected = False
+        # Whether a verified solve has gone on past its tolerance to pass that check
+        # (``CG_POLISH_ROUNDS``): the next one that fails it is factored.
+        self._polished = False
         # A factored solve's device report per tolerance (``_direct_result``), built once: three
         # one-element arrays a call is three allocations on a path that costs a few launches.
         self._reports: dict[float, tuple[Any, Any, Any]] = {}
