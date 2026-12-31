@@ -736,6 +736,11 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("holes", "serial_band_search"): frozenset({"q"}),
     ("cholesky", "factor_panel_tiled"): frozenset({"fronts", "scratch", "status"}),
     ("cholesky", "update_panel_entries"): frozenset({"fronts", "blocks"}),
+    # A child's Schur complement added into its parent's front, in the arena that holds both.
+    ("cholesky", "extend_add"): frozenset({"fronts"}),
+    # The CPU's solve adds its correction into the caller's iterate and gathers in scratch.
+    ("cholesky", "solve_fronts_serial"): frozenset({"refined", "gathered"}),
+    ("cholesky", "serial_fronts"): frozenset({"stack"}),
     ("cholesky", "update_panel_tiles"): frozenset({"fronts", "blocks"}),
     ("cholesky", "refine_start"): frozenset({"state"}),
     ("cholesky", "residual_test"): frozenset({"state"}),

@@ -67,14 +67,24 @@ def test_factorization_nbytes(bench_case: BenchCase) -> None:
 @pytest.mark.benchmeshes("sphere_small", "sphere_med", "saddle", "saddle_graded")
 @pytest.mark.benchlibs("ordito")
 def test_sparse_cholesky_solve(bench_case: BenchCase) -> None:
-    """One componentwise-refined solve from a single source's indicator."""
+    """
+    One componentwise-refined solve from a single source's indicator and a zero guess.
+
+    The guess is cleared every round: left holding the last round's solution, the refinement's first
+    residual test passes and no triangular solve runs.
+    """
     system = _system(bench_case)
     factor = od.cholesky.sparse_cholesky(system, bench_case.vertices_wp)
     rhs_np = np.zeros(bench_case.n_vertices)
     rhs_np[0] = 1.0
     rhs = wp.array(rhs_np, dtype=wp.float64, device=bench_case.device)
     solution = wp.zeros_like(rhs)
-    bench_case.run(lambda: factor.solve(rhs, solution, componentwise=True))
+
+    def solve() -> None:
+        solution.zero_()
+        factor.solve(rhs, solution, componentwise=True)
+
+    bench_case.run(solve)
     assert solution.shape[0] == bench_case.n_vertices
 
 

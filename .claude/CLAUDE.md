@@ -1209,6 +1209,12 @@ the helper or site named before building anything similar.
 - A factorization's merged top is a CUDA device (fewer levels a solve): on the CPU it cost the cube of
   its rows for nothing (`cholesky.CHOLESKY_TOP_ROWS_CPU`, 512 -> 64, 0.2-0.95x of every caller). On CUDA
   a smaller one trades one factorization against every later solve, and was declined.
+- **A serial CPU kernel of dense loops is written natively, in vectors of the host's width, and takes its
+  fronts one at a time off a stack** (`kernels/cholesky.factor_front_native`, `factor_serial`,
+  `solve_fronts_serial`): the CPU factorization 0.13-0.6x, its solve 0.4-0.55x, in a third of the
+  memory. Warp's `arr[base + i * m + j]` walked an entry at a time vectorizes nothing; an arena of every
+  front, as the device's levels need, is page faults and cache misses in one thread. Where the CPU runs
+  serially, drop the device form's schedule with it.
 - A shift-invert eigensolver applies the factor to the residuals, never the block (`linalg._BlockEigensolver`): `T X` drowns the wanted directions in the shifted null mode's rounding.
 - The factored triangular solve does not run in one block on CUDA, nor behind a device-wide spin barrier; the CPU runs it as one serial launch.
 - **Blocked wavefront** wins for a 2-D DP with local dependencies and small per-step work; it loses where levels are already wide (the fill DP).
@@ -1313,7 +1319,8 @@ the helper or site named before building anything similar.
 - **Attribute against one number:** time the candidate directly (subtraction projections are optimistic by 3-10x), at more than one size and at the benchmark's own parameter and fixture. Compute the candidate's share before reading a ratio near 1.0; pin the iteration count before timing an iterative solver.
 - **A/B:** a detached worktree for the B arm, never `git stash`, `sed` sweeps or the live tree (another session may edit it). The editable finder outranks `PYTHONPATH`: drop it and assert the submodule `__file__`. Interleave A and B in one loop, report the minimum beside the median, batch launches and sync once.
 - **The GPU is shared:** check `nvidia-smi` before and after every timing; if busy, measure counts, not clocks. A CUDA error 700 under memory pressure from another job is pressure until it reproduces on an idle GPU.
-- **Harness hazards:** cap every group's mesh size first. Harness and hand-probe numbers are not comparable; decide on the harness number. A median at `rounds=3` can hide a one-off cost. Run `benchmarks/test_meshes.py` after touching the mesh registry.
+- **Harness hazards:** cap every group's mesh size first. A solver's row clears its solution every
+  round, or it times one residual test (`test_sparse_cholesky_solve` did). Harness and hand-probe numbers are not comparable; decide on the harness number. A median at `rounds=3` can hide a one-off cost. Run `benchmarks/test_meshes.py` after touching the mesh registry.
 - **A row that moves only inside a whole-module sweep depends on what ran before it**: rerun it alone before attributing it.
 - **CPU confounds:** a kernel's code placement (its address modulo 64 moves with any edit to its module) and the heap's history (count `ru_minflt` per call in both arms).
 - **CUDA placement:** a tight loop slows a few percent when its head leaves a 128-byte boundary; after an unrelated edit, compare the loop head's address in `cuobjdump -sass` across arms before attributing.

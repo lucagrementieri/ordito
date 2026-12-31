@@ -903,53 +903,13 @@ def _plan_cholesky(
     return _analyse(matrix, coordinates, labels, granularity=granularity, probe=probe)
 
 
-class _Plan(NamedTuple):
-    """
-    Device maps for one sparsity pattern: factorization arenas, scatter maps, solve tasks.
+class _Levels(NamedTuple):
+    """The CUDA device's launches a level, and the maps they read."""
 
-    Built once by ``_analyse`` and never written afterwards: every factorization of the pattern
-    (``SparseCholesky.with_operator``) holds the same plan.
-    """
-
-    n: int
-    device: wp.DeviceLike
-    granularity: int
-    n_levels: int
-    # Whether the analysed operator's leading diagonal is negative: the sign to factor first.
-    leading_negative: bool
-    front_entries: int
-    block_entries: int
-    n_stored: int
-    n_pairs: int
-    chunk_bound: int
-    n_components: int
-    # Device memory the plan holds, in bytes.
-    nbytes: int
-    labels: wp.array[wp.int32]
-    component_rows: wp.array[wp.int32]
-    component_label: wp.array[wp.int32]
-    component_offsets: wp.array[wp.int32]
-    component_last: wp.array[wp.int32]
+    # Each component's pinned diagonal in the fronts arena.
     component_diagonal: wp.array[wp.int64]
-    chunk_offsets: wp.array[wp.int32]
-    perm: wp.array[wp.int32]
-    owner: wp.array[wp.int32]
-    ncol: wp.array[wp.int32]
-    c0: wp.array[wp.int32]
-    front_size: wp.array[wp.int32]
-    parent: wp.array[wp.int32]
-    front_offset: wp.array[wp.int64]
-    block_offset: wp.array[wp.int64]
-    rows: wp.array[wp.int32]
-    row_offsets: wp.array[wp.int32]
-    parent_local: wp.array[wp.int32]
-    entry_source: wp.array[wp.int32]
-    entry_target: wp.array[wp.int64]
-    entry_row: wp.array[wp.int32]
-    entry_col: wp.array[wp.int32]
     extend: list[list[tuple[wp.array[wp.int32], int]]]
-    big: list[tuple[wp.array[wp.int32], list[tuple[int, int]], int, int] | None]
-    serial: tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32]] | None
+    big: list[tuple[wp.array[wp.int32], list[tuple[int, int]], int, int]]
     # Each level's solve launches -- its gathered rows, its solve-block rows (forward) or its
     # columns (backward) -- and the lanes forming each row (column) together.
     forward: list[tuple[int, int, int, int, int]]
@@ -967,6 +927,69 @@ class _Plan(NamedTuple):
     panel_inverse: wp.array[wp.float64]
     panel_inverse_tiles: wp.array[wp.float64]
     panel_scratch: odt.Array2dFloat64
+
+
+class _Serial(NamedTuple):
+    """The CPU device's order of the fronts, one after another (``kernels/cholesky``)."""
+
+    # The supernodes in postorder, each one's first child and next sibling (``-1``: none), and
+    # where its Schur complement waits on the stack of fronts.
+    order: wp.array[wp.int32]
+    child_first: wp.array[wp.int32]
+    child_next: wp.array[wp.int32]
+    complement_offset: wp.array[wp.int64]
+    # The operator's lower entries by front.
+    entry_order: wp.array[wp.int32]
+    entry_offsets: wp.array[wp.int32]
+
+
+class _Plan(NamedTuple):
+    """
+    Device maps for one sparsity pattern: factorization arenas, scatter maps, solve tasks.
+
+    Built once by ``_analyse`` and never written afterwards: every factorization of the pattern
+    (``SparseCholesky.with_operator``) holds the same plan.
+    """
+
+    n: int
+    device: wp.DeviceLike
+    granularity: int
+    n_levels: int
+    # Whether the analysed operator's leading diagonal is negative: the sign to factor first.
+    leading_negative: bool
+    # The fronts' storage: all of them on CUDA, the stack's peak on the CPU device.
+    front_entries: int
+    block_entries: int
+    n_stored: int
+    n_pairs: int
+    chunk_bound: int
+    n_components: int
+    # Device memory the plan holds, in bytes.
+    nbytes: int
+    labels: wp.array[wp.int32]
+    component_rows: wp.array[wp.int32]
+    component_label: wp.array[wp.int32]
+    component_offsets: wp.array[wp.int32]
+    component_last: wp.array[wp.int32]
+    chunk_offsets: wp.array[wp.int32]
+    perm: wp.array[wp.int32]
+    owner: wp.array[wp.int32]
+    ncol: wp.array[wp.int32]
+    c0: wp.array[wp.int32]
+    front_size: wp.array[wp.int32]
+    parent: wp.array[wp.int32]
+    front_offset: wp.array[wp.int64]
+    block_offset: wp.array[wp.int64]
+    rows: wp.array[wp.int32]
+    row_offsets: wp.array[wp.int32]
+    parent_local: wp.array[wp.int32]
+    entry_source: wp.array[wp.int32]
+    entry_target: wp.array[wp.int64]
+    entry_row: wp.array[wp.int32]
+    entry_col: wp.array[wp.int32]
+    # One of the two, by the device; an empty operator's is ``levels`` on both.
+    levels: _Levels | None
+    serial: _Serial | None
 
 
 def _analyse(
@@ -1036,6 +1059,10 @@ def _analyse(
         )
         s = _structure(
             offsets, columns, n, node, tree, state, depths, ends, top_rows // granularity
+        )
+    if not wp.get_device(device).is_cuda:
+        return _serial_plan(
+            matrix, s, labels, component_rows, components, granularity, expanding, probe=probe
         )
     n_sn, n_levels = s.n_sn, s.n_levels
     panel = kernel_cholesky.PANEL
@@ -1161,13 +1188,8 @@ def _analyse(
     n_components = s.n_components
     chunk_bound = n_components + n // kernel_cholesky.NULL_SPACE_CHUNK
     # The device memory the plan holds once built, before it allocates it: every array it keeps,
-    # by its own allocation (a view counts its owner's). An expanded plan (``_expanded_structure``)
-    # sorts none of its per-row tables, and sizes columns and first columns by its supernodes.
-    # Labels; the components' rows and the elimination order (both of sort width); owners,
-    # columns and first columns.
-    row_bytes = (
-        4 * n * 4 + 2 * 4 * n_sn if expanding is not None else 4 * n + 8 * n + 8 * n + 3 * 4 * n
-    )
+    # by its own allocation (a view counts its owner's).
+    row_bytes = _row_nbytes(n, n_sn, expanded=expanding is not None)
     # Front sizes, parents and first rows; the level order (sort width); the front and solve-block
     # offsets; the extend-add members (sort width, all in one allocation).
     supernode_bytes = 3 * 4 * n_sn + 8 * n_sn + 2 * 8 * (n_sn + 1) + 8 * n_sn
@@ -1187,21 +1209,11 @@ def _analyse(
     # transient fronts arena and a one-column solve's scratch. It also bounds every count the
     # maps index in ``int32``: each costs at least 8 bytes an item there, so one past ``2^31``
     # is past any budget below 16 GiB.
-    # The CPU device factors in one launch (``factor_serial``), which walks the schedule's
-    # level rows and extend-add groups (in level order) itself: the plan keeps the schedule,
-    # and with it the scratch it was carved with, there.
-    cpu = not wp.get_device(device).is_cuda
-    if cpu:
-        nbytes += 4 * sum(scratch_sizes)
     solve_one = _solve_nbytes(1, n, max(n_rows, 1), chunk_bound, n_components)
     needed = nbytes + _numeric_nbytes(n, block_entries) + max(8 * front_entries, solve_one)
     if probe:
         return needed
-    if needed > CHOLESKY_MEMORY_BUDGET:
-        raise ValueError(
-            f"sparse_cholesky: the factorization needs {needed} bytes, above "
-            f"CHOLESKY_MEMORY_BUDGET ({CHOLESKY_MEMORY_BUDGET})"
-        )
+    _refuse_over_budget(needed)
     front_offset = _launch.view(front_offsets, 0, n_sn)
     block_offset = _launch.view(block_offsets, 0, n_sn)
     ncol, c0, perm, owner = s.ncol, s.c0, s.perm, s.owner
@@ -1255,7 +1267,6 @@ def _analyse(
     extend: list[list[tuple[wp.array[wp.int32], int]]] = [[] for _ in range(n_levels)]
     for level, start, end, width in group_table.tolist():
         extend[level].append((_launch.view(members, start, end), width * (width + 1) // 2))
-    serial = (level_nodes, schedule, members) if cpu else None
     # The two per-level solve maps, every level of both in one launch.
     _launch.launch(
         kernel_cholesky.solve_row_maps,
@@ -1268,7 +1279,7 @@ def _analyse(
     # Each level's launches, from its schedule row: its fronts (a view of the level order),
     # the panels' work, the most rows below a first panel and the widest front; and its solve
     # maps as the ``[start, start + count)`` entries of the level-major arrays.
-    big: list[tuple[wp.array[wp.int32], list[tuple[int, int]], int, int] | None] = []
+    big: list[tuple[wp.array[wp.int32], list[tuple[int, int]], int, int]] = []
     forward: list[tuple[int, int, int, int, int]] = []
     backward: list[tuple[int, int, int]] = []
     chunk = int(kernel_cholesky.CHUNK)
@@ -1299,14 +1310,9 @@ def _analyse(
     # Each component's label, start and last-eliminated row (``write_lower_entries`` wrote
     # them from the scalar components).
     if expanding is not None:
-        _launch.launch(
-            kernel_cholesky.expanded_component_tables,
-            dim=expanding.n_components,
-            inputs=[offsets, expanding.component_label, expanding.component_offsets,
-                    expanding.component_rows, expanding.component_last],
-            outputs=[component_label, component_offsets, component_last],
-            device=device,
-        )  # fmt: skip
+        _launch_expanded_components(
+            expanding, offsets, component_label, component_offsets, component_last
+        )
     # The null-space projection's chunks: each component's rows in ``NULL_SPACE_CHUNK``s,
     # at most ``chunk_bound`` of them, so no count is read back. The same launch finds each
     # component's pinned diagonal in the fronts arena.
@@ -1336,7 +1342,6 @@ def _analyse(
         component_label=component_label,
         component_offsets=component_offsets,
         component_last=component_last,
-        component_diagonal=component_diagonal,
         chunk_offsets=chunk_offsets,
         perm=perm,
         owner=owner,
@@ -1353,17 +1358,210 @@ def _analyse(
         entry_target=entry_target,
         entry_row=entry_row,
         entry_col=entry_col,
-        extend=extend,
-        big=big,
-        serial=serial,
-        forward=forward,
-        backward=backward,
-        forward_maps=forward_maps,
-        backward_maps=backward_maps,
-        panel_inverse=panel_inverse,
-        panel_inverse_tiles=panel_inverse_tiles,
-        panel_scratch=panel_scratch,
+        levels=_Levels(
+            component_diagonal=component_diagonal,
+            extend=extend,
+            big=big,
+            forward=forward,
+            backward=backward,
+            forward_maps=forward_maps,
+            backward_maps=backward_maps,
+            panel_inverse=panel_inverse,
+            panel_inverse_tiles=panel_inverse_tiles,
+            panel_scratch=panel_scratch,
+        ),
+        serial=None,
     )
+
+
+def _serial_plan(
+    matrix: odt.BsrMatrix[wp.float64],
+    s: _Structure,
+    labels: wp.array[wp.int32],
+    component_rows: wp.array[wp.int32],
+    components: tuple[wp.array[wp.int32], ...],
+    granularity: int,
+    expanding: _Plan | None,
+    *,
+    probe: bool,
+) -> _Plan | int:
+    """
+    Plan a structure on the CPU device, which factors and solves front by front in one thread.
+
+    It needs no level schedule and none of the solve maps ``_analyse`` builds for CUDA, whose
+    arguments these are: ``components`` is the rows' sorted labels, run starts and their scan.
+    """
+    device = matrix.device
+    n = int(matrix.nrow)
+    n_sn, n_entries, n_components = s.n_sn, s.n_entries, s.n_components
+    front_size, parent, order, child_first, child_next = _carve(
+        wp.int32, [n_sn] * 5, device, zeroed=False
+    )
+    front_offset, complement_offset, block_offset = _carve(
+        wp.int64, [n_sn] * 3, device, zeroed=False
+    )
+    totals = _launch.empty(kernel_cholesky.SERIAL_TOTALS, dtype=wp.int64, device=device)
+    _launch.launch(
+        kernel_cholesky.serial_fronts,
+        dim=1,
+        inputs=[s.ncol, s.nrow, s.parent, s.row_ends, matrix.offsets, matrix.columns,
+                matrix.values, wp.int32(min(n, _SIGN_PROBE_ROWS)),
+                _launch.empty(n_sn, dtype=wp.int32, device=device)],
+        outputs=[front_size, parent, order, child_first, child_next, front_offset,
+                 complement_offset, block_offset, totals],
+        device=device,
+    )  # fmt: skip
+    # Read back, the analysis' last sync: what sizes the rest.
+    front_entries, block_entries, n_rows, leading_negative = (
+        int(value) for value in read_array(totals)
+    )
+    chunk_bound = n_components + n // kernel_cholesky.NULL_SPACE_CHUNK
+    # The memory the plan holds once built, before it allocates it: the labels, orders and
+    # columns; the supernodes' tables above with each one's first row; the row structure (sized by
+    # the structure pairs) and the parents' local rows; the operator's lower entries, and their
+    # order by front; the components' tables and their chunks' offsets.
+    nbytes = (
+        _row_nbytes(n, n_sn, expanded=expanding is not None)
+        + (6 * 4 + 3 * 8) * n_sn
+        + 4 * s.rows.size
+        + 4 * (n_rows + 1)
+        + (4 * 4 + 8) * n_entries
+        + 4 * (n_sn + 1)
+        + 2 * 4 * n_components
+        + 2 * 4 * (n_components + 1)
+    )
+    # The first factorization's peak: what it holds plus the larger of the transient fronts and a
+    # one-column solve's scratch. It also bounds every ``int32`` count, as in ``_analyse``.
+    solve_one = _solve_nbytes(1, n, max(n_rows, 1), chunk_bound, n_components)
+    needed = nbytes + _numeric_nbytes(n, block_entries) + max(8 * front_entries, solve_one)
+    if probe:
+        return needed
+    _refuse_over_budget(needed)
+    rows = _launch.view(s.rows, 0, n_rows + 1)
+    entry_target = _launch.empty(n_entries, dtype=wp.int64, device=device)
+    (entry_source, entry_row, entry_col, entry_order, entry_offsets, parent_local,
+     component_label, component_offsets, component_last, chunk_offsets) = _carve(
+        wp.int32,
+        [*[n_entries] * 4, n_sn + 1, n_rows + 1, n_components, n_components + 1, n_components,
+         n_components + 1],
+        device,
+    )  # fmt: skip
+    # The entries' targets are relative to their front, which moves with the stack; so are the
+    # pinned diagonals, which the factorization finds itself.
+    no_offset, component_diagonal = _carve(wp.int64, [n_sn, n_components], device)
+    _launch.launch(
+        kernel_cholesky.write_lower_entries,
+        dim=n,
+        inputs=[matrix.offsets, matrix.columns, s.pos, s.owner, s.c0, s.ncol, front_size,
+                no_offset, s.row_offsets, rows, s.entry_ends,
+                wp.int32(1 if expanding is None else 0),
+                *(components if expanding is None else (None,) * 3), component_rows],
+        outputs=[entry_source, entry_target, entry_row, entry_col,
+                 component_label, component_offsets, component_last],
+        device=device,
+    )  # fmt: skip
+    _launch.launch(
+        kernel_cholesky.serial_front_maps,
+        dim=1,
+        inputs=[rows, s.row_node, parent, s.c0, s.ncol, front_size, s.row_offsets, s.owner,
+                entry_col, wp.int32(n_rows)],
+        outputs=[parent_local, entry_order, entry_offsets],
+        device=device,
+    )  # fmt: skip
+    if expanding is not None:
+        _launch_expanded_components(
+            expanding, matrix.offsets, component_label, component_offsets, component_last
+        )
+    _launch.launch(
+        kernel_cholesky.component_chunks_and_diagonals,
+        dim=n_components,
+        inputs=[component_offsets, component_last, s.owner, no_offset, s.c0, front_size],
+        outputs=[chunk_offsets, component_diagonal],
+        device=device,
+    )
+    _launch.array_scan(chunk_offsets, chunk_offsets, inclusive=True)
+    return _Plan(
+        n=n,
+        device=device,
+        granularity=granularity,
+        n_levels=s.n_levels,
+        leading_negative=leading_negative != 0,
+        front_entries=front_entries,
+        block_entries=block_entries,
+        n_stored=s.n_stored,
+        n_pairs=max(n_rows, 1),
+        chunk_bound=chunk_bound,
+        n_components=n_components,
+        nbytes=nbytes,
+        labels=labels,
+        component_rows=component_rows,
+        component_label=component_label,
+        component_offsets=component_offsets,
+        component_last=component_last,
+        chunk_offsets=chunk_offsets,
+        perm=s.perm,
+        owner=s.owner,
+        ncol=s.ncol,
+        c0=s.c0,
+        front_size=front_size,
+        parent=parent,
+        front_offset=front_offset,
+        block_offset=block_offset,
+        rows=rows,
+        row_offsets=s.row_offsets,
+        parent_local=parent_local,
+        entry_source=entry_source,
+        entry_target=entry_target,
+        entry_row=entry_row,
+        entry_col=entry_col,
+        levels=None,
+        serial=_Serial(
+            order=order,
+            child_first=child_first,
+            child_next=child_next,
+            complement_offset=complement_offset,
+            entry_order=entry_order,
+            entry_offsets=entry_offsets,
+        ),
+    )
+
+
+def _row_nbytes(n: int, n_sn: int, *, expanded: bool) -> int:
+    """
+    Device memory of a plan's per-row tables and its supernodes' columns, in bytes.
+
+    Labels; the components' rows and the elimination order (both of sort width); owners, columns
+    and first columns. An expanded plan (``_expanded_structure``) sorts none of them, and sizes
+    columns and first columns by its supernodes.
+    """
+    return 4 * n * 4 + 2 * 4 * n_sn if expanded else 4 * n + 8 * n + 8 * n + 3 * 4 * n
+
+
+def _refuse_over_budget(needed: int) -> None:
+    """Raise when a first factorization's peak of ``needed`` bytes is past the budget."""
+    if needed > CHOLESKY_MEMORY_BUDGET:
+        raise ValueError(
+            f"sparse_cholesky: the factorization needs {needed} bytes, above "
+            f"CHOLESKY_MEMORY_BUDGET ({CHOLESKY_MEMORY_BUDGET})"
+        )
+
+
+def _launch_expanded_components(
+    expanding: _Plan,
+    offsets: wp.array[wp.int32],
+    component_label: wp.array[wp.int32],
+    component_offsets: wp.array[wp.int32],
+    component_last: wp.array[wp.int32],
+) -> None:
+    """Write an expanded plan's component tables from ``expanding``'s scalar ones."""
+    _launch.launch(
+        kernel_cholesky.expanded_component_tables,
+        dim=expanding.n_components,
+        inputs=[offsets, expanding.component_label, expanding.component_offsets,
+                expanding.component_rows, expanding.component_last],
+        outputs=[component_label, component_offsets, component_last],
+        device=expanding.device,
+    )  # fmt: skip
 
 
 def _solve_group(chunks: int) -> int:
@@ -1404,7 +1602,6 @@ def _empty_plan(device: wp.DeviceLike, granularity: int, labels: wp.array[wp.int
     component_offsets = _launch.zeros(1, dtype=wp.int32, device=device)
     chunk_offsets = _launch.zeros(1, dtype=wp.int32, device=device)
     component_last = nothing
-    component_diagonal = empty(wp.int64)
     nbytes = sum(
         held.capacity
         for held in (rows, parent_local, forward_maps[1], panel_inverse, panel_scratch,
@@ -1428,7 +1625,6 @@ def _empty_plan(device: wp.DeviceLike, granularity: int, labels: wp.array[wp.int
         component_label=component_label,
         component_offsets=component_offsets,
         component_last=component_last,
-        component_diagonal=component_diagonal,
         chunk_offsets=chunk_offsets,
         perm=perm,
         owner=owner,
@@ -1445,16 +1641,19 @@ def _empty_plan(device: wp.DeviceLike, granularity: int, labels: wp.array[wp.int
         entry_target=entry_target,
         entry_row=entry_row,
         entry_col=entry_col,
-        extend=[],
-        big=[],
+        levels=_Levels(
+            component_diagonal=empty(wp.int64),
+            extend=[],
+            big=[],
+            forward=[],
+            backward=[],
+            forward_maps=forward_maps,
+            backward_maps=backward_maps,
+            panel_inverse=panel_inverse,
+            panel_inverse_tiles=panel_inverse_tiles,
+            panel_scratch=panel_scratch,
+        ),
         serial=None,
-        forward=[],
-        backward=[],
-        forward_maps=forward_maps,
-        backward_maps=backward_maps,
-        panel_inverse=panel_inverse,
-        panel_inverse_tiles=panel_inverse_tiles,
-        panel_scratch=panel_scratch,
     )
 
 
@@ -1508,26 +1707,27 @@ def _factor(
     device = plan.device
     n = plan.n
     if plan.serial is not None:
-        # The CPU device runs the whole sequence below, memsets included, as one launch.
+        # The CPU device: the whole sequence below in one thread, a front after another.
         if fronts is None:
             fronts = _launch.empty(plan.front_entries, dtype=wp.float64, device=device)
-        level_nodes, schedule, members = plan.serial
-        _launch.launch_tiled(
+        serial = plan.serial
+        _launch.launch(
             kernel_cholesky.factor_serial,
-            dim=[1],
+            dim=1,
             inputs=[matrix.offsets, matrix.columns, matrix.values, plan.labels,
-                    wp.float64(_SINGULAR_ROW_SUM), plan.owner, plan.c0, plan.component_label,
-                    plan.component_last, plan.perm, plan.component_diagonal,
-                    plan.entry_source, plan.entry_target, plan.entry_row, plan.entry_col,
-                    wp.float64(sign), level_nodes, schedule, wp.int32(plan.n_levels), members,
-                    plan.parent, plan.front_offset, plan.ncol, plan.front_size,
+                    wp.float64(_SINGULAR_ROW_SUM), plan.component_label, plan.component_last,
+                    plan.perm, plan.entry_source, plan.entry_target, plan.entry_row,
+                    plan.entry_col, serial.entry_order, serial.entry_offsets, wp.float64(sign),
+                    serial.order, serial.child_first, serial.child_next, plan.front_offset,
+                    serial.complement_offset, plan.c0, plan.ncol, plan.front_size,
                     plan.block_offset, plan.row_offsets, plan.parent_local],
             outputs=[numeric.singular, numeric.pinned, numeric.dropped, fronts,
                      numeric.blocks, numeric.status],
-            block_dim=1,
             device=device,
         )  # fmt: skip
         return
+    levels = plan.levels
+    assert levels is not None
     _launch.zero_(numeric.status)
     _launch.fill_(numeric.singular, 1)
     _launch.zero_(numeric.blocks)
@@ -1536,8 +1736,8 @@ def _factor(
         dim=n,
         inputs=[matrix.offsets, matrix.columns, matrix.values, plan.labels,
                 wp.float64(_SINGULAR_ROW_SUM), plan.block_offset, plan.front_size, plan.owner,
-                plan.c0, numeric.blocks],
-        outputs=[numeric.singular, numeric.pinned, numeric.dropped],
+                plan.c0],
+        outputs=[numeric.blocks, numeric.singular, numeric.pinned, numeric.dropped],
         device=device,
     )  # fmt: skip
     if fronts is None:
@@ -1548,7 +1748,7 @@ def _factor(
         kernel_cholesky.pin_singular_components,
         dim=plan.n_components,
         inputs=[plan.component_label, plan.component_last, plan.perm, numeric.singular,
-                plan.component_diagonal],
+                levels.component_diagonal],
         outputs=[numeric.pinned, numeric.dropped, fronts, numeric.status],
         device=device,
     )  # fmt: skip
@@ -1561,71 +1761,47 @@ def _factor(
         device=device,
     )  # fmt: skip
     tables = [plan.front_offset, plan.ncol, plan.front_size]
-    cuda = wp.get_device(device).is_cuda
     panel = kernel_cholesky.PANEL
     for h in range(plan.n_levels):
-        big = plan.big[h]
-        if big is not None and not cuda:
-            # Every panel of the level in one launch, a front a one-lane block walking its
-            # panels' steps in turn: the CPU device runs a launch's threads one after another,
-            # so the three launches a panel buy it nothing.
-            nodes, work, rows_below, _ = big
+        nodes, work, rows_below, max_ncol = levels.big[h]
+        load_mathdx_kernel(kernel_cholesky.factor_panel_tiled, device, _PANEL_FACTOR_LANES)
+        for p, (entries, tiles) in enumerate(work):
+            row_dim = (nodes.size, rows_below + min((p + 1) * panel, max_ncol))
+            # The diagonal block as a tile, and the rows by its inverse. Three launches a
+            # panel: the factor is device-bound, and every fusion measured (the next block
+            # factored inside the update or rows launch, or per row group) slowed it. The
+            # tile factor's latency is least at 64 lanes.
             _launch.launch_tiled(
-                kernel_cholesky.factor_level_panels,
+                kernel_cholesky.factor_panel_tiled,
                 dim=[nodes.size],
+                inputs=[nodes, *tables, wp.int32(p), fronts, numeric.status, levels.panel_scratch],
+                outputs=[levels.panel_inverse_tiles],
+                block_dim=_PANEL_FACTOR_LANES,
+                device=device,
+            )
+            _launch.launch_tiled(
+                kernel_cholesky.panel_rows_inverse,
+                dim=[nodes.size, -(-row_dim[1] // panel)],
                 inputs=[nodes, plan.front_offset, plan.ncol, plan.front_size,
-                        plan.block_offset, wp.int32(len(work)), wp.int32(rows_below)],
-                outputs=[fronts, numeric.blocks, numeric.status],
-                block_dim=1,
+                        plan.block_offset, wp.int32(p), wp.int32(rows_below),
+                        levels.panel_inverse, fronts, numeric.blocks],
+                block_dim=panel * panel,
                 device=device,
             )  # fmt: skip
-        elif big is not None:
-            nodes, work, rows_below, max_ncol = big
-            load_mathdx_kernel(kernel_cholesky.factor_panel_tiled, device, _PANEL_FACTOR_LANES)
-            for p, (entries, tiles) in enumerate(work):
-                row_dim = (nodes.size, rows_below + min((p + 1) * panel, max_ncol))
-                # The diagonal block as a tile, and the rows by its inverse. Three launches a
-                # panel: the factor is device-bound, and every fusion measured (the next block
-                # factored inside the update or rows launch, or per row group) slowed it. The
-                # tile factor's latency is least at 64 lanes.
-                _launch.launch_tiled(
-                    kernel_cholesky.factor_panel_tiled,
-                    dim=[nodes.size],
-                    inputs=[
-                        nodes,
-                        *tables,
-                        wp.int32(p),
-                        fronts,
-                        numeric.status,
-                        plan.panel_scratch,
-                    ],
-                    outputs=[plan.panel_inverse_tiles],
-                    block_dim=_PANEL_FACTOR_LANES,
-                    device=device,
-                )
-                _launch.launch_tiled(
-                    kernel_cholesky.panel_rows_inverse,
-                    dim=[nodes.size, -(-row_dim[1] // panel)],
-                    inputs=[nodes, plan.front_offset, plan.ncol, plan.front_size,
-                            plan.block_offset, wp.int32(p), wp.int32(rows_below),
-                            plan.panel_inverse, fronts, numeric.blocks],
-                    block_dim=panel * panel,
-                    device=device,
-                )  # fmt: skip
-                tiled = (
-                    tiles >= kernel_cholesky.UPDATE_TILES_MIN_FRONT
-                    and nodes.size * tiles >= kernel_cholesky.UPDATE_TILES_MIN_THREADS
-                )
-                _launch.launch(
-                    kernel_cholesky.update_panel_tiles
-                    if tiled
-                    else kernel_cholesky.update_panel_entries,
-                    dim=(nodes.size, tiles if tiled else entries),
-                    inputs=[nodes, *tables, plan.block_offset, wp.int32(p), fronts, numeric.blocks],
-                    device=device,
-                    block_dim=kernel_cholesky.UPDATE_TILES_BLOCK_DIM if tiled else 256,
-                )
-        for children, width in plan.extend[h]:
+            tiled = (
+                tiles >= kernel_cholesky.UPDATE_TILES_MIN_FRONT
+                and nodes.size * tiles >= kernel_cholesky.UPDATE_TILES_MIN_THREADS
+            )
+            _launch.launch(
+                kernel_cholesky.update_panel_tiles
+                if tiled
+                else kernel_cholesky.update_panel_entries,
+                dim=(nodes.size, tiles if tiled else entries),
+                inputs=[nodes, *tables, plan.block_offset, wp.int32(p), fronts, numeric.blocks],
+                device=device,
+                block_dim=kernel_cholesky.UPDATE_TILES_BLOCK_DIM if tiled else 256,
+            )
+        for children, width in levels.extend[h]:
             _launch.launch(
                 kernel_cholesky.extend_add,
                 dim=(children.size, width),
@@ -1893,25 +2069,26 @@ def _triangular_solve(
     device = plan.device
     n = wp.int32(plan.n)
     npairs = wp.int32(plan.n_pairs)
-    c_target, contribution_offsets, contribution_pairs, (r_count, r_target, r_node) = (
-        plan.forward_maps
-    )
-    c_first, c_count, c_node = plan.backward_maps
     nodes = (plan.ncol, plan.front_size, plan.c0, plan.block_offset, plan.row_offsets)
     if plan.serial is not None:
-        # The CPU device: every level of both sweeps in one launch, in the launches' order.
+        # The CPU device: both sweeps in one launch, a front at a time.
         _launch.launch(
-            kernel_cholesky.solve_levels_serial,
+            kernel_cholesky.solve_fronts_serial,
             dim=1,
-            inputs=[plan.serial[1], wp.int32(plan.n_levels), wp.int32(n_columns), rhs,
-                    plan.perm, numeric.pinned, c_target, contribution_offsets,
-                    contribution_pairs, r_count, r_target, r_node, c_first, c_count, c_node,
-                    *nodes, plan.rows, numeric.blocks, n, npairs, solution,
-                    work.gathered, work.forward, work.pair_values, work.correction],
+            inputs=[wp.int32(n_columns), rhs, plan.perm, numeric.pinned, *nodes, plan.rows,
+                    numeric.blocks, n, npairs, solution, work.gathered, work.forward,
+                    work.pair_values],
+            outputs=[work.correction],
             device=device,
         )  # fmt: skip
         return
-    for row_start, n_rows, block_row_start, n_block_rows, lanes in plan.forward:
+    levels = plan.levels
+    assert levels is not None
+    c_target, contribution_offsets, contribution_pairs, (r_count, r_target, r_node) = (
+        levels.forward_maps
+    )
+    c_first, c_count, c_node = levels.backward_maps
+    for row_start, n_rows, block_row_start, n_block_rows, lanes in levels.forward:
         _launch.launch(
             kernel_cholesky.forward_gather,
             dim=(n_rows, n_columns),
@@ -1931,7 +2108,7 @@ def _triangular_solve(
             device=device,
             block_dim=128,
         )  # fmt: skip
-    for row_start, n_rows, lanes in reversed(plan.backward):
+    for row_start, n_rows, lanes in reversed(levels.backward):
         padded = _whole_warps(n_rows * lanes)
         _launch.launch(
             kernel_cholesky.backward_columns,

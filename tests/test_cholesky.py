@@ -192,6 +192,31 @@ def test_sparse_cholesky_solves_unrefined(
     assert np.allclose(solution.numpy(), expected_np, rtol=1e-9, atol=1e-11)
 
 
+@pytest.mark.parametrize("n", [1, 7, 8, 9, 17, 63, 65, 71, 130])
+def test_sparse_cholesky_of_a_dense_operator(
+    device: str, monkeypatch: pytest.MonkeyPatch, n: int
+) -> None:
+    """
+    Class A against ``numpy.linalg.solve``: fronts of every width about the dense factor's blocks.
+
+    A full matrix is one clique, under the merged top's rows one front of ``n`` columns, which ends
+    on either side of a panel (16 columns; on the CPU device 8 and 64, updated by strips of 8 or 16
+    columns and 6 rows). Unrefined, so a wrong entry of the factor shows.
+    """
+    monkeypatch.setattr(od.cholesky, "CHOLESKY_TOP_ROWS_CPU", od.cholesky.CHOLESKY_TOP_ROWS)
+    rng = np.random.default_rng(n)
+    square_np = rng.standard_normal((n, n))
+    dense_np = square_np @ square_np.T + n * np.identity(n)
+    rhs_np = rng.standard_normal(n)
+    solution = wp.zeros(n, dtype=wp.float64, device=device)
+    system = scipy_to_bsr(sp.csr_matrix(dense_np), device)
+    plan = od.cholesky._plan_cholesky(system)  # pyright: ignore[reportPrivateUsage]
+    assert plan.ncol.numpy().tolist() == [n]
+    factor = od.cholesky.sparse_cholesky(system)
+    factor.solve(wp.array(rhs_np, dtype=wp.float64, device=device), solution, refine=False)
+    assert np.allclose(solution.numpy(), np.linalg.solve(dense_np, rhs_np), rtol=1e-10, atol=1e-13)
+
+
 def test_sparse_cholesky_is_reproducible(
     device: str, saddle_graded: tuple[tm.Trimesh, wp.Mesh]
 ) -> None:

@@ -6,12 +6,12 @@ nested-dissection tree, stored row-major in one arena and factored level by leve
 ``scatter_entries`` writes the operator's lower entries into their fronts, ``factor_panel_tiled``,
 ``panel_rows_inverse`` and ``update_panel_entries`` or ``update_panel_tiles`` (three launches per
 ``PANEL`` columns, every front of the level at once, the rows and the update spread over the
-device; on the CPU device ``factor_level_panels``, one launch a level) factor each front's own
-columns, and ``extend_add`` folds the Schur complement left in the front's trailing block into its
-parent. Alongside the factor
-each front writes its **solve block** ``[L11^-1; -L21 L11^-1]`` (column-major, leading dimension
-the front's size), so the triangular solves are matrix-vector products rather than substitutions:
-the *partitioned inverse* of Alvarado, Pothen and Schreiber (1993).
+device) factor each front's own columns, and ``extend_add`` folds the Schur complement left in the
+front's trailing block into its parent. The CPU device takes the fronts one after another instead,
+on a stack (``factor_serial``), each factored natively and in vectors. Alongside the factor each
+front writes its **solve block** ``[L11^-1; -L21 L11^-1]`` (column-major, leading dimension the
+front's size), so the triangular solves are matrix-vector products rather than substitutions: the
+*partitioned inverse* of Alvarado, Pothen and Schreiber (1993).
 
 **Triangular solves.** Level by level as well: ``forward_gather`` forms a supernode's right-hand
 side from the original one and every descendant's contribution, then ``forward_rows`` multiplies
@@ -19,7 +19,7 @@ each row of a solve block by the gathered entries, a group of lanes a row: each 
 of the row at a time, the group summing its lanes by a fixed shuffle tree.
 ``backward_columns`` runs the transposed product from the root down the same way. Every sum has a
 fixed order (no float atomics), so a solve is bit-reproducible on each device. On the CPU device
-one thread runs every level of both sweeps (``solve_levels_serial``), a row's chunks in order.
+one thread runs both sweeps a front at a time (``solve_fronts_serial``), natively and in vectors.
 The group replaced a launch of ``CHUNK`` products a thread, each into its own slot, and a launch
 summing each row's slots, a level (2026-12-01, CUDA, replayed one-column solves: 0.66-0.82x on
 2.5 k-330 k rows).
@@ -66,7 +66,6 @@ CHUNK = wp.int32(8)
 SOLVE_GROUP_LANES = 32
 # Columns factored per panel launch pair in the multi-block path.
 PANEL = 16
-panel_vector = wp.types.vector(length=PANEL, dtype=wp.float64)
 
 # Declined (2026-11-15): a dense factorization for small CUDA operators (up to 1 536 rows) behind
 # ``sparse_cholesky`` -- 16-wide ``float64`` tiles, a launch a panel, both substitutions in one
@@ -98,19 +97,11 @@ def mark_component_row(
     values: wp.array[wp.float64],
     labels: wp.array[wp.int32],
     tolerance: wp.float64,
-    block_offset: wp.array[wp.int64],
-    front_size: wp.array[wp.int32],
-    owner: wp.array[wp.int32],
-    c0: wp.array[wp.int32],
-    blocks: wp.array[wp.float64],
     out_singular: wp.array[wp.int32],
     out_pinned: wp.array[wp.int32],
     out_dropped: wp.array[wp.int32],
 ) -> None:
-    # Row ``i`` of ``mark_components_and_seed_blocks``.
-    k = owner[i]
-    local = wp.int64(i - c0[k])
-    blocks[block_offset[k] + local * wp.int64(front_size[k]) + local] = wp.float64(1.0)
+    # Row ``i``'s flags (``mark_components_and_seed_blocks``, ``factor_serial``).
     out_pinned[i] = 0
     out_dropped[i] = 0
     total = wp.float64(0.0)
@@ -134,7 +125,7 @@ def mark_components_and_seed_blocks(
     front_size: wp.array[wp.int32],
     owner: wp.array[wp.int32],
     c0: wp.array[wp.int32],
-    blocks: wp.array[wp.float64],
+    out_blocks: wp.array[wp.float64],
     out_singular: wp.array[wp.int32],
     out_pinned: wp.array[wp.int32],
     out_dropped: wp.array[wp.int32],
@@ -145,9 +136,12 @@ def mark_components_and_seed_blocks(
     # also clears its two pin flags, which ``pin_singular_components`` then sets.
     #
     # Every solve block starts as ``[I; 0]``: thread ``i`` also sets the diagonal of elimination
-    # position ``i`` in the zeroed ``blocks`` arena.
-    mark_component_row(wp.int32(wp.tid()), offsets, columns, values, labels, tolerance,
-                       block_offset, front_size, owner, c0, blocks, out_singular, out_pinned,
+    # position ``i`` in the zeroed ``out_blocks`` arena.
+    i = wp.int32(wp.tid())
+    k = owner[i]
+    local = wp.int64(i - c0[k])
+    out_blocks[block_offset[k] + local * wp.int64(front_size[k]) + local] = wp.float64(1.0)
+    mark_component_row(i, offsets, columns, values, labels, tolerance, out_singular, out_pinned,
                        out_dropped)  # fmt: skip
 
 
@@ -188,20 +182,19 @@ def pin_component(
     component_last: wp.array[wp.int32],
     perm: wp.array[wp.int32],
     singular: wp.array[wp.int32],
-    component_diagonal: wp.array[wp.int64],
     out_pinned: wp.array[wp.int32],
     out_dropped: wp.array[wp.int32],
-    out_fronts: wp.array[wp.float64],
     out_status: wp.array[wp.int32],
-) -> None:
-    # Component ``c``'s thread of ``pin_singular_components``.
+) -> wp.int32:
+    # Component ``c``'s pin flags (``pin_singular_components``, ``factor_serial``): whether it is
+    # singular.
     pin = singular[component_label[c]]
     out_pinned[component_last[c]] = pin
     out_dropped[perm[component_last[c]]] = pin
     if pin != 0:
-        out_fronts[component_diagonal[c]] = wp.float64(1.0)
         # Some component is singular: the solves project its null space (``status[1]``).
         out_status[1] = 1
+    return pin
 
 
 @wp.kernel
@@ -222,8 +215,10 @@ def pin_singular_components(
     # is the identity's even where the operator stores none (an unreferenced vertex's empty row),
     # so it is set here in the zeroed fronts; ``scatter_entries``, which runs after, writes the
     # same one wherever the operator does store it.
-    pin_component(wp.int32(wp.tid()), component_label, component_last, perm, singular,
-                  component_diagonal, out_pinned, out_dropped, out_fronts, out_status)  # fmt: skip
+    c = wp.int32(wp.tid())
+    if pin_component(c, component_label, component_last, perm, singular, out_pinned, out_dropped,
+                     out_status) != 0:  # fmt: skip
+        out_fronts[component_diagonal[c]] = wp.float64(1.0)
 
 
 # --------------------------------------------------------------------------------------
@@ -232,24 +227,22 @@ def pin_singular_components(
 
 
 @wp.func
-def scatter_entry(
+def front_entry_value(
     e: wp.int32,
     values: wp.array[wp.float64],
     entry_source: wp.array[wp.int32],
-    entry_target: wp.array[wp.int64],
     entry_row: wp.array[wp.int32],
     entry_column: wp.array[wp.int32],
     pinned: wp.array[wp.int32],
     sign: wp.float64,
-    out_fronts: wp.array[wp.float64],
-) -> None:
-    # Entry ``e``'s thread of ``scatter_entries``.
+) -> wp.float64:
+    # Entry ``e``'s value in its front (``scatter_entries``, ``factor_serial``).
     r = entry_row[e]
     c = entry_column[e]
     value = sign * values[entry_source[e]]
     if pinned[r] != 0 or pinned[c] != 0:
         value = wp.where(r == c, wp.float64(1.0), wp.float64(0.0))
-    out_fronts[entry_target[e]] = value
+    return value
 
 
 @wp.kernel
@@ -265,37 +258,15 @@ def scatter_entries(
 ) -> None:
     # One stored lower entry into its front, times ``sign`` (``-1`` factors a negative
     # semi-definite operator's negation). A pinned row or column becomes the identity's.
-    scatter_entry(wp.int32(wp.tid()), values, entry_source, entry_target, entry_row,
-                  entry_column, pinned, sign, out_fronts)  # fmt: skip
+    e = wp.int32(wp.tid())
+    out_fronts[entry_target[e]] = front_entry_value(
+        e, values, entry_source, entry_row, entry_column, pinned, sign
+    )
 
 
 @wp.func
 def front_index(base: wp.int64, size: wp.int64, row: wp.int32, column: wp.int32) -> wp.int64:
     return base + wp.int64(row) * size + wp.int64(column)
-
-
-@wp.func
-def extend_add_entry(
-    k: wp.int32,
-    a: wp.int32,
-    b: wp.int32,
-    parent: wp.array[wp.int32],
-    front_offset: wp.array[wp.int64],
-    ncol: wp.array[wp.int32],
-    front_size: wp.array[wp.int32],
-    row_offsets: wp.array[wp.int32],
-    parent_local: wp.array[wp.int32],
-    fronts: wp.array[wp.float64],
-) -> None:
-    # Entry ``(a, b)``, ``b <= a``, of child ``k``'s lower Schur complement into its parent's
-    # front (``extend_add``, ``factor_serial``).
-    p = parent[k]
-    size = wp.int64(front_size[k])
-    psize = wp.int64(front_size[p])
-    rows = row_offsets[k]
-    source = front_index(front_offset[k], size, ncol[k] + a, ncol[k] + b)
-    target = front_index(front_offset[p], psize, parent_local[rows + a], parent_local[rows + b])
-    fronts[target] = fronts[target] + fronts[source]
 
 
 @wp.kernel
@@ -311,61 +282,19 @@ def extend_add(
 ) -> None:
     # A child's lower Schur complement (its front's trailing block) into its parent's front, a
     # thread an entry of its lower triangle. The launch holds at most one child per parent, so no
-    # two threads add into one entry.
+    # two threads add into one entry. ``factor_serial`` takes ``extend_add_native``.
     c, t = wp.tid()
     k = children[c]
     a, b = lower_triangle_pair(t)
     if a >= front_size[k] - ncol[k]:
         return
-    extend_add_entry(k, a, b, parent, front_offset, ncol, front_size, row_offsets, parent_local,
-                     fronts)  # fmt: skip
-
-
-@wp.func
-def factor_columns(
-    base: wp.int64,
-    size: wp.int32,
-    rows: wp.int32,
-    first: wp.int32,
-    last: wp.int32,
-    lane: wp.int32,
-    width: wp.int32,
-    fronts: wp.array[wp.float64],
-    status: wp.array[wp.int32],
-) -> None:
-    # Right-looking Cholesky of columns ``[first, last)`` of a row-major front of ``size``,
-    # through its first ``rows`` rows, updating only the columns of that panel; a pivot that is
-    # not positive flags ``status`` and is replaced by one.
-    m64 = wp.int64(size)
-    for j in range(first, last):
-        pivot = fronts[front_index(base, m64, j, j)]
-        if not (pivot > wp.float64(0.0)):
-            if lane == 0:
-                status[0] = 1
-            pivot = wp.float64(1.0)
-        diagonal = wp.sqrt(pivot)
-        inverse = wp.float64(1.0) / diagonal
-        i = j + 1 + lane
-        while i < rows:
-            fronts[front_index(base, m64, i, j)] = fronts[front_index(base, m64, i, j)] * inverse
-            i += width
-        block_barrier()
-        if lane == 0:
-            fronts[front_index(base, m64, j, j)] = diagonal
-        span = last - j - 1
-        t = lane
-        while t < (rows - j - 1) * span:
-            row = j + 1 + t // span
-            column = j + 1 + t % span
-            if column <= row:
-                target = front_index(base, m64, row, column)
-                fronts[target] = (
-                    fronts[target]
-                    - fronts[front_index(base, m64, row, j)]
-                    * fronts[front_index(base, m64, column, j)]
-                )
-            t += width
-        block_barrier()
+    p = parent[k]
+    rows = row_offsets[k]
+    source = front_index(front_offset[k], wp.int64(front_size[k]), ncol[k] + a, ncol[k] + b)
+    target = front_index(
+        front_offset[p], wp.int64(front_size[p]), parent_local[rows + a], parent_local[rows + b]
+    )
+    fronts[target] = fronts[target] + fronts[source]
 
 
 @wp.func
@@ -374,34 +303,6 @@ def panel_span(ncol: wp.int32, panel: wp.int32) -> tuple[wp.int32, wp.int32]:
     # front's ``ncol`` columns are exhausted, which a level's narrower fronts reach first.
     first = panel * PANEL
     return first, wp.min(first + PANEL, ncol)
-
-
-@wp.func
-def substitute_panel(
-    base: wp.int64,
-    m64: wp.int64,
-    first: wp.int32,
-    last: wp.int32,
-    start: wp.int32,
-    fronts: wp.array[wp.float64],
-    target: wp.array[wp.float64],
-    target_base: wp.int64,
-) -> None:
-    # Forward substitution of ``target[target_base + j]``, ``j`` in ``[first, last)``, against the
-    # factored panel's own lower triangle, in place, the solved entries held in registers. Entries
-    # below ``start`` are left alone and enter the later rows as zero: a solve-block column ``c``
-    # of ``L11^-1`` is zero above its diagonal. ``factor_front_panels`` calls it for a row of the
-    # front below the panel (``target`` the front itself) and for a column of the solve block.
-    values = panel_vector()
-    for q1 in range(PANEL):
-        j = first + wp.int32(q1)
-        if j < last and j >= start:
-            total = target[target_base + wp.int64(j)]
-            for q2 in range(PANEL):
-                if wp.int32(q2) < wp.int32(q1):
-                    total -= values[q2] * fronts[front_index(base, m64, j, first + wp.int32(q2))]
-            values[q1] = total / fronts[front_index(base, m64, j, j)]
-            target[target_base + wp.int64(j)] = values[q1]
 
 
 # In a module of its own: its tile solves link MathDx objects from Warp's link-time cache, which
@@ -736,80 +637,255 @@ def update_panel_tiles(
                     blocks[target] = blocks[target] - total[i, j]
 
 
-@wp.func
-def factor_front_panels(
-    k: wp.int32,
-    n_panels: wp.int32,
-    rows_below: wp.int32,
-    lane: wp.int32,
-    front_offset: wp.array[wp.int64],
-    ncol: wp.array[wp.int32],
-    front_size: wp.array[wp.int32],
-    block_offset: wp.array[wp.int64],
-    out_fronts: wp.array[wp.float64],
-    out_blocks: wp.array[wp.float64],
-    out_status: wp.array[wp.int32],
-) -> None:
-    # Front ``k``'s every panel, in turn (``factor_level_panels``' block, ``factor_serial``).
-    size = front_size[k]
-    base = front_offset[k]
-    block = block_offset[k]
-    m64 = wp.int64(size)
-    for p in range(n_panels):
-        panel = wp.int32(p)
-        first, last = panel_span(ncol[k], panel)
-        if last > first:
-            factor_columns(base, size, last, first, last, lane, wp.block_dim(), out_fronts,
-                           out_status)  # fmt: skip
-            # The panel's rows: a row below its diagonal block (``L[i, panel] = A[i, panel]
-            # L_pp^-T``, forward substitution against the factored block) and, past
-            # ``rows_below``, a solve-block column (the panel rows' own triangle). No entry reads
-            # another's.
-            for t in range(rows_below + last):
-                if t >= rows_below:
-                    c = t - rows_below
-                    substitute_panel(base, m64, first, last, c, out_fronts, out_blocks,
-                                     block + wp.int64(c) * m64)  # fmt: skip
-                elif last + t < size:
-                    substitute_panel(base, m64, first, last, first, out_fronts, out_fronts,
-                                     front_index(base, m64, last + t, 0))  # fmt: skip
-            for row in range(last, size):
-                for column in range(last, row + 1):
-                    target = front_index(base, m64, row, column)
-                    out_fronts[target] = out_fronts[target] - panel_front_product(
-                        base, m64, first, last, row, column, out_fronts
-                    )
-            for column in range(last):
-                for row in range(last, size):
-                    target = block + wp.int64(column) * m64 + wp.int64(row)
-                    out_blocks[target] = out_blocks[target] - panel_block_product(
-                        base, m64, block, first, last, row, column, out_fronts, out_blocks
-                    )
+# A front and its solve block on the CPU device before anything is added: the front zero through the
+# 16 entries past its diagonal ``_FACTOR_FRONT``'s strips reach (the rest of its upper triangle is
+# never read), the block ``[I; 0]``.
+_CLEAR_FRONT = """
+#if !defined(__CUDA_ARCH__)
+const int64_t m = size, n = ncol;
+double* F = fronts.data + base;
+double* B = blocks.data + block;
+for (int64_t i = 0; i < m; ++i)
+    memset(F + i * m, 0, sizeof(double) * (i + 16 < m ? i + 16 : m));
+memset(B, 0, sizeof(double) * m * n);
+for (int64_t c = 0; c < n; ++c)
+    B[c * m + c] = 1.0;
+#endif
+"""
 
 
-@wp.kernel
-def factor_level_panels(
-    level: wp.array[wp.int32],
-    front_offset: wp.array[wp.int64],
-    ncol: wp.array[wp.int32],
-    front_size: wp.array[wp.int32],
-    block_offset: wp.array[wp.int64],
-    n_panels: wp.int32,
-    rows_below: wp.int32,
-    out_fronts: wp.array[wp.float64],
-    out_blocks: wp.array[wp.float64],
-    out_status: wp.array[wp.int32],
-) -> None:
-    # A level's every panel on the CPU device, one block (of one lane there) a front: each panel's
-    # diagonal block (``factor_columns``), its rows (``substitute_panel``) and its update (the
-    # products ``update_panel_entries`` subtracts, over the trailing lower triangle alone) in turn.
-    # A front's entries of one step neither read nor write another front's, nor read what another
-    # entry of the step writes, so walking them in turn is the CUDA path's step launches
-    # (``factor_panel_tiled``, ``panel_rows_inverse``, ``update_panel_*``) at one launch a level.
-    # ``out_fronts`` and ``out_blocks`` are factored in place.
-    b, lane = wp.tid()
-    factor_front_panels(level[b], n_panels, rows_below, lane, front_offset, ncol, front_size,
-                        block_offset, out_fronts, out_blocks, out_status)  # fmt: skip
+@wp.func_native(_CLEAR_FRONT)
+def clear_front_native(
+    fronts: wp.array[wp.float64],
+    base: wp.int64,
+    blocks: wp.array[wp.float64],
+    block: wp.int64,
+    size: wp.int32,
+    ncol: wp.int32,
+) -> None: ...
+
+
+# A child's Schur complement, ``n_rows`` square at ``child``, into its parent's front, by runs of
+# columns that stay together there, which most are (``extend_add``'s entries).
+_EXTEND_ADD = """
+#if !defined(__CUDA_ARCH__)
+const int64_t m = n_rows, pm = parent_size;
+const int* __restrict__ local = parent_local.data + rows;
+const double* __restrict__ S = fronts.data + child;
+double* __restrict__ T = fronts.data + parent;
+for (int64_t first = 0; first < m;) {
+    int64_t last = first + 1;
+    while (last < m && local[last] == local[last - 1] + 1)
+        ++last;
+    for (int64_t a = first; a < m; ++a) {
+        const double* __restrict__ s = S + a * m + first;
+        double* __restrict__ t = T + local[a] * pm + local[first];
+        const int64_t count = (a + 1 < last ? a + 1 : last) - first;
+        for (int64_t b = 0; b < count; ++b)
+            t[b] += s[b];
+    }
+    first = last;
+}
+#endif
+"""
+
+
+@wp.func_native(_EXTEND_ADD)
+def extend_add_native(
+    fronts: wp.array[wp.float64],
+    child: wp.int64,
+    n_rows: wp.int32,
+    parent: wp.int64,
+    parent_size: wp.int32,
+    parent_local: wp.array[wp.int32],
+    rows: wp.int32,
+) -> None: ...
+
+
+# A factored front's Schur complement (the lower triangle) moved down the stack to ``target``, at or
+# before the front's own start: a row never lands on one still to be moved.
+_STORE_COMPLEMENT = """
+#if !defined(__CUDA_ARCH__)
+const int64_t m = size, n = ncol, rows = size - ncol;
+const double* S = fronts.data + base + n * m + n;
+double* T = fronts.data + target;
+for (int64_t a = 0; a < rows; ++a)
+    for (int64_t b = 0; b <= a; ++b)
+        T[a * rows + b] = S[a * m + b];
+#endif
+"""
+
+
+@wp.func_native(_STORE_COMPLEMENT)
+def store_complement_native(
+    fronts: wp.array[wp.float64], base: wp.int64, size: wp.int32, ncol: wp.int32, target: wp.int64
+) -> None: ...
+
+
+# A front's whole partial factorization on the CPU device, natively and in vectors of the host's
+# width: Warp's strided accesses walked an entry at a time took 5-10x of it, most of a factorization
+# there. The front's rows from the panel down and the solve block's rows (the columns of
+# ``L11^-1``) take the same steps, so both are "rows" here: over outer panels of 64 columns, inner
+# ones of 8 are factored (the 8 x 8 diagonal block by its inverse, as the CUDA path's panels are)
+# and subtracted from the rest of the outer panel, which is then subtracted from everything past it.
+# A subtraction goes by strips of columns, the strip's rows of ``L`` packed first and read by tiles
+# of six rows, held in registers over the panel's depth. Strips run past the diagonal: a front's
+# upper triangle is scratch. The result is the pivots' status.
+_FACTOR_FRONT = """
+#if defined(__CUDA_ARCH__)
+return 0;
+#else
+#if defined(__AVX512F__)
+constexpr int W = 8;
+#else
+constexpr int W = 4;
+#endif
+typedef double vec __attribute__((vector_size(W * 8), aligned(8)));
+constexpr int64_t OUTER = 64, INNER = 8, WIDE = 2 * W, TALL = 6;
+double* __restrict__ F = fronts.data + base;
+double* __restrict__ B = blocks.data + block;
+const int64_t m = size, n = ncol;
+int bad = 0;
+double packed[OUTER * WIDE] __attribute__((aligned(64)));
+
+// rows[r][0:WIDE) -= rows[r][panel columns] * packed, ``depth`` columns, R rows held at once.
+auto tile = [&](auto count, double* const* target, const double* const* source, int64_t depth,
+                int64_t width) __attribute__((always_inline)) {
+    constexpr int R = decltype(count)::R;
+    vec a[R][2];
+    double edge[R][WIDE];
+    if (width == WIDE) {
+        for (int r = 0; r < R; ++r) {
+            a[r][0] = *(const vec*)(target[r]);
+            a[r][1] = *(const vec*)(target[r] + W);
+        }
+    } else {
+        for (int r = 0; r < R; ++r) {
+            for (int64_t q = 0; q < WIDE; ++q)
+                edge[r][q] = q < width ? target[r][q] : 0.0;
+            a[r][0] = *(const vec*)(edge[r]);
+            a[r][1] = *(const vec*)(edge[r] + W);
+        }
+    }
+    const double* p = packed;
+    for (int64_t k = 0; k < depth; ++k, p += WIDE) {
+        const vec p0 = *(const vec*)p, p1 = *(const vec*)(p + W);
+        for (int r = 0; r < R; ++r) {
+            const vec x = source[r][k] - vec{};
+            a[r][0] -= x * p0;
+            a[r][1] -= x * p1;
+        }
+    }
+    if (width == WIDE) {
+        for (int r = 0; r < R; ++r) {
+            *(vec*)(target[r]) = a[r][0];
+            *(vec*)(target[r] + W) = a[r][1];
+        }
+    } else {
+        for (int r = 0; r < R; ++r) {
+            *(vec*)(edge[r]) = a[r][0];
+            *(vec*)(edge[r] + W) = a[r][1];
+            for (int64_t q = 0; q < width; ++q)
+                target[r][q] = edge[r][q];
+        }
+    }
+};
+struct Tall { enum { R = 6 }; };
+struct One { enum { R = 1 }; };
+
+// Columns [j0, j1) of every row past them, and of the solve block's first ``p1``, less the panel
+// [p0, p1)'s product.
+auto subtract = [&](int64_t p0, int64_t p1, int64_t j0, int64_t j1) {
+    const int64_t depth = p1 - p0;
+    for (int64_t j = j0; j < j1; j += WIDE) {
+        const int64_t width = j1 - j < WIDE ? j1 - j : WIDE;
+        for (int64_t k = 0; k < depth; ++k)
+            for (int64_t q = 0; q < WIDE; ++q)
+                packed[k * WIDE + q] = q < width ? F[(j + q) * m + p0 + k] : 0.0;
+        for (int part = 0; part < 2; ++part) {
+            double* rows = part ? B : F;
+            const int64_t end = part ? p1 : m;
+            int64_t i = part ? 0 : j;
+            double* target[TALL];
+            const double* source[TALL];
+            for (; i + TALL <= end; i += TALL) {
+                for (int r = 0; r < TALL; ++r) {
+                    target[r] = rows + (i + r) * m + j;
+                    source[r] = rows + (i + r) * m + p0;
+                }
+                tile(Tall{}, target, source, depth, width);
+            }
+            for (; i < end; ++i) {
+                target[0] = rows + i * m + j;
+                source[0] = rows + i * m + p0;
+                tile(One{}, target, source, depth, width);
+            }
+        }
+    }
+};
+
+for (int64_t p0 = 0; p0 < n; p0 += OUTER) {
+    const int64_t p1 = p0 + OUTER < n ? p0 + OUTER : n;
+    for (int64_t f = p0; f < p1; f += INNER) {
+        const int64_t l = f + INNER < p1 ? f + INNER : p1;
+        const int64_t w = l - f;
+        // The inverse of the factored diagonal block, by columns: ``inverse[p][q]``, q >= p.
+        double inverse[INNER][INNER] __attribute__((aligned(64))) = {};
+        for (int64_t j = f; j < l; ++j) {
+            double pivot = F[j * m + j];
+            for (int64_t k = f; k < j; ++k)
+                pivot -= F[j * m + k] * F[j * m + k];
+            if (!(pivot > 0.0)) {
+                bad = 1;
+                pivot = 1.0;
+            }
+            const double diagonal = __builtin_sqrt(pivot), reciprocal = 1.0 / diagonal;
+            F[j * m + j] = diagonal;
+            for (int64_t i = j + 1; i < l; ++i) {
+                double total = F[i * m + j];
+                for (int64_t k = f; k < j; ++k)
+                    total -= F[i * m + k] * F[j * m + k];
+                F[i * m + j] = total * reciprocal;
+            }
+            inverse[j - f][j - f] = reciprocal;
+            for (int64_t p = f; p < j; ++p) {
+                double total = 0.0;
+                for (int64_t k = p; k < j; ++k)
+                    total -= F[j * m + k] * inverse[p - f][k - f];
+                inverse[p - f][j - f] = total * reciprocal;
+            }
+        }
+        for (int part = 0; part < 2; ++part) {
+            double* rows = part ? B : F;
+            const int64_t end = part ? l : m;
+            for (int64_t i = part ? 0 : l; i < end; ++i) {
+                double* x = rows + i * m + f;
+                double solved[INNER] = {};
+                for (int64_t p = 0; p < w; ++p)
+                    for (int64_t q = 0; q < INNER; ++q)
+                        solved[q] += x[p] * inverse[p][q];
+                for (int64_t q = 0; q < w; ++q)
+                    x[q] = solved[q];
+            }
+        }
+        subtract(f, l, l, p1);
+    }
+    subtract(p0, p1, p1, m);
+}
+return bad;
+#endif
+"""
+
+
+@wp.func_native(_FACTOR_FRONT)
+def factor_front_native(
+    fronts: wp.array[wp.float64],
+    base: wp.int64,
+    blocks: wp.array[wp.float64],
+    block: wp.int64,
+    size: wp.int32,
+    ncol: wp.int32,
+) -> wp.int32: ...
 
 
 @wp.kernel
@@ -819,23 +895,22 @@ def factor_serial(
     values: wp.array[wp.float64],
     labels: wp.array[wp.int32],
     tolerance: wp.float64,
-    owner: wp.array[wp.int32],
-    c0: wp.array[wp.int32],
     component_label: wp.array[wp.int32],
     component_last: wp.array[wp.int32],
     perm: wp.array[wp.int32],
-    component_diagonal: wp.array[wp.int64],
     entry_source: wp.array[wp.int32],
     entry_target: wp.array[wp.int64],
     entry_row: wp.array[wp.int32],
     entry_column: wp.array[wp.int32],
+    entry_order: wp.array[wp.int32],
+    entry_offsets: wp.array[wp.int32],
     sign: wp.float64,
-    level_nodes: wp.array[wp.int32],
-    schedule: wp.array[wp.int32],
-    n_levels: wp.int32,
-    members: wp.array[wp.int32],
-    parent: wp.array[wp.int32],
+    order: wp.array[wp.int32],
+    child_first: wp.array[wp.int32],
+    child_next: wp.array[wp.int32],
     front_offset: wp.array[wp.int64],
+    complement_offset: wp.array[wp.int64],
+    c0: wp.array[wp.int32],
     ncol: wp.array[wp.int32],
     front_size: wp.array[wp.int32],
     block_offset: wp.array[wp.int64],
@@ -848,61 +923,48 @@ def factor_serial(
     out_blocks: wp.array[wp.float64],
     out_status: wp.array[wp.int32],
 ) -> None:
-    # The CPU device's whole numeric factorization, one one-lane block: the arenas cleared and the
-    # flags seeded (the memsets), ``mark_components_and_seed_blocks``' rows,
-    # ``pin_singular_components``' components and ``scatter_entries``' entries, then each level's
-    # ``factor_level_panels`` blocks and its extend-add groups (``extend_add``) in turn.
-    # The levels and groups are ``schedule``'s (``schedule_levels``, ``schedule_work``): a level's
-    # row holds its first front in ``level_nodes``, its front count, its panels and the most rows
-    # below a first panel, and a group's its level and the ``[start, end)`` of its children in
-    # ``members``, the groups in level order (their keys lead with it). That device runs
-    # a launch's blocks one after another, and every launch of the sequence reads only what
-    # earlier ones wrote, so this is the sequence's factor to the bit. Within a group no two
-    # children add into one entry, so its entries' order is free.
+    # The CPU device's whole numeric factorization, one thread: the singular components pinned
+    # (``mark_components_and_seed_blocks``, ``pin_singular_components``), then the fronts in
+    # postorder (``serial_fronts``). A front is formed on a stack, above its children's Schur
+    # complements, from its entries of the operator and those complements, factored, and its own
+    # complement stored where the first of theirs lay. Only one branch's fronts are held at a time
+    # (6 % of all on ``bunny``, 5 % on ``sphere_large``), so they stay in the cache; an arena of
+    # all of them, as CUDA factors a level at once, cost a fifth of the time in page faults alone.
     out_status[0] = 0
     out_status[1] = 0
     for i in range(out_singular.shape[0]):
         out_singular[i] = 1
-    for k in range(out_blocks.shape[0]):
-        out_blocks[k] = wp.float64(0.0)
     for i in range(out_singular.shape[0]):
-        mark_component_row(i, offsets, columns, values, labels, tolerance, block_offset,
-                           front_size, owner, c0, out_blocks, out_singular, out_pinned,
-                           out_dropped)  # fmt: skip
-    for k in range(out_fronts.shape[0]):
-        out_fronts[k] = wp.float64(0.0)
+        mark_component_row(i, offsets, columns, values, labels, tolerance, out_singular,
+                           out_pinned, out_dropped)  # fmt: skip
     for c in range(component_label.shape[0]):
-        pin_component(c, component_label, component_last, perm, out_singular,
-                      component_diagonal, out_pinned, out_dropped, out_fronts,
-                      out_status)  # fmt: skip
-    for e in range(entry_source.shape[0]):
-        scatter_entry(e, values, entry_source, entry_target, entry_row, entry_column,
-                      out_pinned, sign, out_fronts)  # fmt: skip
-    groups = (
-        SCHEDULE_HEADER
-        + (n_levels + 1) * LEVEL_FIELDS
-        + PANEL_WORK_FIELDS * schedule[SCHEDULE_PANELS]
-    )
-    n_groups = schedule[SCHEDULE_GROUPS]
-    g = wp.int32(0)
-    for h in range(n_levels):
-        row = SCHEDULE_HEADER + h * LEVEL_FIELDS
-        start = schedule[row]
-        for f in range(schedule[row + 1]):
-            factor_front_panels(level_nodes[start + f], schedule[row + 2],
-                                wp.max(schedule[row + 3], 1), 0, front_offset, ncol, front_size,
-                                block_offset, out_fronts, out_blocks, out_status)  # fmt: skip
-        while g < n_groups:
-            if schedule[groups + 4 * g] != h:
-                break
-            for c in range(schedule[groups + 4 * g + 1], schedule[groups + 4 * g + 2]):
-                k = members[c]
-                nrow = front_size[k] - ncol[k]
-                for a in range(nrow):
-                    for b in range(a + 1):
-                        extend_add_entry(k, a, b, parent, front_offset, ncol, front_size,
-                                         row_offsets, parent_local, out_fronts)  # fmt: skip
-            g += 1
+        pin_component(c, component_label, component_last, perm, out_singular, out_pinned,
+                      out_dropped, out_status)  # fmt: skip
+    for p in range(order.shape[0]):
+        k = order[p]
+        base = front_offset[k]
+        size = front_size[k]
+        width = ncol[k]
+        clear_front_native(out_fronts, base, out_blocks, block_offset[k], size, width)
+        # A pinned row's diagonal is the identity's even where the operator stores none; its
+        # stored entry, if any, is written after.
+        for i in range(width):
+            if out_pinned[c0[k] + i] != 0:
+                out_fronts[front_index(base, wp.int64(size), i, i)] = wp.float64(1.0)
+        for q in range(entry_offsets[k], entry_offsets[k + 1]):
+            e = entry_order[q]
+            out_fronts[base + entry_target[e]] = front_entry_value(
+                e, values, entry_source, entry_row, entry_column, out_pinned, sign
+            )
+        child = child_first[k]
+        while child >= 0:
+            extend_add_native(out_fronts, complement_offset[child],
+                              front_size[child] - ncol[child], base, size, parent_local,
+                              row_offsets[child])  # fmt: skip
+            child = child_next[child]
+        if factor_front_native(out_fronts, base, out_blocks, block_offset[k], size, width) != 0:
+            out_status[0] = 1
+        store_complement_native(out_fronts, base, size, width, complement_offset[k])
 
 
 # --------------------------------------------------------------------------------------
@@ -1020,8 +1082,7 @@ def forward_row(
     # Solve-block row ``t`` of the forward product, by a group of ``lanes`` lanes: lane ``l``
     # forms chunks ``l``, ``l + lanes``, ..., the group sums them by a fixed butterfly
     # (``reduce.warp_group_sum_float``) and its first lane stores the row. ``live`` is 0 on a
-    # padding lane, which only takes part in the sum. One lane (the CPU's serial solve) sums the
-    # chunks in order.
+    # padding lane, which only takes part in the sum. The CPU device takes ``forward_front_native``.
     k = row_node[t]
     size = front_size[k]
     width = ncol[k]
@@ -1177,26 +1238,147 @@ def backward_columns(
     )  # fmt: skip
 
 
-# A level row's solve-map offsets in ``analysis_schedule`` (fields 5 to 8: forward tasks, forward
-# rows, backward tasks, then the level-major rows both sweeps gather and finish): the level's
-# entries of each are ``[offset, next level's offset)``. The solve reads the rows; the task fields
-# count a partial-product layout it no longer stores.
-LEVEL_FORWARD_ROWS = 6
-LEVEL_ROWS = 8
+# A front's part of the CPU device's triangular solve, natively, ``n_columns`` right-hand sides at
+# a time over its solve block: forward, the block's columns by the front's gathered entries into
+# its own forward entries and its rows' stretch of ``pairs``, which is then added into the entries
+# its ancestors gather.
+_FORWARD_FRONT = """
+#if !defined(__CUDA_ARCH__)
+const int64_t m = size, w = ncol, below = size - ncol;
+const int* __restrict__ target = rows.data + row_offset;
+for (int64_t q = 0; q < n_columns; ++q) {
+    double* x = gathered.data + q * n;
+    const double* __restrict__ source = x + first;
+    double* __restrict__ own = forward.data + q * n + first;
+    double* __restrict__ lower = pairs.data + q * n_pairs + row_offset;
+    for (int64_t r = 0; r < w; ++r)
+        own[r] = 0.0;
+    for (int64_t r = 0; r < below; ++r)
+        lower[r] = 0.0;
+    int64_t c = 0;
+    for (; c + 4 <= w; c += 4) {
+        const double *__restrict__ b0 = blocks.data + block + c * m, *__restrict__ b1 = b0 + m,
+                     *__restrict__ b2 = b1 + m, *__restrict__ b3 = b2 + m;
+        const double x0 = source[c], x1 = source[c + 1], x2 = source[c + 2], x3 = source[c + 3];
+        for (int64_t r = c; r < w; ++r)
+            own[r] += b0[r] * x0 + b1[r] * x1 + b2[r] * x2 + b3[r] * x3;
+        b0 += w, b1 += w, b2 += w, b3 += w;
+        for (int64_t r = 0; r < below; ++r)
+            lower[r] += b0[r] * x0 + b1[r] * x1 + b2[r] * x2 + b3[r] * x3;
+    }
+    for (; c < w; ++c) {
+        const double* __restrict__ b0 = blocks.data + block + c * m;
+        const double x0 = source[c];
+        for (int64_t r = c; r < w; ++r)
+            own[r] += b0[r] * x0;
+        b0 += w;
+        for (int64_t r = 0; r < below; ++r)
+            lower[r] += b0[r] * x0;
+    }
+    for (int64_t r = 0; r < below; ++r)
+        x[target[r]] += lower[r];
+}
+#endif
+"""
 
 
-@wp.func
-def level_range(schedule: wp.array[wp.int32], level: wp.int32, field: wp.int32) -> wp.vec2i:
-    # ``[start, stop)`` of one solve map's entries at ``level``, from the schedule's level rows.
-    row = SCHEDULE_HEADER + level * LEVEL_FIELDS + field
-    return wp.vec2i(schedule[row], schedule[row + LEVEL_FIELDS])
+@wp.func_native(_FORWARD_FRONT)
+def forward_front_native(
+    blocks: wp.array[wp.float64],
+    block: wp.int64,
+    size: wp.int32,
+    ncol: wp.int32,
+    first: wp.int32,
+    rows: wp.array[wp.int32],
+    row_offset: wp.int32,
+    n: wp.int64,
+    n_columns: wp.int32,
+    n_pairs: wp.int64,
+    gathered: wp.array[wp.float64],
+    forward: wp.array[wp.float64],
+    pairs: wp.array[wp.float64],
+) -> None: ...
+
+
+# Backward: the transposed block by the front's forward entries and its ancestors' finished ones,
+# gathered into its rows' stretch of ``pairs`` first.
+_BACKWARD_FRONT = """
+#if !defined(__CUDA_ARCH__)
+#if defined(__AVX512F__)
+constexpr int W = 8;
+#else
+constexpr int W = 4;
+#endif
+typedef double vec __attribute__((vector_size(W * 8), aligned(8)));
+const int64_t m = size, w = ncol, below = size - ncol;
+const int* __restrict__ source = rows.data + row_offset;
+// ``total[k] += sum_r b[k m + r] x[r]`` of four columns (or one) at once.
+auto dot = [&](auto count, const double* b, const double* x, int64_t length,
+               double* total) __attribute__((always_inline)) {
+    constexpr int R = decltype(count)::R;
+    vec sum[R] = {};
+    int64_t r = 0;
+    for (; r + W <= length; r += W)
+        for (int k = 0; k < R; ++k)
+            sum[k] += *(const vec*)(b + k * m + r) * *(const vec*)(x + r);
+    for (int k = 0; k < R; ++k) {
+        for (int l = 0; l < W; ++l)
+            total[k] += sum[k][l];
+        for (int64_t t = r; t < length; ++t)
+            total[k] += b[k * m + t] * x[t];
+    }
+};
+struct Four { enum { R = 4 }; };
+struct One { enum { R = 1 }; };
+for (int64_t q = 0; q < n_columns; ++q) {
+    double* x = correction.data + q * n;
+    const double* own = forward.data + q * n + first;
+    double* __restrict__ lower = pairs.data + q * n_pairs + row_offset;
+    for (int64_t r = 0; r < below; ++r)
+        lower[r] = x[source[r]];
+    int64_t c = 0;
+    for (; c + 4 <= w; c += 4) {
+        const double* b = blocks.data + block + c * m;
+        double total[4] = {};
+        dot(Four{}, b + c, own + c, w - c, total);
+        dot(Four{}, b + w, lower, below, total);
+        for (int k = 0; k < 4; ++k)
+            x[first + c + k] = total[k];
+    }
+    for (; c < w; ++c) {
+        const double* b = blocks.data + block + c * m;
+        double total[1] = {};
+        dot(One{}, b + c, own + c, w - c, total);
+        dot(One{}, b + w, lower, below, total);
+        x[first + c] = total[0];
+    }
+}
+#endif
+"""
+
+
+@wp.func_native(_BACKWARD_FRONT)
+def backward_front_native(
+    blocks: wp.array[wp.float64],
+    block: wp.int64,
+    size: wp.int32,
+    ncol: wp.int32,
+    first: wp.int32,
+    rows: wp.array[wp.int32],
+    row_offset: wp.int32,
+    n: wp.int64,
+    n_columns: wp.int32,
+    n_pairs: wp.int64,
+    forward: wp.array[wp.float64],
+    correction: wp.array[wp.float64],
+    pairs: wp.array[wp.float64],
+) -> None: ...
 
 
 # The CPU device's triangular solve, one thread: the CPU runs a launch's threads one after
-# another, so a level's launches buy it nothing. Every level of both sweeps runs here in the
-# launches' order, each row through the same body, as a group of one lane (2026-11-20, against
-# the launches then: solves 0.72x ``sphere_small``, 0.76x ``saddle_small``, 0.89x
-# ``saddle_graded``, 0.91x ``hemisphere``). Declined on CUDA, as one block over the levels from
+# another, so a level's launches buy it nothing. The fronts are taken in elimination order, in
+# which a front comes after its children, so each block is read once a sweep and no map of the
+# levels' rows is needed. Declined on CUDA, as one block over the levels from
 # the root down: the top of a nested dissection is no chain of narrow levels (every level, the
 # root's dense front included, holds 5 000-15 000 entries on the patch meshes), so the block ran
 # at one SM's ``float64`` rate, 5-7x the launches on 2.5 k-20 k rows and 50x at 82 k. Declined
@@ -1207,22 +1389,11 @@ def level_range(schedule: wp.array[wp.int32], level: wp.int32, field: wp.int32) 
 # 18.5 us) and the barrier costs ~0.7-0.9 us, so the gaps are ~18 of ``saddle_small``'s ~98 us a
 # solve and the rest is each phase's own latency.
 @wp.kernel
-def solve_levels_serial(
-    schedule: wp.array[wp.int32],
-    n_levels: wp.int32,
+def solve_fronts_serial(
     n_columns: wp.int32,
     rhs: wp.array[wp.float64],
     perm: wp.array[wp.int32],
     pinned: wp.array[wp.int32],
-    level_rows: wp.array[wp.int32],
-    contribution_offsets: wp.array[wp.int32],
-    contribution_pair: wp.array[wp.int32],
-    r_count: wp.array[wp.int32],
-    r_target: wp.array[wp.int32],
-    r_node: wp.array[wp.int32],
-    c_first: wp.array[wp.int32],
-    c_count: wp.array[wp.int32],
-    c_node: wp.array[wp.int32],
     ncol: wp.array[wp.int32],
     front_size: wp.array[wp.int32],
     c0: wp.array[wp.int32],
@@ -1236,35 +1407,37 @@ def solve_levels_serial(
     gathered: wp.array[wp.float64],
     forward: wp.array[wp.float64],
     pair_values: wp.array[wp.float64],
-    correction: wp.array[wp.float64],
+    out_correction: wp.array[wp.float64],
 ) -> None:
-    # The CPU device's solve: every level of both sweeps in one thread, in the CUDA launches'
-    # order, each row by one lane (its chunks summed in order).
-    for h in range(n_levels):
-        c = level_range(schedule, h, LEVEL_ROWS)
-        r = level_range(schedule, h, LEVEL_FORWARD_ROWS)
-        for t in range(c[0], c[1]):
+    # ``out_correction = A^{-1} rhs`` in elimination order, added into ``refined`` at the operator's
+    # rows. A pinned row's gathered entry and correction are zero.
+    n64 = wp.int64(n)
+    pairs = wp.int64(n_pairs)
+    for column in range(n_columns):
+        for i in range(n):
+            gathered[column * n + i] = rhs[column * n + perm[i]]
+    n_sn = ncol.shape[0]
+    for k in range(n_sn):
+        first = c0[k]
+        for i in range(first, first + ncol[k]):
+            if pinned[i] != 0:
+                for column in range(n_columns):
+                    gathered[column * n + i] = wp.float64(0.0)
+        forward_front_native(blocks, block_offset[k], front_size[k], ncol[k], first, rows,
+                             row_offsets[k], n64, n_columns, pairs, gathered, forward,
+                             pair_values)  # fmt: skip
+    for up in range(n_sn):
+        k = n_sn - 1 - up
+        first = c0[k]
+        backward_front_native(blocks, block_offset[k], front_size[k], ncol[k], first, rows,
+                              row_offsets[k], n64, n_columns, pairs, forward, out_correction,
+                              pair_values)  # fmt: skip
+        for i in range(first, first + ncol[k]):
             for column in range(n_columns):
-                forward_gather_row(
-                    level_rows, rhs, perm, pinned, contribution_offsets, contribution_pair,
-                    pair_values, n, n_pairs, t, column, gathered,
-                )  # fmt: skip
-        for t in range(r[0], r[1]):
-            for column in range(n_columns):
-                forward_row(
-                    t, column, 0, 1, 1, r_count, r_target, r_node, ncol, front_size, c0,
-                    block_offset, row_offsets, blocks, gathered, n, n_pairs, forward, pair_values,
-                )  # fmt: skip
-    for down in range(n_levels):
-        h = n_levels - 1 - down
-        c = level_range(schedule, h, LEVEL_ROWS)
-        for t in range(c[0], c[1]):
-            for column in range(n_columns):
-                backward_column(
-                    t, column, 0, 1, 1, c_first, c_count, level_rows, c_node, ncol, front_size,
-                    c0, block_offset, row_offsets, rows, pinned, blocks, forward, perm, refined,
-                    n, correction,
-                )  # fmt: skip
+                if pinned[i] != 0:
+                    out_correction[column * n + i] = wp.float64(0.0)
+                target = column * n + perm[i]
+                refined[target] = refined[target] + out_correction[column * n + i]
 
 
 # --------------------------------------------------------------------------------------
@@ -3170,6 +3343,135 @@ def component_chunks_and_diagonals(
     k = owner[i]
     local = i - c0[k]
     out_diagonal[c] = front_index(front_offset[k], wp.int64(front_size[k]), local, local)
+
+
+# ``serial_fronts``' totals: the fronts stack's peak, the solve blocks' entries, the distinct rows,
+# and whether the operator's leading diagonal is negative.
+SERIAL_TOTALS = 4
+
+
+@wp.kernel
+def serial_fronts(
+    ncol: wp.array[wp.int32],
+    nrow: wp.array[wp.int32],
+    parent: wp.array[wp.int32],
+    row_ends: wp.array[wp.int32],
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    values: wp.array[wp.float64],
+    probe_rows: wp.int32,
+    stack: wp.array[wp.int32],
+    out_front_size: wp.array[wp.int32],
+    out_parent: wp.array[wp.int32],
+    out_order: wp.array[wp.int32],
+    out_child_first: wp.array[wp.int32],
+    out_child_next: wp.array[wp.int32],
+    out_front_offset: wp.array[wp.int64],
+    out_complement_offset: wp.array[wp.int64],
+    out_block_offset: wp.array[wp.int64],
+    out_totals: wp.array[wp.int64],
+) -> None:
+    # The CPU device's schedule, one thread: the supernodes in postorder and where ``factor_serial``
+    # forms each front and leaves its Schur complement on the stack, each supernode's children, its
+    # front size and its solve block. The elimination order is mostly a postorder already, but was
+    # not one on ``bunny``, in many components.
+    n_sn = ncol.shape[0]
+    block = wp.int64(0)
+    for k in range(n_sn):
+        out_child_first[k] = -1
+        out_front_size[k] = ncol[k] + nrow[k]
+        out_block_offset[k] = block
+        block += wp.int64(out_front_size[k]) * wp.int64(ncol[k])
+        # As the extend-add reads it: a root's own ``-1`` as ``0``, never read.
+        out_parent[k] = wp.max(parent[k], 0)
+    depth = wp.int32(0)
+    for back in range(n_sn):
+        # From the last, so that a parent's list ascends.
+        k = n_sn - 1 - back
+        out_child_next[k] = -1
+        if parent[k] >= 0:
+            out_child_next[k] = out_child_first[parent[k]]
+            out_child_first[parent[k]] = k
+    for k in range(n_sn):
+        if parent[k] < 0:
+            stack[depth] = k
+            depth += 1
+    # The last supernode visited first, each before its children: a postorder read backwards.
+    at = n_sn
+    while depth > 0:
+        depth -= 1
+        k = stack[depth]
+        at -= 1
+        out_order[at] = k
+        child = out_child_first[k]
+        while child >= 0:
+            stack[depth] = child
+            depth += 1
+            child = out_child_next[child]
+    top = wp.int64(0)
+    peak = wp.int64(0)
+    for p in range(n_sn):
+        k = out_order[p]
+        size = wp.int64(out_front_size[k])
+        rows = wp.int64(nrow[k])
+        out_front_offset[k] = top
+        peak = wp.max(peak, top + size * size)
+        if out_child_first[k] >= 0:
+            top = out_complement_offset[out_child_first[k]]
+        out_complement_offset[k] = top
+        top += rows * rows
+    out_totals[0] = peak
+    out_totals[1] = block
+    out_totals[2] = wp.int64(row_ends[row_ends.shape[0] - 1])
+    out_totals[3] = wp.where(
+        leading_diagonal_total(offsets, columns, values, probe_rows) < wp.float64(0.0),
+        wp.int64(1),
+        wp.int64(0),
+    )
+
+
+@wp.kernel
+def serial_front_maps(
+    rows: wp.array[wp.int32],
+    row_node: wp.array[wp.int32],
+    parent: wp.array[wp.int32],
+    c0: wp.array[wp.int32],
+    ncol: wp.array[wp.int32],
+    front_size: wp.array[wp.int32],
+    row_offsets: wp.array[wp.int32],
+    owner: wp.array[wp.int32],
+    entry_column: wp.array[wp.int32],
+    n_rows: wp.int32,
+    out_parent_local: wp.array[wp.int32],
+    out_entry_order: wp.array[wp.int32],
+    out_entry_offsets: wp.array[wp.int32],
+) -> None:
+    # The CPU device's maps, one thread: each row-structure entry's index in the parent's front, and
+    # the operator's lower entries by front, ascending (a counting sort; ``out_entry_offsets``
+    # zeroed).
+    for e in range(n_rows):
+        # An entry of a row structure has an ancestor's row, so its supernode has a parent.
+        out_parent_local[e] = front_local(
+            parent[row_node[e]], rows[e], c0, ncol, front_size, row_offsets, rows
+        )
+    n_sn = c0.shape[0]
+    n_entries = entry_column.shape[0]
+    for e in range(n_entries):
+        out_entry_offsets[owner[entry_column[e]]] += 1
+    total = wp.int32(0)
+    for k in range(n_sn):
+        count = out_entry_offsets[k]
+        out_entry_offsets[k] = total
+        total += count
+    for e in range(n_entries):
+        k = owner[entry_column[e]]
+        out_entry_order[out_entry_offsets[k]] = e
+        out_entry_offsets[k] += 1
+    # Each start is now its end: moved up by one.
+    for back in range(n_sn):
+        k = n_sn - back
+        out_entry_offsets[k] = out_entry_offsets[k - 1]
+    out_entry_offsets[0] = 0
 
 
 # --------------------------------------------------------------------------------------

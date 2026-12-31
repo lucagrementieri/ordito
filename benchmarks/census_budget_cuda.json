@@ -1018,13 +1018,19 @@
   }
  },
  "benchmarks/test_cholesky.py::test_sparse_cholesky_solve[saddle-ordito-cuda]": {
-  "counts": {}
+  "counts": {
+   "memset": 1
+  }
  },
  "benchmarks/test_cholesky.py::test_sparse_cholesky_solve[saddle_graded-ordito-cuda]": {
-  "counts": {}
+  "counts": {
+   "memset": 1
+  }
  },
  "benchmarks/test_cholesky.py::test_sparse_cholesky_solve[sphere_small-ordito-cuda]": {
-  "counts": {}
+  "counts": {
+   "memset": 1
+  }
  },
  "benchmarks/test_cholesky.py::test_sparse_cholesky_with_expanded_operator[saddle-ordito-cuda]": {
   "counts": {
