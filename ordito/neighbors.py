@@ -2015,6 +2015,7 @@ def query_nearest(
         if n_left > walk_share * m or crowded:
             # The queries' order is the points' own when they are the same points.
             ordered = _is_same_array(queries, points) and crowded <= _KNN_CROWDED_SHARE * m
+            del grid, resolved  # no walk is left, and the runs' tables would stand on top of it
             _nearest_in_runs(
                 points,
                 queries,
@@ -2054,6 +2055,7 @@ def query_nearest(
         block_dim=kernel_neighbors.nearest_row_block_dim(k, device),
     )
     if deferred is not None:
+        del grid, resolved
         _finish_deferred_nearest(
             points,
             queries,

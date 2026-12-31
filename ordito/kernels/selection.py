@@ -8,6 +8,7 @@ from ordito.kernels.algorithms.connected_components import (
     find_representative,
 )
 from ordito.kernels.array import (
+    append_block_slots,
     binary_search_sorted_contains,
     launched_set_bit,
     masked_at,
@@ -288,6 +289,23 @@ def face_flags_from_vertex_mask(
     out_flags[f] = wp.where(
         face_selected_by_vertices(faces, vertex_mask, require_all, f), wp.int32(1), wp.int32(0)
     )
+
+
+@wp.kernel
+def list_faces_of_vertices(
+    faces: wp.array[wp.int32],
+    vertex_mask: wp.array[wp.bool],
+    out_faces: wp.array[wp.int32],
+    out_count: wp.array[wp.int32],
+) -> None:
+    # The faces with a marked corner, appended in any order as far as ``out_faces`` holds; the
+    # count in ``out_count[0]`` (zeroed by the caller) runs past it where it does not. One atomic a
+    # block, over the whole mesh for a few faces (``_common.mesh_piece``).
+    f = wp.int32(wp.tid())
+    kept = face_selected_by_vertices(faces, vertex_mask, False, f)
+    slot = append_block_slots(out_count, 0, wp.int32(kept))
+    if kept and slot < out_faces.shape[0]:
+        out_faces[slot] = f
 
 
 @wp.kernel

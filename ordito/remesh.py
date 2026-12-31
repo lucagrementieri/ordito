@@ -37,9 +37,11 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     EDGE_BUCKETS_FROM_HALFEDGES,
+    MeshPiece,
     bucket_sorted_edge_keys,
     bucket_unique_edges,
     mark_edge_buckets,
+    mesh_piece,
     offsets_buffer,
     read_array,
     read_scalar,
@@ -1884,6 +1886,7 @@ def _flip_interior_edges(
                     topology.adjacency,
                     topology.adjacency_edges,
                     wp.int32(topology.edge_claim_mask),
+                    topology.vertex_names,
                     key_base,
                     wp.int32(m),
                     topology.face_claim,
@@ -1909,6 +1912,7 @@ def _flip_interior_edges(
                 topology.adjacency,
                 topology.adjacency_edges,
                 wp.int32(topology.edge_claim_mask),
+                topology.vertex_names,
                 key_base,
                 topology.face_claim,
                 topology.edge_claim,
@@ -1926,6 +1930,7 @@ def _flip_interior_edges(
                 topology.face_claim,
                 topology.edge_claim,
                 wp.int32(topology.edge_claim_mask),
+                topology.vertex_names,
                 key_base,
                 topology.row_halfedges,
                 topology.halfedge_row,
@@ -2075,6 +2080,8 @@ class _FlipTopology:
         Open-addressed claim table over the new edges, one slot per hashed key.
     edge_claim_mask : int
         Power-of-two mask for ``edge_claim`` slots.
+    vertex_names : wp.array[wp.int32] | None
+        For a piece of a mesh, the mesh's vertices its claim slots are hashed from.
     claims_armed : bool
         Whether ``face_claim`` and ``edge_claim`` currently hold the unclaimed key everywhere.
     settled : wp.array[wp.int32]
@@ -2099,15 +2106,21 @@ class _FlipTopology:
     """
 
     def __init__(
-        self, faces: wp.array[wp.int32], n_vertices: int, *, valence_slots: bool = False
+        self,
+        faces: wp.array[wp.int32],
+        n_vertices: int,
+        *,
+        valence_slots: bool = False,
+        vertex_names: wp.array[wp.int32] | None = None,
     ) -> None:
         """
         Allocate the fixed working set for the ``faces`` buffer the loop will mutate in place.
 
         ``valence_slots`` also carves a per-vertex ``int32`` buffer for the caller's valence
-        (``valence_store``).
+        (``valence_store``). ``vertex_names`` are a piece's (``_refinement_piece``).
         """
         self._faces = faces
+        self.vertex_names = vertex_names
         self._device = faces.device
         self._n_faces = faces.size // 3
         self._n_corners = self._n_faces * 3
@@ -2283,6 +2296,7 @@ class _FlipTopology:
                 self.quad,
                 self._radix,
                 wp.int32(self.edge_claim_mask),
+                self.vertex_names,
                 self.settled,
                 self.changed_edges,
                 wp.int32(self.changed_mask),
@@ -5837,15 +5851,27 @@ def subdivide_region_to_size(
             return *result, identity
         return result
 
+    # A small region of a large mesh is refined in the piece of the mesh it reads, put back at the
+    # end.
+    whole_vertices, whole_faces = vertices, faces
+    cut = None if return_provenance else _refinement_piece(vertices, faces, region)
+    piece, vertex_names = (None, None) if cut is None else cut
+    if piece is not None:
+        vertices, faces = piece.vertices, piece.faces
+        region = od.array.gather(region, piece.face_index)
+        n_faces = region.size
+
     max_edge_f = wp.float32(max_edge)
     current_vertices = vertices
     current_faces = faces
     region_flags = od.array.astype(region, wp.int32)
     splits_done = 0
-    # With the provenance, each face's source rides through the splits in place of its region
-    # flag, which is the source's own and is gathered from it after each pass.
+    # With the provenance, or a piece to put back, each face's source rides through the splits in
+    # place of its region flag, which is the source's own and is gathered from it after each pass.
     input_flags = region_flags
-    face_index = od.array.arange(n_faces, device=device) if return_provenance else None
+    face_index = (
+        od.array.arange(n_faces, device=device) if return_provenance or piece is not None else None
+    )
     passes: list[od.interpolation.Provenance] = []
     # The flip pass's working set over ``current_faces``, kept while that buffer lives: its edge
     # sort already is the next pass's ``edges_unique``, and the closing flip pass starts from it.
@@ -5884,7 +5910,12 @@ def subdivide_region_to_size(
             break
         if longest_first:
             split_bits, n_long = _keep_longest_of_faces(
-                current_vertices, region_flags, split_edge_rows, corner_edge, long_mask
+                current_vertices,
+                region_flags,
+                split_edge_rows,
+                corner_edge,
+                long_mask,
+                vertex_names,
             )
 
         if max_splits is not None:
@@ -5899,7 +5930,7 @@ def subdivide_region_to_size(
                 )
                 n_long = remaining
 
-        if face_index is not None:
+        if return_provenance:
             # The pass appends one midpoint per split edge, in ascending edge order.
             split_rows = odt.as_array2d(
                 od.array.gather(split_edge_rows, od.array.flatnonzero(long_mask)), wp.int32
@@ -5952,6 +5983,7 @@ def subdivide_region_to_size(
                 max_deviation,
                 8,
                 carried_flags=region_flags if settling is not None else None,
+                vertex_names=vertex_names,
             )
 
     # Nothing in the region needed splitting, so ``current_*`` are still the caller's own buffers;
@@ -5976,18 +6008,30 @@ def subdivide_region_to_size(
             max_deviation,
             50,
             topology,
+            vertex_names=vertex_names,
         )
-        if return_edges and topology is not None and topology.built:
-            unique_edges, inverse = topology.edges_unique()
-        elif return_edges:
-            unique_edges, inverse = _edges_unique(current_faces, current_vertices.size)
+        if return_edges and piece is None:
+            if topology is not None and topology.built:
+                unique_edges, inverse = topology.edges_unique()
+            else:
+                unique_edges, inverse = _edges_unique(current_faces, current_vertices.size)
     new_region = od.array.astype(region_flags, wp.bool)
-    provenance = (
-        None
-        if face_index is None
-        else _chained_provenance(
-            passes, vertices.size, faces.size // 3, device, face_index=face_index
+    if piece is not None:
+        assert face_index is not None
+        assert vertex_names is not None
+        current_vertices, current_faces, new_region = _splice_refined_piece(
+            whole_vertices,
+            whole_faces,
+            piece,
+            vertex_names,
+            (current_vertices, current_faces, new_region, face_index),
         )
+        # The piece's own grouping, if any, is not of the faces returned.
+        unique_edges = inverse = None
+    provenance = (
+        _chained_provenance(passes, vertices.size, faces.size // 3, device, face_index=face_index)
+        if return_provenance
+        else None
     )
     if return_edges:
         # Without the flip pass, the grouping the loop's last pass took is of the faces it left:
@@ -6000,6 +6044,97 @@ def subdivide_region_to_size(
     if provenance is not None:
         return current_vertices, current_faces, new_region, provenance
     return current_vertices, current_faces, new_region
+
+
+# Face count from which a region refinement looks for the piece of the mesh it reads
+# (``_refinement_piece``): where its flips take their patch alone (``_flip_region``). A smaller
+# mesh's flips claim their diagonals in a table of the whole mesh's size, where other flips meet
+# than in the piece's, so it would be refined to another triangulation.
+_REFINEMENT_PIECE_FROM_FACES = 1 << 18
+
+
+def _refinement_piece(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], region: wp.array[wp.bool]
+) -> tuple[MeshPiece, wp.array[wp.int32]] | None:
+    """
+    Cut out what a region refinement reads of a mesh much larger than its region, or ``None``.
+
+    That is every face with a corner on a region face. A pass splits only edges of region faces and
+    flips only between two of them, and the duplicate-edge guard asks only about edges at a region
+    vertex, so all it changes or reads is there, a split face outside the region included, and it
+    stays there as the piece grows. The piece keeps the mesh's order, and what hashes a vertex reads
+    the mesh's own number off the ``(n_piece_vertices + 1,)`` names returned beside it
+    (``kernel_remesh.mesh_vertex``), so the piece is refined as the mesh would be.
+    """
+    if region.size < _REFINEMENT_PIECE_FROM_FACES:
+        return None
+    corners = _launch.zeros(vertices.size, dtype=wp.bool, device=faces.device)
+    _launch.launch(
+        kernel_remesh.mark_region_corners,
+        dim=region.size,
+        inputs=[faces, region],
+        outputs=[corners],
+        device=faces.device,
+    )
+    piece = mesh_piece(vertices, faces, corners)
+    if piece is None:
+        return None
+    n_cut = piece.vertices.size
+    names = _launch.full(n_cut + 1, vertices.size, dtype=wp.int32, device=faces.device)
+    _launch.copy(names, piece.vertex_index, count=n_cut)
+    return piece, names
+
+
+def _splice_refined_piece(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    piece: MeshPiece,
+    vertex_names: wp.array[wp.int32],
+    refined: tuple[wp.array[wp.vec3], wp.array[wp.int32], wp.array[wp.bool], wp.array[wp.int32]],
+) -> tuple[wp.array[wp.vec3], wp.array[wp.int32], wp.array[wp.bool]]:
+    """
+    Put a refined piece back into its mesh, as refining the whole mesh would have written it.
+
+    ``refined`` is the piece's vertices, faces, region mask and each face's source among the
+    piece's faces, ascending. The new vertices follow the mesh's own, and every face's children
+    stand in its place. Returns the mesh's vertices, faces and region mask.
+    """
+    device = faces.device
+    piece_vertices, piece_faces, piece_region, face_source = refined
+    n_cut = piece.vertices.size
+    n_added = piece_vertices.size - n_cut
+    out_vertices = _launch.empty(vertices.size + n_added, dtype=wp.vec3, device=device)
+    _launch.copy(out_vertices, vertices, count=vertices.size)
+    if n_added > 0:
+        _launch.copy(
+            out_vertices, piece_vertices, dest_offset=vertices.size, src_offset=n_cut, count=n_added
+        )
+    first_child = _launch.empty(piece.face_index.size + 1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_remesh.piece_first_children,
+        dim=first_child.size,
+        inputs=[face_source],
+        outputs=[first_child],
+        device=device,
+    )
+    n_out = faces.size // 3 - piece.face_index.size + face_source.size
+    out_faces = _launch.empty(3 * n_out, dtype=wp.int32, device=device)
+    out_region = _launch.empty(n_out, dtype=wp.bool, device=device)
+    _launch.launch(
+        kernel_remesh.splice_mesh_faces,
+        dim=faces.size // 3,
+        inputs=[faces, piece.face_index, first_child],
+        outputs=[out_faces, out_region],
+        device=device,
+    )
+    _launch.launch(
+        kernel_remesh.splice_piece_faces,
+        dim=face_source.size,
+        inputs=[piece_faces, piece_region, face_source, piece.face_index, vertex_names],
+        outputs=[out_faces, out_region],
+        device=device,
+    )
+    return out_vertices, out_faces, out_region
 
 
 class _LongRegionEdges(NamedTuple):
@@ -6196,13 +6331,15 @@ def _keep_longest_of_faces(
     unique_edges: odt.Array2dInt32,
     corner_edge: wp.array[wp.int32],
     long_mask: wp.array[wp.bool],
+    vertex_names: wp.array[wp.int32] | None,
 ) -> tuple[tuple[wp.array[wp.uint32], wp.array[wp.int32]], int]:
     """
     Keep the long edges that are the longest of every region face beside them, in place.
 
     Those no longer than half the longest go too (``_LONGEST_FIRST_SHARE``). Returns the ranked
     bitmask of what is left and its count. Nearly equal lengths tie (``_LONGEST_FIRST_STEPS``) and a
-    hash settles them; some edge of the longest step always wins, so a pass always splits.
+    hash settles them; some edge of the longest step always wins, so a pass always splits. Over a
+    piece of a mesh, ``vertex_names`` gives the hash the mesh's vertices.
     """
     device = vertices.device
     m = int(unique_edges.shape[0])
@@ -6226,6 +6363,7 @@ def _keep_longest_of_faces(
             lengths,
             wp.float32(bar),
             wp.float32(_LONGEST_FIRST_STEPS),
+            vertex_names,
         ],
         outputs=[long_mask],
         device=device,
@@ -6438,6 +6576,20 @@ def refine_region_to_density(
             )
         return _launch.clone(vertices), _launch.clone(faces), _launch.clone(region)
 
+    # A small region of a large mesh is refined in the piece of the mesh it reads, put back at the
+    # end. A region with no other face beside it is not: its scale is the rest of the mesh's.
+    whole_vertices, whole_faces = vertices, faces
+    cut = None if return_provenance else _refinement_piece(vertices, faces, region)
+    vertex_names = face_source = None
+    if cut is not None:
+        piece_region = od.array.gather(region, cut[0].face_index)
+        if od.reduce.all(piece_region):
+            cut = None
+        else:
+            vertices, faces, vertex_names = cut[0].vertices, cut[0].faces, cut[1]
+            region = piece_region
+            face_source = od.array.arange(region.size, device=device)
+
     passes: list[od.interpolation.Provenance] | None = [] if return_provenance else None
     alpha_f = wp.float32(alpha)
     current_vertices = vertices
@@ -6497,6 +6649,16 @@ def refine_region_to_density(
             outputs=[new_vertices, new_scale, out_faces, out_region, region_flags],
             device=device,
         )
+        if face_source is not None:
+            carried = _launch.empty(n_out_faces, dtype=wp.int32, device=device)
+            _launch.launch(
+                kernel_remesh.density_split_sources,
+                dim=n_faces,
+                inputs=[face_source, split_offsets],
+                outputs=[carried],
+                device=device,
+            )
+            face_source = carried
         if passes is not None:
             # The pass's provenance, read off the split scan as ``emit_density_splits`` read it.
             sources = odt.empty_2d((n_vertices + n_split, 3), wp.int32, device=device)
@@ -6522,7 +6684,13 @@ def refine_region_to_density(
 
         if region_flags is not None:
             _flip_region(
-                current_vertices, current_faces, region_flags, max_angle_change, max_deviation, 8
+                current_vertices,
+                current_faces,
+                region_flags,
+                max_angle_change,
+                max_deviation,
+                8,
+                vertex_names=vertex_names,
             )
 
     # No face was dense enough to split, so all three are still the caller's own buffers -- this one
@@ -6532,6 +6700,14 @@ def refine_region_to_density(
             _launch.clone(vertices),
             _launch.clone(faces),
             _launch.clone(region),
+        )
+    if cut is not None:
+        assert face_source is not None
+        return _splice_refined_piece(
+            whole_vertices,
+            whole_faces,
+            *cut,
+            (current_vertices, current_faces, current_region, face_source),
         )
     if passes is None:
         return current_vertices, current_faces, current_region
@@ -7132,6 +7308,7 @@ def _flip_region(
     topology: _FlipTopology | None = None,
     *,
     carried_flags: wp.array[wp.int32] | None = None,
+    vertex_names: wp.array[wp.int32] | None = None,
 ) -> tuple[bool, _FlipTopology | None]:
     """
     Run ``_flip_region_faces`` in place; return whether it ended at a fixpoint, and its topology.
@@ -7147,7 +7324,8 @@ def _flip_region(
     round it would not have waited and the loop may settle on other flips.
 
     Otherwise the loop runs over the whole mesh on ``topology`` (a fresh one when ``None``) and
-    returns it; ``carried_flags`` is ``_flip_region_faces``'.
+    returns it; ``carried_flags`` is ``_flip_region_faces``', and ``vertex_names`` a piece's
+    (``_refinement_piece``).
     """
     device = faces.device
     n_faces = faces.size // 3
@@ -7182,7 +7360,7 @@ def _flip_region(
                 outputs=[ring_faces, ring_flags],
                 device=device,
             )
-            ring_topology = _FlipTopology(ring_faces, vertices.size)
+            ring_topology = _FlipTopology(ring_faces, vertices.size, vertex_names=vertex_names)
             flips = _flip_region_faces(
                 vertices,
                 ring_faces,
@@ -7202,7 +7380,7 @@ def _flip_region(
                 )
             return ring_topology.at_fixpoint, None
     if topology is None:
-        topology = _FlipTopology(faces, vertices.size)
+        topology = _FlipTopology(faces, vertices.size, vertex_names=vertex_names)
     _flip_region_faces(
         vertices,
         faces,

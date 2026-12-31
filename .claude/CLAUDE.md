@@ -1106,6 +1106,11 @@ the helper or site named before building anything similar.
   index order, its cuts closed so no walk leaves the arrays, and dropped for the whole mesh where
   an edit came near a cut. Cut from records the device already holds, the piece is all that is read
   back (`_serial_mesh._rim_smooth_piece`, 79 -> 11 ms on `dragon`).
+- **A solve or refinement of a region of a large mesh runs on the faces about the region**
+  (`_common.mesh_piece`; region smoothing 0.2-0.7x, `subdivide_region_to_size` 0.28x on `lucy`,
+  bit-identical): cut in index order with one ring to spare, and whatever hashes or breaks ties by a
+  vertex number reads the mesh's number from a names table. Only what holds no table a mesh sizes: a
+  claim table shorter on the piece gave other flips, so the gate sits where both are the same size.
 
 **Host loops, capture and readbacks**
 

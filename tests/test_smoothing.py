@@ -3368,6 +3368,65 @@ def test_smooth_region_is_reproducible_on_non_manifold_edges(device: str) -> Non
         assert np.array_equal(again_np, smoothed_np)
 
 
+@pytest.mark.parametrize("place", ["front", "middle", "tail", "scattered"])
+@pytest.mark.parametrize("solve", ["fixed_rim", "unit", "cotan"])
+def test_smooth_region_in_a_piece_matches_the_whole_mesh(
+    device: str, monkeypatch: pytest.MonkeyPatch, solve: str, place: str
+) -> None:
+    """
+    Ordito against ordito: a small region solved in a piece of its mesh gives the mesh's result.
+
+    A large mesh is solved over the faces about its free vertices alone
+    (``smoothing._region_piece``). With that size gate lowered, the call with it out of reach is the
+    oracle. A piece of one ring less leaves the rows beside the region short of faces. A free vertex
+    no face names, off the piece, keeps its place.
+    """
+    vertices_np, faces_np = _bumpy_sphere_np()
+    vertices_np = np.vstack([vertices_np, [[3.0, 2.0, 1.0]]])
+    vertices, faces = numpy_to_warp(vertices_np, faces_np, device)
+    n = vertices.size - 1
+    free_np = np.zeros(vertices.size, dtype=bool)
+    if place == "scattered":
+        free_np[np.random.default_rng(3).permutation(n)[:20]] = True
+    else:
+        start = {"front": 0, "middle": n // 2, "tail": n - 30}[place]
+        free_np[start : start + 30] = True
+    free_np[n] = True
+    free = wp.array(free_np, dtype=wp.bool, device=device)
+
+    def solved(from_faces: int) -> npt.NDArray[np.float32]:
+        monkeypatch.setattr(od.smoothing, "_REGION_PIECE_FROM_FACES_CUDA", from_faces)
+        monkeypatch.setattr(od.smoothing, "_REGION_PIECE_FROM_FACES_CPU", from_faces)
+        if solve == "fixed_rim":
+            return od.smoothing.smooth_region_fixed_rim(vertices, faces, free).numpy()
+        return od.smoothing.smooth_region(vertices, faces, free, edge_weights=solve).numpy()
+
+    whole_np = solved(1 << 62)
+    cut_piece = od.smoothing.mesh_piece
+    cuts: list[bool] = []
+
+    def recording(*args: Any) -> Any:
+        piece = cut_piece(*args)
+        cuts.append(piece is not None)
+        return piece
+
+    monkeypatch.setattr(od.smoothing, "mesh_piece", recording)
+    piece_np = solved(0)
+    assert cuts[0]
+    assert np.abs(whole_np - vertices.numpy())[free_np][:-1].max(axis=1).min() > 1e-4
+    assert np.array_equal(whole_np[~free_np], vertices.numpy()[~free_np])
+    assert np.array_equal(piece_np, whole_np)
+
+
+def _bumpy_sphere_np() -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int32]]:
+    """Return a sphere of 20 480 faces with a tenth of an edge of noise."""
+    vertices_np, faces_np = (
+        array.numpy() for array in od.creation.icosphere(subdivisions=5, device="cpu")
+    )
+    noise_np = np.random.default_rng(5).normal(scale=0.004, size=vertices_np.shape)
+    return vertices_np + noise_np, faces_np.reshape(-1, 3)
+
+
 def test_smooth_region_empty_region(device: str):
     vertices_np, _faces_np, _free_np, v_wp, f_wp, _free_wp = _sphere_region_wp(device)
     empty = wp.zeros(len(vertices_np), dtype=wp.bool, device=device)
@@ -3564,6 +3623,56 @@ def test_refine_and_smooth_region_moves_only_the_vertices_subdivision_added(devi
         np.zeros(n_vertices_before, dtype=displacement_np.dtype),
     )
     assert np.all(displacement_np[n_vertices_before:] > 1e-9)
+
+
+@pytest.mark.parametrize("refine", ["max_edge", "density"])
+@pytest.mark.parametrize("place", ["front", "middle", "tail"])
+def test_refine_and_smooth_region_in_a_piece_matches_the_whole_mesh(
+    device: str, monkeypatch: pytest.MonkeyPatch, refine: Literal["max_edge", "density"], place: str
+) -> None:
+    """
+    Ordito against ordito: a small patch smoothed in a piece of its mesh gives the mesh's result.
+
+    ``test_smooth_region_in_a_piece_matches_the_whole_mesh``' oracle, for the vertices a refinement
+    appends: a cap cut off and filled again. One face of the fill is missing, so the patch has a rim
+    of the mesh in it, whose new vertices stay.
+    """
+    vertices_np, faces_np = _bumpy_sphere_np()
+    faces_np = faces_np[vertices_np[faces_np, 2].mean(axis=1) < 0.97]
+    vertices, faces = numpy_to_warp(vertices_np, faces_np, device)
+    filled_np = od.holes.fill_min_weight(vertices, faces).numpy().reshape(-1, 3)
+    patch_np = np.arange(filled_np.shape[0]) >= faces_np.shape[0]
+    assert 30 < patch_np.sum() < 200
+    kept_np = np.delete(np.arange(patch_np.size), faces_np.shape[0] + 3)
+    turn = {"front": patch_np.sum() - 1, "middle": patch_np.size // 2, "tail": 0}[place]
+    kept_np = np.roll(kept_np, turn)
+    vertices, faces = numpy_to_warp(vertices_np, filled_np[kept_np], device)
+    patch = wp.array(patch_np[kept_np], dtype=wp.bool, device=device)
+    max_edge = 2.0 * float(od.edges.mean_unique_edge_length(vertices, faces))
+
+    def finished(from_faces: int) -> list[npt.NDArray[Any]]:
+        monkeypatch.setattr(od.smoothing, "_REGION_PIECE_FROM_FACES_CUDA", from_faces)
+        monkeypatch.setattr(od.smoothing, "_REGION_PIECE_FROM_FACES_CPU", from_faces)
+        monkeypatch.setattr(od.smoothing, "_REFINED_REGION_PIECE_FROM_FACES_CPU", from_faces)
+        kwargs: dict[str, Any] = {**_REFINE_KWARGS, "max_edge_splits": 100}
+        return [
+            array.numpy()
+            for array in od.smoothing.refine_and_smooth_region(
+                vertices,
+                faces,
+                vertices.size,
+                patch,
+                max_edge=max_edge,
+                smooth_curvature=True,
+                refine=refine,
+                **kwargs,
+            )
+        ]
+
+    whole = finished(1 << 62)
+    assert whole[0].shape[0] > vertices.size + 20
+    for piece_np, whole_np in zip(finished(0), whole, strict=True):
+        assert np.array_equal(piece_np, whole_np)
 
 
 def test_refine_and_smooth_region_reports_provenance(device: str) -> None:

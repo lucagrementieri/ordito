@@ -35,6 +35,7 @@ from ordito.kernels.array import (
     append_block_slots,
     append_slot,
     append_slot_if,
+    binary_search_index_left,
     binary_search_sorted_contains,
     bit_rank,
     declare_block_dims,
@@ -1240,6 +1241,18 @@ def keep_longest_edges(
     out_mask[sorted_edges[i]] = i < remaining
 
 
+@wp.func
+def mesh_vertex(vertex_names: wp.array[wp.int32], v: wp.int32) -> wp.int32:
+    # The mesh's number for vertex ``v`` of a piece refined apart from it (``_common.mesh_piece``).
+    # ``vertex_names`` holds the vertex each of the piece's was cut from and, last, the mesh's
+    # vertex count: one a split appended stands as far past the mesh's own as past the piece's.
+    # ``v`` itself where it is empty: no piece.
+    n_cut = vertex_names.shape[0] - 1
+    if n_cut < 0:
+        return v
+    return vertex_names[wp.min(v, n_cut)] + wp.max(v - n_cut, 0)
+
+
 @wp.kernel
 def long_edge_lengths(
     vertices: wp.array[wp.vec3],
@@ -1263,6 +1276,7 @@ def keep_longest_of_faces(
     lengths: wp.array[wp.float32],
     bar: wp.float32,
     steps_per_octave: wp.float32,
+    vertex_names: wp.array[wp.int32],
     out_mask: wp.array[wp.bool],
 ) -> None:
     # A region face clears its long edges but the longest, and that one too where it is no longer
@@ -1271,7 +1285,9 @@ def keep_longest_of_faces(
     # is a fan of thin triangles with two long sides each, and cutting both in one pass leaves a
     # third sliver between two.
     # Lengths of one step (``steps_per_octave``) tie, and a hash of the edge's vertices settles it:
-    # along a fan each length is a little over the last, and only its few peaks would be kept.
+    # along a fan each length is a little over the last, and only its few peaks would be kept. The
+    # hash is of the mesh's own vertex numbers (``mesh_vertex``), so a piece settles it as the mesh
+    # does.
     f = wp.int32(wp.tid())
     if region_flags[f] == 0:
         return
@@ -1283,7 +1299,9 @@ def keep_longest_of_faces(
         if lengths[e] == 0.0:
             continue
         step = wp.floor(wp.log2(lengths[e]) * steps_per_octave)
-        hashed = lowbias32(wp.uint32(unique_edges[e, 0]) + lowbias32(wp.uint32(unique_edges[e, 1])))
+        lo = mesh_vertex(vertex_names, unique_edges[e, 0])
+        hi = mesh_vertex(vertex_names, unique_edges[e, 1])
+        hashed = lowbias32(wp.uint32(lo) + lowbias32(wp.uint32(hi)))
         # Rows ascend with their vertices, so the row settles two equal hashes for good.
         wins = hashed > best_hash or (hashed == best_hash and e > best)
         if best < 0 or step > best_step or (step == best_step and wins):
@@ -1294,6 +1312,61 @@ def keep_longest_of_faces(
         e = corner_edge[3 * f + k]
         if lengths[e] > 0.0 and (e != best or lengths[best] <= bar):
             out_mask[e] = False
+
+
+@wp.kernel
+def piece_first_children(face_source: wp.array[wp.int32], out_first: wp.array[wp.int32]) -> None:
+    # The first refined face of each of a piece's faces, and the total past the last. A refinement
+    # writes each face's children in its place, so ``face_source`` ascends.
+    i = wp.int32(wp.tid())
+    out_first[i] = binary_search_index_left(face_source, i)
+
+
+@wp.kernel
+def splice_mesh_faces(
+    faces: wp.array[wp.int32],
+    face_index: wp.array[wp.int32],
+    first_child: wp.array[wp.int32],
+    out_faces: wp.array[wp.int32],
+    out_region: wp.array[wp.bool],
+) -> None:
+    # A mesh's faces outside the piece that was refined apart from it, each at its place among the
+    # refined ones (``splice_piece_faces``): past the piece's faces before it, whose children stand
+    # there instead. None of them is in the region.
+    f = wp.int32(wp.tid())
+    i = binary_search_index_left(face_index, f)
+    if i < face_index.shape[0]:
+        if face_index[i] == f:
+            return
+    row = f - i + first_child[i]
+    a, b, c = corner_triple(faces, f)
+    write_corner_triple(out_faces, row, a, b, c)
+    out_region[row] = False
+
+
+@wp.kernel
+def splice_piece_faces(
+    piece_faces: wp.array[wp.int32],
+    piece_region: wp.array[wp.bool],
+    face_source: wp.array[wp.int32],
+    face_index: wp.array[wp.int32],
+    vertex_names: wp.array[wp.int32],
+    out_faces: wp.array[wp.int32],
+    out_region: wp.array[wp.bool],
+) -> None:
+    # The refined piece's faces in the place of the faces they came from, on the mesh's vertices.
+    r = wp.int32(wp.tid())
+    i = face_source[r]
+    row = face_index[i] - i + r
+    a, b, c = corner_triple(piece_faces, r)
+    write_corner_triple(
+        out_faces,
+        row,
+        mesh_vertex(vertex_names, a),
+        mesh_vertex(vertex_names, b),
+        mesh_vertex(vertex_names, c),
+    )
+    out_region[row] = piece_region[r]
 
 
 # ---------------------------------------------------------------------------
@@ -1581,6 +1654,22 @@ def density_split_provenance(
     out_weights[center, 2] = third
 
 
+@wp.kernel
+def density_split_sources(
+    face_source: wp.array[wp.int32],
+    split_offsets: wp.array[wp.int32],
+    out_face_source: wp.array[wp.int32],
+) -> None:
+    # Each input face's source handed to the one row or three ``emit_density_splits`` wrote it to.
+    f = wp.int32(wp.tid())
+    _slot, first, split = density_split_slots(split_offsets, f)
+    source = face_source[f]
+    out_face_source[first] = source
+    if split:
+        out_face_source[first + 1] = source
+        out_face_source[first + 2] = source
+
+
 # ---------------------------------------------------------------------------
 # Float64 Delone edge-flip predicate. Computed in double precision for the reason the constants
 # above give.
@@ -1816,11 +1905,24 @@ def emit_flip_topology(
 
 @wp.func
 def new_diagonal_claim_slot(
-    quad: wp.array2d[wp.int32], key_base: wp.uint64, edge_claim_mask: wp.int32, k: wp.int32
+    quad: wp.array2d[wp.int32],
+    key_base: wp.uint64,
+    edge_claim_mask: wp.int32,
+    vertex_names: wp.array[wp.int32],
+    k: wp.int32,
 ) -> wp.int32:
     # The edge-claim slot of candidate ``k``'s new diagonal ``b-d``: the one address ``claim_flips``
-    # writes and ``commit_flips_at`` reads it back from, so the two cannot disagree on it.
-    return hash_slot(pack_edge_key(quad[k, 1], quad[k, 3], key_base), edge_claim_mask)
+    # writes and ``commit_flips_at`` reads it back from, so the two cannot disagree on it. A piece
+    # of a mesh hashes the key the mesh would (``mesh_vertex``, ``key_base`` being the vertex
+    # count), so the same flips meet in a slot.
+    b = quad[k, 1]
+    d = quad[k, 3]
+    base = key_base
+    if vertex_names.shape[0] != 0:
+        b = mesh_vertex(vertex_names, b)
+        d = mesh_vertex(vertex_names, d)
+        base = wp.uint64(mesh_vertex(vertex_names, wp.int32(key_base)))
+    return hash_slot(pack_edge_key(b, d, base), edge_claim_mask)
 
 
 @wp.func
@@ -1844,6 +1946,7 @@ def refresh_flip_rows(
     quad: wp.array2d[wp.int32],
     key_base: wp.uint64,
     edge_claim_mask: wp.int32,
+    vertex_names: wp.array[wp.int32],
     settled: wp.array[wp.int32],
     changed_edges: wp.array[wp.uint64],
     changed_mask: wp.int32,
@@ -1887,9 +1990,9 @@ def refresh_flip_rows(
     if candidate:
         out_face_claim[out_adjacency[k, 0]] = UINT64_MAX_CONSTANT
         out_face_claim[out_adjacency[k, 1]] = UINT64_MAX_CONSTANT
-        out_edge_claim[new_diagonal_claim_slot(quad, key_base, edge_claim_mask, k)] = (
-            UINT64_MAX_CONSTANT
-        )
+        out_edge_claim[
+            new_diagonal_claim_slot(quad, key_base, edge_claim_mask, vertex_names, k)
+        ] = UINT64_MAX_CONSTANT
     if not flip_row_moved(settled, k):
         return
     old_a = out_adjacency_edges[k, 0]
@@ -2744,6 +2847,7 @@ def claim_flips_at(
     adjacency: wp.array2d[wp.int32],
     adjacency_edges: wp.array2d[wp.int32],
     edge_claim_mask: wp.int32,
+    vertex_names: wp.array[wp.int32],
     key_base: wp.uint64,
     k: wp.int32,
     out_face_claim: wp.array[wp.uint64],
@@ -2757,7 +2861,9 @@ def claim_flips_at(
     wp.atomic_min(out_face_claim, adjacency[k, 0], priority)
     wp.atomic_min(out_face_claim, adjacency[k, 1], priority)
     wp.atomic_min(
-        out_edge_claim, new_diagonal_claim_slot(quad, key_base, edge_claim_mask, k), priority
+        out_edge_claim,
+        new_diagonal_claim_slot(quad, key_base, edge_claim_mask, vertex_names, k),
+        priority,
     )
 
 
@@ -2768,6 +2874,7 @@ def claim_flips(
     adjacency: wp.array2d[wp.int32],
     adjacency_edges: wp.array2d[wp.int32],
     edge_claim_mask: wp.int32,
+    vertex_names: wp.array[wp.int32],
     key_base: wp.uint64,
     out_face_claim: wp.array[wp.uint64],
     out_edge_claim: wp.array[wp.uint64],
@@ -2780,6 +2887,7 @@ def claim_flips(
         adjacency,
         adjacency_edges,
         edge_claim_mask,
+        vertex_names,
         key_base,
         k,
         out_face_claim,
@@ -2875,6 +2983,7 @@ def commit_flips_at(
     face_claim: wp.array[wp.uint64],
     edge_claim: wp.array[wp.uint64],
     edge_claim_mask: wp.int32,
+    vertex_names: wp.array[wp.int32],
     key_base: wp.uint64,
     row_halfedges: wp.array2d[wp.int32],
     halfedge_row: wp.array[wp.int32],
@@ -2907,7 +3016,10 @@ def commit_flips_at(
     priority = flip_priority(adjacency_edges, key_base, k)
     if face_claim[f0] != priority or face_claim[f1] != priority:
         return
-    if edge_claim[new_diagonal_claim_slot(quad, key_base, edge_claim_mask, k)] != priority:
+    if (
+        edge_claim[new_diagonal_claim_slot(quad, key_base, edge_claim_mask, vertex_names, k)]
+        != priority
+    ):
         return
     a = quad[k, 0]
     b = quad[k, 1]
@@ -2963,6 +3075,7 @@ def commit_flips(
     face_claim: wp.array[wp.uint64],
     edge_claim: wp.array[wp.uint64],
     edge_claim_mask: wp.int32,
+    vertex_names: wp.array[wp.int32],
     key_base: wp.uint64,
     row_halfedges: wp.array2d[wp.int32],
     halfedge_row: wp.array[wp.int32],
@@ -2984,6 +3097,7 @@ def commit_flips(
         face_claim,
         edge_claim,
         edge_claim_mask,
+        vertex_names,
         key_base,
         row_halfedges,
         halfedge_row,
@@ -3002,6 +3116,7 @@ def claim_and_commit_flips(
     adjacency: wp.array2d[wp.int32],
     adjacency_edges: wp.array2d[wp.int32],
     edge_claim_mask: wp.int32,
+    vertex_names: wp.array[wp.int32],
     key_base: wp.uint64,
     rows: wp.int32,
     face_claim: wp.array[wp.uint64],
@@ -3024,6 +3139,7 @@ def claim_and_commit_flips(
             adjacency,
             adjacency_edges,
             edge_claim_mask,
+            vertex_names,
             key_base,
             k,
             face_claim,
@@ -3038,6 +3154,7 @@ def claim_and_commit_flips(
             face_claim,
             edge_claim,
             edge_claim_mask,
+            vertex_names,
             key_base,
             row_halfedges,
             halfedge_row,

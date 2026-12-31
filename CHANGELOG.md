@@ -22,6 +22,11 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- Smoothing or refining a small region of a large mesh costs the region's size rather than the mesh's:
+  `smoothing.smooth_region`, `smoothing.smooth_region_fixed_rim` (from a million faces on the GPU and
+  32 000 on the CPU), `remesh.subdivide_region_to_size` and `remesh.refine_region_to_density` (from
+  262 000 faces), and with them `holes.refill_region` and the refined hole fills. A thousandth of a
+  28 M-face mesh takes 0.2 to 0.35 times the time it did. The answers are the same.
 - `laplacian.robust_laplacian` and `remesh.intrinsic_delaunay` take 0.8 to 0.95 times the time they
   did on the GPU from about 70 000 faces, in two thirds of the memory. The answers are the same.
 - On the GPU, nearest-point searches of clouds of a million points and more take about 0.8 times the

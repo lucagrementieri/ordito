@@ -1012,6 +1012,17 @@ def scatter_free_solution(
         out_points[v] = points[v]
 
 
+@wp.kernel
+def scatter_piece_vertices(
+    piece_vertices: wp.array[wp.vec3],
+    vertex_index: wp.array[wp.int32],
+    out_vertices: wp.array[wp.vec3],
+) -> None:
+    # A piece's vertices back into the mesh it was cut from (``_common.mesh_piece``).
+    i = wp.int32(wp.tid())
+    out_vertices[vertex_index[i]] = piece_vertices[i]
+
+
 # Rows a block of ``fairing_system_rows`` holds, a row a lane on CUDA (the occupancy of a
 # thread-a-row launch); on the CPU device the block's one lane walks them all.
 FAIRING_ROWS_PER_BLOCK = 256
@@ -2228,12 +2239,19 @@ def combine_components_narrowed(
 
 @wp.kernel
 def mark_free_new_vertices(
-    first_new: wp.int32, boundary: wp.array[wp.bool], out_free: wp.array[wp.bool]
+    first_new: wp.int32,
+    vertex_index: wp.array[wp.int32],
+    boundary: wp.array[wp.bool],
+    out_free: wp.array[wp.bool],
 ) -> None:
     # ``refine_and_smooth_region``'s free set: the vertices from ``first_new`` on (the tail the
-    # subdivision appended) that are not on the mesh boundary.
+    # subdivision appended) that are not on the mesh boundary. Over a piece of the mesh,
+    # ``vertex_index`` names the mesh's vertex; empty over the mesh itself.
     v = wp.int32(wp.tid())
-    out_free[v] = mask_and_not(v >= first_new, boundary[v])
+    named = v
+    if vertex_index.shape[0] != 0:
+        named = vertex_index[v]
+    out_free[v] = mask_and_not(named >= first_new, boundary[v])
 
 
 @wp.kernel

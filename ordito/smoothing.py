@@ -62,8 +62,10 @@ import ordito.linalg as twl
 import ordito.typing as odt
 from ordito import _launch, _serial_mesh, laplacian
 from ordito._common import (
+    MeshPiece,
     accumulate_and_normalize,
     face_neighbor_lists,
+    mesh_piece,
     offsets_buffer,
     read_scalar,
     read_values,
@@ -3305,6 +3307,11 @@ def smooth_region_fixed_rim(
         unique_edges=unique_edges,
         inverse=inverse,
     )
+    piece = _region_piece(vertices, faces, free_mask)
+    if piece is not None:
+        free = od.array.gather(free_mask, piece.vertex_index)
+        moved = smooth_region_fixed_rim(piece.vertices, piece.faces, free, stabilizer)
+        return _with_piece_vertices(vertices, piece, moved)
     edges = None if unique_edges is None or inverse is None else (unique_edges, inverse)
     region = _region_topology(vertices, faces, free_mask, edges)
     if region is None:
@@ -3410,6 +3417,11 @@ def smooth_region(
         unique_edges=unique_edges,
         inverse=inverse,
     )
+    piece = _region_piece(vertices, faces, free_mask)
+    if piece is not None:
+        free = od.array.gather(free_mask, piece.vertex_index)
+        moved = smooth_region(piece.vertices, piece.faces, free, edge_weights)
+        return _with_piece_vertices(vertices, piece, moved)
     edges = None if unique_edges is None or inverse is None else (unique_edges, inverse)
     region = _region_topology(vertices, faces, free_mask, edges)
     if region is None:
@@ -3598,7 +3610,8 @@ def refine_and_smooth_region(
             )
     elif refine == "max_edge" and smooth_curvature:
         # The refinement already holds the sort of its result's edges, which the smoothing below
-        # groups.
+        # groups; a mesh large enough to be smoothed by its piece alone has no use for it.
+        whole_edges = natural_smooth or not _takes_region_piece(faces, refined=True)
         if return_provenance:
             refined_with = od.remesh.subdivide_region_to_size(
                 vertices,
@@ -3609,10 +3622,10 @@ def refine_and_smooth_region(
                 max_angle_change=max_angle_change_after_flip,
                 max_iter=_LONGEST_FIRST_PASSES,
                 longest_first=True,
-                return_edges=True,
+                return_edges=whole_edges,
                 return_provenance=True,
             )
-            vertices, faces, patch_face_mask, unique_edges, inverse, provenance = refined_with
+            vertices, faces, patch_face_mask, *held, provenance = refined_with
         else:
             refined = od.remesh.subdivide_region_to_size(
                 vertices,
@@ -3623,10 +3636,12 @@ def refine_and_smooth_region(
                 max_angle_change=max_angle_change_after_flip,
                 max_iter=_LONGEST_FIRST_PASSES,
                 longest_first=True,
-                return_edges=True,
+                return_edges=whole_edges,
             )
-            vertices, faces, patch_face_mask, unique_edges, inverse = refined
-        edges = (unique_edges, inverse)
+            vertices, faces, patch_face_mask, *held = refined
+        if whole_edges:
+            unique_edges, inverse = held
+            edges = (odt.as_array2d(unique_edges, wp.int32), cast("wp.array[wp.int32]", inverse))
     elif refine == "max_edge":
         if return_provenance:
             vertices, faces, patch_face_mask, provenance = od.remesh.subdivide_region_to_size(
@@ -3656,6 +3671,18 @@ def refine_and_smooth_region(
     if not smooth_curvature:
         return _with_provenance(vertices, faces, patch_face_mask, provenance)
 
+    # A small patch in a large mesh is smoothed over the faces around it. The seam's own region
+    # (``natural_smooth``) grows over the mesh, and takes all of it.
+    whole = vertices, faces
+    piece = None
+    grown = vertices.size > n_vertices_before
+    if grown and not natural_smooth and _takes_region_piece(faces, refined=True):
+        new = _launch.zeros(vertices.size, dtype=wp.bool, device=device)
+        _launch.view(new, n_vertices_before, vertices.size).fill_(True)
+        piece = _region_piece(vertices, faces, new)
+    if piece is not None:
+        vertices, faces, edges = piece.vertices, piece.faces, None
+
     n = vertices.size
     # One edge grouping serves the boundary mask and both regions' topology: the solves move
     # vertices, never connectivity.
@@ -3671,7 +3698,11 @@ def refine_and_smooth_region(
     _launch.launch(
         kernel_smoothing.mark_free_new_vertices,
         dim=n,
-        inputs=[wp.int32(n_vertices_before), bd_mask],
+        inputs=[
+            wp.int32(n_vertices_before),
+            None if piece is None else piece.vertex_index,
+            bd_mask,
+        ],
         outputs=[free],
         device=device,
     )
@@ -3686,6 +3717,8 @@ def refine_and_smooth_region(
         if smooth_boundary:
             vertices = _solve_region_smooth(vertices, faces, free, region, edge_weights)
 
+    if piece is not None:
+        vertices, faces = _with_piece_vertices(whole[0], piece, vertices), whole[1]
     if natural_smooth:
         edges_bd = od.selection.region_boundary_edges(faces, patch_face_mask, n_vertices=n)
         # A view: the seam table is exact-size and contiguous, so its rows flatten in place.
@@ -3766,6 +3799,72 @@ def _boundary_verts_mask(
 # ---------------------------------------------------------------------------
 # Region smoothing solves (Dirichlet umbrella, smooth and sharp boundary)
 # ---------------------------------------------------------------------------
+
+
+# Face count from which a region solve looks for the piece of the mesh it reads (``_region_piece``),
+# per device. New/old for a thousandth and a hundredth of the vertices free, fixed rim and smooth:
+# CUDA 0.21-0.33x and 0.39-0.71x on lucy (28 M faces), 0.95x and 1.01-1.18x on dragon (871 k),
+# 1.14-1.32x on sphere_large (328 k), where the cut's launches and three readbacks are the call;
+# CPU 0.08-0.16x on dragon and 0.14-0.20x on sphere_large, for a thousandth.
+_REGION_PIECE_FROM_FACES_CUDA = 1 << 20
+_REGION_PIECE_FROM_FACES_CPU = 1 << 15
+# ``refine_and_smooth_region``'s on the CPU, whose refinement hands over the mesh's edge grouping:
+# the piece needs one of its own, and the hole fills of an 82 k-face mesh took 1.07-1.13x, dragon's
+# 0.64x.
+_REFINED_REGION_PIECE_FROM_FACES_CPU = 1 << 18
+
+
+def _takes_region_piece(faces: wp.array[wp.int32], refined: bool = False) -> bool:
+    """
+    Whether a region solve over ``faces`` looks for the piece it reads (``_region_piece``).
+
+    ``refined`` is the solve after a refinement that can return the mesh's edge grouping.
+    """
+    if wp.get_device(faces.device).is_cpu:
+        if refined:
+            return faces.size // 3 >= _REFINED_REGION_PIECE_FROM_FACES_CPU
+        return faces.size // 3 >= _REGION_PIECE_FROM_FACES_CPU
+    return faces.size // 3 >= _REGION_PIECE_FROM_FACES_CUDA
+
+
+def _region_piece(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], free_mask: wp.array[wp.bool]
+) -> MeshPiece | None:
+    """
+    Cut out what a region solve reads of a mesh much larger than its region, or return ``None``.
+
+    The solves hold a row for each free vertex and each vertex beside one, and a row reads every
+    face at its vertex: the faces of two rings about the free ones. The piece keeps the mesh's
+    order, so its system is the mesh's, entry for entry.
+    """
+    if not _takes_region_piece(faces):
+        return None
+    device = vertices.device
+    rows = _launch.zeros(vertices.size, dtype=wp.bool, device=device)
+    # Every free vertex with a face is marked with its neighbours; one without has no equation.
+    _launch.launch(
+        kernel_selection.dilate_vertex_mask,
+        dim=faces.size // 3,
+        inputs=[faces, free_mask, True],
+        outputs=[rows],
+        device=device,
+    )
+    return mesh_piece(vertices, faces, rows)
+
+
+def _with_piece_vertices(
+    vertices: wp.array[wp.vec3], piece: MeshPiece, moved: wp.array[wp.vec3]
+) -> wp.array[wp.vec3]:
+    """Copy ``vertices`` with the piece's own replaced by ``moved``."""
+    out = _launch.clone(vertices)
+    _launch.launch(
+        kernel_smoothing.scatter_piece_vertices,
+        dim=moved.size,
+        inputs=[moved, piece.vertex_index],
+        outputs=[out],
+        device=vertices.device,
+    )
+    return out
 
 
 class _RegionTopology(NamedTuple):

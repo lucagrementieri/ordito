@@ -36,6 +36,7 @@ from ordito.constants import INT32_MAX, ITEMS_PER_SLICE_CPU, ITEMS_PER_SLICE_CUD
 from ordito.kernels import array as kernel_array
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import reduce as kernel_reduce
+from ordito.kernels import selection as kernel_selection
 from ordito.kernels.algorithms import box_runs as kernel_box_runs
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
 from ordito.kernels.algorithms import packed_tree as kernel_packed_tree
@@ -3552,6 +3553,63 @@ def launch_radix_select(  # cuda only
             device=device,
         )
     return state
+
+
+# ``mesh_piece``: the share of a mesh's faces past which a piece of it is not worth its cut.
+_PIECE_SHARE = 16
+
+
+class MeshPiece(NamedTuple):
+    """
+    A few of a mesh's faces as a mesh of their own (``mesh_piece``).
+
+    Faces and vertices keep the order they have in the mesh, so a pass over the piece meets its
+    edges, rows and ties in the order a pass over the mesh would.
+    """
+
+    vertices: wp.array[wp.vec3]
+    faces: wp.array[wp.int32]
+    vertex_index: wp.array[wp.int32]
+    """``(n_piece_vertices,)`` ascending mesh vertex of each piece vertex."""
+    face_index: wp.array[wp.int32]
+    """``(n_piece_faces,)`` ascending mesh face of each piece face."""
+
+
+def mesh_piece(
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], vertex_mask: wp.array[wp.bool]
+) -> MeshPiece | None:
+    """
+    Cut out the faces with a corner in ``vertex_mask``; ``None`` where there are many, or none.
+
+    Many is a sixteenth of the mesh. One pass reads the mesh and lists the faces, and everything
+    after it is the size of the piece. Every face at a marked vertex is in it, so what a pass reads
+    around those vertices is what it would read in the mesh; the piece's other vertices lie on its
+    cut and miss faces.
+    """
+    device = faces.device
+    # The list is a sort's double-width buffer.
+    listed = _launch.empty(2 * (faces.size // 3 // _PIECE_SHARE), dtype=wp.int32, device=device)
+    count = _launch.zeros(1, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_selection.list_faces_of_vertices,
+        dim=faces.size // 3,
+        inputs=[faces, vertex_mask],
+        outputs=[_launch.view(listed, 0, listed.size // 2), count],
+        device=device,
+    )
+    # The count decides the form and sizes the piece.
+    n_listed = int(read_scalar(count))
+    if n_listed == 0 or n_listed > listed.size // 2:
+        return None
+    # One of a kind each, so this is a sort into an array of its own.
+    face_index = od.grouping.unique_1d(
+        _launch.view(listed, 0, n_listed), max_value=faces.size // 3 - 1
+    )
+    corners = od.array.gather(odt.as_array2d(faces.reshape((-1, 3)), wp.int32), face_index)
+    vertex_index, piece_faces = od.grouping.unique_1d(
+        odt.as_dense(corners.reshape(-1)), return_inverse=True, max_value=vertices.size - 1
+    )
+    return MeshPiece(od.array.gather(vertices, vertex_index), piece_faces, vertex_index, face_index)
 
 
 def component_forest(

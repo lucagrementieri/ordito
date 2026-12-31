@@ -1781,6 +1781,7 @@ def local_triangulation(
         outputs=[stars, counts],
         device=device,
     )
+    del frames  # the largest table here, and spent before the faces are allocated
     _launch.array_scan(counts, out_array=counts, inclusive=True)
     # Readback: the triangle count sizes the packed buffer.
     n_triangles = int(read_scalar(counts))

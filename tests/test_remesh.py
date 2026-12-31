@@ -112,6 +112,44 @@ def _jittered_sphere(device: str, seed: int) -> tuple[wp.array[wp.vec3], wp.arra
     return numpy_to_warp(vertices_np, faces_np.reshape(-1, 3), device)
 
 
+_REGION_PLACES = ("front", "middle", "tail", "scattered")
+
+
+def _small_region(faces: wp.array[wp.int32], place: str) -> wp.array[wp.bool]:
+    """
+    Return a mask of a few of the mesh's faces, at one place of the face buffer or all over.
+
+    The scattered ones come after every face they touch, so the last face of the region's
+    surroundings is one that is refined, and faces of the mesh come after it.
+    """
+    faces_np = faces.numpy().reshape(-1, 3)
+    n = faces_np.shape[0]
+    region_np = np.zeros(n, dtype=bool)
+    if place == "scattered":
+        last_face_np = np.zeros(faces_np.max() + 1, dtype=np.int64)
+        np.maximum.at(last_face_np, faces_np, np.arange(n)[:, None])
+        last_np = np.flatnonzero((last_face_np[faces_np] == np.arange(n)[:, None]).all(axis=1))
+        region_np[np.random.default_rng(3).permutation(last_np[last_np < n - 1000])[:40]] = True
+    else:
+        start = {"front": 0, "middle": n // 2, "tail": n - 700}[place]
+        region_np[start : start + 700] = True
+    return wp.array(region_np, dtype=wp.bool, device=faces.device)
+
+
+def _count_pieces(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Record whether each region refinement cut a piece of its mesh."""
+    cut_piece = od.remesh._refinement_piece
+    cuts: list[bool] = []
+
+    def recording(*args: Any) -> Any:
+        cut = cut_piece(*args)
+        cuts.append(cut is not None)
+        return cut
+
+    monkeypatch.setattr(od.remesh, "_refinement_piece", recording)
+    return cuts
+
+
 def _filled_rim(saddle_graded: tuple[tm.Trimesh, wp.Mesh]):
     """Fill ``saddle_graded``'s rim and return (vertices_wp, faces_wp, region_mask_wp)."""
     _, mesh_wp = saddle_graded
@@ -1438,6 +1476,44 @@ def test_subdivide_region_to_size_scoped_flips_match_the_whole_mesh(
     assert not any(scoped_passes[-1:])
     for scoped_wp, plain_wp in zip(scoped, plain, strict=True):
         assert np.array_equal(scoped_wp.numpy(), plain_wp.numpy())
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [
+        {},
+        {"delaunay": False},
+        {"max_splits": 60},
+        {"longest_first": True, "max_iter": 60, "return_edges": True},
+    ],
+    ids=["flips", "splits", "budget", "longest_first"],
+)
+@pytest.mark.parametrize("place", _REGION_PLACES)
+def test_subdivide_region_to_size_in_a_piece_matches_the_whole_mesh(
+    device: str, monkeypatch: pytest.MonkeyPatch, keywords: dict[str, Any], place: str
+) -> None:
+    """
+    Ordito against ordito: a small region refined in a piece of its mesh gives the mesh's result.
+
+    A large mesh is refined over the faces about its region alone (``remesh._refinement_piece``)
+    and the piece put back. With that size gate lowered, the call with it out of reach is the
+    oracle, its flips on the region's patch as a mesh of that size has them. A piece whose hashes
+    read its own numbering settles the ties and claims otherwise, and a region anywhere but at the
+    tail catches a splice that loses count of the faces past the piece.
+    """
+    vertices, faces = _jittered_sphere(device, 7)
+    region = _small_region(faces, place)
+    max_edge = 0.4 * float(od.edges.mean_unique_edge_length(vertices, faces))
+    cuts = _count_pieces(monkeypatch)
+    monkeypatch.setattr(od.remesh, "_REFINEMENT_PIECE_FROM_FACES", 0)
+    in_piece = od.remesh.subdivide_region_to_size(vertices, faces, region, max_edge, **keywords)
+    monkeypatch.setattr(od.remesh, "_REFINEMENT_PIECE_FROM_FACES", 1 << 62)
+    monkeypatch.setattr(od.remesh, "_SCOPED_FLIP_FROM_FACES", 0)
+    whole = od.remesh.subdivide_region_to_size(vertices, faces, region, max_edge, **keywords)
+    assert cuts == [True, False]
+    assert whole[0].size > vertices.size + 40
+    for piece_wp, whole_wp in zip(in_piece, whole, strict=True):
+        assert np.array_equal(piece_wp.numpy(), whole_wp.numpy())
 
 
 @pytest.mark.parametrize(
@@ -5687,6 +5763,63 @@ def test_refine_region_to_density_listed_edges_match_the_sort(
     assert (plain[0].size > vertices.size) == (scope != "component")
     for listed_wp, plain_wp in zip(listed, plain, strict=True):
         assert np.array_equal(listed_wp.numpy(), plain_wp.numpy())
+
+
+@pytest.mark.parametrize("place", _REGION_PLACES)
+def test_refine_region_to_density_in_a_piece_matches_the_whole_mesh(
+    device: str, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """
+    Ordito against ordito: a small region refined in a piece of its mesh gives the mesh's result.
+
+    ``test_subdivide_region_to_size_in_a_piece_matches_the_whole_mesh``' oracle, for the centroid
+    splits, whose scale is read off the faces beside the region.
+    """
+    vertices, faces = _jittered_sphere(device, 7)
+    region = _small_region(faces, place)
+    # An even mesh is dense enough but where its jitter is widest, so a wider bound splits it once.
+    alpha, max_iter = (16.0, 1) if place == "scattered" else (4.0, 10)
+    cuts = _count_pieces(monkeypatch)
+    monkeypatch.setattr(od.remesh, "_REFINEMENT_PIECE_FROM_FACES", 0)
+    in_piece = od.remesh.refine_region_to_density(
+        vertices, faces, region, alpha=alpha, max_iter=max_iter
+    )
+    monkeypatch.setattr(od.remesh, "_REFINEMENT_PIECE_FROM_FACES", 1 << 62)
+    monkeypatch.setattr(od.remesh, "_SCOPED_FLIP_FROM_FACES", 0)
+    whole = od.remesh.refine_region_to_density(
+        vertices, faces, region, alpha=alpha, max_iter=max_iter
+    )
+    assert cuts == [True, False]
+    assert whole[0].size > vertices.size + (0 if place == "scattered" else 40)
+    for piece_wp, whole_wp in zip(in_piece, whole, strict=True):
+        assert np.array_equal(piece_wp.numpy(), whole_wp.numpy())
+
+
+def test_refine_region_to_density_leaves_a_component_of_its_own(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: a region with no face beside it is not taken for the whole mesh.
+
+    A region of the whole mesh is measured against its own edges, one that is a component against
+    none, so its piece, which holds nothing else, would refine it where the mesh does not.
+    """
+    vertices, faces = _jittered_sphere(device, 7)
+    small, small_faces = od.creation.icosphere(subdivisions=1, device=device)
+    vertices, faces = od.combine.concatenate([(vertices, faces), (small, small_faces)])
+    region_np = np.zeros(faces.size // 3, dtype=bool)
+    region_np[-(small_faces.size // 3) :] = True
+    region = wp.array(region_np, dtype=wp.bool, device=device)
+    alone = od.remesh.refine_region_to_density(
+        small,
+        small_faces,
+        wp.full(small_faces.size // 3, True, dtype=wp.bool, device=device),
+        alpha=4.0,
+    )
+    assert alone[0].size > small.size
+    monkeypatch.setattr(od.remesh, "_REFINEMENT_PIECE_FROM_FACES", 0)
+    refined = od.remesh.refine_region_to_density(vertices, faces, region, alpha=4.0)
+    assert refined[0].size == vertices.size
 
 
 def test_refine_region_to_density_alpha_monotone(saddle_graded: tuple[tm.Trimesh, wp.Mesh]) -> None:
