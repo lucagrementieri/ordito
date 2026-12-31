@@ -1181,8 +1181,6 @@ def bucket_unique_edges(
     n = faces.size // 3 * 3
     if n_vertices is None or not 0 < n_vertices <= n or not wp.get_device(faces.device).is_cuda:
         return None
-    from ordito.kernels import adjacency as kernel_adjacency
-
     device = faces.device
     # The edges' scan ends beside the findings, for one read of both.
     buffer = _launch.zeros(2 * n_vertices + 4, dtype=wp.int32, device=device)
@@ -1190,19 +1188,42 @@ def bucket_unique_edges(
     findings = _launch.view(buffer, n_vertices + 1, n_vertices + 3)
     ends = _launch.view(buffer, n_vertices + 3, 2 * n_vertices + 4)
     buckets = _launch.empty(n, dtype=wp.vec2i, device=device)
-    if not _fill_edge_buckets(faces, n_vertices, ends, findings, buckets, check_first=False):
+    if not mark_edge_buckets(faces, n_vertices, ends, findings, buckets, edges, exact):
         return None
-    _launch.launch(
-        kernel_adjacency.mark_bucketed_edges,
-        dim=n,
-        inputs=[faces, ends, findings, exact, buckets, edges],
-        device=device,
-    )
-    counted = _launch.view(edges, 1, n_vertices + 1)
-    _launch.array_scan(counted, out_array=counted, inclusive=True)
     # Host readback: the count sizes the caller's tables, and whether the buckets do rides along.
     count, unfit = read_values(buffer, n_vertices, 2)
     return None if unfit else EdgeBuckets(ends, buckets, edges, int(count))
+
+
+def mark_edge_buckets(
+    faces: wp.array[wp.int32],
+    n_vertices: int,
+    ends: wp.array[wp.int32],
+    findings: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    edges: wp.array[wp.int32],
+    exact: int = 0,
+) -> bool:
+    """
+    Write ``EdgeBuckets``' tables for a CUDA mesh, over zeroed ``ends``, ``findings`` and ``edges``.
+
+    ``edges`` ends in the edge count. ``findings[0]`` is left raised, and nothing marked, where the
+    buckets will not do; ``False`` is returned where that is known without a readback of its own
+    (``_fill_edge_buckets``), and the edges are then the radix sort's.
+    """
+    if not _fill_edge_buckets(faces, n_vertices, ends, findings, buckets, check_first=False):
+        return False
+    from ordito.kernels import adjacency as kernel_adjacency
+
+    _launch.launch(
+        kernel_adjacency.mark_bucketed_edges,
+        dim=faces.size // 3 * 3,
+        inputs=[faces, ends, findings, exact, buckets, edges],
+        device=faces.device,
+    )
+    counted = _launch.view(edges, 1, n_vertices + 1)
+    _launch.array_scan(counted, out_array=counted, inclusive=True)
+    return True
 
 
 def sort_row_keys(

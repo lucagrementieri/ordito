@@ -36,7 +36,10 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    EDGE_BUCKETS_FROM_HALFEDGES,
+    bucket_sorted_edge_keys,
     bucket_unique_edges,
+    mark_edge_buckets,
     offsets_buffer,
     read_array,
     read_scalar,
@@ -572,15 +575,19 @@ def isotropic_remesh(
                     current_faces, current_vertices.size, topology.edges_unique()
                 )
             elif flips:
-                # The same regroup, with the topology counted in its emit.
+                # The same regroup, with the topology counted in its emit; a large mesh's edges are
+                # grouped anew, by their buckets.
+                by_buckets = _groups_by_buckets(current_faces)
                 incidence = _edge_incidence(
                     current_faces,
                     current_vertices.size,
                     vertices=current_vertices,
                     feature=feature,
                     ring=smooth_ring,
-                    keys=(*topology.sorted_corner_keys(), current_vertices.size),
-                    presorted=True,
+                    keys=None
+                    if by_buckets
+                    else (*topology.sorted_corner_keys(), current_vertices.size),
+                    presorted=not by_buckets,
                 )
         # The deviation bound runs inside the smoothing launch whenever there is one.
         clamped = False
@@ -747,6 +754,8 @@ def _edge_incidence(
         return _EdgeIncidence(unique_edges, inverse, face_count, edge_faces)
     n = 3 * n_faces
     sort_buffers = None
+    if grouping is None and keys is None and _groups_by_buckets(faces):
+        grouping = _edges_unique(faces, n_vertices)
     if grouping is not None:
         m = int(grouping[0].shape[0])
     else:
@@ -884,18 +893,19 @@ class _CollapseBuffers(NamedTuple):
     A collapse never adds a face, a vertex or a unique edge, so the loop's entry sizes bound every
     pass, and every buffer a pass touches is allocated by
     [`_collapse_buffers`][ordito.remesh._collapse_buffers] at that width: a pass allocates
-    nothing, and its one readback is the stop decision. The live sizes are kept in ``state`` on the
-    device (``kernels/remesh.py``'s ``COLLAPSE_PASS_*`` slots) and each kernel stops at the live
-    prefix it reads there, while the corner sort runs over the whole width with its dead tail keyed
-    to sort last (``kernel_remesh.compact_surviving_faces``). So the edge count the sort finds is
-    never read back to size what follows.
+    nothing, and its one readback carries the stop decision and the next pass's sizes. The live
+    sizes are kept in ``state`` on the device too (``kernels/remesh.py``'s ``COLLAPSE_PASS_*``
+    slots), where each kernel stops: the pass's own edge count is never read back to size what
+    follows, its launches taking the pass before's as a bound.
 
     The mesh moves between two sets of buffers, each pass compacting out of one into the other,
     starting from the caller's own arrays: a pass that committed nothing leaves its input as the
     loop's result, and the compaction it ran into the other set is simply not taken. The first
     pass groups the faces by the caller's grouping when there is one
     (``kernel_remesh.count_edge_topology``), and every other by the corner sort, whose keys the
-    pass before wrote as it compacted the faces (``kernel_remesh.emit_edge_topology``).
+    pass before wrote as it compacted the faces (``kernel_remesh.emit_edge_topology``). On a CUDA
+    device the edges' buckets group them instead, with no keys
+    (``kernel_remesh.emit_bucketed_edge_topology``).
 
     A pass is that topology build with ``_edge_incidence``'s scan and fill, the candidate, claim
     and commit launches, and a compaction: one marking launch, one scan over the face flags and
@@ -905,9 +915,9 @@ class _CollapseBuffers(NamedTuple):
     Attributes
     ----------
     state : wp.array[wp.int32]
-        ``[n_edges, n_vertices, n_faces, commits]``: the pass's unique-edge count, the live sizes
-        (the next pass's, once the pass has run) and the pass's commit count. The one array the
-        host reads.
+        ``[n_edges, n_vertices, n_faces, commits, unfit]``: the pass's unique-edge count, the live
+        sizes (the next pass's, once the pass has run), the pass's commit count and whether its
+        edge buckets would not do. The one array the host reads.
     """
 
     device: wp.Device
@@ -947,6 +957,12 @@ class _CollapseBuffers(NamedTuple):
     unique_edges: odt.Array2dInt32
     edge_faces: odt.Array2dInt32
     ranks: wp.array[wp.int32]
+    # ``_common.mark_edge_buckets``' tables; ``buckets`` is empty where the corner sort groups the
+    # edges: on the CPU, and from the first pass whose buckets would not do.
+    buckets: wp.array[wp.vec2i]
+    ends: wp.array[wp.int32]
+    bucket_edges: wp.array[wp.int32]
+    findings: wp.array[wp.int32]
     offset_tail: wp.array[wp.int32]
     ring_offsets: wp.array[wp.int32]
     face_offsets: wp.array[wp.int32]
@@ -977,7 +993,7 @@ def _collapse_buffers(
     # Allocated holding its seed: a grouping in hand gives the first pass its edge count, which
     # the corner sort's emit publishes otherwise.
     state = _launch.array(
-        [0 if grouping is None else e_cap, v_cap, f_cap, 0], dtype=wp.int32, device=device
+        [0 if grouping is None else e_cap, v_cap, f_cap, 0, 0], dtype=wp.int32, device=device
     )
     totals = _launch.view(
         state, int(kernel_remesh.COLLAPSE_PASS_VERTICES), int(kernel_remesh.COLLAPSE_PASS_FACES) + 1
@@ -990,16 +1006,21 @@ def _collapse_buffers(
 
     # Every table a pass counts or marks into, zeroed together at the start of each pass: the
     # two CSRs' counts, the edge face counts, the feature counts, the compaction's marks behind
-    # their leading zero, and the round locks.
+    # their leading zero, the round locks, and the edge buckets' ends, first edges and findings,
+    # where the edges are grouped by them.
+    bucketed = not device.is_cpu
     zeroed_widths = [2 * v_cap, e_cap, v_cap, 1 + f_cap + v_cap, v_cap if rounds > 1 else 0]
+    zeroed_widths += [v_cap + 1, v_cap + 1, 2] if bucketed else [0, 0, 0]
     zeroed = _launch.zeros(sum(zeroed_widths), dtype=wp.int32, device=device)
-    counts, face_count, feature_count, marks, locked = _split_buffer(zeroed, *zeroed_widths)
+    (counts, face_count, feature_count, marks, locked, ends, bucket_edges, findings) = (
+        _split_buffer(zeroed, *zeroed_widths)
+    )
     # Every unfilled ``int32`` table: the two face buffers, the corner map, the sort's
-    # double-width payload (whose upper half holds the run ranks), the unique edges and their
-    # faces, the two CSRs' offsets and columns, each edge's survivor and removed endpoint, and
-    # the vertex remap.
-    int_widths = [n, n, n, 2 * n, 2 * e_cap, 2 * e_cap, 2 * v_cap + 1, 2 * e_cap + n]
-    int_widths += [e_cap, e_cap, v_cap]
+    # double-width payload (whose upper half holds the run ranks; none of it with the buckets), the
+    # unique edges and their faces, the two CSRs' offsets and columns, each edge's survivor and
+    # removed endpoint, and the vertex remap.
+    int_widths = [n, n, n, 0 if bucketed else 2 * n, 2 * e_cap, 2 * e_cap, 2 * v_cap + 1]
+    int_widths += [2 * e_cap + n, e_cap, e_cap, v_cap]
     (
         faces_b,
         faces_c,
@@ -1018,7 +1039,9 @@ def _collapse_buffers(
     vertices_b, vertices_c, positions, target_pos = _split_buffer(
         _launch.empty(3 * v_cap + e_cap, dtype=wp.vec3, device=device), v_cap, v_cap, v_cap, e_cap
     )
-    keys = _launch.empty(2 * n, dtype=wp.uint64, device=device)
+    # The edge buckets, or the sort's keys.
+    buckets = _launch.empty(n if bucketed else 0, dtype=wp.vec2i, device=device)
+    keys = _launch.empty(0 if bucketed else 2 * n, dtype=wp.uint64, device=device)
     # Seeded by ``collapse_candidates`` every pass: unclaimed keys (64-bit, because the lock key
     # is -- see ``kernel_remesh.scramble_index`` for why it has to be injective).
     claim = _launch.empty(v_cap, dtype=wp.int64, device=device)
@@ -1079,7 +1102,11 @@ def _collapse_buffers(
         remap=remap,
         unique_edges=odt.as_array2d(unique_rows.reshape((e_cap, 2)), wp.int32),
         edge_faces=odt.as_array2d(edge_rows.reshape((e_cap, 2)), wp.int32),
-        ranks=_launch.view(order, n, 2 * n),
+        ranks=order if bucketed else _launch.view(order, n, 2 * n),
+        buckets=buckets,
+        ends=ends,
+        bucket_edges=bucket_edges,
+        findings=findings,
         offset_tail=_launch.view(offsets, 1, 2 * v_cap + 1),
         ring_offsets=_launch.view(offsets, 0, v_cap + 1),
         face_offsets=_launch.view(offsets, v_cap, 2 * v_cap + 1),
@@ -1109,14 +1136,27 @@ def _run_collapse_passes(
     """
     meshes = buffers.meshes
     source, n_vertices, n_faces = 0, buffers.n_vertices, buffers.n_faces
-    incidence = None
+    # A pass adds no edge, so each one's count bounds the next's.
+    incidence, edge_bound = None, buffers.n_edges
+    keys_written = False
     for pass_index in range(max_passes):
         target = 2 if source == 1 else 1
-        _issue_collapse_pass(buffers, pass_index, meshes[source], meshes[target])
+        sizes = (n_vertices, edge_bound, n_faces)
+        mesh, out = meshes[source], meshes[target]
+        issued = _issue_collapse_pass(buffers, pass_index, mesh, out, sizes, keys_written)
         # The stop decision and the next pass's sizes, in one copy.
-        n_edges, kept, surviving, commits = (
-            int(value) for value in read_values(buffers.state, 0, 4)
-        )
+        values = read_values(buffers.state, 0, 5) if issued else None
+        if values is None or values[4]:
+            # The edge buckets would not do: the same pass over, by the corner sort from here on.
+            buffers = _sorting_collapse_buffers(buffers)
+            # The pass that ran over no edges left its own sizes.
+            live = [edge_bound, n_vertices, n_faces, 0, 0]
+            wp.copy(buffers.state, _launch.array(live, dtype=wp.int32, device=buffers.device))
+            _issue_collapse_pass(buffers, pass_index, mesh, out, sizes, keys_written)
+            values = read_values(buffers.state, 0, 5)
+        n_edges, kept, surviving, commits = (int(value) for value in values[:4])
+        keys_written = buffers.buckets.size == 0
+        edge_bound = n_edges
         if commits == 0:
             # The pass's input is the result, and the topology it built is the result's, cut to the
             # live sizes it was built for.
@@ -1160,18 +1200,32 @@ def _run_collapse_passes(
 
 
 def _issue_collapse_pass(
-    buffers: _CollapseBuffers, pass_index: int, mesh: _CollapseMesh, out: _CollapseMesh
-) -> None:
-    """Issue every launch of one pass over ``buffers``, from ``mesh`` into ``out``."""
+    buffers: _CollapseBuffers,
+    pass_index: int,
+    mesh: _CollapseMesh,
+    out: _CollapseMesh,
+    sizes: tuple[int, int, int],
+    keys_written: bool,
+) -> bool:
+    """
+    Issue every launch of one pass over ``buffers``, from ``mesh`` into ``out``.
+
+    ``sizes`` are ``mesh``'s vertices, a bound on its edges and its faces, where the launches and
+    the corner sort stop. ``keys_written`` says the pass before left the sort's keys.
+
+    Returns ``False``, the pass not issued, where the edge buckets are known not to do. Where they
+    turn out not to on the device, the pass runs over no edges and says so in ``buffers.state``.
+    """
     device = buffers.device
-    f_cap, v_cap, e_cap = buffers.n_faces, buffers.n_vertices, buffers.n_edges
-    n = 3 * f_cap
+    n_vertices, edge_bound, n_faces = sizes
+    bucketed = buffers.buckets.size > 0
+    n = 3 * n_faces
     ring = wp.int32(1)
     unique_edges, _inverse = _collapse_topology(buffers, pass_index)
     _launch.zero_(buffers.zeroed)
     if device.is_cpu:
-        _issue_collapse_pass_serial(buffers, pass_index, mesh, out, unique_edges)
-        return
+        _issue_collapse_pass_serial(buffers, pass_index, mesh, out, unique_edges, n)
+        return True
     if pass_index == 0 and buffers.grouping is not None:
         _launch.launch(
             kernel_remesh.count_edge_topology,
@@ -1180,11 +1234,32 @@ def _issue_collapse_pass(
             outputs=[buffers.face_count, buffers.edge_faces, buffers.counts, buffers.offsets],
             device=device,
         )
+    elif bucketed:
+        faces = _live_prefix(mesh.faces, n)
+        ends = _launch.view(buffers.ends, 0, n_vertices + 1)
+        edges = _launch.view(buffers.bucket_edges, 0, n_vertices + 1)
+        if not mark_edge_buckets(faces, n_vertices, ends, buffers.findings, buffers.buckets, edges):
+            return False
+        _launch.launch(
+            kernel_remesh.emit_bucketed_edge_topology,
+            dim=n,
+            inputs=[faces, ends, buffers.buckets, edges, buffers.findings, ring],
+            outputs=[
+                buffers.unique_edges,
+                buffers.inverse,
+                buffers.face_count,
+                buffers.edge_faces,
+                buffers.counts,
+                buffers.offsets,
+                buffers.state,
+            ],
+            device=device,
+        )
     else:
-        if pass_index == 0:
+        if not keys_written:
             _launch.launch(
                 kernel_adjacency.face_edge_keys_and_order,
-                dim=f_cap,
+                dim=n_faces,
                 inputs=[mesh.faces, buffers.key_base, buffers.keys, buffers.order],
                 device=device,
             )
@@ -1196,7 +1271,8 @@ def _issue_collapse_pass(
             inputs=[buffers.keys, buffers.ranks],
             device=device,
         )
-        _launch.array_scan(buffers.ranks, buffers.ranks, inclusive=True)
+        ranks = _launch.view(buffers.ranks, 0, n)
+        _launch.array_scan(ranks, ranks, inclusive=True)
         _launch.launch(
             kernel_remesh.emit_edge_topology,
             dim=n,
@@ -1215,7 +1291,7 @@ def _issue_collapse_pass(
     _launch.array_scan(buffers.counts, out_array=buffers.offset_tail, inclusive=True)
     _launch.launch(
         kernel_remesh.fill_edge_topology,
-        dim=max(e_cap, f_cap),
+        dim=max(edge_bound, n_faces),
         inputs=[
             mesh.vertices,
             mesh.faces,
@@ -1238,7 +1314,7 @@ def _issue_collapse_pass(
     # CSR needs an order.
     _launch.launch(
         kernel_remesh.collapse_candidates,
-        dim=e_cap,
+        dim=edge_bound,
         inputs=[
             unique_edges,
             mesh.vertices,
@@ -1281,7 +1357,7 @@ def _issue_collapse_pass(
             _launch.fill_(buffers.claim, _UNCLAIMED_KEY)
         _launch.launch(
             kernel_remesh.claim_collapse_key,
-            dim=e_cap,
+            dim=edge_bound,
             inputs=[
                 buffers.survivor,
                 buffers.removed,
@@ -1294,7 +1370,7 @@ def _issue_collapse_pass(
         )
         _launch.launch(
             kernel_remesh.commit_collapses,
-            dim=e_cap,
+            dim=edge_bound,
             inputs=[
                 buffers.survivor,
                 buffers.removed,
@@ -1314,7 +1390,7 @@ def _issue_collapse_pass(
     # read, so one copy carries the loop's decision and the sizes.
     _launch.launch(
         kernel_remesh.mark_surviving_faces,
-        dim=f_cap,
+        dim=n_faces,
         inputs=[mesh.faces, buffers.remap, buffers.state],
         outputs=[buffers.mark_tail],
         device=device,
@@ -1322,7 +1398,7 @@ def _issue_collapse_pass(
     _launch.array_scan(buffers.mark_tail, buffers.mark_tail, inclusive=True)
     _launch.launch(
         kernel_remesh.compact_surviving_faces,
-        dim=max(f_cap, v_cap),
+        dim=max(n_faces, n_vertices),
         inputs=[
             mesh.faces,
             buffers.remap,
@@ -1339,10 +1415,23 @@ def _issue_collapse_pass(
             out.vertices,
             out.low,
             out.high,
-            buffers.keys,
-            buffers.order,
+            None if bucketed else buffers.keys,
+            None if bucketed else buffers.order,
         ],
         device=device,
+    )
+    return True
+
+
+def _sorting_collapse_buffers(buffers: _CollapseBuffers) -> _CollapseBuffers:
+    """Return ``buffers`` for passes that group their edges by the corner sort."""
+    n = 3 * buffers.n_faces
+    keys, order = _launch.sort_buffers(n, wp.uint64, buffers.device)
+    return buffers._replace(
+        keys=keys,
+        order=order,
+        ranks=_launch.view(order, n, 2 * n),
+        buckets=_launch.empty(0, dtype=wp.vec2i, device=buffers.device),
     )
 
 
@@ -1352,16 +1441,16 @@ def _issue_collapse_pass_serial(
     mesh: _CollapseMesh,
     out: _CollapseMesh,
     unique_edges: odt.Array2dInt32,
+    n: int,
 ) -> None:
     """
-    Issue one pass as ``_issue_collapse_pass`` does, from its corner sort on in one launch.
+    Issue one pass over ``n`` live corners as ``_issue_collapse_pass`` does, fused into one launch.
 
     The CPU device's engine: it runs a launch's threads in turn, so the pass's launches and scans
     buy it no parallelism; one thread runs them all in the same order
     (``kernel_remesh.collapse_pass``), bit for bit. Called after the pass's zeroing.
     """
     device = buffers.device
-    n = 3 * buffers.n_faces
     grouped = pass_index == 0 and buffers.grouping is not None
     if not grouped:
         if pass_index == 0:
@@ -2159,13 +2248,14 @@ class _FlipTopology:
         n = self._n_corners
         # Keys and identity payload in one launch, into the leading halves only: the upper halves
         # are the sort's scratch and need no fill.
-        _launch.launch(
-            kernel_adjacency.face_edge_keys_and_order,
-            dim=self._n_faces,
-            inputs=[self._faces, self._radix, self._keys, self._order],
-            device=self._device,
-        )
-        _launch.radix_sort_pairs(self._keys, self._order, count=n, end_bit=self._key_bits)
+        if not bucket_sorted_edge_keys(self._faces, self._n_vertices, self._keys, self._order):
+            _launch.launch(
+                kernel_adjacency.face_edge_keys_and_order,
+                dim=self._n_faces,
+                inputs=[self._faces, self._radix, self._keys, self._order],
+                device=self._device,
+            )
+            _launch.radix_sort_pairs(self._keys, self._order, count=n, end_bit=self._key_bits)
         self._sorted_stale = False
         self._flips_since_sort = 0
 
@@ -5142,6 +5232,8 @@ def _subdivide_to_size(
         # Flag the edges that are longer than the target length, measuring each where it is tested:
         # over a grouping in hand, or in the emit of the grouping built here (``edges_unique``'s
         # sort), with its tables in one allocation.
+        if grouping is None and _groups_by_buckets(current_faces):
+            grouping = _edges_unique(current_faces, n_vertices)
         if grouping is not None:
             unique_edges, inverse = grouping
             m = int(unique_edges.shape[0])
@@ -5370,6 +5462,11 @@ def _rank_long_edge_bits(
     # The flagged count sizes the split and decides the loop; the edge count cuts the tables.
     n_flagged, m = read_values(buffer, 2 * word_ranks.size - 1, 2)
     return (words, word_ranks), int(n_flagged), int(m)
+
+
+def _groups_by_buckets(faces: wp.array[wp.int32]) -> bool:
+    """Whether ``_edges_unique`` with a launch of its own beats a pass fused into a corner sort."""
+    return faces.size >= EDGE_BUCKETS_FROM_HALFEDGES and wp.get_device(faces.device).is_cuda
 
 
 def _edges_unique(

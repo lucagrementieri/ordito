@@ -5,6 +5,7 @@ import warp as wp
 from ordito.constants import INT32_MAX_CONSTANT, TOLERANCE_ZERO_CONSTANT, UINT64_MAX_CONSTANT
 from ordito.kernels import polyline as kernel_polyline
 from ordito.kernels.adjacency import (
+    bucketed_edge,
     edge_endpoints,
     edge_pair_topology,
     write_edge_row,
@@ -3144,12 +3145,14 @@ def is_feature_edge(
 # the live prefix it reads there, and one launched with an empty one runs over its whole arrays.
 # Slots: the pass's unique edges (``emit_edge_topology``), the live vertices and faces (which
 # ``compact_surviving_faces`` overwrites with the next pass's, in its ``out_totals`` order), and
-# the pass's commits (zeroed by ``collapse_candidates``).
+# the pass's commits (zeroed by ``collapse_candidates``), and whether the edge buckets would not do
+# (``emit_bucketed_edge_topology``).
 COLLAPSE_PASS_EDGES = wp.int32(0)
 COLLAPSE_PASS_VERTICES = wp.int32(1)
 COLLAPSE_PASS_FACES = wp.int32(2)
 COLLAPSE_PASS_COMMITS = wp.int32(3)
-COLLAPSE_PASS_STATE_SIZE = 4
+COLLAPSE_PASS_UNFIT = wp.int32(4)
+COLLAPSE_PASS_STATE_SIZE = 5
 
 
 @wp.func
@@ -3254,9 +3257,9 @@ def emit_edge_topology_at(
     # Within a run the stable sort keeps the corners ascending, so the CPU device fills each edge's
     # face slots in the corner order ``count_edge_topology`` does.
     #
-    # With a ``state`` (the same buffer as ``out_state``) the sort ran over a fixed width whose
-    # dead corners hold ``EDGE_KEY_PAD`` (``compact_surviving_faces``) and so sorted last: only the
-    # live positions emit, and the last of them publishes the unique-edge count, which is its rank.
+    # With a ``state`` (the same buffer as ``out_state``) the arrays are wider than the live corners
+    # the sort ran over: only those positions emit, and the last of them publishes the unique-edge
+    # count, which is its rank.
     if state.shape[0] > 0:
         live = 3 * state[COLLAPSE_PASS_FACES]
         if i >= live:
@@ -3310,6 +3313,51 @@ def emit_edge_topology(
         out_offsets,
         out_state,
     )
+
+
+@wp.kernel
+def emit_bucketed_edge_topology(
+    faces: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    buckets: wp.array[wp.vec2i],
+    edges: wp.array[wp.int32],
+    findings: wp.array[wp.int32],
+    ring: wp.int32,
+    out_unique_edges: wp.array2d[wp.int32],
+    out_inverse: wp.array[wp.int32],
+    out_edge_face_count: wp.array[wp.int32],
+    out_edge_faces: wp.array2d[wp.int32],
+    out_counts: wp.array[wp.int32],
+    out_offsets: wp.array[wp.int32],
+    out_state: wp.array[wp.int32],
+) -> None:
+    # ``emit_edge_topology``'s tables off the buckets of ``adjacency.mark_bucketed_edges``, a thread
+    # a halfedge, over ``dim`` live ones. An edge's marked slot has its count and another of its
+    # halfedges at hand, so its face row takes no atomic; the lower face comes first. A non-empty
+    # ``out_state`` takes the edge count, or, where ``findings`` says the buckets were not written,
+    # none and ``COLLAPSE_PASS_UNFIT``.
+    i = wp.int32(wp.tid())
+    if i == 0:
+        out_offsets[0] = 0
+        if out_state.shape[0] > 0:
+            out_state[COLLAPSE_PASS_EDGES] = edges[edges.shape[0] - 1]
+            out_state[COLLAPSE_PASS_UNFIT] = findings[0]
+    # Counted for unfit buckets too: ``fill_edge_topology`` writes the faces' rows in any case.
+    wp.atomic_add(out_counts, out_counts.shape[0] // 2 + faces[i], 1)
+    if findings[0] != 0:
+        return
+    h, low, high, e, count, mate = bucketed_edge(faces, ends, buckets, edges, i)
+    out_inverse[h] = e
+    if buckets[i][1] >= 0:
+        return
+    out_unique_edges[e, 0] = low
+    out_unique_edges[e, 1] = high
+    out_edge_face_count[e] = count
+    out_edge_faces[e, 0] = wp.min(h, mate) // 3
+    if count > 1:
+        out_edge_faces[e, 1] = wp.max(h, mate) // 3
+    if ring != 0:
+        count_edge_degrees(out_counts, low, high)
 
 
 @wp.func
@@ -5254,7 +5302,7 @@ def compact_surviving_faces_at(
     #
     # - Face ``t``, when it survives, is written at its dense row, so the rows keep the input's
     #   face order -- what a face-mask ``submesh`` of the remapped faces returns -- with every
-    #   corner renumbered onto the compacted targets, which keep their order too. The last face
+    #   corner renumbered onto the compacted targets, which keep their order too. The first
     #   thread publishes both totals (kept targets, surviving faces) side by side, so the host
     #   reads them in one copy.
     # - Target ``t``, when a surviving face names it, is written with its two length bands at its
@@ -5264,10 +5312,7 @@ def compact_surviving_faces_at(
     #   count; the caller keeps their live prefix.
     # - With ``out_keys`` (empty skips it), a surviving face also writes its edge keys packed
     #   against ``key_base`` and their identity payload into the next pass's sort buffers
-    #   (``adjacency.write_face_edge_keys_and_order``), the launch that pass would open with, and
-    #   every face row past the survivors writes ``EDGE_KEY_PAD``, which sorts after every real
-    #   key: the next sort runs over the whole width, and its live prefix is exactly the sort of
-    #   the live corners.
+    #   (``adjacency.write_face_edge_keys_and_order``), the launch that pass would open with.
     n_faces = face_offsets.shape[0] - 1
     if t < ranks.shape[0] - 1:
         slot, kept = scanned_slot(ranks, t)
@@ -5279,13 +5324,9 @@ def compact_surviving_faces_at(
                 out_high[slot] = high[t]
     if t >= n_faces:
         return
-    if t == n_faces - 1:
+    if t == 0:
         out_totals[0] = ranks[ranks.shape[0] - 1] - ranks[0]
         out_totals[1] = face_offsets[n_faces]
-    if out_keys.shape[0] > 0 and t >= face_offsets[n_faces]:
-        for k in range(3):
-            out_keys[3 * t + k] = EDGE_KEY_PAD
-            out_order[3 * t + k] = 3 * t + k
     row, survived = scanned_slot(face_offsets, t)
     if not survived:
         return

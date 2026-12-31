@@ -7762,24 +7762,24 @@
  },
  "benchmarks/test_remesh.py::test_isotropic_remesh[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 205,
+   "launch": 229,
    "alloc": 80,
    "memset": 52,
    "h2d": 3,
    "d2h": 41,
-   "scan": 64,
-   "sort": 22
+   "scan": 76,
+   "sort": 10
   }
  },
  "benchmarks/test_remesh.py::test_isotropic_remesh[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 240,
+   "launch": 264,
    "alloc": 86,
    "memset": 53,
    "h2d": 3,
    "d2h": 52,
-   "scan": 67,
-   "sort": 23
+   "scan": 79,
+   "sort": 11
   },
   "exempt": "isotropic_remesh is not reproducible on CUDA (CLAUDE.md section 16): float atomics move its pass decisions, so its readback and launch counts vary between runs"
  },
@@ -8008,13 +8008,13 @@
  },
  "benchmarks/test_repair.py::test_fix_degeneracies[saddle_graded-ordito-cuda]": {
   "counts": {
-   "launch": 242,
+   "launch": 279,
    "alloc": 45,
    "memset": 56,
    "h2d": 3,
    "d2h": 30,
-   "scan": 63,
-   "sort": 23
+   "scan": 83,
+   "sort": 3
   }
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cuda-local]": {
