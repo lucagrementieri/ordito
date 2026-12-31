@@ -161,7 +161,9 @@ def _neighbor_table(bench_case: BenchCase, k: int = _KNN) -> odt.Array2dInt32:
     key = (bench_case.mesh_name, str(bench_case.device), k)
     if key not in _neighbors_cache:
         points = bench_case.vertices_wp
-        _neighbors_cache[key] = od.neighbors.query_nearest(points, points, k=k)[0]
+        _neighbors_cache[key] = od.neighbors.query_nearest(
+            points, points, k=k, return_distances=False
+        )
     return _neighbors_cache[key]
 
 
@@ -701,7 +703,7 @@ def test_estimate_normals_knn(bench_case: BenchCase) -> None:
         points = bench_case.vertices_wp
         normals = bench_case.run(
             lambda: od.points.estimate_normals(
-                points, od.neighbors.query_nearest(points, points, k=_KNN)[0]
+                points, od.neighbors.query_nearest(points, points, k=_KNN, return_distances=False)
             )
         )
         assert normals.shape == (bench_case.n_vertices,)
@@ -752,7 +754,9 @@ def test_orient_normals(bench_case: BenchCase) -> None:
     normals = _unit_normals_wp(bench_case)
     oriented = bench_case.run(
         lambda: od.points.orient_normals(
-            points, normals, od.neighbors.query_nearest(points, points, k=knn)[0]
+            points,
+            normals,
+            od.neighbors.query_nearest(points, points, k=knn, return_distances=False),
         )
     )
     assert oriented.shape == (bench_case.n_vertices,)
@@ -782,7 +786,7 @@ def test_smooth_normals(bench_case: BenchCase) -> None:
     normals = _unit_normals_wp(bench_case)
     smoothed = bench_case.run(
         lambda: od.points.smooth_normals(
-            normals, od.neighbors.query_nearest(points, points, k=knn)[0]
+            normals, od.neighbors.query_nearest(points, points, k=knn, return_distances=False)
         )
     )
     assert smoothed.shape == (bench_case.n_vertices,)
@@ -807,7 +811,7 @@ def test_smooth_points(bench_case: BenchCase) -> None:
     smoothed = bench_case.run(
         lambda: od.points.smooth_points(
             points,
-            od.neighbors.query_nearest(points, points, k=knn + 1)[0],
+            od.neighbors.query_nearest(points, points, k=knn + 1, return_distances=False),
             iterations,
             0.5,
             mu=-0.53,
@@ -836,7 +840,11 @@ def test_smooth_points_mls(bench_case: BenchCase) -> None:
     points = bench_case.vertices_wp
     smoothed, _normals = bench_case.run(
         lambda: od.points.smooth_points_mls(
-            points, od.neighbors.query_nearest(points, points, k=_KNN, max_radius=radius)[0], radius
+            points,
+            od.neighbors.query_nearest(
+                points, points, k=_KNN, max_radius=radius, return_distances=False
+            ),
+            radius,
         )
     )
     assert smoothed.shape == (bench_case.n_vertices,)
@@ -862,7 +870,11 @@ def test_smooth_points_bilateral(bench_case: BenchCase) -> None:
     normals = _unit_normals_wp(bench_case)
     smoothed = bench_case.run(
         lambda: od.points.smooth_points_bilateral(
-            points, normals, od.neighbors.query_nearest(points, points, k=_KNN)[0], sigma_s, sigma_r
+            points,
+            normals,
+            od.neighbors.query_nearest(points, points, k=_KNN, return_distances=False),
+            sigma_s,
+            sigma_r,
         )
     )
     assert smoothed.shape == (bench_case.n_vertices,)
@@ -881,7 +893,7 @@ def test_point_covariances(bench_case: BenchCase) -> None:
     points = bench_case.vertices_wp
     covariances = bench_case.run(
         lambda: od.points.point_covariances(
-            points, od.neighbors.query_nearest(points, points, k=_KNN)[0]
+            points, od.neighbors.query_nearest(points, points, k=_KNN, return_distances=False)
         )
     )
     assert covariances.shape == (bench_case.n_vertices,)
@@ -910,7 +922,7 @@ def test_point_frames(bench_case: BenchCase) -> None:
     points = bench_case.vertices_wp
     frames, _eigenvalues = bench_case.run(
         lambda: od.points.point_frames(
-            points, od.neighbors.query_nearest(points, points, k=_KNN)[0]
+            points, od.neighbors.query_nearest(points, points, k=_KNN, return_distances=False)
         )
     )
     assert frames.shape == (bench_case.n_vertices,)
@@ -936,7 +948,7 @@ def test_local_triangulation(bench_case: BenchCase) -> None:
     points = bench_case.vertices_wp
     faces = bench_case.run(
         lambda: od.points.local_triangulation(
-            points, od.neighbors.query_nearest(points, points, k=_KNN + 1)[0]
+            points, od.neighbors.query_nearest(points, points, k=_KNN + 1, return_distances=False)
         )
     )
     assert faces.size >= 3 * bench_case.n_vertices
@@ -971,7 +983,9 @@ def test_point_boundary_mask(bench_case: BenchCase) -> None:
         lambda: od.points.point_boundary_mask(
             points,
             normals,
-            od.neighbors.query_nearest(points, points, k=_KNN, max_radius=radius)[0],
+            od.neighbors.query_nearest(
+                points, points, k=_KNN, max_radius=radius, return_distances=False
+            ),
         )
     )
     assert mask.shape == (bench_case.n_vertices,)

@@ -1695,11 +1695,14 @@ def _row_helpers(row_size: int) -> _RowHelpers:
         out_indices: wp.array2d[wp.int32],
         out_distances: wp.array2d[wp.float32],
     ) -> None:
-        # Only the first ``k`` slots are the caller's answer; the bucket's tail is padding.
+        # Only the first ``k`` slots are the caller's answer; the bucket's tail is padding. A
+        # caller with no use for the distances hands over an empty table.
+        keeps_distances = out_distances.shape[0] > 0
         for slot in range(row_size):
             if slot < k:
                 out_indices[tid, slot] = row_indices[slot]
-                out_distances[tid, slot] = row_distances[slot]
+                if keeps_distances:
+                    out_distances[tid, slot] = row_distances[slot]
 
     return _RowHelpers(
         vec_distances,
@@ -2093,12 +2096,13 @@ def _hashgrid_nearest_row_kernel(row_size: int, name: str):
                 if nearest <= walked:
                     far = 0
                     out_indices[tid, 0] = DEFERRED_ROW
-                    out_distances[tid, 0] = walked
-                    out_distances[tid, 1] = wp.where(
-                        walk_worst < FLOAT32_INF_CONSTANT,
-                        walk_worst,
-                        walked + SEED_MARGIN * initial_radius,
-                    )
+                    if out_distances.shape[0] > 0:
+                        out_distances[tid, 0] = walked
+                        out_distances[tid, 1] = wp.where(
+                            walk_worst < FLOAT32_INF_CONSTANT,
+                            walk_worst,
+                            walked + SEED_MARGIN * initial_radius,
+                        )
                     append_slot(out_deferred, 1)
             if far == 1:
                 out_indices[tid, 0] = DEFERRED_FAR_ROW
@@ -2229,9 +2233,9 @@ def _row_sorts(row_sizes: tuple[int, ...]) -> str:
 #
 # * 0: store point ``j`` at ``p`` in slot ``at``;
 # * 1: answer the query at ``p`` out of the ``count`` points held, all of those within
-#   ``reach_sq``: its ``k`` nearest go to ``out_indices`` and ``out_distances``. Returns the
-#   ``k``-th distance, ``inf`` where fewer are within ``max_radius``, and ``-1`` for a row the keys
-#   below did not settle.
+#   ``reach_sq``: its ``k`` nearest go to ``out_indices`` and, unless it is null,
+#   ``out_distances``. Returns the ``k``-th distance, ``inf`` where fewer are within
+#   ``max_radius``, and ``-1`` for a row the keys below did not settle.
 #
 # An answer takes four steps, all but the last loop's length in lockstep:
 #
@@ -2325,7 +2329,7 @@ while (true) {{
 int* indices = (int*)out_indices;
 float* distances = (float*)out_distances;
 float written = 0.0f, waiting = 0.0f;
-int waiting_index = -1;
+int waiting_index = -1, below = 0;
 bool settled = true, shared_key = false;
 unsigned last_key = none;
 #pragma unroll
@@ -2345,9 +2349,11 @@ for (int slot = 0; slot <= slots; ++slot) {{
         if (slot > 0) {{
             const bool swap = d < waiting;
             const float here = swap ? d : waiting;
-            distances[slot - 1] = here;
+            if (distances)
+                distances[slot - 1] = here;
             indices[slot - 1] = swap ? index : waiting_index;
             settled = settled && here >= written;
+            below = here > written ? slot - 1 : below;
             written = here;
             d = swap ? waiting : d;
             index = swap ? waiting_index : index;
@@ -2360,13 +2366,12 @@ for (int slot = 0; slot <= slots; ++slot) {{
     }}
 }}
 if (shared_key && written < INFINITY) {{
-    int nearer = 0;
+    // A settled row is sorted, so ``below`` of its entries are nearer than the last.
+    int nearer = -below;
     for (int first = 0; first < count; first += 32) {{
         for (unsigned bits = marks[first + lane]; bits != 0; bits &= bits - 1)
             nearer += wp::length(HELD_OFFSET(first + __ffs(bits) - 1)) < written ? 1 : 0;
     }}
-    for (int slot = 0; slot < k; ++slot)
-        nearer -= distances[slot] < written ? 1 : 0;
     settled = settled && nearer == 0;
 }}
 return settled ? written : -1.0f;
@@ -2526,6 +2531,9 @@ def _shared_nearest_row_kernel(row_size: int):
         certified = wp.bool(False)
         if asks and held >= 0 and held <= capacity:
             r = wp.min(reach, r_hard)
+            row_distances = wp.uint64(0)
+            if out_distances.shape[0] > 0:
+                row_distances = out_distances[tid].ptr
             distance = box_row(
                 q,
                 held,
@@ -2534,7 +2542,7 @@ def _shared_nearest_row_kernel(row_size: int):
                 row_size,
                 max_radius,
                 out_indices[tid].ptr,
-                out_distances[tid].ptr,
+                row_distances,
             )
             certified = distance >= 0.0 and next_search_radius(distance, r, r_hard) < 0.0
         if asks and not certified:

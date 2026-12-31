@@ -1656,7 +1656,7 @@
  "benchmarks/test_curvature.py::test_mls_principal_curvature_apss[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 6,
-   "alloc": 14,
+   "alloc": 13,
    "memset": 1,
    "sort": 1
   }
@@ -1664,7 +1664,7 @@
  "benchmarks/test_curvature.py::test_mls_principal_curvature_rimls[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 6,
-   "alloc": 14,
+   "alloc": 13,
    "memset": 1,
    "sort": 1
   }
@@ -2950,7 +2950,7 @@
  "benchmarks/test_heat.py::test_point_cloud_extend_scalar[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 51,
-   "alloc": 49,
+   "alloc": 48,
    "memset": 16,
    "d2h": 10,
    "scan": 3,
@@ -2969,7 +2969,7 @@
  "benchmarks/test_heat.py::test_point_cloud_heat_distance[sphere_small-ordito-cuda-full]": {
   "counts": {
    "launch": 58,
-   "alloc": 49,
+   "alloc": 48,
    "memset": 17,
    "d2d": 1,
    "d2h": 11,
@@ -2980,7 +2980,7 @@
  "benchmarks/test_heat.py::test_point_cloud_heat_signed_distance[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 63,
-   "alloc": 59,
+   "alloc": 58,
    "memset": 19,
    "d2d": 1,
    "d2h": 11,
@@ -2991,7 +2991,7 @@
  "benchmarks/test_heat.py::test_point_cloud_heat_solver[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 7,
-   "alloc": 14,
+   "alloc": 13,
    "memset": 1,
    "d2h": 1,
    "scan": 1,
@@ -3001,7 +3001,7 @@
  "benchmarks/test_heat.py::test_point_cloud_log_map[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 63,
-   "alloc": 56,
+   "alloc": 54,
    "memset": 17,
    "d2d": 1,
    "d2h": 10,
@@ -3012,7 +3012,7 @@
  "benchmarks/test_heat.py::test_point_cloud_transport_tangent_vectors[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 58,
-   "alloc": 58,
+   "alloc": 57,
    "memset": 15,
    "h2d": 1,
    "d2h": 9,
@@ -6430,7 +6430,7 @@
  "benchmarks/test_points.py::test_estimate_normals_knn[sphere_med-ordito-cuda]": {
   "counts": {
    "launch": 5,
-   "alloc": 8,
+   "alloc": 7,
    "memset": 1,
    "sort": 1
   }
@@ -6438,7 +6438,7 @@
  "benchmarks/test_points.py::test_estimate_normals_knn[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 5,
-   "alloc": 8,
+   "alloc": 7,
    "memset": 1,
    "sort": 1
   }
@@ -6487,7 +6487,7 @@
  "benchmarks/test_points.py::test_local_triangulation[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 7,
-   "alloc": 11,
+   "alloc": 10,
    "memset": 1,
    "d2h": 1,
    "scan": 1,
@@ -6503,7 +6503,7 @@
  "benchmarks/test_points.py::test_orient_normals[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 27,
-   "alloc": 10,
+   "alloc": 9,
    "memset": 2,
    "d2h": 6,
    "sort": 1
@@ -6537,7 +6537,7 @@
  "benchmarks/test_points.py::test_point_boundary_mask[saddle_small-ordito-cuda]": {
   "counts": {
    "launch": 5,
-   "alloc": 8,
+   "alloc": 7,
    "memset": 1,
    "sort": 1
   }
@@ -6545,7 +6545,7 @@
  "benchmarks/test_points.py::test_point_covariances[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 5,
-   "alloc": 8,
+   "alloc": 7,
    "memset": 1,
    "sort": 1
   }
@@ -6566,7 +6566,7 @@
  "benchmarks/test_points.py::test_point_frames[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 5,
-   "alloc": 9,
+   "alloc": 8,
    "memset": 1,
    "sort": 1
   }
@@ -6616,7 +6616,7 @@
  "benchmarks/test_points.py::test_smooth_normals[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 5,
-   "alloc": 8,
+   "alloc": 7,
    "memset": 1,
    "sort": 1
   }
@@ -6624,7 +6624,7 @@
  "benchmarks/test_points.py::test_smooth_points[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 24,
-   "alloc": 9,
+   "alloc": 8,
    "memset": 1,
    "sort": 1
   }
@@ -6632,7 +6632,7 @@
  "benchmarks/test_points.py::test_smooth_points_bilateral[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 5,
-   "alloc": 8,
+   "alloc": 7,
    "memset": 1,
    "sort": 1
   }
@@ -6640,7 +6640,7 @@
  "benchmarks/test_points.py::test_smooth_points_mls[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 5,
-   "alloc": 9,
+   "alloc": 8,
    "memset": 1,
    "sort": 1
   }

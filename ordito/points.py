@@ -811,7 +811,7 @@ def estimate_normals(
     import ordito as od
 
     vertices, _ = od.creation.icosphere(subdivisions=2)
-    neighbor_idx, _ = od.neighbors.query_nearest(vertices, vertices, 8)
+    neighbor_idx = od.neighbors.query_nearest(vertices, vertices, 8, return_distances=False)
     normals = od.points.estimate_normals(vertices, neighbor_idx)
     print(normals.shape)  # (162,)
     print(bool((normals.numpy() * vertices.numpy()).sum(axis=1).max() < -0.99))  # True
@@ -1033,7 +1033,7 @@ def orient_normals(
     import ordito as od
 
     vertices, _ = od.creation.torus(major_radius=1.0, minor_radius=0.4)
-    neighbor_idx, _ = od.neighbors.query_nearest(vertices, vertices, 10)
+    neighbor_idx = od.neighbors.query_nearest(vertices, vertices, 10, return_distances=False)
     normals = od.points.estimate_normals(vertices, neighbor_idx)
     oriented = od.points.orient_normals(vertices, normals, neighbor_idx)
     v = vertices.numpy()
@@ -1181,7 +1181,7 @@ def smooth_normals(
     points = wp.array(np.c_[rng.random((400, 2)), np.zeros(400)], dtype=wp.vec3)
     noisy = np.array([0.0, 0.0, 1.0]) + 0.3 * rng.standard_normal((400, 3))
     noisy /= np.linalg.norm(noisy, axis=1, keepdims=True)
-    neighbor_idx, _ = od.neighbors.query_nearest(points, points, 12)
+    neighbor_idx = od.neighbors.query_nearest(points, points, 12, return_distances=False)
     smoothed = od.points.smooth_normals(wp.array(noisy, dtype=wp.vec3), neighbor_idx, 3)
     print(bool(smoothed.numpy()[:, 2].min() > noisy[:, 2].min()))  # True
     ```
@@ -1260,7 +1260,7 @@ def smooth_points(
     rng = np.random.default_rng(0)
     cloud = np.c_[rng.random((400, 2)), 0.01 * rng.standard_normal(400)]
     points = wp.array(cloud, dtype=wp.vec3)
-    neighbor_idx, _ = od.neighbors.query_nearest(points, points, 11)
+    neighbor_idx = od.neighbors.query_nearest(points, points, 11, return_distances=False)
     smoothed = od.points.smooth_points(points, neighbor_idx, 5, 0.5, mu=-0.53).numpy()
     print(bool(np.abs(smoothed[:, 2]).mean() < 0.5 * np.abs(cloud[:, 2]).mean()))  # True
     ```
@@ -1360,7 +1360,7 @@ def smooth_points_mls(
     rng = np.random.default_rng(0)
     cloud = np.c_[rng.random((400, 2)), 0.01 * rng.standard_normal(400)]
     points = wp.array(cloud, dtype=wp.vec3)
-    neighbor_idx, _ = od.neighbors.query_nearest(points, points, 16)
+    neighbor_idx = od.neighbors.query_nearest(points, points, 16, return_distances=False)
     smoothed, normals = od.points.smooth_points_mls(points, neighbor_idx)
     print(bool(np.abs(smoothed.numpy()[:, 2]).mean() < 0.5 * np.abs(cloud[:, 2]).mean()))  # True
     print(bool(np.abs(normals.numpy()[:, 2]).min() > 0.9))  # True
@@ -1453,7 +1453,7 @@ def smooth_points_bilateral(
     cloud = np.c_[rng.random((400, 2)), 0.01 * rng.standard_normal(400)]
     points = wp.array(cloud, dtype=wp.vec3)
     normals = wp.array(np.tile([0.0, 0.0, 1.0], (400, 1)), dtype=wp.vec3)
-    neighbor_idx, _ = od.neighbors.query_nearest(points, points, 16)
+    neighbor_idx = od.neighbors.query_nearest(points, points, 16, return_distances=False)
     smoothed = od.points.smooth_points_bilateral(points, normals, neighbor_idx, 0.1, 0.05)
     print(bool(np.abs(smoothed.numpy()[:, 2]).mean() < 0.7 * np.abs(cloud[:, 2]).mean()))  # True
     ```
@@ -1533,7 +1533,7 @@ def point_covariances(
 
     rng = np.random.default_rng(0)
     points = wp.array(np.c_[rng.random((200, 2)), np.zeros(200)], dtype=wp.vec3)
-    neighbor_idx, _ = od.neighbors.query_nearest(points, points, 8)
+    neighbor_idx = od.neighbors.query_nearest(points, points, 8, return_distances=False)
     covariances = od.points.point_covariances(points, neighbor_idx).numpy()
     print(covariances.shape, float(np.abs(covariances[:, 2, :]).max()))  # (200, 3, 3) 0.0
     ```
@@ -1610,7 +1610,7 @@ def point_frames(
     import ordito as od
 
     vertices, _ = od.creation.icosphere(subdivisions=3)
-    neighbor_idx, _ = od.neighbors.query_nearest(vertices, vertices, 10)
+    neighbor_idx = od.neighbors.query_nearest(vertices, vertices, 10, return_distances=False)
     frames, eigenvalues = od.points.point_frames(vertices, neighbor_idx)
     radial = np.abs((frames.numpy()[:, 2] * vertices.numpy()).sum(axis=1))
     print(bool(radial.min() > 0.99), bool((np.diff(eigenvalues.numpy()) <= 0).all()))  # True True
@@ -1718,7 +1718,7 @@ def local_triangulation(
     import ordito as od
 
     vertices, _ = od.creation.icosphere(subdivisions=2)
-    neighbor_idx, _ = od.neighbors.query_nearest(vertices, vertices, 31)
+    neighbor_idx = od.neighbors.query_nearest(vertices, vertices, 31, return_distances=False)
     faces = od.points.local_triangulation(vertices, neighbor_idx).numpy().reshape(-1, 3)
     counts = np.bincount(faces[:, 0], minlength=vertices.shape[0])
     print(int(counts.min()), int(counts.max()))  # 5 6
@@ -1854,7 +1854,9 @@ def point_boundary_mask(
     x, y = np.meshgrid(np.arange(10.0), np.arange(10.0))
     points = wp.array(np.c_[x.ravel(), y.ravel(), np.zeros(100)], dtype=wp.vec3)
     normals = wp.array(np.tile([0.0, 0.0, 1.0], (100, 1)), dtype=wp.vec3)
-    neighbor_idx, _ = od.neighbors.query_nearest(points, points, 9, max_radius=1.5)
+    neighbor_idx = od.neighbors.query_nearest(
+        points, points, 9, max_radius=1.5, return_distances=False
+    )
     mask = od.points.point_boundary_mask(points, normals, neighbor_idx)
     print(int(mask.numpy().sum()))  # 36
     ```

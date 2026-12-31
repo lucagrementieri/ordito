@@ -4588,7 +4588,7 @@ class PointCloudHeatSolver:
         self.points = points
         self.k = k
         self.t = None if t is None else float(t)
-        neighbor_idx, _ = od.neighbors.query_nearest(points, points, k + 1)
+        neighbor_idx = od.neighbors.query_nearest(points, points, k + 1, return_distances=False)
         frames = odt.empty_2d((n, 3), wp.vec3d, device=device)
         basis_x, basis_y, frame_normals = (
             _launch.empty(n, dtype=wp.vec3, device=device) for _ in range(3)
@@ -5016,8 +5016,8 @@ class PointCloudHeatSolver:
             return _launch.zeros(n, dtype=wp.vec2, device=device)
         mesh, solver = self._mesh, self._solver
         # The source's own neighbourhood, queried again rather than the whole table kept.
-        neighbor_row, _ = od.neighbors.query_nearest(
-            points, _launch.view(points, source, source + 1), self.k + 1
+        neighbor_row = od.neighbors.query_nearest(
+            points, _launch.view(points, source, source + 1), self.k + 1, return_distances=False
         )
         # The indicator and the two coordinate fields as three columns, their solution, the
         # divergence's sums, the distance, the shift's means and the source's index: one buffer.

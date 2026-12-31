@@ -1492,6 +1492,7 @@ def query_nearest(
     leaf_size: int | None = ...,
     initial_radius: float | None = ...,
     bounds: tuple[wp.vec3, wp.vec3] | None = ...,
+    return_distances: Literal[True] = ...,
 ) -> tuple[odt.Array1dInt32, odt.Array1dFloat32]: ...
 @overload
 def query_nearest(
@@ -1506,6 +1507,7 @@ def query_nearest(
     leaf_size: int | None = ...,
     initial_radius: float | None = ...,
     bounds: tuple[wp.vec3, wp.vec3] | None = ...,
+    return_distances: Literal[True] = ...,
     # Rank 1, not 2: a single neighbour per query collapses the trailing axis away, whichever form
     # `queries` took. `scipy.spatial.KDTree.query` does the same at `k=1`.
 ) -> tuple[odt.Array1dInt32, odt.Array1dFloat32]: ...
@@ -1522,7 +1524,53 @@ def query_nearest(
     leaf_size: int | None = ...,
     initial_radius: float | None = ...,
     bounds: tuple[wp.vec3, wp.vec3] | None = ...,
+    return_distances: Literal[True] = ...,
 ) -> tuple[odt.Array2dInt32, odt.Array2dFloat32]: ...
+@overload
+def query_nearest(
+    points: wp.array[wp.vec3],
+    queries: wp.vec3,
+    k: int,
+    *,
+    accelerator: wp.HashGrid | wp.Bvh | None = ...,
+    backend: QueryBackend | None = ...,
+    max_radius: float | wp.array[wp.float32] = ...,
+    grid_bins: int | None = ...,
+    leaf_size: int | None = ...,
+    initial_radius: float | None = ...,
+    bounds: tuple[wp.vec3, wp.vec3] | None = ...,
+    return_distances: Literal[False],
+) -> odt.Array1dInt32: ...
+@overload
+def query_nearest(
+    points: wp.array[wp.vec3],
+    queries: wp.array[wp.vec3] | wp.vec3,
+    k: Literal[1] = 1,
+    *,
+    accelerator: wp.HashGrid | wp.Bvh | None = ...,
+    backend: QueryBackend | None = ...,
+    max_radius: float | wp.array[wp.float32] = ...,
+    grid_bins: int | None = ...,
+    leaf_size: int | None = ...,
+    initial_radius: float | None = ...,
+    bounds: tuple[wp.vec3, wp.vec3] | None = ...,
+    return_distances: Literal[False],
+) -> odt.Array1dInt32: ...
+@overload
+def query_nearest(
+    points: wp.array[wp.vec3],
+    queries: wp.array[wp.vec3],
+    k: int,
+    *,
+    accelerator: wp.HashGrid | wp.Bvh | None = ...,
+    backend: QueryBackend | None = ...,
+    max_radius: float | wp.array[wp.float32] = ...,
+    grid_bins: int | None = ...,
+    leaf_size: int | None = ...,
+    initial_radius: float | None = ...,
+    bounds: tuple[wp.vec3, wp.vec3] | None = ...,
+    return_distances: Literal[False],
+) -> odt.Array2dInt32: ...
 def query_nearest(
     points: wp.array[wp.vec3],
     queries: wp.array[wp.vec3] | wp.vec3,
@@ -1535,7 +1583,12 @@ def query_nearest(
     leaf_size: int | None = None,
     initial_radius: float | None = None,
     bounds: tuple[wp.vec3, wp.vec3] | None = None,
-) -> tuple[odt.Array2dInt32 | odt.Array1dInt32, odt.Array2dFloat32 | odt.Array1dFloat32]:
+    return_distances: bool = True,
+) -> (
+    tuple[odt.Array2dInt32 | odt.Array1dInt32, odt.Array2dFloat32 | odt.Array1dFloat32]
+    | odt.Array2dInt32
+    | odt.Array1dInt32
+):
     """
     For each query center, find the ``k`` nearest data points.
 
@@ -1621,6 +1674,10 @@ def query_nearest(
         slots unfilled (``-1`` and ``inf``) rather than merely running slower. Pass the real
         bounding box, or leave it ``None``. Neither this nor ``initial_radius`` is read by the
         ``k == 1`` BVH-backend query, which has no radius to deepen.
+    return_distances
+        ``False`` returns the indices alone. A caller that reads only the indices, as the
+        [`ordito.points`][ordito.points] functions taking a neighbour table do, then holds half
+        the memory of a large search, and on CUDA is spared writing the other half.
 
     Returns
     -------
@@ -1634,6 +1691,8 @@ def query_nearest(
         ``wp.vec3`` query they are ``(k,)``. The rank depends only on
         ``k`` and the form of ``queries``, never on whether an answer was found — an empty
         ``points`` or an empty ``queries`` returns the same rank a populated one would.
+
+        Only ``neighbor_indices`` under ``return_distances=False``.
 
     Raises
     ------
@@ -1731,13 +1790,16 @@ def query_nearest(
     # accord when there are no queries -- and both must go through the same shaping as the general
     # path, or `k == 1` comes back rank-2 here and rank-1 everywhere else.
     if m == 0 or n == 0:
-        return _empty_nearest(m, k, single_query, device)
+        return _empty_nearest(m, k, single_query, device, return_distances)
 
     # ``wp.empty``, not ``wp.full``: every row is written in full by the kernel, so pre-filling
-    # here would be two wasted launches.
+    # here would be two wasted launches. Distances nobody asked for take no table where the kernels
+    # can do without: the CPU's deferred rows carry their walk in it, and a row past the register
+    # buckets lives in it. At ``k == 1`` it is small.
     neighbor_indices = odt.empty_2d((m, k), wp.int32, device=device)
-    neighbor_distances = odt.empty_2d((m, k), wp.float32, device=device)
     is_cuda = wp.get_device(device).is_cuda
+    skips = not return_distances and is_cuda and 1 < k <= kernel_neighbors.KNN_ROW_BUCKETS[-1]
+    neighbor_distances = odt.empty_2d((0 if skips else m, k), wp.float32, device=device)
     descends = kind == "bvh" and k == 1
     points_per_query = _DESCENT_POINTS_PER_QUERY if descends else _KNN_POINTS_PER_QUERY
     if (
@@ -1749,7 +1811,9 @@ def query_nearest(
         _nearest_in_runs(
             points, queries, k, bound, row_radii, None, None, neighbor_indices, neighbor_distances
         )
-        return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+        return _shape_nearest(
+            neighbor_indices, neighbor_distances, k, single_query, return_distances
+        )
     if descends:
         # One nearest point is a nearest-point descent of the tree: it needs no radius to deepen,
         # so neither the bounding box nor the density estimate (two reductions and their
@@ -1769,7 +1833,9 @@ def query_nearest(
             neighbor_indices,
             neighbor_distances,
         )
-        return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+        return _shape_nearest(
+            neighbor_indices, neighbor_distances, k, single_query, return_distances
+        )
 
     # The cell walks and the ball searches take scattered queries in a Hilbert order too, and from
     # fewer queries than the descent (``_KNN_ORDER_MIN_QUERIES``); the order's test rides on the
@@ -1816,7 +1882,9 @@ def query_nearest(
             device=device,
             block_dim=kernel_neighbors.nearest_row_block_dim(k, device),
         )
-        return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+        return _shape_nearest(
+            neighbor_indices, neighbor_distances, k, single_query, return_distances
+        )
 
     if resolved is None:
         bins = _resolve_grid_bins(grid_bins, n)
@@ -1901,7 +1969,9 @@ def query_nearest(
                 neighbor_indices,
                 neighbor_distances,
             )
-            return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+            return _shape_nearest(
+                neighbor_indices, neighbor_distances, k, single_query, return_distances
+            )
     elif defer:
         deferred = _launch.zeros(counters, dtype=wp.int32, device=device)
     start_mode = (
@@ -1937,7 +2007,9 @@ def query_nearest(
         # The size of the next launch, which is only known here, and whether crowds caused it.
         n_left, crowded = (int(count) for count in read_values(left_count, 0, 2))
         if n_left == 0:
-            return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+            return _shape_nearest(
+                neighbor_indices, neighbor_distances, k, single_query, return_distances
+            )
         left = _launch.view(left, 0, n_left)
         walk_share = next((most for to_k, most in _KNN_WALK_LEFT_SHARES if k <= to_k), 0.0)
         if n_left > walk_share * m or crowded:
@@ -1954,7 +2026,9 @@ def query_nearest(
                 neighbor_indices,
                 neighbor_distances,
             )
-            return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+            return _shape_nearest(
+                neighbor_indices, neighbor_distances, k, single_query, return_distances
+            )
         m, order = n_left, left
         lanes = _nearest_row_lanes(k, m, device)
         deferral = late
@@ -1995,7 +2069,7 @@ def query_nearest(
             neighbor_indices,
             neighbor_distances,
         )
-    return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+    return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query, return_distances)
 
 
 def _descend_to_nearest(
@@ -2329,8 +2403,12 @@ def _knn_walk_span(n: int) -> float:
 
 
 def _empty_nearest(
-    m: int, k: int, single_query: bool, device: wp.DeviceLike
-) -> tuple[odt.Array2dInt32 | odt.Array1dInt32, odt.Array2dFloat32 | odt.Array1dFloat32]:
+    m: int, k: int, single_query: bool, device: wp.DeviceLike, return_distances: bool
+) -> (
+    tuple[odt.Array2dInt32 | odt.Array1dInt32, odt.Array2dFloat32 | odt.Array1dFloat32]
+    | odt.Array2dInt32
+    | odt.Array1dInt32
+):
     """
     Build the result rows for a query that can find nothing: every slot unfilled.
 
@@ -2341,7 +2419,7 @@ def _empty_nearest(
     """
     neighbor_indices = _launch.full((m, k), -1, dtype=wp.int32, device=device)
     neighbor_distances = _launch.full((m, k), math.inf, dtype=wp.float32, device=device)
-    return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query)
+    return _shape_nearest(neighbor_indices, neighbor_distances, k, single_query, return_distances)
 
 
 def _shape_nearest(
@@ -2349,21 +2427,31 @@ def _shape_nearest(
     neighbor_distances: odt.ArrayNdFloat32,
     k: int,
     single_query: bool,
-) -> tuple[odt.Array2dInt32 | odt.Array1dInt32, odt.Array2dFloat32 | odt.Array1dFloat32]:
-    """Collapse the ``(m, k)`` result to the rank the caller's ``queries`` / ``k`` imply."""
+    return_distances: bool,
+) -> (
+    tuple[odt.Array2dInt32 | odt.Array1dInt32, odt.Array2dFloat32 | odt.Array1dFloat32]
+    | odt.Array2dInt32
+    | odt.Array1dInt32
+):
+    """
+    Collapse the ``(m, k)`` result to the rank the caller's ``queries`` / ``k`` imply.
+
+    ``neighbor_distances`` is dropped unread without ``return_distances``.
+    """
+    indices: odt.Array2dInt32 | odt.Array1dInt32
     if k == 1:
-        return (
-            cast(odt.Array1dInt32, neighbor_indices.reshape(-1)),
-            cast(odt.Array1dFloat32, neighbor_distances.reshape(-1)),
-        )
+        indices = cast(odt.Array1dInt32, neighbor_indices.reshape(-1))
+    elif single_query:
+        indices = cast(odt.Array1dInt32, neighbor_indices[0])
+    else:
+        indices = odt.as_array2d(neighbor_indices, wp.int32)
+    if not return_distances:
+        return indices
+    if k == 1:
+        return indices, cast(odt.Array1dFloat32, neighbor_distances.reshape(-1))
     if single_query:
-        return (
-            cast(odt.Array1dInt32, neighbor_indices[0]),
-            cast(odt.Array1dFloat32, neighbor_distances[0]),
-        )
-    return odt.as_array2d(neighbor_indices, wp.int32), odt.as_array2d(
-        neighbor_distances, wp.float32
-    )
+        return indices, cast(odt.Array1dFloat32, neighbor_distances[0])
+    return indices, odt.as_array2d(neighbor_distances, wp.float32)
 
 
 def _resolve_accelerator(

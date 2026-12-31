@@ -336,8 +336,12 @@ def triangles_allclose(
             inputs=[vertices, faces, *tolerances, centroids, reach, unequal],
             device=device,
         )
-    candidates, _distances = od.neighbors.query_nearest(
-        centroids_b, centroids_a, min(_TIE_CANDIDATES, n_faces), max_radius=radii
+    candidates = od.neighbors.query_nearest(
+        centroids_b,
+        centroids_a,
+        min(_TIE_CANDIDATES, n_faces),
+        max_radius=radii,
+        return_distances=False,
     )
     claimed = _launch.zeros(n_faces, dtype=wp.int32, device=device)
     _launch.launch(

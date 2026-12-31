@@ -869,7 +869,9 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
 - Warp-typed values at Python scope are slow (`wp.int32` arithmetic, Warp-typed slice bounds, `wp.length`, vector arithmetic: 4-40 µs against under 1 µs in plain Python). Unwrap with `int()` / `float()` (check 26).
 - **Peak memory costs 3.4 ms a GiB** (plus 0.1 ms a call) at Warp's default mempool release
   threshold, half of many `lucy` rows: lowering a call's peak is a speed-up there. Raising the
-  threshold within a call gains nothing.
+  threshold within a call gains nothing. An A/B whose worker holds the pool warm hides this: time a
+  memory change at the default (`TRIM=1` in the sweep's worker). A table most callers drop gets a
+  keyword that leaves it out (`query_nearest(return_distances=False)`, 0.84-0.95x on `lucy`).
 - A device reduction costs 0.1-0.3 ms flat; a readback wins below ~200 k `int32` elements (1 M `bool`).
 - Small constant tables cost more passed by value as vector arguments than uploaded. The creation builders are host-bound (NumPy / Python per-op overhead).
 

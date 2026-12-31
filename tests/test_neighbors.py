@@ -2094,6 +2094,75 @@ def test_query_nearest_by_shared_neighborhoods(
             _assert_rows_equal_the_bvhs(points_np, queries_np, k, max_radius, rows, device)
 
 
+@pytest.mark.parametrize("path", ["runs", "shared", "walk", "bvh"])
+@pytest.mark.parametrize("k", [1, 2, 30, 64, 70])
+def test_query_nearest_without_distances(
+    device: str, k: int, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ordito against ordito: ``return_distances=False`` names the neighbours the full answer does.
+
+    The gates are moved to reach each search in turn over ``_nearest_cases`` (far and crowded
+    queries, ties, a NaN query), at the widths where a CUDA search holds no distances and at those
+    where it still does. The tables asked for say which: without them the kernels skip a write, and
+    decide a row the shared pass cannot settle, from what they hold in registers.
+    """
+    never, always = ((1, 0),), ((1, 1 << 30),)
+    monkeypatch.setattr(od.neighbors, "_KNN_RUNS_TO", always if path == "runs" else never)
+    monkeypatch.setattr(
+        od.neighbors, "_KNN_SHARED_FROM", ((1, 1 if path == "shared" else 1 << 30),)
+    )
+    tables: list[tuple[int, ...]] = []
+    real_empty = odt.empty_2d
+
+    def recording_empty(shape: tuple[int, int], dtype: Any, **kwargs: Any) -> Any:
+        if dtype is wp.float32:
+            tables.append(shape)
+        return real_empty(shape, dtype, **kwargs)
+
+    monkeypatch.setattr(odt, "empty_2d", recording_empty)
+    backend = "bvh" if path == "bvh" else None
+    is_cuda = wp.get_device(device).is_cuda
+    skips = is_cuda and 1 < k <= 64
+    # The CPU's kernels write both tables whatever is asked, so one cloud pins its shaping.
+    for points_np, queries_np, _ in _nearest_cases(k)[: None if is_cuda else 1]:
+        points_wp = points_to_warp(points_np, device)
+        queries_wp = points_to_warp(queries_np, device)
+        for max_radius in (math.inf, 0.05):
+            tables.clear()
+            indices_wp = od.neighbors.query_nearest(
+                points_wp,
+                queries_wp,
+                k,
+                backend=backend,
+                max_radius=max_radius,
+                return_distances=False,
+            )
+            assert tables[0] == (0 if skips else len(queries_np), k)
+            full_wp, _ = od.neighbors.query_nearest(
+                points_wp, queries_wp, k, backend=backend, max_radius=max_radius
+            )
+            assert indices_wp.shape == full_wp.shape
+            assert np.array_equal(indices_wp.numpy(), full_wp.numpy())
+
+
+@pytest.mark.parametrize("k", [1, 3])
+def test_query_nearest_without_distances_keeps_the_rank(device: str, k: int) -> None:
+    """Not a library comparison: the indices alone have the rank of the pair's, found or not."""
+    points_wp = points_to_warp(np.eye(3, dtype=np.float32), device)
+    none_wp = wp.empty(0, dtype=wp.vec3, device=device)
+    for points, queries in (
+        (points_wp, points_wp),
+        (points_wp, wp.vec3(0.9, 0.0, 0.0)),
+        (none_wp, points_wp),
+        (points_wp, none_wp),
+    ):
+        indices_wp = od.neighbors.query_nearest(points, queries, k, return_distances=False)
+        full_wp, _ = od.neighbors.query_nearest(points, queries, k)
+        assert indices_wp.shape == full_wp.shape
+        assert np.array_equal(indices_wp.numpy(), full_wp.numpy())
+
+
 @pytest.mark.parametrize("cloud", ["outliers", "clump"])
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("k", [2, 4, 30])

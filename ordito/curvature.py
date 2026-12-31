@@ -353,7 +353,7 @@ def point_principal_curvature(
     points = od.sample.sample_fibonacci_sphere(2000)
     points = od.transform.transform_points(points, od.transform.scale_matrix(2.0))
     normals = od.sample.sample_fibonacci_sphere(2000)
-    neighbor_idx, _ = od.neighbors.query_nearest(points, points, 16)
+    neighbor_idx = od.neighbors.query_nearest(points, points, 16, return_distances=False)
     pd1, pd2, pv1, pv2 = od.curvature.point_principal_curvature(points, normals, neighbor_idx)
     print(pv1.shape)  # (2000,)
     print(f"{np.median(pv1.numpy()):.2f} {np.median(pv2.numpy()):.2f}")  # 0.50 0.50
@@ -970,7 +970,7 @@ def mls_principal_curvature(
     pd2 = _launch.empty(n, dtype=wp.vec3, device=device)
     pv1 = _launch.empty(n, dtype=wp.float32, device=device)
     pv2 = _launch.empty(n, dtype=wp.float32, device=device)
-    neighbor_idx, _ = od.neighbors.query_nearest(points, points, min(16, n))
+    neighbor_idx = od.neighbors.query_nearest(points, points, min(16, n), return_distances=False)
     reaches, inverse_radii = _launch.carve_typed([(wp.float32, n), (wp.float64, n)], device)
     lower = _launch.empty(n, dtype=wp.vec3, device=device)
     upper = _launch.empty(n, dtype=wp.vec3, device=device)

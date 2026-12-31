@@ -270,7 +270,8 @@ def _nearest_in_runs_kernel(words: int) -> wp.Kernel:
             slot = lane + RUN_ITEMS * word
             if slot < k:
                 out_indices[row, slot] = kept_index[word]
-                out_distances[row, slot] = kept[word]
+                if out_distances.shape[0] > 0:
+                    out_distances[row, slot] = kept[word]
 
     return wp.kernel(
         _kernel, name=f"nearest_points_in_runs{RUN_ITEMS * words}", enable_backward=False,

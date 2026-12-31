@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `neighbors.query_nearest` takes `return_distances=False`, which returns the indices alone. A search
+  of a large cloud for a neighbour table then takes up to a sixth less time on the GPU and nearly
+  half the memory.
 - `curvature.mls_principal_curvature` takes 0.1 to 0.2 times the time it did on the GPU with
   `method="rimls"` and 0.2 to 0.3 times with `method="apss"`, and 0.5 to 0.7 times on the CPU. The
   answers agree to rounding.
