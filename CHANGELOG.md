@@ -22,6 +22,8 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- Long conjugate-gradient solves on CUDA (`solve_spd`, `solve_spd_columns`) take about 0.87 times the time,
+  with the same answers and iteration counts.
 - Calls on the CPU device cost less fixed time: kernels there are launched, and arrays allocated, filled
   and copied, without Warp's per-call resolution. A mesh of a few thousand faces runs in 0.8 times the
   time on average.

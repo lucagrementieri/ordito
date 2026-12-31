@@ -4505,7 +4505,7 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle-ordito-cuda-pin1pct]": {
   "counts": {
-   "launch": 41,
+   "launch": 43,
    "alloc": 17,
    "memset": 11,
    "d2d": 2,
@@ -4515,7 +4515,7 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle-ordito-cuda-pin50pct]": {
   "counts": {
-   "launch": 10,
+   "launch": 12,
    "alloc": 11,
    "memset": 6,
    "d2d": 1,
@@ -4525,7 +4525,7 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle_graded-ordito-cuda-pin1pct]": {
   "counts": {
-   "launch": 41,
+   "launch": 43,
    "alloc": 17,
    "memset": 11,
    "d2d": 2,
@@ -4535,7 +4535,7 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed[saddle_graded-ordito-cuda-pin50pct]": {
   "counts": {
-   "launch": 41,
+   "launch": 43,
    "alloc": 17,
    "memset": 11,
    "d2d": 2,
@@ -4545,7 +4545,7 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle-ordito-cuda-pin1pct]": {
   "counts": {
-   "launch": 316,
+   "launch": 318,
    "alloc": 45,
    "memset": 25,
    "d2d": 1,
@@ -4557,7 +4557,7 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle-ordito-cuda-pin50pct]": {
   "counts": {
-   "launch": 10,
+   "launch": 12,
    "alloc": 11,
    "memset": 6,
    "d2d": 1,
@@ -4567,7 +4567,7 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle_graded-ordito-cuda-pin1pct]": {
   "counts": {
-   "launch": 328,
+   "launch": 330,
    "alloc": 45,
    "memset": 25,
    "d2d": 1,
@@ -4579,7 +4579,7 @@
  },
  "benchmarks/test_linalg.py::test_min_quad_with_fixed_positioned[saddle_graded-ordito-cuda-pin50pct]": {
   "counts": {
-   "launch": 10,
+   "launch": 12,
    "alloc": 11,
    "memset": 6,
    "d2d": 1,

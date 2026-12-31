@@ -1116,6 +1116,11 @@ the helper or site named before building anything similar.
 **Host loops, capture and readbacks**
 
 - **Graph capture** wins when a launch sequence repeats identically (break-even ~2 replayed rounds), loses on once-through and short loops. The body may not allocate. Replays past a fixpoint cost full device time: replay one round a read unless each launch returns first on an idle flag. A captured path needs a plain-loop CPU sibling.
+- **A `capture_while` loop of short rounds runs several rounds a test**: a test costs ~3.4 µs on the device, a
+  round's launches that return first on a cleared condition under 2, and recording a launch pair ~23 µs of host
+  time. So 4 rounds a test for a loop replayed often or long, 2 for a probe, 1 for short warm-started solves
+  (`linalg.CG_ROUNDS_PER_TEST`, `conjugate_gradient.cg_round_idle`; long solves 0.86x, bit-identical); 10
+  everywhere cost short ones 1.6x. The idle test must stop a round whatever stopped the loop, a trial's look too.
 - **A CPU round loop runs as one launch**: each round's body is a `@wp.func`, and a CPU-only kernel runs every round in one thread. Declined for the Cholesky triangular solve per level and `halfedge_mates` pairing.
 - **Readbacks:** a device reduction wins on CUDA for mesh-sized arrays and loses on CPU; keep the readback for bool masks and small buffers. A per-pass readback is cheaper than an extra pass. Read a validation flag as early as its producer allows. In idempotent loops read the stop count every few rounds.
 - **Per-device algorithm choice** only when the parallel form does asymptotically more work.

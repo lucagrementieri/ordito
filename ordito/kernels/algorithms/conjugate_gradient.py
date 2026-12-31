@@ -395,6 +395,25 @@ def cg_advance(
     return pk, sk, r - alpha * sk
 
 
+# A round index past every cap, which ``cg_step_scalars`` answers with no step.
+_ROUND_PAST_CAP = wp.int32(1 << 30)
+
+
+@wp.func
+def cg_round_idle(c: wp.int32, blk: wp.int32, t: wp.int32, state: wp.array[wp.int32]) -> wp.bool:
+    # Whether the loop has already stopped, asked by a round's first launch before it does
+    # anything: a recorded body holds several rounds (``linalg.CG_ROUNDS_PER_TEST``), and those
+    # after the one that stopped it must neither step nor cost a mat-vec. The round index then goes
+    # past the cap, so the update that follows takes no step whatever stopped the loop -- its
+    # tolerance, the cap, or a probe's look, whose columns would step on from the same partials --
+    # and closes the round as stopped again. Nothing in the launch writes the condition.
+    if state[LOOP_CONDITION] != 0:
+        return False
+    if c == 0 and blk == 0 and t == 0:
+        state[LOOP_ROUND] = _ROUND_PAST_CAP
+    return True
+
+
 @wp.func
 def cg_matvec_dots_block(
     c: wp.int32,
@@ -474,6 +493,8 @@ def cg_matvec_dots(
     # precision and the partials are ``float64`` (``cg_round_terms``). The carry and the round
     # count are ``cg_publish_round_dots``.
     c, blk, t = wp.tid()
+    if cg_round_idle(c, blk, t, out_state):
+        return
     cg_matvec_dots_block(
         c, blk, t, n, stride, span, skip_long, offsets, columns, values, r, u, gamma_new,
         alpha_new, out_w, out_partials, out_gamma_old, out_alpha_old, out_state,
@@ -500,6 +521,8 @@ def cg_round_dots(
     # reduction holds every lane of the block until its longest row is done. The pads of ``r``,
     # ``u`` and ``w`` are zero, so reducing over them is a no-op. Launch like ``cg_matvec_dots``.
     c, blk, t = wp.tid()
+    if cg_round_idle(c, blk, t, out_state):
+        return
     acc = cg_round_terms(r.dtype(0.0), r.dtype(0.0), r.dtype(0.0))
     for k in range(t, span, wp.block_dim()):
         i = c * stride + blk * span + k

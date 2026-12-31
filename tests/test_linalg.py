@@ -896,6 +896,52 @@ def test_solve_spd_columns_check_every_is_solution_invariant(device: str, check_
     assert np.allclose(solution_wp.numpy(), solution_np, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("stop", ["tolerance", "cap", "look"])
+@pytest.mark.parametrize("offset", [0, 1, 2, 3])
+def test_batched_solve_rounds_per_test_leaves_no_trace(device: str, stop: str, offset: int) -> None:
+    """
+    Ordito against ordito: four rounds a device-side test answer as one round a test does.
+
+    Whatever stops the loop -- the tolerance, the cap, or a probe's look -- does so inside the
+    recorded rounds, at each of their four places here, and the rounds left of them may neither
+    move the iterate nor be counted. A look is the case that bites: its columns are over their
+    tolerance and under the cap, so only the idle test keeps them from stepping on.
+    """
+    matrix_wp, rhs_wp, _, _ = _grid_laplacian_system(device, n_rhs=2)
+    # A shade more tolerance a step, for the tolerance's own stop to move through the places.
+    tol = 1e-10 * 0.5**offset if stop == "tolerance" else 1e-10
+    runs = []
+    for rounds in (1, 4):
+        solution_wp = odt.as_array2d(wp.zeros_like(rhs_wp), wp.float64)
+        solver = od.linalg._BatchedCg(
+            matrix_wp,
+            rhs_wp,
+            solution_wp,
+            tol=tol,
+            maxiter=24 + offset if stop == "cap" else 500,
+            check_every=0,
+            look=(20 + offset, 1.0, -2.0 * float(np.log(tol))) if stop == "look" else None,
+            rounds_per_test=rounds,
+        )
+        count, residual, _ = solver()
+        runs.append(
+            (
+                np.asarray(count.numpy() if isinstance(count, wp.array) else count),
+                np.asarray(residual.numpy() if isinstance(residual, wp.array) else residual),
+                solution_wp.numpy(),
+            )
+        )
+    rounds_run = int(runs[0][0].max())
+    if stop == "cap":
+        assert rounds_run == 24 + offset
+    elif stop == "look":
+        assert rounds_run < 24 + offset
+    else:
+        assert rounds_run > 24 + offset
+    for one, several in zip(*runs, strict=True):
+        assert np.array_equal(one, several)
+
+
 @pytest.mark.usefixtures("batched_engine")
 @pytest.mark.parametrize("maxiter", [None, od.linalg.CG_HOST_ROUNDS + 5])
 @pytest.mark.parametrize("check_every", [1, 10])

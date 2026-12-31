@@ -301,16 +301,19 @@ CG_CHECK_EVERY = 0
 # loop wins there: a conditional graph has a fixed cost a launch.
 CG_HOST_ROUNDS = 16
 
-# Batching several iterations per conditional-graph test was tried and removed; do not
-# reintroduce it without a *short* solve in the sweep. ``wp.capture_while`` evaluates its condition
-# on device at several times the cost of a replayed launch, so running a run of iterations per test
-# amortizes that -- but it also overshoots by up to ``K - 1`` iterations past the point the residual
-# crossed, and that overshoot is a fixed number of launches whose *share* is set by how long the
-# solve is. Long solves therefore win a little and short ones lose a lot, and every summary
-# statistic put the unbatched loop ahead. A converged iteration here is a pure no-op --
-# ``cg_update`` takes no step on a column inside its tolerance -- so the overshoot buys nothing,
-# unlike the equivalent batching in a breadth-first level loop, where an extra level still does
-# useful work and a small batch is kept.
+# Rounds the device-side loop runs between two tests of its condition, under Jacobi. A test costs
+# about 3.4 us on device, a quarter of a small system's round, and a round past the one that stopped
+# the loop returns from both its launches at once (``conjugate_gradient.cg_round_idle``); but a
+# round costs the host about seven tests to record, once a state. At 1 / 2 / 4 / 10 rounds, 17 k
+# rows: 397-round solves 5.8 / 5.0 / 4.7 / 4.4 ms, 3 007-round ones 45.7 / 40.9 / 38.6 / 37.2. Fresh
+# solves of 10 to 20 rounds are within 0.1 ms at 4 and lose 0.2 at 10.
+CG_ROUNDS_PER_TEST = 4
+# The same for a probe, which is short and mostly recorded for one system.
+_CG_PROBE_ROUNDS_PER_TEST = 2
+# And for a solver built to be called again and again on a warm start (``spd_column_solver``), whose
+# solves are of a few rounds each: ``filter_normals(method="meshlib")`` takes 1.7 ms at 1, 1.8 at 2,
+# 2.0 at 4 and 2.8 at 10.
+_CG_WARM_ROUNDS_PER_TEST = 1
 
 # When ``preconditioner="adaptive"``'s Jacobi probe gives up. From ``CG_PROBE_LOOK_FROM`` rounds on
 # it predicts, from how far the residual has come, the rounds it takes in all, and stops where the
@@ -3604,6 +3607,7 @@ def _cg_columns(
             maxiter=iteration_cap,
             check_every=supported,
             preconditioner=preconditioner,
+            rounds_per_test=_CG_WARM_ROUNDS_PER_TEST,
         )
     state = _cached_solver(
         matrix,
@@ -4096,8 +4100,8 @@ class _BatchedCg:
     has just written, so it rides in that launch too. And the reductions' second stage needs no
     launch of its own: every block of the consumer folds its column's partials itself, through one
     fixed tree, so every block agrees (``CG_FOLD_MAX_BLOCKS`` bounds the column length where that
-    pays). The conditional-graph test is then the largest single cost of a round; see
-    ``CG_CHECK_EVERY``'s note for why it is not batched.
+    pays). The conditional-graph test is a cost of the same size, shared by several rounds
+    (``CG_ROUNDS_PER_TEST``).
 
     **What was tried and is not here.** Solving the columns as separate unbatched ``cg`` calls also
     reaches the tree reduction, but it pays a second copy of every other kernel in the iteration and
@@ -4127,9 +4131,13 @@ class _BatchedCg:
         row_path: tuple[bool, int] | None = None,
         vectors_from: _BatchedCg | None = None,
         look: tuple[float, float, float] | None = None,
+        rounds_per_test: int | None = None,
     ) -> None:
         device = matrix.device
         self._device = device
+        if rounds_per_test is None:
+            rounds_per_test = CG_ROUNDS_PER_TEST if look is None else _CG_PROBE_ROUNDS_PER_TEST
+        self._rounds_per_test = rounds_per_test
         # A pooled state (``_cached_solver``) holds a copy of its operator's storage rather than the
         # caller's, so ``refresh`` can write the next operator of the same shape into the same
         # arrays the recorded graph reads.
@@ -4509,6 +4517,14 @@ class _BatchedCg:
             self._iteration()
         self._settle_check()
 
+    def _test_block(self) -> None:
+        """Run the recorded loop body with no settle monitor: the rounds between two tests."""
+        # A preconditioner's own launches and ``bsr_mv`` know nothing of an idle round, and a round
+        # of theirs is long against the test.
+        plain = self._cycle is None and not self._heavy
+        for _ in range(self._rounds_per_test if plain else 1):
+            self._iteration()
+
     def _iteration(self) -> None:
         """
         One Chronopoulos-Gear round, none of which reads back to the host.
@@ -4808,12 +4824,9 @@ class _BatchedCg:
             return self._run_with_host_checks(check_every)
         if self._graph is None:
             condition = self._state[kernel_array.LOOP_CONDITION_VIEW]
-            # One iteration per conditional-graph test, not a batched run of them: see the note
-            # above ``CG_CHECK_EVERY`` for the sweep that removed the batching. A settle monitor is
-            # the exception: its check needs a block of rounds between tests anyway, and a round
-            # after the loop's own stop takes no step (``cg_step_scalars``), so the block costs at
-            # most ``check_rounds - 1`` idle rounds at the very end.
-            body = self._iteration if self._settle is None else self._settle_block
+            # Several rounds a conditional-graph test: a round after the loop's own stop takes no
+            # step and next to no time (``cg_round_idle``). A settle monitor's check sets the count.
+            body = self._test_block if self._settle is None else self._settle_block
             with scoped_capture(self._device) as capture:
                 self._seed()
                 wp.capture_while(cast("wp.array[int]", condition), body)
@@ -5036,7 +5049,7 @@ class _BatchedCg:
         if self._tail_graph is None:
             condition = self._state[kernel_array.LOOP_CONDITION_VIEW]
             with scoped_capture(self._device) as capture:
-                wp.capture_while(cast("wp.array[int]", condition), self._iteration)
+                wp.capture_while(cast("wp.array[int]", condition), self._test_block)
                 self._capped_residual()
             self._tail_graph = capture.graph
         assert self._tail_graph is not None
