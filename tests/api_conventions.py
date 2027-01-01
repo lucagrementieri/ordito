@@ -883,6 +883,10 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # this kernel's last block writes for the rescale, from the volume its blocks commit into
     # ``partials`` and the anchor's totals.
     ("smoothing", "volume_rescale"): frozenset({"state"}),
+    # ``counts`` becomes each ring row's slots in place, for the scan that bounds the rows.
+    ("smoothing", "size_ring_rows"): frozenset({"counts"}),
+    # ``columns`` holds the corners' vertices, thinned in place to the entries a pass sums.
+    ("smoothing", "settle_ring_rows"): frozenset({"columns"}),
     # ``angle_sums`` is ``filter_spikes``' accumulator: read for the spike test, then re-zeroed in
     # place for the next pass's scatter.
     ("smoothing", "mark_spikes"): frozenset({"angle_sums"}),

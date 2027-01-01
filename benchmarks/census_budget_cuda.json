@@ -9071,9 +9071,10 @@
  "benchmarks/test_smoothing.py::test_filter_neighborhood_average[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 14,
-   "alloc": 6,
-   "scan": 1,
-   "sort": 1
+   "alloc": 5,
+   "memset": 2,
+   "d2h": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_smoothing.py::test_filter_normals[saddle-ordito-cuda]": {
@@ -9119,18 +9120,19 @@
  "benchmarks/test_smoothing.py::test_filter_sharpen[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 9,
-   "alloc": 6,
-   "memset": 1,
-   "scan": 1,
-   "sort": 1
+   "alloc": 5,
+   "memset": 2,
+   "d2h": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_smoothing.py::test_filter_sharpen_graph_laplacian[sphere_small-ordito-cuda]": {
   "counts": {
    "launch": 9,
-   "alloc": 6,
-   "scan": 1,
-   "sort": 1
+   "alloc": 5,
+   "memset": 2,
+   "d2h": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_smoothing.py::test_filter_spikes[sphere_small-ordito-cuda]": {

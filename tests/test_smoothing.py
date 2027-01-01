@@ -827,6 +827,91 @@ def test_filter_laplacian_volume_is_kept_as_pass_by_pass(
     assert np.allclose(kept_np, each_np, rtol=1e-6, atol=1e-6)
 
 
+def _ring_case(name: str, request: pytest.FixtureRequest) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Return a mesh's arrays, and whether ``_ring_rows`` lists it rather than refuses it."""
+    if name == "long_row":
+        return *_hub_cap(spokes=200, rings=2, theta=0.9), False
+    mesh_tm, _ = request.getfixturevalue(name.removesuffix("_cut"))
+    vertices_np, faces_np = np.asarray(mesh_tm.vertices), np.array(mesh_tm.faces)
+    if name.endswith("_cut"):
+        # Lone faces, bow ties, rims through a vertex twice, faces listed twice and turned over.
+        rng = np.random.default_rng(5)
+        faces_np = faces_np[rng.random(len(faces_np)) < 0.6]
+        faces_np[10:30] = faces_np[10:30, ::-1]
+        faces_np = np.concatenate([faces_np, faces_np[40:50], faces_np[60:70, ::-1]])
+    return vertices_np, faces_np, True
+
+
+@pytest.mark.usefixtures("deterministic")
+@pytest.mark.parametrize("deterministic", [True, False], indirect=True)
+@pytest.mark.parametrize(
+    "case", ["sphere_irregular", "saddle_graded", "boy_surface", "sphere_irregular_cut", "long_row"]
+)
+def test_filters_read_rings_as_the_given_operator_does(
+    device: str, case: str, request: pytest.FixtureRequest
+) -> None:
+    """
+    Ordito against ordito: the rings listed off the corners against the operators handed in.
+
+    The filters over the undirected 1-ring and the unsharp mask assemble no default operator,
+    except on a CUDA device in the deterministic mode the rest of this file runs in; so this runs
+    the other mode too. The operators are the ones the comparisons with Open3D and MeshLab are made
+    with.
+    """
+    vertices_np, faces_np, listed = _ring_case(case, request)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    for face_weighted in (False, True):
+        rows = od.smoothing._ring_rows(  # pyright: ignore[reportPrivateUsage]
+            faces_wp, vertices_wp.size, face_weighted=face_weighted
+        )
+        repeats = od.config.is_deterministic() and wp.get_device(device).is_cuda
+        assert (rows is not None) == (listed and not repeats)
+    ring = od.laplacian.laplacian(vertices_wp, faces_wp, symmetric=True)
+    graph = od.laplacian.graph_laplacian(vertices_wp, faces_wp)
+    weighted = od.laplacian.face_weighted_laplacian(vertices_wp, faces_wp)
+    scalar_wp = wp.array(vertices_np[:, 0], dtype=wp.float32, device=device)
+
+    def filtered(given: bool) -> dict[str, np.ndarray]:
+        smoothing = od.smoothing
+        answers = {
+            "average": smoothing.filter_neighborhood_average(
+                vertices_wp, faces_wp, iterations=3, laplacian_operator=ring if given else None
+            ),
+            "humphrey": smoothing.filter_humphrey(
+                vertices_wp,
+                faces_wp,
+                iterations=3,
+                method="meshlab",
+                laplacian_operator=ring if given else None,
+            ),
+            "scalar": smoothing.filter_scalar_laplacian(
+                scalar_wp,
+                vertices_wp,
+                faces_wp,
+                iterations=3,
+                laplacian_operator=ring if given else None,
+            ),
+            "unsharp": smoothing.filter_sharpen(
+                vertices_wp, faces_wp, iterations=3, laplacian_operator=weighted if given else None
+            ),
+            "graph": smoothing.filter_sharpen(
+                vertices_wp,
+                faces_wp,
+                weight=0.05,
+                iterations=2,
+                laplacian_operator=graph if given else None,
+                method="graph_laplacian",
+            ),
+        }
+        return {name: answer.numpy() for name, answer in answers.items()}
+
+    given_np = filtered(True)
+    for name, listed_np in filtered(False).items():
+        moved = np.abs(given_np[name] - (vertices_np[:, 0] if name == "scalar" else vertices_np))
+        assert moved.max() > 1e-3
+        assert np.allclose(listed_np, given_np[name], rtol=1e-6, atol=1e-6), name
+
+
 @pytest.mark.usefixtures("deterministic")
 @pytest.mark.parametrize("deterministic", [True, False], indirect=True)
 @pytest.mark.parametrize("spokes", [40, 1100])

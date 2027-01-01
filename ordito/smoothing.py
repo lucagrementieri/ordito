@@ -1060,7 +1060,7 @@ def filter_humphrey(
 
     meshlab = method == "meshlab"
     operator = (
-        _resolved_operator(vertices, faces, laplacian_operator, symmetric=True, region=region)
+        _symmetric_rows(vertices, faces, laplacian_operator, region=region)
         if meshlab
         else _averaging_rows(vertices, faces, laplacian_operator, region=region)
     )
@@ -2428,9 +2428,7 @@ def filter_neighborhood_average(
 
     # Symmetric adjacency (undirected 1-ring) so boundary vertices average over all their
     # neighbors, matching Open3D's ``adjacency_list``; the directed default is asymmetric there.
-    operator = _resolved_operator(
-        vertices, faces, laplacian_operator, symmetric=True, region=region, closed_ring=True
-    )
+    operator = _symmetric_rows(vertices, faces, laplacian_operator, region=region, closed_ring=True)
     if region is not None:
         # The localized operator holds the closed-ring average as a blend (``closed_ring``), so a
         # pass is the plain diffusion step at a coefficient of one.
@@ -4967,9 +4965,7 @@ def filter_scalar_laplacian(
     if n == 0 or iterations <= 0:
         return _launch.clone(values)
 
-    operator = _resolved_operator(
-        vertices, faces, laplacian_operator, symmetric=True, region=region
-    )
+    operator = _symmetric_rows(vertices, faces, laplacian_operator, region=region)
     coeff = wp.float32(lamb)
     # The first pass reads ``values`` itself, so the input is never copied: the passes ping-pong two
     # buffers of this call, the second only when there is a second pass.
@@ -6019,7 +6015,9 @@ def filter_sharpen(
     if n == 0:
         return out
     if method == "graph_laplacian":
-        graph = laplacian_operator
+        graph: _Averaging | None = laplacian_operator
+        if graph is None:
+            graph = _ring_rows(faces, n)
         if graph is None:
             graph = laplacian.graph_laplacian(vertices, faces)
         step = wp.float64(weight)
@@ -6044,10 +6042,6 @@ def filter_sharpen(
     # show up as a uniform scaling of the sharpened mesh rather than as detail. The smoothed
     # positions are ``filter_laplacian(lamb=1, volume_constraint=False)``'s, written into ``out``
     # and sharpened there in place.
-    operator = laplacian_operator
-    if operator is None:
-        operator = laplacian.face_weighted_laplacian(vertices, faces)
-    coeff = wp.float64(1.0)
     if iterations <= 0:
         _launch.map(
             kernel_smoothing.unsharp_step,
@@ -6058,9 +6052,27 @@ def filter_sharpen(
             out=out,
         )
         return out
+    rows = _ring_rows(faces, n, face_weighted=True) if laplacian_operator is None else None
+    operator: _Averaging
+    if rows is not None:
+        operator = rows
+    elif laplacian_operator is not None:
+        operator = laplacian_operator
+    else:
+        operator = laplacian.face_weighted_laplacian(vertices, faces)
+    coeff = wp.float64(1.0)
 
     def sharpen_pass(index: int, src: _Positions, dst: _Positions) -> None:
         # The last pass applies the unsharp mask as it writes, so the smoothed field is not stored.
+        if index < iterations - 1 and rows is not None:
+            _launch.launch(
+                kernel_smoothing.FACE_WEIGHTED_PASS[src.dtype],
+                dim=n,
+                inputs=[rows.offsets, rows.columns, src],
+                outputs=[dst],
+                device=device,
+            )
+            return
         if index < iterations - 1:
             _diffuse_pass(operator, coeff, src, dst)
             return
@@ -6204,6 +6216,84 @@ def _corner_rows(
         device=device,
     )
     return _OperatorRows(_launch.view(claims, 0, n + 1), columns, None), previous
+
+
+def _ring_rows(
+    faces: wp.array[wp.int32], n: int, *, face_weighted: bool = False
+) -> _OperatorRows | None:
+    """
+    List each vertex's neighbours once, or ``None`` where the assembled operator is due.
+
+    An interior vertex's ring is the vertices after its corners, so the corners listed by vertex
+    (``_corner_rows``) are the symmetric 1-ring's rows but at the vertices whose edges do not pair
+    up, which take both sides and are then thinned to distinct neighbours. The rows of ``laplacian``
+    (``symmetric=True``) and ``graph_laplacian``'s neighbours, unordered and with no weight stored;
+    with ``face_weighted`` those ``kernels/smoothing.face_weighted_ring_row`` reads
+    ``face_weighted_laplacian`` off. ``None`` on CUDA under the deterministic setting
+    (``_averaging_rows``), and for a mesh with a face that repeats a vertex or a vertex of more than
+    ``RING_ROW_CORNERS`` corners.
+    """
+    device = faces.device
+    if faces.size == 0 or (is_deterministic() and not wp.get_device(device).is_cpu):
+        return None
+    # ``kernels/array.claim_row_slot``'s buffer and, past its counts, the flag that refuses a mesh.
+    claims = _launch.zeros(n + 3, dtype=wp.int32, device=device)
+    counts = _launch.view(claims, 2, n + 2)
+    refused = _launch.view(claims, n + 2, n + 3)
+    twist = _launch.zeros(n, dtype=wp.int64, device=device)
+    _launch.launch(
+        kernel_smoothing.count_ring_corners,
+        dim=faces.size,
+        inputs=[faces],
+        outputs=[counts, twist, refused],
+        device=device,
+    )
+    _launch.launch(
+        kernel_smoothing.size_ring_rows,
+        dim=n,
+        inputs=[twist, counts],
+        outputs=[refused],
+        device=device,
+    )
+    _launch.array_scan(counts, out_array=counts, inclusive=True)
+    # Host readback: the entries size the rows, and a refused mesh takes the operator instead.
+    entries, is_refused = read_values(claims, n + 1, 2)
+    if is_refused:
+        return None
+    columns = _launch.empty(int(entries), dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_smoothing.scatter_ring_corners,
+        dim=faces.size,
+        inputs=[faces, twist],
+        outputs=[claims, columns],
+        device=device,
+    )
+    offsets = _launch.view(claims, 0, n + 1)
+    _launch.launch(
+        kernel_smoothing.settle_ring_rows,
+        dim=n,
+        inputs=[offsets, twist, wp.int32(1 if face_weighted else 0), columns],
+        device=device,
+    )
+    return _OperatorRows(offsets, columns, None)
+
+
+def _symmetric_rows(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    laplacian_operator: odt.BsrMatrix[wp.float32] | None,
+    *,
+    region: wp.array[wp.bool] | wp.array[wp.float32] | None = None,
+    closed_ring: bool = False,
+) -> _Averaging:
+    """``_resolved_operator(symmetric=True)`` for passes that only apply it (``_ring_rows``)."""
+    if laplacian_operator is None and region is None:
+        rows = _ring_rows(faces, vertices.size)
+        if rows is not None:
+            return rows
+    return _resolved_operator(
+        vertices, faces, laplacian_operator, symmetric=True, region=region, closed_ring=closed_ring
+    )
 
 
 def _region_operator(

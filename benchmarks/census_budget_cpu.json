@@ -8886,12 +8886,11 @@
  },
  "benchmarks/test_smoothing.py::test_filter_neighborhood_average[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 6,
-   "alloc": 8,
-   "memset": 1,
+   "launch": 5,
+   "alloc": 5,
+   "memset": 2,
    "readback": 1,
-   "scan": 2,
-   "sort": 1
+   "scan": 1
   }
  },
  "benchmarks/test_smoothing.py::test_filter_normals[saddle-ordito-cpu]": {
@@ -8934,22 +8933,20 @@
  },
  "benchmarks/test_smoothing.py::test_filter_sharpen[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 10,
-   "alloc": 8,
-   "memset": 1,
+   "launch": 9,
+   "alloc": 5,
+   "memset": 2,
    "readback": 1,
-   "scan": 2,
-   "sort": 1
+   "scan": 1
   }
  },
  "benchmarks/test_smoothing.py::test_filter_sharpen_graph_laplacian[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 6,
-   "alloc": 8,
-   "memset": 1,
+   "launch": 5,
+   "alloc": 5,
+   "memset": 2,
    "readback": 1,
-   "scan": 2,
-   "sort": 1
+   "scan": 1
   }
  },
  "benchmarks/test_smoothing.py::test_filter_spikes[sphere_small-ordito-cpu]": {

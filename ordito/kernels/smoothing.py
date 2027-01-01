@@ -21,13 +21,17 @@ from ordito.kernels.array import (
     mat33d_column,
     row_chunk_entries,
     row_chunk_points,
+    row_chunk_slots,
     sort_segment,
+    splitmix64_finalize,
     store_coo_key,
     to_vec3,
     to_vec3d,
 )
 from ordito.kernels.laplacian import (
     cotmatrix_offdiagonal,
+    even_row_end,
+    even_row_sum,
     even_row_weight,
     face_half_cotangents,
     operator_row,
@@ -72,6 +76,7 @@ from ordito.kernels.reduce import (
     block_sum,
     fold_block_totals,
     last_ticket,
+    peer_counted_add,
     stage_block_fold,
     store_block_sum,
     warp_active_lanes,
@@ -1399,6 +1404,25 @@ def closed_ring_average(position: wp.vec3d, ring_average: wp.vec3d, deg: wp.floa
 
 
 @wp.func
+def ring_sum(
+    offsets: wp.array[wp.int32], columns: wp.array[wp.int32], field: wp.array[Any], i: wp.int32
+) -> tuple[wp.vec3d, wp.float64]:
+    # The sum of ``field`` over row ``i`` of an operator with no ``values``, and its entry count.
+    start = offsets[i]
+    if offsets[i + 1] == start:
+        return wp.vec3d(0.0, 0.0, 0.0), wp.float64(0.0)
+    end = even_row_end(offsets, columns, i)
+    return even_row_sum(columns, field, start, end), wp.float64(end - start)
+
+
+@wp.func
+def ring_weight(entries: wp.float64) -> wp.float64:
+    # ``1 / entries`` to ``float32``, which a displacement is multiplied by: a ``float64`` division
+    # a coordinate was 0.3 of a pass's 1.1 ms on ``lucy``.
+    return wp.float64(wp.float32(1.0) / wp.float32(entries))
+
+
+@wp.func
 def neighborhood_averaged_row(
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
@@ -1407,6 +1431,10 @@ def neighborhood_averaged_row(
     i: wp.int32,
 ) -> wp.vec3d:
     # Row ``i`` of a ``neighborhood_average_pass``, before the store's narrowing.
+    if not values:
+        x = wp.vec3d(positions[i])
+        total, entries = ring_sum(offsets, columns, positions, i)
+        return x + (total - entries * x) * ring_weight(entries + wp.float64(1.0))
     lv = operator_row(offsets, columns, values, positions, i)
     deg = wp.float64(offsets[i + 1] - offsets[i])
     return closed_ring_average(wp.vec3d(positions[i]), lv, deg)
@@ -1426,6 +1454,42 @@ PASS_GRAPH_SHARPEN = 2
 
 
 @wp.func
+def ring_neighbor(entry: wp.int32) -> wp.int32:
+    # The vertex an entry of ``settle_ring_rows`` names, marked (``-vertex - 1``) or not.
+    return wp.where(entry < 0, -entry - 1, entry)
+
+
+@wp.func
+def face_weighted_ring_row(
+    offsets: wp.array[wp.int32], columns: wp.array[wp.int32], positions: wp.array[Any], i: wp.int32
+) -> wp.vec3d:
+    # Row ``i`` of ``laplacian.face_weighted_laplacian`` applied to ``positions``, off the corners
+    # ``settle_ring_rows`` left: every edge of an interior vertex leaves it once in the row and is
+    # on two faces, so its entries weigh two each and the vertex one.
+    x = wp.vec3d(positions[i])
+    start = offsets[i]
+    end = offsets[i + 1]
+    if end == start:
+        return x
+    if columns[start] >= 0:
+        total, entries = ring_sum(offsets, columns, positions, i)
+        twice = wp.float64(2.0) * entries
+        return x + (wp.float64(2.0) * total - twice * x) * ring_weight(twice + wp.float64(1.0))
+    # An open vertex: its rim neighbours once each and itself twice, or, its second entry marked
+    # too, every face's two neighbours once and itself once.
+    own = wp.float64(2.0)
+    if columns[start + 1] < 0:
+        own = wp.float64(1.0)
+    elif end - start > 2:
+        end = even_row_end(offsets, columns, i)
+    total = wp.vec3d(0.0, 0.0, 0.0)
+    for k in range(start, end):
+        total += wp.vec3d(positions[ring_neighbor(columns[k])])
+    entries = wp.float64(end - start)
+    return x + (total - entries * x) * ring_weight(entries + own)
+
+
+@wp.func
 def vec3_pass_row(
     kind: wp.int32,
     offsets: wp.array[wp.int32],
@@ -1438,6 +1502,10 @@ def vec3_pass_row(
     # Row ``i`` of the pass ``kind`` names, before the store's narrowing.
     if kind == PASS_NEIGHBORHOOD_AVERAGE:
         return neighborhood_averaged_row(offsets, columns, values, positions, i)
+    if kind == PASS_GRAPH_SHARPEN and not values:
+        total, entries = ring_sum(offsets, columns, positions, i)
+        x = wp.vec3d(positions[i])
+        return graph_sharpened_value(x, total - entries * x, coeff)
     lv = operator_row(offsets, columns, values, positions, i)
     if kind == PASS_GRAPH_SHARPEN:
         return graph_sharpened_value(wp.vec3d(positions[i]), lv, coeff)
@@ -1601,6 +1669,119 @@ def scatter_next_vertices(
     out_next[slot] = faces[corner + wp.where(e == 2, -2, 1)]
     if out_previous:
         out_previous[slot] = faces[corner + wp.where(e == 0, 2, -1)]
+
+
+@wp.func
+def ring_vertex_hash(vertex: wp.int32) -> wp.int64:
+    return wp.int64(splitmix64_finalize(wp.uint64(vertex) + wp.uint64(1)))
+
+
+@wp.kernel
+def count_ring_corners(
+    faces: wp.array[wp.int32],
+    out_counts: wp.array[wp.int32],
+    out_twist: wp.array[wp.int64],
+    out_refused: wp.array[wp.int32],
+) -> None:
+    # Each vertex's corners, and the hashes of the vertices after them less those before: zero, but
+    # for one chance in 2**64, exactly where every edge at the vertex leaves it as often one way
+    # round as the other, so that the vertices after its corners are its whole ring. A face that
+    # repeats a vertex refuses the mesh (``smoothing._ring_rows``).
+    corner = wp.int32(wp.tid())
+    e = corner % 3
+    v = faces[corner]
+    after = faces[corner + wp.where(e == 2, -2, 1)]
+    before = faces[corner + wp.where(e == 0, 2, -1)]
+    peer_counted_add(out_counts, v)
+    wp.atomic_add(out_twist, v, ring_vertex_hash(after) - ring_vertex_hash(before))
+    if v == after:
+        out_refused[0] = 1
+
+
+# The corners a vertex may have for ``settle_ring_rows`` to compare its entries pair by pair.
+RING_ROW_CORNERS = wp.int32(128)
+
+
+@wp.kernel
+def size_ring_rows(
+    twist: wp.array[wp.int64], counts: wp.array[wp.int32], out_refused: wp.array[wp.int32]
+) -> None:
+    # A slot a corner, two at an open vertex, whose ring takes the vertex before each corner too.
+    v = wp.int32(wp.tid())
+    if counts[v] > RING_ROW_CORNERS:
+        out_refused[0] = 1
+    if twist[v] != wp.int64(0):
+        counts[v] = 2 * counts[v]
+
+
+@wp.kernel
+def scatter_ring_corners(
+    faces: wp.array[wp.int32],
+    twist: wp.array[wp.int64],
+    out_offsets: wp.array[wp.int32],
+    out_columns: wp.array[wp.int32],
+) -> None:
+    # ``scatter_next_vertices`` into ``size_ring_rows``' rows: an open vertex takes both sides.
+    corner = wp.int32(wp.tid())
+    e = corner % 3
+    v = faces[corner]
+    out_columns[claim_row_slot(out_offsets, v)] = faces[corner + wp.where(e == 2, -2, 1)]
+    if twist[v] != wp.int64(0):
+        out_columns[claim_row_slot(out_offsets, v)] = faces[corner + wp.where(e == 0, 2, -1)]
+
+
+@wp.kernel
+def settle_ring_rows(
+    offsets: wp.array[wp.int32],
+    twist: wp.array[wp.int64],
+    face_weighted: wp.int32,
+    columns: wp.array[wp.int32],
+) -> None:
+    # Bring ``scatter_ring_corners``' rows to the entries a pass sums. Each neighbour once: the
+    # repeats are closed up, and a row left short says its count in its last slot
+    # (``laplacian.even_row_end``). For ``face_weighted_ring_row`` an interior row stays as it is
+    # and an open one keeps its rim neighbours, those on one face, the first marked
+    # (``ring_neighbor``); one with none, whose faces only disagree in orientation, keeps every
+    # entry, the first two marked. ``kept <= k`` throughout, so a row is rewritten in place.
+    v = wp.int32(wp.tid())
+    start = offsets[v]
+    end = offsets[v + 1]
+    kept = wp.int32(start)
+    if face_weighted == 0:
+        for k in range(start, end):
+            entry = columns[k]
+            fresh = wp.int32(1)
+            for j in range(start, kept):
+                if columns[j] == entry:
+                    fresh = 0
+                    break
+            if fresh != 0:
+                if kept != k:
+                    columns[kept] = entry
+                kept += 1
+    elif twist[v] == wp.int64(0):
+        return
+    else:
+        for k in range(start, end):
+            vertex = ring_neighbor(columns[k])
+            uses = wp.int32(0)
+            for j in range(start, end):
+                if ring_neighbor(columns[j]) == vertex:
+                    uses += 1
+            if uses == 1:
+                columns[k] = -vertex - 1
+        for k in range(start, end):
+            entry = columns[k]
+            if entry < 0:
+                columns[k] = ring_neighbor(entry)
+                columns[kept] = wp.where(kept == start, entry, ring_neighbor(entry))
+                kept += 1
+        if kept == start:
+            columns[start] = -columns[start] - 1
+            columns[start + 1] = -columns[start + 1] - 1
+            return
+    if kept < end:
+        columns[end - 1] = start - kept - 1
 
 
 @wp.kernel
@@ -2584,7 +2765,29 @@ def diffused_scalar(
     start = offsets[i]
     end = offsets[i + 1]
     average = value
-    if end > start:
+    if end > start and not values:
+        # Gathered four entries a step on CUDA, as ``csr_row_dot`` does.
+        end = even_row_end(offsets, columns, i)
+        total = wp.float32(0.0)
+        if device_is_cpu() != 0:
+            for k in range(start, end):
+                total += field[columns[k]]
+        else:
+            for k in range(start, end, 4):
+                slots = row_chunk_slots(k, end)
+                x0 = field[columns[slots[0]]]
+                x1 = field[columns[slots[1]]]
+                x2 = field[columns[slots[2]]]
+                x3 = field[columns[slots[3]]]
+                total += x0
+                if k + 1 < end:
+                    total += x1
+                if k + 2 < end:
+                    total += x2
+                if k + 3 < end:
+                    total += x3
+        average = total / wp.float32(end - start)
+    elif end > start:
         average = csr_row_dot(i, 0, offsets, columns, values, field)
     return wp.lerp(value, average, lamb)
 
@@ -3270,6 +3473,19 @@ def unsharp_step(
 
 
 @wp.kernel
+def face_weighted_pass(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    positions: wp.array[Any],
+    out_next: wp.array[wp.vec3d],
+) -> None:
+    # ``diffuse_vec3_pass`` through ``laplacian.face_weighted_laplacian`` at a coefficient of one,
+    # off ``settle_ring_rows``' rows: a ``filter_sharpen`` pass but its last (``sharpen_pass``).
+    i = wp.int32(wp.tid())
+    out_next[i] = face_weighted_ring_row(offsets, columns, positions, i)
+
+
+@wp.kernel
 def sharpen_pass(
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
@@ -3284,9 +3500,14 @@ def sharpen_pass(
     # ``filter_sharpen``'s last smoothing pass and its unsharp mask in one thread: the
     # ``diffuse_vec3_pass`` step narrowed to ``wp.vec3`` as that kernel stores it, then
     # ``unsharp_step`` against the original position, so the smoothed field is never stored.
+    # With no ``values`` the smoothing is ``face_weighted_ring_row``'s.
     i = wp.int32(wp.tid())
-    lv = operator_row(offsets, columns, values, positions, i)
-    smoothed = wp.vec3(wp.lerp(wp.vec3d(positions[i]), lv, coeff))
+    smoothed = wp.vec3()
+    if values:
+        lv = operator_row(offsets, columns, values, positions, i)
+        smoothed = wp.vec3(wp.lerp(wp.vec3d(positions[i]), lv, coeff))
+    else:
+        smoothed = wp.vec3(face_weighted_ring_row(offsets, columns, positions, i))
     out_sharpened[i] = unsharp_step(original[i], smoothed, weight, weight_original)
 
 
@@ -4831,6 +5052,7 @@ def gauss_seidel_wave_counted(
 EDGE_COTAN_ADD: OverloadTable
 DIFFUSE_VEC3_PASS: OverloadTable
 UMBRELLA_DIFFUSE_PASS: OverloadTable
+FACE_WEIGHTED_PASS: OverloadTable
 SHARPEN_PASS: OverloadTable
 GRAPH_SHARPEN_PASS: OverloadTable
 NEIGHBORHOOD_AVERAGE_PASS: OverloadTable
@@ -4856,6 +5078,7 @@ def _register_overloads() -> None:
         UMBRELLA_DIFFUSE_PASS, \
         NEIGHBORHOOD_AVERAGE_PASS, \
         HUMPHREY_RESIDUAL_PASS
+    global FACE_WEIGHTED_PASS
     global HUMPHREY_UPDATE_PASS, SHARPEN_PASS, GRAPH_SHARPEN_PASS, MUT_DIF_ADIL_PASS
     global MUT_DIF_STEP_SCALED
     global \
@@ -5013,6 +5236,10 @@ def _register_overloads() -> None:
             for src in vectors
             for dst in vectors
         },
+    )
+    FACE_WEIGHTED_PASS = OverloadTable(
+        face_weighted_pass,
+        {src: [indices, indices, wp.array[src], wp.array[wp.vec3d]] for src in vectors},
     )
     SHARPEN_PASS = OverloadTable(
         sharpen_pass,

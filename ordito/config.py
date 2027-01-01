@@ -59,9 +59,13 @@ deterministic either way):
 - the positions of [`filter_laplacian`][ordito.smoothing.filter_laplacian],
   [`filter_taubin`][ordito.smoothing.filter_taubin],
   [`filter_humphrey`][ordito.smoothing.filter_humphrey],
-  [`filter_mut_dif_laplacian`][ordito.smoothing.filter_mut_dif_laplacian] and
-  [`inflate`][ordito.smoothing.inflate] with no ``laplacian_operator`` given, whose averages over a
-  vertex's neighbours are added in a fixed order when on;
+  [`filter_mut_dif_laplacian`][ordito.smoothing.filter_mut_dif_laplacian],
+  [`filter_neighborhood_average`][ordito.smoothing.filter_neighborhood_average],
+  [`filter_sharpen`][ordito.smoothing.filter_sharpen] and
+  [`inflate`][ordito.smoothing.inflate], and the values of
+  [`filter_scalar_laplacian`][ordito.smoothing.filter_scalar_laplacian], with no
+  ``laplacian_operator`` given, whose averages over a vertex's neighbours are added in a fixed
+  order when on;
 - the positions of [`subdivide_loop`][ordito.remesh.subdivide_loop], whose 1-ring sums are
   added in a fixed order;
 - the positions of [`cluster_decimate`][ordito.remesh.cluster_decimate] with

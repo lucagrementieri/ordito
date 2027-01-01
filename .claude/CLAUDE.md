@@ -1288,6 +1288,10 @@ the helper or site named before building anything similar.
   by vertex are its rows, unordered and with no weight stored (`smoothing._averaging_rows`, null `values`;
   a one-pass filter 0.45x on CUDA, 0.14-0.25x on the CPU, ten passes 0.45-0.85x). The vertex before each
   corner beside it also spares the vertex-face table of a pass that wants normals (`inflate`).
+  The undirected 1-ring too (`smoothing._ring_rows`, 0.35-0.8x at every size): where the signed hashes of
+  the vertices after and before a vertex's corners cancel, the ones after are its whole ring, so only the
+  open vertices take both sides and are thinned in place, a short row's count in its last slot. A `float64`
+  division a coordinate was 0.3 of such a pass's 1.1 ms: multiply a displacement by a `float32` reciprocal.
 - **What commutes with a loop's pass is done once, after it**: an averaging pass and a rescale about a fixed
   point give the same positions in either order, and a closed mesh's volume sets the product of the rescales
   from the last pass alone (`smoothing._volume_kept_passes`, 0.52-0.62x). Whether a mesh is closed is one
