@@ -1090,6 +1090,14 @@ the helper or site named before building anything similar.
   return early. New closest-point kernels bind `kernels/proximity.closest_face` with
   `_common.point_tree`. Every lane must reach each collective: `a && f == __reduce_min_sync(...)`
   skips it.
+- **Too few queries to repay a copy of the tree share their walks over Warp's own nodes**, in a kernel of
+  their own (`packed_tree.mesh_tree_closest`; held-mesh calls on `lucy` 0.12-0.47x to 64 k points). Not
+  one kernel for both trees: two walks in it took 78 registers to 88-98 (two blocks an SM for three,
+  1.1-1.37x), one walk choosing its reader a node cost the bulk calls 1.06-1.11x.
+- **A rounding that must match another routine's is pinned, not left to the compiler**
+  (`packed_tree._PINNED_WEIGHTS`): which product of a dot is fused follows the code around it, so a
+  walk rebuilt from the same expressions named other faces among near ties. Diff the two PTX files to
+  find the order, and hold the walk to Warp's own query in a test kernel, not to another walk of ours.
 - **A nearest search by a distance `float32` cannot decide lists the faces that may win in one shared
   `float32` walk, then measures them** (`packed_tree.packed_tree_near_faces`, 0.09-0.6x of a walk
   that measures as it goes; over runs of faces a lane holds one,

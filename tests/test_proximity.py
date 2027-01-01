@@ -474,7 +474,40 @@ def test_closest_point_on_mesh_seeded_is_the_unseeded_answer(
         assert np.array_equal(seeded, expected)
 
 
-@pytest.mark.parametrize("builder", [None, "sah", "median", "cubql"])
+# Kernel scope is untyped to basedpyright.
+@wp.kernel(enable_backward=False, module="unique")  # pyright: ignore[reportUntypedFunctionDecorator]
+def _closest_by_warp(
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    out_closest: wp.array[wp.vec3],
+    out_distance: wp.array[wp.float32],
+    out_face: wp.array[wp.int32],
+    out_weights: wp.array[wp.vec3],
+) -> None:
+    # ``closest_point_on_mesh_barycentric`` by Warp's own query.
+    i = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    p = points[i]
+    out_closest[i] = p  # pyright: ignore[reportIndexIssue]
+    out_distance[i] = max_dist  # pyright: ignore[reportIndexIssue]
+    out_face[i] = -1  # pyright: ignore[reportIndexIssue]
+    out_weights[i] = wp.vec3(0.0, 0.0, 0.0)  # pyright: ignore[reportIndexIssue]
+    query = wp.mesh_query_point_no_sign(mesh_id, p, max_dist)  # pyright: ignore[reportArgumentType]
+    if query.result:  # pyright: ignore[reportAttributeAccessIssue]
+        f = query.face  # pyright: ignore[reportAttributeAccessIssue]
+        u = query.u  # pyright: ignore[reportAttributeAccessIssue]
+        v = query.v  # pyright: ignore[reportAttributeAccessIssue]
+        closest = wp.mesh_eval_position(mesh_id, f, u, v)
+        distance = wp.length(p - closest)  # pyright: ignore[reportCallIssue, reportArgumentType]
+        out_closest[i] = closest  # pyright: ignore[reportIndexIssue]
+        out_distance[i] = distance  # pyright: ignore[reportIndexIssue]
+        out_face[i] = f  # pyright: ignore[reportIndexIssue]
+        out_weights[i] = wp.vec3(u, v, 1.0 - u - v)  # pyright: ignore[reportIndexIssue]
+
+
+@pytest.mark.parametrize(
+    ("builder", "leaf_size"), [(None, None), ("sah", 8), ("median", 1), ("cubql", None)]
+)
 @pytest.mark.parametrize(
     "mesh_name", ["sphere_irregular", "saddle_graded", "unit_box", "sphere_round"]
 )
@@ -482,18 +515,20 @@ def test_point_tree_answers_as_warps_walk(
     request: pytest.FixtureRequest,
     mesh_name: str,
     builder: str | None,
+    leaf_size: int | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    Ordito against ordito: ``pack_tree``'s closest-point walk is ``wp.mesh_query_point_no_sign``'s.
+    Ordito against ordito: the closest-point walks are ``wp.mesh_query_point_no_sign``'s.
 
-    Bit for bit, the face named among equally near ones included, which queries on the vertices, on
-    edge midpoints and at the centre of a box put to the test: a walk visiting the children in any
-    other order names other faces there. Those about the centre of a sphere have every face nearly
-    as near, the long walks the lanes of a warp share. Sliver faces, which Warp passes over, are
-    added to every mesh, and the queries end in some that are not points at all. ``point_tree`` is
-    forced both ways, so the walk runs on the CPU device too; the library comparisons carry the
-    oracles.
+    Over the mesh's own tree (``None``), leaves of several faces included, and over ``pack_tree``'s
+    copies of it. Bit for bit, the face named among equally near ones included, which queries on the
+    vertices, on edge midpoints and at the centre of a box put to the test: a walk visiting the
+    children in any other order names other faces there. Those about the centre of a sphere have
+    every face nearly as near, the long walks the lanes of a warp share. Sliver faces, which Warp
+    passes over, are added to every mesh, and the queries end in some that are not points at all.
+    ``point_tree`` is forced, so each walk runs on the CPU device too; the library comparisons carry
+    the oracles.
     """
     _mesh_tm, fixture_wp = request.getfixturevalue(mesh_name)
     device = fixture_wp.device
@@ -511,7 +546,9 @@ def test_point_tree_answers_as_warps_walk(
         np.concatenate([faces_np, np.arange(24).reshape(-1, 3) + len(points_np)]),
         device,
     )
-    mesh_wp = wp.Mesh(points=vertices_wp, indices=faces_wp, bvh_constructor=builder)
+    mesh_wp = wp.Mesh(
+        points=vertices_wp, indices=faces_wp, bvh_constructor=builder, bvh_leaf_size=leaf_size
+    )
     queries_np = np.concatenate(
         [
             lower + extent * rng.uniform(-0.3, 1.3, size=(3000, 3)),
@@ -527,7 +564,7 @@ def test_point_tree_answers_as_warps_walk(
     # cuBQL's, leave as many as there are.
     monkeypatch.setattr(_common, "_TREE_BY_LEAVES_FROM", 2)
     compact_wp = _common.pack_tree(mesh_wp, padded=False)
-    if device.is_cuda and builder != "cubql":
+    if device.is_cuda and builder != "cubql" and leaf_size != 1:
         assert compact_wp.size < 0.8 * plain_wp.size
     trees = [None, plain_wp, compact_wp]
     reach = 0.1 * float(extent.max())
@@ -535,9 +572,20 @@ def test_point_tree_answers_as_warps_walk(
     few = np.r_[: len(queries_np) : 12, -3:0]
     for max_dist, chosen in ((None, slice(None)), (reach, slice(None)), (None, few)):
         queries_wp = points_to_warp(queries_np[chosen], device)
-        answers: list[list[np.ndarray]] = []
+        by_warp = [
+            warp_empty(queries_wp.size, dtype, device)
+            for dtype in (wp.vec3, wp.float32, wp.int32, wp.vec3)
+        ]
+        wp.launch(
+            _closest_by_warp,
+            dim=queries_wp.size,
+            inputs=[mesh_wp.id, queries_wp, math.inf if max_dist is None else max_dist],
+            outputs=by_warp,
+            device=device,
+        )
+        answers = [[field.numpy() for field in by_warp]]
         for used in trees:
-            monkeypatch.setattr(_common, "point_tree", lambda *_, used=used: used)
+            monkeypatch.setattr(_common, "point_tree", lambda *_, used=used, **__: used)
             found = od.proximity.closest_point_on_mesh(
                 vertices_wp,
                 faces_wp,
@@ -694,13 +742,17 @@ def test_searches_over_the_point_tree_match_warps_walk(
     owner = _common if module == "_common" else getattr(od, module)
     built: list[int] = []
 
-    def copied(mesh: wp.Mesh, n_queries: int, _repeats: int = 1) -> wp.array[wp.vec4]:
+    def copied(mesh: wp.Mesh, n_queries: int, *_: int, **_kw: bool) -> wp.array[wp.vec4]:
         built.append(n_queries)
         return _common.pack_tree(mesh, padded=False)
 
     def searched(tree: Callable[..., wp.array[wp.vec4] | None]) -> Callable[..., Any]:
         def pair(
-            vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], mesh: wp.Mesh | None, *n: int
+            vertices: wp.array[wp.vec3],
+            faces: wp.array[wp.int32],
+            mesh: wp.Mesh | None,
+            *n: int,
+            **_: bool,
         ) -> tuple[wp.Mesh | None, wp.array[wp.vec4] | None]:
             mesh = mesh if mesh is not None else wp.Mesh(points=vertices, indices=faces)
             return mesh, tree(mesh, *n)
@@ -708,12 +760,16 @@ def test_searches_over_the_point_tree_match_warps_walk(
         return pair
 
     def linear(
-        vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], _mesh: wp.Mesh | None, *n: int
+        vertices: wp.array[wp.vec3],
+        faces: wp.array[wp.int32],
+        _mesh: wp.Mesh | None,
+        *n: int,
+        **_: bool,
     ) -> tuple[wp.Mesh | None, wp.array[wp.vec4] | None]:
         built.append(n[0])
         return None, _common.linear_tree(vertices, faces)
 
-    monkeypatch.setattr(owner, "point_tree", lambda *_: None, raising=False)
+    monkeypatch.setattr(owner, "point_tree", lambda *_, **__: None, raising=False)
     monkeypatch.setattr(owner, "searched_mesh", searched(lambda *_: None), raising=False)
     plain = [field.numpy() for field in measured()]
     monkeypatch.setattr(owner, "point_tree", copied, raising=False)
@@ -820,10 +876,10 @@ def test_exact_offsets_past_a_full_list_match_the_walk(
         )
         return [part.numpy() for part in surface]
 
-    monkeypatch.setattr(od.levelset, "point_tree", lambda *_: None)
+    monkeypatch.setattr(od.levelset, "point_tree", lambda *_, **__: None)
     walked = level_set()
     monkeypatch.setattr(
-        od.levelset, "point_tree", lambda mesh, *_: _common.pack_tree(mesh, padded=False)
+        od.levelset, "point_tree", lambda mesh, *_, **__: _common.pack_tree(mesh, padded=False)
     )
     listed = level_set()
     assert walked[1].size > 0

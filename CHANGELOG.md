@@ -36,6 +36,9 @@ from the one matching its tag — so prose sections do not belong between them.
 - `points.convex_superset_mask` runs its coarsest set of tetrahedra over a large cloud first and the
   requested one over what is left: 0.15 to 0.7 times the time on 14 million points, from smaller clouds
   on the CPU. It may keep fewer points than before, never one vertex of the hull fewer.
+- `proximity.closest_point_on_mesh(mesh=)` and `normals_at_closest_faces` no longer copy the tree of the
+  `wp.Mesh` you hold for a moderate number of points on CUDA: 0.1 to 0.5 times the time on 28 million
+  faces, and the same answers.
 - `points.convex_subset_mask` and `convex_subset` drop the points deep inside a very large cloud before
   they sweep their directions on CUDA: 0.4 to 0.65 times the time on 14 million points, the same answer.
 - `bounds.oriented_bounding_box` takes 0.55 times the time on 14 million points, and 0.1 to 0.3 times on

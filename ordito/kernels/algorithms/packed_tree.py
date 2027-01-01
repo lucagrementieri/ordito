@@ -813,6 +813,110 @@ const auto test_leaf = [&](int leaf, const wp::vec3& q, auto take) {
 """
 )
 
+# ``wp::closest_point_to_triangle``, its products rounded in the order Warp's own query has them.
+# Left to the compiler the order follows the code around it: a dot product that began with ``x``,
+# not ``y``, moved the weights of two queries in three by a rounding and named another of nearly
+# equally near faces in 2-8 % of them.
+_PINNED_WEIGHTS = """
+const auto pinned_dot = [](const wp::vec3& a, const wp::vec3& b) {
+    return __fmaf_rn(a[2], b[2], __fmaf_rn(a[0], b[0], __fmul_rn(a[1], b[1])));
+};
+const auto weights_on = [&](const wp::vec3& a, const wp::vec3& b, const wp::vec3& c,
+                            const wp::vec3& p) {
+    const wp::vec3 ab = b - a, ac = c - a, ap = p - a, bp = p - b, cp = p - c;
+    const float d1 = pinned_dot(ab, ap), d2 = pinned_dot(ac, ap);
+    if (d1 <= 0.0f && d2 <= 0.0f)
+        return wp::vec2(1.0f, 0.0f);
+    const float d3 = pinned_dot(ab, bp), d4 = pinned_dot(ac, bp);
+    if (d3 >= 0.0f && d4 <= d3)
+        return wp::vec2(0.0f, 1.0f);
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        const float v = d1 / (d1 - d3);
+        return wp::vec2(1.0f - v, v);
+    }
+    const float d5 = pinned_dot(ab, cp), d6 = pinned_dot(ac, cp);
+    if (d6 >= 0.0f && d5 <= d6)
+        return wp::vec2(0.0f, 0.0f);
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
+        return wp::vec2(1.0f - d2 / (d2 - d6), 0.0f);
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && d4 - d3 >= 0.0f && d5 - d6 >= 0.0f) {
+        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6)), v = 1.0f - w;
+        return wp::vec2(1.0f - v - w, v);
+    }
+    const float denom = 1.0f / (va + vb + vc), v = vb * denom, w = vc * denom;
+    return wp::vec2(1.0f - v - w, v);
+};
+"""
+
+# ``_TREE_READS`` over the tree of ``mesh_id`` itself, with no copy laid out: a reference is Warp's
+# node, or ``~node`` for a leaf, so a step loads a node and then both its children. CUDA alone.
+_MESH_READS = (
+    WALK_DEPTH
+    + _PINNED_WEIGHTS
+    + """
+const auto load = [](const void* at) { return __ldg((const float4*)at); };
+const auto reference = [](float x) { return wp::cast<int, float>(x); };
+const auto outside = [&](float lower, float upper, float x) {
+    return fmaxf(fmaxf(lower - x, x - upper), 0.0f);
+};
+constexpr int DONE = (int)0x80000000;  // neither a node nor a leaf
+const wp::Mesh* const mesh = (const wp::Mesh*)mesh_id;
+// The nodes' lower halves; the upper ones lie ``across`` from them.
+const float4* const nodes = (const float4*)mesh->bvh.node_lowers;
+const long long across = ((long long)mesh->bvh.node_uppers - (long long)nodes) / 16;
+const auto child_in = [&](float4 half) { return reference(half.w) & 0x7fffffff; };
+const auto refer = [&](int k, float4 half) { return reference(half.w) < 0 ? ~k : k; };
+struct Children {
+    float a_sq, b_sq;
+    int a, b;
+};
+const auto gaps = [&](float4 a, float4 b, float4 z, int to_a, int to_b, const wp::vec3& q) {
+    const float ax = outside(a.x, a.y, q[0]), ay = outside(a.z, a.w, q[1]);
+    const float bx = outside(b.x, b.y, q[0]), by = outside(b.z, b.w, q[1]);
+    const float az = outside(z.x, z.y, q[2]), bz = outside(z.z, z.w, q[2]);
+    return Children { ax * ax + ay * ay + az * az, bx * bx + by * by + bz * bz, to_a, to_b };
+};
+const auto children_of = [&](int node, const wp::vec3& q) {
+    const int to_a = child_in(load(nodes + node)), to_b = child_in(load(nodes + across + node));
+    const float4 a0 = load(nodes + to_a), a1 = load(nodes + across + to_a);
+    const float4 b0 = load(nodes + to_b), b1 = load(nodes + across + to_b);
+    return gaps(
+        make_float4(a0.x, a1.x, a0.y, a1.y), make_float4(b0.x, b1.x, b0.y, b1.y),
+        make_float4(a0.z, a1.z, b0.z, b1.z), refer(to_a, a0), refer(to_b, b0), q
+    );
+};
+// Hands a face to ``take(distance_sq, v, w, face)``.
+const auto measure = [&](const wp::vec3& q0, const wp::vec3& q1, const wp::vec3& q2, float face,
+                         const wp::vec3& q, const auto& take) {
+    const wp::vec2 weights = weights_on(q0, q1, q2, q);
+    const float u = weights[0], v = weights[1], w = 1.0f - u - v;
+    take(wp::length_sq(u * q0 + v * q1 + w * q2 - q), v, w, face);
+};
+const auto test_leaf = [&](int leaf, const wp::vec3& q, const auto& take) {
+    const int end = child_in(load(nodes + across + ~leaf));
+    for (int slot = child_in(load(nodes + ~leaf)); slot < end; ++slot) {
+        const int f = mesh->bvh.primitive_indices[slot];
+        const int* const indices = mesh->indices.data;
+        const wp::vec3* const points = mesh->points.data;
+        const wp::vec3 q0 = points[indices[3 * f]], q1 = points[indices[3 * f + 1]];
+        const wp::vec3 q2 = points[indices[3 * f + 2]];
+        const wp::vec3 ab = q1 - q0, ac = q2 - q0, bc = q2 - q1;
+        if (!(wp::length(wp::cross(ab, ac))
+                  / (wp::dot(ab, ab) + wp::dot(ac, ac) + wp::dot(bc, bc))
+              < 1.0e-6f))
+            measure(q0, q1, q2, wp::cast<float, int>(f), q, take);
+    }
+};
+const auto root_reference = [&]() {
+    const int root = *mesh->bvh.root;
+    return refer(root, load(nodes + root));
+};
+"""
+)
+
 _CLOSEST_HEAD = """
 float best = max_dist * max_dist;
 wp::vec4 nearest(-1.0f, 0.0f, 0.0f, 0.0f);
@@ -1009,6 +1113,22 @@ return nearest;
     + "#endif\n"
 )
 def packed_tree_closest(tree: wp.array[wp.vec4], p: wp.vec3, max_dist: wp.float32) -> wp.vec4: ...
+
+
+# The same over the tree of ``mesh_id`` itself, for too few queries to lay a copy out for. CUDA
+# alone: a miss on the CPU, which walks by Warp's query.
+#
+# A walk of its own and not a second reader in the one above, 2027-01-01: one kernel with both walks
+# took 88-98 registers for 78, two blocks an SM in place of three, and its launches over the copy
+# 1.1-1.37x; one walk choosing its reader at every node kept the 78 and cost them 1.06-1.11x.
+@wp.func_native(
+    snippet="#if defined(__CUDA_ARCH__)"
+    + _MESH_READS
+    + _CLOSEST_HEAD.replace("reference(load(tree.data).x)", "root_reference()")
+    + _CLOSEST_SHARED.replace("OWNER_LEAVES", "").replace("tree.data", "mesh_id")
+    + "#else\nreturn wp::vec4(-1.0f, 0.0f, 0.0f, 0.0f);\n#endif\n"
+)
+def mesh_tree_closest(mesh_id: wp.uint64, p: wp.vec3, max_dist: wp.float32) -> wp.vec4: ...
 
 
 # The same where no lane helps another, for a loop of searches a thread: the wider kernel costs it

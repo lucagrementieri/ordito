@@ -2310,18 +2310,24 @@ _WIDE_TREE_RAYS_PER_FACE = 3
 # of a warp share its walk (``kernels/algorithms/packed_tree.packed_tree_closest`` has the prices).
 # The second is what the square of the face count is divided by: past a few million faces the copy
 # falls out of the cache and the pool gives its memory back to the system at every call, so it costs
-# 45 times more on ``lucy`` than on ``dragon``, with 32 times the faces.
-#
-# 2027-01-01, RTX 5090, at Warp's default pool threshold, ms without / with the layout, queries
-# 1e-3 of the diagonal off the surface and then uniform in the box: ``dragon`` at 64, 1 000 and 16
-# 000 queries 0.07 / 0.22, 0.08 / 0.24, 0.36 / 0.33 and 0.59 / 0.30, 1.47 / 0.38, 2.17 / 0.75;
-# ``lucy`` at 1 000, 16 000, 64 000 and 256 000 0.28 / 10.7, 1.8 / 11.0, 2.7 / 11.5, 5.9 / 15.0 and
-# 11.5 / 11.9, 20 / 16, 36 / 26, 76 / 26; to 328 k faces 0.03 more near the surface below 4 000
-# queries, 0.13-0.4x in the box. Other calls, 2026-12-28, the pool held: a lattice of 24**3 to
-# 160**3 nodes 0.2-0.66x, ``max_tangent_sphere`` at every vertex 0.52-0.58x, ten ICP rounds from 2
-# 000 points 0.45-0.95x, two meshes against each other 0.55-0.75x.
+# 45 times more on ``lucy`` than on ``dragon``, with 32 times the faces. 2026-12-28, the pool held:
+# a lattice of 24**3 to 160**3 nodes 0.2-0.66x, ``max_tangent_sphere`` at every vertex 0.52-0.58x,
+# ten ICP rounds from 2 000 points 0.45-0.95x, two meshes against each other 0.55-0.75x.
 _POINT_TREE_MIN_QUERIES = 1 << 8
 _POINT_TREE_SQUARED_FACES_PER_QUERY = 1 << 35
+# The same where a kernel walks Warp's tree as the shared walk does, with no layout
+# (``packed_tree.mesh_tree_closest``): the layout then saves only the loads a node and a face take.
+# It pays from a few hundred queries while it fits the cache, and from a query to so many faces past
+# that.
+#
+# 2027-01-01, RTX 5090, at Warp's default pool threshold, with the layout / without, queries 1e-3 of
+# the diagonal off the surface and then uniform in the box: meshes to 328 k faces at 1 000 1.3-2.5x
+# and 0.61-0.75x, at 10 000 0.9-1.5x and under 0.7x, at 64 000 0.7-0.9x; ``dragon`` at 10 000 2.1
+# and 0.99x, at 64 000 1.23 and 0.67x, at 300 000 0.86x; ``lucy`` at 64 000 4.3 and 0.98x, at 300
+# 000 2.4 and 0.90x, at 1 M 1.5 and 0.61x, at 4 M 0.98 and 0.58x.
+_IN_PLACE_BELOW_QUERIES = 1 << 9
+_IN_PLACE_FACES_PER_QUERY = 32
+_IN_PLACE_CACHED_FACES = 1 << 19
 # ``vote_tree``'s, in points that cast their parity rays and search nothing.
 #
 # 2026-12-28, RTX 5090, ``ray.contains_points`` with the layout / without, at 500, 2 000, 20 000,
@@ -2358,17 +2364,25 @@ def ray_tree(
     return pack_tree(mesh, padded=True), 1
 
 
-def point_tree(mesh: wp.Mesh, n_queries: int, repeats: int = 1) -> wp.array[wp.vec4] | None:
+def point_tree(
+    mesh: wp.Mesh, n_queries: int, repeats: int = 1, *, in_place: bool = False
+) -> wp.array[wp.vec4] | None:
     """
     [`pack_tree`][ordito._common.pack_tree] for ``repeats`` launches of ``n_queries`` searches.
 
-    Each is a closest-point search, whose long walks the lanes of a warp share.
+    Each is a closest-point search, whose long walks the lanes of a warp share. ``in_place`` where
+    the caller has a kernel that shares them over ``mesh``'s own tree too, for a ``None`` on CUDA.
 
     The answers are those of ``wp.mesh_query_point_no_sign``, the face named among equally near ones
     included.
     """
     n_faces = mesh.indices.size // 3
-    few = max(_POINT_TREE_MIN_QUERIES, n_faces**2 // _POINT_TREE_SQUARED_FACES_PER_QUERY)
+    if in_place:
+        few = _IN_PLACE_BELOW_QUERIES
+        if n_faces > _IN_PLACE_CACHED_FACES:
+            few = n_faces // _IN_PLACE_FACES_PER_QUERY
+    else:
+        few = max(_POINT_TREE_MIN_QUERIES, n_faces**2 // _POINT_TREE_SQUARED_FACES_PER_QUERY)
     if n_queries * repeats < few or not wp.get_device(mesh.device).is_cuda:
         return None
     return pack_tree(mesh, padded=False)
@@ -2380,6 +2394,8 @@ def searched_mesh(
     mesh: wp.Mesh | None,
     n_queries: int,
     repeats: int = 1,
+    *,
+    in_place: bool = False,
 ) -> tuple[wp.Mesh | None, wp.array[wp.vec4] | None]:
     """
     Return ``(mesh, tree)`` for closest-point searches of a mesh that may have no ``wp.Mesh`` yet.
@@ -2396,7 +2412,7 @@ def searched_mesh(
     if mesh is None:
         # The mesh aliases the caller's buffers and lives for one call, so it needs no copy.
         mesh = wp.Mesh(points=vertices, indices=faces)
-    return mesh, point_tree(mesh, n_queries, repeats)
+    return mesh, point_tree(mesh, n_queries, repeats, in_place=in_place)
 
 
 def mesh_id(mesh: wp.Mesh | None) -> wp.uint64:

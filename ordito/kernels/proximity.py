@@ -21,6 +21,7 @@ from ordito.kernels.algorithms.packed_tree import (
     FEATURE_FACES,
     NEAR_FACES,
     RAY_CROSSINGS,
+    mesh_tree_closest,
     packed_tree_closest,
     packed_tree_closest_alone,
     packed_tree_corner,
@@ -616,6 +617,45 @@ def closest_point_on_mesh(
     )
     if tid < 0:
         return
+    out_closest[i] = closest
+    out_distance[i] = distance
+    out_face[i] = face
+    if out_barycentric.shape[0] > 0:
+        out_barycentric[i] = weights
+
+
+@wp.func
+def face_and_weights(nearest: wp.vec4) -> tuple[wp.int32, wp.float32, wp.float32]:
+    # ``mesh_tree_closest``'s answer as ``closest_face`` gives one.
+    if nearest[0] < 0.0:
+        return wp.int32(-1), wp.float32(0.0), wp.float32(0.0)
+    return packed_tree_face(nearest), wp.float32(1.0) - nearest[1] - nearest[2], nearest[1]
+
+
+@wp.kernel
+def closest_point_on_mesh_in_place(
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    order: wp.array[wp.int32],
+    lanes: wp.int32,
+    out_closest: wp.array[wp.vec3],
+    out_distance: wp.array[wp.float32],
+    out_face: wp.array[wp.int32],
+    out_barycentric: wp.array[wp.vec3],
+) -> None:
+    # ``closest_point_on_mesh`` over the mesh's own tree (``mesh_tree_closest``), CUDA alone.
+    p, i = query_point(points, order, walk_item(wp.int32(wp.tid()), lanes))
+    face, u, v = face_and_weights(mesh_tree_closest(mesh_id, p, max_dist))
+    if i < 0:
+        return
+    closest = p
+    distance = max_dist
+    weights = wp.vec3(0.0, 0.0, 0.0)
+    if face >= 0:
+        closest = wp.mesh_eval_position(mesh_id, face, u, v)
+        distance = wp.length(p - closest)
+        weights = wp.vec3(u, v, wp.float32(1.0) - u - v)
     out_closest[i] = closest
     out_distance[i] = distance
     out_face[i] = face
@@ -1490,6 +1530,32 @@ def normals_at_closest_faces_computed(
     p, i = query_point(points, order, item)
     normal = closest_face_normal(mesh_id, tree, p, max_dist, vertices, faces)
     if i >= 0:
+        out_normals[i] = normal
+
+
+@wp.kernel
+def normals_at_closest_faces_in_place(
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    face_normals: wp.array[wp.vec3],
+    order: wp.array[wp.int32],
+    lanes: wp.int32,
+    out_normals: wp.array[wp.vec3],
+) -> None:
+    # The two above over the mesh's own tree (``mesh_tree_closest``), CUDA alone; ``face_normals``
+    # null where there is no table.
+    p, i = query_point(points, order, walk_item(wp.int32(wp.tid()), lanes))
+    face, _u, _v = face_and_weights(mesh_tree_closest(mesh_id, p, max_dist))
+    if i < 0:
+        return
+    face = wp.max(face, wp.int32(0))
+    if face_normals:
+        out_normals[i] = face_normals[face]
+    else:
+        normal, _area = kernel_triangles.face_normals_and_area(vertices, faces, face)
         out_normals[i] = normal
 
 

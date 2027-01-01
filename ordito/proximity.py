@@ -342,9 +342,29 @@ def closest_point_on_mesh(
     if max_dist is None:
         max_dist = math.inf
 
-    mesh, tree = searched_mesh(vertices, faces, mesh, m)
-    seeds = closest_face_seeds((mesh, tree, points, order), max_dist=max_dist)
+    mesh, tree = searched_mesh(vertices, faces, mesh, m, in_place=True)
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
+    if mesh is not None and tree is None and wp.get_device(device).is_cuda:
+        _launch.launch(
+            kernel_proximity.closest_point_on_mesh_in_place,
+            dim=m * lanes,
+            inputs=[
+                mesh.id,
+                points,
+                wp.float32(max_dist),
+                order,
+                wp.int32(lanes),
+                out_closest,
+                out_distance,
+                out_face,
+                out_weights,
+            ],
+            device=device,
+        )
+        if out_weights is not None:
+            return out_closest, out_distance, out_face, out_weights
+        return out_closest, out_distance, out_face
+    seeds = closest_face_seeds((mesh, tree, points, order), max_dist=max_dist)
     _launch.launch(
         kernel_proximity.closest_point_on_mesh,
         dim=m * lanes,
@@ -893,9 +913,27 @@ def normals_at_closest_faces(
     order, spread = search_order_and_spread(
         points, mesh.indices.size // 3, sampled_on_cuda=kernel_proximity.SAMPLED_ORDER_ON_CUDA
     )
-    tree = point_tree(mesh, m)
+    tree = point_tree(mesh, m, in_place=True)
     out_normals = _launch.empty(m, dtype=wp.vec3, device=device)
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
+    if tree is None and wp.get_device(device).is_cuda:
+        _launch.launch(
+            kernel_proximity.normals_at_closest_faces_in_place,
+            dim=m * lanes,
+            inputs=[
+                mesh.id,
+                points,
+                wp.float32(max_dist),
+                mesh.points,
+                mesh.indices,
+                face_normals,
+                order,
+                wp.int32(lanes),
+                out_normals,
+            ],
+            device=device,
+        )
+        return out_normals
     if face_normals is None:
         # No table: the hit face's normal is formed in the query's thread, the same value the
         # per-face table would hold.
