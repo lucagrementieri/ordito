@@ -905,7 +905,7 @@ class _Levels(NamedTuple):
     # Each component's pinned diagonal in the fronts arena.
     component_diagonal: wp.array[wp.int64]
     extend: list[list[tuple[wp.array[wp.int32], int]]]
-    big: list[tuple[wp.array[wp.int32], list[tuple[int, int]], int, int]]
+    big: list[tuple[wp.array[wp.int32], list[int], int, int]]
     # Each level's solve launches -- its gathered rows, its solve-block rows (forward) or its
     # columns (backward) -- and the lanes forming each row (column) together.
     forward: list[tuple[int, int, int, int, int]]
@@ -1070,7 +1070,6 @@ def _analyse(
     header = kernel_cholesky.SCHEDULE_HEADER
     fields = kernel_cholesky.LEVEL_FIELDS
     work_base = header + (n_levels + 1) * fields
-    work_fields = kernel_cholesky.PANEL_WORK_FIELDS
     # Kept: each supernode's front size and clamped parent, the level order and the extend-add
     # members (both at their sorts' width), and the front and solve-block offsets. Scratch: the
     # children's values, the level statistics, the terms' split, the extend-add groups and the
@@ -1079,7 +1078,7 @@ def _analyse(
         wp.int32, [n_sn, n_sn, 2 * n_sn, 2 * n_sn], device, zeroed=False
     )
     front_offsets, block_offsets = _carve(wp.int64, [n_sn + 1, n_sn + 1], device, zeroed=False)
-    schedule_size = work_base + n_levels + work_fields * (n // panel + 1) + 4 * n_sn
+    schedule_size = work_base + n_levels + (n // panel + 1) + 4 * n_sn
     scratch_sizes = [2 * n_sn, 3 * n_levels, n_sn + 1, n_sn + 1, 4 * (n_sn + 1), n_sn, n_sn,
                      4 * n_sn, schedule_size]  # fmt: skip
     (child_values, level_stats_flat, f_base_d, b_base_d, level_offsets_flat, column_base_d,
@@ -1167,13 +1166,10 @@ def _analyse(
     front_entries, block_entries = (
         (head[terms_at + 2 * k] << 31) + head[terms_at + 2 * k + 1] for k in range(2)
     )
-    groups_base = work_base + work_fields * n_panels
+    groups_base = work_base + n_panels
     table = table[: groups_base + 4 * n_groups]
     levels = table[header:work_base].reshape(n_levels + 1, fields)
-    work = [
-        (int(entries), int(tiles))
-        for entries, tiles in table[work_base:groups_base].reshape(n_panels, work_fields)
-    ]
+    work = [int(tiles) for tiles in table[work_base:groups_base]]
     group_table = table[groups_base:].reshape(n_groups, 4)
     last_terms = levels[n_levels]
     n_entries = s.n_entries
@@ -1272,7 +1268,7 @@ def _analyse(
     # Each level's launches, from its schedule row: its fronts (a view of the level order),
     # the panels' work, the most rows below a first panel and the widest front; and its solve
     # maps as the ``[start, start + count)`` entries of the level-major arrays.
-    big: list[tuple[wp.array[wp.int32], list[tuple[int, int]], int, int]] = []
+    big: list[tuple[wp.array[wp.int32], list[int], int, int]] = []
     forward: list[tuple[int, int, int, int, int]] = []
     backward: list[tuple[int, int, int]] = []
     chunk = int(kernel_cholesky.CHUNK)
@@ -1748,7 +1744,7 @@ def _factor(
     panel = kernel_cholesky.PANEL
     for h in range(plan.n_levels):
         nodes, work, rows_below, max_ncol = levels.big[h]
-        for p, (entries, tiles) in enumerate(work):
+        for p, tiles in enumerate(work):
             row_dim = (nodes.size, rows_below + min((p + 1) * panel, max_ncol))
             # The panel's diagonal block and the rows by its inverse: one launch where the level has
             # few blocks, two where each front's factor is worth forming once.
@@ -1779,18 +1775,12 @@ def _factor(
                     block_dim=panel * panel,
                     device=device,
                 )  # fmt: skip
-            tiled = (
-                tiles >= kernel_cholesky.UPDATE_TILES_MIN_FRONT
-                and nodes.size * tiles >= kernel_cholesky.UPDATE_TILES_MIN_THREADS
-            )
-            _launch.launch(
-                kernel_cholesky.update_panel_tiles
-                if tiled
-                else kernel_cholesky.update_panel_entries,
-                dim=(nodes.size, tiles if tiled else entries),
+            _launch.launch_tiled(
+                kernel_cholesky.update_panel_tiles,
+                dim=[nodes.size, tiles],
                 inputs=[nodes, *tables, plan.block_offset, wp.int32(p), fronts, numeric.blocks],
+                block_dim=kernel_cholesky.UPDATE_LANES,
                 device=device,
-                block_dim=kernel_cholesky.UPDATE_TILES_BLOCK_DIM if tiled else 256,
             )
         for children, width in levels.extend[h]:
             _launch.launch(

@@ -4,9 +4,9 @@ Kernels for ``ordito/cholesky.py``: a multifrontal sparse Cholesky and its trian
 **Numeric factorization.** The fronts are dense ``float64`` matrices, one per supernode of the
 nested-dissection tree, stored row-major in one arena and factored level by level from the leaves:
 ``scatter_entries`` writes the operator's lower entries into their fronts, ``factor_panel_rows``
-(on a level of many fronts ``factor_panel`` and ``panel_rows_inverse``) and ``update_panel_entries``
-or ``update_panel_tiles`` (two or three launches per ``PANEL`` columns, every front of the level at
-once, the rows and the update spread over the device) factor each front's own columns, and
+(on a level of many fronts ``factor_panel`` and ``panel_rows_inverse``) and ``update_panel_tiles``
+(two or three launches per ``PANEL`` columns, every front of the level at once, the rows and the
+update spread over the device) factor each front's own columns, and
 ``extend_add`` folds the Schur complement left in the front's trailing block into its parent. The
 CPU device takes the fronts one after another instead, on a stack (``factor_serial``), each factored
 natively and in vectors. Alongside the factor each front writes its **solve block**
@@ -533,167 +533,82 @@ def factor_panel_rows(
                         rows_below, inverse, 0, fronts, blocks)  # fmt: skip
 
 
-@wp.func
-def panel_front_product(
-    base: wp.int64,
-    m64: wp.int64,
-    first: wp.int32,
-    last: wp.int32,
-    row: wp.int32,
-    column: wp.int32,
-    fronts: wp.array[wp.float64],
-) -> wp.float64:
-    # The panel's rank-sixteen product at a front's trailing entry ``(row, column)``: the two
-    # rows' dot over the panel's columns ``[first, last)``.
-    row_base = front_index(base, m64, row, first)
-    column_base = front_index(base, m64, column, first)
-    total = wp.float64(0.0)
-    for q1 in range(PANEL):
-        # Widened from a variable, never from ``q1`` itself: a cast of the unrolled constant to
-        # another type rewrites its variable in place, so the bound test above would read it
-        # unset (see ``kernels/algorithms/poisson_octree.cell_segments``).
-        q = wp.int32(q1)
-        if first + q < last:
-            total += fronts[row_base + wp.int64(q)] * fronts[column_base + wp.int64(q)]
-    return total
+# The rank-``PANEL`` update of one ``UPDATE_TILE``-square tile by one block: each of its
+# ``UPDATE_LANES`` lanes sums four rows of a column in registers, off the panel's entries of the
+# tile's rows and columns in shared memory, and subtracts each sum once. Subtracting a product at a
+# time instead rounds at the size of the target sixteen times: it took a triharmonic solve on a
+# sphere of needles from 9e-6 off its reference to 1.3e-4.
+# ``row_source`` holds the rows' panel entries (row ``k`` at ``row_start + k * stride``) and
+# ``column_source`` the columns'; the tile's entry ``(k, l)`` is at ``target_start + k * stride +
+# l``, and only entries within both counts with ``l <= k + diagonal`` are written (the lower
+# triangle, where ``diagonal`` is the tile's row less its column).
+_UPDATE_TILE = """
+#if defined(__CUDA_ARCH__)
+static __shared__ double row_panel[16][16];
+static __shared__ double column_panel[16][16];
+const double* const R = row_source.data + row_start;
+const double* const C = column_source.data + column_start;
+double* const T = target.data + target_start;
+const int64_t m = stride;
+const int l = lane & 15;
+const int first = (lane >> 4) * 4;
+double total[4];
+double entry[4];
+#pragma unroll
+for (int i = 0; i < 4; ++i) {
+    const int k = first + i;
+    total[i] = 0.0;
+    entry[i] = (k < row_count && l < column_count && l <= k + diagonal) ? T[k * m + l] : 0.0;
+    row_panel[k][l] = (l < width && k < row_count) ? R[k * m + l] : 0.0;
+    column_panel[k][l] = (l < width && k < column_count) ? C[k * m + l] : 0.0;
+}
+__syncthreads();
+for (int q = 0; q < width; ++q) {
+    const double x = column_panel[l][q];
+    #pragma unroll
+    for (int i = 0; i < 4; ++i)
+        total[i] = fma(x, row_panel[first + i][q], total[i]);
+}
+#pragma unroll
+for (int i = 0; i < 4; ++i) {
+    const int k = first + i;
+    if (k < row_count && l < column_count && l <= k + diagonal)
+        T[k * m + l] = entry[i] - total[i];
+}
+#endif
+"""
 
 
-@wp.func
-def panel_block_product(
-    base: wp.int64,
-    m64: wp.int64,
-    block: wp.int64,
-    first: wp.int32,
-    last: wp.int32,
-    row: wp.int32,
-    column: wp.int32,
-    fronts: wp.array[wp.float64],
-    blocks: wp.array[wp.float64],
-) -> wp.float64:
-    # The panel's product at a solve-block entry ``(row, column)`` below it: the front's row
-    # against the solve-block column's panel rows.
-    row_base = front_index(base, m64, row, first)
-    column_base = block + wp.int64(column) * m64 + wp.int64(first)
-    total = wp.float64(0.0)
-    for q2 in range(PANEL):
-        # Widened from a variable, as in ``panel_front_product``.
-        q = wp.int32(q2)
-        if first + q < last:
-            total += fronts[row_base + wp.int64(q)] * blocks[column_base + wp.int64(q)]
-    return total
-
-
-@wp.kernel
-def update_panel_entries(
-    level: wp.array[wp.int32],
-    front_offset: wp.array[wp.int64],
-    ncol: wp.array[wp.int32],
-    front_size: wp.array[wp.int32],
-    block_offset: wp.array[wp.int64],
-    panel: wp.int32,
-    fronts: wp.array[wp.float64],
-    blocks: wp.array[wp.float64],
-) -> None:
-    # The rank-sixteen update after ``factor_panel``: one thread per updated entry, of the
-    # front's trailing lower triangle and of the solve block's rows below the panel. No entry
-    # reads what another writes: each reads only the panel's columns. ``update_panel_tiles``
-    # forms the same entries a tile a thread, for a launch wide enough to fill the device with
-    # tiles; this form keeps narrow launches (small fronts, the root's last panels) spread.
-    b, t = wp.tid()
-    k = level[b]
-    first, last = panel_span(ncol[k], panel)
-    if last <= first:
-        return
-    base = front_offset[k]
-    size = front_size[k]
-    m64 = wp.int64(size)
-    span = size - last
-    if t < span * span:
-        row = last + t // span
-        column = last + t % span
-        if column <= row:
-            target = front_index(base, m64, row, column)
-            fronts[target] = fronts[target] - panel_front_product(
-                base, m64, first, last, row, column, fronts
-            )
-        return
-    t2 = t - span * span
-    if t2 < span * last:
-        block = block_offset[k]
-        row = last + t2 % span
-        column = t2 // span
-        target = block + wp.int64(column) * m64 + wp.int64(row)
-        blocks[target] = blocks[target] - panel_block_product(
-            base, m64, block, first, last, row, column, fronts, blocks
-        )
-
-
-# Rows and columns of the update one ``update_panel_tiles`` thread forms: a ``UPDATE_TILE``-square
-# tile, its sixteen sums held in registers.
-UPDATE_TILE = 4
-# ``update_panel_tiles`` takes a panel's update when the level's widest front updates at least
-# ``UPDATE_TILES_MIN_FRONT`` tiles and the launch holds at least ``UPDATE_TILES_MIN_THREADS``;
-# ``update_panel_entries`` takes the rest. A tile thread issues sixteen times the ``float64``
-# multiply-adds of an entry's, and ``float64`` issue is per SM, so a narrow launch of tiles waits
-# on few SMs: ``UPDATE_TILES_BLOCK_DIM`` lanes a block spread them over the most (a narrow
-# launch's tiles 1.8-2.0x a thread an entry's time at 32 lanes, 3.6-3.9x at 256; wide launches
-# best at 32 too). A level of many small fronts (the leaves, launched at their widest) stays a
-# thread an entry. Fitted on every update launch timed both ways, icospheres of 4-7 subdivisions,
-# scalar and 2 x 2 expanded (2026-11-09). Declined: a 2 x 2 tile form chosen between the two
-# (the update 0.95x against 0.98x at 41 k rows, about 1 % of the factor, for a third kernel).
-UPDATE_TILES_MIN_FRONT = 512
-UPDATE_TILES_MIN_THREADS = 32768
-UPDATE_TILES_BLOCK_DIM = 32
-
-
-@wp.func
-def panel_tile_product(
-    a_source: wp.array[wp.float64],
-    a_start: wp.int64,
-    a_count: wp.int32,
-    b_source: wp.array[wp.float64],
-    b_start: wp.int64,
-    b_count: wp.int32,
+@wp.func_native(_UPDATE_TILE)
+def update_tile_native(
+    lane: wp.int32,
+    row_source: wp.array[wp.float64],
+    row_start: wp.int64,
+    row_count: wp.int32,
+    column_source: wp.array[wp.float64],
+    column_start: wp.int64,
+    column_count: wp.int32,
+    target: wp.array[wp.float64],
+    target_start: wp.int64,
     stride: wp.int64,
     width: wp.int32,
-) -> wp.mat44d:
-    # Entry ``(i, j)``: the dot over a panel's ``width`` columns of vector ``i`` of ``a_source``
-    # (at ``a_start + i * stride``) and vector ``j`` of ``b_source``, each summed in column order
-    # (``panel_front_product``'s and ``panel_block_product``'s sums, four by four). A vector past
-    # ``a_count`` (``b_count``) reads the last one instead, so every load issues unconditionally;
-    # its entries are not to be written. A full-width panel takes its own unguarded loop, whose
-    # loads the compiler hoists (the guarded one cost the update 1.06-1.3x on wide launches).
-    a0 = a_start
-    a1 = a_start + stride * wp.int64(wp.min(1, a_count - 1))
-    a2 = a_start + stride * wp.int64(wp.min(2, a_count - 1))
-    a3 = a_start + stride * wp.int64(wp.min(3, a_count - 1))
-    b0 = b_start
-    b1 = b_start + stride * wp.int64(wp.min(1, b_count - 1))
-    b2 = b_start + stride * wp.int64(wp.min(2, b_count - 1))
-    b3 = b_start + stride * wp.int64(wp.min(3, b_count - 1))
-    total = wp.mat44d()
-    if width == PANEL:
-        for q1 in range(PANEL):
-            q = wp.int64(q1)
-            a = wp.vec4d(a_source[a0 + q], a_source[a1 + q], a_source[a2 + q], a_source[a3 + q])
-            b = wp.vec4d(b_source[b0 + q], b_source[b1 + q], b_source[b2 + q], b_source[b3 + q])
-            for i in range(4):
-                for j in range(4):
-                    total[i, j] = total[i, j] + a[i] * b[j]
-        return total
-    for q1 in range(PANEL):
-        q = wp.int64(q1)
-        if wp.int32(q1) < width:
-            a = wp.vec4d(a_source[a0 + q], a_source[a1 + q], a_source[a2 + q], a_source[a3 + q])
-            b = wp.vec4d(b_source[b0 + q], b_source[b1 + q], b_source[b2 + q], b_source[b3 + q])
-            for i in range(4):
-                for j in range(4):
-                    total[i, j] = total[i, j] + a[i] * b[j]
-    return total
+    diagonal: wp.int32,
+) -> None: ...
 
 
-# A module of its own: launched at ``UPDATE_TILES_BLOCK_DIM`` lanes, and a second ``block_dim``
-# rebuilds the whole module.
+# Rows and columns of the update one block of ``update_panel_tiles`` forms.
+UPDATE_TILE = 16
+# Its lanes. A block a tile reads each panel entry once for sixteen it updates and keeps the tile's
+# 256 entries in the registers of two warps, 0.5-0.7 T multiply-adds a second on the wide launches
+# against 0.35-0.58 for a thread a 4 x 4 tile and 0.35 for a thread an entry, and 3.8 us for the
+# narrowest launch against 10.8 and 4.2, so it replaced both and the gate between them. 32 lanes
+# were 1.0-1.1x (5.5 us the narrowest launch), 128 1.0-1.08x (3.5), and a 32 x 32 tile in one warp
+# 0.9-2.5x of the 16 x 16 one (2027-01-01, fronts of 32 to 1 024 rows, 1 to 1 000 a launch).
+UPDATE_LANES = 64
+
+
+# A module of its own: launched at ``UPDATE_LANES``, and a second ``block_dim`` rebuilds the whole
+# module.
 @wp.kernel(enable_backward=False, module="unique")
 def update_panel_tiles(
     level: wp.array[wp.int32],
@@ -705,13 +620,10 @@ def update_panel_tiles(
     fronts: wp.array[wp.float64],
     blocks: wp.array[wp.float64],
 ) -> None:
-    # ``update_panel_entries``' update, one thread per ``UPDATE_TILE``-square tile of the front's
-    # trailing lower triangle (tiles above it are not launched; a diagonal tile skips its upper
-    # entries) and of the solve block's rows below the panel: four times the multiply-adds a
-    # load, which pays once the launch fills the device with tiles. Every entry subtracts the
-    # sum ``update_panel_entries`` subtracts, summed in the same order, so the two are
-    # interchangeable launch by launch.
-    b, t = wp.tid()
+    # The rank-sixteen update after a panel's factor, on CUDA, launched over ``(front, tile)``: the
+    # tiles of the front's trailing lower triangle, then those of the solve block's rows below the
+    # panel. No tile reads what another writes: each reads only the panel's columns.
+    b, t, lane = wp.tid()
     k = level[b]
     first, last = panel_span(ncol[k], panel)
     if last <= first:
@@ -719,40 +631,27 @@ def update_panel_tiles(
     base = front_offset[k]
     size = front_size[k]
     m64 = wp.int64(size)
-    span = size - last
-    width = last - first
-    rows = (span + UPDATE_TILE - 1) // UPDATE_TILE
-    triangle = rows * (rows + 1) // 2
+    tiles = (size - last + UPDATE_TILE - 1) // UPDATE_TILE
+    triangle = tiles * (tiles + 1) // 2
     if t < triangle:
         tile_row, tile_column = lower_triangle_pair(t)
         row = last + tile_row * UPDATE_TILE
         column = last + tile_column * UPDATE_TILE
-        total = panel_tile_product(fronts, front_index(base, m64, row, first), size - row,
-                                   fronts, front_index(base, m64, column, first), size - column,
-                                   m64, width)  # fmt: skip
-        for i in range(UPDATE_TILE):
-            for j in range(UPDATE_TILE):
-                r = row + i
-                c = column + j
-                if r < size and c <= r:
-                    target = front_index(base, m64, r, c)
-                    fronts[target] = fronts[target] - total[i, j]
+        update_tile_native(lane, fronts, front_index(base, m64, row, first), size - row,
+                           fronts, front_index(base, m64, column, first), size - column,
+                           fronts, front_index(base, m64, row, column), m64, last - first,
+                           row - column)  # fmt: skip
         return
     t2 = t - triangle
-    if t2 < rows * ((last + UPDATE_TILE - 1) // UPDATE_TILE):
-        block = block_offset[k]
-        row = last + (t2 % rows) * UPDATE_TILE
-        column = (t2 // rows) * UPDATE_TILE
-        total = panel_tile_product(fronts, front_index(base, m64, row, first), size - row,
-                                   blocks, block + wp.int64(column) * m64 + wp.int64(first),
-                                   last - column, m64, width)  # fmt: skip
-        for i in range(UPDATE_TILE):
-            for j in range(UPDATE_TILE):
-                r = row + i
-                c = column + j
-                if r < size and c < last:
-                    target = block + wp.int64(c) * m64 + wp.int64(r)
-                    blocks[target] = blocks[target] - total[i, j]
+    if t2 < tiles * ((last + UPDATE_TILE - 1) // UPDATE_TILE):
+        # A solve block is column-major: its columns are the tile's rows, every entry wanted.
+        row = last + (t2 % tiles) * UPDATE_TILE
+        column = (t2 // tiles) * UPDATE_TILE
+        column_base = block_offset[k] + wp.int64(column) * m64
+        update_tile_native(lane, blocks, column_base + wp.int64(first), last - column,
+                           fronts, front_index(base, m64, row, first), size - row,
+                           blocks, column_base + wp.int64(row), m64, last - first,
+                           UPDATE_TILE)  # fmt: skip
 
 
 # A front and its solve block on the CPU device before anything is added: the front zero through the
@@ -2780,8 +2679,8 @@ front_terms = wp.types.vector(length=10, dtype=wp.int64)
 LEVEL_TERMS = wp.int32(6)
 # ``analysis_schedule`` layout: a header (``SCHEDULE_ROWS``, ``SCHEDULE_GROUPS``,
 # ``SCHEDULE_PANELS``, the terms' totals from ``SCHEDULE_TERMS``), one row of ``LEVEL_FIELDS`` per
-# level and a closing row, every level's panel work (``PANEL_WORK_FIELDS`` a panel), then four
-# entries per extend-add group.
+# level and a closing row, every level's panel work (an entry a panel), then four entries per
+# extend-add group.
 SCHEDULE_ROWS = wp.int32(0)
 SCHEDULE_GROUPS = wp.int32(1)
 SCHEDULE_PANELS = wp.int32(2)
@@ -2792,8 +2691,6 @@ SCHEDULE_TERMS = wp.int32(3)
 SCHEDULE_LEADING_NEGATIVE = wp.int32(15)
 SCHEDULE_HEADER = 16
 LEVEL_FIELDS = 10
-# A panel's work slots: ``update_panel_entries``' entries, then ``update_panel_tiles``' tiles.
-PANEL_WORK_FIELDS = 2
 
 
 @wp.func
@@ -3040,7 +2937,7 @@ def schedule_levels(
     out_schedule[SCHEDULE_GROUPS] = group_ends[group_ends.shape[0] - 1]
     out_schedule[SCHEDULE_PANELS] = panels
     work = SCHEDULE_HEADER + (n_levels + 1) * LEVEL_FIELDS
-    for p in range(PANEL_WORK_FIELDS * panels):
+    for p in range(panels):
         out_schedule[work + p] = 1
 
 
@@ -3054,34 +2951,30 @@ def schedule_work(
     n_levels: wp.int32,
     out_schedule: wp.array[wp.int32],
 ) -> None:
-    # Every panel's update work, as ``update_panel_entries``' entries and ``update_panel_tiles``'
-    # tiles: the most of either any front of the level updates after it, a panel past a narrower
-    # front's columns counting that front's last. Thread ``r`` also copies extend-add group ``r``
-    # after the panel work, four entries each: both read only the header ``schedule_levels``
-    # wrote and write disjoint ranges, over the same supernode-count grid, so they share one
-    # launch.
+    # Every panel's update work, ``update_panel_tiles``' tiles: the most any front of the level
+    # updates after it, a panel past a narrower front's columns counting that front's last. Thread
+    # ``r`` also copies extend-add group ``r`` after the panel work, four entries each: both read
+    # only the header ``schedule_levels`` wrote and write disjoint ranges, over the same
+    # supernode-count grid, so they share one launch.
     r = wp.int32(wp.tid())
     tail = SCHEDULE_HEADER + (n_levels + 1) * LEVEL_FIELDS
     if r < out_schedule[SCHEDULE_GROUPS]:
-        base = tail + PANEL_WORK_FIELDS * out_schedule[SCHEDULE_PANELS] + 4 * r
+        base = tail + out_schedule[SCHEDULE_PANELS] + 4 * r
         for k in range(4):
             out_schedule[base + k] = groups[r, k]
     sn = level_nodes[r]
     row = SCHEDULE_HEADER + height[sn] * LEVEL_FIELDS
-    work = tail + PANEL_WORK_FIELDS * out_schedule[row + 9]
+    work = tail + out_schedule[row + 9]
     c = ncol[sn]
     size = front_size[sn]
     for p in range(out_schedule[row + 2]):
         last = wp.min((p + 1) * PANEL, c)
-        span = size - last
-        slot = work + PANEL_WORK_FIELDS * p
-        wp.atomic_max(out_schedule, slot, span * span + span * last)
-        # ``update_panel_tiles``' threads: the tiles of the trailing lower triangle, then the
-        # solve block's rows below the panel by its ``last`` columns.
-        tiles = (span + UPDATE_TILE - 1) // UPDATE_TILE
+        # The tiles of the trailing lower triangle, then the solve block's rows below the panel by
+        # its ``last`` columns.
+        tiles = (size - last + UPDATE_TILE - 1) // UPDATE_TILE
         wp.atomic_max(
             out_schedule,
-            slot + 1,
+            work + p,
             tiles * (tiles + 1) // 2 + tiles * ((last + UPDATE_TILE - 1) // UPDATE_TILE),
         )
 
@@ -3841,7 +3734,7 @@ def farthest_seeds(
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(factor_panel, (FACTOR_PANEL_LANES,))
-    declare_block_dims(update_panel_tiles, (UPDATE_TILES_BLOCK_DIM,))
+    declare_block_dims(update_panel_tiles, (UPDATE_LANES,))
 
 
 _declare_block_dims()

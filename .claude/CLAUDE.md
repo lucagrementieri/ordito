@@ -941,7 +941,10 @@ the helper or site named before building anything similar.
 
 - **Block-per-item** wins only when the outer dimension alone starves the device (§2.3; `obscurance`, `shape_diameter`, `farthest_point_sample`). A one-walk least tangent radius was refuted.
 - **Register-blocking outer items** wins for `(item, slice)` reductions; choose W per launch so the grid keeps about `1 << 17` threads (`RegisterBlockedTable.slice_count`); a target past a kernel's optimum loses.
-- A `float64` rank-k update register-blocks only on wide launches, in narrow (32-lane) blocks (`kernels/cholesky.update_panel_tiles`).
+- **A dense `float64` rank-k update runs a 64-lane block a 16 x 16 tile**, the two panels in shared memory and
+  four entries a lane in registers (`kernels/cholesky.update_tile_native`, 0.45-0.7x of a thread a 4 x 4 tile or an
+  entry at every launch width, a refactorization 0.85-0.95x, bit-identical): one kernel where a gate chose between two. Sum a tile's products
+  and subtract once: subtracting each from the target rounds at its size, and cost a triharmonic solve a digit.
 - **Pointer-chasing tree walks** run faster with fewer warps resident, gated on query count (`kernels/neighbors.DESCENT_WIDE_BLOCK_DIM`); check a new walk at two widths, and time it on the device (5x by loop spelling).
 - A grid-strided front kernel's width follows the count the last readback gave
   (`reconstruction._bpa_grid`), never the list's bound; a retry whose answer depends on a
