@@ -27,6 +27,8 @@ from the one matching its tag — so prose sections do not belong between them.
   factorization on CUDA orders its rows in fewer steps, 0.85 to 0.97 times as long as a whole. It no
   longer links Warp's MathDx objects, so two Warp builds sharing a kernel cache cannot break it. Solutions
   agree with the previous release's to rounding.
+- `boolean.split_by_plane` and `trim_by_plane` pair the flat caps' triangles in time linear in the cap: 0.9 to 0.95
+  times as long on CUDA from 5 000 faces, the same meshes.
 - `smoothing.filter_implicit_fairing` follows a surface with needles to `float32` accuracy: its cotangents were
   formed in `float32`, which put a scan's pinched vertices up to a few thousandths of its size off and could leave
   the solve wandering for its every iteration. A conformalized flow carried past the point where a closed surface

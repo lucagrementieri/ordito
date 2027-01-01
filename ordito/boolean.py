@@ -1447,7 +1447,6 @@ def _result(
         starts,
         ends,
         *references,
-        _HEAVY_FACE_SIDES,
     ]
     write_outputs: list[object] = [
         mesh.start,
@@ -1459,7 +1458,7 @@ def _result(
     _launch.launch(
         kernel_boolean.write_result_halfedges,
         dim=n_faces,
-        inputs=[*write_inputs, 0, unlisted, unlisted, unlisted, slot_halfedge],
+        inputs=[*write_inputs, _HEAVY_FACE_SIDES, slot_halfedge],
         outputs=write_outputs,
         device=device,
     )
@@ -1484,14 +1483,13 @@ def _result(
         )
     elif heavy:
         _launch.launch(
-            kernel_boolean.write_result_halfedges,
+            kernel_boolean.write_heavy_halfedges,
             dim=len(heavy),
             inputs=[
                 *write_inputs,
-                1,
                 listed,
-                scratch_arrays[0],
-                _sorted_diagonals(n_capacity, device),
+                *scratch_arrays,
+                _launch.empty(9 * n_capacity, dtype=wp.int32, device=device),
                 slot_halfedge,
             ],
             outputs=write_outputs,
@@ -1954,7 +1952,7 @@ def _triangulate_heavy_on_host(  # cuda only
     # The references are the device's to write (``place_heavy_halfedges``).
     ids = _launch.zeros(max(m, n_triangles), dtype=wp.int32, device=host)
     _launch.launch(
-        kernel_boolean.write_result_halfedges,
+        kernel_boolean.write_heavy_halfedges,
         dim=m,
         inputs=[
             tri_offsets,
@@ -1971,11 +1969,9 @@ def _triangulate_heavy_on_host(  # cuda only
             ids,
             m,
             0,
-            _HEAVY_FACE_SIDES,
-            1,
             unlisted,
-            scratch[0],
-            _sorted_diagonals(n_capacity, host),
+            *scratch,
+            _launch.empty(9 * n_capacity, dtype=wp.int32, device=host),
             slots,
         ],
         outputs=[
@@ -1996,15 +1992,6 @@ def _triangulate_heavy_on_host(  # cuda only
         device=device,
     )
     return _HeavyHalfedges(packed.table, offsets, slots, out_starts, out_pairs)
-
-
-def _sorted_diagonals(n_capacity: int, device: wp.DeviceLike) -> wp.array[wp.int32]:
-    """
-    Allocate the heavy halfedge pass's sorted diagonals, three slots a triangle.
-
-    Its sorted sides take the triangulation's first scratch row, spent by then.
-    """
-    return _launch.empty(3 * max(n_capacity, 1), dtype=wp.int32, device=device)
 
 
 # ``Manifold::Cube(vec3(2.0), true)`` as Manifold leaves it: the vertices and faces in its order,

@@ -658,14 +658,15 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``record_rank`` / ``item_rank`` between their ranking and pairing loops; the ear clipper's
     # circular lists and work lists live in ``ec``, cut at each face's offset; ``slot_halfedge``
     # maps each polygon edge to its triangle halfedge for the pairing pass after, and the heavy pass
-    # sorts a face's sides and diagonals in ``sorted_sides`` / ``sorted_diagonals`` for its lookups;
+    # ranks a face's vertices (``side_rank``, ``rank_bounds``), its diagonals sorted in ``scratch``;
     # the topology cleanup edits the halfedge structure ``m`` in place.
     ("boolean", "emit_partial_edges"): frozenset({"record_rank"}),
     ("boolean", "emit_new_edges"): frozenset({"item_rank"}),
     ("boolean", "triangulate_faces"): frozenset({"ec"}),
     ("polyline", "triangulate_polygon_set"): frozenset({"ec"}),
-    ("boolean", "write_result_halfedges"): frozenset(
-        {"slot_halfedge", "sorted_sides", "sorted_diagonals"}
+    ("boolean", "write_result_halfedges"): frozenset({"slot_halfedge"}),
+    ("boolean", "write_heavy_halfedges"): frozenset(
+        {"slot_halfedge", "side_rank", "rank_bounds", "scratch"}
     ),
     ("boolean", "place_heavy_halfedges"): frozenset({"slot_halfedge"}),
     ("algorithms.solid_topology", "split_pinched_fans"): frozenset({"m"}),

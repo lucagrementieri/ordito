@@ -18,6 +18,7 @@ from meshlib import mrmeshpy as mm
 import ordito as od
 import ordito._solid as od_solid
 import ordito.boolean as od_boolean
+from ordito.kernels import boolean as kernel_boolean
 from tests.comparisons import assert_same_as_manifold3d, assert_same_cut_faces
 from tests.conftest import CLOSED_MESHES
 from tests.conversions import (
@@ -238,6 +239,91 @@ def test_boolean_with_many_heavy_faces_matches_manifold3d(
     assert listed[0] > 16
     result_m3 = _m3_operation(name, trimesh_to_manifold3d(a_tm), trimesh_to_manifold3d(b_tm))
     assert_same_as_manifold3d(result_wp, result_m3)
+
+
+@pytest.mark.parametrize("n_vertices", [6, 40, 4000])
+def test_heavy_halfedges_take_the_light_pass_matches(n_vertices: int) -> None:
+    """
+    Faces of many sides are paired as the light pass's plain scans pair them.
+
+    Ordito against ordito: over random sides and triangles (no polygon at all), both passes must
+    give each triangle edge the first free side in index order and each other edge the first free
+    reverse. The sides' starts are drawn from ``n_vertices``, so the smaller values put many sides
+    on one vertex, where loops touch, which no mesh in these tests does.
+    """
+    rng = np.random.default_rng(n_vertices)
+    n_faces = 5
+    sizes_np = rng.integers(40, 90, n_faces)
+    face_offsets_np = np.concatenate([[0], np.cumsum(sizes_np)])
+    tri_offsets_np = 2 * face_offsets_np
+    n_tris_np = rng.integers(1, 2 * sizes_np)
+    count_offsets_np = np.concatenate([[0], np.cumsum(n_tris_np)])
+    n_sides, n_triangles = int(face_offsets_np[-1]), int(count_offsets_np[-1])
+    starts_np = rng.integers(0, n_vertices, n_sides)
+    ends_np = np.empty_like(starts_np)
+    sorted_np = np.empty_like(starts_np)
+    sides_np = np.zeros((2 * n_sides, 3), dtype=np.int32)
+    vertices_np = np.zeros((2 * n_sides, 3), dtype=np.int32)
+    for f in range(n_faces):
+        rows = slice(face_offsets_np[f], face_offsets_np[f + 1])
+        # Each side runs on to the next one's start, so consecutive corners make polygon edges.
+        ends_np[rows] = np.roll(starts_np[rows], -1)
+        sorted_np[rows] = np.lexsort((ends_np[rows], starts_np[rows]))
+        n = int(sizes_np[f])
+        corners_np = (rng.integers(0, n, (n_tris_np[f], 1)) + np.arange(3)) % n
+        corners_np[::3] = [rng.permutation(n)[:3] for _ in corners_np[::3]]
+        corners_np[1::3] = corners_np[::3][: corners_np[1::3].shape[0], ::-1]
+        block = slice(tri_offsets_np[f], tri_offsets_np[f] + n_tris_np[f])
+        sides_np[block] = corners_np
+        vertices_np[block] = starts_np[rows][corners_np]
+
+    def ints(values: np.ndarray) -> wp.array[wp.int32]:
+        return wp.array(values.astype(np.int32), dtype=wp.int32, device="cpu")
+
+    ids = wp.zeros(n_faces, dtype=wp.int32, device="cpu")
+    normals = wp.zeros(n_faces, dtype=wp.vec3d, device="cpu")
+    answers: list[list[np.ndarray]] = []
+    for kernel, tris_np in (
+        (kernel_boolean.write_result_halfedges, vertices_np),
+        (kernel_boolean.write_heavy_halfedges, sides_np),
+    ):
+        slots = wp.full(n_sides, -1, dtype=wp.int32, device="cpu")
+        start, pair = (wp.zeros(3 * n_triangles, dtype=wp.int32, device="cpu") for _ in range(2))
+        mine: list[Any] = [1 << 30]
+        if kernel is kernel_boolean.write_heavy_halfedges:
+            rows = [wp.zeros(n_sides, dtype=wp.int32, device="cpu") for _ in range(2)]
+            scratch = wp.zeros(18 * n_sides, dtype=wp.int32, device="cpu")
+            mine = [ints(np.empty(0)), ints(sorted_np), *rows, scratch]
+        wp.launch(
+            kernel,
+            dim=n_faces,
+            inputs=[
+                ints(tri_offsets_np),
+                ints(count_offsets_np),
+                wp.array(tris_np, dtype=wp.vec3i, device="cpu"),
+                ints(face_offsets_np),
+                ints(starts_np),
+                ints(ends_np),
+                *(normals, normals, ids, ids, ids, ids, n_faces, 0),
+                *mine,
+                slots,
+            ],
+            outputs=[
+                start,
+                pair,
+                *(wp.zeros(n_triangles, dtype=wp.int32, device="cpu") for _ in range(2)),
+                wp.zeros(n_triangles, dtype=wp.vec3d, device="cpu"),
+            ],
+            device="cpu",
+        )
+        answers.append([a.numpy() for a in (start, pair, slots)])
+    (start_np, pair_np, slots_np), heavy_np = answers
+    # Sides taken, diagonals paired, and diagonals left alone: every outcome is there.
+    assert (slots_np >= 0).any()
+    assert (pair_np >= 0).any()
+    assert (pair_np == -1).any()
+    for light, heavy in zip((start_np, pair_np, slots_np), heavy_np, strict=True):
+        assert np.array_equal(light, heavy)
 
 
 @pytest.mark.parity("boolean_union", "manifold3d")

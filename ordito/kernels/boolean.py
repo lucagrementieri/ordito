@@ -904,26 +904,18 @@ def assemble_loops(
 
 
 # Sorted lookups for a face of many sides (the heavy pass, ``_HEAVY_FACE_SIDES`` sides or more):
-# ``assemble_loops`` and ``write_result_halfedges``' two pairings scan the face for every side or
-# triangle halfedge, quadratic in its sides. Each picks the first match in index order among the
-# remaining entries with given keys, so entries sorted by ``(keys, index)`` give the same match as
-# the first remaining one of the keys' run, found by binary search: a cap of thousands of sides
-# then costs ``n log n`` (2026-11-22, a 1.3 M-face sphere's plane cut: the halfedge pass 48 -> 4 ms,
-# the loop assembly 13 -> ~1 ms, ``split_by_plane`` 0.63x; byte-identical). The light pass keeps
-# its scans, a face's few sides. ``SIDE_KEYS`` orders a face's sides by ``(start, end)``,
-# ``TRIANGLE_KEYS`` triangle halfedges by ``(start, start of the next)``; a taken entry is stored
-# complemented (``~e``).
-SIDE_KEYS = wp.int32(0)
-TRIANGLE_KEYS = wp.int32(1)
+# ``assemble_loops`` scans the face for every side, quadratic in its sides. It picks the first match
+# in index order among the remaining sides with a given start, so the sides sorted by ``(start, end,
+# index)`` give the same match as the first remaining one of the start's run, found by binary
+# search: a cap of thousands of sides then costs ``n log n`` (2026-11-22). A taken entry is stored
+# complemented (``~e``). ``write_heavy_halfedges`` reads the same order.
 
 
 @wp.func
-def sort_key(
-    mode: wp.int32, a: wp.array[wp.int32], b: wp.array[wp.int32], offset: wp.int32, e: wp.int32
+def side_key(
+    starts: wp.array[wp.int32], ends: wp.array[wp.int32], first: wp.int32, e: wp.int32
 ) -> wp.vec2i:
-    if mode == SIDE_KEYS:
-        return wp.vec2i(a[offset + e], b[offset + e])
-    return wp.vec2i(a[e], a[halfedge_next(e)])
+    return wp.vec2i(starts[first + e], ends[first + e])
 
 
 @wp.func
@@ -942,30 +934,28 @@ def key_before(ka: wp.vec2i, ea: wp.int32, kb: wp.vec2i, eb: wp.int32) -> wp.boo
 
 
 @wp.func
-def sift_down_keys(
+def sift_down_sides(
     entries: wp.array[wp.int32],
     base: wp.int32,
     root: wp.int32,
     size: wp.int32,
-    mode: wp.int32,
-    a: wp.array[wp.int32],
-    b: wp.array[wp.int32],
-    offset: wp.int32,
+    starts: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
 ):
     r = root
     while 2 * r + 1 < size:
         child = 2 * r + 1
         ec = entries[base + child]
-        kc = sort_key(mode, a, b, offset, ec)
+        kc = side_key(starts, ends, base, ec)
         if child + 1 < size:
             en = entries[base + child + 1]
-            kn = sort_key(mode, a, b, offset, en)
+            kn = side_key(starts, ends, base, en)
             if key_before(kc, ec, kn, en):
                 child += 1
                 ec = en
                 kc = kn
         er = entries[base + r]
-        if not key_before(sort_key(mode, a, b, offset, er), er, kc, ec):
+        if not key_before(side_key(starts, ends, base, er), er, kc, ec):
             break
         entries[base + r] = ec
         entries[base + child] = er
@@ -973,38 +963,34 @@ def sift_down_keys(
 
 
 @wp.func
-def heap_sort_keys(
+def heap_sort_sides(
     entries: wp.array[wp.int32],
     base: wp.int32,
     count: wp.int32,
-    mode: wp.int32,
-    a: wp.array[wp.int32],
-    b: wp.array[wp.int32],
-    offset: wp.int32,
+    starts: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
 ):
-    # ``entries[base:base + count]`` sorted by ``(sort_key, entry)``, in place.
+    # ``entries[base:base + count]`` sorted by ``(side_key, entry)``, in place.
     root = count // 2 - 1
     while root >= 0:
-        sift_down_keys(entries, base, root, count, mode, a, b, offset)
+        sift_down_sides(entries, base, root, count, starts, ends)
         root -= 1
     end = count - 1
     while end > 0:
         top = entries[base]
         entries[base] = entries[base + end]
         entries[base + end] = top
-        sift_down_keys(entries, base, 0, end, mode, a, b, offset)
+        sift_down_sides(entries, base, 0, end, starts, ends)
         end -= 1
 
 
 @wp.func
-def lower_bound_keys(
+def lower_bound_side(
     entries: wp.array[wp.int32],
     base: wp.int32,
     count: wp.int32,
-    mode: wp.int32,
-    a: wp.array[wp.int32],
-    b: wp.array[wp.int32],
-    offset: wp.int32,
+    starts: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
     key: wp.vec2i,
 ) -> wp.int32:
     # The first sorted position whose keys are not below ``key``.
@@ -1012,7 +998,7 @@ def lower_bound_keys(
     hi = count
     while lo < hi:
         mid = (lo + hi) // 2
-        k = sort_key(mode, a, b, offset, sorted_entry(entries[base + mid]))
+        k = side_key(starts, ends, base, sorted_entry(entries[base + mid]))
         if k[0] < key[0] or (k[0] == key[0] and k[1] < key[1]):
             lo = mid + 1
         else:
@@ -1036,7 +1022,7 @@ def assemble_loops_sorted(
     # ``n log n``.
     for i in range(n):
         sorted_sides[first + i] = i
-    heap_sort_keys(sorted_sides, first, n, SIDE_KEYS, starts, ends, first)
+    heap_sort_sides(sorted_sides, first, n, starts, ends)
     placed = wp.int32(0)
     n_loops = wp.int32(0)
     cursor = wp.int32(0)
@@ -1055,9 +1041,7 @@ def assemble_loops_sorted(
             want = ends[first + current]
             current = wp.int32(-1)
             if want != loop_vertex:
-                k = lower_bound_keys(
-                    sorted_sides, first, n, SIDE_KEYS, starts, ends, first, wp.vec2i(want, -1)
-                )
+                k = lower_bound_side(sorted_sides, first, n, starts, ends, wp.vec2i(want, -1))
                 while k < n:
                     stored = sorted_sides[first + k]
                     if starts[first + sorted_entry(stored)] != want:
@@ -1112,7 +1096,8 @@ def triangulate_faces(
     # ``Face2Tri`` for one face of P or Q: a triangle as it is, a quad by its better diagonal,
     # anything else through the ear clipper, into ``ec.tris[tri_offsets[f]:]`` as result vertices.
     # Faces of ``heavy_sides`` or more sides go in the heavy pass, the rest in the other; a pass
-    # over ``listed`` faces runs a thread a listed face.
+    # over ``listed`` faces runs a thread a listed face. The heavy pass leaves its triangles as the
+    # face's own sides (a corner for the vertex its side starts at), for ``write_heavy_halfedges``.
     f = listed_face(listed, wp.int32(wp.tid()))
     first = face_offsets[f]
     n = face_offsets[f + 1] - first
@@ -1191,11 +1176,12 @@ def triangulate_faces(
         ec.starts[base + n_kept] = loop_first
         n_kept += 1
     count = kernel_polyline.ear_clip(ec, base, cap, n_verts, n_kept, eps)
-    for t in range(count):
-        tri = ec.tris[base + t]
-        ec.tris[base + t] = wp.vec3i(
-            starts[first + tri[0]], starts[first + tri[1]], starts[first + tri[2]]
-        )
+    if heavy_pass == 0:
+        for t in range(count):
+            tri = ec.tris[base + t]
+            ec.tris[base + t] = wp.vec3i(
+                starts[first + tri[0]], starts[first + tri[1]], starts[first + tri[2]]
+            )
     out_counts[f] = count
 
 
@@ -1344,7 +1330,7 @@ def place_heavy_halfedges(
     out_tri_coplanar: wp.array[wp.int32],
     out_tri_normal: wp.array[wp.vec3d],
 ) -> None:
-    # The halfedges ``write_result_halfedges`` wrote on the CPU for the heavy faces alone, moved to
+    # The halfedges ``write_heavy_halfedges`` wrote on the CPU for the heavy faces alone, moved to
     # those faces' triangles in the result: a thread a halfedge, then a thread a polygon side.
     # ``heavy_offsets`` holds the faces' triangle offsets among themselves, which every halfedge id
     # is counted from until it is moved here.
@@ -1372,6 +1358,16 @@ def place_heavy_halfedges(
         )
 
 
+@wp.func
+def least_corner(tri: wp.vec3i) -> wp.int32:
+    # The corner ``ReorderHalfedges`` starts a triangle at: its least vertex.
+    if tri[1] < tri[0] and tri[1] < tri[2]:
+        return wp.int32(1)
+    if tri[2] < tri[0] and tri[2] < tri[1]:
+        return wp.int32(2)
+    return wp.int32(0)
+
+
 @wp.kernel
 def write_result_halfedges(
     tri_offsets: wp.array[wp.int32],
@@ -1389,10 +1385,6 @@ def write_result_halfedges(
     n_faces_p: wp.int32,
     invert_q: wp.int32,
     heavy_sides: wp.int32,
-    heavy_pass: wp.int32,
-    listed: wp.array[wp.int32],
-    sorted_sides: wp.array[wp.int32],
-    sorted_diagonals: wp.array[wp.int32],
     slot_halfedge: wp.array[wp.int32],
     out_start: wp.array[wp.int32],
     out_pair: wp.array[wp.int32],
@@ -1403,9 +1395,10 @@ def write_result_halfedges(
     # Each face's triangles as halfedges, ``WriteLocalTriangles`` / ``WriteGeneralTriangulation``:
     # an edge on the face's polygon takes that polygon edge's slot (paired across faces by
     # ``pair_polygon_halfedges``), a diagonal pairs with its reverse in the same face; and each
-    # triangle's source (``triRef``) and normal. A pass over ``listed`` faces runs a thread a listed
-    # face.
-    f = listed_face(listed, wp.int32(wp.tid()))
+    # triangle's source (``triRef``) and normal. Every match is the first remaining one in index
+    # order, by a scan of the face's few sides or halfedges; the faces of ``heavy_sides`` or more
+    # sides are ``write_heavy_halfedges``', which finds the same matches off sorted lists.
+    f = wp.int32(wp.tid())
     src = tri_offsets[f]
     dst = count_offsets[f]
     n_tris = count_offsets[f + 1] - dst
@@ -1413,26 +1406,15 @@ def write_result_halfedges(
         return
     first = face_offsets[f]
     n = face_offsets[f + 1] - first
-    if (n >= heavy_sides) != (heavy_pass != 0):
+    if n >= heavy_sides:
         return
     mesh = result_face_id(mesh_p, mesh_q, n_faces_p, f)
     coplanar = result_face_id(coplanar_p, coplanar_q, n_faces_p, f)
     normal = result_face_normal(fnormal_p, fnormal_q, n_faces_p, invert_q, f)
-    # A pass given sorted scratch (the heavy one) finds each match by binary search
-    # (``SIDE_KEYS``, ``TRIANGLE_KEYS``); the light pass scans the face's few sides. Both take the
-    # first remaining match in index order.
-    by_keys = sorted_sides.shape[0] > 0
-    if by_keys:
-        for i in range(n):
-            sorted_sides[first + i] = i
-        heap_sort_keys(sorted_sides, first, n, SIDE_KEYS, starts, ends, first)
     for t in range(n_tris):
         tri = tris[src + t]
-        # ``ReorderHalfedges``: each triangle starts at its least vertex.
-        if tri[1] < tri[0] and tri[1] < tri[2]:
-            tri = wp.vec3i(tri[1], tri[2], tri[0])
-        elif tri[2] < tri[0] and tri[2] < tri[1]:
-            tri = wp.vec3i(tri[2], tri[0], tri[1])
+        k0 = least_corner(tri)
+        tri = wp.vec3i(tri[k0], tri[next3(k0)], tri[next3(next3(k0))])
         out_tri_mesh[dst + t] = mesh
         out_tri_coplanar[dst + t] = coplanar
         out_tri_normal[dst + t] = normal
@@ -1442,76 +1424,195 @@ def write_result_halfedges(
             out_pair[h] = -1
             u = tri[i]
             v = tri[next3(i)]
-            if by_keys:
-                k = lower_bound_keys(
-                    sorted_sides, first, n, SIDE_KEYS, starts, ends, first, wp.vec2i(u, v)
-                )
-                while k < n:
-                    side = sorted_sides[first + k]
-                    if starts[first + side] != u or ends[first + side] != v:
-                        break
-                    if slot_halfedge[first + side] < 0:
-                        slot_halfedge[first + side] = h
-                        out_pair[h] = -2
-                        break
-                    k += 1
-            else:
-                for k in range(n):
-                    if (
-                        slot_halfedge[first + k] < 0
-                        and starts[first + k] == u
-                        and ends[first + k] == v
-                    ):
-                        slot_halfedge[first + k] = h
-                        out_pair[h] = -2
-                        break
+            for k in range(n):
+                if slot_halfedge[first + k] < 0 and starts[first + k] == u and ends[first + k] == v:
+                    slot_halfedge[first + k] = h
+                    out_pair[h] = -2
+                    break
     # Diagonals: pair each with its reverse among the face's other unpaired halfedges.
     h0 = 3 * dst
     h1 = 3 * (dst + n_tris)
-    base = 3 * src
-    count = wp.int32(0)
-    if by_keys:
-        for h in range(h0, h1):
-            if out_pair[h] == -1:
-                sorted_diagonals[base + count] = h
-                count += 1
-        heap_sort_keys(sorted_diagonals, base, count, TRIANGLE_KEYS, out_start, out_start, 0)
     for h in range(h0, h1):
         if out_pair[h] != -1:
             continue
         u = out_start[h]
         v = out_start[halfedge_next(h)]
-        if by_keys:
-            k = lower_bound_keys(
-                sorted_diagonals,
-                base,
-                count,
-                TRIANGLE_KEYS,
-                out_start,
-                out_start,
-                0,
-                wp.vec2i(v, u),
-            )
-            while k < count:
-                g = sorted_diagonals[base + k]
-                if out_start[g] != v or out_start[halfedge_next(g)] != u:
+        for g in range(h0, h1):
+            if (
+                g != h
+                and out_pair[g] == -1
+                and out_start[g] == v
+                and out_start[halfedge_next(g)] == u
+            ):
+                out_pair[h] = g
+                out_pair[g] = h
+                break
+
+
+@wp.func
+def sort_by_rank(
+    entries: wp.array[wp.int32],
+    source: wp.int32,
+    target: wp.int32,
+    count: wp.int32,
+    ranks: wp.array[wp.int32],
+    rank_base: wp.int32,
+    of_end: wp.bool,
+    bucket_ends: wp.array[wp.int32],
+    first: wp.int32,
+    n_ranks: wp.int32,
+):
+    # The halfedges ``entries[source:][:count]`` into ``entries[target:]`` by the rank of their
+    # start, or of their end, ties in their order: a counting sort, which leaves where each rank's
+    # run ends in ``bucket_ends[first:]``.
+    for r in range(n_ranks):
+        bucket_ends[first + r] = 0
+    for i in range(count):
+        e = entries[source + i]
+        corner = wp.where(of_end, halfedge_next(e), e)
+        bucket_ends[first + ranks[rank_base + corner]] += 1
+    total = wp.int32(0)
+    for r in range(n_ranks):
+        size = bucket_ends[first + r]
+        bucket_ends[first + r] = total
+        total += size
+    for i in range(count):
+        e = entries[source + i]
+        corner = wp.where(of_end, halfedge_next(e), e)
+        r = ranks[rank_base + corner]
+        slot = bucket_ends[first + r]
+        entries[target + slot] = e
+        bucket_ends[first + r] = slot + 1
+
+
+@wp.kernel
+def write_heavy_halfedges(
+    tri_offsets: wp.array[wp.int32],
+    count_offsets: wp.array[wp.int32],
+    tris: wp.array[wp.vec3i],
+    face_offsets: wp.array[wp.int32],
+    starts: wp.array[wp.int32],
+    ends: wp.array[wp.int32],
+    fnormal_p: wp.array[wp.vec3d],
+    fnormal_q: wp.array[wp.vec3d],
+    coplanar_p: wp.array[wp.int32],
+    coplanar_q: wp.array[wp.int32],
+    mesh_p: wp.array[wp.int32],
+    mesh_q: wp.array[wp.int32],
+    n_faces_p: wp.int32,
+    invert_q: wp.int32,
+    listed: wp.array[wp.int32],
+    sorted_sides: wp.array[wp.int32],
+    side_rank: wp.array[wp.int32],
+    rank_bounds: wp.array[wp.int32],
+    scratch: wp.array[wp.int32],
+    slot_halfedge: wp.array[wp.int32],
+    out_start: wp.array[wp.int32],
+    out_pair: wp.array[wp.int32],
+    out_tri_mesh: wp.array[wp.int32],
+    out_tri_coplanar: wp.array[wp.int32],
+    out_tri_normal: wp.array[wp.vec3d],
+) -> None:
+    # ``write_result_halfedges`` for the faces of many sides, a CPU thread over ``listed`` ones, off
+    # what ``triangulate_faces``' heavy pass leaves: its triangles name the face's sides, and
+    # ``sorted_sides`` holds the sides by ``(start, end, index)``. The sides' start vertices are
+    # numbered along it, so a triangle's edge finds its polygon side in the run of its start (one
+    # side, but where loops touch), and the diagonals are ordered by two counting sorts over those
+    # ranks: the same first matches in index order, in time linear in the face. Sorting both lists
+    # by vertex and searching them for every edge took five times as long (767 sides).
+    f = listed_face(listed, wp.int32(wp.tid()))
+    src = tri_offsets[f]
+    dst = count_offsets[f]
+    n_tris = count_offsets[f + 1] - dst
+    if n_tris == 0:
+        return
+    first = face_offsets[f]
+    n = face_offsets[f + 1] - first
+    mesh = result_face_id(mesh_p, mesh_q, n_faces_p, f)
+    coplanar = result_face_id(coplanar_p, coplanar_q, n_faces_p, f)
+    normal = result_face_normal(fnormal_p, fnormal_q, n_faces_p, invert_q, f)
+    # Each side's start's rank, and where each rank's run begins among the sorted sides.
+    n_ranks = wp.int32(0)
+    last = wp.int32(-1)
+    for i in range(n):
+        side = sorted_entry(sorted_sides[first + i])
+        vertex = starts[first + side]
+        if i == 0 or vertex != last:
+            rank_bounds[first + n_ranks] = i
+            n_ranks += 1
+            last = vertex
+        side_rank[first + side] = n_ranks - 1
+    h0 = 3 * dst
+    # Three rows of the face's scratch: a rank a halfedge, then the diagonals and their sort.
+    row = 3 * (tri_offsets[f + 1] - src)
+    rank_base = 3 * (3 * src)
+    diagonals = rank_base + row
+    swapped = diagonals + row
+    count = wp.int32(0)
+    for t in range(n_tris):
+        local = tris[src + t]
+        tri = wp.vec3i(starts[first + local[0]], starts[first + local[1]], starts[first + local[2]])
+        k0 = least_corner(tri)
+        out_tri_mesh[dst + t] = mesh
+        out_tri_coplanar[dst + t] = coplanar
+        out_tri_normal[dst + t] = normal
+        k = k0
+        for i in range(3):
+            e = 3 * t + i
+            h = h0 + e
+            u = tri[k]
+            rank = side_rank[first + local[k]]
+            k = next3(k)
+            v = tri[k]
+            out_start[h] = u
+            out_pair[h] = -1
+            scratch[rank_base + e] = rank
+            j = rank_bounds[first + rank]
+            while j < n:
+                side = first + sorted_entry(sorted_sides[first + j])
+                if starts[side] != u:
                     break
-                if g != h and out_pair[g] == -1:
-                    out_pair[h] = g
-                    out_pair[g] = h
+                if ends[side] == v and slot_halfedge[side] < 0:
+                    slot_halfedge[side] = h
+                    out_pair[h] = -2
                     break
-                k += 1
-        else:
-            for g in range(h0, h1):
-                if (
-                    g != h
-                    and out_pair[g] == -1
-                    and out_start[g] == v
-                    and out_start[halfedge_next(g)] == u
-                ):
-                    out_pair[h] = g
-                    out_pair[g] = h
-                    break
+                j += 1
+            if out_pair[h] == -1:
+                scratch[diagonals + count] = e
+                count += 1
+    # The diagonals by ``(start, end, index)``, a start's run ending at ``rank_bounds``.
+    sort_by_rank(
+        scratch, diagonals, swapped, count, scratch, rank_base, True, rank_bounds, first, n_ranks
+    )
+    sort_by_rank(
+        scratch, swapped, diagonals, count, scratch, rank_base, False, rank_bounds, first, n_ranks
+    )
+    for e in range(3 * n_tris):
+        h = h0 + e
+        if out_pair[h] != -1:
+            continue
+        u = scratch[rank_base + e]
+        v = scratch[rank_base + halfedge_next(e)]
+        lo = wp.int32(0)
+        if v > 0:
+            lo = rank_bounds[first + v - 1]
+        end = rank_bounds[first + v]
+        hi = end
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if scratch[rank_base + halfedge_next(scratch[diagonals + mid])] < u:
+                lo = mid + 1
+            else:
+                hi = mid
+        while lo < end:
+            d = scratch[diagonals + lo]
+            if scratch[rank_base + halfedge_next(d)] != u:
+                break
+            if d != e and out_pair[h0 + d] == -1:
+                out_pair[h] = h0 + d
+                out_pair[h0 + d] = h
+                break
+            lo += 1
 
 
 @wp.kernel
