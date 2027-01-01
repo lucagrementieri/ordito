@@ -46,6 +46,7 @@ from ordito.kernels.linalg import (
     solve_by_reflections_6,
     vec6d,
 )
+from ordito.kernels.measures import lane_signed_volume
 from ordito.kernels.normals import gathered_area_weighted_normal
 from ordito.kernels.predicates import (
     add_carried_product,
@@ -69,11 +70,15 @@ from ordito.kernels.reduce import (
     block_chunk,
     block_max,
     block_sum,
+    fold_block_totals,
+    last_ticket,
+    stage_block_fold,
     store_block_sum,
     warp_active_lanes,
     warp_lane_leads,
     warp_long_rows,
     warp_lowest_row,
+    write_block_value,
 )
 from ordito.kernels.scatter import add_corner_triple
 from ordito.kernels.triangles import corner_triple, local_corner
@@ -1274,15 +1279,18 @@ def scatter_free_positions(
 
 
 @wp.kernel
-def volume_rescale_parameters(
-    volume_current: wp.array[wp.float64],
+def volume_rescale(
+    positions: wp.array[wp.vec3d],
+    faces: wp.array[wp.int32],
     anchor_moments: wp.array[wp.float64],
+    partials: wp.array[wp.float64],
     state: wp.array[wp.float64],
 ) -> None:
     """
-    Form the volume constraint's scale and centre once on the device, for a whole pass.
+    Sum the current volume and form the volume constraint's scale and centre from it, once a pass.
 
-    ``state`` is ``[scale, centre x 3]``, written here from the anchor and the current volume. The
+    The sum is ``measures.mesh_signed_volume``'s, in ``partials``, a fixed-order commit buffer of
+    one slot; the last block, which adds its rows, writes ``state`` = ``[scale, centre x 3]``. The
     anchor is read where its block commits left it: the first four of ``measures.moments``'
     integrals of the input in ``anchor_moments[0:4]``, of which the first is its signed volume. The
     centre is formed the way ``measures.moments`` forms it on the host -- first moment over volume
@@ -1292,12 +1300,20 @@ def volume_rescale_parameters(
     The scale is the cube root of the volume ratio, written ``0`` (no positive scale is) where the
     pass is skipped: a zero current volume, or a ratio that is not positive, which is an
     inconsistently wound or non-watertight input whose "volume" no scale factor can restore. **The
-    skip has to leave positions untouched, not scale them by 1**: on a mesh with no faces the
+    skip has to leave positions untouched, not scale them by 1**: on a mesh of no volume the
     centre is ``NaN``, and rescaling about it by 1 is ``(p - NaN) + NaN``, which propagates rather
     than cancelling. One cube root a pass, not one a vertex: ``float64`` transcendentals run at a
     small fraction of ``float32``'s rate on this class of device.
     """
-    current = volume_current[0]
+    block, lane = wp.tid()
+    folded = block_sum(lane_signed_volume(positions, faces, block, lane, wp.float64(0.0)))
+    if stage_block_fold(block, lane, folded, partials, 0, 1, last_ticket) == 0:
+        return
+    n_blocks = partials.shape[0] - 2
+    current = fold_block_totals(lane, partials, 0, 1, n_blocks, wp.float64(0.0))
+    write_block_value(lane, partials, 0, 1, current)
+    if lane != 0:
+        return
     scale = wp.float64(0.0)
     if current != wp.float64(0.0):
         ratio = anchor_moments[0] / current
@@ -1319,9 +1335,15 @@ def volume_rescale_parameters(
 
 
 @wp.func
-def rescaled_to_volume(state: wp.array[wp.float64], position: wp.vec3d) -> wp.vec3d:
-    # ``position`` rescaled by the scale and about the centre ``volume_rescale_parameters`` wrote;
-    # a zero scale is the skip.
+def rescale_state(state: wp.array[wp.float64]) -> wp.vec4d:
+    # ``volume_rescale``'s scale and centre.
+    return wp.vec4d(state[0], state[1], state[2], state[3])
+
+
+@wp.func
+def rescaled_to_volume(state: wp.vec4d, position: wp.vec3d) -> wp.vec3d:
+    # ``position`` rescaled by the scale and about the centre of ``state`` (``rescale_state``); a
+    # zero scale is the skip.
     scale = state[0]
     if scale == wp.float64(0.0):
         return position
@@ -1338,7 +1360,7 @@ def rescaled_to_volume(state: wp.array[wp.float64], position: wp.vec3d) -> wp.ve
 def rescale_to_volume(state: wp.array[wp.float64], out_positions: wp.array[wp.vec3d]) -> None:
     # In place: the volume constraint applied to a ``float64`` iterate the smoothing continues from.
     v = wp.int32(wp.tid())
-    out_positions[v] = rescaled_to_volume(state, out_positions[v])
+    out_positions[v] = rescaled_to_volume(rescale_state(state), out_positions[v])
 
 
 @wp.kernel
@@ -1347,7 +1369,7 @@ def rescale_to_volume_narrowed(
 ) -> None:
     # ``rescale_to_volume`` on a pass's last iterate, narrowed to ``float32`` as it is written.
     v = wp.int32(wp.tid())
-    out_positions[v] = to_vec3(rescaled_to_volume(state, positions[v]))
+    out_positions[v] = to_vec3(rescaled_to_volume(rescale_state(state), positions[v]))
 
 
 # Each of the five kernels below fuses ``kernels/laplacian.operator_row`` with the step that
@@ -1462,6 +1484,10 @@ def warp_long_operator_row(
     return row, operator_row_warp(columns, values, field, offsets[row], offsets[row + 1], lanes)
 
 
+# A ``rescale`` of ``vec3_pass_rows`` that moves nothing.
+NO_RESCALE = wp.vec4d(0.0, 0.0, 0.0, 0.0)
+
+
 @wp.func
 def vec3_pass_rows(
     kind: wp.int32,
@@ -1471,22 +1497,26 @@ def vec3_pass_rows(
     values: wp.array[wp.float32],
     positions: wp.array[Any],
     coeff: wp.float64,
+    rescale: wp.vec4d,
     out_next: wp.array[Any],
 ):
     # Row ``i`` of the pass ``kind`` names, the body of ``diffuse_vec3_pass``,
-    # ``neighborhood_average_pass`` and ``graph_sharpen_pass``, long rows by the warp.
+    # ``neighborhood_average_pass`` and ``graph_sharpen_pass``, long rows by the warp, each then
+    # moved by ``rescale`` (``rescaled_to_volume``; ``NO_RESCALE`` for none).
     lanes = warp_active_lanes()
     long_rows = warp_long_rows(offsets, i, lanes)
     if long_rows == 0 or not csr_row_long(offsets, i):
         out_next[i] = out_next.dtype(
-            vec3_pass_row(kind, offsets, columns, values, positions, coeff, i)
+            rescaled_to_volume(
+                rescale, vec3_pass_row(kind, offsets, columns, values, positions, coeff, i)
+            )
         )
     while long_rows != 0:
         row, lv = warp_long_operator_row(lanes, long_rows, i, offsets, columns, values, positions)
         if warp_lane_leads(lanes) != 0:
             degree = wp.float64(offsets[row + 1] - offsets[row])
             value = vec3_pass_value(kind, wp.vec3d(positions[row]), lv, degree, coeff)
-            out_next[row] = out_next.dtype(value)
+            out_next[row] = out_next.dtype(rescaled_to_volume(rescale, value))
         long_rows = long_rows & (long_rows - 1)
 
 
@@ -1586,7 +1616,28 @@ def diffuse_vec3_pass(
     # (inflate). ``wp.lerp`` extrapolates for coeff outside [0, 1], which the inflating step of
     # ``filter_taubin`` relies on. The row is ``vec3_pass_rows``'.
     i = wp.int32(wp.tid())
-    vec3_pass_rows(PASS_DIFFUSE, i, offsets, columns, values, positions, coeff, out_next)
+    vec3_pass_rows(
+        PASS_DIFFUSE, i, offsets, columns, values, positions, coeff, NO_RESCALE, out_next
+    )
+
+
+@wp.kernel
+def diffuse_rescaled_pass(
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    values: wp.array[wp.float32],
+    positions: wp.array[wp.vec3d],
+    coeff: wp.float64,
+    state: wp.array[wp.float64],
+    out_next: wp.array[wp.vec3d],
+) -> None:
+    # ``diffuse_vec3_pass`` of ``positions`` rescaled by ``state`` (``rescale_to_volume``), in one
+    # pass over the vertices: where the operator's rows sum to one, a rescale about a fixed point
+    # and the pass give the same positions in either order, so it is applied to what is written.
+    i = wp.int32(wp.tid())
+    vec3_pass_rows(
+        PASS_DIFFUSE, i, offsets, columns, values, positions, coeff, rescale_state(state), out_next
+    )
 
 
 @wp.kernel
@@ -1659,7 +1710,7 @@ def neighborhood_average_pass(
     i = wp.int32(wp.tid())
     vec3_pass_rows(
         PASS_NEIGHBORHOOD_AVERAGE, i, offsets, columns, values, positions, wp.float64(0.0),
-        out_next,
+        NO_RESCALE, out_next,
     )  # fmt: skip
 
 
@@ -3253,7 +3304,9 @@ def graph_sharpen_pass(
     # ``diffuse_vec3_pass`` steps toward a row-stochastic average instead; the two share
     # ``operator_row``. The row is ``vec3_pass_rows``'.
     i = wp.int32(wp.tid())
-    vec3_pass_rows(PASS_GRAPH_SHARPEN, i, offsets, columns, values, positions, weight, out_next)
+    vec3_pass_rows(
+        PASS_GRAPH_SHARPEN, i, offsets, columns, values, positions, weight, NO_RESCALE, out_next
+    )
 
 
 @wp.func

@@ -298,6 +298,24 @@ def test_filter_laplacian_faces_only(bench_case: BenchCase, iterations: int) -> 
     assert result.shape == vertices.shape
 
 
+@pytest.mark.benchmark(group="filter_laplacian_volume_kept")
+@pytest.mark.benchaxis("scale")
+@pytest.mark.benchlibs("ordito")
+def test_filter_laplacian_volume_kept(bench_case: BenchCase) -> None:
+    """
+    ``filter_laplacian`` at its defaults: ten passes handed no operator, the volume kept.
+
+    Read against ``filter_laplacian_faces_only``'s ten-pass row: the difference is the constraint,
+    one volume sum and one rescale on a closed mesh, a volume sum a pass on one with a boundary.
+    ordito-only, as that row is.
+    """
+    vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
+    result = bench_case.run(
+        lambda: od.smoothing.filter_laplacian(vertices, faces, iterations=_ITERATIONS)
+    )
+    assert result.shape == vertices.shape
+
+
 @pytest.mark.benchmark(group="filter_laplacian_pyvista")
 @pytest.mark.benchaxis("scale")
 @pytest.mark.benchlibs("ordito", "pyvista")

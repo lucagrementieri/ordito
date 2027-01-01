@@ -3,7 +3,7 @@ from typing import Any
 import warp as wp
 
 from ordito.constants import TILE_1D
-from ordito.kernels.array import OverloadTable, declare_block_dims, mark_first
+from ordito.kernels.array import OverloadTable, declare_block_dims, mark_first, splitmix64_finalize
 from ordito.kernels.grouping import count_equal, face_edge_arrivals
 from ordito.kernels.reduce import (
     block_chunk,
@@ -26,6 +26,20 @@ from ordito.kernels.triangles import (
 wp.set_module_options({"enable_backward": False})
 
 
+@wp.func
+def lane_signed_volume(
+    vertices: wp.array[Any], faces: wp.array[wp.int32], block: wp.int32, lane: wp.int32, zero: Any
+):
+    # A lane's share of the signed volume, from the origin, of the ``ITEMS_PER_BLOCK_1D`` faces
+    # ``block_chunk_1d`` gives its block, which the lanes stride by ``wp.block_dim()``.
+    offset, count = block_chunk_1d(faces.shape[0] // 3, block)
+    total = zero
+    origin = vertices.dtype()
+    for k in range(lane, count, wp.block_dim()):
+        total += face_signed_volume(vertices, faces, offset + k, origin)
+    return total
+
+
 @wp.kernel
 def mesh_signed_volume(
     vertices: wp.array[Any],
@@ -33,18 +47,14 @@ def mesh_signed_volume(
     stride: wp.int32,
     out_volume: wp.array[wp.Float],
 ) -> None:
-    # The whole mesh's signed volume from the origin, folded as it is formed: each block owns the
-    # ``ITEMS_PER_BLOCK_1D`` faces ``block_chunk_1d`` gives it, its lanes stride them by
-    # ``wp.block_dim()`` (so the one CPU lane walks them all), and lane 0
+    # The whole mesh's signed volume from the origin, folded as it is formed: each block's lanes
+    # share its faces (``lane_signed_volume``; the one CPU lane walks them all), and lane 0
     # stores the block's sum in its own row, which the last block adds in a fixed order
     # (``store_block_total``). ``triangles.face_signed_volume`` per face, the volume
     # ``triangles.face_signed_volumes`` would have stored for a ``reduce.sum`` pass to read back.
+    # ``smoothing.volume_rescale`` is the same sum, and forms the volume constraint's scale of it.
     block, lane = wp.tid()
-    offset, count = block_chunk_1d(faces.shape[0] // 3, block)
-    total = out_volume.dtype(0.0)
-    origin = vertices.dtype()
-    for k in range(lane, count, wp.block_dim()):
-        total += face_signed_volume(vertices, faces, offset + k, origin)
+    total = lane_signed_volume(vertices, faces, block, lane, out_volume.dtype(0.0))
     store_block_total(block, lane, total, out_volume, 0, stride, last_ticket)
 
 
@@ -194,6 +204,18 @@ def moment_integrals(
     store_folded_sum(chunk, lane, folded, out_totals, 0, stride)
 
 
+@wp.func
+def directed_edge_hash(a: wp.int32, b: wp.int32) -> wp.int64:
+    # Opposite for the two directions of an edge, zero from a vertex to itself: a sum over faces'
+    # edges is zero, but for one chance in 2**64, exactly where every edge is met as often one way
+    # as the other, which is a surface with no boundary.
+    if a == b:
+        return wp.int64(0)
+    key = (wp.uint64(wp.min(a, b)) << wp.uint64(32)) | wp.uint64(wp.max(a, b))
+    word = wp.int64(splitmix64_finalize(key + wp.uint64(1)))
+    return wp.where(a < b, word, -word)
+
+
 @wp.kernel
 def centroid_integrals(
     vertices: wp.array[wp.vec3],
@@ -201,23 +223,35 @@ def centroid_integrals(
     chunk_faces: wp.int32,
     stride: wp.int32,
     out_totals: wp.array[wp.float64],
+    out_boundary: wp.array[wp.int64],
 ) -> None:
     # The first four of ``moment_integrals``' ten totals -- volume and first moment, all a centre of
     # mass needs -- with that kernel's chunking, per-face arithmetic and lane order, so on a
     # deterministic device they are its totals bit for bit. Four contended ``float64`` slots per
     # block instead of ten, and a third of the integrand: ``smoothing.inflate`` reads the centre of
-    # every pass's input from here.
+    # every pass's input from here. ``out_boundary``, where given, gains the faces' sum of
+    # ``directed_edge_hash``: zero for a closed surface (``smoothing.filter_laplacian`` asks).
     chunk, lane = wp.tid()
     offset, count = block_chunk(faces.shape[0] // 3, chunk, chunk_faces)
     if count <= 0:
         return
     det_sum = wp.float64(0.0)
     first = wp.vec3d()
+    boundary = wp.int64(0)
     for k in range(lane, count, wp.block_dim()):
         a, b, c = face_vertices_vec3d(vertices, faces, offset + k)
+        if out_boundary:
+            i0, i1, i2 = corner_triple(faces, offset + k)
+            boundary += (
+                directed_edge_hash(i0, i1) + directed_edge_hash(i1, i2) + directed_edge_hash(i2, i0)
+            )
         det, _s, first_term = tetrahedron_first_integrals(a, b, c)
         det_sum = det_sum + det
         first = first + first_term
+    if out_boundary:
+        boundary = block_sum(boundary)
+        if lane == 0:
+            wp.atomic_add(out_boundary, 0, boundary)
     folded = block_sum(wp.vec4d(det_sum, first[0], first[1], first[2]))
     leading = scaled_first_integrals(folded[0], wp.vec3d(folded[1], folded[2], folded[3]))
     store_folded_sum(chunk, lane, leading, out_totals, 0, stride)

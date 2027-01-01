@@ -880,8 +880,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("remesh", "refresh_flip_rows"): frozenset({"round_state"}),
     ("smoothing", "mut_dif_volume_correct"): frozenset({"slope"}),
     # ``state`` is ``smoothing._VolumeConstraint``'s persistent device state: the scale and centre
-    # this kernel writes for the rescale, from totals it reads off the constraint's block partials.
-    ("smoothing", "volume_rescale_parameters"): frozenset({"state"}),
+    # this kernel's last block writes for the rescale, from the volume its blocks commit into
+    # ``partials`` and the anchor's totals.
+    ("smoothing", "volume_rescale"): frozenset({"state"}),
     # ``angle_sums`` is ``filter_spikes``' accumulator: read for the spike test, then re-zeroed in
     # place for the next pass's scatter.
     ("smoothing", "mark_spikes"): frozenset({"angle_sums"}),

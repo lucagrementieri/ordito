@@ -1288,6 +1288,11 @@ the helper or site named before building anything similar.
   by vertex are its rows, unordered and with no weight stored (`smoothing._averaging_rows`, null `values`;
   a one-pass filter 0.45x on CUDA, 0.14-0.25x on the CPU, ten passes 0.45-0.85x). The vertex before each
   corner beside it also spares the vertex-face table of a pass that wants normals (`inflate`).
+- **What commutes with a loop's pass is done once, after it**: an averaging pass and a rescale about a fixed
+  point give the same positions in either order, and a closed mesh's volume sets the product of the rescales
+  from the last pass alone (`smoothing._volume_kept_passes`, 0.52-0.62x). Whether a mesh is closed is one
+  integer sum of signed edge hashes over the faces (`kernels/measures.directed_edge_hash`), which rides in a
+  pass that reads them anyway.
 - **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
   0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
   bucket. The CPU keeps the sort (2-4x).

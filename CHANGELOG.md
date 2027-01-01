@@ -33,6 +33,9 @@ from the one matching its tag — so prose sections do not belong between them.
 - `smoothing.filter_laplacian`, `filter_taubin`, `filter_humphrey`, `filter_mut_dif_laplacian` and `inflate` without
   a `laplacian_operator` assemble no matrix: a single iteration takes 0.45 times the time on CUDA and 0.15 to 0.25
   times on the CPU, ten iterations 0.6 to 0.85 and 0.45 to 0.7 times.
+- `smoothing.filter_laplacian` keeps the volume of a closed mesh with one rescale after the last iteration, the same
+  positions as a rescale after each: ten iterations take 0.5 to 0.6 times the time on CUDA and 0.7 times on the CPU.
+  A mesh with a boundary takes 0.92 to 0.98 times on CUDA.
 - On a mesh of tens of millions of faces, closest-point and signed-distance calls given a built `mesh` take 2 to
   10 ms less from a few thousand points near the surface, and the ray functions take half the time from a ray to
   four faces. Large calls of both need a third less transient device memory.

@@ -402,8 +402,9 @@ def filter_laplacian(
     if method == "pyvista":
         # In-place sweeps over VTK's stencils, in ``float64``. The volume rescale reads every
         # vertex after a whole sweep, so with the constraint on the sweeps run one at a time;
-        # without it they all run in one schedule, where a vertex starts its next sweep as soon as
-        # its neighbours allow.
+        # without it, or on a closed mesh, where one rescale after the last is the same
+        # (``_is_closed`` below), they all run in one schedule, where a vertex starts its next sweep
+        # as soon as its neighbours allow.
         stencil = _umbrella_stencils(
             vertices, faces, edge_angle, rim_smoothing, crowded_slides=True
         )
@@ -412,15 +413,18 @@ def filter_laplacian(
         if not volume_constraint:
             _gauss_seidel_sweeps(positions, stencil, factor, iterations)
             return _as_vec3(positions)
-        constraint = _anchor_volume(_volume_constraint(faces, device), vertices)
+        several = iterations > 1
+        constraint = _anchor_volume(_volume_constraint(faces, device), vertices, certify=several)
         out = _launch.empty(n, dtype=wp.vec3, device=device)
+        if several and _is_closed(constraint):
+            _gauss_seidel_sweeps(positions, stencil, factor, iterations)
+            _apply_volume_constraint(constraint, positions, out=out)
+            return out
         # Every sweep runs the first one's schedule, so the later ones issue its waves and read
         # nothing. Recording it costs the first sweep's waves 5-14 %, so a single sweep does not.
         waves = None
         for index in range(iterations):
-            waves = _gauss_seidel_sweeps(
-                positions, stencil, factor, 1, waves, record=iterations > 1
-            )
+            waves = _gauss_seidel_sweeps(positions, stencil, factor, 1, waves, record=several)
             _apply_volume_constraint(
                 constraint, positions, out=out if index == iterations - 1 else None
             )
@@ -443,15 +447,24 @@ def filter_laplacian(
     # first pass reads it widened as each entry is read, and its last step writes the ``float64``
     # iterate, so no widening copy is made.
     widen_on_read = steps is not None and not volume_constraint
-    positions = (
-        _launch.empty(n, dtype=wp.vec3d, device=device) if widen_on_read else _as_vec3d(vertices)
-    )
     # The *initial* volume and centre of mass, captured once here rather than inside the loop --
-    # see ``kernel_smoothing.volume_rescale_parameters`` for why the rescale has to stay anchored to
+    # see ``kernel_smoothing.volume_rescale`` for why the rescale has to stay anchored to
     # this one fixed point rather than the mesh's current (already-moved) centre of mass.
     constraint = None
     if volume_constraint:
-        constraint = _anchor_volume(_volume_constraint(faces, device), vertices)
+        certify = (
+            laplacian_operator is None
+            and not implicit_time_integration
+            and iterations >= _CERTIFY_CLOSED_FROM
+        )
+        constraint = _anchor_volume(_volume_constraint(faces, device), vertices, certify=certify)
+        if not implicit_time_integration:
+            return _volume_kept_passes(
+                vertices, operator, coeff, iterations, constraint, laplacian_operator is None
+            )
+    positions = (
+        _launch.empty(n, dtype=wp.vec3d, device=device) if widen_on_read else _as_vec3d(vertices)
+    )
 
     if steps is not None:
         # ``(1 + lamb) I - lamb L`` is strictly diagonally dominant for a row-stochastic ``L``, so
@@ -480,7 +493,7 @@ def filter_laplacian(
                 )
             if constraint is not None:
                 _apply_volume_constraint(constraint, positions)
-    elif implicit_time_integration:
+    else:
         # The fixed-point step count past its cap, or an operator that is not a contraction: solve
         # the assembled system instead, with a Krylov method that does not need it symmetric --
         # conjugate gradient on this system diverges on a mesh with a boundary at a large ``lamb``.
@@ -541,21 +554,65 @@ def filter_laplacian(
             )
             if constraint is not None:
                 _apply_volume_constraint(constraint, positions)
-    else:
-        # Explicit passes, each rescaled to the anchored volume; the last rescale writes the
-        # ``float32`` answer.
-        assert constraint is not None
-        nxt = _launch.empty(n, dtype=wp.vec3d, device=device)
-        for index in range(iterations):
-            _diffuse_pass(operator, coeff, positions, nxt)
-            positions, nxt = nxt, positions
-            if index == iterations - 1:
-                out = _launch.empty(n, dtype=wp.vec3, device=device)
-                _apply_volume_constraint(constraint, positions, out=out)
-                return out
-            _apply_volume_constraint(constraint, positions)
 
     return _as_vec3(positions)
+
+
+# Passes from which ``filter_laplacian`` asks whether the mesh is closed, to rescale it once: the
+# hash of every edge and the readback cost an open mesh about what two passes' rescales do.
+_CERTIFY_CLOSED_FROM = 4
+
+
+def _volume_kept_passes(
+    vertices: wp.array[wp.vec3],
+    operator: _Averaging,
+    coeff: wp.float64,
+    iterations: int,
+    constraint: _VolumeConstraint,
+    averages: bool,
+) -> wp.array[wp.vec3]:
+    """
+    Run ``filter_laplacian``'s explicit passes, each rescaled to the anchored volume.
+
+    ``averages`` says every row of the operator sums to one. A pass and a rescale about a fixed
+    point then give the same positions in either order. On a closed mesh the volume moves with the
+    cube of a scale wherever the centre is, so the last pass's volume alone sets the product of the
+    rescales, and one stands for all (the anchor was asked to ``certify`` from
+    ``_CERTIFY_CLOSED_FROM`` passes). With a boundary each pass's volume is needed, but on CUDA the
+    next pass applies the rescale as it writes. The first pass reads the ``float32`` input and the
+    last rescale writes the ``float32`` answer.
+    """
+    n, device = vertices.size, vertices.device
+    rescale_once = averages and iterations >= _CERTIFY_CLOSED_FROM and _is_closed(constraint)
+    rescale_as_written = averages and wp.get_device(device).is_cuda
+    buffers = _launch.carve(wp.vec3d, (n,) * min(2, iterations), device)
+    _diffuse_pass(operator, coeff, vertices, buffers[0])
+    for index in range(1, iterations):
+        source, target = buffers[(index - 1) % 2], buffers[index % 2]
+        if rescale_once:
+            _diffuse_pass(operator, coeff, source, target)
+        elif rescale_as_written:
+            _measure_volume(constraint, source)
+            _launch.launch(
+                kernel_smoothing.diffuse_rescaled_pass,
+                dim=n,
+                inputs=[
+                    operator.offsets,
+                    operator.columns,
+                    operator.values,
+                    source,
+                    coeff,
+                    constraint.state,
+                ],
+                outputs=[target],
+                device=device,
+            )
+        else:
+            _apply_volume_constraint(constraint, source)
+            _diffuse_pass(operator, coeff, source, target)
+    out = _launch.empty(n, dtype=wp.vec3, device=device)
+    _apply_volume_constraint(constraint, buffers[(iterations - 1) % 2], out=out)
+    return out
 
 
 def _implicit_fixed_point_steps(operator: _Averaging, lamb: float) -> tuple[int, bool] | None:
@@ -2703,15 +2760,15 @@ def _signed_volume_into(
     """
     Sum the mesh's signed volume into ``out_volume[0]``, on the device.
 
-    The two volume constraints' reduction, so that neither reads a volume back to do arithmetic on
-    it: ``measures.volume``'s tiled kernel folding each block's faces as it forms them, its rows
+    ``filter_mut_dif_laplacian``'s reduction, so that it reads no volume back to do arithmetic on:
+    ``measures.volume``'s tiled kernel folding each block's faces as it forms them, its rows
     added in a fixed order by the last block, which resets its own ticket. ``out_volume`` is a
     zeroed buffer of [`_signed_volume_size`][ordito.smoothing._signed_volume_size] that a call
     overwrites, so it is reused with no clear; at that size the commit takes its fixed order
     whatever the deterministic setting, the same order every call (the per-face table and
     ``wp.utils.array_sum`` it replaced repeated too). An empty face buffer launches nothing and
-    zeroes the buffer instead: zero is the honest volume of a mesh with no faces, and it is what
-    both consumers read as "no correction".
+    zeroes the buffer instead: zero is the honest volume of a mesh with no faces, and the
+    correction reads it as "no correction".
     """
     n_faces = faces.size // 3
     if n_faces == 0:
@@ -2732,16 +2789,17 @@ class _VolumeConstraint(NamedTuple):
 
     ``_anchor_volume`` captures the first four of ``measures.moments``' integrals of the input, its
     signed volume and first moment, into the first slots of their block-commit buffer, where they
-    stay; ``_apply_volume_constraint`` sums the current volume
-    with ``_signed_volume_into``, forms the scale and the fixed initial centre once into ``state``
-    (``kernel_smoothing.volume_rescale_parameters``) and rescales. The arithmetic is the host
+    stay; ``_measure_volume`` sums the current volume in ``partials`` and forms the scale and the
+    fixed initial centre into ``state`` in one launch (``kernel_smoothing.volume_rescale``), and
+    ``_apply_volume_constraint`` does that and rescales. The arithmetic is the host
     version's -- the same reductions and the same centre rounding -- so the answer is too.
 
     The commit buffer is allocated once and re-anchored in place: a reproducible commit
     overwrites its result slots and resets its own ticket. The atomic one (determinism off when
     the constraint was built) adds into its slots, so ``pool`` holds ``anchors`` sets of them,
     zeroed once, and each anchor takes the next; only an anchor past those clears its slots first.
-    ``moments`` is the current anchor's slots, ``anchors`` the anchors taken.
+    ``moments`` is the current anchor's slots, ``anchors`` the anchors taken. ``boundary`` is the
+    slot an anchor asked to ``certify`` adds the faces' edge hashes to (``_is_closed``).
     """
 
     faces: wp.array[wp.int32]
@@ -2751,7 +2809,8 @@ class _VolumeConstraint(NamedTuple):
     moment_blocks: int
     moments: wp.array[wp.float64]
     state: wp.array[wp.float64]
-    current: wp.array[wp.float64]
+    partials: wp.array[wp.float64]
+    boundary: wp.array[wp.int64]
     pool: wp.array[wp.float64] | None
     anchors: int
 
@@ -2764,14 +2823,14 @@ def _volume_constraint(
     chunk_faces = kernel_measures.moment_chunk_faces(n_faces)
     moment_blocks = -(-n_faces // chunk_faces)
     # One zeroed allocation: the anchor's commit buffer (zeroed, so a constraint over no faces
-    # reads a zero anchor: no rescale), the rescale state and the current volume's fixed-order
-    # buffer (``_signed_volume_into``, whose ticket starts at zero).
+    # reads a zero anchor: no rescale), the rescale state, the boundary's slot and the current
+    # volume's fixed-order commit buffer, whose ticket starts at zero.
     reproducible = is_deterministic()
     moment_size = 4 * anchors
     if reproducible:
         moment_size = _launch.block_partials_size(moment_blocks, 4)
-    moments, state, current = _launch.carve(
-        wp.float64, (moment_size, 4, _signed_volume_size(n_faces)), device, zeroed=True
+    moments, state, boundary, partials = _launch.carve(
+        wp.float64, (moment_size, 4, 1, _signed_volume_size(n_faces)), device, zeroed=True
     )
     return _VolumeConstraint(
         faces,
@@ -2781,14 +2840,21 @@ def _volume_constraint(
         moment_blocks,
         moments if reproducible else _launch.view(moments, 0, 4),
         state,
-        current,
+        partials,
+        _launch.view_as(boundary, wp.int64),
         None if reproducible else moments,
         0,
     )
 
 
-def _anchor_volume(constraint: _VolumeConstraint, vertices: wp.array[wp.vec3]) -> _VolumeConstraint:
-    """Return ``constraint`` anchored to the volume and centre of mass of ``vertices``."""
+def _anchor_volume(
+    constraint: _VolumeConstraint, vertices: wp.array[wp.vec3], *, certify: bool = False
+) -> _VolumeConstraint:
+    """
+    Return ``constraint`` anchored to the volume and centre of mass of ``vertices``.
+
+    With ``certify`` the pass leaves what ``_is_closed`` reads too; a constraint is asked once.
+    """
     if constraint.n_faces == 0:
         return constraint
     moments = constraint.moments
@@ -2806,11 +2872,44 @@ def _anchor_volume(constraint: _VolumeConstraint, vertices: wp.array[wp.vec3]) -
     _launch.launch_tiled(
         kernel_measures.centroid_integrals,
         dim=[constraint.moment_blocks],
-        inputs=[vertices, constraint.faces, constraint.chunk_faces, 4, moments],
+        inputs=[
+            vertices,
+            constraint.faces,
+            constraint.chunk_faces,
+            4,
+            moments,
+            constraint.boundary if certify else None,
+        ],
         block_dim=TILE_1D,
         device=constraint.device,
     )
     return constraint._replace(moments=moments, anchors=constraint.anchors + 1)
+
+
+def _is_closed(constraint: _VolumeConstraint) -> bool:
+    """Return whether the faces a ``certify`` anchor read have no boundary."""
+    # Host readback: it decides which launches the filter issues.
+    return read_scalar(constraint.boundary) == 0
+
+
+def _measure_volume(constraint: _VolumeConstraint, positions: wp.array[wp.vec3d]) -> None:
+    """Form the rescale of ``positions`` back to the anchored volume in ``constraint.state``."""
+    if constraint.n_faces == 0:
+        # The state's zero scale rescales nothing.
+        return
+    _launch.launch_tiled(
+        kernel_smoothing.volume_rescale,
+        dim=[kernel_reduce.blocks_1d(constraint.n_faces)],
+        inputs=[
+            positions,
+            constraint.faces,
+            constraint.moments,
+            constraint.partials,
+            constraint.state,
+        ],
+        block_dim=TILE_1D,
+        device=constraint.device,
+    )
 
 
 def _apply_volume_constraint(
@@ -2821,13 +2920,7 @@ def _apply_volume_constraint(
 ) -> None:
     """Rescale ``positions`` back to the anchored volume, in place or narrowed into ``out``."""
     device = constraint.device
-    _signed_volume_into(positions, constraint.faces, constraint.current)
-    _launch.launch(
-        kernel_smoothing.volume_rescale_parameters,
-        dim=1,
-        inputs=[constraint.current, constraint.moments, constraint.state],
-        device=device,
-    )
+    _measure_volume(constraint, positions)
     if out is None:
         _launch.launch(
             kernel_smoothing.rescale_to_volume,

@@ -780,6 +780,55 @@ def test_filter_laplacian_implicit_duplicate_built_operator(
 
 @pytest.mark.usefixtures("deterministic")
 @pytest.mark.parametrize("deterministic", [True, False], indirect=True)
+@pytest.mark.parametrize(
+    ("mesh_name", "closed"),
+    [
+        ("sphere_irregular", True),
+        ("sphere_irregular_hollow", True),
+        ("sphere_irregular_cap", False),
+        # Every edge in two faces, but no orientation has them cross it opposite ways.
+        ("boy_surface", False),
+    ],
+)
+@pytest.mark.parametrize("iterations", [1, 3, 4, 9])
+def test_filter_laplacian_volume_is_kept_as_pass_by_pass(
+    request: pytest.FixtureRequest, mesh_name: str, closed: bool, iterations: int
+) -> None:
+    """
+    Ordito against ordito: the volume constraint taken once, or pass by pass.
+
+    A handed ``laplacian_operator`` is rescaled after every pass, the form the trimesh comparisons
+    hold; the default one once at the end on a closed mesh, and elsewhere as the next pass writes.
+    The certificate that tells them apart is checked on its own, since an open mesh taken for a
+    closed one would only move by what its boundary bounds.
+    """
+    _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    constraint = od.smoothing._anchor_volume(  # pyright: ignore[reportPrivateUsage]
+        od.smoothing._volume_constraint(  # pyright: ignore[reportPrivateUsage]
+            faces_wp, faces_wp.device
+        ),
+        vertices_wp,
+        certify=True,
+    )
+    assert od.smoothing._is_closed(constraint) == closed  # pyright: ignore[reportPrivateUsage]
+    kept_np = od.smoothing.filter_laplacian(vertices_wp, faces_wp, iterations=iterations).numpy()
+    each_np = od.smoothing.filter_laplacian(
+        vertices_wp,
+        faces_wp,
+        iterations=iterations,
+        laplacian_operator=od.laplacian.laplacian(vertices_wp, faces_wp),
+    ).numpy()
+    free_np = od.smoothing.filter_laplacian(
+        vertices_wp, faces_wp, iterations=iterations, volume_constraint=False
+    ).numpy()
+    # Non-vacuity: the constraint moves the answer far past the tolerance.
+    assert np.abs(each_np - free_np).max() > 1e-4
+    assert np.allclose(kept_np, each_np, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.usefixtures("deterministic")
+@pytest.mark.parametrize("deterministic", [True, False], indirect=True)
 @pytest.mark.parametrize("spokes", [40, 1100])
 @pytest.mark.parametrize("region", [None, "mask", "weights"])
 def test_filters_average_corners_as_the_given_operator_does(

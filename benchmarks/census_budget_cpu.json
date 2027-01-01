@@ -8859,6 +8859,15 @@
    "sort": 1
   }
  },
+ "benchmarks/test_smoothing.py::test_filter_laplacian_volume_kept[sphere_small-ordito-cpu]": {
+  "counts": {
+   "launch": 15,
+   "alloc": 5,
+   "memset": 2,
+   "readback": 1,
+   "scan": 1
+  }
+ },
  "benchmarks/test_smoothing.py::test_filter_mut_dif_laplacian[sphere_small-ordito-cpu-novol]": {
   "counts": {
    "launch": 22,
@@ -9042,7 +9051,7 @@
  },
  "benchmarks/test_smoothing.py::test_inflate[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 26,
+   "launch": 22,
    "alloc": 7,
    "memset": 2,
    "scan": 1
