@@ -233,15 +233,15 @@ def test_sparse_cholesky_is_reproducible(
     assert np.array_equal(a.numpy(), b.numpy())
 
 
-def test_sparse_cholesky_fused_panels_match_split_panels(
+def test_sparse_cholesky_walked_diagonals_match_shared_ones(
     device: str, saddle_graded: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Ordito against ordito: a level's panels factor alike in one launch and in two.
+    Ordito against ordito: a front factors alike with its diagonal walked by one block or shared.
 
-    On CUDA a level of few blocks inverts each panel's diagonal block once a row group, beside the
-    rows it multiplies, and a wider one once a front, in a launch of its own. Which it takes is a
-    gate on the count alone, so the solutions must be the same to the bit with it at either end.
+    On CUDA a level of few fronts gives each diagonal a block of its own, and a wider one hands its
+    tiles out with the others. Which it takes is a gate on the count alone. The two subtract the
+    last panel's product apart or with the others, so they agree to rounding.
     """
     if not wp.get_device(device).is_cuda:
         pytest.skip("the CPU factors a front at a time")
@@ -250,13 +250,40 @@ def test_sparse_cholesky_fused_panels_match_split_panels(
     n = int(system.nrow)
     rhs = wp.array(np.random.default_rng(7).standard_normal(n), dtype=wp.float64, device=device)
     solutions: list[np.ndarray] = []
-    for most_blocks in (0, 1 << 30):
-        monkeypatch.setattr(kernel_cholesky, "FACTOR_ROWS_MOST_BLOCKS", most_blocks)
+    for walked in (0, 1 << 30):
+        # The table's header names the SM of each walked diagonal.
+        walked_fronts = min(walked, kernel_cholesky.LEVEL_PROGRESS_HEADER - 3)
+        monkeypatch.setattr(kernel_cholesky, "WALKED_FRONTS", walked_fronts)
         solution = wp.zeros(n, dtype=wp.float64, device=device)
         od.cholesky.sparse_cholesky(system, mesh_wp.points).solve(rhs, solution, refine=False)
         solutions.append(solution.numpy())
     assert np.ptp(solutions[0]) > 1e-3
-    assert np.array_equal(solutions[0], solutions[1])
+    assert np.allclose(solutions[0], solutions[1], rtol=1e-10, atol=1e-12 * np.ptp(solutions[0]))
+
+
+def test_sparse_cholesky_refactorizations_repeat(
+    device: str, saddle_graded: tuple[tm.Trimesh, wp.Mesh]
+) -> None:
+    """
+    Ordito against ordito: every factorization of one operator gives the same solution, to the bit.
+
+    On CUDA the blocks of a level take tiles as they come and wait for one another, so a tile read
+    before it was written would show as a run that differs.
+    """
+    _, mesh_wp = saddle_graded
+    system = _heat_system(mesh_wp)
+    n = int(system.nrow)
+    rhs = wp.array(np.random.default_rng(5).standard_normal(n), dtype=wp.float64, device=device)
+    factorization = od.cholesky.sparse_cholesky(system, mesh_wp.points)
+    solution = wp.zeros(n, dtype=wp.float64, device=device)
+    factorization.solve(rhs, solution, refine=False)
+    first = solution.numpy()
+    assert np.ptp(first) > 1e-3
+    for _ in range(20):
+        factorization.refactor(system)
+        solution.zero_()
+        factorization.solve(rhs, solution, refine=False)
+        assert np.array_equal(solution.numpy(), first)
 
 
 @pytest.mark.parametrize("power", [-240, 240])

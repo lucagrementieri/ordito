@@ -893,8 +893,7 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
   warp instruction 16 to issue whatever its lanes, and the SM's warps share that, so more of them gain nothing.
   Pass values through shared memory and `__syncwarp` (a shuffle a value synchronizes the warp every time), seed
   roots and reciprocals in `float32` off the mantissa. A 16 x 16 Cholesky with its inverse 12 -> 7 us
-  (`kernels/cholesky.invert_panel_native`), cheap enough for each block of the next step to form its own copy
-  and save the launch (`factor_panel_rows`; a refactorization 0.8-0.92x).
+  (`kernels/cholesky._INVERT_DIAGONAL`).
 - **A `float64` sum of products of `float32` offsets is carried in two `float32`s**
   (`predicates.add_offset_product`, ~2**-44 of the terms; the point-cloud frames 0.58x on `lucy`), the
   CPU summing in `float64`. It pays where the `float64` arithmetic is the time: forming the stars'
@@ -941,10 +940,14 @@ the helper or site named before building anything similar.
 
 - **Block-per-item** wins only when the outer dimension alone starves the device (§2.3; `obscurance`, `shape_diameter`, `farthest_point_sample`). A one-walk least tangent radius was refuted.
 - **Register-blocking outer items** wins for `(item, slice)` reductions; choose W per launch so the grid keeps about `1 << 17` threads (`RegisterBlockedTable.slice_count`); a target past a kernel's optimum loses.
-- **A dense `float64` rank-k update runs a 64-lane block a 16 x 16 tile**, the two panels in shared memory and
-  four entries a lane in registers (`kernels/cholesky.update_tile_native`, 0.45-0.7x of a thread a 4 x 4 tile or an
-  entry at every launch width, a refactorization 0.85-0.95x, bit-identical): one kernel where a gate chose between two. Sum a tile's products
-  and subtract once: subtracting each from the target rounds at its size, and cost a triharmonic solve a digit.
+- **A dense `float64` factorization runs a 64-lane block a 16 x 16 tile**, panels in shared memory, four entries a lane in
+  registers (0.45-0.7x of a thread a 4 x 4 tile or an entry). Sum a tile's products and subtract once: subtracting
+  each from the target rounds at its size, and cost a triharmonic solve a digit.
+- **A chain of short dependent launches is one launch of blocks that stay** (`kernels/cholesky.factor_level`, a
+  refactorization 0.76-0.88x of a launch a step): tiles off a ticket in an order where each needs only earlier ones, a
+  count of finished tiles a row polled where it is read, one block walking each critical chain where there are few. A
+  wait sleeps (`__nanosleep`), helpers leave a walker's SM, and never all of them: bound the leavers by the launch's
+  blocks, or a busy device that packs them on few SMs waits forever. Registers decide (164 for 140: 1.2x).
 - **Pointer-chasing tree walks** run faster with fewer warps resident, gated on query count (`kernels/neighbors.DESCENT_WIDE_BLOCK_DIM`); check a new walk at two widths, and time it on the device (5x by loop spelling).
 - A grid-strided front kernel's width follows the count the last readback gave
   (`reconstruction._bpa_grid`), never the list's bound; a retry whose answer depends on a
