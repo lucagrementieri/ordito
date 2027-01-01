@@ -1267,6 +1267,13 @@ the helper or site named before building anything similar.
 - **A loop of repeated solves decides whether to factor inside its first solve, not after it**
   (`_BatchedCg.give_up_past`; `arap` on CUDA 0.2-0.6x where its solves are long): the residual's rate names the
   rounds one solve would take, and the loop knows how many follow.
+- **A mesh system that "is not positive definite" is first suspected of its entries, not its conditioning**: a
+  face's stiffness is semi-definite through an identity of its three cotangents that `float32` ones past a few
+  thousand break, so a system to factor forms them in `float64` (`laplacian.face_half_cotangents_float64`), and a
+  vertex with no area left is held by a tiny mass (`kernels/smoothing.held_row`). `filter_implicit_fairing` past a
+  pinch: 1-99 s of iteration -> 11-23 ms, and its answers right.
+- A loop's trial iteration keeps one cap for the whole call: the recorded solver state is found by it
+  (`linalg._SOLVER_CACHE`), and a cap a pass recorded and held one a pass (1.5x, 41 MiB each on 164 k vertices).
 - A shift-invert eigensolver applies the factor to the residuals, never the block (`linalg._BlockEigensolver`): `T X` drowns the wanted directions in the shifted null mode's rounding.
 - **Many eigenpairs come out of one block Krylov basis, 8 vectors a step, checked for missed copies**
   (`linalg._KrylovBasis`; `eigsh` 0.4x at 20 pairs, 0.2x from 50, less memory; LOBPCG stays for one or two pairs and as

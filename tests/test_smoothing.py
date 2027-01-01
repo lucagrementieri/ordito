@@ -3040,6 +3040,111 @@ def test_filter_implicit_fairing_pin_boundary_is_a_no_op_on_a_closed_mesh(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("height", [1e-3, 3e-5, 1e-5, 3e-6])
+def test_filter_implicit_fairing_over_a_nearly_flat_face_matches_igl(
+    device: str, height: float
+) -> None:
+    """
+    Class A against libigl's operators stepped by a direct solve, with one face almost flat.
+
+    One vertex of a pinned grid stands ``height`` off the edge facing it, so that face's cotangents
+    run to ``1 / height``. Its stiffness is semi-definite only through an identity of the three,
+    which rounding them to ``float32`` breaks past a few thousand: the system is then indefinite
+    and its iteration leaves the answer.
+    """
+    side = 9
+    x, y = np.meshgrid(np.arange(side), np.arange(side), indexing="ij")
+    vertices_np = np.stack([x, y, 0.3 * np.sin(x) * np.cos(y)], axis=-1).reshape(-1, 3)
+    corner = (np.arange(side - 1)[:, None] * side + np.arange(side - 1)).ravel()
+    faces_np = np.concatenate(
+        [
+            np.stack([corner, corner + side, corner + 1], axis=1),
+            np.stack([corner + side, corner + side + 1, corner + 1], axis=1),
+        ]
+    ).astype(np.int32)
+    moved = 4 * side + 4
+    # Off the edge's middle: there the three cotangents are exact multiples and round together.
+    facing = 0.37 * vertices_np[moved + side] + 0.63 * vertices_np[moved + 1]
+    vertices_np[moved] = facing - height * np.array([1.0, 1.0, 0.0]) / math.sqrt(2.0)
+    vertices_np = vertices_np.astype(np.float32).astype(np.float64)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    lamb = 0.5
+    stiffness = cast("sp.csc_matrix[np.float64]", igl.cotmatrix(vertices_np, faces_np))
+    # Not vacuous: the face is a needle of the wanted aspect.
+    assert abs(stiffness).max() > 0.2 / height
+    mass = sp.diags(
+        np.bincount(
+            faces_np.ravel(), np.repeat(np.asarray(igl.doublearea(vertices_np, faces_np)) / 6.0, 3)
+        )
+    )
+    system = sp.csr_matrix(mass - stiffness * lamb)
+    rim = np.unique(igl.boundary_facets(faces_np)[0])
+    free = np.setdiff1d(np.arange(side * side), rim)
+    faired_np = vertices_np.copy()
+    faired_np[free] = spla.spsolve(
+        system[free][:, free].tocsc(),
+        (mass @ vertices_np)[free] - system[free][:, rim] @ vertices_np[rim],
+    )
+    faired = od.smoothing.filter_implicit_fairing(vertices_wp, faces_wp, lamb=lamb, iterations=1)
+    assert np.allclose(faired.numpy(), faired_np, rtol=1e-5, atol=1e-5)
+
+
+def test_filter_implicit_fairing_conformalized_rests_where_the_surface_collapsed(
+    sphere_well_shaped: tuple[tm.Trimesh, wp.Mesh],
+) -> None:
+    """
+    Not a library comparison: libigl's flow has no answer once the surface has no area.
+
+    A closed surface shrinks to a point in a few long steps; more of them leave it there. The
+    system left is the stiffness alone, singular in exact arithmetic, and its iteration wandered
+    off by many times the surface's size.
+    """
+    _, mesh_wp = sphere_well_shaped
+    vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    lamb = 10.0 * od.edges.mean_unique_edge_length(vertices_wp, faces_wp) ** 2
+    extent = np.ptp(vertices_wp.numpy())
+    collapsed, later = (
+        od.smoothing.filter_implicit_fairing(
+            vertices_wp, faces_wp, lamb=lamb, iterations=iterations, conformalized=True
+        ).numpy()
+        for iterations in (4, 9)
+    )
+    assert np.ptp(collapsed, axis=0).max() < 1e-6 * extent
+    assert np.allclose(later, collapsed.mean(axis=0), rtol=0.0, atol=1e-5 * extent)
+
+
+def _vertex_left_without_area(device: str) -> tuple[wp.array[wp.vec3], wp.array[wp.int32], int]:
+    """Return an icosphere with one vertex whose every face is flat on a point, and the vertex."""
+    sphere = tm.creation.icosphere(subdivisions=2)
+    vertices_np, faces_np = np.asarray(sphere.vertices).copy(), np.asarray(sphere.faces)
+    vertex = 20
+    ring = np.unique(faces_np[(faces_np == vertex).any(axis=1)])
+    vertices_np[ring] = vertices_np[vertex]
+    return *numpy_to_warp(vertices_np, faces_np.astype(np.int32), device), vertex
+
+
+def test_filter_implicit_fairing_holds_a_vertex_with_no_area(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Not a library comparison: libigl divides by the zero area.
+
+    A vertex whose faces have all lost their area has an empty row. It stays where it is for the
+    pass, and the system still factors, so the rest of the surface moves as the iteration moves it.
+    """
+    vertices_wp, faces_wp, vertex = _vertex_left_without_area(device)
+    events = _record_fairing_solves(monkeypatch)
+    monkeypatch.setattr(od.smoothing, "_fairing_trial_rounds", lambda *_: 0)
+    factored = od.smoothing.filter_implicit_fairing(vertices_wp, faces_wp, lamb=0.01, iterations=1)
+    assert events == ["factor"]
+    monkeypatch.setattr(od.smoothing, "_fairing_trial_rounds", lambda *_: 1 << 30)
+    iterated = od.smoothing.filter_implicit_fairing(vertices_wp, faces_wp, lamb=0.01, iterations=1)
+    before = vertices_wp.numpy()
+    assert np.array_equal(factored.numpy()[vertex], before[vertex])
+    assert np.abs(factored.numpy() - before).max() > 1e-2
+    assert np.allclose(factored.numpy(), iterated.numpy(), rtol=1e-5, atol=1e-5)
+
+
 @pytest.mark.parametrize(
     ("build", "factors"),
     [
@@ -3056,10 +3161,10 @@ def test_filter_implicit_fairing_refactors_only_a_slow_system(
     """
     Ordito against ordito: the per-pass refactorization solves the same systems as the iteration.
 
-    On the graded patch the first pass's iteration runs past ``_FAIRING_FACTOR_ITERATIONS``, so the
-    call builds one factorization and refactors it for the later passes; on the uniform patch it
-    never does. Either way the result equals the all-iteration flow (the threshold raised out of
-    reach) to the solves' tolerance. The flow's oracle is
+    On the graded patch the first pass's iteration runs past ``_fairing_trial_rounds``, so the call
+    builds one factorization and refactors it for the later passes; on the uniform patch it does
+    only on the CPU, which tries no iteration. Either way the result equals the all-iteration flow
+    (the count raised out of reach) to the solves' tolerance. The flow's oracle is
     ``test_filter_implicit_fairing_matches_igl``.
     """
     vertices_np, faces_np = build()
@@ -3074,8 +3179,8 @@ def test_filter_implicit_fairing_refactors_only_a_slow_system(
 
     monkeypatch.setattr(od.smoothing, "sparse_cholesky", counted)
     faired = od.smoothing.filter_implicit_fairing(vertices_wp, faces_wp, iterations=3).numpy()
-    assert len(built) == (1 if factors else 0)
-    monkeypatch.setattr(od.smoothing, "_FAIRING_FACTOR_ITERATIONS", 1 << 30)
+    assert len(built) == (1 if factors or not wp.get_device(device).is_cuda else 0)
+    monkeypatch.setattr(od.smoothing, "_fairing_trial_rounds", lambda *_: 1 << 30)
     iterated = od.smoothing.filter_implicit_fairing(vertices_wp, faces_wp, iterations=3).numpy()
     assert np.allclose(faired, iterated, rtol=1e-5, atol=1e-5 * np.ptp(iterated))
 
@@ -3109,42 +3214,41 @@ def test_filter_implicit_fairing_factors_once_a_pinching_flow_slows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    Ordito against ordito: the ordinary flow factors at the first pass that iterates too long.
+    Ordito against ordito: a flow factors at the first pass that iterates too long.
 
     At ``lamb=1`` the well-shaped torus pinches: its first pass iterates well under
-    ``_FAIRING_FACTOR_ITERATIONS`` and a later one over it (12, 17, 41, then 136 rounds). The
-    ordinary flow decides again after every iterated pass, so the factorization is built right
-    after that later pass and the remaining pass iterates no more; the result equals the
-    all-iteration flow (the threshold raised out of reach) to the solves' tolerance. The
-    conformalized flow decides on its first pass alone and never factors here, though its sixth
-    pass runs long too. Well-shaped rather than ``torus_irregular`` so the pinch comes from the
-    flow, not from needles in the input. The flow's oracle is
+    ``_fairing_trial_rounds`` and a later one reaches it (12, 17, 41, then 136 rounds), and the
+    conformalized flow's do once its surface has shrunk. Every iterated pass decides, so the
+    factorization is built right after that one and the passes left iterate no more; the result
+    equals the all-iteration flow (the count raised out of reach) to the solves' tolerance. The CPU
+    factors the first pass with no iteration. Well-shaped rather than ``torus_irregular`` so the
+    pinch comes from the flow, not from needles in the input. The flow's oracle is
     ``test_filter_implicit_fairing_matches_igl``.
     """
     _, mesh_wp = torus_well_shaped
     vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
-    iterations = 6 if conformalized else 5
-    threshold = od.smoothing._FAIRING_FACTOR_ITERATIONS  # pyright: ignore[reportPrivateUsage]
+    iterations = 5
+    threshold = od.smoothing._fairing_trial_rounds(  # pyright: ignore[reportPrivateUsage]
+        vertices_wp.size, iterations, mesh_wp.device
+    )
     events = _record_fairing_solves(monkeypatch)
     faired = od.smoothing.filter_implicit_fairing(
         vertices_wp, faces_wp, lamb=1.0, iterations=iterations, conformalized=conformalized
     ).numpy()
-    rounds = [event for event in events if isinstance(event, int)]
-    # Not vacuous: the first pass is under the threshold and a later one over it.
-    assert rounds[0] < threshold
-    if conformalized:
-        assert "factor" not in events
-        assert len(rounds) == iterations
-        assert max(rounds) >= threshold
-        return
-    assert events.count("factor") == 1
-    slow = next(i for i, count in enumerate(rounds) if count >= threshold)
-    # Built right after the first slow pass, and no pass iterates after it.
-    assert events.index("factor") == slow + 1
-    assert len(rounds) == slow + 1 < iterations
-    monkeypatch.setattr(od.smoothing, "_FAIRING_FACTOR_ITERATIONS", 1 << 30)
+    if wp.get_device(mesh_wp.device).is_cuda:
+        rounds = [event for event in events if isinstance(event, int)]
+        # Not vacuous: the first pass is under the count and a later one reaches it.
+        assert rounds[0] < threshold
+        slow = next(i for i, count in enumerate(rounds) if count >= threshold)
+        # Built right after the first slow pass, and no pass iterates after it.
+        assert events.index("factor") == slow + 1
+        assert len(rounds) == slow + 1 < iterations
+        assert events.count("factor") == 1
+    else:
+        assert events == ["factor"]
+    monkeypatch.setattr(od.smoothing, "_fairing_trial_rounds", lambda *_: 1 << 30)
     iterated = od.smoothing.filter_implicit_fairing(
-        vertices_wp, faces_wp, lamb=1.0, iterations=iterations
+        vertices_wp, faces_wp, lamb=1.0, iterations=iterations, conformalized=conformalized
     ).numpy()
     assert np.allclose(faired, iterated, rtol=1e-5, atol=1e-5 * np.ptp(iterated))
 

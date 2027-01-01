@@ -8999,13 +8999,14 @@
  },
  "benchmarks/test_smoothing.py::test_filter_implicit_fairing[saddle-ordito-cuda]": {
   "counts": {
-   "launch": 80,
-   "alloc": 27,
-   "memset": 14,
-   "d2d": 10,
-   "d2h": 22,
-   "scan": 3,
-   "sort": 2
+   "launch": 299,
+   "alloc": 62,
+   "memset": 28,
+   "d2d": 12,
+   "d2h": 20,
+   "sync": 4,
+   "scan": 11,
+   "sort": 20
   }
  },
  "benchmarks/test_smoothing.py::test_filter_implicit_fairing[saddle_graded-ordito-cuda]": {

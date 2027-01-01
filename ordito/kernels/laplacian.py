@@ -212,6 +212,27 @@ def cotmatrix_entries_and_area_sums(
     peer_summed_add_corner_triple(out_area_sums, faces, f, value, value, value)
 
 
+@wp.kernel
+def cotmatrix_entries_and_area_sums_float64(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    write_cot: wp.int32,
+    out_cot: wp.array2d[wp.float64],
+    out_area_sums: wp.array[wp.float64],
+) -> None:
+    # ``cotmatrix_entries_and_area_sums`` with the half-cotangents formed in ``float64``, for a
+    # system that is factored (``smoothing.filter_implicit_fairing``). A face's stiffness is
+    # semi-definite through ``ab + bc + ca = 1`` over its three cotangents, which ``float32`` ones
+    # past a few thousand no longer meet: a pinched surface's needles then make the whole system
+    # indefinite, which no factorization takes and conjugate gradient wanders on to its last round.
+    f = wp.int32(wp.tid())
+    if write_cot != 0:
+        store_half_cotangents_float64(vertices, faces, f, out_cot)
+    _normal, area = face_normals_and_area(vertices, faces, f)
+    value = wp.float64(area)
+    peer_summed_add_corner_triple(out_area_sums, faces, f, value, value, value)
+
+
 @wp.func
 def store_intrinsic_cotangents(
     edge_lengths: wp.array2d[wp.float32], f: wp.int32, out_cot: Any

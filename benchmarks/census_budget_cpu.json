@@ -8821,21 +8821,22 @@
  },
  "benchmarks/test_smoothing.py::test_filter_implicit_fairing[saddle-ordito-cpu]": {
   "counts": {
-   "launch": 71,
-   "alloc": 29,
-   "memset": 4,
-   "readback": 13,
-   "scan": 4,
-   "sort": 2
+   "launch": 163,
+   "alloc": 61,
+   "memset": 23,
+   "h2h": 11,
+   "readback": 15,
+   "scan": 9,
+   "sort": 17
   }
  },
  "benchmarks/test_smoothing.py::test_filter_implicit_fairing[saddle_graded-ordito-cpu]": {
   "counts": {
-   "launch": 166,
+   "launch": 163,
    "alloc": 61,
    "memset": 23,
    "h2h": 11,
-   "readback": 16,
+   "readback": 15,
    "scan": 9,
    "sort": 17
   }

@@ -27,6 +27,12 @@ from the one matching its tag — so prose sections do not belong between them.
   factorization on CUDA orders its rows in fewer steps, 0.85 to 0.97 times as long as a whole. It no
   longer links Warp's MathDx objects, so two Warp builds sharing a kernel cache cannot break it. Solutions
   agree with the previous release's to rounding.
+- `smoothing.filter_implicit_fairing` follows a surface with needles to `float32` accuracy: its cotangents were
+  formed in `float32`, which put a scan's pinched vertices up to a few thousandths of its size off and could leave
+  the solve wandering for its every iteration. A conformalized flow carried past the point where a closed surface
+  has shrunk away now rests there instead of drifting off. Flows that pinch or collapse take milliseconds where
+  they took seconds to minutes, ten passes 0.5 to 1.0 times as long elsewhere on CUDA, and the CPU 0.05 to 0.4
+  times. A small closed surface collapsing outright within ten passes may take 1.6 times as long.
 - `polyline.polyline_point_distance` passes over the stretches of a long curve that are too far from a
   point to matter: 0.03 to 0.4 times the time on CUDA for thousands of points against tens of thousands of
   segments, 0.02 to 0.35 times on the CPU from a few hundred segments. The distances are the same.

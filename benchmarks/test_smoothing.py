@@ -606,7 +606,7 @@ def test_filter_implicit_fairing(bench_case: BenchCase) -> None:
 
     **A sparse Cholesky refactored per pass, chosen by the first pass (2026-10-07).** Every pass's
     system shares one pattern, so once the first pass's Jacobi-Chebyshev solve takes at least
-    ``_FAIRING_FACTOR_ITERATIONS`` (60) rounds the call does one analysis and refactors per pass.
+    60 rounds the call does one analysis and refactors per pass.
     Nothing is kept across calls. CUDA, 10 passes, min of 5 interleaved: 2.02x on
     ``saddle_graded`` (115 -> 57 ms; the first pass takes ~170 rounds there), 0.99-1.00x on
     ``saddle_small`` / ``saddle`` / ``hemisphere``, where the rule never fires (~20 rounds).
@@ -614,6 +614,12 @@ def test_filter_implicit_fairing(bench_case: BenchCase) -> None:
     Since 2026-11-05 the deciding pass iterates no further than those 60 rounds and is factored
     and solved from its iterate when it reaches them: ``saddle_graded`` 0.75x again, the other
     patches 1.00x (CUDA, interleaved).
+
+    Since 2027-01-01 that count is ``_fairing_trial_rounds``, by the rows and the passes that share
+    the analysis (16 rounds at ten passes, 60 at one, none on the CPU), the cotangents are
+    ``float64``, which keeps a needled pass's system definite, and a vertex with no area left is
+    held, which keeps it factorable: ten passes of ``saddle_graded`` 0.47x, of ``bunny`` 0.5x and
+    less, a flow that pinches seconds -> 11 ms, and the CPU 0.05-0.4x.
     """
     vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
     with warnings.catch_warnings():

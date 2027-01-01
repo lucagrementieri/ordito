@@ -1054,7 +1054,7 @@ def fairing_entry(
     keys: wp.array[wp.uint64],
     count: wp.int32,
     order: wp.array[wp.int32],
-    cot_entries: wp.array2d[wp.float32],
+    cot_entries: wp.array2d[wp.float64],
     stiffness: wp.array[wp.float64],
     scale: wp.float64,
     m: wp.float64,
@@ -1090,6 +1090,20 @@ def fairing_diagonal(
     return shifted_scalar_entry(raw, scale, columns[e] == v, m)
 
 
+# The mass standing in for an empty fairing row's: under any vertex's own, so it moves no norm.
+FAIRING_HELD_MASS = wp.float64(1e-30)
+
+
+@wp.func
+def held_row(diagonal: wp.float64, m: wp.float64) -> tuple[wp.float64, wp.float64]:
+    # A fairing row's diagonal and its mass, the row of a vertex whose faces have all lost their
+    # area (the ordinary flow's pinches leave them by the hundred) made the equation that holds it
+    # where it is. Left empty the iteration holds it too, but no factorization takes the system, and
+    # the other rows of a pinched pass take the iteration thousands of rounds.
+    empty = diagonal == wp.float64(0.0)
+    return (wp.where(empty, FAIRING_HELD_MASS, diagonal), wp.where(empty, FAIRING_HELD_MASS, m))
+
+
 @wp.func
 def fairing_row_tail(
     i: wp.int32,
@@ -1117,7 +1131,7 @@ def fairing_system_rows(
     keys: wp.array[wp.uint64],
     count: wp.int32,
     order: wp.array[wp.int32],
-    cot_entries: wp.array2d[wp.float32],
+    cot_entries: wp.array2d[wp.float64],
     stiffness: wp.array[wp.float64],
     area_sums: wp.array[wp.float64],
     scale: wp.float64,
@@ -1134,7 +1148,7 @@ def fairing_system_rows(
     # side and its CG seed (the vertex's current position) over a mesh operator pattern
     # (``laplacian._mesh_operator_pattern``). The stiffness row is the input's ``stiffness``
     # values (the conformalized flow) or, with ``stiffness`` empty, formed from the
-    # half-cotangents ``laplacian.cotmatrix_entries_and_area_sums`` writes, as
+    # half-cotangents ``laplacian.cotmatrix_entries_and_area_sums_float64`` writes, as
     # ``laplacian.cotmatrix_rows`` forms it (``cotmatrix_offdiagonal``; the diagonal minus the
     # off-diagonal sum), so the mesh-wide ``L`` is never stored. The mass is ``area_sums`` over
     # three (``scatter.scale_face_sums``) and each entry is
@@ -1198,9 +1212,10 @@ def fairing_system_rows(
                 out_values[slot] = value
                 slot += 1
         if diagonal_entry >= 0:
-            out_values[diagonal_slot] = fairing_diagonal(
-                v, diagonal_entry, total, columns, stiffness, scale, m
+            diagonal, m = held_row(
+                fairing_diagonal(v, diagonal_entry, total, columns, stiffness, scale, m), m
             )
+            out_values[diagonal_slot] = diagonal
         fairing_row_tail(i, m, positions[v], pinned, out_rhs, out_solution)
     if block_sum(found) == 0:
         return
@@ -1246,9 +1261,11 @@ def fairing_system_rows(
                     diagonal_slot = sys_start + (diagonal_entry - start)
                     if dirichlet:
                         diagonal_slot = wp.lower_bound(system_columns, sys_start, sys_end, i)
-                    out_values[diagonal_slot] = fairing_diagonal(
-                        v, diagonal_entry, sums[0], columns, stiffness, scale, m
+                    diagonal, m = held_row(
+                        fairing_diagonal(v, diagonal_entry, sums[0], columns, stiffness, scale, m),
+                        m,
                     )
+                    out_values[diagonal_slot] = diagonal
                 fairing_row_tail(
                     i, m, positions[v], wp.vec3d(sums[1], sums[2], sums[3]), out_rhs,
                     out_solution,

@@ -3060,12 +3060,10 @@ def filter_implicit_fairing(
     # Per-face scratch every pass rewrites: the half-cotangents (unread by the conformalized flow)
     # and the exact area sums, which each face pass adds into from zero (the row pass clears every
     # entry it reads).
-    cot_entries = odt.empty_2d((0 if conformalized else n_faces, 3), wp.float32, device=device)
+    cot_entries = odt.empty_2d((0 if conformalized else n_faces, 3), wp.float64, device=device)
     area_sums = _launch.zeros(n, dtype=wp.float64, device=device)
-    # The ordinary flow's conditioning changes as the surface moves, so its solver decides again
-    # after every iterated pass; the conformalized flow's stiffness is the input's, so its first
-    # pass speaks for every later one.
-    fairing = _FairingSolver(vertices, dirichlet, redecide=not conformalized)
+    n_rows = n if dirichlet is None else dirichlet.n_free
+    fairing = _FairingSolver(vertices, dirichlet, _fairing_trial_rounds(n_rows, iterations, device))
     # Each pass's system values are a new buffer (the solver's state for one pass's operator must
     # not see the next one's), over a pattern fixed for the whole flow: the mesh pattern, or for the
     # Dirichlet pass its interior block, extracted once from it (the values that extraction reads
@@ -3074,7 +3072,6 @@ def filter_implicit_fairing(
     template = od.array.bsr_from_csr(n, n, pattern.offsets, pattern.columns, first_values)
     if dirichlet is None:
         fixed_mask = free_map = None
-        n_rows = n
         solution_2d = _component_columns(n, device)
     else:
         template, _ = twl.assemble_interior_system(
@@ -3086,7 +3083,6 @@ def filter_implicit_fairing(
         )
         first_values = template.values
         fixed_mask, free_map = dirichlet.fixed_mask, dirichlet.free_map
-        n_rows = dirichlet.n_free
         solution_2d = dirichlet.solution
     rhs = _component_columns(n_rows, device)
     # Viewed once: the solution buffer is never rebound.
@@ -3104,7 +3100,7 @@ def filter_implicit_fairing(
         # row pass forming ``M - lamb L`` (or its interior block), the right-hand side and the CG
         # seed.
         _launch.launch(
-            kernel_laplacian.cotmatrix_entries_and_area_sums,
+            kernel_laplacian.cotmatrix_entries_and_area_sums_float64,
             dim=n_faces,
             inputs=[current, faces, wp.int32(not conformalized)],
             outputs=[cot_entries, area_sums],
@@ -3178,32 +3174,31 @@ class _FairingSolver(NamedTuple):
 
     Every pass's system has the first one's pattern (the connectivity and the pinned set are fixed),
     so a factorization's analysis is done once and each later pass refactors the new values. An
-    iterated pass's Jacobi-Chebyshev round count decides, with one read: at or above
-    ``_FAIRING_FACTOR_ITERATIONS`` a refactor and one refined solve cost less than the iteration,
-    and the later passes take them. A pass that could still be factored iterates no further than
-    that count: one that reaches it is factored and solved directly from its iterate.
+    iterated pass's Jacobi-Chebyshev round count decides, with one read: at
+    ``trial_rounds`` (``_fairing_trial_rounds``) a factorization and the later passes' refactors
+    cost less than the iteration, so the pass stops there, is factored and is solved directly from
+    its iterate. With none to try, as on the CPU, the first pass is factored at once.
 
-    With ``redecide`` (the ordinary flow) every iterated pass decides again until one reaches the
-    threshold: as the surface pinches, its rebuilt cotangent system's iteration grows by orders of
-    magnitude within a few passes, from a first pass that may be well under the threshold (a
-    well-shaped torus at ``lamb=1``: 12, 17, 41, then 136 rounds). Without it (the conformalized
-    flow, whose stiffness stays the input's) the first pass decides for the call. A factorization
-    that fails to build (over the memory budget, or its pass's system not definite in ``float64``)
-    is not attempted again. A later refactor that fails -- a pinched pass's system can be singular
-    to ``float64``, with a zero row and a condition number near 1e17, while the iteration still
-    converges on it -- leaves that pass to the iteration, and the next pass refactors again once an
-    iterated pass is long enough. Held for one call only; nothing outlives it.
+    Every iterated pass decides again until one reaches the threshold: as the surface pinches or
+    shrinks, its system's iteration grows by orders of magnitude within a few passes, from a first
+    pass that may be well under the threshold (a well-shaped torus at ``lamb=1``: 12, 17, 41, then
+    136 rounds). The conformalized flow's does too: its stiffness stays the input's, but its mass
+    goes with the surface. A factorization that fails to build (over the memory budget, or its
+    pass's system not definite in ``float64``) is not attempted again. A later refactor that fails
+    -- a pinched pass's system can be singular to ``float64`` -- leaves that pass to the iteration,
+    and the next pass refactors again once an iterated pass is long enough. Held for one call only;
+    nothing outlives it.
     """
 
     vertices: wp.array[wp.vec3]
     dirichlet: _Dirichlet | None
-    redecide: bool
+    # One count for the whole call: the recorded iteration is reused under one cap, pass to pass.
+    trial_rounds: int
     factor: SparseCholesky | None = None
     # Whether the next pass refactors ``factor``: cleared for the passes after a refactor failed,
     # until an iterated pass is again long enough to make another attempt pay.
     refactor: bool = False
-    # Set once no later pass decides: the first pass did without ``redecide``, or the analysis
-    # itself failed.
+    # Set once no later pass decides: the analysis itself failed.
     decided: bool = False
 
 
@@ -3231,23 +3226,23 @@ def _solve_fairing_pass(
     # pass (a time step large against the mesh, whose system is then the Laplacian's) would
     # otherwise iterate to convergence before the decision it has already settled.
     probe = not solver.decided and solver.factor is None
-    result = twl.solve_spd_columns(
-        system,
-        rhs,
-        solution,
-        tol=twl.CG_TOLERANCE,
-        maxiter=min(maxiter, _FAIRING_FACTOR_ITERATIONS) if probe else maxiter,
-        preconditioner="chebyshev",
-    )
-    if solver.decided:
-        return solver
-    solver = solver._replace(decided=not solver.redecide)
-    iterations = result[0]
-    # One read per iterated pass while a decision is open: whether the iteration is long enough
-    # to factor.
-    count = int(read_scalar(iterations, 0)) if isinstance(iterations, wp.array) else iterations
-    if count < _FAIRING_FACTOR_ITERATIONS:
-        return solver
+    if not probe or solver.trial_rounds > 0:
+        result = twl.solve_spd_columns(
+            system,
+            rhs,
+            solution,
+            tol=twl.CG_TOLERANCE,
+            maxiter=min(maxiter, solver.trial_rounds) if probe else maxiter,
+            preconditioner="chebyshev",
+        )
+        if solver.decided:
+            return solver
+        iterations = result[0]
+        # One read per iterated pass while a decision is open: whether the iteration is long enough
+        # to factor.
+        count = int(read_scalar(iterations, 0)) if isinstance(iterations, wp.array) else iterations
+        if count < solver.trial_rounds:
+            return solver
     solver = solver._replace(refactor=True)
     if solver.factor is not None:
         return solver
@@ -3273,10 +3268,24 @@ def _solve_fairing_pass(
     return solver._replace(factor=factor)
 
 
-# The fairing pass's Jacobi-Chebyshev iteration count at or above which the later passes refactor
-# and solve directly: a well-shaped patch stays well below it, a strongly graded one well above,
-# and so does the ordinary flow once the surface starts to pinch.
-_FAIRING_FACTOR_ITERATIONS = 60
+def _fairing_trial_rounds(n_rows: int, iterations: int, device: wp.DeviceLike) -> int:
+    """
+    Jacobi-Chebyshev rounds a pass of ``iterations`` may take before its system is factored.
+
+    What a later pass costs in rounds once refactored and solved, and the analysis and first
+    factorization shared among the passes. Zero on the CPU, which factors from the first pass on.
+    """
+    if not wp.get_device(device).is_cuda:
+        return 0
+    refactor = _FAIRING_REFACTOR_ROUNDS * max(1.0, (n_rows / _FAIRING_LEVEL_ROWS) ** (1.0 / 3.0))
+    return math.ceil(refactor + _FAIRING_ANALYSIS_ROUNDS / iterations)
+
+
+# What a refactor and a solve are worth in rounds on CUDA, up to how many rows, and growing as the
+# cube root of the rows past them; and what the analysis and the first factorization are worth.
+_FAIRING_REFACTOR_ROUNDS = 11.0
+_FAIRING_LEVEL_ROWS = 41_000
+_FAIRING_ANALYSIS_ROUNDS = 49.0
 
 
 class _Dirichlet(NamedTuple):
