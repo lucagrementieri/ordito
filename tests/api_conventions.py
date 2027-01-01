@@ -1056,6 +1056,9 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("algorithms.ray_winding", "count_edge_bins"): frozenset({"entries"}),
     # ``cursor`` counts a bin's edges yet to come down to 0.
     ("algorithms.ray_winding", "fill_edge_bins"): frozenset({"cursor"}),
+    # ``counts`` counts a group's members yet to come down to 0; its row is then ordered in place.
+    ("grouping", "scatter_group_members"): frozenset({"counts"}),
+    ("grouping", "order_group_members"): frozenset({"groups"}),
     ("grouping", "hash_insert"): frozenset({"slot_counts"}),
     # ``slot_key`` is the open-addressing table itself, claimed by a compare-and-swap in the kernel.
     ("grouping", "hash_insert_repeats"): frozenset({"slot_key", "slot_counts"}),

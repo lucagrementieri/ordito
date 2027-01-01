@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Literal, TypeVar, cast, overload
+from typing import Any, Literal, NamedTuple, TypeVar, cast, overload
 
 import warp as wp
 
@@ -78,6 +78,11 @@ def group(values: wp.array[wp.Int], length: int) -> odt.Array2dInt32:
     if n < length or length <= 0:
         return odt.as_array2d(odt.empty_2d((0, max(length, 0)), wp.int32, device=device), wp.int32)
 
+    counted, end_bit = None, None
+    if length <= _COUNTED_GROUP_LENGTH:
+        counted, end_bit = _count_values(values)
+    if counted is not None:
+        return _group_counted(values, counted, length)
     sort_dtype = odt.sortable_dtype(values.dtype)
     if sort_dtype == values.dtype:
         # The keys and the identity payload into the sort's leading halves in one launch; the upper
@@ -93,8 +98,97 @@ def group(values: wp.array[wp.Int], length: int) -> odt.Array2dInt32:
         values_buffer = _launch.empty(2 * n, dtype=sort_dtype, device=device)
         copyto(odt.as_dense(values_buffer[:n]), values)
         indices_buffer = sort_pair_indices(n, -1, device)
-    _launch.radix_sort_pairs(values_buffer, indices_buffer, count=n)
+    _launch.radix_sort_pairs(values_buffer, indices_buffer, count=n, end_bit=end_bit)
     return _group_sorted(values_buffer, indices_buffer, n, length)
+
+
+# Integers that fill their range are grouped by counting, not by a sort: of a range of at most this
+# many slots to an item, and, on a CUDA device, from this many items and up to this many slots, the
+# ones its L2 cache holds. New/old there: 0.77 on 15 k face corners, 0.40 on 2.6 M, 0.11-0.21 on
+# 84 M; below the first gate 1.25, where the sort is one pass, and past the second 1.2-3.7 for
+# values in no order. A range measured and refused costs 20 us, 1.2x of a short sort. On the CPU
+# 0.5 on 10 items, 0.1-0.6 on a million. Groups longer than the last are left to the sort, since
+# each one's members are put in order by insertion.
+_COUNTED_SLOTS_PER_ITEM = 2
+_COUNTED_FROM_ITEMS_CUDA = 5_000
+_COUNTED_MAX_SLOTS_CUDA = 1 << 24
+_COUNTED_GROUP_LENGTH = 32
+
+
+class _CountedValues(NamedTuple):
+    """Integers counted over their range (``_count_values``)."""
+
+    lowest: wp.int32
+    """The value of the first slot."""
+    counts: wp.array[wp.int32]
+    """Occurrences of every value of the range."""
+    words: wp.array[wp.uint32]
+    """A bit for each value of the range that is kept (``_rank_kept``)."""
+    counted: wp.array[wp.int32]
+    """Kept values up to the end of each word."""
+
+
+def _count_values(
+    values: wp.array[Any], max_value: int | None = None
+) -> tuple[_CountedValues | None, int | None]:
+    """
+    Count ``values`` over their range, where that beats sorting them.
+
+    Returns ``(table, end_bit)``. The table is ``None`` for a dtype that is not counted, for few
+    values, and for a range with too many slots; ``end_bit`` is then the sort's, from
+    ``max_value`` or the range measured, or ``None`` where neither bounds it.
+    """
+    n = values.size
+    device = values.device
+    on_cuda = wp.get_device(device).is_cuda
+    limit = _COUNTED_SLOTS_PER_ITEM * n
+    if on_cuda:
+        limit = min(limit, _COUNTED_MAX_SLOTS_CUDA)
+    end_bit = None if max_value is None else max(1, int(max_value).bit_length())
+    if (
+        values.dtype not in kernel_grouping.COUNTED_DTYPES
+        or (on_cuda and n < _COUNTED_FROM_ITEMS_CUDA)
+        or (max_value is not None and max_value >= limit)
+    ):
+        return None, end_bit
+    # Readback: the range sizes the table, and decides whether there is to be one.
+    low, high = index_extrema(values)
+    slots = high - low + 1
+    if slots > limit:
+        return None, end_bit if low < 0 or end_bit is not None else max(1, high.bit_length())
+    counts = _launch.zeros(slots, dtype=wp.int32, device=device)
+    lowest = wp.int32(low)
+    _launch.launch(
+        kernel_grouping.COUNT_VALUES[values.dtype],
+        dim=n,
+        inputs=[values, lowest],
+        outputs=[counts],
+        device=device,
+    )
+    n_words = -(-slots // kernel_grouping.VALUES_PER_WORD)
+    words = _launch.empty(n_words, dtype=wp.uint32, device=device)
+    counted = _launch.empty(n_words, dtype=wp.int32, device=device)
+    return _CountedValues(lowest, counts, words, counted), None
+
+
+def _group_counted(values: wp.array[Any], table: _CountedValues, length: int) -> odt.Array2dInt32:
+    """[`group`][ordito.grouping.group] of values that were counted."""
+    device = values.device
+    n_groups = _rank_kept(table, length)
+    groups = odt.empty_2d((n_groups, length), wp.int32, device=device)
+    if n_groups > 0:
+        _launch.launch(
+            kernel_grouping.SCATTER_GROUP_MEMBERS[values.dtype],
+            dim=values.size,
+            inputs=[values, table.lowest, table.words, table.counted, table.counts],
+            outputs=[groups],
+            device=device,
+        )
+        if length > 1:
+            _launch.launch(
+                kernel_grouping.order_group_members, dim=n_groups, inputs=[groups], device=device
+            )
+    return odt.as_array2d(groups, wp.int32)
 
 
 def group_int_rows(
@@ -255,7 +349,8 @@ def unique_1d(
     Find sorted unique elements of a 1D Warp array (``numpy.unique`` subset).
 
     One radix sort of the values, whose runs of equal ones are the unique values, the inverse and
-    the counts.
+    the counts; 32-bit integers that fill most of their range, such as indices and labels, are
+    counted over it instead.
 
     ``return_inverse`` maps each input position to the index of its value in the sorted unique
     output.
@@ -273,7 +368,7 @@ def unique_1d(
         Optional inclusive upper bound on the values of an integer ``data`` whose values are all
         non-negative -- a packed key's known range. The final sort then orders only the low bits
         that bound needs, which is cheaper and leaves the result unchanged. It is trusted, not
-        checked: a value above it, or a negative one, sorts out of order.
+        checked: with a value above it, or a negative one, the result may be out of order.
 
     Returns
     -------
@@ -311,13 +406,11 @@ def unique_1d(
     """
     if int(data.ndim) != 1:
         raise ValueError(f"unique_1d expects a rank-1 array, got ndim={data.ndim}")
-    end_bit = None
     if max_value is not None:
         if max_value < 0:
             raise ValueError(f"max_value must be non-negative, got {max_value}")
         if data.dtype in (wp.float16, wp.float32, wp.float64):
             raise ValueError("max_value applies to integer data only")
-        end_bit = max(1, int(max_value).bit_length())
 
     device = data.device
     n = data.size
@@ -333,6 +426,10 @@ def unique_1d(
     if n > (1 << 30):
         raise ValueError(f"unique_1d requires length <= 2**30, got length {n}")
 
+    table, end_bit = _count_values(data, max_value)
+    if table is not None:
+        unique, inverse, counts = _unique_counted(data, table, return_inverse, return_counts)
+        return _pack_unique_result(unique, inverse=inverse, counts=counts)
     dtype = data.dtype
     sort_dtype = cast("type[Any]", odt.sortable_dtype(dtype))
     keys = data if dtype == sort_dtype else astype(cast("wp.array[Any]", data), sort_dtype)
@@ -341,6 +438,47 @@ def unique_1d(
         # A dtype narrower than 32 bits was widened to be sortable; narrow it back.
         unique = astype(unique, dtype)
     return _pack_unique_result(unique, inverse=inverse, counts=counts)
+
+
+def _unique_counted(
+    data: wp.array[Any], table: _CountedValues, return_inverse: bool, return_counts: bool
+) -> tuple[wp.array[Any], wp.array[wp.int32] | None, wp.array[wp.int32] | None]:
+    """[`unique_1d`][ordito.grouping.unique_1d] of values that were counted."""
+    device = data.device
+    n_unique = _rank_kept(table, 0)
+    unique = _launch.empty(n_unique, dtype=data.dtype, device=device)
+    counts = _launch.empty(n_unique, dtype=wp.int32, device=device) if return_counts else None
+    _launch.launch(
+        kernel_grouping.EMIT_KEPT_VALUES[data.dtype],
+        dim=table.words.size,
+        inputs=[table.words, table.counted, table.counts, table.lowest],
+        outputs=[unique, counts],
+        device=device,
+    )
+    inverse = None
+    if return_inverse:
+        inverse = _launch.empty(data.size, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_grouping.KEPT_VALUE_RANKS[data.dtype],
+            dim=data.size,
+            inputs=[data, table.lowest, table.words, table.counted],
+            outputs=[inverse],
+            device=device,
+        )
+    return unique, inverse, counts
+
+
+def _rank_kept(table: _CountedValues, length: int) -> int:
+    """Mark and rank the values counted ``length`` times, or at all for ``0``; return how many."""
+    _launch.launch(
+        kernel_grouping.rank_kept_values,
+        dim=table.words.size,
+        inputs=[table.counts, wp.int32(length)],
+        outputs=[table.words, table.counted],
+        device=table.counts.device,
+    )
+    # Their number sizes the output, so it has to come back to the host.
+    return scan_count(table.counted)
 
 
 # The integer whose equality is a canonical floating-point key's (``float_keys_and_identity``).

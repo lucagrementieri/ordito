@@ -211,6 +211,52 @@ def test_unique_1d_max_value(device: str, dtype: type) -> None:
     assert np.array_equal(counts_wp.numpy(), counts_np)
 
 
+@pytest.mark.parametrize("dtype", [wp.int32, wp.uint32], ids=lambda d: d.__name__)
+@pytest.mark.parametrize(
+    ("low", "high"),
+    [
+        pytest.param(0, 7, id="crowded"),
+        pytest.param(0, 3000, id="dense"),
+        pytest.param(-4000, 5000, id="negative"),
+        pytest.param(0, 11_999, id="widest_counted"),
+        pytest.param(0, 12_000, id="narrowest_sorted"),
+        pytest.param(-3, 12_000, id="sorted_negative"),
+        pytest.param(0, 2**31 - 1, id="sparse"),
+    ],
+)
+def test_integers_grouped_by_counting_or_sorting(
+    device: str, dtype: type, low: int, high: int
+) -> None:
+    """
+    Class A: ``unique_1d`` against ``numpy.unique``, ``group`` against the indices of each value.
+
+    6 000 integers over ranges that are counted and ranges that are sorted, both ends of the range
+    drawn, with the two widths either side of the gate at two slots an item. A sort told too few
+    bits, or a table a slot short, misplaces the largest value.
+    """
+    if dtype == wp.uint32:
+        low, high = 0, high - low
+    rng = np.random.default_rng(31)
+    data_np = rng.integers(low, high, 6000, endpoint=True).astype(wp.dtype_to_numpy(dtype))
+    data_np[[17, 4000]] = low, high
+    unique_np, inverse_np, counts_np = np.unique(data_np, return_inverse=True, return_counts=True)
+
+    data_wp = wp.array(data_np, dtype=dtype, device=device)
+    unique_wp, inverse_wp, counts_wp = od.grouping.unique_1d(
+        data_wp, return_inverse=True, return_counts=True
+    )
+    assert np.array_equal(unique_wp.numpy(), unique_np)
+    assert np.array_equal(inverse_wp.numpy(), inverse_np.ravel())
+    assert np.array_equal(counts_wp.numpy(), counts_np)
+
+    order_np = np.argsort(data_np, kind="stable")
+    starts_np = np.cumsum(counts_np) - counts_np
+    for length in (1, 2, 3):
+        kept_np = starts_np[counts_np == length]
+        groups_np = order_np[kept_np[:, None] + np.arange(length)]
+        assert np.array_equal(od.grouping.group(data_wp, length).numpy(), groups_np)
+
+
 @pytest.mark.parametrize(
     "dtype", [wp.int16, wp.uint8, wp.float16, wp.float64], ids=lambda d: d.__name__
 )

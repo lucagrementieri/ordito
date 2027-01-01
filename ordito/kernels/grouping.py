@@ -11,9 +11,11 @@ from ordito.kernels.array import (
     map_probe,
     pack_edge_key,
     pack_triangle_key,
+    popcount32,
     sorted_run_end_galloping,
     sorted_run_start,
 )
+from ordito.kernels.reduce import peer_counted_add
 from ordito.kernels.triangles import corner_triple
 
 wp.set_module_options({"enable_backward": False})
@@ -76,6 +78,117 @@ def emit_groups(
         return
     for j in range(out_groups.shape[1]):
         out_groups[g, j] = indices[i + j]
+
+
+# Integers that fill their range, labels and indices, are grouped with no sort: a count for every
+# value of the range, a bit for each value kept and its rank among them (``rank_kept_values``), and
+# each item finds its group there. A value's slot is ``value - lowest``, in ``[0, 2**31)``.
+VALUES_PER_WORD = 32
+
+
+@wp.func
+def value_slot(value: wp.Int, lowest: wp.int32) -> wp.int32:
+    return wp.int32(value) - lowest
+
+
+@wp.func
+def kept_rank(words: wp.array[wp.uint32], counted: wp.array[wp.int32], slot: wp.int32) -> wp.int32:
+    # The rank of a kept slot among them, ``counted`` holding how many there are to each word's end.
+    w = slot // VALUES_PER_WORD
+    return counted[w] - popcount32(words[w] >> wp.uint32(slot % VALUES_PER_WORD))
+
+
+@wp.kernel
+def count_values(
+    values: wp.array[wp.Int], lowest: wp.int32, out_counts: wp.array[wp.int32]
+) -> None:
+    peer_counted_add(out_counts, value_slot(values[wp.int32(wp.tid())], lowest))
+
+
+@wp.kernel
+def rank_kept_values(
+    counts: wp.array[wp.int32],
+    length: wp.int32,
+    out_words: wp.array[wp.uint32],
+    out_counted: wp.array[wp.int32],
+) -> None:
+    # dim == words: the slots counted ``length`` times, or at all for ``0``, a bit each, and how
+    # many a word holds, for the caller to scan inclusively.
+    w = wp.int32(wp.tid())
+    word = wp.uint32(0)
+    for bit in range(VALUES_PER_WORD):
+        slot = w * VALUES_PER_WORD + bit
+        if slot < counts.shape[0]:
+            count = counts[slot]
+            if count > 0 and (length == 0 or count == length):
+                word = word | (wp.uint32(1) << wp.uint32(bit))
+    out_words[w] = word
+    out_counted[w] = popcount32(word)
+
+
+@wp.kernel
+def emit_kept_values(
+    words: wp.array[wp.uint32],
+    counted: wp.array[wp.int32],
+    counts: wp.array[wp.int32],
+    lowest: wp.int32,
+    out_values: wp.array[wp.Int],
+    out_counts: wp.array[wp.int32],
+) -> None:
+    # dim == words: the kept values, ascending, and their counts where asked for.
+    w = wp.int32(wp.tid())
+    word = words[w]
+    row = counted[w] - popcount32(word)
+    for bit in range(VALUES_PER_WORD):
+        if (word >> wp.uint32(bit)) & wp.uint32(1) != wp.uint32(0):
+            slot = w * VALUES_PER_WORD + bit
+            out_values[row] = out_values.dtype(slot + lowest)
+            if out_counts:
+                out_counts[row] = counts[slot]
+            row += 1
+
+
+@wp.kernel
+def kept_value_ranks(
+    values: wp.array[wp.Int],
+    lowest: wp.int32,
+    words: wp.array[wp.uint32],
+    counted: wp.array[wp.int32],
+    out_inverse: wp.array[wp.int32],
+) -> None:
+    i = wp.int32(wp.tid())
+    out_inverse[i] = kept_rank(words, counted, value_slot(values[i], lowest))
+
+
+@wp.kernel
+def scatter_group_members(
+    values: wp.array[wp.Int],
+    lowest: wp.int32,
+    words: wp.array[wp.uint32],
+    counted: wp.array[wp.int32],
+    counts: wp.array[wp.int32],
+    out_groups: wp.array2d[wp.int32],
+) -> None:
+    # Every item of a kept value into its group's row, in arrival order, ``counts`` counting down.
+    i = wp.int32(wp.tid())
+    slot = value_slot(values[i], lowest)
+    w = slot // VALUES_PER_WORD
+    if (words[w] >> wp.uint32(slot % VALUES_PER_WORD)) & wp.uint32(1) != wp.uint32(0):
+        left = wp.atomic_sub(counts, slot, 1)
+        out_groups[kept_rank(words, counted, slot), out_groups.shape[1] - left] = i
+
+
+@wp.kernel
+def order_group_members(groups: wp.array2d[wp.int32]) -> None:
+    # Each row ascending, an insertion in place: rows of a few.
+    g = wp.int32(wp.tid())
+    for k in range(1, groups.shape[1]):
+        member = groups[g, k]
+        j = k - 1
+        while j >= 0 and groups[g, j] > member:
+            groups[g, j + 1] = groups[g, j]
+            j -= 1
+        groups[g, j + 1] = member
 
 
 HASH_MULT_U64 = wp.uint64(11400714819323198485)  # 0x9e3779b97f4a7c15
@@ -907,9 +1020,15 @@ _KEY_DTYPES = (wp.int32, wp.int64, wp.uint32, wp.uint64)
 _TABLE_DTYPES = (wp.int64,)
 
 
+# The dtypes whose values are counted (``grouping._count_values``).
+COUNTED_DTYPES = (wp.int32, wp.uint32)
 # The concrete handles keyed by the caller's key dtype -- see
 # [`OverloadTable`][ordito.kernels.array.OverloadTable]. Worth a few percent to fifteen percent on
 # this module's own consumers, since each of them issues two or three generic launches.
+COUNT_VALUES: OverloadTable
+EMIT_KEPT_VALUES: OverloadTable
+KEPT_VALUE_RANKS: OverloadTable
+SCATTER_GROUP_MEMBERS: OverloadTable
 MARK_GROUP_STARTS: OverloadTable
 HASH_INSERT: OverloadTable
 HASH_INSERT_REPEATS: OverloadTable
@@ -930,6 +1049,34 @@ def _register_overloads() -> None:
     global MARK_GROUP_STARTS, HASH_INSERT, HASH_INSERT_REPEATS, COUNT_FIRST_ARRIVALS
     global KEYS_AND_IDENTITY, FLOAT_KEYS_AND_IDENTITY
     global MARK_SORTED_RUN_STARTS, EMIT_SORTED_UNIQUE, EMIT_SORTED_UNIQUE_ROWS
+    global COUNT_VALUES, EMIT_KEPT_VALUES, KEPT_VALUE_RANKS, SCATTER_GROUP_MEMBERS
+    values_and_words = {
+        d: [wp.array[d], wp.int32, wp.array[wp.uint32], wp.array[wp.int32]] for d in COUNTED_DTYPES
+    }
+    COUNT_VALUES = OverloadTable(
+        count_values, {d: [wp.array[d], wp.int32, wp.array[wp.int32]] for d in COUNTED_DTYPES}
+    )
+    KEPT_VALUE_RANKS = OverloadTable(
+        kept_value_ranks, {d: [*a, wp.array[wp.int32]] for d, a in values_and_words.items()}
+    )
+    SCATTER_GROUP_MEMBERS = OverloadTable(
+        scatter_group_members,
+        {d: [*a, wp.array[wp.int32], wp.array2d[wp.int32]] for d, a in values_and_words.items()},
+    )
+    EMIT_KEPT_VALUES = OverloadTable(
+        emit_kept_values,
+        {
+            d: [
+                wp.array[wp.uint32],
+                wp.array[wp.int32],
+                wp.array[wp.int32],
+                wp.int32,
+                wp.array[d],
+                wp.array[wp.int32],
+            ]
+            for d in COUNTED_DTYPES
+        },
+    )
     MARK_GROUP_STARTS = OverloadTable(
         mark_group_starts,
         {d: [wp.array[d], wp.int32, wp.int32, wp.array[wp.int32]] for d in _KEY_DTYPES},

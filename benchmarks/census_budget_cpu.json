@@ -2383,11 +2383,11 @@
  },
  "benchmarks/test_grouping.py::test_group[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 3,
-   "alloc": 2,
-   "readback": 1,
-   "scan": 1,
-   "sort": 1
+   "launch": 4,
+   "alloc": 4,
+   "memset": 1,
+   "readback": 2,
+   "scan": 1
   }
  },
  "benchmarks/test_grouping.py::test_group_int_rows[sphere_small-ordito-cpu]": {
@@ -2451,11 +2451,11 @@
  },
  "benchmarks/test_grouping.py::test_unique_1d[sphere_small-ordito-cpu-int32]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
-   "readback": 1,
-   "scan": 1,
-   "sort": 1
+   "launch": 4,
+   "alloc": 6,
+   "memset": 1,
+   "readback": 2,
+   "scan": 1
   }
  },
  "benchmarks/test_grouping.py::test_unique_faces[sphere_small-ordito-cpu-allunique]": {

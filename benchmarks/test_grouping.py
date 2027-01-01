@@ -110,7 +110,7 @@ def _sorted_edges_np(bench_case: BenchCase) -> np.ndarray:
 @pytest.mark.benchlibs("ordito", "trimesh")
 def test_group(bench_case: BenchCase) -> None:
     """
-    Fixed-multiplicity index grouping over the edge inverse: a radix sort plus a segment pass.
+    Fixed-multiplicity index grouping over the edge inverse, counted over its range.
 
     ``trimesh.grouping.group(values, min_len=2, max_len=2)`` is the same operation and the same
     answer -- ``tests/test_grouping.py::test_group_matches_trimesh`` shows the two group *sets* are
@@ -181,8 +181,9 @@ def test_unique_1d(bench_case: BenchCase, dtype: str) -> None:
     Sorted unique values of the edge inverse, with inverse and counts.
 
     Every interior edge's class id appears twice, so the input is ``3F`` keys and the output about
-    ``1.5F``. ``float32`` takes the same sort as ``int32`` after a pass that gives equal values one
-    bit pattern. Ordito only: the test oracle is ``numpy.unique``, not a mesh library.
+    ``1.5F``. ``int32`` ids are counted over their range, ``float32`` ones sorted after a pass that
+    gives equal values one bit pattern. Ordito only: the test oracle is ``numpy.unique``, not a
+    mesh library.
     """
     inverse = _edge_inverse(bench_case) if dtype == "int32" else _edge_inverse_float32(bench_case)
     unique, inverse_out, counts = bench_case.run(

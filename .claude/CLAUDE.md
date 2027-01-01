@@ -1297,6 +1297,10 @@ the helper or site named before building anything similar.
 - **An exact fallback inside a loop costs even where it never runs** if its operands do not change
   with the loop: the compiler hoists their `wp.float64(...)` out to where they run every time (2-2.5x
   of `ray_winding.flip_votes`). Let the `float32` test answer "unsure" and convert only then.
+- **Integers that fill their range are grouped by a count a value, no sort** (`grouping._count_values`;
+  0.1-0.8x on CUDA from 5 000 items, 0.1-0.65x on the CPU at every size): the kept values are a bit each with
+  a rank a word. Past the L2 cache (`1 << 24` slots) scattered values lose 1.2-3.7x; a range measured and
+  refused still tells the sort its bits.
 - **Comparing two collections up to order needs no sort**: bucket one side and let the other's items
   each claim an equal one there (`kernels/equality.claim_canonical_rows`, `claim_rows`, 0.2-0.8x); two
   labellings compare through a representative a label (`check_representatives`, 0.13x).
