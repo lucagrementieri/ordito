@@ -248,12 +248,17 @@ _FACTOR_ROW_BYTES_LEAST = 1024
 _FACTOR_ROW_BYTES_ORDERED = 4096
 # And what factoring a surface's operator ordered by its positions is worth in Jacobi rounds (by its
 # rows on CUDA, ``_rounds_worth``; at every size on the CPU), and how many times that without them.
-# Iterated to the end, pinned cotangent Laplacians cost as much as factoring them at about 150
-# rounds of 2.5 k and 17 k rows on CUDA, 190 of 36 k, 280 of 164 k and 250 of the needles of a 440 k
-# scan, whose solves take 600 and more. On the CPU at 40 of 2.5 k and 15 to 25 of 5 k to 160 k: with
-# 1 to 95 % of the vertices of seven meshes pinned, a limit of 16 took 0.79x the time of one of 70
-# that grew with the rows (0.85x without positions), 24 0.81x and 20 0.80x.
-_FACTOR_ROUNDS_CUDA = (150, 22_000, 230)
+# On CUDA, pinned cotangent Laplacians of seven meshes of 2.5 k to 164 k vertices with 0.03 to 30 %
+# pinned take 1.03x at 0.8 times these limits, 1.01x at 1.2 and 1.02x at 1.45: a solve just under
+# them is iterated in half the factorization's time, and every longer one pays for the rounds tried.
+# (The escalation that runs without positions is cheaper still on a regular mesh, 0.65-0.95x from
+# 250 to 700 rounds, and up to 70x dearer on the needles of a scan, whose 3 000 to 9 000 rounds the
+# look at round 20 predicts as the 100 to 200 it predicts for the others: with positions the
+# factorization always follows.) On the CPU, iterated to the end, they cost as much as factoring
+# them at 40 rounds of 2.5 k and 15 to 25 of 5 k to 160 k: with 1 to 95 % of the vertices of seven
+# meshes pinned, a limit of 16 took 0.79x the time of one of 70 that grew with the rows (0.85x
+# without positions), 24 0.81x and 20 0.80x.
+_FACTOR_ROUNDS_CUDA = (190, 22_000, 290)
 _FACTOR_ROUNDS_CPU = 16
 _FACTOR_ROUNDS_UNORDERED = 1.6
 # Rounds times rows a CPU factorization costs at the least, however small the system: 65 rounds of
