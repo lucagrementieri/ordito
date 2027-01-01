@@ -31,9 +31,9 @@ the default one up to a million faces, where Warp's takes 0.6-0.8x.
 
 import warp as wp
 
-from ordito.kernels.array import CURVE_MORTON, trimmed_curve_code
+from ordito.kernels.array import CURVE_MORTON, popcount32, trimmed_curve_code
 from ordito.kernels.predicates import triangle_aabb
-from ordito.kernels.reduce import warp_flag_rank
+from ordito.kernels.reduce import warp_ballot, warp_flag_rank
 from ordito.kernels.triangles import face_vertices
 
 wp.set_module_options({"enable_backward": False})
@@ -96,7 +96,7 @@ const auto above = [&](float x) { return padded ? x + (wp::abs(x) * 1.2e-7f + ma
 #     (a's reference, b's reference, -, -)
 #
 # for its children ``a`` and ``b``, which ``refer`` numbers.
-NODE_MAP = """
+_NODE_KINDS = """
 #if defined(__CUDA_ARCH__)
 const bool linear = bvh.constructor_type == BVH_CONSTRUCTOR_LBVH;
 #else
@@ -110,9 +110,15 @@ const auto first_of = [&](int k) {
         node = lower_of((int)node.i);
     return (int)node.i;
 };
+// A linear tree fills every node and leaves ``num_nodes`` unset; a top-down one fills a prefix.
+const int nodes = linear ? bvh.max_nodes : wp::min(bvh.num_nodes, bvh.max_nodes);
+"""
+_ROW_OF_RUN = """
 const auto row_of = [&](int k) {
     return paired ? (int)lower_of(k).i / 2 : first_of((int)upper_of(k).i);
 };
+"""
+_WRITE_NODE = """
 const auto write_node = [&](int k, const auto& refer) {
     const int a = (int)lower_of(k).i, b = (int)upper_of(k).i;
     const wp::BVHPackedNodeHalf a0 = lower_of(a), a1 = upper_of(a);
@@ -123,19 +129,43 @@ const auto write_node = [&](int k, const auto& refer) {
     row[2] = wp::vec4(below(a0.z), above(a1.z), below(b0.z), above(b1.z));
     row[3] = wp::vec4(bits(refer(a)), bits(refer(b)), 0.0f, 0.0f);
 };
-// A linear tree fills every node and leaves ``num_nodes`` unset; a top-down one fills a prefix.
-const int nodes = linear ? bvh.max_nodes : wp::min(bvh.num_nodes, bvh.max_nodes);
 """
+NODE_MAP = _NODE_KINDS + _ROW_OF_RUN + _WRITE_NODE
+
+# Whether a walk opens node ``k``: one within a leaf is a leaf itself, also in a linear tree, whose
+# builder leaves those in place.
+_OPENED = """
+const auto opened = [&](int k) { return k < nodes && !(paired && k == 1) && !lower_of(k).b; };
+"""
+
+# ``NODE_MAP``'s numbers leave most of ``n_faces`` rows unwritten. With ``marks``, the opened nodes
+# a bit each, and ``counted``, how many there are up to the end of each word, a node's row is its
+# rank among them, from 1.
+_ROW_OF_RANK = (
+    _ROW_OF_RUN.replace("row_of", "row_of_run")
+    + """
+const auto row_of = [&](int k) {
+#if defined(__CUDA_ARCH__)
+    if (marks.data)
+        return counted.data[k >> 5] + 1 - __popc(marks.data[k >> 5] >> (k & 31));
+#endif
+    return row_of_run(k);
+};
+"""
+)
 
 # Node ``i`` of ``mesh_id``'s tree, if it is one a walk opens: its row, and the faces of the
 # children that are leaves. A reference is a node's row, or ``~at`` for the leaf whose faces start
-# at the buffer's element ``at``: the faces follow the ``n_faces`` node rows. Row 0 holds the root's
-# reference.
+# at the buffer's element ``at``: the faces follow the ``node_rows`` node rows. Row 0 holds the
+# root's reference.
 _BUILD = (
     BUILD_HEAD
-    + NODE_MAP
+    + _NODE_KINDS
+    + _ROW_OF_RANK
+    + _WRITE_NODE
+    + _OPENED
     + """
-const int faces_at = 4 * mesh.num_tris;
+const int faces_at = 4 * node_rows;
 // A child's reference, having written its faces if it is a leaf.
 const auto refer = [&](int k) {
     if (!lower_of(k).b)
@@ -154,7 +184,7 @@ if (i == 0) {
     out_tree.data[0] = wp::vec4(bits(refer(root)), 0.0f, 0.0f, 0.0f);
     keep_mesh(out_tree.data, mesh.points.data, mesh.indices.data);
 }
-if (i < nodes && !(paired && i == 1) && !lower_of(i).b)
+if (opened(i))
     write_node(i, refer);
 """
 )
@@ -162,15 +192,48 @@ if (i < nodes && !(paired && i == 1) && !lower_of(i).b)
 
 @wp.func_native(_BUILD)
 def write_packed_tree_node(
-    mesh_id: wp.uint64, i: wp.int32, padded: wp.bool, out_tree: wp.array[wp.vec4]
+    mesh_id: wp.uint64,
+    i: wp.int32,
+    padded: wp.bool,
+    marks: wp.array[wp.uint32],
+    counted: wp.array[wp.int32],
+    node_rows: wp.int32,
+    out_tree: wp.array[wp.vec4],
 ) -> None: ...
 
 
 @wp.kernel
-def build_packed_tree(mesh_id: wp.uint64, padded: wp.bool, out_tree: wp.array[wp.vec4]) -> None:
+def build_packed_tree(
+    mesh_id: wp.uint64,
+    padded: wp.bool,
+    marks: wp.array[wp.uint32],
+    counted: wp.array[wp.int32],
+    node_rows: wp.int32,
+    out_tree: wp.array[wp.vec4],
+) -> None:
     # The mesh's tree in the layout above, a thread a node of Warp's (``2 * n_faces`` at most, one
-    # more than a binary tree has for cuBQL's unused slot).
-    write_packed_tree_node(mesh_id, wp.int32(wp.tid()), padded, out_tree)
+    # more than a binary tree has for cuBQL's unused slot), with room for ``node_rows`` nodes.
+    i = wp.int32(wp.tid())
+    write_packed_tree_node(mesh_id, i, padded, marks, counted, node_rows, out_tree)
+
+
+@wp.func_native(
+    "const bool padded = false;" + BUILD_HEAD + _NODE_KINDS + _OPENED + "return opened(i);"
+)
+def is_opened_node(mesh_id: wp.uint64, i: wp.int32) -> wp.bool: ...
+
+
+@wp.kernel
+def mark_opened_nodes(
+    mesh_id: wp.uint64, out_marks: wp.array[wp.uint32], out_counts: wp.array[wp.int32]
+) -> None:
+    # CUDA; dim == whole warps over Warp's nodes: the nodes ``build_packed_tree`` writes a row for,
+    # a bit each, and how many a word holds, which the caller scans inclusively.
+    i = wp.int32(wp.tid())
+    marks = wp.uint32(warp_ballot(-1, wp.where(is_opened_node(mesh_id, i), 1, 0)))
+    if i % 32 == 0:
+        out_marks[i // 32] = marks
+        out_counts[i // 32] = popcount32(marks)
 
 
 # The tree over a mesh's faces with no ``wp.Mesh`` built (CUDA): Karras' linear BVH, over the Morton

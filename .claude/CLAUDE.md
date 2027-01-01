@@ -1075,6 +1075,10 @@ the helper or site named before building anything similar.
   children a node, small subtrees rebuilt by surface area (`wide_tree.py`), 0.46-0.95x more. A new
   ray kernel is built for the three layouts by `kernels/ray.by_tree` and picked by what
   `_common.ray_tree` returns.
+- **A gate on building a structure a mesh sizes is priced at Warp's default pool threshold**, where the
+  pool gives the memory back at every call: the tree copy's, set with the pool held, cost near queries of
+  `lucy` 11 ms for 0.3 (`_common._POINT_TREE_SQUARED_FACES_PER_QUERY`). Number only the rows a walk reads
+  (`kernels/algorithms/packed_tree.mark_opened_nodes`, 0.64x of the bytes).
 - **A ray bundle's block is no wider than its rays** (32 lanes to 32 rays, else 64; 0.6-0.9x), and
   lanes that finish do not take rays from a shared pool: 1.3-1.6x, though half of them idle.
 - **The last lanes walking in a warp have their walks shared by all of it**

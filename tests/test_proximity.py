@@ -522,7 +522,14 @@ def test_point_tree_answers_as_warps_walk(
             [lower + 0.5 * extent, [np.nan] * 3, [np.inf, 0.0, 0.0]],
         ]
     )
-    trees = [None, _common.pack_tree(mesh_wp, padded=False)]
+    plain_wp = _common.pack_tree(mesh_wp, padded=False)
+    # A large mesh's copy numbers the nodes a walk opens, and only those; leaves of one face, as
+    # cuBQL's, leave as many as there are.
+    monkeypatch.setattr(_common, "_TREE_BY_LEAVES_FROM", 2)
+    compact_wp = _common.pack_tree(mesh_wp, padded=False)
+    if device.is_cuda and builder != "cubql":
+        assert compact_wp.size < 0.8 * plain_wp.size
+    trees = [None, plain_wp, compact_wp]
     reach = 0.1 * float(extent.max())
     # Every query, and few far ones, where most lanes of a warp have none and help with the others'.
     few = np.r_[: len(queries_np) : 12, -3:0]
@@ -540,8 +547,9 @@ def test_point_tree_answers_as_warps_walk(
                 return_barycentric=True,
             )
             answers.append([field.numpy() for field in found])
-        for plain_np, packed_np in zip(*answers, strict=True):
-            assert np.array_equal(plain_np, packed_np, equal_nan=True)
+        for plain_np, *packed_np in zip(*answers, strict=True):
+            for field_np in packed_np:
+                assert np.array_equal(plain_np, field_np, equal_nan=True)
         hit = answers[0][2] >= 0
         assert hit[:-2].all() if max_dist is None else 0.05 < hit.mean() < 0.95
         assert np.unique(answers[0][2]).size > 5  # non-vacuity: the answer varies

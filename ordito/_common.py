@@ -2200,8 +2200,13 @@ _FACE_RUNS_GATES: dict[str | None, tuple[int, int, int]] = {
 
 # Rays from which a CUDA call lays the mesh's tree out for them (``ray_tree``): these, and one to so
 # many faces, since the build costs by the face.
+#
+# 2027-01-01, RTX 5090, at Warp's default pool threshold, with the layout / without, rays cast in
+# from the surface, out from it and from random points of the box: ``dragon`` at 200 k rays 0.76,
+# 1.13 and 1.25x, at 450 k 0.57, 0.81 and 0.97x; ``lucy`` at 4 M 0.64, 0.88 and 1.58x, at 7 M 0.52
+# (70 -> 36 ms), 0.66 and 1.07x, at 14 M 0.41, 0.49 and 0.78x.
 _RAY_TREE_MIN_RAYS = 1 << 16
-_RAY_TREE_FACES_PER_RAY = 2
+_RAY_TREE_FACES_PER_RAY = 4
 # Rays from which the layout with eight children a node pays for its build (``widen_tree``): a
 # bundle's, these or so many to a face, and single casts', these and so many to a face.
 #
@@ -2217,15 +2222,20 @@ _WIDE_TREE_MIN_RAYS = 32_000_000
 _WIDE_TREE_RAYS_PER_FACE = 3
 # ``point_tree``'s own two, in queries: a closest-point search is longer than a ray's, and the lanes
 # of a warp share its walk (``kernels/algorithms/packed_tree.packed_tree_closest`` has the prices).
+# The second is what the square of the face count is divided by: past a few million faces the copy
+# falls out of the cache and the pool gives its memory back to the system at every call, so it costs
+# 45 times more on ``lucy`` than on ``dragon``, with 32 times the faces.
 #
-# 2026-12-28, RTX 5090, at 16, 64, 128 and 256 queries over a mesh already built, with the layout /
-# without: uniform in the box, ``sphere_small`` to ``dragon``, 0.27-0.66x, 0.23-0.70x, 0.20-0.44x
-# and 0.18-0.35x, ``lucy`` 1.21, 0.71, 0.51 and 0.47x; near the surface 1.16-1.40x, 0.92-1.15x,
-# 0.96-1.13x and 0.88-1.13x (0.01 ms), ``lucy`` 3-4 ms more. Other calls: a lattice of 24**3 to
+# 2027-01-01, RTX 5090, at Warp's default pool threshold, ms without / with the layout, queries
+# 1e-3 of the diagonal off the surface and then uniform in the box: ``dragon`` at 64, 1 000 and 16
+# 000 queries 0.07 / 0.22, 0.08 / 0.24, 0.36 / 0.33 and 0.59 / 0.30, 1.47 / 0.38, 2.17 / 0.75;
+# ``lucy`` at 1 000, 16 000, 64 000 and 256 000 0.28 / 10.7, 1.8 / 11.0, 2.7 / 11.5, 5.9 / 15.0 and
+# 11.5 / 11.9, 20 / 16, 36 / 26, 76 / 26; to 328 k faces 0.03 more near the surface below 4 000
+# queries, 0.13-0.4x in the box. Other calls, 2026-12-28, the pool held: a lattice of 24**3 to
 # 160**3 nodes 0.2-0.66x, ``max_tangent_sphere`` at every vertex 0.52-0.58x, ten ICP rounds from 2
 # 000 points 0.45-0.95x, two meshes against each other 0.55-0.75x.
 _POINT_TREE_MIN_QUERIES = 1 << 8
-_POINT_TREE_FACES_PER_QUERY = 1 << 16
+_POINT_TREE_SQUARED_FACES_PER_QUERY = 1 << 35
 # ``vote_tree``'s, in points that cast their parity rays and search nothing.
 #
 # 2026-12-28, RTX 5090, ``ray.contains_points`` with the layout / without, at 500, 2 000, 20 000,
@@ -2272,7 +2282,7 @@ def point_tree(mesh: wp.Mesh, n_queries: int, repeats: int = 1) -> wp.array[wp.v
     included.
     """
     n_faces = mesh.indices.size // 3
-    few = max(_POINT_TREE_MIN_QUERIES, n_faces // _POINT_TREE_FACES_PER_QUERY)
+    few = max(_POINT_TREE_MIN_QUERIES, n_faces**2 // _POINT_TREE_SQUARED_FACES_PER_QUERY)
     if n_queries * repeats < few or not wp.get_device(mesh.device).is_cuda:
         return None
     return pack_tree(mesh, padded=False)
@@ -2360,6 +2370,12 @@ def linear_tree(  # cuda only
 # from 200 k points on ``dragon`` 0.96 / 0.84; ``transfer_onto_vertices`` on ``lucy`` 24.2 / 22.6.
 # Below, the extra calls cost 40 us. Declined: runs of 4 faces or 8 points in sorted order as the
 # leaves, which need no list but split what is near (closest points 1.4-3.4x).
+#
+# ``pack_tree``'s gate too, whose copy of Warp's tree then numbers the nodes a walk opens alone, 71
+# bytes a face for 112 (a cuBQL tree, a face a leaf, keeps its size and pays 0.03 ms). A row a face
+# / a row an opened node, 2027-01-01: ``closest_point_on_mesh`` over a held mesh from 1 000, 100 000
+# and 1 M points, ``dragon`` 0.45 / 0.36, 0.60 / 0.50, 1.51 / 1.44, ``lucy`` 14.3 / 10.9, 15.5 /
+# 12.1, 25.2 / 21.6; a ray from each of ``lucy``'s vertices 45.7 / 42.1. At 328 k faces 0.07 / 0.09.
 _TREE_BY_LEAVES_FROM = 3 << 18
 
 
@@ -2901,12 +2917,26 @@ def pack_tree(mesh: wp.Mesh, *, padded: bool) -> wp.array[wp.vec4]:
     """
     device = mesh.device
     n_faces = mesh.indices.size // 3
-    rows = kernel_packed_tree.NODE_ROWS + kernel_packed_tree.FACE_ROWS
-    tree = _launch.empty(rows * n_faces, dtype=wp.vec4, device=device)
+    marks, counted, node_rows = None, None, n_faces
+    if n_faces >= _TREE_BY_LEAVES_FROM and wp.get_device(device).is_cuda:
+        dim = _launch.whole_blocks(2 * n_faces, 32)
+        marks = _launch.empty(dim // 32, dtype=wp.uint32, device=device)
+        counted = _launch.empty(dim // 32, dtype=wp.int32, device=device)
+        _launch.launch(
+            kernel_packed_tree.mark_opened_nodes,
+            dim=dim,
+            inputs=[mesh.id],
+            outputs=[marks, counted],
+            device=device,
+        )
+        # Host readback: the count sizes the copy, two thirds of one with a row a face.
+        node_rows = scan_count(counted) + 1
+    rows = kernel_packed_tree.NODE_ROWS * node_rows + kernel_packed_tree.FACE_ROWS * n_faces
+    tree = _launch.empty(rows, dtype=wp.vec4, device=device)
     _launch.launch(
         kernel_packed_tree.build_packed_tree,
         dim=2 * n_faces,
-        inputs=[mesh.id, padded],
+        inputs=[mesh.id, padded, marks, counted, node_rows],
         outputs=[tree],
         device=device,
     )

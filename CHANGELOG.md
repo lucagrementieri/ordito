@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- On a mesh of tens of millions of faces, closest-point and signed-distance calls given a built `mesh` take 2 to
+  10 ms less from a few thousand points near the surface, and the ray functions take half the time from a ray to
+  four faces. Large calls of both need a third less transient device memory.
 - `linalg.multigrid_preconditioner` takes 0.5 to 0.9 times the time on a closed mesh's Laplacian, whose
   coarsest level is singular.
 - `linalg.eigsh` and `spectral.laplacian_eigenpairs` take about 0.4 times the time for 20 eigenpairs and 0.2 times
