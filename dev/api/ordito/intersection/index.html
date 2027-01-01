@@ -10073,7 +10073,7 @@ not all on one device.</p>
     <span class="c1"># Both faces of every crossing pair: one launch tests every live slot and one more re-walks</span>
     <span class="c1"># only the faces whose candidates the stride could not hold, so the masks are complete with no</span>
     <span class="c1"># host read.</span>
-    <span class="n">marks</span> <span class="o">=</span> <span class="p">[</span><span class="kc">False</span><span class="p">,</span> <span class="n">mask_query</span><span class="p">,</span> <span class="n">mask_target</span><span class="p">]</span>
+    <span class="n">marks</span> <span class="o">=</span> <span class="p">[</span><span class="kc">False</span><span class="p">,</span> <span class="kc">False</span><span class="p">,</span> <span class="n">mask_query</span><span class="p">,</span> <span class="n">mask_target</span><span class="p">]</span>
     <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
         <span class="n">kernel_intersections</span><span class="o">.</span><span class="n">mark_crossing_slot_masks</span><span class="p">,</span>
         <span class="n">dim</span><span class="o">=</span><span class="n">candidates</span><span class="o">.</span><span class="n">targets</span><span class="o">.</span><span class="n">size</span><span class="p">,</span>

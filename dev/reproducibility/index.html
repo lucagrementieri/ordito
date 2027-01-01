@@ -6632,8 +6632,10 @@ exactly this, in its <code>conftest.py</code>:</p>
   <a class="autorefs autorefs-internal" title="screened_poisson" href="../api/ordito/reconstruction/#ordito.reconstruction.screened_poisson"><code>screened_poisson</code></a>.</li>
 <li><strong>The order of some outputs</strong> that are filled through atomic slots: the rows of
   <a class="autorefs autorefs-internal" title="vertex_face_adjacency" href="../api/ordito/adjacency/#ordito.adjacency.vertex_face_adjacency"><code>vertex_face_adjacency</code></a> (ascending), the hits of
-  <a class="autorefs autorefs-internal" title="intersects_location" href="../api/ordito/ray/#ordito.ray.intersects_location"><code>intersects_location</code></a> (by ray) and the faces of the polyline
-  triangulations.</li>
+  <a class="autorefs autorefs-internal" title="intersects_location" href="../api/ordito/ray/#ordito.ray.intersects_location"><code>intersects_location</code></a> (by ray), the replacement faces of
+  <a class="autorefs autorefs-internal" title="remove_degree3_vertices" href="../api/ordito/repair/#ordito.repair.remove_degree3_vertices"><code>remove_degree3_vertices</code></a> (by removed vertex), those
+  <a class="autorefs autorefs-internal" title="straighten_boundary" href="../api/ordito/repair/#ordito.repair.straighten_boundary"><code>straighten_boundary</code></a> adds (by rim edge) and the faces of the
+  polyline triangulations.</li>
 <li><strong>Gradients</strong> taken with a <code>wp.Tape</code> through the differentiable Chamfer losses.</li>
 </ul>
 <p>The complete list, function by function, is in the <a class="autorefs autorefs-internal" title="ordito.config" href="../api/ordito/config/#ordito.config"><code>ordito.config</code></a> reference.</p>

@@ -8876,20 +8876,7 @@ is at most the points' own, and decided by the distance in every coordinate.</p>
 <span class="normal">766</span>
 <span class="normal">767</span>
 <span class="normal">768</span>
-<span class="normal">769</span>
-<span class="normal">770</span>
-<span class="normal">771</span>
-<span class="normal">772</span>
-<span class="normal">773</span>
-<span class="normal">774</span>
-<span class="normal">775</span>
-<span class="normal">776</span>
-<span class="normal">777</span>
-<span class="normal">778</span>
-<span class="normal">779</span>
-<span class="normal">780</span>
-<span class="normal">781</span>
-<span class="normal">782</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dbscan</span><span class="p">(</span>
+<span class="normal">769</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">dbscan</span><span class="p">(</span>
     <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="n">odt</span><span class="o">.</span><span class="n">Array2dFloat</span><span class="p">,</span>
     <span class="n">radius</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
     <span class="n">min_points</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
@@ -9041,22 +9028,9 @@ is at most the points' own, and decided by the distance in every coordinate.</p>
             <span class="p">)</span>
     <span class="c1"># The core points' radius graph hooked in the walk that finds it, as</span>
     <span class="c1"># ``points.cluster_outlier_mask`` does over every point.</span>
-    <span class="n">parents</span> <span class="o">=</span> <span class="n">arange</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">order</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-            <span class="n">kernel_clustering</span><span class="o">.</span><span class="n">BALL_GRAPH_HOOK_TOGETHER</span><span class="p">[</span><span class="n">rows</span><span class="o">.</span><span class="n">dtype</span><span class="p">],</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">_launch</span><span class="o">.</span><span class="n">whole_blocks</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">block</span><span class="p">),</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="o">*</span><span class="n">walk</span><span class="p">,</span> <span class="n">core</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">parents</span><span class="p">],</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-            <span class="n">block_dim</span><span class="o">=</span><span class="n">block</span><span class="p">,</span>
-        <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>
-            <span class="n">kernel_clustering</span><span class="o">.</span><span class="n">BALL_GRAPH_HOOK</span><span class="p">[</span><span class="n">rows</span><span class="o">.</span><span class="n">dtype</span><span class="p">],</span>
-            <span class="n">dim</span><span class="o">=</span><span class="n">n</span><span class="p">,</span>
-            <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="o">*</span><span class="n">walk</span><span class="p">,</span> <span class="n">core</span><span class="p">,</span> <span class="n">parents</span><span class="p">],</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">)</span>
+    <span class="n">parents</span> <span class="o">=</span> <span class="n">ball_graph_forest</span><span class="p">(</span>
+        <span class="n">rows</span><span class="p">,</span> <span class="n">positions</span><span class="p">,</span> <span class="n">accelerator</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">grid_radius</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">exact_rows</span><span class="p">,</span> <span class="n">core</span><span class="p">,</span> <span class="n">order</span>
+    <span class="p">)</span>
     <span class="n">roots</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
     <span class="n">ranks</span> <span class="o">=</span> <span class="n">_launch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
     <span class="n">_launch</span><span class="o">.</span><span class="n">launch</span><span class="p">(</span>

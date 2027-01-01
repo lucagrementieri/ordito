@@ -5654,10 +5654,32 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#ordito.cholesky.CHOLESKY_LEAF_ROWS_CPU" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        CHOLESKY_LEAF_ROWS_CPU
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#ordito.cholesky.CHOLESKY_TOP_ROWS" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         CHOLESKY_TOP_ROWS
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ordito.cholesky.CHOLESKY_TOP_ROWS_CPU" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        CHOLESKY_TOP_ROWS_CPU
       </span>
     </span>
   </a>
@@ -6637,10 +6659,32 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#ordito.cholesky.CHOLESKY_LEAF_ROWS_CPU" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        CHOLESKY_LEAF_ROWS_CPU
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#ordito.cholesky.CHOLESKY_TOP_ROWS" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         CHOLESKY_TOP_ROWS
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ordito.cholesky.CHOLESKY_TOP_ROWS_CPU" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        CHOLESKY_TOP_ROWS_CPU
       </span>
     </span>
   </a>
@@ -7043,6 +7087,35 @@ are reproducible on both devices.</p>
 
 
 
+<h2 id="ordito.cholesky.CHOLESKY_LEAF_ROWS_CPU" class="doc doc-heading">
+            <span class="doc doc-object-name doc-attribute-name">CHOLESKY_LEAF_ROWS_CPU</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-module-attribute"><code>module-attribute</code></small>
+  </span>
+
+</h2>
+<div class="doc-signature highlight"><pre><span></span><code><span class="n">CHOLESKY_LEAF_ROWS_CPU</span> <span class="o">=</span> <span class="mi">16</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+  
+          
+    <details class="doc doc-backlinks ordito-backlinks">
+      <summary>Referenced by 1 place</summary>
+        <p><span class="ordito-backlinks-section">API Reference</span>
+<span class="ordito-backlink"><a href="./#ordito.cholesky">cholesky</a> › <a href="./#ordito.cholesky.sparse_cholesky">sparse_cholesky</a></span></p>
+    </details>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
 <h2 id="ordito.cholesky.CHOLESKY_TOP_ROWS" class="doc doc-heading">
             <span class="doc doc-object-name doc-attribute-name">CHOLESKY_TOP_ROWS</span>
 
@@ -7053,6 +7126,35 @@ are reproducible on both devices.</p>
 
 </h2>
 <div class="doc-signature highlight"><pre><span></span><code><span class="n">CHOLESKY_TOP_ROWS</span> <span class="o">=</span> <span class="mi">512</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+  
+          
+    <details class="doc doc-backlinks ordito-backlinks">
+      <summary>Referenced by 1 place</summary>
+        <p><span class="ordito-backlinks-section">API Reference</span>
+<span class="ordito-backlink"><a href="./#ordito.cholesky">cholesky</a> › <a href="./#ordito.cholesky.sparse_cholesky">sparse_cholesky</a></span></p>
+    </details>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h2 id="ordito.cholesky.CHOLESKY_TOP_ROWS_CPU" class="doc doc-heading">
+            <span class="doc doc-object-name doc-attribute-name">CHOLESKY_TOP_ROWS_CPU</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-module-attribute"><code>module-attribute</code></small>
+  </span>
+
+</h2>
+<div class="doc-signature highlight"><pre><span></span><code><span class="n">CHOLESKY_TOP_ROWS_CPU</span> <span class="o">=</span> <span class="mi">64</span>
 </code></pre></div>
 
     <div class="doc doc-contents ">
@@ -7424,12 +7526,7 @@ one-shot solve then runs its rounds directly and records nothing).</p>
 
                   <details class="mkdocstrings-source">
                     <summary>Source code in <code>ordito/cholesky.py</code></summary>
-                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">168</span>
-<span class="normal">169</span>
-<span class="normal">170</span>
-<span class="normal">171</span>
-<span class="normal">172</span>
-<span class="normal">173</span>
+                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">173</span>
 <span class="normal">174</span>
 <span class="normal">175</span>
 <span class="normal">176</span>
@@ -7448,7 +7545,12 @@ one-shot solve then runs its rounds directly and records nothing).</p>
 <span class="normal">189</span>
 <span class="normal">190</span>
 <span class="normal">191</span>
-<span class="normal">192</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">plan</span><span class="p">:</span> <span class="n">_Plan</span><span class="p">,</span> <span class="n">matrix</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">negated</span><span class="p">:</span> <span class="nb">bool</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">192</span>
+<span class="normal">193</span>
+<span class="normal">194</span>
+<span class="normal">195</span>
+<span class="normal">196</span>
+<span class="normal">197</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">plan</span><span class="p">:</span> <span class="n">_Plan</span><span class="p">,</span> <span class="n">matrix</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">negated</span><span class="p">:</span> <span class="nb">bool</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Factor ``matrix`` (or its negation) over ``plan``'s structure."""</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">negated</span> <span class="o">=</span> <span class="n">negated</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">expandable</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">granularity</span> <span class="o">==</span> <span class="mi">2</span>
@@ -7775,12 +7877,7 @@ is not positive).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/cholesky.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">194</span>
-<span class="normal">195</span>
-<span class="normal">196</span>
-<span class="normal">197</span>
-<span class="normal">198</span>
-<span class="normal">199</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">199</span>
 <span class="normal">200</span>
 <span class="normal">201</span>
 <span class="normal">202</span>
@@ -7877,7 +7974,12 @@ is not positive).</p>
 <span class="normal">293</span>
 <span class="normal">294</span>
 <span class="normal">295</span>
-<span class="normal">296</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">refactor</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">matrix</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">retain</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">296</span>
+<span class="normal">297</span>
+<span class="normal">298</span>
+<span class="normal">299</span>
+<span class="normal">300</span>
+<span class="normal">301</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">refactor</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">matrix</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">retain</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Factor a new operator of the same sparsity pattern in place.</span>
 
@@ -8146,12 +8248,7 @@ pattern this factorization was built for.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/cholesky.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">298</span>
-<span class="normal">299</span>
-<span class="normal">300</span>
-<span class="normal">301</span>
-<span class="normal">302</span>
-<span class="normal">303</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">303</span>
 <span class="normal">304</span>
 <span class="normal">305</span>
 <span class="normal">306</span>
@@ -8195,7 +8292,12 @@ pattern this factorization was built for.</p>
 <span class="normal">344</span>
 <span class="normal">345</span>
 <span class="normal">346</span>
-<span class="normal">347</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">with_operator</span><span class="p">(</span>
+<span class="normal">347</span>
+<span class="normal">348</span>
+<span class="normal">349</span>
+<span class="normal">350</span>
+<span class="normal">351</span>
+<span class="normal">352</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">with_operator</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">matrix</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">negated</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SparseCholesky</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -8426,12 +8528,7 @@ the expanded pattern, or the factorization's peak device memory would exceed
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/cholesky.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">349</span>
-<span class="normal">350</span>
-<span class="normal">351</span>
-<span class="normal">352</span>
-<span class="normal">353</span>
-<span class="normal">354</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">354</span>
 <span class="normal">355</span>
 <span class="normal">356</span>
 <span class="normal">357</span>
@@ -8489,7 +8586,12 @@ the expanded pattern, or the factorization's peak device memory would exceed
 <span class="normal">409</span>
 <span class="normal">410</span>
 <span class="normal">411</span>
-<span class="normal">412</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">with_expanded_operator</span><span class="p">(</span>
+<span class="normal">412</span>
+<span class="normal">413</span>
+<span class="normal">414</span>
+<span class="normal">415</span>
+<span class="normal">416</span>
+<span class="normal">417</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">with_expanded_operator</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">matrix</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">negated</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SparseCholesky</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -8767,12 +8869,7 @@ zero's.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/cholesky.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">414</span>
-<span class="normal">415</span>
-<span class="normal">416</span>
-<span class="normal">417</span>
-<span class="normal">418</span>
-<span class="normal">419</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">419</span>
 <span class="normal">420</span>
 <span class="normal">421</span>
 <span class="normal">422</span>
@@ -8869,7 +8966,12 @@ zero's.</p>
 <span class="normal">513</span>
 <span class="normal">514</span>
 <span class="normal">515</span>
-<span class="normal">516</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">solve</span><span class="p">(</span>
+<span class="normal">516</span>
+<span class="normal">517</span>
+<span class="normal">518</span>
+<span class="normal">519</span>
+<span class="normal">520</span>
+<span class="normal">521</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">solve</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">rhs</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">ArrayNd</span><span class="p">,</span>
     <span class="n">solution</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">ArrayNd</span><span class="p">,</span>
@@ -9101,7 +9203,19 @@ analysis: the sign of the leading diagonal is tried first.</p>
 
   
       module-attribute
-  " href="./#ordito.cholesky.CHOLESKY_TOP_ROWS"><code>CHOLESKY_TOP_ROWS</code></a> rows, for a factorization whose
+  " href="./#ordito.cholesky.CHOLESKY_TOP_ROWS"><code>CHOLESKY_TOP_ROWS</code></a> rows (or the CPU's
+<a class="autorefs autorefs-internal" title="CHOLESKY_LEAF_ROWS_CPU
+
+
+  
+      module-attribute
+  " href="./#ordito.cholesky.CHOLESKY_LEAF_ROWS_CPU"><code>CHOLESKY_LEAF_ROWS_CPU</code></a> and
+<a class="autorefs autorefs-internal" title="CHOLESKY_TOP_ROWS_CPU
+
+
+  
+      module-attribute
+  " href="./#ordito.cholesky.CHOLESKY_TOP_ROWS_CPU"><code>CHOLESKY_TOP_ROWS_CPU</code></a>), for a factorization whose
 <a class="autorefs autorefs-internal" title="with_expanded_operator" href="./#ordito.cholesky.SparseCholesky.with_expanded_operator"><code>with_expanded_operator</code></a> will
 derive a 2 x 2 block expansion's analysis: doubled, its supernodes are then as fine as an
 ordering of the expansion's own rows.</p>
@@ -9237,12 +9351,7 @@ singular constant component is solved up to a constant:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/cholesky.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">519</span>
-<span class="normal">520</span>
-<span class="normal">521</span>
-<span class="normal">522</span>
-<span class="normal">523</span>
-<span class="normal">524</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">524</span>
 <span class="normal">525</span>
 <span class="normal">526</span>
 <span class="normal">527</span>
@@ -9338,7 +9447,14 @@ singular constant component is solved up to a constant:</p>
 <span class="normal">617</span>
 <span class="normal">618</span>
 <span class="normal">619</span>
-<span class="normal">620</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">sparse_cholesky</span><span class="p">(</span>
+<span class="normal">620</span>
+<span class="normal">621</span>
+<span class="normal">622</span>
+<span class="normal">623</span>
+<span class="normal">624</span>
+<span class="normal">625</span>
+<span class="normal">626</span>
+<span class="normal">627</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">sparse_cholesky</span><span class="p">(</span>
     <span class="n">matrix</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span>
     <span class="n">coordinates</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
@@ -9372,7 +9488,9 @@ singular constant component is solved up to a constant:</p>
 <span class="sd">    expandable</span>
 <span class="sd">        Order with leaves and merged tops of half</span>
 <span class="sd">        [`CHOLESKY_LEAF_ROWS`][ordito.cholesky.CHOLESKY_LEAF_ROWS] and</span>
-<span class="sd">        [`CHOLESKY_TOP_ROWS`][ordito.cholesky.CHOLESKY_TOP_ROWS] rows, for a factorization whose</span>
+<span class="sd">        [`CHOLESKY_TOP_ROWS`][ordito.cholesky.CHOLESKY_TOP_ROWS] rows (or the CPU's</span>
+<span class="sd">        [`CHOLESKY_LEAF_ROWS_CPU`][ordito.cholesky.CHOLESKY_LEAF_ROWS_CPU] and</span>
+<span class="sd">        [`CHOLESKY_TOP_ROWS_CPU`][ordito.cholesky.CHOLESKY_TOP_ROWS_CPU]), for a factorization whose</span>
 <span class="sd">        [`with_expanded_operator`][ordito.cholesky.SparseCholesky.with_expanded_operator] will</span>
 <span class="sd">        derive a 2 x 2 block expansion's analysis: doubled, its supernodes are then as fine as an</span>
 <span class="sd">        ordering of the expansion's own rows.</span>
@@ -9656,14 +9774,7 @@ peak device memory would exceed
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/cholesky.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">623</span>
-<span class="normal">624</span>
-<span class="normal">625</span>
-<span class="normal">626</span>
-<span class="normal">627</span>
-<span class="normal">628</span>
-<span class="normal">629</span>
-<span class="normal">630</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">630</span>
 <span class="normal">631</span>
 <span class="normal">632</span>
 <span class="normal">633</span>
@@ -9732,7 +9843,14 @@ peak device memory would exceed
 <span class="normal">696</span>
 <span class="normal">697</span>
 <span class="normal">698</span>
-<span class="normal">699</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">sparse_cholesky_expanded</span><span class="p">(</span>
+<span class="normal">699</span>
+<span class="normal">700</span>
+<span class="normal">701</span>
+<span class="normal">702</span>
+<span class="normal">703</span>
+<span class="normal">704</span>
+<span class="normal">705</span>
+<span class="normal">706</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">sparse_cholesky_expanded</span><span class="p">(</span>
     <span class="n">matrix</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span>
     <span class="n">expanded</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span>
     <span class="n">coordinates</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -9911,14 +10029,7 @@ counts that analysis once a factorization.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/cholesky.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">760</span>
-<span class="normal">761</span>
-<span class="normal">762</span>
-<span class="normal">763</span>
-<span class="normal">764</span>
-<span class="normal">765</span>
-<span class="normal">766</span>
-<span class="normal">767</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">767</span>
 <span class="normal">768</span>
 <span class="normal">769</span>
 <span class="normal">770</span>
@@ -9949,7 +10060,14 @@ counts that analysis once a factorization.</p>
 <span class="normal">795</span>
 <span class="normal">796</span>
 <span class="normal">797</span>
-<span class="normal">798</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">held_nbytes</span><span class="p">(</span><span class="n">factorizations</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">SparseCholesky</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+<span class="normal">798</span>
+<span class="normal">799</span>
+<span class="normal">800</span>
+<span class="normal">801</span>
+<span class="normal">802</span>
+<span class="normal">803</span>
+<span class="normal">804</span>
+<span class="normal">805</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">held_nbytes</span><span class="p">(</span><span class="n">factorizations</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">SparseCholesky</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Device memory several factorizations hold together, in bytes: a shared analysis counted once.</span>
 
@@ -10154,14 +10272,7 @@ rows.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/cholesky.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">801</span>
-<span class="normal">802</span>
-<span class="normal">803</span>
-<span class="normal">804</span>
-<span class="normal">805</span>
-<span class="normal">806</span>
-<span class="normal">807</span>
-<span class="normal">808</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">808</span>
 <span class="normal">809</span>
 <span class="normal">810</span>
 <span class="normal">811</span>
@@ -10204,7 +10315,14 @@ rows.</p>
 <span class="normal">848</span>
 <span class="normal">849</span>
 <span class="normal">850</span>
-<span class="normal">851</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">factorization_nbytes</span><span class="p">(</span>
+<span class="normal">851</span>
+<span class="normal">852</span>
+<span class="normal">853</span>
+<span class="normal">854</span>
+<span class="normal">855</span>
+<span class="normal">856</span>
+<span class="normal">857</span>
+<span class="normal">858</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">factorization_nbytes</span><span class="p">(</span>
     <span class="n">matrix</span><span class="p">:</span> <span class="n">odt</span><span class="o">.</span><span class="n">BsrMatrix</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">float64</span><span class="p">],</span> <span class="n">coordinates</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>

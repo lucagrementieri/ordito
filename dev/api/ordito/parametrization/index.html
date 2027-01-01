@@ -7036,8 +7036,8 @@ builds it ahead of the calls, when a call asks for one (<code>solver="direct"</c
 built one anyway: the iteration's result failed
 its verification (see <a class="autorefs autorefs-internal" title="min_quad_with_fixed" href="../linalg/#ordito.linalg.min_quad_with_fixed"><code>min_quad_with_fixed</code></a>), or the
 system is factored from the start -- at <code>k &gt;= 3</code>, for a <code>k == 2</code> <code>harmonic</code> / <code>tutte</code>
-system or an <code>lscm</code> one on a mesh of 4 000 vertices or more, and on the CPU device for a
-<code>k == 1</code> one on a mesh of 5 000 or more. A call fixing other
+system or an <code>lscm</code> one on a mesh of 2 000 vertices or more (256 on the CPU), and on the CPU
+for a <code>k == 1</code> one on a mesh of 700 or more. A call fixing other
 vertices than the kept factorization's solves as if none were kept, and replaces it with its
 own when it builds one. A system factored from the start that cannot be factored (over
 <a class="autorefs autorefs-internal" title="CHOLESKY_MEMORY_BUDGET
@@ -7144,14 +7144,14 @@ refers to its mesh weakly and is unusable once the mesh is gone.</p>
 
                   <details class="mkdocstrings-source">
                     <summary>Source code in <code>ordito/parametrization.py</code></summary>
-                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3422</span>
-<span class="normal">3423</span>
-<span class="normal">3424</span>
-<span class="normal">3425</span>
-<span class="normal">3426</span>
-<span class="normal">3427</span>
-<span class="normal">3428</span>
-<span class="normal">3429</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">mesh</span><span class="p">:</span> <span class="n">Trimesh</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+                    <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3443</span>
+<span class="normal">3444</span>
+<span class="normal">3445</span>
+<span class="normal">3446</span>
+<span class="normal">3447</span>
+<span class="normal">3448</span>
+<span class="normal">3449</span>
+<span class="normal">3450</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">mesh</span><span class="p">:</span> <span class="n">Trimesh</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Bind a solver to ``mesh``; nothing is assembled until a factorization is asked for."""</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">_mesh</span> <span class="o">=</span> <span class="n">weakref</span><span class="o">.</span><span class="n">ref</span><span class="p">(</span><span class="n">mesh</span><span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">_systems</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">],</span> <span class="n">twl</span><span class="o">.</span><span class="n">MinQuadWithFixedData</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
@@ -7231,12 +7231,12 @@ refers to its mesh weakly and is unusable once the mesh is gone.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3436</span>
-<span class="normal">3437</span>
-<span class="normal">3438</span>
-<span class="normal">3439</span>
-<span class="normal">3440</span>
-<span class="normal">3441</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">release</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3457</span>
+<span class="normal">3458</span>
+<span class="normal">3459</span>
+<span class="normal">3460</span>
+<span class="normal">3461</span>
+<span class="normal">3462</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">release</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Drop every kept factorization, and forget which systems could not be factored."""</span>
     <span class="k">for</span> <span class="n">system</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_systems</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
         <span class="n">system</span><span class="o">.</span><span class="n">release</span><span class="p">()</span>
@@ -7416,28 +7416,7 @@ if <code>fixed_indices</code> repeats a vertex or holds one outside <code>[0, n_
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3443</span>
-<span class="normal">3444</span>
-<span class="normal">3445</span>
-<span class="normal">3446</span>
-<span class="normal">3447</span>
-<span class="normal">3448</span>
-<span class="normal">3449</span>
-<span class="normal">3450</span>
-<span class="normal">3451</span>
-<span class="normal">3452</span>
-<span class="normal">3453</span>
-<span class="normal">3454</span>
-<span class="normal">3455</span>
-<span class="normal">3456</span>
-<span class="normal">3457</span>
-<span class="normal">3458</span>
-<span class="normal">3459</span>
-<span class="normal">3460</span>
-<span class="normal">3461</span>
-<span class="normal">3462</span>
-<span class="normal">3463</span>
-<span class="normal">3464</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3464</span>
 <span class="normal">3465</span>
 <span class="normal">3466</span>
 <span class="normal">3467</span>
@@ -7475,7 +7454,28 @@ if <code>fixed_indices</code> repeats a vertex or holds one outside <code>[0, n_
 <span class="normal">3499</span>
 <span class="normal">3500</span>
 <span class="normal">3501</span>
-<span class="normal">3502</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">factor</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">method</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">fixed_indices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">k</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="normal">3502</span>
+<span class="normal">3503</span>
+<span class="normal">3504</span>
+<span class="normal">3505</span>
+<span class="normal">3506</span>
+<span class="normal">3507</span>
+<span class="normal">3508</span>
+<span class="normal">3509</span>
+<span class="normal">3510</span>
+<span class="normal">3511</span>
+<span class="normal">3512</span>
+<span class="normal">3513</span>
+<span class="normal">3514</span>
+<span class="normal">3515</span>
+<span class="normal">3516</span>
+<span class="normal">3517</span>
+<span class="normal">3518</span>
+<span class="normal">3519</span>
+<span class="normal">3520</span>
+<span class="normal">3521</span>
+<span class="normal">3522</span>
+<span class="normal">3523</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">factor</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">method</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">fixed_indices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">k</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Factor ``method``'s system with ``fixed_indices`` fixed, for every later call fixing them.</span>
 
@@ -7658,9 +7658,9 @@ that solve builds is kept here, replacing the one <code>(method, k)</code> held.
             <td>
               <div class="doc-md-description">
                 <p><code>"auto"</code> iterates, verified, and factors only when the check fails -- or at once at
-<code>k &gt;= 3</code>, for <code>k == 2</code> and <code>"lscm"</code> on a mesh of 4 000 vertices or more, and on
-the CPU device for <code>k == 1</code> on one of 5 000 or more, unless that system was already
-refused; <code>"direct"</code> factors at once. A factorization
+<code>k &gt;= 3</code>, for <code>k == 2</code> and <code>"lscm"</code> on a mesh of 2 000 vertices or more (256 on
+the CPU), and on the CPU for <code>k == 1</code> on one of 700 or more, unless that system was
+already refused; <code>"direct"</code> factors at once. A factorization
 either builds is kept.</p>
               </div>
             </td>
@@ -7793,28 +7793,7 @@ free values are the interior <code>x</code> coordinates:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3504</span>
-<span class="normal">3505</span>
-<span class="normal">3506</span>
-<span class="normal">3507</span>
-<span class="normal">3508</span>
-<span class="normal">3509</span>
-<span class="normal">3510</span>
-<span class="normal">3511</span>
-<span class="normal">3512</span>
-<span class="normal">3513</span>
-<span class="normal">3514</span>
-<span class="normal">3515</span>
-<span class="normal">3516</span>
-<span class="normal">3517</span>
-<span class="normal">3518</span>
-<span class="normal">3519</span>
-<span class="normal">3520</span>
-<span class="normal">3521</span>
-<span class="normal">3522</span>
-<span class="normal">3523</span>
-<span class="normal">3524</span>
-<span class="normal">3525</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3525</span>
 <span class="normal">3526</span>
 <span class="normal">3527</span>
 <span class="normal">3528</span>
@@ -7873,7 +7852,28 @@ free values are the interior <code>x</code> coordinates:</p>
 <span class="normal">3581</span>
 <span class="normal">3582</span>
 <span class="normal">3583</span>
-<span class="normal">3584</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">solve</span><span class="p">(</span>
+<span class="normal">3584</span>
+<span class="normal">3585</span>
+<span class="normal">3586</span>
+<span class="normal">3587</span>
+<span class="normal">3588</span>
+<span class="normal">3589</span>
+<span class="normal">3590</span>
+<span class="normal">3591</span>
+<span class="normal">3592</span>
+<span class="normal">3593</span>
+<span class="normal">3594</span>
+<span class="normal">3595</span>
+<span class="normal">3596</span>
+<span class="normal">3597</span>
+<span class="normal">3598</span>
+<span class="normal">3599</span>
+<span class="normal">3600</span>
+<span class="normal">3601</span>
+<span class="normal">3602</span>
+<span class="normal">3603</span>
+<span class="normal">3604</span>
+<span class="normal">3605</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">solve</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">method</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">fixed_mask</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">],</span>
@@ -7902,9 +7902,9 @@ free values are the interior <code>x</code> coordinates:</p>
 <span class="sd">        The harmonic power (``1`` for ``"lscm"``).</span>
 <span class="sd">    solver</span>
 <span class="sd">        ``"auto"`` iterates, verified, and factors only when the check fails -- or at once at</span>
-<span class="sd">        ``k &gt;= 3``, for ``k == 2`` and ``"lscm"`` on a mesh of 4 000 vertices or more, and on</span>
-<span class="sd">        the CPU device for ``k == 1`` on one of 5 000 or more, unless that system was already</span>
-<span class="sd">        refused; ``"direct"`` factors at once. A factorization</span>
+<span class="sd">        ``k &gt;= 3``, for ``k == 2`` and ``"lscm"`` on a mesh of 2 000 vertices or more (256 on</span>
+<span class="sd">        the CPU), and on the CPU for ``k == 1`` on one of 700 or more, unless that system was</span>
+<span class="sd">        already refused; ``"direct"`` factors at once. A factorization</span>
 <span class="sd">        either builds is kept.</span>
 
 <span class="sd">    Returns</span>
@@ -8130,14 +8130,7 @@ and vice versa.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">133</span>
-<span class="normal">134</span>
-<span class="normal">135</span>
-<span class="normal">136</span>
-<span class="normal">137</span>
-<span class="normal">138</span>
-<span class="normal">139</span>
-<span class="normal">140</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">140</span>
 <span class="normal">141</span>
 <span class="normal">142</span>
 <span class="normal">143</span>
@@ -8204,7 +8197,14 @@ and vice versa.</p>
 <span class="normal">204</span>
 <span class="normal">205</span>
 <span class="normal">206</span>
-<span class="normal">207</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">face_flipped_mask</span><span class="p">(</span><span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">],</span> <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">]:</span>
+<span class="normal">207</span>
+<span class="normal">208</span>
+<span class="normal">209</span>
+<span class="normal">210</span>
+<span class="normal">211</span>
+<span class="normal">212</span>
+<span class="normal">213</span>
+<span class="normal">214</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">face_flipped_mask</span><span class="p">(</span><span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">],</span> <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Per-face flag: whether a triangle is inverted (negative 2D signed area) in the parametrization.</span>
 
@@ -8429,14 +8429,7 @@ triangle is flipped.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">210</span>
-<span class="normal">211</span>
-<span class="normal">212</span>
-<span class="normal">213</span>
-<span class="normal">214</span>
-<span class="normal">215</span>
-<span class="normal">216</span>
-<span class="normal">217</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">217</span>
 <span class="normal">218</span>
 <span class="normal">219</span>
 <span class="normal">220</span>
@@ -8490,7 +8483,14 @@ triangle is flipped.</p>
 <span class="normal">268</span>
 <span class="normal">269</span>
 <span class="normal">270</span>
-<span class="normal">271</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">face_flipped_indices</span><span class="p">(</span>
+<span class="normal">271</span>
+<span class="normal">272</span>
+<span class="normal">273</span>
+<span class="normal">274</span>
+<span class="normal">275</span>
+<span class="normal">276</span>
+<span class="normal">277</span>
+<span class="normal">278</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">face_flipped_indices</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">],</span> <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -8715,14 +8715,7 @@ disk parametrization.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">274</span>
-<span class="normal">275</span>
-<span class="normal">276</span>
-<span class="normal">277</span>
-<span class="normal">278</span>
-<span class="normal">279</span>
-<span class="normal">280</span>
-<span class="normal">281</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">281</span>
 <span class="normal">282</span>
 <span class="normal">283</span>
 <span class="normal">284</span>
@@ -8803,7 +8796,14 @@ disk parametrization.</p>
 <span class="normal">359</span>
 <span class="normal">360</span>
 <span class="normal">361</span>
-<span class="normal">362</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">map_vertices_to_circle</span><span class="p">(</span>
+<span class="normal">362</span>
+<span class="normal">363</span>
+<span class="normal">364</span>
+<span class="normal">365</span>
+<span class="normal">366</span>
+<span class="normal">367</span>
+<span class="normal">368</span>
+<span class="normal">369</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">map_vertices_to_circle</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span> <span class="n">boundary</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -9075,8 +9075,9 @@ float64 (built native, never recast) so the ill-conditioned <code>k &gt; 1</code
             <td>
               <div class="doc-md-description">
                 <p><code>"auto"</code> (default) factors the system at once at <code>k &gt;= 3</code>, where the iteration does not
-converge, at <code>k == 2</code> on a mesh of 4 000 vertices or more, and on the CPU device at
-<code>k == 1</code> on one of 5 000 or more, where a factorization costs less than the iteration;
+converge, at <code>k == 2</code> on a mesh of 2 000 vertices or more (256 on the CPU device), and on
+the CPU at <code>k == 1</code> on one of 700 or more, where a factorization costs less than the
+iteration;
 otherwise it solves by conjugate gradient, verified, and factors the system only when the
 iteration's result fails the check. <code>"direct"</code> factors it at once (a sparse Cholesky);
 given a <code>Trimesh</code>, the factorization is kept on it, so every later call fixing the same
@@ -9219,8 +9220,9 @@ condition number to it. <code>k == 1</code> runs conjugate gradient under the Ja
 (<a class="autorefs autorefs-internal" title="chebyshev_preconditioner" href="../linalg/#ordito.linalg.chebyshev_preconditioner"><code>chebyshev_preconditioner</code></a>), <code>k == 2</code> under the
 square of that Laplacian's polynomial
 (<a class="autorefs autorefs-internal" title="squared_laplacian_preconditioner" href="../linalg/#ordito.linalg.squared_laplacian_preconditioner"><code>squared_laplacian_preconditioner</code></a>) -- on a
-mesh of fewer than 4 000 vertices; from 4 000 the <code>k == 2</code> system is factored at once, as
-<code>k &gt;= 3</code> is below, its iteration growing faster with the mesh than the factorization. Both
+mesh of fewer than 2 000 vertices (256 on the CPU); from there the <code>k == 2</code> system is factored
+at once, as <code>k &gt;= 3</code> is below, its iteration growing faster with the mesh than the
+factorization. Both
 results are verified -- converged within
 <a class="autorefs autorefs-internal" title="CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS
 
@@ -9296,14 +9298,7 @@ linearly, so it reproduces the grid:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">388</span>
-<span class="normal">389</span>
-<span class="normal">390</span>
-<span class="normal">391</span>
-<span class="normal">392</span>
-<span class="normal">393</span>
-<span class="normal">394</span>
-<span class="normal">395</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">395</span>
 <span class="normal">396</span>
 <span class="normal">397</span>
 <span class="normal">398</span>
@@ -9464,7 +9459,16 @@ linearly, so it reproduces the grid:</p>
 <span class="normal">553</span>
 <span class="normal">554</span>
 <span class="normal">555</span>
-<span class="normal">556</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">harmonic</span><span class="p">(</span>
+<span class="normal">556</span>
+<span class="normal">557</span>
+<span class="normal">558</span>
+<span class="normal">559</span>
+<span class="normal">560</span>
+<span class="normal">561</span>
+<span class="normal">562</span>
+<span class="normal">563</span>
+<span class="normal">564</span>
+<span class="normal">565</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">harmonic</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">Trimesh</span> <span class="o">|</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">boundary_indices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span> <span class="o">|</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -9504,8 +9508,9 @@ linearly, so it reproduces the grid:</p>
 <span class="sd">        float64 (built native, never recast) so the ill-conditioned ``k &gt; 1`` solve is accurate.</span>
 <span class="sd">    solver</span>
 <span class="sd">        ``"auto"`` (default) factors the system at once at ``k &gt;= 3``, where the iteration does not</span>
-<span class="sd">        converge, at ``k == 2`` on a mesh of 4 000 vertices or more, and on the CPU device at</span>
-<span class="sd">        ``k == 1`` on one of 5 000 or more, where a factorization costs less than the iteration;</span>
+<span class="sd">        converge, at ``k == 2`` on a mesh of 2 000 vertices or more (256 on the CPU device), and on</span>
+<span class="sd">        the CPU at ``k == 1`` on one of 700 or more, where a factorization costs less than the</span>
+<span class="sd">        iteration;</span>
 <span class="sd">        otherwise it solves by conjugate gradient, verified, and factors the system only when the</span>
 <span class="sd">        iteration's result fails the check. ``"direct"`` factors it at once (a sparse Cholesky);</span>
 <span class="sd">        given a `Trimesh`, the factorization is kept on it, so every later call fixing the same</span>
@@ -9563,8 +9568,9 @@ linearly, so it reproduces the grid:</p>
 <span class="sd">    ([`chebyshev_preconditioner`][ordito.linalg.chebyshev_preconditioner]), ``k == 2`` under the</span>
 <span class="sd">    square of that Laplacian's polynomial</span>
 <span class="sd">    ([`squared_laplacian_preconditioner`][ordito.linalg.squared_laplacian_preconditioner]) -- on a</span>
-<span class="sd">    mesh of fewer than 4 000 vertices; from 4 000 the ``k == 2`` system is factored at once, as</span>
-<span class="sd">    ``k &gt;= 3`` is below, its iteration growing faster with the mesh than the factorization. Both</span>
+<span class="sd">    mesh of fewer than 2 000 vertices (256 on the CPU); from there the ``k == 2`` system is factored</span>
+<span class="sd">    at once, as ``k &gt;= 3`` is below, its iteration growing faster with the mesh than the</span>
+<span class="sd">    factorization. Both</span>
 <span class="sd">    results are verified -- converged within</span>
 <span class="sd">    [`CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS`][ordito.linalg.CG_FACTOR_AFTER_POLYNOMIAL_ROUNDS] rounds,</span>
 <span class="sd">    with a componentwise</span>
@@ -9920,16 +9926,7 @@ device.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">580</span>
-<span class="normal">581</span>
-<span class="normal">582</span>
-<span class="normal">583</span>
-<span class="normal">584</span>
-<span class="normal">585</span>
-<span class="normal">586</span>
-<span class="normal">587</span>
-<span class="normal">588</span>
-<span class="normal">589</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">589</span>
 <span class="normal">590</span>
 <span class="normal">591</span>
 <span class="normal">592</span>
@@ -10013,7 +10010,16 @@ device.</p>
 <span class="normal">670</span>
 <span class="normal">671</span>
 <span class="normal">672</span>
-<span class="normal">673</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">tutte</span><span class="p">(</span>
+<span class="normal">673</span>
+<span class="normal">674</span>
+<span class="normal">675</span>
+<span class="normal">676</span>
+<span class="normal">677</span>
+<span class="normal">678</span>
+<span class="normal">679</span>
+<span class="normal">680</span>
+<span class="normal">681</span>
+<span class="normal">682</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">tutte</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">Trimesh</span> <span class="o">|</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">boundary_indices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span> <span class="o">|</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -10293,12 +10299,12 @@ iteration, and solving past that iteration's own error changes nothing.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p><code>"auto"</code> (default) solves each global step by conjugate gradient, and factors the
-operator for the remaining steps once the second solve shows they are long. <code>"direct"</code>
-factors it before the first step (a sparse Cholesky), so every step is a factored solve:
-the faster choice when each solve takes tens of conjugate-gradient rounds -- a Tutte start
-on a scanned mesh, for one -- which <code>"auto"</code> sees only after two of them have run. An
-operator that cannot be factored iterates under either.</p>
+                <p><code>"direct"</code> factors the operator before the first step (a sparse Cholesky), so every step
+is a factored solve. <code>"auto"</code> (default) does so on the CPU. On CUDA it starts by
+conjugate gradient, and factors the operator as soon as the first solve, or the second,
+shows the solves are long -- few pins, a graded mesh, a Tutte start on a scan; steps that
+settle in a few rounds, as from a harmonic start with the whole boundary pinned, stay
+iterated. An operator that cannot be factored iterates under either.</p>
               </div>
             </td>
             <td>
@@ -10408,11 +10414,10 @@ weighted edge covariance -- and the right-hand side is gathered per vertex, the 
 libigl's rotated rest edges. The local step shares its code with
 <a class="autorefs autorefs-internal" title="low_distortion_parametrization" href="./#ordito.parametrization.low_distortion_parametrization"><code>low_distortion_parametrization</code></a>.
 Everything between iterations is <code>float64</code>.</p>
-<p>The global step's operator is the same at every iteration. Under <code>solver="auto"</code>, when the
-second iteration's solve shows the solves are long -- a graded mesh, or a long schedule on a
-large one -- the remaining iterations solve by a
-<a class="autorefs autorefs-internal" title="sparse_cholesky" href="../cholesky/#ordito.cholesky.sparse_cholesky"><code>sparse_cholesky</code></a> factorization of it; under
-<code>solver="direct"</code> every iteration does. The factored solves are refined to <code>tolerance</code>, so
+<p>The global step's operator is the same at every iteration, so one
+<a class="autorefs autorefs-internal" title="sparse_cholesky" href="../cholesky/#ordito.cholesky.sparse_cholesky"><code>sparse_cholesky</code></a> factorization of it serves them all: from
+the first under <code>solver="direct"</code>, and under <code>"auto"</code> from where that parameter says. The
+factored solves are refined to <code>tolerance</code>, so
 both choices agree to it, and the factorization is held until the call returns: device memory
 of the order of the operator's fill-in, within
 <a class="autorefs autorefs-internal" title="CHOLESKY_MEMORY_BUDGET
@@ -10459,16 +10464,7 @@ exactly:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">726</span>
-<span class="normal">727</span>
-<span class="normal">728</span>
-<span class="normal">729</span>
-<span class="normal">730</span>
-<span class="normal">731</span>
-<span class="normal">732</span>
-<span class="normal">733</span>
-<span class="normal">734</span>
-<span class="normal">735</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">735</span>
 <span class="normal">736</span>
 <span class="normal">737</span>
 <span class="normal">738</span>
@@ -10645,7 +10641,16 @@ exactly:</p>
 <span class="normal">909</span>
 <span class="normal">910</span>
 <span class="normal">911</span>
-<span class="normal">912</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">arap</span><span class="p">(</span>
+<span class="normal">912</span>
+<span class="normal">913</span>
+<span class="normal">914</span>
+<span class="normal">915</span>
+<span class="normal">916</span>
+<span class="normal">917</span>
+<span class="normal">918</span>
+<span class="normal">919</span>
+<span class="normal">920</span>
+<span class="normal">921</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">arap</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">fixed_indices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
@@ -10700,12 +10705,12 @@ exactly:</p>
 <span class="sd">        ``1e-8`` of the single-solve maps: each solve is an inner step of a truncated outer</span>
 <span class="sd">        iteration, and solving past that iteration's own error changes nothing.</span>
 <span class="sd">    solver</span>
-<span class="sd">        ``"auto"`` (default) solves each global step by conjugate gradient, and factors the</span>
-<span class="sd">        operator for the remaining steps once the second solve shows they are long. ``"direct"``</span>
-<span class="sd">        factors it before the first step (a sparse Cholesky), so every step is a factored solve:</span>
-<span class="sd">        the faster choice when each solve takes tens of conjugate-gradient rounds -- a Tutte start</span>
-<span class="sd">        on a scanned mesh, for one -- which ``"auto"`` sees only after two of them have run. An</span>
-<span class="sd">        operator that cannot be factored iterates under either.</span>
+<span class="sd">        ``"direct"`` factors the operator before the first step (a sparse Cholesky), so every step</span>
+<span class="sd">        is a factored solve. ``"auto"`` (default) does so on the CPU. On CUDA it starts by</span>
+<span class="sd">        conjugate gradient, and factors the operator as soon as the first solve, or the second,</span>
+<span class="sd">        shows the solves are long -- few pins, a graded mesh, a Tutte start on a scan; steps that</span>
+<span class="sd">        settle in a few rounds, as from a harmonic start with the whole boundary pinned, stay</span>
+<span class="sd">        iterated. An operator that cannot be factored iterates under either.</span>
 <span class="sd">    pattern</span>
 <span class="sd">        A ``"cotmatrix"`` [`mesh_operator_pattern`][ordito.laplacian.mesh_operator_pattern] of</span>
 <span class="sd">        ``faces`` ([`Trimesh.mesh_operator_pattern`][ordito.mesh.Trimesh.mesh_operator_pattern]),</span>
@@ -10748,11 +10753,10 @@ exactly:</p>
 <span class="sd">    [`low_distortion_parametrization`][ordito.parametrization.low_distortion_parametrization].</span>
 <span class="sd">    Everything between iterations is ``float64``.</span>
 
-<span class="sd">    The global step's operator is the same at every iteration. Under ``solver="auto"``, when the</span>
-<span class="sd">    second iteration's solve shows the solves are long -- a graded mesh, or a long schedule on a</span>
-<span class="sd">    large one -- the remaining iterations solve by a</span>
-<span class="sd">    [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] factorization of it; under</span>
-<span class="sd">    ``solver="direct"`` every iteration does. The factored solves are refined to ``tolerance``, so</span>
+<span class="sd">    The global step's operator is the same at every iteration, so one</span>
+<span class="sd">    [`sparse_cholesky`][ordito.cholesky.sparse_cholesky] factorization of it serves them all: from</span>
+<span class="sd">    the first under ``solver="direct"``, and under ``"auto"`` from where that parameter says. The</span>
+<span class="sd">    factored solves are refined to ``tolerance``, so</span>
 <span class="sd">    both choices agree to it, and the factorization is held until the call returns: device memory</span>
 <span class="sd">    of the order of the operator's fill-in, within</span>
 <span class="sd">    [`CHOLESKY_MEMORY_BUDGET`][ordito.cholesky.CHOLESKY_MEMORY_BUDGET]. An operator that cannot be</span>
@@ -10812,12 +10816,13 @@ exactly:</p>
     <span class="k">if</span> <span class="n">system</span><span class="o">.</span><span class="n">n_interior</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
         <span class="c1"># Every vertex pinned: the prescribed positions are the whole answer.</span>
         <span class="k">return</span> <span class="n">_pinned_uv</span><span class="p">(</span><span class="n">system</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-    <span class="c1"># ``"direct"`` factors before the first step; ``"auto"`` iterates, and factors only once the</span>
-    <span class="c1"># solves are found long. A ``"direct"`` operator that cannot be factored iterates without</span>
-    <span class="c1"># trying again.</span>
+    <span class="c1"># ``"direct"`` factors before the first step, as ``"auto"`` does on the CPU; on CUDA that one</span>
+    <span class="c1"># iterates, and factors once the solves are found long. An operator that cannot be factored</span>
+    <span class="c1"># iterates without trying again.</span>
+    <span class="n">at_once</span> <span class="o">=</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"direct"</span> <span class="ow">or</span> <span class="n">wp</span><span class="o">.</span><span class="n">get_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">is_cpu</span>
     <span class="n">held</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">_arap_factorization</span><span class="p">(</span><span class="n">system</span><span class="o">.</span><span class="n">q_uu</span><span class="p">,</span> <span class="n">vertices</span><span class="p">,</span> <span class="n">system</span><span class="o">.</span><span class="n">fixed_mask</span><span class="p">,</span> <span class="n">system</span><span class="o">.</span><span class="n">interior_map</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"direct"</span>
+        <span class="k">if</span> <span class="n">at_once</span>
         <span class="k">else</span> <span class="kc">None</span>
     <span class="p">)</span>
     <span class="n">sol</span> <span class="o">=</span> <span class="n">_pinned_arap_loop</span><span class="p">(</span>
@@ -10828,7 +10833,7 @@ exactly:</p>
         <span class="n">held</span><span class="p">,</span>
         <span class="n">iterations</span><span class="o">=</span><span class="n">max_iterations</span><span class="p">,</span>
         <span class="n">tolerance</span><span class="o">=</span><span class="n">tolerance</span><span class="p">,</span>
-        <span class="n">gated</span><span class="o">=</span><span class="n">solver</span> <span class="o">==</span> <span class="s2">"auto"</span><span class="p">,</span>
+        <span class="n">gated</span><span class="o">=</span><span class="ow">not</span> <span class="n">at_once</span><span class="p">,</span>
         <span class="n">settled</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="k">return</span> <span class="n">_pinned_uv</span><span class="p">(</span><span class="n">system</span><span class="p">,</span> <span class="n">sol</span><span class="p">)</span>
@@ -11105,28 +11110,7 @@ fold-free:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1168</span>
-<span class="normal">1169</span>
-<span class="normal">1170</span>
-<span class="normal">1171</span>
-<span class="normal">1172</span>
-<span class="normal">1173</span>
-<span class="normal">1174</span>
-<span class="normal">1175</span>
-<span class="normal">1176</span>
-<span class="normal">1177</span>
-<span class="normal">1178</span>
-<span class="normal">1179</span>
-<span class="normal">1180</span>
-<span class="normal">1181</span>
-<span class="normal">1182</span>
-<span class="normal">1183</span>
-<span class="normal">1184</span>
-<span class="normal">1185</span>
-<span class="normal">1186</span>
-<span class="normal">1187</span>
-<span class="normal">1188</span>
-<span class="normal">1189</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1189</span>
 <span class="normal">1190</span>
 <span class="normal">1191</span>
 <span class="normal">1192</span>
@@ -11240,7 +11224,28 @@ fold-free:</p>
 <span class="normal">1300</span>
 <span class="normal">1301</span>
 <span class="normal">1302</span>
-<span class="normal">1303</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">slim</span><span class="p">(</span>
+<span class="normal">1303</span>
+<span class="normal">1304</span>
+<span class="normal">1305</span>
+<span class="normal">1306</span>
+<span class="normal">1307</span>
+<span class="normal">1308</span>
+<span class="normal">1309</span>
+<span class="normal">1310</span>
+<span class="normal">1311</span>
+<span class="normal">1312</span>
+<span class="normal">1313</span>
+<span class="normal">1314</span>
+<span class="normal">1315</span>
+<span class="normal">1316</span>
+<span class="normal">1317</span>
+<span class="normal">1318</span>
+<span class="normal">1319</span>
+<span class="normal">1320</span>
+<span class="normal">1321</span>
+<span class="normal">1322</span>
+<span class="normal">1323</span>
+<span class="normal">1324</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">slim</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">uv_init</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">],</span>
@@ -11700,28 +11705,7 @@ its last bits can move between calls on the CUDA device.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1491</span>
-<span class="normal">1492</span>
-<span class="normal">1493</span>
-<span class="normal">1494</span>
-<span class="normal">1495</span>
-<span class="normal">1496</span>
-<span class="normal">1497</span>
-<span class="normal">1498</span>
-<span class="normal">1499</span>
-<span class="normal">1500</span>
-<span class="normal">1501</span>
-<span class="normal">1502</span>
-<span class="normal">1503</span>
-<span class="normal">1504</span>
-<span class="normal">1505</span>
-<span class="normal">1506</span>
-<span class="normal">1507</span>
-<span class="normal">1508</span>
-<span class="normal">1509</span>
-<span class="normal">1510</span>
-<span class="normal">1511</span>
-<span class="normal">1512</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1512</span>
 <span class="normal">1513</span>
 <span class="normal">1514</span>
 <span class="normal">1515</span>
@@ -11851,7 +11835,28 @@ its last bits can move between calls on the CUDA device.</p>
 <span class="normal">1639</span>
 <span class="normal">1640</span>
 <span class="normal">1641</span>
-<span class="normal">1642</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">low_distortion_parametrization</span><span class="p">(</span>
+<span class="normal">1642</span>
+<span class="normal">1643</span>
+<span class="normal">1644</span>
+<span class="normal">1645</span>
+<span class="normal">1646</span>
+<span class="normal">1647</span>
+<span class="normal">1648</span>
+<span class="normal">1649</span>
+<span class="normal">1650</span>
+<span class="normal">1651</span>
+<span class="normal">1652</span>
+<span class="normal">1653</span>
+<span class="normal">1654</span>
+<span class="normal">1655</span>
+<span class="normal">1656</span>
+<span class="normal">1657</span>
+<span class="normal">1658</span>
+<span class="normal">1659</span>
+<span class="normal">1660</span>
+<span class="normal">1661</span>
+<span class="normal">1662</span>
+<span class="normal">1663</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">low_distortion_parametrization</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -12360,28 +12365,7 @@ its last bits can move between calls on the CUDA device.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1701</span>
-<span class="normal">1702</span>
-<span class="normal">1703</span>
-<span class="normal">1704</span>
-<span class="normal">1705</span>
-<span class="normal">1706</span>
-<span class="normal">1707</span>
-<span class="normal">1708</span>
-<span class="normal">1709</span>
-<span class="normal">1710</span>
-<span class="normal">1711</span>
-<span class="normal">1712</span>
-<span class="normal">1713</span>
-<span class="normal">1714</span>
-<span class="normal">1715</span>
-<span class="normal">1716</span>
-<span class="normal">1717</span>
-<span class="normal">1718</span>
-<span class="normal">1719</span>
-<span class="normal">1720</span>
-<span class="normal">1721</span>
-<span class="normal">1722</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1722</span>
 <span class="normal">1723</span>
 <span class="normal">1724</span>
 <span class="normal">1725</span>
@@ -12575,7 +12559,28 @@ its last bits can move between calls on the CUDA device.</p>
 <span class="normal">1913</span>
 <span class="normal">1914</span>
 <span class="normal">1915</span>
-<span class="normal">1916</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">arap_parametrization</span><span class="p">(</span>
+<span class="normal">1916</span>
+<span class="normal">1917</span>
+<span class="normal">1918</span>
+<span class="normal">1919</span>
+<span class="normal">1920</span>
+<span class="normal">1921</span>
+<span class="normal">1922</span>
+<span class="normal">1923</span>
+<span class="normal">1924</span>
+<span class="normal">1925</span>
+<span class="normal">1926</span>
+<span class="normal">1927</span>
+<span class="normal">1928</span>
+<span class="normal">1929</span>
+<span class="normal">1930</span>
+<span class="normal">1931</span>
+<span class="normal">1932</span>
+<span class="normal">1933</span>
+<span class="normal">1934</span>
+<span class="normal">1935</span>
+<span class="normal">1936</span>
+<span class="normal">1937</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">arap_parametrization</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -13029,28 +13034,7 @@ otherwise their last bits can move between calls on the CUDA device.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2003</span>
-<span class="normal">2004</span>
-<span class="normal">2005</span>
-<span class="normal">2006</span>
-<span class="normal">2007</span>
-<span class="normal">2008</span>
-<span class="normal">2009</span>
-<span class="normal">2010</span>
-<span class="normal">2011</span>
-<span class="normal">2012</span>
-<span class="normal">2013</span>
-<span class="normal">2014</span>
-<span class="normal">2015</span>
-<span class="normal">2016</span>
-<span class="normal">2017</span>
-<span class="normal">2018</span>
-<span class="normal">2019</span>
-<span class="normal">2020</span>
-<span class="normal">2021</span>
-<span class="normal">2022</span>
-<span class="normal">2023</span>
-<span class="normal">2024</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2024</span>
 <span class="normal">2025</span>
 <span class="normal">2026</span>
 <span class="normal">2027</span>
@@ -13166,7 +13150,28 @@ otherwise their last bits can move between calls on the CUDA device.</p>
 <span class="normal">2137</span>
 <span class="normal">2138</span>
 <span class="normal">2139</span>
-<span class="normal">2140</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">arap_parametrization_components</span><span class="p">(</span>
+<span class="normal">2140</span>
+<span class="normal">2141</span>
+<span class="normal">2142</span>
+<span class="normal">2143</span>
+<span class="normal">2144</span>
+<span class="normal">2145</span>
+<span class="normal">2146</span>
+<span class="normal">2147</span>
+<span class="normal">2148</span>
+<span class="normal">2149</span>
+<span class="normal">2150</span>
+<span class="normal">2151</span>
+<span class="normal">2152</span>
+<span class="normal">2153</span>
+<span class="normal">2154</span>
+<span class="normal">2155</span>
+<span class="normal">2156</span>
+<span class="normal">2157</span>
+<span class="normal">2158</span>
+<span class="normal">2159</span>
+<span class="normal">2160</span>
+<span class="normal">2161</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">arap_parametrization_components</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -13576,28 +13581,7 @@ otherwise its last bits can move between calls on the CUDA device.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2296</span>
-<span class="normal">2297</span>
-<span class="normal">2298</span>
-<span class="normal">2299</span>
-<span class="normal">2300</span>
-<span class="normal">2301</span>
-<span class="normal">2302</span>
-<span class="normal">2303</span>
-<span class="normal">2304</span>
-<span class="normal">2305</span>
-<span class="normal">2306</span>
-<span class="normal">2307</span>
-<span class="normal">2308</span>
-<span class="normal">2309</span>
-<span class="normal">2310</span>
-<span class="normal">2311</span>
-<span class="normal">2312</span>
-<span class="normal">2313</span>
-<span class="normal">2314</span>
-<span class="normal">2315</span>
-<span class="normal">2316</span>
-<span class="normal">2317</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2317</span>
 <span class="normal">2318</span>
 <span class="normal">2319</span>
 <span class="normal">2320</span>
@@ -13718,7 +13702,28 @@ otherwise its last bits can move between calls on the CUDA device.</p>
 <span class="normal">2435</span>
 <span class="normal">2436</span>
 <span class="normal">2437</span>
-<span class="normal">2438</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">slim_parametrization</span><span class="p">(</span>
+<span class="normal">2438</span>
+<span class="normal">2439</span>
+<span class="normal">2440</span>
+<span class="normal">2441</span>
+<span class="normal">2442</span>
+<span class="normal">2443</span>
+<span class="normal">2444</span>
+<span class="normal">2445</span>
+<span class="normal">2446</span>
+<span class="normal">2447</span>
+<span class="normal">2448</span>
+<span class="normal">2449</span>
+<span class="normal">2450</span>
+<span class="normal">2451</span>
+<span class="normal">2452</span>
+<span class="normal">2453</span>
+<span class="normal">2454</span>
+<span class="normal">2455</span>
+<span class="normal">2456</span>
+<span class="normal">2457</span>
+<span class="normal">2458</span>
+<span class="normal">2459</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">slim_parametrization</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
@@ -13918,11 +13923,11 @@ over the stacked <code>[u; v]</code> vector of <code>2 * n_vertices</code> unkno
 pin the whole boundary and solve two independent columns), LSCM couples <code>u</code> and <code>v</code> through
 the boundary vector-area term, so it needs only a few pins — typically <strong>two</strong> — to fix the
 remaining similarity-transform (rotation + scale + translation) degree of freedom.</p>
-<p>On a mesh of fewer than 4 000 vertices the interior system is solved with conjugate gradient,
-verified as <a class="autorefs autorefs-internal" title="min_quad_with_fixed" href="../linalg/#ordito.linalg.min_quad_with_fixed"><code>min_quad_with_fixed</code></a> verifies it, with a
-sparse Cholesky factorization taking over a solve that does not converge within its budget;
-from 4 000 vertices it is factored at once, since with only a few pins its iteration grows
-faster with the mesh than the factorization does. Closed meshes are
+<p>On a mesh of fewer than 2 000 vertices (256 on the CPU) the interior system is solved with
+conjugate gradient, verified as <a class="autorefs autorefs-internal" title="min_quad_with_fixed" href="../linalg/#ordito.linalg.min_quad_with_fixed"><code>min_quad_with_fixed</code></a>
+verifies it, with a sparse Cholesky factorization taking over a solve that does not converge
+within its budget; from there it is factored at once, since with only a few pins its iteration
+grows faster with the mesh than the factorization does. Closed meshes are
 valid input: the boundary vector-area matrix is then zero and the Hessian reduces to
 <code>-repdiag(L, 2)</code>. Given a <code>Trimesh</code>,
 a factorization is kept on it; one prepared with
@@ -14035,11 +14040,11 @@ similarity-transform null space.</p>
             <td>
               <div class="doc-md-description">
                 <p><code>"auto"</code> (default) solves by conjugate gradient, verified, and factors the system only
-when the iteration's result fails the check -- or at once on a mesh of 4 000 vertices or
-more, where a factorization costs less than the iteration. <code>"direct"</code> factors it at once
-(a sparse Cholesky); given a <code>Trimesh</code>, the factorization is kept on it, so every later
-call fixing the same vertices -- whatever their values -- is a factored solve with no
-iteration. Pays from about the second such call on a smaller mesh.</p>
+when the iteration's result fails the check -- or at once on a mesh of 2 000 vertices or
+more (256 on the CPU), where a factorization costs less than the iteration. <code>"direct"</code>
+factors it at once (a sparse Cholesky); given a <code>Trimesh</code>, the factorization is kept on it,
+so every later call fixing the same vertices -- whatever their values -- is a factored solve
+with no iteration. Pays from about the second such call on a smaller mesh.</p>
               </div>
             </td>
             <td>
@@ -14182,28 +14187,7 @@ LSCM recovers it:</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/parametrization.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3198</span>
-<span class="normal">3199</span>
-<span class="normal">3200</span>
-<span class="normal">3201</span>
-<span class="normal">3202</span>
-<span class="normal">3203</span>
-<span class="normal">3204</span>
-<span class="normal">3205</span>
-<span class="normal">3206</span>
-<span class="normal">3207</span>
-<span class="normal">3208</span>
-<span class="normal">3209</span>
-<span class="normal">3210</span>
-<span class="normal">3211</span>
-<span class="normal">3212</span>
-<span class="normal">3213</span>
-<span class="normal">3214</span>
-<span class="normal">3215</span>
-<span class="normal">3216</span>
-<span class="normal">3217</span>
-<span class="normal">3218</span>
-<span class="normal">3219</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">3219</span>
 <span class="normal">3220</span>
 <span class="normal">3221</span>
 <span class="normal">3222</span>
@@ -14337,7 +14321,28 @@ LSCM recovers it:</p>
 <span class="normal">3350</span>
 <span class="normal">3351</span>
 <span class="normal">3352</span>
-<span class="normal">3353</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">lscm</span><span class="p">(</span>
+<span class="normal">3353</span>
+<span class="normal">3354</span>
+<span class="normal">3355</span>
+<span class="normal">3356</span>
+<span class="normal">3357</span>
+<span class="normal">3358</span>
+<span class="normal">3359</span>
+<span class="normal">3360</span>
+<span class="normal">3361</span>
+<span class="normal">3362</span>
+<span class="normal">3363</span>
+<span class="normal">3364</span>
+<span class="normal">3365</span>
+<span class="normal">3366</span>
+<span class="normal">3367</span>
+<span class="normal">3368</span>
+<span class="normal">3369</span>
+<span class="normal">3370</span>
+<span class="normal">3371</span>
+<span class="normal">3372</span>
+<span class="normal">3373</span>
+<span class="normal">3374</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">lscm</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">Trimesh</span> <span class="o">|</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">pinned_indices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">]</span> <span class="o">|</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec2</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -14358,11 +14363,11 @@ LSCM recovers it:</p>
 <span class="sd">    the boundary vector-area term, so it needs only a few pins — typically **two** — to fix the</span>
 <span class="sd">    remaining similarity-transform (rotation + scale + translation) degree of freedom.</span>
 
-<span class="sd">    On a mesh of fewer than 4 000 vertices the interior system is solved with conjugate gradient,</span>
-<span class="sd">    verified as [`min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed] verifies it, with a</span>
-<span class="sd">    sparse Cholesky factorization taking over a solve that does not converge within its budget;</span>
-<span class="sd">    from 4 000 vertices it is factored at once, since with only a few pins its iteration grows</span>
-<span class="sd">    faster with the mesh than the factorization does. Closed meshes are</span>
+<span class="sd">    On a mesh of fewer than 2 000 vertices (256 on the CPU) the interior system is solved with</span>
+<span class="sd">    conjugate gradient, verified as [`min_quad_with_fixed`][ordito.linalg.min_quad_with_fixed]</span>
+<span class="sd">    verifies it, with a sparse Cholesky factorization taking over a solve that does not converge</span>
+<span class="sd">    within its budget; from there it is factored at once, since with only a few pins its iteration</span>
+<span class="sd">    grows faster with the mesh than the factorization does. Closed meshes are</span>
 <span class="sd">    valid input: the boundary vector-area matrix is then zero and the Hessian reduces to</span>
 <span class="sd">    ``-repdiag(L, 2)``. Given a `Trimesh`,</span>
 <span class="sd">    a factorization is kept on it; one prepared with</span>
@@ -14387,11 +14392,11 @@ LSCM recovers it:</p>
 <span class="sd">        ``bc``).</span>
 <span class="sd">    solver</span>
 <span class="sd">        ``"auto"`` (default) solves by conjugate gradient, verified, and factors the system only</span>
-<span class="sd">        when the iteration's result fails the check -- or at once on a mesh of 4 000 vertices or</span>
-<span class="sd">        more, where a factorization costs less than the iteration. ``"direct"`` factors it at once</span>
-<span class="sd">        (a sparse Cholesky); given a `Trimesh`, the factorization is kept on it, so every later</span>
-<span class="sd">        call fixing the same vertices -- whatever their values -- is a factored solve with no</span>
-<span class="sd">        iteration. Pays from about the second such call on a smaller mesh.</span>
+<span class="sd">        when the iteration's result fails the check -- or at once on a mesh of 2 000 vertices or</span>
+<span class="sd">        more (256 on the CPU), where a factorization costs less than the iteration. ``"direct"``</span>
+<span class="sd">        factors it at once (a sparse Cholesky); given a `Trimesh`, the factorization is kept on it,</span>
+<span class="sd">        so every later call fixing the same vertices -- whatever their values -- is a factored solve</span>
+<span class="sd">        with no iteration. Pays from about the second such call on a smaller mesh.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
