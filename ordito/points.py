@@ -111,6 +111,9 @@ from ordito.kernels.algorithms import convex_hull as kernel_hull
 # not exposed.
 SUPPORT_TIE_SLACK = wp.float32(1e-6)
 
+# ``_coarse_hull_pass``'s mask, the indices it keeps and the points at them.
+_CoarseHullPass = tuple[wp.array[wp.bool], wp.array[wp.int32], wp.array[wp.vec3]]
+
 # Point count from which the support sweeps after ``hull_support_extremes`` walk only the slices
 # whose extremes reach a threshold (``_support_extremes``), instead of testing every point. Below
 # it the slice tables and the per-thread walk cost more than the one-thread-per-point grid:
@@ -3578,9 +3581,11 @@ def convex_subset_mask(
     if n_points == 0:
         return _launch.empty(0, dtype=wp.bool, device=device)
 
-    out_mask = _launch.zeros(n_points, dtype=wp.bool, device=device)
-    _mark_hull_support(points, n_directions, tolerance, kernel_points.mark_hull_support, out_mask)
-    return out_mask
+    coarse = _outer_points(points, n_directions, tolerance)
+    searched = points if coarse is None else coarse[2]
+    out_mask = _launch.zeros(searched.size, dtype=wp.bool, device=device)
+    _mark_hull_support(searched, n_directions, tolerance, kernel_points.mark_hull_support, out_mask)
+    return out_mask if coarse is None else _clear_rejected(coarse, out_mask)
 
 
 def convex_subset(
@@ -3641,9 +3646,36 @@ def convex_subset(
         return _launch.empty(0, dtype=wp.vec3, device=device)
     # ``convex_subset_mask`` as ``int32`` flags, scanned in place; the compaction then writes the
     # selected points themselves, so neither a mask nor an index array is built.
-    flags = _launch.zeros(n_points, dtype=wp.int32, device=device)
+    coarse = _outer_points(points, n_directions, tolerance)
+    if coarse is not None:
+        points = coarse[2]
+    flags = _launch.zeros(points.size, dtype=wp.int32, device=device)
     _mark_hull_support(points, n_directions, tolerance, kernel_points.flag_hull_support, flags)
     return od.array.compress_in_place(flags, points)
+
+
+def _outer_points(
+    points: wp.array[wp.vec3], n_directions: int, tolerance: float
+) -> _CoarseHullPass | None:
+    """Return the points that ``n_directions`` can mark, or ``None`` where the sweep is cheap."""
+    if (
+        n_directions < _SUBSET_COARSE_DIRECTIONS
+        or points.size * n_directions < _SUBSET_COARSE_FROM
+        or not wp.get_device(points.device).is_cuda
+    ):
+        return None
+    # A point dropped here lies deeper inside the hull than the margin, in every direction, and a
+    # marked one within ``tolerance`` of the cloud's extent, under three shell radii.
+    return _coarse_hull_pass(points, max(1e-5, 4.0 * tolerance))
+
+
+# Directions, and points times directions, from which ``convex_subset_mask`` sweeps on CUDA only
+# what the coarsest tetrahedra of ``convex_superset_mask`` leave. New/old at 32 / 128 / 256
+# directions: lucy (14 M points) 1.8x / 0.65x / 0.37x, a 2 M cube 1.8x / 1.2x / 0.98x, dragon
+# 1.3-1.9x. Declined on the CPU: 0.5-0.8x at 256 directions on scans and a cube, but 1.3-5x at 32
+# and on a sphere.
+_SUBSET_COARSE_DIRECTIONS = 96
+_SUBSET_COARSE_FROM = 1 << 30
 
 
 def _mark_hull_support(
@@ -3788,19 +3820,10 @@ def convex_superset_mask(
     if subdivisions <= 0 or n_points << (2 * subdivisions) < cascade_from:
         return _superset_pass(points, subdivisions, margin)
     # Two filters are as conservative as one: each drops only points it certifies interior.
-    mask = _superset_pass(points, 0, margin)
-    # Readback (inside): the count of the survivors sizes the second pass.
-    kept = od.array.flatnonzero(mask)
-    if kept.size > 3 * n_points // 4:
+    coarse = _coarse_hull_pass(points, margin)
+    if coarse is None:
         return _superset_pass(points, subdivisions, margin)
-    survivors = cast("wp.array[wp.vec3]", od.array.gather(points, kept))
-    _launch.launch(
-        kernel_points.clear_rejected,
-        dim=kept.size,
-        inputs=[kept, _superset_pass(survivors, subdivisions, margin), mask],
-        device=device,
-    )
-    return mask
+    return _clear_rejected(coarse, _superset_pass(coarse[2], subdivisions, margin))
 
 
 # Work (the points times ``4 ** subdivisions``, the tetrahedra up to a constant) from which
@@ -3812,6 +3835,30 @@ def convex_superset_mask(
 # 0.52x and a sphere 1.26x / 1.09x / 1.02x.
 _SUPERSET_CASCADE_FROM_CUDA = 1 << 24
 _SUPERSET_CASCADE_FROM_CPU = 1 << 18
+
+
+def _coarse_hull_pass(points: wp.array[wp.vec3], margin: float) -> _CoarseHullPass | None:
+    """
+    ``(mask, kept, survivors)`` of the icosahedron's 20 tetrahedra over ``points``.
+
+    ``kept`` lists the points ``mask`` holds and ``survivors`` are their positions. ``None`` where
+    most of the cloud stays, so that a second pass over the survivors would save little.
+    """
+    mask = _superset_pass(points, 0, margin)
+    # Readback (inside): the count of the survivors sizes the pass that follows.
+    kept = od.array.flatnonzero(mask)
+    if kept.size > 3 * points.size // 4:
+        return None
+    return mask, kept, cast("wp.array[wp.vec3]", od.array.gather(points, kept))
+
+
+def _clear_rejected(coarse: _CoarseHullPass, keep: wp.array[wp.bool]) -> wp.array[wp.bool]:
+    """``coarse``'s mask, in place, without the survivors ``keep`` does not hold."""
+    mask, kept, _survivors = coarse
+    _launch.launch(
+        kernel_points.clear_rejected, dim=kept.size, inputs=[kept, keep, mask], device=mask.device
+    )
+    return mask
 
 
 def _superset_pass(

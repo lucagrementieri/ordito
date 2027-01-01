@@ -3186,6 +3186,28 @@ def test_convex_subset_points(device: str, n_points: int) -> None:
     assert od.convex_subset(warp_empty(0, wp.vec3, device)).shape == (0,)
 
 
+@pytest.mark.parametrize("tolerance", [1e-6, 1e-3])
+@pytest.mark.parametrize("kind", ["gaussian", "ball", "cube", "lattice", "sphere"])
+def test_convex_subset_mask_is_the_same_off_the_coarse_pass(
+    device: str, kind: str, tolerance: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ordito against ordito: dropping interior points first marks the same ones, ties included."""
+    if kind == "lattice":
+        points_np = np.round(_cloud("cube", 6_000, seed=5) * 8.0) / 8.0
+    elif kind == "sphere":
+        points_np = _cloud("ball", 6_000, seed=5)
+        points_np /= np.linalg.norm(points_np, axis=1, keepdims=True)
+    else:
+        points_np = _cloud(kind, 6_000, seed=5)
+    points_wp = points_to_warp(points_np, device)
+    plain_np = od.convex_subset_mask(points_wp, tolerance=tolerance).numpy()
+    plain_points_np = od.convex_subset(points_wp, tolerance=tolerance).numpy()
+    monkeypatch.setattr(od, "_SUBSET_COARSE_FROM", 1)
+    assert 4 <= plain_np.sum() < points_wp.size
+    assert np.array_equal(od.convex_subset_mask(points_wp, tolerance=tolerance).numpy(), plain_np)
+    assert np.array_equal(od.convex_subset(points_wp, tolerance=tolerance).numpy(), plain_points_np)
+
+
 @pytest.mark.parametrize("kind", ["gaussian", "ball", "cube"])
 def test_convex_masks_slice_filter_matches_exhaustive(
     device: str, monkeypatch: pytest.MonkeyPatch, kind: str

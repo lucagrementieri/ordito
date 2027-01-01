@@ -36,6 +36,8 @@ from the one matching its tag — so prose sections do not belong between them.
 - `points.convex_superset_mask` runs its coarsest set of tetrahedra over a large cloud first and the
   requested one over what is left: 0.15 to 0.7 times the time on 14 million points, from smaller clouds
   on the CPU. It may keep fewer points than before, never one vertex of the hull fewer.
+- `points.convex_subset_mask` and `convex_subset` drop the points deep inside a very large cloud before
+  they sweep their directions on CUDA: 0.4 to 0.65 times the time on 14 million points, the same answer.
 - `bounds.oriented_bounding_box` takes 0.55 times the time on 14 million points, and 0.1 to 0.3 times on
   the CPU, where the filter now runs from 4 096 points. The box is the same.
 - `validation.is_winding_consistent`, `is_orientable`, `face_flip_mask`, `repair.make_winding_consistent`
