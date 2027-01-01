@@ -7652,28 +7652,29 @@ def _multigrid_dense_inverse(
 # ``1e12``, the cut ``pinv(rcond=1e-12)`` would make: below it the pseudo-inverse truncates nothing
 # and the two agree to rounding.
 _DENSE_INVERSE_MAX_CONDITION = 1e9
+# What a matrix may leave of a unit vector, over its own norm, for the vector to be a null vector: a
+# value the pseudo-inverse's ``rcond=1e-12`` would truncate, with room to spare.
+_NULL_VECTOR_RESIDUAL = 1e-13
 
 
 def _symmetric_inverse(block: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     """
     Inverse of a symmetric matrix, or its pseudo-inverse when it is numerically singular.
 
-    The coarsest levels this factors are non-singular in practice, where a direct inverse
-    (``_schur_inverse``) is the same answer as ``pinv(hermitian=True)`` (an eigendecomposition) to
-    rounding at a fraction of its cost; a singular or ill-conditioned level -- a semi-definite
-    operator whose constants survived coarsening -- falls back to the pseudo-inverse. Both run with
-    the calling thread's BLAS limited to one thread: at these sizes a threaded factorization is
-    slower, and its worker threads keep spinning afterwards, slowing the launches that follow.
+    Of a non-singular level a direct inverse (``_schur_inverse``) is the same answer as
+    ``pinv(hermitian=True)`` (an eigendecomposition) to rounding at a fraction of its cost. So is
+    one with the null space filled in and taken out again, where that is one vector a connected
+    part, as on every level of a closed mesh's Laplacian (``_inverse_beside_null_vectors``). Any
+    other singular or ill-conditioned level takes the pseudo-inverse. All run with the calling
+    thread's BLAS limited to one thread: at these sizes a threaded factorization is slower, and its
+    worker threads keep spinning afterwards, slowing the launches that follow.
     """
     with _single_threaded_blas():
         try:
             inverse = _schur_inverse(block)
+            if not _well_conditioned(block, inverse):
+                inverse = _inverse_beside_null_vectors(block, inverse)
         except np.linalg.LinAlgError:
-            inverse = None
-        if inverse is not None and not (
-            np.linalg.norm(block, np.inf) * np.linalg.norm(inverse, np.inf)
-            <= _DENSE_INVERSE_MAX_CONDITION
-        ):
             inverse = None
         if inverse is None:
             # ``hermitian=True`` factors through ``eigh`` rather than a general SVD, which the
@@ -7684,6 +7685,48 @@ def _symmetric_inverse(block: npt.NDArray[np.float64]) -> npt.NDArray[np.float64
     # Neither factorization returns an exactly symmetric matrix, and the V-cycle must stay a
     # symmetric preconditioner.
     return 0.5 * (inverse + inverse.T)
+
+
+def _well_conditioned(block: npt.NDArray[np.float64], inverse: npt.NDArray[np.float64]) -> bool:
+    """Whether a matrix is far enough from singular for its computed inverse to be trusted."""
+    size = np.linalg.norm(block, np.inf) * np.linalg.norm(inverse, np.inf)
+    return bool(size <= _DENSE_INVERSE_MAX_CONDITION)
+
+
+def _inverse_beside_null_vectors(
+    block: npt.NDArray[np.float64], inverse: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64] | None:
+    """
+    Return the pseudo-inverse of a matrix singular along one vector a connected part, or ``None``.
+
+    ``inverse`` is the direct inverse its conditioning made worthless: along a null vector it is
+    larger than along the rest by the inverse of the rounding, so a product with it is that vector.
+    With ``V`` those, orthonormal as no two share a part, ``A^+ = (A + s V V^T)^-1 - V V^T / s``.
+    """
+    n = block.shape[0]
+    linked = block != 0.0
+    pending = np.ones(n, dtype=bool)
+    columns: list[npt.NDArray[np.float64]] = []
+    while pending.any():
+        part = np.zeros(n, dtype=bool)
+        front = part.copy()
+        front[np.argmax(pending)] = True
+        while front.any():
+            part |= front
+            front = linked[front].any(axis=0) & ~part
+        pending &= ~part
+        vector = np.where(part, inverse @ part, 0.0)
+        vector /= np.linalg.norm(vector)
+        if np.linalg.norm(block @ vector) <= _NULL_VECTOR_RESIDUAL * np.linalg.norm(block, np.inf):
+            columns.append(vector)
+    if not columns:
+        return None
+    filling = np.stack(columns)
+    filling = filling.T @ filling
+    scale = float(np.mean(np.diag(block)))
+    filled = block + scale * filling
+    inverse = _schur_inverse(filled)
+    return inverse - filling / scale if _well_conditioned(filled, inverse) else None
 
 
 # Order at or below which ``_schur_inverse`` inverts a block with LAPACK rather than splitting it.

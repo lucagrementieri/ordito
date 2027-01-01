@@ -4014,6 +4014,57 @@ def test_symmetric_inverse_runs_without_an_openblas_thread_setter(
     assert np.allclose(inverse_np, np.linalg.inv(block_np), rtol=1e-9, atol=1e-9)
 
 
+@pytest.mark.parametrize(
+    ("sizes", "shared", "by_eigenvectors"),
+    [
+        pytest.param((90,), False, 0, id="one-part"),
+        pytest.param((70, 12, 30), False, 0, id="three-parts"),
+        pytest.param((60,), True, 1, id="two-null-vectors-in-a-part"),
+    ],
+)
+def test_symmetric_inverse_of_a_singular_level_matches_pinv(
+    monkeypatch: pytest.MonkeyPatch, sizes: tuple[int, ...], shared: bool, by_eigenvectors: int
+) -> None:
+    """
+    Class A against ``numpy.linalg.pinv`` of a scaled graph Laplacian, singular once a part.
+
+    Scaled on both sides, so that its null vectors are not constant, as a smoothed hierarchy's
+    coarse ones are not. They are filled in for the direct inverse, and the eigendecomposition is
+    run only where a part holds two of them.
+    """
+    rng = np.random.default_rng(3)
+    n = sum(sizes)
+    block_np = np.zeros((n, n))
+    start = 0
+    for size in sizes:
+        weights_np = np.triu(rng.uniform(0.1, 1.0, (size, size)) * (rng.random((size, size)) < 0.3))
+        weights_np += weights_np.T + np.eye(size, k=1) + np.eye(size, k=-1)
+        np.fill_diagonal(weights_np, 0.0)
+        part = slice(start, start + size)
+        block_np[part, part] = np.diag(weights_np.sum(axis=1)) - weights_np
+        start += size
+    scale_np = rng.uniform(0.5, 2.0, n)
+    block_np *= np.outer(scale_np, scale_np)
+    if shared:
+        direction_np = rng.normal(size=n)
+        image_np = block_np @ direction_np
+        block_np -= np.outer(image_np, image_np) / (direction_np @ image_np)
+        block_np = 0.5 * (block_np + block_np.T)
+    expected_np = np.linalg.pinv(block_np, rcond=1e-12, hermitian=True)
+    calls: list[int] = []
+    pinv = np.linalg.pinv
+
+    def counted(*args: Any, **kwargs: Any) -> np.ndarray:
+        calls.append(1)
+        return pinv(*args, **kwargs)
+
+    monkeypatch.setattr(np.linalg, "pinv", counted)
+    inverse_np = od.linalg._symmetric_inverse(block_np)
+    assert len(calls) == by_eigenvectors
+    size = np.abs(expected_np).max()
+    assert np.allclose(inverse_np / size, expected_np / size, rtol=0.0, atol=1e-10)
+
+
 def _mesh_pencil(
     mesh_wp: wp.Mesh,
 ) -> tuple[odt.BsrMatrix[wp.float64], wp.array[wp.float64], sp.csr_matrix, np.ndarray]:
