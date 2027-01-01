@@ -537,7 +537,7 @@ def test_point_tree_answers_as_warps_walk(
         queries_wp = points_to_warp(queries_np[chosen], device)
         answers: list[list[np.ndarray]] = []
         for used in trees:
-            monkeypatch.setattr(od.proximity, "point_tree", lambda *_, used=used: used)
+            monkeypatch.setattr(_common, "point_tree", lambda *_, used=used: used)
             found = od.proximity.closest_point_on_mesh(
                 vertices_wp,
                 faces_wp,
@@ -722,7 +722,6 @@ def test_searches_over_the_point_tree_match_warps_walk(
     assert built
     if wp.get_device(device).is_cuda and measure not in (
         "normals",
-        "pseudonormal",
         "lattice",
         "thickness",
         "icp_point_to_plane",
@@ -738,6 +737,68 @@ def test_searches_over_the_point_tree_match_warps_walk(
         for plain_np, packed_np in zip(plain, answer, strict=True):
             assert np.ptp(plain_np[np.isfinite(plain_np)]) > 1e-3  # non-vacuity: the answer varies
             assert np.allclose(plain_np, packed_np, rtol=1e-6, atol=1e-6, equal_nan=True)
+
+
+# Kernel scope is untyped to basedpyright.
+@wp.kernel(enable_backward=False, module="unique")  # pyright: ignore[reportUntypedFunctionDecorator]
+def _feature_pseudonormals(
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], out_normals: wp.array[wp.vec3]
+) -> None:
+    # Of every face's three corners and then its three edges.
+    slot = wp.int32(wp.tid())  # pyright: ignore[reportArgumentType]
+    f = slot // 6  # pyright: ignore[reportOperatorIssue]
+    k = slot % 6
+    weights = wp.vec3(0.0, 0.0, 0.0)
+    weights[k % 3] = wp.float32(1.0)
+    if k >= 3:
+        weights = wp.vec3(0.5, 0.5, 0.5) - 0.5 * weights
+    normal = kernel_proximity.closest_feature_pseudonormal(mesh_id, tree, f, weights)
+    out_normals[slot] = normal  # pyright: ignore[reportIndexIssue]
+
+
+@pytest.mark.parametrize("case", ["hub", "sphere_irregular", "unwelded"])
+def test_pseudonormals_gathered_from_the_point_tree_match_the_box_query(
+    request: pytest.FixtureRequest, device: str, case: str
+) -> None:
+    """
+    Ordito against ordito: a packed tree finds the faces about a feature a box query of Warp's does.
+
+    At every corner and edge of a fan of 90 faces, more about its hub than one call of the walk
+    lists, whose normals point every way, so that a face missed turns their sum; of a closed mesh;
+    and of its copy in which no two faces share a vertex.
+    """
+    if case == "hub":
+        rng = np.random.default_rng(47)
+        turn_np = np.arange(90) * (2.0 * np.pi / 90)
+        rim_np = np.stack([np.cos(turn_np), np.sin(turn_np), 1.5 * rng.random(90) - 0.5], axis=1)
+        spoke_np = np.arange(90)
+        vertices_np = np.vstack([np.zeros((1, 3)), rim_np])
+        faces_np = np.stack([np.zeros(90, int), 1 + spoke_np, 1 + (spoke_np + 1) % 90], axis=1)
+    else:
+        mesh_tm, _mesh_wp = request.getfixturevalue("sphere_irregular")
+        vertices_np, faces_np = mesh_tm.vertices, mesh_tm.faces
+        if case == "unwelded":
+            vertices_np = vertices_np[faces_np].reshape(-1, 3)
+            faces_np = np.arange(len(vertices_np)).reshape(-1, 3)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    mesh_wp = wp.Mesh(points=vertices_wp, indices=faces_wp)
+    trees = [None, _common.pack_tree(mesh_wp, padded=False)]
+    if wp.get_device(device).is_cuda:
+        trees.append(_common.linear_tree(vertices_wp, faces_wp))
+    normals: list[np.ndarray] = []
+    for tree in trees:
+        normals_wp = wp.empty(6 * len(faces_np), dtype=wp.vec3, device=device)
+        wp.launch(
+            _feature_pseudonormals,
+            dim=normals_wp.size,
+            inputs=[mesh_wp.id, tree],
+            outputs=[normals_wp],
+            device=device,
+        )
+        normals.append(normals_wp.numpy())
+    assert np.ptp(np.linalg.norm(normals[0], axis=1)) > 0.1  # non-vacuity: the sums vary
+    for gathered_np in normals[1:]:
+        assert np.allclose(gathered_np, normals[0], rtol=0.0, atol=2e-5)
 
 
 def test_exact_offsets_past_a_full_list_match_the_walk(

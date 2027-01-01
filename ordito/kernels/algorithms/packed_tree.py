@@ -1019,6 +1019,74 @@ def packed_tree_closest_alone(
 ) -> wp.vec4: ...
 
 
+# The faces with a corner at ``point_a`` and one at ``point_b``, exactly, one point for a vertex:
+# those about an edge or a vertex, found by position, so across an unwelded seam too. As the rows
+# of ``tree`` their corners start at, past the first ``skipped`` of them, and their count last: a
+# full ``FEATURE_FACES`` says there may be more. Only a box that holds both points is opened.
+FEATURE_FACES = 15
+vec_feature_faces = wp.types.vector(length=FEATURE_FACES + 1, dtype=wp.int32)
+
+
+@wp.func_native(
+    _TREE_NODES
+    + """
+const wp::vec3 lower = wp::min(point_a, point_b), upper = wp::max(point_a, point_b);
+const auto holds = [&](float x0, float x1, float y0, float y1, float z0, float z1) {
+    return x0 <= lower[0] && upper[0] <= x1 && y0 <= lower[1] && upper[1] <= y1 && z0 <= lower[2]
+        && upper[2] <= z1;
+};
+constexpr int ROOM = FEATURE_FACES;
+wp::vec_t<ROOM + 1, int> found;
+int count = 0, met = 0, held = 0;
+int stack[TREE_DEPTH];
+int node = reference(load(tree.data).x);
+while (node != DONE) {
+    while (node >= 0) {
+        const wp::vec4* at = tree.data + 4 * node;
+        const auto a = load(at), b = load(at + 1), z = load(at + 2), child = load(at + 3);
+        const bool into_a = holds(a.x, a.y, a.z, a.w, z.x, z.y);
+        const bool into_b = holds(b.x, b.y, b.z, b.w, z.z, z.w);
+        if (into_a && into_b)
+            stack[held++] = reference(child.y);
+        node = into_a ? reference(child.x) : into_b ? reference(child.y) : DONE;
+    }
+    if (node != DONE) {
+        for (int at = ~node;; at += 3) {
+            bool has_a = false, has_b = false, last = false;
+            for (int c = 0; c < 3; ++c) {
+                const auto q = load(tree.data + at + c);
+                has_a |= q.x == point_a[0] && q.y == point_a[1] && q.z == point_a[2];
+                has_b |= q.x == point_b[0] && q.y == point_b[1] && q.z == point_b[2];
+                if (c == 1)
+                    last = reference(q.w) != 0;
+            }
+            if (has_a && has_b && met++ >= skipped) {
+                found[count++] = at;
+                if (count == ROOM) {
+                    found[ROOM] = count;
+                    return found;
+                }
+            }
+            if (last)
+                break;
+        }
+    }
+    node = held > 0 ? stack[--held] : DONE;
+}
+found[ROOM] = count;
+return found;
+""".replace("FEATURE_FACES", str(FEATURE_FACES))
+)
+def packed_tree_feature_faces(
+    tree: wp.array[wp.vec4], point_a: wp.vec3, point_b: wp.vec3, skipped: wp.int32
+) -> vec_feature_faces: ...
+
+
+@wp.func
+def packed_tree_corner(tree: wp.array[wp.vec4], row: wp.int32) -> wp.vec3:
+    return wp.vec3(tree[row][0], tree[row][1], tree[row][2])
+
+
 # The faces that may be nearest to ``p`` within ``max_dist`` by a distance the caller measures more
 # exactly: every face whose ``float32`` lower bound is within ``slack`` of the least ``float32``
 # distance found. As ``(face, ..., -1, ..., count, distance)``, the count ``-1`` where more than

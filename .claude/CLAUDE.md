@@ -1045,6 +1045,8 @@ the helper or site named before building anything similar.
   sort and one bottom-up pass that writes the packed rows itself (`_common.linear_tree`; `lucy` 31 -> 7
   ms, `dragon` 0.81 -> 0.34; whole calls 0.22-0.95x). A kernel takes the tree with a null mesh id, so it
   must not touch Warp's mesh; one whose answer depends on the face named among ties keeps `wp.Mesh`.
+  A box query about the answer runs on the tree too: a pseudonormal's faces about a feature
+  (`packed_tree.packed_tree_feature_faces`, signed distances 0.25-0.9x).
   Past `3 << 18` items the leaves are listed first and the climb starts from them, the same tree in
   two thirds of the memory for faces and under half for points (`_common._tree_leaves`, `lucy`
   0.77-0.96x); fixed runs of sorted items as leaves lost 1.4-3.4x.

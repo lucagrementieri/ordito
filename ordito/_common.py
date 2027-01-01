@@ -2190,13 +2190,21 @@ def closest_face_seeds(
 # far queries, as above, 0.81, 0.96, 1.52, 3.1x, 0.80, 1.07, 1.56, 2.3x, 0.64, 0.63, 0.94, 1.8x and
 # 0.84, 0.77, 0.78, 0.75x.
 #
-# A pseudonormal costs little beside the search but needs a ``wp.Mesh`` where the runs are not
-# taken, so it keeps the gate the plain search had over one (2026-12-28): near queries at 10 000 and
-# 100 000 0.66, 1.5x on 5 k faces, 0.79, 1.5x on 82 k, 0.25, 0.53x on ``dragon``.
+# A pseudonormal adds its feature's faces, gathered in either tree: near and far queries as above at
+# 1 000, 8 000, 32 000 and 128 000 (2027-01-01, ``signed_distance_on_mesh``, at Warp's default pool
+# threshold), 5 k faces 0.90, 1.26, 2.6x and 0.82, 0.96, 1.7x, ``dragon`` 0.42, 0.52, 0.90, 2.3x and
+# 0.53, 0.55, 0.66, 1.3x, ``lucy`` 0.39, 0.40, 0.43, 0.56x and 0.46, 0.45, 0.46, 0.55x.
+#
+# The last counts are ``lucy``'s, at that threshold too: 250 000 queries 0.61 near and 1.22x far
+# with no sign, 0.64 and 1.17x with a pseudonormal, 500 000 0.81 and 1.48x; with parity 64 000 1.07
+# and 0.51x, 100 000 1.44 and 0.60x, 250 000 2.65 and 1.32x.
+#
+# Points inside a sphere, about as far from every face, prefer the runs at any count: 10 000 on 5 k
+# faces 0.59x. They are the one place the pseudonormal's row loses to its older gate.
 _FACE_RUNS_GATES: dict[str | None, tuple[int, int, int]] = {
-    None: (1 << 12, 16, 1 << 19),
-    "parity": (1 << 11, 128, 1 << 19),
-    "pseudonormal": (1 << 15, 4, 1 << 23),
+    None: (1 << 12, 16, 1 << 18),
+    "parity": (1 << 11, 128, 100_000),
+    "pseudonormal": (1 << 12, 24, 1 << 18),
 }
 
 

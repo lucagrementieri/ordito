@@ -18,11 +18,14 @@ from ordito.kernels.algorithms.box_runs import (
     warp_lane_of_min,
 )
 from ordito.kernels.algorithms.packed_tree import (
+    FEATURE_FACES,
     NEAR_FACES,
     RAY_CROSSINGS,
     packed_tree_closest,
     packed_tree_closest_alone,
+    packed_tree_corner,
     packed_tree_face,
+    packed_tree_feature_faces,
     packed_tree_near_faces,
     rounding_slack,
     searched_corner,
@@ -2121,7 +2124,9 @@ def feature_normal_term(
 
 
 @wp.func
-def closest_feature_pseudonormal(mesh_id: wp.uint64, face: wp.int32, weights: wp.vec3) -> wp.vec3:
+def closest_feature_pseudonormal(
+    mesh_id: wp.uint64, tree: wp.array[wp.vec4], face: wp.int32, weights: wp.vec3
+) -> wp.vec3:
     # The angle-weighted pseudonormal (Baerentzen & Aanaes 2005) of the feature of ``face`` its
     # closest point lies on, given that point's corner weights: the face's own unit normal inside
     # it; the sum of the unit normals of every face sharing the edge on an edge; on a corner, the
@@ -2135,20 +2140,35 @@ def closest_feature_pseudonormal(mesh_id: wp.uint64, face: wp.int32, weights: wp
     # exactly. On a welded mesh that is libigl's index test; across an unwelded seam (two vertices
     # at one position) it still sees the whole fan, where an index test sees one side of the seam
     # and signs by half a pseudonormal. A non-manifold edge sums all its faces, a boundary edge or
-    # vertex only those it has, and no precomputed adjacency is needed.
+    # vertex only those it has, and no precomputed adjacency is needed. ``tree``, where there is
+    # one (``closest_face``), is walked instead of the mesh.
     corner = face * 3
     first, second = closest_feature(weights)
     if first < 0:
         return wp.normalize(
             triangle_area_vector(
-                wp.mesh_get_point(mesh_id, corner),
-                wp.mesh_get_point(mesh_id, corner + 1),
-                wp.mesh_get_point(mesh_id, corner + 2),
+                searched_corner(mesh_id, tree, corner),
+                searched_corner(mesh_id, tree, corner + 1),
+                searched_corner(mesh_id, tree, corner + 2),
             )
         )
-    point_a = wp.mesh_get_point(mesh_id, corner + first)
-    point_b = wp.mesh_get_point(mesh_id, corner + second)
+    point_a = searched_corner(mesh_id, tree, corner + first)
+    point_b = searched_corner(mesh_id, tree, corner + second)
     normal = wp.vec3(0.0, 0.0, 0.0)
+    if tree:
+        skipped = wp.int32(0)
+        count = wp.int32(FEATURE_FACES)
+        while count == FEATURE_FACES:
+            rows = packed_tree_feature_faces(tree, point_a, point_b, skipped)
+            count = rows[FEATURE_FACES]
+            for k in range(count):
+                row = rows[k]
+                q0 = packed_tree_corner(tree, row)
+                q1 = packed_tree_corner(tree, row + 1)
+                q2 = packed_tree_corner(tree, row + 2)
+                normal = normal + feature_normal_term(q0, q1, q2, point_a, point_b, first == second)
+            skipped += count
+        return normal
     query = wp.mesh_query_aabb(mesh_id, wp.min(point_a, point_b), wp.max(point_a, point_b))
     other = wp.int32(0)
     while wp.mesh_query_next(query, other):
@@ -2185,7 +2205,7 @@ def signed_distance_on_mesh_pseudonormal(
         distance = signed_distance_to(p, closest, wp.float32(1.0))
         if distance > TOLERANCE_MERGE_CONSTANT:
             weights = wp.vec3(u, v, wp.float32(1.0) - u - v)
-            normal = closest_feature_pseudonormal(mesh_id, face, weights)
+            normal = closest_feature_pseudonormal(mesh_id, tree, face, weights)
             if wp.dot(p - closest, normal) < wp.float32(0.0):
                 distance = -distance
     out_distance[i] = distance

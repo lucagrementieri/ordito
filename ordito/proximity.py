@@ -1158,8 +1158,8 @@ def signed_distance_on_mesh(
             device=device,
         )
         return out_distance
-    mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
     if sign_mode == "winding":
+        mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
         _launch.launch(
             kernel_proximity.signed_distance_on_mesh_winding,
             dim=m * lanes,
@@ -1176,13 +1176,15 @@ def signed_distance_on_mesh(
             device=device,
         )
         return out_distance
-    # The pseudonormal gathers the faces about a feature with a box query, so it keeps its mesh.
+    if mesh is None:
+        require_nonempty_mesh(faces, "signed_distance_on_mesh")
+    mesh, tree = searched_mesh(vertices, faces, mesh, m)
     _launch.launch(
         kernel_proximity.signed_distance_on_mesh_pseudonormal,
         dim=m * lanes,
         inputs=[
-            mesh.id,
-            point_tree(mesh, m),
+            mesh_id(mesh),
+            tree,
             points,
             wp.float32(max_dist),
             order,
@@ -1257,7 +1259,7 @@ def _signed_distance_by_winding(  # cuda only
 def _signed_distance_mesh(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
-    sign_mode: Literal["parity", "winding", "pseudonormal"],
+    sign_mode: Literal["parity", "winding"],
     mesh: wp.Mesh | None,
 ) -> wp.Mesh:
     """Return the ``wp.Mesh`` a signed-distance query runs on: ``mesh`` checked, or a new one."""
