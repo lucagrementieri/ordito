@@ -1283,6 +1283,11 @@ the helper or site named before building anything similar.
   neighbour once: no pairing where the vertex-face rows are at hand
   (`corner_rings.write_rim_vertices_of_rows`, `equalize_triangle_areas` 0.66-0.91x past `1 << 18`
   halfedges).
+- **An operator that is only applied, and whose rows are plain means, is never assembled**: a directed
+  uniform Laplacian's row is the mean of the next vertex over the vertex's corners, so the corners listed
+  by vertex are its rows, unordered and with no weight stored (`smoothing._averaging_rows`, null `values`;
+  a one-pass filter 0.45x on CUDA, 0.14-0.25x on the CPU, ten passes 0.45-0.85x). The vertex before each
+  corner beside it also spares the vertex-face table of a pass that wants normals (`inflate`).
 - **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
   0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
   bucket. The CPU keeps the sort (2-4x).

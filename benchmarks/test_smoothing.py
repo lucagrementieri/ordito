@@ -277,6 +277,27 @@ def test_filter_laplacian_integration(bench_case: BenchCase, implicit: bool) -> 
     assert result.shape == vertices.shape
 
 
+@pytest.mark.benchmark(group="filter_laplacian_faces_only")
+@pytest.mark.benchaxis("scale")
+@pytest.mark.benchlibs("ordito")
+@pytest.mark.parametrize("iterations", [1, 10])
+def test_filter_laplacian_faces_only(bench_case: BenchCase, iterations: int) -> None:
+    """
+    ``filter_laplacian`` handed no operator, as most callers call it: what the averaging costs.
+
+    Read the ten-pass row against ``filter_laplacian_integration``'s explicit one, whose operator is
+    built outside the timed call; the one-pass row is mostly the preparation. ordito-only: the
+    references rebuild their operator or adjacency with the mesh inside every round above.
+    """
+    vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
+    result = bench_case.run(
+        lambda: od.smoothing.filter_laplacian(
+            vertices, faces, iterations=iterations, volume_constraint=False
+        )
+    )
+    assert result.shape == vertices.shape
+
+
 @pytest.mark.benchmark(group="filter_laplacian_pyvista")
 @pytest.mark.benchaxis("scale")
 @pytest.mark.benchlibs("ordito", "pyvista")

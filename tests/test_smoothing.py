@@ -778,6 +778,88 @@ def test_filter_laplacian_implicit_duplicate_built_operator(
     assert np.allclose(smoothed_wp.numpy(), compact_wp.numpy(), rtol=1e-6, atol=1e-6)
 
 
+@pytest.mark.usefixtures("deterministic")
+@pytest.mark.parametrize("deterministic", [True, False], indirect=True)
+@pytest.mark.parametrize("spokes", [40, 1100])
+@pytest.mark.parametrize("region", [None, "mask", "weights"])
+def test_filters_average_corners_as_the_given_operator_does(
+    device: str, spokes: int, region: str | None
+) -> None:
+    """
+    Ordito against ordito: the default averaging against the same operator handed in as a matrix.
+
+    With no ``laplacian_operator`` the filters average each vertex's corners and assemble nothing,
+    except on a CUDA device in the deterministic mode the rest of this file runs in; so this runs
+    the other mode too. The matrix is the one trimesh's comparisons above are made with. A cap
+    fanned from its pole, whose row is long or not, with a face listed twice (a neighbour counted
+    twice more), one that repeats a vertex (a vertex that averages itself, once or twice) and a
+    vertex no face names.
+    """
+    vertices_np, faces_np = _hub_cap(spokes=spokes, rings=3, theta=0.9)
+    a, b, c = faces_np[2 * spokes].tolist()
+    extra_np = [faces_np[7], [a, a, b], [c, c, c]]
+    faces_np = np.concatenate([faces_np, np.array(extra_np)])
+    vertices_np = np.concatenate([vertices_np, [[5.0, 6.0, 7.0]]])
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    operator = od.laplacian.laplacian(vertices_wp, faces_wp)
+    assert (np.diff(operator.offsets.numpy()).max() >= int(kernel_array.CSR_LONG_ROW_ENTRIES)) == (
+        spokes == 1100
+    )
+    weights_np = np.random.default_rng(3).random(len(vertices_np))
+    mask_wp = wp.array(weights_np < 0.6, dtype=wp.bool, device=device) if region == "mask" else None
+    weights_wp = (
+        wp.array(weights_np, dtype=wp.float32, device=device) if region == "weights" else None
+    )
+
+    def smoothed(given: odt.BsrMatrix[wp.float32] | None) -> dict[str, np.ndarray]:
+        smoothing = od.smoothing
+        answers = {
+            "explicit": smoothing.filter_laplacian(
+                vertices_wp,
+                faces_wp,
+                iterations=4,
+                volume_constraint=False,
+                laplacian_operator=given,
+                mask=mask_wp,
+                weights=weights_wp,
+            ),
+            "implicit": smoothing.filter_laplacian(
+                vertices_wp,
+                faces_wp,
+                iterations=2,
+                implicit_time_integration=True,
+                volume_constraint=False,
+                laplacian_operator=given,
+                mask=mask_wp,
+                weights=weights_wp,
+            ),
+            "taubin": smoothing.filter_taubin(
+                vertices_wp,
+                faces_wp,
+                iterations=4,
+                laplacian_operator=given,
+                mask=mask_wp,
+                weights=weights_wp,
+            ),
+            "humphrey": smoothing.filter_humphrey(
+                vertices_wp,
+                faces_wp,
+                iterations=4,
+                laplacian_operator=given,
+                mask=mask_wp,
+                weights=weights_wp,
+            ),
+        }
+        return {name: answer.numpy() for name, answer in answers.items()}
+
+    averaged, multiplied = smoothed(None), smoothed(operator)
+    for name, positions_np in averaged.items():
+        # Non-vacuity: every filter must move the cap, the pole included.
+        assert np.abs(positions_np - vertices_np)[:-1].max() > 1e-4, name
+        assert np.allclose(positions_np, multiplied[name], rtol=0.0, atol=1e-7), name
+        assert np.allclose(positions_np[-1], vertices_np[-1], rtol=0.0, atol=1e-6), name
+
+
 # ---------------------------------------------------------------------------
 # Region smoothing solves vs MeshLib (positionVertsSmoothly / SharpBd)
 # ---------------------------------------------------------------------------
@@ -881,10 +963,17 @@ def test_inflate_deflates_and_handles_edge_cases(device: str) -> None:
         od.smoothing.inflate(vertices_wp, faces_wp, 0.1, iterations=-1)
 
 
+@pytest.mark.parametrize("deterministic", [True, False], indirect=True)
 def test_inflate_vertex_faces_change_no_answer(
-    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh], deterministic: bool
 ) -> None:
-    """Ordito against ordito: ``vertex_faces=`` only spares the incidence build."""
+    """
+    Ordito against ordito: ``vertex_faces=`` only spares the incidence build.
+
+    To the bit in the deterministic mode of a CUDA device, where both passes read the same table.
+    Elsewhere the call without it gathers each vertex's corners instead, which adds the same terms
+    in the corners' order.
+    """
     _mesh_tm, mesh_wp = sphere_irregular
     mesh = od.Trimesh(mesh_wp.points, mesh_wp.indices)
     plain_np = od.smoothing.inflate(mesh.vertices, mesh.faces, 0.05).numpy()
@@ -892,7 +981,9 @@ def test_inflate_vertex_faces_change_no_answer(
         mesh.vertices, mesh.faces, 0.05, vertex_faces=mesh.vertex_face_adjacency
     ).numpy()
     assert not np.array_equal(plain_np, mesh.vertices.numpy())
-    assert np.array_equal(given_np, plain_np)
+    if deterministic and wp.get_device(mesh.vertices.device).is_cuda:
+        assert np.array_equal(given_np, plain_np)
+    assert np.allclose(given_np, plain_np, rtol=0.0, atol=1e-6)
 
 
 @pytest.mark.parametrize("mesh_name", ["sphere_irregular", "saddle_graded"])

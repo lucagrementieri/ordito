@@ -30,6 +30,9 @@ from the one matching its tag — so prose sections do not belong between them.
 - `proximity.signed_distance_on_mesh(sign_mode="pseudonormal")` without `mesh=` builds no `wp.Mesh` on CUDA: 0.5 to
   0.9 times the time from tens of thousands of points, and 0.25 to 0.45 times for millions of points against a mesh
   of tens of millions of faces.
+- `smoothing.filter_laplacian`, `filter_taubin`, `filter_humphrey`, `filter_mut_dif_laplacian` and `inflate` without
+  a `laplacian_operator` assemble no matrix: a single iteration takes 0.45 times the time on CUDA and 0.15 to 0.25
+  times on the CPU, ten iterations 0.6 to 0.85 and 0.45 to 0.7 times.
 - On a mesh of tens of millions of faces, closest-point and signed-distance calls given a built `mesh` take 2 to
   10 ms less from a few thousand points near the surface, and the ray functions take half the time from a ray to
   four faces. Large calls of both need a third less transient device memory.

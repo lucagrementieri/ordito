@@ -608,12 +608,27 @@ def operator_row_entries(
     step: wp.int32,
 ) -> wp.vec3d:
     # ``operator_row``'s sum over a row's entries ``start``, ``start + step``, ... below ``end``:
-    # a thread's whole row at step 1, or a block's lanes over a long row at the block width.
+    # a thread's whole row at step 1, or a block's lanes over a long row at the block width. With no
+    # ``values`` the entries are summed alone, for the caller to weight (``even_row_weight``).
     acc = wp.vec3d(0.0, 0.0, 0.0)
-    for k in range(start, end, step):
-        w = wp.float64(values[k])
-        acc += w * wp.vec3d(field[columns[k]])
+    if values:
+        for k in range(start, end, step):
+            w = wp.float64(values[k])
+            acc += w * wp.vec3d(field[columns[k]])
+    else:
+        for k in range(start, end, step):
+            acc += wp.vec3d(field[columns[k]])
     return acc
+
+
+@wp.func
+def even_row_weight(values: wp.array[wp.float32], entries: wp.int32) -> wp.float64:
+    # What a sum over a row's ``entries`` is still to be multiplied by: where the operator has no
+    # ``values`` (``smoothing._averaging_rows``) the weight every entry of the assembled one would
+    # store, rounded to ``float32`` as it is there.
+    if values:
+        return wp.float64(1.0)
+    return wp.float64(wp.float32(1.0) / wp.float32(entries))
 
 
 @wp.func
@@ -633,7 +648,7 @@ def operator_row_warp(
     part = operator_row_entries(
         columns, values, field, start + warp_lane_rank(lanes), end, popcount32(wp.uint32(lanes))
     )
-    return wp.vec3d(
+    return even_row_weight(values, end - start) * wp.vec3d(
         warp_lanes_sum_float(lanes, part[0]),
         warp_lanes_sum_float(lanes, part[1]),
         warp_lanes_sum_float(lanes, part[2]),
@@ -666,7 +681,10 @@ def operator_row(
         # vertex does not drift toward the origin.
         return wp.vec3d(field[i])
     if device_is_cpu() != 0 or offsets.shape[0] <= OPERATOR_ROW_CHUNK_FROM:
-        return operator_row_entries(columns, values, field, start, end, 1)
+        total = operator_row_entries(columns, values, field, start, end, 1)
+        if values:
+            return total
+        return total * even_row_weight(values, end - start)
     # Four entries a step on CUDA past ``OPERATOR_ROW_CHUNK_FROM`` rows (``array.row_chunk_slots``,
     # as ``linalg.csr_row_dot``): the column, value and gathered position loads of a step are in
     # flight together, where an entry a step waited on each gather before the next column's load.
@@ -674,6 +692,21 @@ def operator_row(
     # CPU keeps that loop. Calls new/old (2026-11-11): lucy explicit filters 0.93-0.96x, implicit
     # 0.91x; dragon 0.95-0.98x; smaller meshes at par.
     acc = wp.vec3d(0.0, 0.0, 0.0)
+    if not values:
+        for k in range(start, end, 4):
+            slots = row_chunk_slots(k, end)
+            q0 = wp.vec3d(field[columns[slots[0]]])
+            q1 = wp.vec3d(field[columns[slots[1]]])
+            q2 = wp.vec3d(field[columns[slots[2]]])
+            q3 = wp.vec3d(field[columns[slots[3]]])
+            acc += q0
+            if k + 1 < end:
+                acc += q1
+            if k + 2 < end:
+                acc += q2
+            if k + 3 < end:
+                acc += q3
+        return acc * even_row_weight(values, end - start)
     for k in range(start, end, 4):
         slots = row_chunk_slots(k, end)
         p0 = wp.vec3d(field[columns[slots[0]]])

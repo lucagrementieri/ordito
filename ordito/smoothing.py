@@ -52,7 +52,7 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Callable
-from typing import Literal, NamedTuple, cast, overload
+from typing import Literal, NamedTuple, TypeAlias, cast, overload
 
 import warp as wp
 import warp.optim.linear as wpl
@@ -426,7 +426,7 @@ def filter_laplacian(
             )
         return out
 
-    operator = _resolved_operator(vertices, faces, laplacian_operator, region=region)
+    operator = _averaging_rows(vertices, faces, laplacian_operator, region=region)
     coeff = wp.float64(lamb)
     if not implicit_time_integration and not volume_constraint:
         # Explicit passes with nothing between them: the first reads the ``float32`` input and the
@@ -492,6 +492,8 @@ def filter_laplacian(
         # that gap in these ``wp.empty`` buffers would reach ``bsr_from_triplets`` uninitialized.
         # Out-of-range garbage indices are dropped silently, but any landing in ``[0, n)``
         # accumulate a garbage value into a real entry. One host readback per call, not per pass.
+        if isinstance(operator, _OperatorRows):
+            operator = _resolved_operator(vertices, faces, None, region=region)
         nnz = operator.nnz_sync()
         rows, cols, vals = od.array.triplet_buffers(nnz + n, wp.float64, device)
         _launch.launch(
@@ -556,9 +558,7 @@ def filter_laplacian(
     return _as_vec3(positions)
 
 
-def _implicit_fixed_point_steps(
-    operator: odt.BsrMatrix[wp.float32], lamb: float
-) -> tuple[int, bool] | None:
+def _implicit_fixed_point_steps(operator: _Averaging, lamb: float) -> tuple[int, bool] | None:
     """
     Count the steps of ``x' = (b + lamb L x) / (1 + lamb)`` bounding the error at the tolerance.
 
@@ -570,8 +570,8 @@ def _implicit_fixed_point_steps(
     ``k`` steps is at most ``2 q^k ||b||_inf``. ``None`` when ``L`` is not a contraction at this
     ``lamb`` (a caller-supplied operator whose rows sum past 1) or the count passes the cap.
     """
-    n_rows = int(operator.nrow)
-    device = operator.values.device
+    n_rows = operator.offsets.size - 1
+    device = operator.offsets.device
     norm = _launch.zeros(2, dtype=wp.float64, device=device)
     if n_rows > 0:
         rows_per_block, blocks = kernel_reduce.spanned_blocks_1d(n_rows, device)
@@ -587,6 +587,8 @@ def _implicit_fixed_point_steps(
     # are read back, together.
     norm_value, long_flag = read_values(norm, 0, 2)
     long_rows = float(long_flag) > 0.0
+    if operator.values is None:
+        norm_value = 1.0
     contraction = lamb * float(norm_value) / (1.0 + lamb)
     if contraction <= 0.0:
         # ``lamb == 0``: the system is the identity and two steps reproduce ``b`` exactly.
@@ -599,7 +601,7 @@ def _implicit_fixed_point_steps(
 
 
 def _implicit_fixed_point_pass(
-    operator: odt.BsrMatrix[wp.float32],
+    operator: _Averaging,
     coeff: wp.float64,
     steps: int,
     long_rows: bool,
@@ -838,17 +840,21 @@ def inflate(
     # The relaxation operator is built once: ``filter_laplacian`` builds the uniform operator per
     # call, and at ``equal_weight=True`` that operator is the mesh's topology, which no pass
     # changes.
-    operator = laplacian.laplacian(vertices, faces)
+    #
     # Each pass is the displacement and then one ``filter_laplacian`` pass with its volume
     # constraint, written out so that nothing is allocated per pass: the displacement gathers each
-    # vertex's normal over the vertex-face table built once here, and every buffer and the
-    # constraint's device state are reused. Same arithmetic as the composed calls, up to the
-    # normal sums' order.
-    vf_indices, vf_offsets = (
-        vertex_faces
-        if vertex_faces is not None
-        else od.adjacency.vertex_face_adjacency(faces, n_vertices=n_vertices)
-    )
+    # vertex's normal over its corners, and every buffer and the constraint's device state are
+    # reused. Same arithmetic as the composed calls, up to the normal sums' order. Both passes read
+    # the corners listed by vertex, or under a fixed order of summation (``_averaging_rows``), or
+    # with ``vertex_faces`` given, the matrix and that table.
+    operator: _Averaging
+    preceding = None
+    if vertex_faces is None and (not is_deterministic() or wp.get_device(device).is_cpu):
+        operator, preceding = _corner_rows(faces, n_vertices, both_sides=True)
+    else:
+        operator = _averaging_rows(vertices, faces, None)
+        if vertex_faces is None:
+            vertex_faces = od.adjacency.vertex_face_adjacency(faces, n_vertices=n_vertices)
     positions = _launch.empty(n_vertices, dtype=wp.vec3, device=device)
     displaced = _launch.empty(n_vertices, dtype=wp.vec3, device=device)
     wide, diffused = _launch.carve(wp.vec3d, (n_vertices, n_vertices), device)
@@ -871,10 +877,16 @@ def inflate(
         current = positions
     for step in range(iterations):
         amount = pressure * (step + 1) / iterations if gradual else pressure
+        if vertex_faces is None:
+            kernel = kernel_smoothing.inflate_displace_by_corners
+            table = [operator.offsets, operator.columns, preceding]
+        else:
+            kernel = kernel_smoothing.inflate_displace
+            table = [faces, vertex_faces[1], vertex_faces[0]]
         _launch.launch(
-            kernel_smoothing.inflate_displace,
+            kernel,
             dim=n_vertices,
-            inputs=[current, faces, vf_offsets, vf_indices, wp.float32(amount)],
+            inputs=[current, *table, wp.float32(amount)],
             outputs=[displaced, wide],
             device=device,
         )
@@ -990,8 +1002,10 @@ def filter_humphrey(
         return _launch.clone(vertices)
 
     meshlab = method == "meshlab"
-    operator = _resolved_operator(
-        vertices, faces, laplacian_operator, symmetric=meshlab, region=region
+    operator = (
+        _resolved_operator(vertices, faces, laplacian_operator, symmetric=True, region=region)
+        if meshlab
+        else _averaging_rows(vertices, faces, laplacian_operator, region=region)
     )
     # ``L.v`` and ``b``, then (CPU, below) the passes' two ``float64`` buffers: one allocation.
     serial = iterations >= 2 and wp.get_device(device).is_cpu
@@ -1992,9 +2006,7 @@ def filter_taubin(
         return _launch.clone(vertices)
 
     operator = (
-        None
-        if recompute
-        else _resolved_operator(vertices, faces, laplacian_operator, region=region)
+        None if recompute else _averaging_rows(vertices, faces, laplacian_operator, region=region)
     )
     # The recomputed rows are formed inside the pass, so the region's weights scale its step there:
     # the region as ``wp.float32`` weights in ``[0, 1]`` (a mask to 0 and 1).
@@ -2504,7 +2516,7 @@ def filter_mut_dif_laplacian(
     if n == 0 or iterations == 0:
         return _launch.clone(vertices)
 
-    operator = _resolved_operator(vertices, faces, laplacian_operator)
+    operator = _averaging_rows(vertices, faces, laplacian_operator)
     derive_normals = face_normals is None or face_areas is None
     deterministic = is_deterministic()
     # The call's ``float64`` tables, in one zeroed allocation: the normal sums (when derived), the
@@ -6035,11 +6047,74 @@ def _resolved_operator(
     return _region_operator(operator, region, closed_ring=closed_ring)
 
 
-def _region_operator(
-    operator: odt.BsrMatrix[wp.float32],
-    region: wp.array[wp.bool] | wp.array[wp.float32],
+class _OperatorRows(NamedTuple):
+    """A square averaging operator's rows; with no ``values`` a row's entries weigh the same."""
+
+    offsets: wp.array[wp.int32]
+    columns: wp.array[wp.int32]
+    values: wp.array[wp.float32] | None
+
+
+_Averaging: TypeAlias = "odt.BsrMatrix[wp.float32] | _OperatorRows"
+"""What a pass that applies an averaging operator reads it from."""
+
+
+def _averaging_rows(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    laplacian_operator: odt.BsrMatrix[wp.float32] | None,
     *,
-    closed_ring: bool,
+    region: wp.array[wp.bool] | wp.array[wp.float32] | None = None,
+) -> _Averaging:
+    """
+    ``_resolved_operator`` for passes that only apply it, which need no matrix assembled.
+
+    A row of the uniform operator is the mean of the next vertex over the vertex's corners, a
+    neighbour that two faces reach counted twice. So the corners listed by vertex are its rows, in
+    any order and with no weight stored: two launches and a scan, where the matrix is ordered,
+    counted and written. Same arguments and values, to the rounding of a row's ``float64`` sum.
+    """
+    device = faces.device
+    if (
+        laplacian_operator is not None
+        or faces.size == 0
+        # A row sums in the order its corners arrived in, which a CUDA device does not repeat.
+        or (is_deterministic() and not wp.get_device(device).is_cpu)
+    ):
+        return _resolved_operator(vertices, faces, laplacian_operator, region=region)
+    rows, _ = _corner_rows(faces, vertices.size)
+    return rows if region is None else _region_operator(rows, region, closed_ring=False)
+
+
+def _corner_rows(
+    faces: wp.array[wp.int32], n: int, *, both_sides: bool = False
+) -> tuple[_OperatorRows, wp.array[wp.int32] | None]:
+    """
+    ``_averaging_rows``' rows: the next vertex after each corner, by the corner's own.
+
+    With ``both_sides`` the vertex before each corner comes too, entry for entry; else ``None``.
+    """
+    device = faces.device
+    # ``kernels/array.claim_row_slot``'s buffer, whose claims leave the rows' bounds in its front.
+    claims = _launch.zeros(n + 2, dtype=wp.int32, device=device)
+    counts = _launch.view(claims, 2, n + 2)
+    _launch.launch(
+        kernel_scatter.count_occurrences, dim=faces.size, inputs=[faces, counts], device=device
+    )
+    _launch.array_scan(counts, out_array=counts, inclusive=True)
+    columns = _launch.empty(faces.size, dtype=wp.int32, device=device)
+    previous = _launch.empty(faces.size, dtype=wp.int32, device=device) if both_sides else None
+    _launch.launch(
+        kernel_smoothing.scatter_next_vertices,
+        dim=faces.size,
+        inputs=[faces, claims, columns, previous],
+        device=device,
+    )
+    return _OperatorRows(_launch.view(claims, 0, n + 1), columns, None), previous
+
+
+def _region_operator(
+    operator: _Averaging, region: wp.array[wp.bool] | wp.array[wp.float32], *, closed_ring: bool
 ) -> odt.BsrMatrix[wp.float32]:
     """
     Localize ``operator`` to a ``region``'s weights ``w``: ``diag(w) L + diag(1 - w)``.
@@ -6052,8 +6127,8 @@ def _region_operator(
     it; the buffers are sized at the operator's capacity plus a row each, so no count is read
     back (the matrix's ``nnz`` is the asynchronous ``offsets[-1]``, ``bsr_from_csr``).
     """
-    n = int(operator.nrow)
-    device = operator.values.device
+    n = operator.offsets.size - 1
+    device = operator.offsets.device
     offsets, counts = offsets_buffer(n, device)
     _launch.launch(
         kernel_smoothing.region_operator_counts,
@@ -6084,7 +6159,7 @@ def _region_operator(
         outputs=[columns, values],
         device=device,
     )
-    return od.array.bsr_from_csr(n, int(operator.ncol), offsets, columns, values)
+    return od.array.bsr_from_csr(n, n, offsets, columns, values)
 
 
 def _check_region(
@@ -6120,7 +6195,7 @@ class _SerialPasses(NamedTuple):
     """Passes of one ``vec3_passes_serial`` kind through ``operator``, stepping by parity."""
 
     kind: int
-    operator: odt.BsrMatrix[wp.float32]
+    operator: _Averaging
     coeff_even: float = 0.0
     coeff_odd: float = 0.0
 
@@ -6213,7 +6288,7 @@ def _float32_passes(
 
 
 def _diffuse_pass(
-    operator: odt.BsrMatrix[wp.float32], coeff: wp.float64, src: _Positions, dst: _Positions
+    operator: _Averaging, coeff: wp.float64, src: _Positions, dst: _Positions
 ) -> None:
     """
     One explicit diffusion pass ``dst = src + coeff * (L src - src)`` through ``operator``.

@@ -28,6 +28,7 @@ from ordito.kernels.array import (
 )
 from ordito.kernels.laplacian import (
     cotmatrix_offdiagonal,
+    even_row_weight,
     face_half_cotangents,
     operator_row,
     operator_row_entries,
@@ -1555,6 +1556,24 @@ def vec3_passes_serial(
 
 
 @wp.kernel
+def scatter_next_vertices(
+    faces: wp.array[wp.int32],
+    out_offsets: wp.array[wp.int32],
+    out_next: wp.array[wp.int32],
+    out_previous: wp.array[wp.int32],
+) -> None:
+    # The vertex after each corner in its face, listed by the corner's own in arrival order: the
+    # rows of the uniform directed operator (``smoothing._averaging_rows``); and the vertex before
+    # it, where asked for.
+    corner = wp.int32(wp.tid())
+    e = corner % 3
+    slot = claim_row_slot(out_offsets, faces[corner])
+    out_next[slot] = faces[corner + wp.where(e == 2, -2, 1)]
+    if out_previous:
+        out_previous[slot] = faces[corner + wp.where(e == 0, 2, -1)]
+
+
+@wp.kernel
 def diffuse_vec3_pass(
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
@@ -1716,6 +1735,7 @@ def region_operator_rows(
     rest = wp.float32(1.0) - share
     slot = region_offsets[i]
     pending = wp.int32(1) - row_diagonal_count(columns, start, end, i)
+    held = wp.int32(0)
     for k in range(start, end):
         c = columns[k]
         if pending != 0 and c > i:
@@ -1723,9 +1743,15 @@ def region_operator_rows(
             out_values[slot] = rest
             slot += 1
             pending = wp.int32(0)
-        value = share * values[k]
-        if c == i:
+        value = share
+        if values:
+            value = value * values[k]
+        else:
+            value = value * (wp.float32(1.0) / wp.float32(degree))
+        if c == i and held == 0:
+            # Once, however many self-edges the row lists.
             value = value + rest
+            held = wp.int32(1)
         out_columns[slot] = c
         out_values[slot] = value
         slot += 1
@@ -2282,7 +2308,10 @@ def row_abs_sum(
 ) -> wp.float64:
     # ``operator_max_row_abs_sum``'s sum over a row's entries ``start``, ``start + step``, ...
     # below ``end``: a lane's whole row at step 1, a block's lanes a long row at the block width.
+    # Nothing where the operator has no ``values``, whose rows are known to sum to one.
     total = wp.float64(0.0)
+    if not values:
+        return total
     for e in range(start, end, step):
         total += wp.abs(wp.float64(values[e]))
     return total
@@ -2425,6 +2454,7 @@ def implicit_laplacian_step_long_rows(
                 )
             )
             if lane == 0:
+                lx = lx * even_row_weight(values, offsets[i + 1] - offsets[i])
                 out_x[i] = implicit_step_value(rhs[i], lamb, lx)
 
 
@@ -3226,6 +3256,34 @@ def graph_sharpen_pass(
     vec3_pass_rows(PASS_GRAPH_SHARPEN, i, offsets, columns, values, positions, weight, out_next)
 
 
+@wp.func
+def inflated(position: wp.vec3, normal: wp.vec3, distance: wp.float32) -> wp.vec3:
+    return position + normal * distance
+
+
+@wp.kernel
+def inflate_displace_by_corners(
+    positions: wp.array[wp.vec3],
+    offsets: wp.array[wp.int32],
+    following: wp.array[wp.int32],
+    preceding: wp.array[wp.int32],
+    distance: wp.float32,
+    out_displaced: wp.array[wp.vec3],
+    out_displaced_wide: wp.array[wp.vec3d],
+) -> None:
+    # ``inflate_displace`` off the two vertices beside each of the vertex's corners, the first of
+    # which the diffusion pass averages (``scatter_next_vertices``): no table of faces, and one load
+    # less between a row and its positions.
+    v = wp.int32(wp.tid())
+    p = positions[v]
+    total = wp.vec3()
+    for slot in range(offsets[v], offsets[v + 1]):
+        total += triangle_area_vector(p, positions[following[slot]], positions[preceding[slot]])
+    moved = inflated(p, wp.normalize(total), distance)
+    out_displaced[v] = moved
+    out_displaced_wide[v] = to_vec3d(moved)
+
+
 @wp.kernel
 def inflate_displace(
     positions: wp.array[wp.vec3],
@@ -3243,7 +3301,7 @@ def inflate_displace(
     # widening the diffusion and its volume.
     v = wp.int32(wp.tid())
     normal = gathered_area_weighted_normal(positions, faces, vf_offsets, vf_indices, v)
-    moved = positions[v] + normal * distance
+    moved = inflated(positions[v], normal, distance)
     out_displaced[v] = moved
     out_displaced_wide[v] = to_vec3d(moved)
 

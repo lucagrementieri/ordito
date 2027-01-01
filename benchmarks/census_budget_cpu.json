@@ -8805,6 +8805,22 @@
    "sort": 17
   }
  },
+ "benchmarks/test_smoothing.py::test_filter_laplacian_faces_only[sphere_small-ordito-cpu-10]": {
+  "counts": {
+   "launch": 3,
+   "alloc": 4,
+   "memset": 1,
+   "scan": 1
+  }
+ },
+ "benchmarks/test_smoothing.py::test_filter_laplacian_faces_only[sphere_small-ordito-cpu-1]": {
+  "counts": {
+   "launch": 3,
+   "alloc": 3,
+   "memset": 1,
+   "scan": 1
+  }
+ },
  "benchmarks/test_smoothing.py::test_filter_laplacian_integration[saddle-ordito-cpu-explicit]": {
   "counts": {
    "launch": 1,
@@ -9026,11 +9042,10 @@
  },
  "benchmarks/test_smoothing.py::test_inflate[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 29,
-   "alloc": 9,
+   "launch": 26,
+   "alloc": 7,
    "memset": 2,
-   "scan": 1,
-   "sort": 1
+   "scan": 1
   }
  },
  "benchmarks/test_smoothing.py::test_refine_and_smooth_region[hemisphere-ordito-cpu]": {

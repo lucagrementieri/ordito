@@ -56,6 +56,12 @@ deterministic either way):
   per-component areas of [`remove_small_components`][ordito.repair.remove_small_components] with
   ``min_area`` (summed exactly when on, so on the CPU device too a near-tie can resolve otherwise
   than with it off), and so which components are flipped or kept;
+- the positions of [`filter_laplacian`][ordito.smoothing.filter_laplacian],
+  [`filter_taubin`][ordito.smoothing.filter_taubin],
+  [`filter_humphrey`][ordito.smoothing.filter_humphrey],
+  [`filter_mut_dif_laplacian`][ordito.smoothing.filter_mut_dif_laplacian] and
+  [`inflate`][ordito.smoothing.inflate] with no ``laplacian_operator`` given, whose averages over a
+  vertex's neighbours are added in a fixed order when on;
 - the positions of [`subdivide_loop`][ordito.remesh.subdivide_loop], whose 1-ring sums are
   added in a fixed order;
 - the positions of [`cluster_decimate`][ordito.remesh.cluster_decimate] with
