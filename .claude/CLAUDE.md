@@ -1094,6 +1094,8 @@ the helper or site named before building anything similar.
   their own (`packed_tree.mesh_tree_closest`; held-mesh calls on `lucy` 0.12-0.47x to 64 k points). Not
   one kernel for both trees: two walks in it took 78 registers to 88-98 (two blocks an SM for three,
   1.1-1.37x), one walk choosing its reader a node cost the bulk calls 1.06-1.11x.
+  A search that then signs its distance wants the copy sooner, its second walk running there too
+  (`_common._IN_PLACE_SIGNED_MOST_QUERIES`; at the plain search's gate uniform points lost up to 1.8x).
 - **A rounding that must match another routine's is pinned, not left to the compiler**
   (`packed_tree._PINNED_WEIGHTS`): which product of a dot is fused follows the code around it, so a
   walk rebuilt from the same expressions named other faces among near ties. Diff the two PTX files to

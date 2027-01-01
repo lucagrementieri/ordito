@@ -2385,6 +2385,80 @@ def test_signed_distance_on_mesh_winding_split_is_the_one_walk_s(
         assert (walk_np == np.float32(0.1 * mesh_tm.scale)).any()
 
 
+@pytest.mark.parametrize("sign_mode", ["parity", "voted", "winding", "pseudonormal"])
+@pytest.mark.parametrize("mesh_name", ["sphere_irregular_hollow", "sphere_irregular_cap"])
+@pytest.mark.parametrize("reach", [None, 0.1])
+def test_signed_distance_on_mesh_in_place_is_warps_walk_s(
+    request: pytest.FixtureRequest,
+    mesh_name: str,
+    sign_mode: Literal["parity", "voted", "winding", "pseudonormal"],
+    reach: float | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Ordito against ordito: signed distances over a held mesh's own tree, walks shared or not.
+
+    CUDA only. The kernels that share their walks over the mesh's nodes give, bit for bit, what the
+    ones built on Warp's queries give, for each sign and with parity votes handed over
+    (``voted``, random ones), with and without a search radius, for points in the box and points on
+    the vertices and edges, whose closest features are vertices and edges. **Mutation probe:** a
+    sign taken from the wrong side of its test fails every case.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("the CPU walks by Warp's queries")
+    mesh_tm, _ = request.getfixturevalue(mesh_name)
+    vertices_wp, faces_wp = numpy_to_warp(mesh_tm.vertices, mesh_tm.faces, "cuda:0")
+    held = wp.Mesh(points=vertices_wp, indices=faces_wp, support_winding_number=True)
+    rng = np.random.default_rng(12)
+    ends_np = mesh_tm.vertices[mesh_tm.edges_unique[:500]]
+    corners_np = mesh_tm.vertices[:500]
+    lower_np, upper_np = mesh_tm.bounds
+    points_np = np.concatenate(
+        [
+            rng.uniform(lower_np, upper_np, (3000, 3)),
+            corners_np + rng.normal(size=corners_np.shape) * 1e-3 * mesh_tm.scale,
+            ends_np.mean(axis=1) + rng.normal(size=(len(ends_np), 3)) * 1e-3 * mesh_tm.scale,
+            ends_np.mean(axis=1),
+        ]
+    )
+    points_wp = points_to_warp(points_np, "cuda:0")
+    max_dist = None if reach is None else reach * mesh_tm.scale
+    inside_wp = None
+    if sign_mode == "voted":
+        inside_wp = wp.array(rng.random(len(points_np)) < 0.5, dtype=wp.bool, device="cuda:0")
+    monkeypatch.setattr(_common, "point_tree", lambda *_, **__: None)
+    monkeypatch.setattr(od.proximity, "_WINDING_SPLIT_ACCURACY", math.inf)
+    monkeypatch.setattr(od.proximity, "inside_by_crossings", lambda *_, **__: inside_wp)
+    monkeypatch.setattr(od.proximity, "_PARITY_SPLIT_POINTS_CUDA", 0)
+    shared_np = od.proximity.signed_distance_on_mesh(
+        vertices_wp,
+        faces_wp,
+        points_wp,
+        max_dist=max_dist,
+        sign_mode="parity" if sign_mode == "voted" else sign_mode,
+        n_sample=7,
+        perturbation_scale=0.1,
+        accuracy=2.0,
+        mesh=held,
+    ).numpy()
+    bound = wp.float32(math.inf if max_dist is None else max_dist)
+    tail = (None, wp.int32(1))
+    if sign_mode == "winding":
+        kernel = kernel_proximity.signed_distance_on_mesh_winding
+        inputs = (held.id, points_wp, bound, wp.float32(2.0), wp.float32(0.5), *tail)
+    elif sign_mode == "pseudonormal":
+        kernel = kernel_proximity.signed_distance_on_mesh_pseudonormal
+        inputs = (held.id, None, points_wp, bound, *tail)
+    else:
+        kernel = kernel_proximity.signed_distance_on_mesh
+        votes = (wp.int32(7), wp.float32(0.1), inside_wp)
+        inputs = (held.id, None, points_wp, bound, *votes, *tail)
+    by_warp = warp_empty(points_wp.size, wp.float32, "cuda:0")
+    wp.launch(kernel, dim=points_wp.size, inputs=list(inputs), outputs=[by_warp], device="cuda:0")
+    assert 0.05 < (shared_np < 0.0).mean() < 0.95
+    assert np.array_equal(shared_np, by_warp.numpy())
+
+
 @pytest.mark.parametrize(
     "mesh_name", ["sphere_irregular_hollow", "torus_irregular_holes", "saddle_graded", "unit_box"]
 )

@@ -652,6 +652,31 @@ def test_signed_distance_on_mesh(
     assert distance.shape == (_N_QUERIES,)
 
 
+@pytest.mark.benchmark(group="signed_distance_on_mesh_held")
+@pytest.mark.benchlibs("ordito")
+@pytest.mark.parametrize("sign_mode", ["parity", "winding", "pseudonormal"])
+def test_signed_distance_on_mesh_held(
+    bench_case: BenchCase, sign_mode: Literal["parity", "winding", "pseudonormal"]
+) -> None:
+    """
+    The same for a thousand points beside a ``wp.Mesh`` the caller holds: the walks alone.
+
+    The group above times what a one-off call searches being built. Here nothing is built, and the
+    points are too few to lay out a copy of the tree for, so what the row times is the long walks of
+    points a tenth of the extent off the surface. ordito-only: its library comparisons are that
+    group's.
+    """
+    vertices, faces = bench_case.vertices_wp, bench_case.faces_wp
+    points = _query_points_wp(bench_case, 1_000)
+    held = wp.Mesh(points=vertices, indices=faces, support_winding_number=True)
+    distance = bench_case.run(
+        lambda: od.proximity.signed_distance_on_mesh(
+            vertices, faces, points, sign_mode=sign_mode, mesh=held
+        )
+    )
+    assert distance.shape == (1_000,)
+
+
 @pytest.mark.benchmark(group="signed_distance_lattice")
 @pytest.mark.benchaxis("scale")
 @pytest.mark.benchlibs("ordito")

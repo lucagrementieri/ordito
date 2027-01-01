@@ -342,7 +342,7 @@ def closest_point_on_mesh(
     if max_dist is None:
         max_dist = math.inf
 
-    mesh, tree = searched_mesh(vertices, faces, mesh, m, in_place=True)
+    mesh, tree = searched_mesh(vertices, faces, mesh, m, in_place="closest")
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
     if mesh is not None and tree is None and wp.get_device(device).is_cuda:
         _launch.launch(
@@ -913,7 +913,7 @@ def normals_at_closest_faces(
     order, spread = search_order_and_spread(
         points, mesh.indices.size // 3, sampled_on_cuda=kernel_proximity.SAMPLED_ORDER_ON_CUDA
     )
-    tree = point_tree(mesh, m, in_place=True)
+    tree = point_tree(mesh, m, in_place="closest")
     out_normals = _launch.empty(m, dtype=wp.vec3, device=device)
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
     if tree is None and wp.get_device(device).is_cuda:
@@ -1177,7 +1177,25 @@ def signed_distance_on_mesh(
             inside = inside_by_crossings(
                 vertices, faces, points, n_sample, perturbation_scale, within_box=False
             )
-        mesh, tree = searched_mesh(vertices, faces, mesh, m)
+        mesh, tree = searched_mesh(vertices, faces, mesh, m, in_place="signed")
+        if mesh is not None and tree is None and wp.get_device(device).is_cuda:
+            _launch.launch(
+                kernel_proximity.signed_distance_on_mesh_in_place,
+                dim=m * lanes,
+                inputs=[
+                    mesh.id,
+                    points,
+                    wp.float32(max_dist),
+                    wp.int32(n_sample),
+                    wp.float32(perturbation_scale),
+                    inside,
+                    order,
+                    wp.int32(lanes),
+                    out_distance,
+                ],
+                device=device,
+            )
+            return out_distance
         _launch.launch(
             kernel_proximity.signed_distance_on_mesh,
             dim=m * lanes,
@@ -1199,7 +1217,9 @@ def signed_distance_on_mesh(
     if sign_mode == "winding":
         mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
         _launch.launch(
-            kernel_proximity.signed_distance_on_mesh_winding,
+            kernel_proximity.signed_distance_on_mesh_winding_in_place
+            if wp.get_device(device).is_cuda
+            else kernel_proximity.signed_distance_on_mesh_winding,
             dim=m * lanes,
             inputs=[
                 mesh.id,
@@ -1216,9 +1236,12 @@ def signed_distance_on_mesh(
         return out_distance
     if mesh is None:
         require_nonempty_mesh(faces, "signed_distance_on_mesh")
-    mesh, tree = searched_mesh(vertices, faces, mesh, m)
+    mesh, tree = searched_mesh(vertices, faces, mesh, m, in_place="signed")
+    in_place = mesh is not None and tree is None and wp.get_device(device).is_cuda
     _launch.launch(
-        kernel_proximity.signed_distance_on_mesh_pseudonormal,
+        kernel_proximity.signed_distance_on_mesh_pseudonormal_in_place
+        if in_place
+        else kernel_proximity.signed_distance_on_mesh_pseudonormal,
         dim=m * lanes,
         inputs=[
             mesh_id(mesh),

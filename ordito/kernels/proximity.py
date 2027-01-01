@@ -1860,6 +1860,47 @@ def signed_distance_on_mesh(
 
 
 @wp.func
+def surface_point_in_place(
+    mesh_id: wp.uint64, p: wp.vec3, max_dist: wp.float32
+) -> tuple[wp.float32, wp.int32, wp.vec3, wp.vec3]:
+    # The unsigned distance, its face (``max_dist`` and ``-1`` where none is nearer), the closest
+    # point and its corner weights, by ``mesh_tree_closest``: every lane must make the call.
+    face, u, v = face_and_weights(mesh_tree_closest(mesh_id, p, max_dist))
+    if face < 0:
+        return max_dist, face, p, wp.vec3(0.0, 0.0, 0.0)
+    closest = wp.mesh_eval_position(mesh_id, face, u, v)
+    distance = signed_distance_to(p, closest, wp.float32(1.0))
+    return distance, face, closest, wp.vec3(u, v, wp.float32(1.0) - u - v)
+
+
+@wp.kernel
+def signed_distance_on_mesh_in_place(
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    n_sample: wp.int32,
+    perturbation_scale: wp.float32,
+    inside: wp.array[wp.bool],
+    order: wp.array[wp.int32],
+    lanes: wp.int32,
+    out_distance: wp.array[wp.float32],
+) -> None:
+    # ``signed_distance_on_mesh`` over the mesh's own tree (``mesh_tree_closest``), CUDA alone.
+    p, i = query_point(points, order, walk_item(wp.int32(wp.tid()), lanes))
+    distance, face, _closest, _weights = surface_point_in_place(mesh_id, p, max_dist)
+    if i < 0:
+        return
+    if face >= 0 and distance > TOLERANCE_MERGE_CONSTANT:
+        negative = wp.bool(False)
+        if inside.shape[0] > 0:
+            negative = inside[i]
+        else:
+            negative = inside_parity_vote_by_mesh(mesh_id, p, n_sample, perturbation_scale)
+        distance = wp.where(negative, -distance, distance)
+    out_distance[i] = distance
+
+
+@wp.func
 def nearest_distance_in_runs(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -2076,6 +2117,35 @@ def signed_distance_on_mesh_winding(
     )
 
 
+# The winding number ``wp.mesh_query_point_sign_winding_number`` compares with its threshold. The
+# mesh must carry ``support_winding_number``.
+@wp.func_native("return wp::mesh_query_winding_number(mesh_id, p, accuracy);")
+def mesh_winding_number(mesh_id: wp.uint64, p: wp.vec3, accuracy: wp.float32) -> wp.float32: ...
+
+
+@wp.kernel
+def signed_distance_on_mesh_winding_in_place(
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    accuracy: wp.float32,
+    winding_threshold: wp.float32,
+    order: wp.array[wp.int32],
+    lanes: wp.int32,
+    out_distance: wp.array[wp.float32],
+) -> None:
+    # ``signed_distance_on_mesh_winding`` with its closest point by ``mesh_tree_closest``, CUDA
+    # alone.
+    p, i = query_point(points, order, walk_item(wp.int32(wp.tid()), lanes))
+    distance, face, _closest, _weights = surface_point_in_place(mesh_id, p, max_dist)
+    if i < 0:
+        return
+    if face >= 0 and distance > TOLERANCE_MERGE_CONSTANT:
+        if mesh_winding_number(mesh_id, p, accuracy) > winding_threshold:
+            distance = -distance
+    out_distance[i] = distance
+
+
 # A point whose exact winding number is within this of the threshold takes the sign of Warp's
 # Barnes-Hut one, which can differ only there. Its error at an accuracy of 2, over 13 million points
 # near and off five meshes (one a soup, 3 million of the points about the 1/2 level; 2026-12-29):
@@ -2274,6 +2344,29 @@ def signed_distance_on_mesh_pseudonormal(
             normal = closest_feature_pseudonormal(mesh_id, tree, face, weights)
             if wp.dot(p - closest, normal) < wp.float32(0.0):
                 distance = -distance
+    out_distance[i] = distance
+
+
+@wp.kernel
+def signed_distance_on_mesh_pseudonormal_in_place(
+    mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    points: wp.array[wp.vec3],
+    max_dist: wp.float32,
+    order: wp.array[wp.int32],
+    lanes: wp.int32,
+    out_distance: wp.array[wp.float32],
+) -> None:
+    # ``signed_distance_on_mesh_pseudonormal`` over the mesh's own tree (``mesh_tree_closest``),
+    # CUDA alone; ``tree`` is null.
+    p, i = query_point(points, order, walk_item(wp.int32(wp.tid()), lanes))
+    distance, face, closest, weights = surface_point_in_place(mesh_id, p, max_dist)
+    if i < 0:
+        return
+    if face >= 0 and distance > TOLERANCE_MERGE_CONSTANT:
+        normal = closest_feature_pseudonormal(mesh_id, tree, face, weights)
+        if wp.dot(p - closest, normal) < wp.float32(0.0):
+            distance = -distance
     out_distance[i] = distance
 
 

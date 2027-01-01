@@ -2328,6 +2328,14 @@ _POINT_TREE_SQUARED_FACES_PER_QUERY = 1 << 35
 _IN_PLACE_BELOW_QUERIES = 1 << 9
 _IN_PLACE_FACES_PER_QUERY = 32
 _IN_PLACE_CACHED_FACES = 1 << 19
+# A search that then signs its distance by a second walk, a ray's or a box's, which the layout
+# serves too: from fewer queries. On it / in place, the same day, parity and then pseudonormal
+# signs: meshes to 328 k faces at 300 uniform queries 0.8-0.95 and 0.8-1.15x; ``dragon`` at
+# 24 000 near ones 1.7 and 2.2x, uniform 1.0 and 0.86x; ``lucy`` at 24 000 near 3.1 and 12x, uniform
+# 1.8 and 1.6x, at 100 000 2.7 and 3.7x against 0.81 and 0.64x, at 800 000 1.5 and 1.4x against 0.66
+# and 0.55x, which is 50 ms.
+_IN_PLACE_SIGNED_BELOW_QUERIES = 1 << 8
+_IN_PLACE_SIGNED_MOST_QUERIES = 1 << 16
 # ``vote_tree``'s, in points that cast their parity rays and search nothing.
 #
 # 2026-12-28, RTX 5090, ``ray.contains_points`` with the layout / without, at 500, 2 000, 20 000,
@@ -2365,22 +2373,30 @@ def ray_tree(
 
 
 def point_tree(
-    mesh: wp.Mesh, n_queries: int, repeats: int = 1, *, in_place: bool = False
+    mesh: wp.Mesh,
+    n_queries: int,
+    repeats: int = 1,
+    *,
+    in_place: Literal["closest", "signed"] | None = None,
 ) -> wp.array[wp.vec4] | None:
     """
     [`pack_tree`][ordito._common.pack_tree] for ``repeats`` launches of ``n_queries`` searches.
 
     Each is a closest-point search, whose long walks the lanes of a warp share. ``in_place`` where
-    the caller has a kernel that shares them over ``mesh``'s own tree too, for a ``None`` on CUDA.
+    the caller has a kernel that shares them over ``mesh``'s own tree too, for a ``None`` on CUDA:
+    one that searches alone, or one that then signs the distance by another walk.
 
     The answers are those of ``wp.mesh_query_point_no_sign``, the face named among equally near ones
     included.
     """
     n_faces = mesh.indices.size // 3
-    if in_place:
-        few = _IN_PLACE_BELOW_QUERIES
+    if in_place is not None:
+        signed = in_place == "signed"
+        few = _IN_PLACE_SIGNED_BELOW_QUERIES if signed else _IN_PLACE_BELOW_QUERIES
         if n_faces > _IN_PLACE_CACHED_FACES:
             few = n_faces // _IN_PLACE_FACES_PER_QUERY
+            if signed:
+                few = min(few, _IN_PLACE_SIGNED_MOST_QUERIES)
     else:
         few = max(_POINT_TREE_MIN_QUERIES, n_faces**2 // _POINT_TREE_SQUARED_FACES_PER_QUERY)
     if n_queries * repeats < few or not wp.get_device(mesh.device).is_cuda:
@@ -2395,7 +2411,7 @@ def searched_mesh(
     n_queries: int,
     repeats: int = 1,
     *,
-    in_place: bool = False,
+    in_place: Literal["closest", "signed"] | None = None,
 ) -> tuple[wp.Mesh | None, wp.array[wp.vec4] | None]:
     """
     Return ``(mesh, tree)`` for closest-point searches of a mesh that may have no ``wp.Mesh`` yet.

@@ -36,6 +36,8 @@ from the one matching its tag — so prose sections do not belong between them.
 - `points.convex_superset_mask` runs its coarsest set of tetrahedra over a large cloud first and the
   requested one over what is left: 0.15 to 0.7 times the time on 14 million points, from smaller clouds
   on the CPU. It may keep fewer points than before, never one vertex of the hull fewer.
+- `proximity.signed_distance_on_mesh(mesh=)` does the same for all three signs: 0.1 to 0.6 times the time
+  for up to 65 000 points on 28 million faces on CUDA, and the same answers.
 - `proximity.closest_point_on_mesh(mesh=)` and `normals_at_closest_faces` no longer copy the tree of the
   `wp.Mesh` you hold for a moderate number of points on CUDA: 0.1 to 0.5 times the time on 28 million
   faces, and the same answers.

@@ -7191,6 +7191,26 @@
    "sort": 1
   }
  },
+ "benchmarks/test_proximity.py::test_signed_distance_on_mesh_held[sphere_small-ordito-cuda-parity]": {
+  "counts": {
+   "launch": 2,
+   "alloc": 2
+  }
+ },
+ "benchmarks/test_proximity.py::test_signed_distance_on_mesh_held[sphere_small-ordito-cuda-pseudonormal]": {
+  "counts": {
+   "launch": 2,
+   "alloc": 2
+  }
+ },
+ "benchmarks/test_proximity.py::test_signed_distance_on_mesh_held[sphere_small-ordito-cuda-winding]": {
+  "counts": {
+   "launch": 4,
+   "alloc": 7,
+   "memset": 2,
+   "d2h": 1
+  }
+ },
  "benchmarks/test_proximity.py::test_winding_number[sphere_small-ordito-cuda-100000]": {
   "counts": {
    "launch": 6,
