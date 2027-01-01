@@ -31,12 +31,13 @@ from ordito.kernels.array import (
     cube_corner_offset,
     curve_cell,
     curve_index,
+    floor_cell,
     lattice_position,
     offset_owner,
     ravel_index,
 )
 from ordito.kernels.grouping import hash_slot_words3, key_set_insert, next_slot
-from ordito.kernels.predicates import triangle_aabb, triangle_aabb_overlap
+from ordito.kernels.predicates import triangle_aabb, triangle_aabb_overlap, vec3_equal
 from ordito.kernels.reduce import GroupSumPass, peer_counted_add, warp_min_at_lead
 from ordito.kernels.scatter import (
     ARRIVAL_POOL_PEERS,
@@ -67,13 +68,8 @@ def voxel_lattice_position(position: wp.vec3, origin: wp.vec3, inverse_size: wp.
 @wp.func
 def voxel_cell(position: wp.vec3, origin: wp.vec3, inverse_size: wp.float32) -> wp.vec3i:
     # Integer voxel a position falls in, for the grid anchored at ``origin`` with cell width
-    # ``1 / inverse_size``. ``wp.floor`` rather than a cast, so negative coordinates round the same
-    # way positive ones do (a C-style truncation would fold the two cells either side of the origin
-    # into one).
-    local = voxel_lattice_position(position, origin, inverse_size)
-    return wp.vec3i(
-        wp.int32(wp.floor(local[0])), wp.int32(wp.floor(local[1])), wp.int32(wp.floor(local[2]))
-    )
+    # ``1 / inverse_size``.
+    return floor_cell(voxel_lattice_position(position, origin, inverse_size))
 
 
 @wp.func
@@ -81,10 +77,7 @@ def voxel_cell_axes(position: wp.vec3, origin: wp.vec3, inverse_size: wp.vec3) -
     # ``voxel_cell`` on a grid whose cells have their own width along each axis (a grid stretched
     # to fit a box, MeshLab's clustering grid). With three equal widths it is ``voxel_cell`` bit for
     # bit: the same product per component, floored the same way.
-    local = wp.cw_mul(position - origin, inverse_size)
-    return wp.vec3i(
-        wp.int32(wp.floor(local[0])), wp.int32(wp.floor(local[1])), wp.int32(wp.floor(local[2]))
-    )
+    return floor_cell(wp.cw_mul(position - origin, inverse_size))
 
 
 @wp.func
@@ -157,9 +150,7 @@ def triangle_lattice_window(p0: wp.vec3, p1: wp.vec3, p2: wp.vec3) -> tuple[wp.v
             wp.int32(wp.ceil(lower[1])) - 1,
             wp.int32(wp.ceil(lower[2])) - 1,
         ),
-        wp.vec3i(
-            wp.int32(wp.floor(upper[0])), wp.int32(wp.floor(upper[1])), wp.int32(wp.floor(upper[2]))
-        ),
+        floor_cell(upper),
     )
 
 
@@ -665,11 +656,6 @@ def cell_hash_slot(cell: wp.vec3i, mask: wp.int32) -> wp.int32:
     return hash_slot_words3(cell[0], cell[1], cell[2], mask)
 
 
-@wp.func
-def same_cell(a: wp.vec3i, b: wp.vec3i) -> wp.bool:
-    return a[0] == b[0] and a[1] == b[1] and a[2] == b[2]
-
-
 @wp.kernel
 def insert_point_cells(
     points: wp.array[wp.vec3],
@@ -698,7 +684,7 @@ def insert_point_cells(
             if held == -1:
                 out_unique[append_slot(table, mask + 1) + 1] = h
                 return
-        if same_cell(voxel_cell(points[held], origin, inverse_size), cell):
+        if vec3_equal(voxel_cell(points[held], origin, inverse_size), cell):
             return
         h = next_slot(h, mask)
 
@@ -820,7 +806,7 @@ def table_point_slot(
         row = table[h]
         if row == -1:
             return -1
-        if same_cell(row_cells[row], cell):
+        if vec3_equal(row_cells[row], cell):
             return row
         h = next_slot(h, mask)
     return -1
@@ -1368,7 +1354,6 @@ def resampled_cell_candidates(
     volume: wp.uint64,
     lower: wp.vec3,
     step: wp.vec3,
-    shape: wp.vec3i,
     base: wp.vec3i,
     counter: wp.array[wp.int32],
     out_cells: wp.array2d[wp.int32],

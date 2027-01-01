@@ -80,6 +80,7 @@ from ordito.halfedge import halfedge_twins
 from ordito.kernels import boolean as kernel_boolean
 from ordito.kernels import polyline as kernel_polyline
 from ordito.kernels import predicates as kernel_predicates
+from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels.algorithms import solid as kernel_solid
 
 _Operation = Literal["union", "intersection", "difference"]
@@ -1985,7 +1986,7 @@ def _triangulate_heavy_on_host(  # cuda only
     )
     offsets, sent_counts, slots, out_starts, out_pairs = parts(_launch.clone(result, device=device))
     _launch.launch(
-        kernel_boolean.place_heavy_counts,
+        kernel_scatter.SCATTER_VALUES[wp.int32],
         dim=m,
         inputs=[packed.table[1], sent_counts],
         outputs=[counts],

@@ -45,6 +45,7 @@ from ordito._common import (
     component_labels,
     face_runs,
     lattice_searches_runs,
+    marching_cubes_table,
     point_tree,
     read_array,
     read_scalar,
@@ -1616,7 +1617,7 @@ def _screened_poisson_octree(
         _launch.launch(
             kernel_octree.octree_flag_cells,
             dim=cell_axis[d] ** 3,
-            inputs=[d, depth, full_depth, cell_bits],
+            inputs=[d, full_depth, cell_bits],
             device=device,
         )
     cell_firsts = _launch.view(cell_bits, depth + 2, 2 * (depth + 2))
@@ -3545,7 +3546,7 @@ def _screened_poisson_band(
         res_f,
         wp.float32(iso),
     ]
-    table = _marching_cubes_table(wp.get_device(device).alias)
+    table = marching_cubes_table(wp.get_device(device).alias)
     # The extraction band holds a brick around the finest one, and few of its bricks are crossed:
     # only those get counts. Their number sizes the counts, so it is read.
     n_extract = extract.n_nodes // int(kernel_reconstruction.BRICK_NODES)
@@ -4075,12 +4076,6 @@ def _solve_band_level(
 
     # Two rounds a replayed body lost, as ``_solve_screened_poisson``'s did (its note).
     run_device_loop(device, odt.as_dense(loop[kernel_array.LOOP_CONDITION_VIEW]), round_)
-
-
-@functools.cache
-def _marching_cubes_table(device: str) -> wp.array[wp.int32]:
-    """``kernels/levelset.MARCHING_CUBES_TABLE`` on the device ``device`` names, uploaded once."""
-    return _launch.array(kernel_levelset.MARCHING_CUBES_TABLE, dtype=wp.int32, device=device)
 
 
 def resample_uniform(

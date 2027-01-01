@@ -26,11 +26,6 @@ from ordito.kernels.triangles import corner_triple, write_corner_triple
 wp.set_module_options({"enable_backward": False, "fuse_fp": False})
 
 
-# Manifold v3.5.5's ``kPrecision`` (v4.0.0 has none: a solid's ``epsilon`` is its relative
-# precision times its box's scale, ``ordito._solid.RELATIVE_PRECISION``); read by ``levelset``.
-PRECISION = 1e-12
-
-
 # -- per-mesh preparation --------------------------------------------------------------------------
 
 
@@ -203,13 +198,6 @@ def pair_crowded_halfedges(
         out_pairs[order[s]] = -1
         return
     out_pairs[order[s]] = order[p]
-
-
-@wp.kernel
-def widen_positions(vertices: wp.array[wp.vec3], out_positions: wp.array[wp.vec3d]) -> None:
-    # A ``float32`` mesh's exact ``float64`` positions.
-    v = wp.int32(wp.tid())
-    out_positions[v] = wp.vec3d(vertices[v])
 
 
 @wp.func
@@ -455,12 +443,6 @@ def least_outgoing_halfedges(starts: wp.array[wp.int32], out_first: wp.array[wp.
     v = starts[h]
     if v >= 0:
         wp.atomic_min(out_first, v, h)
-
-
-@wp.kernel
-def narrow_positions(positions: wp.array[wp.vec3d], out_vertices: wp.array[wp.vec3]) -> None:
-    i = wp.int32(wp.tid())
-    out_vertices[i] = wp.vec3(positions[i])
 
 
 @wp.kernel

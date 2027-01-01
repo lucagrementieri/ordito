@@ -44,6 +44,7 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    count_rows_scanned,
     csr_by_rows,
     read_scalar,
     read_values,
@@ -2212,10 +2213,7 @@ def _corner_rings(
     buffer = _launch.zeros(n_vertices + 4, dtype=wp.int32, device=device)
     claims = _launch.view(buffer, 0, n_vertices + 2)
     counts = _launch.view(buffer, 2, n_vertices + 2)
-    _launch.launch(
-        kernel_scatter.count_occurrences, dim=faces.size, inputs=[faces, counts], device=device
-    )
-    _launch.array_scan(counts, out_array=counts, inclusive=True)
+    count_rows_scanned(faces, counts)
     corners = _launch.empty(faces.size, dtype=wp.int32, device=device)
     _launch.launch(
         kernel_corner_rings.scatter_corners,

@@ -110,6 +110,87 @@ def warp_lane_of_min(value: wp.float32) -> tuple[wp.float32, wp.int32]:
     )
 
 
+@wp.func
+def child_run_gap(
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    first: wp.int32,
+    count: wp.int32,
+    slot: wp.int32,
+    q: wp.vec3,
+) -> wp.float32:
+    # ``run_gap_sq`` of box ``slot`` of a level of ``count``, infinite where there is none.
+    gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+    if slot < count:
+        gap = run_gap_sq(lowers, uppers, first + slot, q)
+    return gap
+
+
+# One entry of a walk's path. A vector read through a ``wp.ref`` by Warp's own indexing is copied
+# whole first, a stack frame a walk.
+@wp.func_native("return path[level];")
+def path_entry(path: wp.ref[RunLevels], level: wp.int32) -> wp.int32: ...
+
+
+@wp.func
+def boxes_meet(a_lower: wp.vec3, a_upper: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> wp.bool:
+    return wp.min(a_upper - lower) >= wp.float32(0.0) and wp.min(upper - a_lower) >= wp.float32(0.0)
+
+
+@wp.func
+def run_box_ballot(
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    first: wp.int32,
+    count: wp.int32,
+    slot: wp.int32,
+    meets: wp.Function,
+    q0: wp.vec3,
+    q1: wp.vec3,
+) -> wp.int32:
+    # The lanes whose box ``slot`` of a level of ``count`` is there and ``meets(q0, q1, box)``.
+    hit = wp.bool(False)
+    if slot < count:
+        hit = meets(q0, q1, lowers[first + slot], uppers[first + slot])
+    return warp_ballot(-1, wp.where(hit, 1, 0))
+
+
+@wp.func
+def next_run_met(
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    firsts: RunLevels,
+    counts: RunLevels,
+    lane: wp.int32,
+    meets: wp.Function,
+    q0: wp.vec3,
+    q1: wp.vec3,
+    top: wp.int32,
+    level: wp.ref[wp.int32],
+    masks: wp.ref[RunLevels],
+    nodes: wp.ref[RunLevels],
+) -> wp.int32:
+    # The next run of items whose box ``meets`` the query ``(q0, q1)``, to every lane of a warp
+    # walking a tree together, or -1 past the last. The walk is depth first, a node's children still
+    # to visit a bit each in ``masks``; the caller starts it at ``level``
+    # ``top`` with ``masks[top]`` that level's ``run_box_ballot`` and ``nodes[top]`` 0.
+    while level <= top:
+        mask = path_entry(masks, level)
+        if mask == 0:
+            level += 1
+            continue
+        child = RUN_ITEMS * path_entry(nodes, level) + warp_lowest_lane(mask)
+        masks[level] = mask & (mask - 1)
+        if level == 0:
+            return child
+        level -= 1
+        nodes[level] = child
+        masks[level] = run_box_ballot(
+            lowers, uppers, firsts[level], counts[level], RUN_ITEMS * child + lane, meets, q0, q1
+        )
+    return wp.int32(-1)
+
+
 @wp.kernel
 def point_run_boxes(
     points: wp.array[wp.vec3],
@@ -213,9 +294,7 @@ def _nearest_in_runs_kernel(words: int) -> wp.Kernel:
                 nodes[level] = node
                 level -= 1
                 node = child
-                gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
-                if slot < counts[level]:
-                    gap = run_gap_sq(lowers, uppers, firsts[level] + slot, q)
+                gap = child_run_gap(lowers, uppers, firsts[level], counts[level], slot, q)
                 continue
             d = FLOAT32_INF_CONSTANT + wp.float32(0.0)
             index = wp.int32(-1)

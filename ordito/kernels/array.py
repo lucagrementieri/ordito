@@ -47,7 +47,6 @@ LOOP_ADVANCE_STATE_SIZE = 3
 # constants rather than written out, so the two cannot drift.
 LOOP_CONDITION_VIEW = slice(int(LOOP_CONDITION), int(LOOP_CONDITION) + 1)
 LOOP_ROUND_VIEW = slice(int(LOOP_ROUND), int(LOOP_ROUND) + 1)
-LOOP_PROGRESS_VIEW = slice(int(LOOP_PROGRESS), int(LOOP_PROGRESS) + 1)
 
 
 @wp.func
@@ -578,7 +577,7 @@ def mat33d_column(m: wp.mat33d, col: wp.int32) -> wp.vec3d:
 
 
 @wp.func
-def to_vec3d(v: wp.vec3) -> wp.vec3d:
+def to_vec3d(v: Any) -> wp.vec3d:
     return wp.vec3d(wp.float64(v[0]), wp.float64(v[1]), wp.float64(v[2]))
 
 
@@ -772,21 +771,11 @@ def arange_repeat(repeats: wp.Int, out_indices: wp.array[wp.Int]) -> None:
 
 @wp.func
 def element_priority(seed: wp.int32, index: wp.int32) -> wp.uint32:
-    # Element ``index``'s draw of the priority order ``random_priorities`` below writes. Named so a
-    # kernel drawing into another index space (``blue_noise.dart_point_setup``) gives each
-    # element exactly the priority the plain draw would.
+    # Element ``index``'s draw of a total order on the elements, one a whole run rather than one a
+    # round: every multi-round selection that breaks ties by priority (blue-noise dart throwing,
+    # the maximal-independent-set aggregation) reads the same order in every round, so the loop is a
+    # deterministic function of ``seed``, not of how many rounds the input happened to need.
     return wp.randu(wp.rand_init(seed, index))
-
-
-@wp.kernel
-def random_priorities(seed: wp.int32, out_priority: wp.array[wp.uint32]) -> None:
-    # A total order on the elements, drawn once for the whole run rather than per round. Every
-    # multi-round selection that breaks ties by priority -- blue-noise dart throwing, the
-    # maximal-independent-set aggregation -- reads the same order in every round, which is what
-    # makes the loop a deterministic function of ``seed`` alone. Drawing per round would make the
-    # answer depend on how many rounds the input happened to need.
-    i = wp.int32(wp.tid())
-    out_priority[i] = element_priority(seed, i)
 
 
 @wp.kernel
@@ -1163,6 +1152,16 @@ def inclusive_scan_serial(values: wp.array[wp.int32], n: wp.int32, out_scan: wp.
     for i in range(n):
         running += values[i]
         out_scan[i] = running
+
+
+@wp.kernel
+def sorted_group_offsets(
+    sorted_groups: wp.array[wp.int32], out_offsets: wp.array[wp.int32]
+) -> None:
+    # The total-terminated offsets of the groups of an ascending key list: group ``g`` starts at the
+    # first key not below ``g``, and one thread past the last group reads the total.
+    g = wp.int32(wp.tid())
+    out_offsets[g] = binary_search_index_left(sorted_groups, g)
 
 
 @wp.func
@@ -2535,6 +2534,17 @@ def count_long_steps(
 
 
 @wp.func
+def floor_cell(position: wp.vec3) -> wp.vec3i:
+    # The unit cell of a lattice ``position`` falls in. Floored rather than cast, which would fold
+    # the two cells either side of zero into one.
+    return wp.vec3i(
+        wp.int32(wp.floor(position[0])),
+        wp.int32(wp.floor(position[1])),
+        wp.int32(wp.floor(position[2])),
+    )
+
+
+@wp.func
 def ordered_item(order: wp.array[wp.int32], tid: wp.int32) -> wp.int32:
     # The item thread ``tid`` takes: ``order[tid]``, or ``tid`` itself when ``order`` is empty
     # (``None`` at the launch), so one kernel serves an ordered and an index-order launch.
@@ -2965,11 +2975,6 @@ def map_probe_single(dtype: type) -> wp.array:
     return wp.zeros(1, dtype=dtype, device="cpu")
 
 
-def map_probe_gathered(dtype: type) -> wp.indexedarray:
-    """Build a Python-scope gather view, whose array *kind* is part of the ``wp.map`` key."""
-    return map_probe(dtype)[wp.zeros(0, dtype=wp.int32, device="cpu")]
-
-
 def declare_map_signatures(
     signatures: Sequence[tuple[Any, tuple[Any, ...], Any | Sequence[Any]]],
 ) -> None:
@@ -2989,7 +2994,7 @@ def declare_map_signatures(
     raises ``TypeError`` at import if a table row gets it wrong. Deriving it here removes the trap.
     """
     for op, inputs, out_dtype in signatures:
-        # ``wp.indexedarray`` (a Python-scope gather view, from ``map_probe_gathered``) is not a
+        # ``wp.indexedarray`` (a Python-scope gather view) is not a
         # ``wp.array`` subclass -- checked directly, both derive from a common ``Array`` base but
         # neither from the other -- so a length check against ``wp.array`` alone silently drops a
         # gathered operand. Every row declared here today pairs a gathered operand with a bare
@@ -3128,7 +3133,7 @@ def lowbias32(x: wp.uint32) -> wp.uint32:
     # index restores the expected ~candidates/valence. Locking by a smoothly graded *cost* field
     # instead has the same defect, for the same reason.
     #
-    # For a random order that a caller can *vary*, use ``random_priorities`` instead: it takes a
+    # For a random order that a caller can *vary*, use ``element_priority`` instead: it takes a
     # seed. This one is a pure function of the index, so it needs no state and is reproducible
     # across runs and across launches -- which is why the collapse pass can recompute a lock key in
     # a later kernel instead of storing it.
@@ -3179,9 +3184,8 @@ def pack_triangle_key(a: wp.int32, b: wp.int32, c: wp.int32, base: wp.uint64) ->
 def unpack_edge_key(key: wp.uint64, base: wp.uint64) -> tuple[wp.int32, wp.int32]:
     """Endpoints ``(lo, hi)`` of a ``pack_edge_key`` key, min first as it was packed."""
     # Beside its inverse rather than at the one call site, because the packing is a *convention*
-    # shared by ``face_edge_keys``, ``begin_decimation_pass`` and ``grouping.hash_indices_rows``: a
-    # caller that recovers the endpoints by open-coding the divmod is one that can drift from it
-    # silently.
+    # shared by ``adjacency.write_face_edge_keys`` and ``grouping.hash_indices_rows``: a caller that
+    # recovers the endpoints by open-coding the divmod is one that can drift from it silently.
     return wp.int32(key % base), wp.int32(key // base)
 
 

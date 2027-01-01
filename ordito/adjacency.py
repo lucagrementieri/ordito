@@ -31,6 +31,7 @@ from ordito import _launch
 from ordito._common import (
     bucket_sorted_edge_keys,
     bucket_unique_edges,
+    count_rows_scanned,
     nonnegative_index_bound,
     require_same_device,
     scan_count,
@@ -40,7 +41,6 @@ from ordito.constants import INDEX_RADIX_PAIR, TOLERANCE_MERGE_CONSTANT
 from ordito.kernels import adjacency as kernel_adjacency
 from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import halfedge as kernel_halfedge
-from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
 
 
@@ -352,52 +352,8 @@ def vertex_face_adjacency(
     print(sorted(vertex_faces.numpy()[offsets.numpy()[1] : offsets.numpy()[2]].tolist()))  # [0, 1]
     ```
     """
-    device = faces.device
-    n_faces = faces.size // 3
     row_count = od.array.index_bound(faces) if n_vertices is None else int(n_vertices)
-
-    if n_faces == 0 or row_count == 0:
-        # ``row_count == 0`` with faces present (reachable only via an explicit ``n_vertices=0``)
-        # would otherwise hand back an unwritten ``3 * n_faces`` buffer of allocator garbage.
-        return (
-            _launch.zeros(3 * n_faces, dtype=wp.int32, device=device),
-            _launch.zeros(row_count + 1, dtype=wp.int32, device=device),
-        )
-
-    deterministic = is_deterministic()
-    if deterministic and not wp.get_device(device).is_cpu:
-        # The rows and their offsets come off one stable sort of the face buffer: no corner counts
-        # and no scan. Both share one allocation (a CSR pair is held and dropped together), written
-        # whole by the emit.
-        offsets, vertex_faces = _launch.carve(wp.int32, (row_count + 1, 3 * n_faces), device)
-        _fill_sorted_vertex_faces(faces, row_count, vertex_faces, offsets)
-        return vertex_faces, offsets
-    # A flat face buffer *is* the corner -> vertex map, so one launch over all 3 * n_faces corners
-    # gives each vertex its incident-face count. The counts are taken in the offsets' own buffer
-    # and scanned there in place: behind the leading zero for the sorted fill, one slot further
-    # on for the scatter, whose atomics advance each row's start to its end.
-    lead = 1 if deterministic else 2
-    # The rows share the offsets' allocation (a CSR pair is held and dropped together); only the
-    # counts are zeroed, as the rows are written whole before they are read.
-    buffer, vertex_faces = _launch.carve(wp.int32, (row_count + lead, 3 * n_faces), device)
-    _launch.zero_(buffer)
-    counts = _launch.view(buffer, lead, row_count + lead)
-    _launch.launch(
-        kernel_scatter.count_occurrences, dim=3 * n_faces, inputs=[faces, counts], device=device
-    )
-    _launch.array_scan(counts, out_array=counts, inclusive=True)
-    offsets = _launch.view(buffer, 0, row_count + 1)
-    if deterministic:
-        _fill_sorted_vertex_faces(faces, row_count, vertex_faces)
-    else:
-        _launch.launch(
-            kernel_adjacency.scatter_vertex_faces,
-            dim=n_faces,
-            inputs=[faces],
-            outputs=[buffer, vertex_faces],
-            device=device,
-        )
-    return vertex_faces, offsets
+    return _vertex_face_rows(faces, row_count, None)
 
 
 def vertex_face_adjacency_from_counts(
@@ -453,43 +409,62 @@ def vertex_face_adjacency_from_counts(
     ```
     """
     require_same_device(faces=faces, counts=counts)
+    return _vertex_face_rows(faces, counts.size, counts)
+
+
+def _vertex_face_rows(
+    faces: wp.array[wp.int32], row_count: int, counts: wp.array[wp.int32] | None
+) -> tuple[wp.array[wp.int32], wp.array[wp.int32]]:
+    """``vertex_face_adjacency``'s rows, from each vertex's corner ``counts`` where in hand."""
     device = faces.device
     n_faces = faces.size // 3
-    row_count = counts.size
     if n_faces == 0 or row_count == 0:
+        # ``row_count == 0`` with faces present (reachable only via an explicit ``n_vertices=0``)
+        # would otherwise hand back an unwritten ``3 * n_faces`` buffer of allocator garbage.
         return (
             _launch.zeros(3 * n_faces, dtype=wp.int32, device=device),
             _launch.zeros(row_count + 1, dtype=wp.int32, device=device),
         )
+    # The rows share the offsets' allocation throughout (a CSR pair is held and dropped together).
     deterministic = is_deterministic()
     if deterministic and not wp.get_device(device).is_cpu:
-        # The sort gives the offsets as well, so the counts go unread.
+        # The rows and their offsets come off one stable sort of the face buffer, both written
+        # whole by the emit: no corner counts and no scan, so ``counts`` go unread.
         offsets, vertex_faces = _launch.carve(wp.int32, (row_count + 1, 3 * n_faces), device)
         _fill_sorted_vertex_faces(faces, row_count, vertex_faces, offsets)
         return vertex_faces, offsets
-    # Deliberately NOT od.array.counts_to_offsets: that helper always reads the total back, and
-    # this function never needs it (it is 3 * n_faces, known on the host). Converting for
-    # symmetry would add a device synchronization where there is currently none. The rows share
-    # the offsets' allocation (a CSR pair is held and dropped together).
-    offsets, vertex_faces = _launch.carve(wp.int32, (row_count + 1, 3 * n_faces), device)
-    if deterministic:
-        _launch.zero_(_launch.view(offsets, 0, 1))
+    if counts is None:
+        # A flat face buffer *is* the corner -> vertex map, so one launch over its corners gives
+        # each vertex its incident-face count. The counts are taken in the offsets' own buffer and
+        # scanned there in place: behind the leading zero for the sorted fill, one slot further on
+        # for the scatter, whose atomics advance each row's start to its end. Only they are
+        # zeroed, as the rows are written whole before they are read.
+        lead = 1 if deterministic else 2
+        claims, vertex_faces = _launch.carve(wp.int32, (row_count + lead, 3 * n_faces), device)
+        _launch.zero_(claims)
+        count_rows_scanned(faces, _launch.view(claims, lead, row_count + lead))
+        offsets = _launch.view(claims, 0, row_count + 1)
+    else:
+        # Each row's start is scanned in behind entry 0, which the scatter writes, so nothing is
+        # zeroed for it and the counts are only read; the sorted fill wants the ends and the zero.
+        # Not ``od.array.counts_to_offsets``, which reads the total back: it is ``3 * n_faces``.
+        offsets, vertex_faces = _launch.carve(wp.int32, (row_count + 1, 3 * n_faces), device)
+        claims = offsets
+        if deterministic:
+            _launch.zero_(_launch.view(offsets, 0, 1))
         _launch.array_scan(
-            counts, out_array=_launch.view(offsets, 1, row_count + 1), inclusive=True
+            counts, out_array=_launch.view(offsets, 1, row_count + 1), inclusive=deterministic
         )
+    if deterministic:
         _fill_sorted_vertex_faces(faces, row_count, vertex_faces)
-        return vertex_faces, offsets
-    # Each row's start, scanned in behind entry 0, which the scatter writes: its claims advance the
-    # starts to the rows' ends (``kernels/array.claim_row_slot``), so nothing is zeroed and the
-    # counts are only read.
-    _launch.array_scan(counts, out_array=_launch.view(offsets, 1, row_count + 1), inclusive=False)
-    _launch.launch(
-        kernel_adjacency.scatter_vertex_faces,
-        dim=n_faces,
-        inputs=[faces],
-        outputs=[offsets, vertex_faces],
-        device=device,
-    )
+    else:
+        _launch.launch(
+            kernel_adjacency.scatter_vertex_faces,
+            dim=n_faces,
+            inputs=[faces],
+            outputs=[claims, vertex_faces],
+            device=device,
+        )
     return vertex_faces, offsets
 
 

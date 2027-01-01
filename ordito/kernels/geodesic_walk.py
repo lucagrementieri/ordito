@@ -160,9 +160,7 @@ def corner_angle_at(
 
 
 @wp.func
-def next_face_around(
-    faces: wp.array[wp.int32], twins: wp.array[wp.int32], f: wp.int32, c: wp.int32
-) -> wp.int32:
+def next_face_around(twins: wp.array[wp.int32], f: wp.int32, c: wp.int32) -> wp.int32:
     # The face after ``f`` in the fan of its corner ``c``, turning from the corner's near edge
     # toward its far one: across the edge from the far vertex back to the corner, ``-1`` at the
     # boundary.
@@ -198,7 +196,7 @@ def continue_through_vertex(
     g = f
     for _step in range(MAX_FAN_FACES):
         total += corner_angle_at(vertices, faces, g, corner_at(faces, g, vertex))
-        g = next_face_around(faces, twins, g, corner_at(faces, g, vertex))
+        g = next_face_around(twins, g, corner_at(faces, g, vertex))
         if g == wp.int32(-1):
             return wp.int32(-1), wp.vec3(0.0, 0.0, 0.0)
         if g == f:
@@ -217,7 +215,7 @@ def continue_through_vertex(
         if target <= accumulated + wedge:
             return leave_through_wedge(vertices, faces, vertex, g * 3 + gc, target - accumulated)
         accumulated += wedge
-        g = next_face_around(faces, twins, g, gc)
+        g = next_face_around(twins, g, gc)
     return wp.int32(-1), wp.vec3(0.0, 0.0, 0.0)
 
 

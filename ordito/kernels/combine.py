@@ -95,13 +95,3 @@ def component_rank_keys(keys: wp.array[wp.int32]) -> None:
     # lower one.
     f = wp.int32(wp.tid())
     keys[f] = keys[keys.shape[0] // 2 + keys[f]] - 1
-
-
-@wp.kernel
-def component_face_offsets(
-    sorted_components: wp.array[wp.int32], out_offsets: wp.array[wp.int32]
-) -> None:
-    # The total-terminated face offsets of the component-sorted faces: component ``c`` starts at
-    # the first entry not below ``c``, and ``c == k`` reads ``n_faces``.
-    c = wp.int32(wp.tid())
-    out_offsets[c] = kernel_array.binary_search_index_left(sorted_components, c)

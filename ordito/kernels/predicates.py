@@ -510,6 +510,53 @@ def product_sum_values(sums: wp.vec3d) -> wp.vec3d:
 
 
 @wp.func
+def symmetric_matrix(diagonal: wp.vec3d, off: wp.vec3d) -> wp.mat33d:
+    # The symmetric matrix of a diagonal and the entries ``(1, 2)``, ``(2, 0)`` and ``(0, 1)``.
+    return wp.mat33d(
+        diagonal[0], off[2], off[1], off[2], diagonal[1], off[0], off[1], off[0], diagonal[2]
+    )
+
+
+@wp.func
+def add_offset_scatter(
+    diagonal: wp.vec3d, off: wp.vec3d, p: wp.vec3, origin: wp.vec3
+) -> tuple[wp.vec3d, wp.vec3d]:
+    # A scatter ``sum (p - origin) (p - origin)^T`` by ``add_offset_product``, its entries as
+    # ``symmetric_matrix`` takes them once ``product_sum_values`` has read them.
+    return (
+        wp.vec3d(
+            add_offset_product(diagonal[0], p[0], origin[0], p[0], origin[0]),
+            add_offset_product(diagonal[1], p[1], origin[1], p[1], origin[1]),
+            add_offset_product(diagonal[2], p[2], origin[2], p[2], origin[2]),
+        ),
+        wp.vec3d(
+            add_offset_product(off[0], p[1], origin[1], p[2], origin[2]),
+            add_offset_product(off[1], p[0], origin[0], p[2], origin[2]),
+            add_offset_product(off[2], p[0], origin[0], p[1], origin[1]),
+        ),
+    )
+
+
+@wp.func
+def add_carried_scatter(
+    diagonal: wp.vec3d, off: wp.vec3d, scaled: wp.vec3d, a: wp.vec3d
+) -> tuple[wp.vec3d, wp.vec3d]:
+    # ``add_offset_scatter`` of ``scaled a^T``, ``scaled`` a multiple of ``a`` and both carried.
+    return (
+        wp.vec3d(
+            add_carried_product(diagonal[0], scaled[0], a[0]),
+            add_carried_product(diagonal[1], scaled[1], a[1]),
+            add_carried_product(diagonal[2], scaled[2], a[2]),
+        ),
+        wp.vec3d(
+            add_carried_product(off[0], scaled[1], a[2]),
+            add_carried_product(off[1], scaled[2], a[0]),
+            add_carried_product(off[2], scaled[0], a[1]),
+        ),
+    )
+
+
+@wp.func
 def carried_vector(a: wp.vec3d) -> wp.vec3d:
     return wp.vec3d(carried(a[0]), carried(a[1]), carried(a[2]))
 
@@ -1041,8 +1088,8 @@ def triangle_aabb_overlap(
 
 
 @wp.func
-def vec3_equal(a: wp.vec3, b: wp.vec3) -> wp.bool:
-    # Exact equality of two positions, component by component (``-0.0`` equals ``0.0``).
+def vec3_equal(a: Any, b: Any) -> wp.bool:
+    # Exact equality of two 3-vectors, component by component (``-0.0`` equals ``0.0``).
     return a[0] == b[0] and a[1] == b[1] and a[2] == b[2]
 
 
@@ -2170,22 +2217,9 @@ def incircle_certified_f32(a: wp.vec2, b: wp.vec2, c: wp.vec2, d: wp.vec2) -> wp
 
 # -- exact predicates with symbolic perturbation (Manifold's ``boolean3.cpp``, ``shared.h``) -------
 # Whether a vertex, edge or face of one closed mesh lies beyond one of another, a tie broken by a
-# symbolic perturbation along the vertex and face normals, so that every crossing is decided
-# consistently with every other (the Booleans, ``ray.segment_hits``). They compare interpolated
-# coordinates for exact equality: call them only from kernels that build unfused (``fuse_fp``).
-
-
-@wp.func
-def shadows(p: wp.float64, q: wp.float64, direction: wp.float64) -> wp.bool:
-    # ``Shadows``: p < q, a tie decided by the sign of the perturbation's direction.
-    if p == q:
-        return direction < wp.float64(0.0)
-    return p < q
-
-
-@wp.func
-def with_sign(positive: wp.int32, v: wp.float64) -> wp.float64:
-    return wp.where(positive != 0, v, wp.float64(0.0) - v)
+# symbolic perturbation, so that every crossing is decided consistently with every other (the
+# Booleans, ``ray.segment_hits``). They compare interpolated coordinates for exact equality: call
+# them only from kernels that build unfused (``fuse_fp``).
 
 
 @wp.func
@@ -2209,28 +2243,6 @@ def interpolate(a_left: wp.vec3d, a_right: wp.vec3d, x: wp.float64) -> wp.vec2d:
 
 
 @wp.func
-def intersect(a_left: wp.vec3d, a_right: wp.vec3d, b_left: wp.vec3d, b_right: wp.vec3d) -> wp.vec4d:
-    # ``Intersect``: where segments a and b, given over the same two x, cross in y; their z there.
-    dy_left = b_left[1] - a_left[1]
-    dy_right = b_right[1] - a_right[1]
-    use_left = wp.abs(dy_left) < wp.abs(dy_right)
-    dx = a_right[0] - a_left[0]
-    lam = wp.where(use_left, dy_left, dy_right) / (dy_left - dy_right)
-    if not wp.isfinite(lam):
-        lam = wp.float64(0.0)
-    x = lam * dx + wp.where(use_left, a_left[0], a_right[0])
-    a_dy = a_right[1] - a_left[1]
-    b_dy = b_right[1] - b_left[1]
-    use_a = wp.abs(a_dy) < wp.abs(b_dy)
-    y0 = wp.where(use_a, a_left[1], b_left[1])
-    y1 = wp.where(use_a, a_right[1], b_right[1])
-    y = lam * wp.where(use_a, a_dy, b_dy) + wp.where(use_left, y0, y1)
-    z = lam * (a_right[2] - a_left[2]) + wp.where(use_left, a_left[2], a_right[2])
-    w = lam * (b_right[2] - b_left[2]) + wp.where(use_left, b_left[2], b_right[2])
-    return wp.vec4d(x, y, z, w)
-
-
-@wp.func
 def face_edge(
     faces: wp.array[wp.int32], mates: wp.array[wp.int32], tri: wp.int32, i: wp.int32
 ) -> wp.vec4i:
@@ -2244,318 +2256,12 @@ def face_edge(
     return wp.vec4i(mates[h], end, start, 0)
 
 
-@wp.func
-def shadow_vertex_edge(
-    a0: wp.int32,
-    b1: wp.int32,
-    b1s: wp.int32,
-    b1e: wp.int32,
-    pos_a: wp.array[wp.vec3d],
-    vnormal_a: wp.array[wp.vec3d],
-    pos_b: wp.array[wp.vec3d],
-    vnormal_b: wp.array[wp.vec3d],
-    fnormal_b: wp.array[wp.vec3d],
-    mates_b: wp.array[wp.int32],
-    expand: wp.int32,
-    forward: wp.int32,
-) -> tuple[wp.int32, wp.vec2d, wp.bool]:
-    # ``Shadow01``: whether vertex a0 shadows edge b1 (in x, then y), and the edge's (y, z) at the
-    # vertex's x. The flag is Manifold's "yz01 is finite": the vertex's x lies within the edge's.
-    a0x = pos_a[a0][0]
-    b1sx = pos_b[b1s][0]
-    b1ex = pos_b[b1e][0]
-    a0xp = vnormal_a[a0][0]
-    b1sxp = vnormal_b[b1s][0]
-    b1exp = vnormal_b[b1e][0]
-    s01 = wp.int32(0)
-    if forward != 0:
-        s01 = shadow_step(shadows(a0x, b1ex, with_sign(expand, a0xp) - b1exp)) - shadow_step(
-            shadows(a0x, b1sx, with_sign(expand, a0xp) - b1sxp)
-        )
-    else:
-        s01 = shadow_step(shadows(b1sx, a0x, with_sign(expand, b1sxp) - a0xp)) - shadow_step(
-            shadows(b1ex, a0x, with_sign(expand, b1exp) - a0xp)
-        )
-    yz = wp.vec2d(wp.float64(0.0), wp.float64(0.0))
-    valid = wp.bool(False)
-    if s01 != 0:
-        valid = True
-        yz = interpolate(pos_b[b1s], pos_b[b1e], a0x)
-        direction = fnormal_b[b1 // 3][1] + fnormal_b[mates_b[b1] // 3][1]
-        if forward != 0:
-            if not shadows(pos_a[a0][1], yz[0], wp.float64(0.0) - direction):
-                s01 = wp.int32(0)
-        else:
-            if not shadows(yz[0], pos_a[a0][1], with_sign(expand, direction)):
-                s01 = wp.int32(0)
-    return s01, yz, valid
-
-
-@wp.func
-def shadow_edge_edge(
-    p1: wp.int32,
-    p1s: wp.int32,
-    p1e: wp.int32,
-    q1: wp.int32,
-    q1s: wp.int32,
-    q1e: wp.int32,
-    pos_p: wp.array[wp.vec3d],
-    vnormal_p: wp.array[wp.vec3d],
-    fnormal_p: wp.array[wp.vec3d],
-    mates_p: wp.array[wp.int32],
-    pos_q: wp.array[wp.vec3d],
-    vnormal_q: wp.array[wp.vec3d],
-    fnormal_q: wp.array[wp.vec3d],
-    mates_q: wp.array[wp.int32],
-    expand: wp.int32,
-) -> tuple[wp.int32, wp.vec4d, wp.bool]:
-    # ``Kernel11``: whether edge p1 of P passes above or below edge q1 of Q where they cross in the
-    # xy projection, and the crossing (x, y, z of p1, z of q1).
-    k = wp.int32(0)
-    s11 = wp.int32(0)
-    flag = wp.bool(False)
-    p_left = wp.vec3d()
-    p_right = wp.vec3d()
-    q_left = wp.vec3d()
-    q_right = wp.vec3d()
-    for i in range(2):
-        p0 = wp.where(i == 0, p1s, p1e)
-        s01, yz, ok = shadow_vertex_edge(
-            p0, q1, q1s, q1e, pos_p, vnormal_p, pos_q, vnormal_q, fnormal_q, mates_q, expand, 1
-        )
-        if ok:
-            s11 += s01 * wp.where(i == 0, wp.int32(-1), wp.int32(1))
-            if k < 2 and (k == 0 or (s01 != 0) != flag):
-                flag = s01 != 0
-                p = pos_p[p0]
-                q = wp.vec3d(p[0], yz[0], yz[1])
-                if k == 0:
-                    p_left = p
-                    q_left = q
-                else:
-                    p_right = p
-                    q_right = q
-                k += 1
-    for i in range(2):
-        q0 = wp.where(i == 0, q1s, q1e)
-        s10, yz, ok = shadow_vertex_edge(
-            q0, p1, p1s, p1e, pos_q, vnormal_q, pos_p, vnormal_p, fnormal_p, mates_p, expand, 0
-        )
-        if ok:
-            s11 += s10 * wp.where(i == 0, wp.int32(-1), wp.int32(1))
-            if k < 2 and (k == 0 or (s10 != 0) != flag):
-                flag = s10 != 0
-                q = pos_q[q0]
-                p = wp.vec3d(q[0], yz[0], yz[1])
-                if k == 0:
-                    p_left = p
-                    q_left = q
-                else:
-                    p_right = p
-                    q_right = q
-                k += 1
-    xyzz = wp.vec4d()
-    if s11 == 0:
-        return s11, xyzz, False
-    xyzz = intersect(p_left, p_right, q_left, q_right)
-    dir_p = fnormal_p[p1 // 3][2] + fnormal_p[mates_p[p1] // 3][2]
-    dir_q = fnormal_q[q1 // 3][2] + fnormal_q[mates_q[q1] // 3][2]
-    if not shadows(xyzz[2], xyzz[3], with_sign(expand, dir_p) - dir_q):
-        s11 = wp.int32(0)
-    return s11, xyzz, True
-
-
-@wp.func
-def shadow_vertex_face(
-    a0: wp.int32,
-    b2: wp.int32,
-    pos_a: wp.array[wp.vec3d],
-    vnormal_a: wp.array[wp.vec3d],
-    faces_b: wp.array[wp.int32],
-    pos_b: wp.array[wp.vec3d],
-    vnormal_b: wp.array[wp.vec3d],
-    fnormal_b: wp.array[wp.vec3d],
-    mates_b: wp.array[wp.int32],
-    expand: wp.int32,
-    forward: wp.int32,
-) -> tuple[wp.int32, wp.float64, wp.bool]:
-    # ``Kernel02``: whether vertex a0 lies below (forward) or above face b2 in z, and the face's z
-    # under the vertex.
-    k = wp.int32(0)
-    s02 = wp.int32(0)
-    flag = wp.bool(False)
-    yzz_left = wp.vec3d()
-    yzz_right = wp.vec3d()
-    for i in range(3):
-        edge = face_edge(faces_b, mates_b, b2, i)
-        s01, yz, ok = shadow_vertex_edge(
-            a0,
-            edge[0],
-            edge[1],
-            edge[2],
-            pos_a,
-            vnormal_a,
-            pos_b,
-            vnormal_b,
-            fnormal_b,
-            mates_b,
-            expand,
-            forward,
-        )
-        if ok:
-            same = (forward != 0) == (edge[3] != 0)
-            s02 += s01 * wp.where(same, wp.int32(-1), wp.int32(1))
-            if k < 2 and (k == 0 or (s01 != 0) != flag):
-                flag = s01 != 0
-                yzz = wp.vec3d(yz[0], yz[1], yz[1])
-                if k == 0:
-                    yzz_left = yzz
-                else:
-                    yzz_right = yzz
-                k += 1
-    if s02 == 0:
-        return s02, wp.float64(0.0), False
-    a = pos_a[a0]
-    z02 = interpolate(yzz_left, yzz_right, a[1])[1]
-    if forward != 0:
-        if not shadows(a[2], z02, wp.float64(0.0) - fnormal_b[b2][2]):
-            s02 = wp.int32(0)
-    else:
-        if not shadows(z02, a[2], with_sign(expand, fnormal_b[b2][2])):
-            s02 = wp.int32(0)
-    return s02, z02, True
-
-
-@wp.func
-def shadow_edge_face(
-    a1: wp.int32,
-    b2: wp.int32,
-    faces_a: wp.array[wp.int32],
-    pos_a: wp.array[wp.vec3d],
-    vnormal_a: wp.array[wp.vec3d],
-    fnormal_a: wp.array[wp.vec3d],
-    mates_a: wp.array[wp.int32],
-    faces_b: wp.array[wp.int32],
-    pos_b: wp.array[wp.vec3d],
-    vnormal_b: wp.array[wp.vec3d],
-    fnormal_b: wp.array[wp.vec3d],
-    mates_b: wp.array[wp.int32],
-    expand: wp.int32,
-    forward: wp.int32,
-) -> tuple[wp.int32, wp.vec3d]:
-    # ``Kernel12``: the signed crossing of edge a1 (its forward halfedge) with face b2, and where.
-    # A is P and B is Q when ``forward``, the other way round otherwise. Zero is no crossing.
-    k = wp.int32(0)
-    x12 = wp.int32(0)
-    flag = wp.bool(False)
-    lr0_left = wp.vec3d()
-    lr0_right = wp.vec3d()
-    lr1_left = wp.vec3d()
-    lr1_right = wp.vec3d()
-    edge_start = faces_a[a1]
-    edge_end = faces_a[halfedge_next(a1)]
-    for j in range(2):
-        vert = wp.where(j == 0, edge_start, edge_end)
-        s, z, ok = shadow_vertex_face(
-            vert,
-            b2,
-            pos_a,
-            vnormal_a,
-            faces_b,
-            pos_b,
-            vnormal_b,
-            fnormal_b,
-            mates_b,
-            expand,
-            forward,
-        )
-        if ok:
-            x12 += s * wp.where((j == 0) == (forward != 0), wp.int32(1), wp.int32(-1))
-            if k < 2 and (k == 0 or (s != 0) != flag):
-                flag = s != 0
-                p = pos_a[vert]
-                l0 = wp.vec3d(p[0], p[2], p[1])
-                l1 = wp.vec3d(p[0], z, p[1])
-                if k == 0:
-                    lr0_left = l0
-                    lr1_left = l1
-                else:
-                    lr0_right = l0
-                    lr1_right = l1
-                k += 1
-    for i in range(3):
-        edge = face_edge(faces_b, mates_b, b2, i)
-        s = wp.int32(0)
-        xyzz = wp.vec4d()
-        ok = wp.bool(False)
-        if forward != 0:
-            s, xyzz, ok = shadow_edge_edge(
-                a1,
-                edge_start,
-                edge_end,
-                edge[0],
-                edge[1],
-                edge[2],
-                pos_a,
-                vnormal_a,
-                fnormal_a,
-                mates_a,
-                pos_b,
-                vnormal_b,
-                fnormal_b,
-                mates_b,
-                expand,
-            )
-        else:
-            s, xyzz, ok = shadow_edge_edge(
-                edge[0],
-                edge[1],
-                edge[2],
-                a1,
-                edge_start,
-                edge_end,
-                pos_b,
-                vnormal_b,
-                fnormal_b,
-                mates_b,
-                pos_a,
-                vnormal_a,
-                fnormal_a,
-                mates_a,
-                expand,
-            )
-        if ok:
-            x12 -= s * wp.where(edge[3] != 0, wp.int32(1), wp.int32(-1))
-            if k < 2 and (k == 0 or (s != 0) != flag):
-                flag = s != 0
-                z0 = xyzz[2]
-                z1 = xyzz[3]
-                if forward == 0:
-                    z0 = xyzz[3]
-                    z1 = xyzz[2]
-                l0 = wp.vec3d(xyzz[0], z0, xyzz[1])
-                l1 = wp.vec3d(xyzz[0], z1, xyzz[1])
-                if k == 0:
-                    lr0_left = l0
-                    lr1_left = l1
-                else:
-                    lr0_right = l0
-                    lr1_right = l1
-                k += 1
-    v12 = wp.vec3d()
-    if x12 != 0:
-        xzyy = intersect(lr0_left, lr0_right, lr1_left, lr1_right)
-        v12 = wp.vec3d(xzyy[0], xzyy[2], xzyy[1])
-    return x12, v12
-
-
 # -- Manifold v4.0.0's tie decisions: one consistent perturbation of both operands -----------------
 # Coordinates within ``tol`` (the smaller operand's ``epsilon``, ``TieTol``) are ties, decided by
 # how much one real displacement of the vertices (``Moved``) changes each side, so values equal up
 # to rounding are taken as equal and every tie falls one way. The functions below are
 # ``boolean3.cpp``'s ``Shadow01``, ``Kernel11``, ``Kernel02`` and ``Kernel12`` with ``shared.h``'s
-# ``Interpolate``, ``InterpolateLine``, ``Intersect`` and ``IntersectZ``; like the ones above they
-# compare interpolated coordinates exactly, so call them only from unfused kernels.
+# ``Interpolate``, ``InterpolateLine``, ``Intersect`` and ``IntersectZ``.
 
 
 @wp.struct
@@ -2592,6 +2298,29 @@ def tie_shadows(
     if wp.abs(p - q) > tol:
         return p < q
     return moved_p - p < moved_q - q
+
+
+@wp.func
+def tie_shadows_toward(
+    forward: wp.int32,
+    p: wp.float64,
+    q: wp.float64,
+    moved_p: wp.float64,
+    moved_q: wp.float64,
+    tol: wp.float64,
+) -> wp.bool:
+    # ``tie_shadows`` of p and q, the other way round where the operands are (not ``forward``).
+    if forward != 0:
+        return tie_shadows(p, q, moved_p, moved_q, tol)
+    return tie_shadows(q, p, moved_q, moved_p, tol)
+
+
+@wp.func
+def tie_keeps_side(k: wp.int32, s: wp.int32, flag: wp.bool) -> wp.bool:
+    # Whether a finite part with shadow ``s`` is one of the two that bound the crossing, ``k`` of
+    # them kept so far: the first part, and the first after it that shadows where it does not
+    # (``flag``, whether the kept one shadows) or the reverse.
+    return k < 2 and (k == 0 or (s != 0) != flag)
 
 
 @wp.func
@@ -2635,8 +2364,8 @@ def interpolate_line(a_left: wp.vec3d, a_right: wp.vec3d, x: wp.float64) -> wp.v
 def intersect_snapped(
     a_left: wp.vec3d, a_right: wp.vec3d, b_left_in: wp.vec3d, b_right_in: wp.vec3d, tol: wp.float64
 ) -> wp.vec4d:
-    # v4.0.0's ``Intersect``: b's ends snapped to a's y within tol, the parameter clamped to the
-    # segment, then as ``intersect``.
+    # v4.0.0's ``Intersect``: where segments a and b, given over the same two x, cross in y, and
+    # their z there; b's ends snapped to a's y within tol, the parameter clamped to the segment.
     b_left = b_left_in
     b_right = b_right_in
     if wp.abs(b_left[1] - a_left[1]) <= tol:
@@ -2721,12 +2450,7 @@ def tie_vertex_edge(
             y = interpolate_line(ps, pe, a0x)[0]
             may = ma0[1]
             myz = interpolate_line(tie_moved(m_b, b1s), tie_moved(m_b, b1e), ma0[0])[0]
-        shadows = wp.bool(False)
-        if forward != 0:
-            shadows = tie_shadows(ay, y, may, myz, tol)
-        else:
-            shadows = tie_shadows(y, ay, myz, may, tol)
-        if not shadows:
+        if not tie_shadows_toward(forward, ay, y, may, myz, tol):
             s01 = wp.int32(0)
     return s01, yz, valid
 
@@ -2760,7 +2484,7 @@ def tie_edge_edge(
         s01, yz, ok = tie_vertex_edge(p0, q1s, q1e, m_p, m_q, tol, 1)
         if ok:
             s11 += s01 * wp.where(i == 0, wp.int32(-1), wp.int32(1))
-            if k < 2 and (k == 0 or (s01 != 0) != flag):
+            if tie_keeps_side(k, s01, flag):
                 flag = s01 != 0
                 p = m_p.positions[p0]
                 q = wp.vec3d(p[0], yz[0], yz[1])
@@ -2780,7 +2504,7 @@ def tie_edge_edge(
         s10, yz, ok = tie_vertex_edge(q0, p1s, p1e, m_q, m_p, tol, 0)
         if ok:
             s11 += s10 * wp.where(i == 0, wp.int32(-1), wp.int32(1))
-            if k < 2 and (k == 0 or (s10 != 0) != flag):
+            if tie_keeps_side(k, s10, flag):
                 flag = s10 != 0
                 q = m_q.positions[q0]
                 p = wp.vec3d(q[0], yz[0], yz[1])
@@ -2858,7 +2582,7 @@ def tie_vertex_face(
         if ok:
             same = (forward != 0) == (edge[3] != 0)
             s02 += s01 * wp.where(same, wp.int32(-1), wp.int32(1))
-            if k < 2 and (k == 0 or (s01 != 0) != flag):
+            if tie_keeps_side(k, s01, flag):
                 flag = s01 != 0
                 yzz = wp.vec3d(yz[0], yz[1], yz[1])
                 if k == 0:
@@ -2891,12 +2615,7 @@ def tie_vertex_face(
         mz02 = interpolate_line(
             wp.vec3d(myz_l[0], myz_l[1], myz_l[1]), wp.vec3d(myz_r[0], myz_r[1], myz_r[1]), ma[1]
         )[1]
-    shadows = wp.bool(False)
-    if forward != 0:
-        shadows = tie_shadows(a[2], z, maz, mz02, tol)
-    else:
-        shadows = tie_shadows(z, a[2], mz02, maz, tol)
-    if not shadows:
+    if not tie_shadows_toward(forward, a[2], z, maz, mz02, tol):
         s02 = wp.int32(0)
     return s02, z02, True
 
@@ -2921,7 +2640,7 @@ def tie_edge_face(
         s, z, ok = tie_vertex_face(vert, b2, m_a, m_b, tol, forward)
         if ok:
             x12 += s * wp.where((j == 0) == (forward != 0), wp.int32(1), wp.int32(-1))
-            if k < 2 and (k == 0 or (s != 0) != flag):
+            if tie_keeps_side(k, s, flag):
                 flag = s != 0
                 p = m_a.positions[vert]
                 l0 = wp.vec3d(p[0], p[2], p[1])
@@ -2944,7 +2663,7 @@ def tie_edge_face(
             s, xyzz, ok = tie_edge_edge(edge[1], edge[2], edge_start, edge_end, m_b, m_a, tol)
         if ok:
             x12 -= s * wp.where(edge[3] != 0, wp.int32(1), wp.int32(-1))
-            if k < 2 and (k == 0 or (s != 0) != flag):
+            if tie_keeps_side(k, s, flag):
                 flag = s != 0
                 z0 = xyzz[2]
                 z1 = xyzz[3]

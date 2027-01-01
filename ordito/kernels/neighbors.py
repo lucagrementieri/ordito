@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import warp as wp
 
@@ -757,10 +757,10 @@ def shared_ball_point(at: wp.int32) -> tuple[wp.vec3, wp.int32]:
 # The address of a table beside the shared buffer, for what a fold needs of each of its points
 # besides the position: ``wp.array(ptr=shared_ball_values(), shape=(WARP_BALL_POINTS,), dtype=T)``,
 # ``T`` of 16 bytes at most. A lane a point fills it for all of them at once
-# (``for at in range(lane, held, WARP_BALL_BLOCK_DIM)``, then a barrier); read from its array where
-# a lane meets the point, each load holds the whole warp. CUDA only, one table a kernel. Whole
-# calls on ``lucy`` at 2 / 4 spacings: normals 0.90 / 0.79x, angle defects 0.75 / 0.51x, Gaussian
-# weights 0.95 / 0.90x; a single ``float32`` a point does not pay (``query_ball_sum_together``).
+# (``hold_ball_values``); read from its array where a lane meets the point, each load holds the
+# whole warp. CUDA only, one table a kernel. Whole calls on ``lucy`` at 2 / 4 spacings: normals 0.90
+# / 0.79x, angle defects 0.75 / 0.51x, Gaussian weights 0.95 / 0.90x; a single ``float32`` a point
+# does not pay (``query_ball_sum_together``).
 @wp.func_native(f"""
 #if defined(__CUDA_ARCH__)
 static __shared__ long long words[{WARP_BALL_POINTS} * 2];
@@ -841,6 +841,18 @@ def warp_ball_fill(
             head = 0
     sync_block()
     return held, base, head
+
+
+@wp.func
+def hold_ball_values(
+    lane: wp.int32, held: wp.int32, values: wp.array[Any], out_held: wp.array[Any]
+) -> None:
+    # Load ``values`` for the ``held`` points ``warp_ball_fill`` left, a lane a point, into the
+    # table over ``shared_ball_values``. Every lane calls it, and may read the table after it.
+    for at in range(lane, held, WARP_BALL_BLOCK_DIM):
+        _p, j = shared_ball_point(at)
+        out_held[at] = values[j]
+    sync_block()
 
 
 @wp.func
@@ -1087,19 +1099,17 @@ def query_ball_sum(
     out_neighbor_counts[tid] = c
 
 
-@wp.kernel(enable_backward=False, module="unique")
-def query_ball_count_together(
+@wp.func
+def ball_count_together(
     points: wp.array[wp.vec3],
-    queries: wp.array[wp.vec3],
     grid_id: wp.uint64,
+    q: wp.vec3,
     radius: wp.float32,
-    order: wp.array[wp.int32],
-    out_neighbor_counts: wp.array[wp.int32],
-) -> None:
-    # ``query_ball_count`` over a hash grid, the balls of a warp's queries together
-    # (``warp_ball_box``); the counts are the one-query walk's exactly.
-    lane, asks, tid = warp_ball_item(wp.int32(wp.tid()), queries.shape[0], order)
-    q = queries[tid]
+    lane: wp.int32,
+    asks: wp.bool,
+) -> wp.int32:
+    # ``ball_count_in_radius`` over a hash grid, the balls of a warp's queries together
+    # (``warp_ball_box``): every lane of the warp calls it, the ones with a query asking.
     box = warp_ball_box(grid_id, q, radius, asks)
     c = wp.int32(0)
     if box.together:
@@ -1113,6 +1123,23 @@ def query_ball_count_together(
             sync_block()
     elif asks:
         c = ball_count_in_radius(points, ACCEL_HASHGRID, grid_id, q, radius)
+    return c
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def query_ball_count_together(
+    points: wp.array[wp.vec3],
+    queries: wp.array[wp.vec3],
+    grid_id: wp.uint64,
+    radius: wp.float32,
+    order: wp.array[wp.int32],
+    out_neighbor_counts: wp.array[wp.int32],
+) -> None:
+    # ``query_ball_count`` over a hash grid, the balls of a warp's queries together
+    # (``warp_ball_box``); the counts are the one-query walk's exactly.
+    lane, asks, tid = warp_ball_item(wp.int32(wp.tid()), queries.shape[0], order)
+    q = queries[tid]
+    c = ball_count_together(points, grid_id, q, radius, lane, asks)
     if asks:
         out_neighbor_counts[tid] = c
 
@@ -1483,44 +1510,34 @@ def query_bvh_nearest_neighbors(
             break  # certified exact, or the scan was already complete
 
 
-# The nearest point to ``q`` in a ``wp.Bvh`` whose item ``i`` is the point ``points[i]``: Warp's
-# own closest-point descent (``mesh_query_point_no_sign`` in ``native/mesh.h``, Warp 1.20) with the
-# triangle test replaced by a point test, nearer child popped first and a subtree pruned once its
-# box is no closer than the best point so far. Returns ``-1`` when no point lies within
-# ``max_dist``. It reads the tree through Warp's private ``BVH`` layout, like
-# ``kernels/proximity.py``'s node helpers (re-probe at every Warp upgrade), and tests the points
-# themselves rather than the tree's item bounds, so a tree built over padded boxes still answers
-# exactly. The stack is Warp's ``BVH_QUERY_STACK_SIZE``, as in the mesh query: no Warp builder
-# puts an internal node below depth 31, and a pop pushes at most two children. The point ``skip``
-# is never accepted: a self-query passes its own index and needs no second slot to step past
-# itself, where a duplicate of it (another index, distance zero) is accepted like any point.
-_BVH_NEAREST_POINT = """
+# A ``wp.Bvh`` walked for the item nearest to ``q``: Warp's own closest-point descent
+# (``mesh_query_point_no_sign`` in ``native/mesh.h``, Warp 1.20) with the triangle test replaced by
+# ``item_test`` on ``item``, which lowers ``best_sq``. The nearer child is popped first and a
+# subtree pruned where its box's squared distance is ``prune`` (``>`` or ``>=``) ``best_sq``. It
+# reads the tree through Warp's private ``BVH`` layout, like ``kernels/proximity.py``'s node
+# helpers (re-probe at every Warp upgrade). The stack is Warp's ``BVH_QUERY_STACK_SIZE``, as in the
+# mesh query: no Warp builder puts an internal node below depth 31, and a pop pushes at most two
+# children.
+_BVH_DESCENT = """
 const wp::BVH& bvh = *(const wp::BVH*)bvh_id;
 int stack[BVH_QUERY_STACK_SIZE];
 stack[0] = *bvh.root;
 int count = 1;
 float best_sq = max_dist * max_dist;
-int best = -1;
 while (count) {
     const int node = stack[--count];
     const wp::BVHPackedNodeHalf lower = wp::bvh_load_node(bvh.node_lowers, node);
     const wp::BVHPackedNodeHalf upper = wp::bvh_load_node(bvh.node_uppers, node);
     const wp::vec3 node_lower(lower.x, lower.y, lower.z);
     const wp::vec3 node_upper(upper.x, upper.y, upper.z);
-    if (wp::distance_to_aabb_sq(q, node_lower, node_upper) > best_sq)
+    if (wp::distance_to_aabb_sq(q, node_lower, node_upper) PRUNE best_sq)
         continue;
     const int left = lower.i;
     const int right = upper.i;
     if (lower.b) {
         for (int slot = left; slot < right; slot++) {
             const int item = wp::bvh_load_int(bvh.primitive_indices, slot);
-            const wp::vec3 p = *wp::data_at_byte_offset(points, wp::byte_offset(points, item));
-            const float d = wp::length_sq(p - q);
-            if (d < best_sq && item != skip) {
-                best_sq = d;
-                best = item;
-            }
-        }
+ITEM_TEST        }
     } else {
         const wp::BVHPackedNodeHalf left_lower = wp::bvh_load_node(bvh.node_lowers, left);
         const wp::BVHPackedNodeHalf left_upper = wp::bvh_load_node(bvh.node_uppers, left);
@@ -1542,8 +1559,34 @@ while (count) {
             stack[count++] = left_nearer ? left : right;
     }
 }
-return best;
 """
+
+
+def bvh_descent(item_test: str, *, prune: str) -> str:
+    """Return ``_BVH_DESCENT`` with ``item_test`` at its leaves."""
+    return _BVH_DESCENT.replace("ITEM_TEST", item_test).replace("PRUNE", prune)
+
+
+# The nearest point to ``q`` in a ``wp.Bvh`` whose item ``i`` is the point ``points[i]``, ``-1``
+# when none lies within ``max_dist``. It tests the points themselves rather than the tree's item
+# bounds, so a tree built over padded boxes still answers exactly. The point ``skip`` is never
+# accepted: a self-query passes its own index and needs no second slot to step past itself, where a
+# duplicate of it (another index, distance zero) is accepted like any point.
+_BVH_NEAREST_POINT = (
+    "int best = -1;"
+    + bvh_descent(
+        """
+            const wp::vec3 p = *wp::data_at_byte_offset(points, wp::byte_offset(points, item));
+            const float d = wp::length_sq(p - q);
+            if (d < best_sq && item != skip) {
+                best_sq = d;
+                best = item;
+            }
+""",
+        prune=">",
+    )
+    + "return best;\n"
+)
 
 
 @wp.func_native(_BVH_NEAREST_POINT)
@@ -3069,131 +3112,87 @@ def store_or_list_ball(
 
 
 # Its own module: a launch's block width is a compile-time parameter of the module launched.
-@wp.kernel(module="unique", enable_backward=False)
-def query_certified_balls(
-    vertices: wp.array[wp.vec3],
-    adj_offsets: wp.array[wp.int32],
-    adj_columns: wp.array[wp.int32],
-    radius: wp.float32,
-    chunk_start: wp.int32,
-    chunk_end: wp.int32,
-    order: wp.array[wp.int32],
-    patch_tables: wp.array2d[wp.int32],
-    patch_members: wp.array2d[wp.int32],
-    patch_rows: wp.array2d[wp.int32],
-    patch_entries: wp.array2d[wp.int32],
-    patch_cursors: wp.array2d[wp.int32],
-    patch_positions: wp.array2d[wp.vec3],
-    out_rows: wp.array2d[wp.int32],
-    out_counts: wp.array[wp.int32],
-    out_overflow: wp.array[wp.int32],
-    out_listed: wp.array[wp.int32],
-    out_n_listed: wp.array[wp.int32],
-) -> None:
-    # The first pass over a chunk of edge-path balls that mostly fill their rows, tiled: a block of
-    # sources near each other shares a truncated patch, and each lane reads its ball off it breadth
-    # first wherever that is provably the walk's answer (``bfs.certified_ball_collect``). The other
-    # sources are listed for the walk itself. Correcting the labels of a ball on the patch instead,
-    # in the same kernel, cost 2.4x this pass where 2 % of the sources needed it: a correcting lane
-    # holds its warp (``lucy`` at 3 % of its diagonal, 2026-12-27).
-    block, lane = wp.tid()
-    i, size = truncated_patch_source(
-        lane,
-        vertices,
-        adj_offsets,
-        adj_columns,
-        radius,
-        chunk_start + block * wp.block_dim(),
-        chunk_end,
-        order,
-        patch_tables[block],
-        patch_members[block],
-        patch_rows[block],
-        patch_entries[block],
-        patch_cursors[block],
-        patch_positions[block],
-    )
-    if i < 0:
-        return
-    count = wp.int32(-1)
-    clipped = wp.bool(False)
-    if size >= 0:
-        count, clipped = kernel_bfs.certified_ball_collect(
-            i,
+def _patch_balls_kernel(name: str, collect: wp.Function) -> wp.Kernel:
+    """Build the first pass over a chunk of balls, read off shared patches by ``collect``."""
+
+    def _kernel(
+        vertices: wp.array[wp.vec3],
+        adj_offsets: wp.array[wp.int32],
+        adj_columns: wp.array[wp.int32],
+        radius: wp.float32,
+        min_count: wp.int32,
+        chunk_start: wp.int32,
+        chunk_end: wp.int32,
+        order: wp.array[wp.int32],
+        patch_tables: wp.array2d[wp.int32],
+        patch_members: wp.array2d[wp.int32],
+        patch_rows: wp.array2d[wp.int32],
+        patch_entries: wp.array2d[wp.int32],
+        patch_cursors: wp.array2d[wp.int32],
+        patch_positions: wp.array2d[wp.vec3],
+        out_rows: wp.array2d[wp.int32],
+        out_counts: wp.array[wp.int32],
+        out_overflow: wp.array[wp.int32],
+        out_listed: wp.array[wp.int32],
+        out_n_listed: wp.array[wp.int32],
+    ) -> None:
+        # Tiled: a block of sources near each other shares a truncated patch, and each lane reads
+        # its ball off it breadth first wherever that is provably the walk's answer. The other
+        # sources, and those short of ``min_count``, are listed for the walk itself.
+        block, lane = wp.tid()
+        i, size = truncated_patch_source(
+            lane,
+            vertices,
+            adj_offsets,
+            adj_columns,
             radius,
+            chunk_start + block * wp.block_dim(),
+            chunk_end,
+            order,
             patch_tables[block],
             patch_members[block],
-            patch_positions[block],
             patch_rows[block],
             patch_entries[block],
-            out_rows[i - chunk_start],
-        )
-    store_or_list_ball(i, count, clipped, out_counts, out_overflow, out_listed, out_n_listed)
-
-
-# Its own module: a launch's block width is a compile-time parameter of the module launched.
-@wp.kernel(module="unique", enable_backward=False)
-def query_truncated_balls(
-    vertices: wp.array[wp.vec3],
-    adj_offsets: wp.array[wp.int32],
-    adj_columns: wp.array[wp.int32],
-    radius: wp.float32,
-    min_count: wp.int32,
-    chunk_start: wp.int32,
-    chunk_end: wp.int32,
-    order: wp.array[wp.int32],
-    patch_tables: wp.array2d[wp.int32],
-    patch_members: wp.array2d[wp.int32],
-    patch_rows: wp.array2d[wp.int32],
-    patch_entries: wp.array2d[wp.int32],
-    patch_cursors: wp.array2d[wp.int32],
-    patch_positions: wp.array2d[wp.vec3],
-    out_rows: wp.array2d[wp.int32],
-    out_counts: wp.array[wp.int32],
-    out_overflow: wp.array[wp.int32],
-    out_listed: wp.array[wp.int32],
-    out_n_listed: wp.array[wp.int32],
-) -> None:
-    # ``query_certified_balls`` for the geodesic walk, whose test is a vertex's own distance: a ball
-    # is the walk's wherever it does not meet the patch's cut (``bfs.truncated_patch_collect``), so
-    # 11-17 % of the sources of ``dragon`` and ``happy_buddha`` are left at 3 % of their diagonals
-    # where the certificate of path lengths left 60 %. Those, and a source short of ``min_count``,
-    # are listed. For smaller balls ``query_geodesic_ball_collect_patches`` is the faster form.
-    block, lane = wp.tid()
-    i, size = truncated_patch_source(
-        lane,
-        vertices,
-        adj_offsets,
-        adj_columns,
-        radius,
-        chunk_start + block * wp.block_dim(),
-        chunk_end,
-        order,
-        patch_tables[block],
-        patch_members[block],
-        patch_rows[block],
-        patch_entries[block],
-        patch_cursors[block],
-        patch_positions[block],
-    )
-    if i < 0:
-        return
-    count = wp.int32(-1)
-    clipped = wp.bool(False)
-    if size >= 0:
-        count, clipped = kernel_bfs.truncated_patch_collect(
-            i,
-            radius,
-            patch_tables[block],
-            patch_members[block],
+            patch_cursors[block],
             patch_positions[block],
-            patch_rows[block],
-            patch_entries[block],
-            out_rows[i - chunk_start],
         )
-    if count < min_count:
+        if i < 0:
+            return
         count = wp.int32(-1)
-    store_or_list_ball(i, count, clipped, out_counts, out_overflow, out_listed, out_n_listed)
+        clipped = wp.bool(False)
+        if size >= 0:
+            count, clipped = collect(
+                i,
+                radius,
+                patch_tables[block],
+                patch_members[block],
+                patch_positions[block],
+                patch_rows[block],
+                patch_entries[block],
+                out_rows[i - chunk_start],
+            )
+        if count < min_count:
+            count = wp.int32(-1)
+        store_or_list_ball(i, count, clipped, out_counts, out_overflow, out_listed, out_n_listed)
+
+    return wp.kernel(_kernel, name=name, module="unique", enable_backward=False)
+
+
+# The first pass over a chunk of edge-path balls that mostly fill their rows
+# (``bfs.certified_ball_collect``). Correcting the labels of a ball on the patch instead, in the
+# same kernel, cost 2.4x this pass where 2 % of the sources needed it: a correcting lane holds its
+# warp (``lucy`` at 3 % of its diagonal, 2026-12-27).
+query_certified_balls = _patch_balls_kernel(
+    "query_certified_balls", kernel_bfs.certified_ball_collect
+)
+# The same for the geodesic walk, whose test is a vertex's own distance: a ball is the walk's
+# wherever it does not meet the patch's cut (``bfs.truncated_patch_collect``), so 11-17 % of the
+# sources of ``dragon`` and ``happy_buddha`` are left at 3 % of their diagonals where the
+# certificate of path lengths left 60 %. For smaller balls ``query_geodesic_ball_collect_patches``
+# is the faster form.
+query_truncated_balls = _patch_balls_kernel(
+    "query_truncated_balls", kernel_bfs.truncated_patch_collect
+)
 
 
 @wp.kernel(enable_backward=False)

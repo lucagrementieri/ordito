@@ -1343,15 +1343,9 @@ def polyline_resample(
     n = polyline.size
     if n == 0:
         return polyline
-    out_points = _launch.empty(num_points, dtype=wp.vec3, device=device)
     if n == 1:
-        _launch.launch(
-            kernel_polyline.broadcast_first_point,
-            dim=num_points,
-            inputs=[polyline, out_points],
-            device=device,
-        )
-        return out_points
+        return od.array.gather(polyline, _launch.zeros(num_points, dtype=wp.int32, device=device))
+    out_points = _launch.empty(num_points, dtype=wp.vec3, device=device)
 
     # ``closed`` samples ``num_points + 1`` arc lengths of the loop and computes all but the last,
     # the duplicated seam, so the result has ``num_points`` *distinct* points and is a clean cyclic

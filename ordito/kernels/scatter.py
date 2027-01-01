@@ -1200,6 +1200,16 @@ def scatter_index(index: wp.array[wp.int32], out_scattered: wp.array[wp.int32]) 
 
 
 @wp.kernel
+def scatter_values(
+    index: wp.array[wp.int32], values: wp.array[Any], out_scattered: wp.array[Any]
+) -> None:
+    # Item ``i``'s value at ``index[i]``, whose entries are distinct: a piece's results back into
+    # the mesh it was cut from, or ordered ones back into their own order.
+    i = wp.int32(wp.tid())
+    out_scattered[index[i]] = values[i]
+
+
+@wp.kernel
 def scatter_index_where_scanned(
     inclusive: wp.array[wp.int32], out_scattered: wp.array[wp.int32]
 ) -> None:
@@ -1406,6 +1416,7 @@ _GROUP_SUM_VECTORS = (wp.vec2, wp.vec3, wp.vec4, wp.vec2d, wp.vec3d, wp.vec4d)
 # ``reduce.scatter_min`` / ``scatter_max`` and their segment forms' value dtypes.
 EXTREMUM_DTYPES = (wp.int32, wp.int64, wp.float32, wp.float64, *_GROUP_SUM_VECTORS)
 
+SCATTER_VALUES: OverloadTable
 SCATTER_SUM_SCALARS: OverloadTable
 SCATTER_SUM_VECTORS: OverloadTable
 SEGMENT_SUM_SCALARS: OverloadTable
@@ -1429,10 +1440,14 @@ SCATTER_EDGES_SUM_AND_VALENCE: OverloadTable
 
 def _register_overloads() -> None:
     """Instantiate every concrete overload of this module's generic kernels."""
-    global DIVIDE_BY_DENSITY, SPLAT_GRID_TRILINEAR
+    global SCATTER_VALUES, DIVIDE_BY_DENSITY, SPLAT_GRID_TRILINEAR
     global SCATTER_FACE_VALUES_SUM_AND_VALENCE, SCATTER_EDGES_SUM_AND_VALENCE
     global SCATTER_FACE_VECTORS_SUM_AND_VALENCE
     global SCATTER_SUM_SCALARS, SCATTER_SUM_VECTORS, SEGMENT_SUM_SCALARS, SEGMENT_SUM_VECTORS
+    SCATTER_VALUES = OverloadTable(
+        scatter_values,
+        {d: [wp.array[wp.int32], wp.array[d], wp.array[d]] for d in (wp.int32, wp.uint64, wp.vec3)},
+    )
     SCATTER_SUM_SCALARS = OverloadTable(
         scatter_sum_scalars,
         {

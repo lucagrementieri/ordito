@@ -14,7 +14,10 @@ from ordito.constants import FLOAT32_INF_CONSTANT, INT32_MAX_CONSTANT, PI, TILE_
 from ordito.kernels.algorithms.box_runs import (
     RunGaps,
     RunLevels,
-    run_gap_sq,
+    boxes_meet,
+    child_run_gap,
+    next_run_met,
+    run_box_ballot,
     run_levels,
     warp_lane_of_min,
 )
@@ -62,15 +65,12 @@ from ordito.kernels.predicates import (
 )
 from ordito.kernels.proximity import (
     RUN_FACES,
-    boxes_meet,
     bvh_node_bound,
     bvh_node_index,
     bvh_node_is_leaf,
     bvh_primitive,
     bvh_root,
     closest_point_weights,
-    next_run_met,
-    run_box_ballot,
 )
 from ordito.kernels.reduce import (
     block_chunk_1d,
@@ -4480,6 +4480,8 @@ def side_normal(
 ) -> wp.vec3d:
     # The normal that signs a node whose distance is taken to ``p`` on ``face`` (``side_weights``).
     corner = face * 3
+    # Not ``proximity.mesh_face_points``, here and below: with it, Warp's toolkit reads
+    # ``poisson_field_sample_sum``'s struct parameter wrong.
     a = wp.vec3d(wp.mesh_get_point(mesh, corner))
     b = wp.vec3d(wp.mesh_get_point(mesh, corner + 1))
     c = wp.vec3d(wp.mesh_get_point(mesh, corner + 2))
@@ -4761,9 +4763,7 @@ def nearest_meshlab_face_in_runs(
     q = wp.vec3(p)
     level = top + 0
     node = wp.int32(0)
-    gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
-    if lane < counts[level]:
-        gap = run_gap_sq(lowers, uppers, firsts[level] + lane, q)
+    gap = child_run_gap(lowers, uppers, firsts[level], counts[level], lane, q)
     while True:
         nearest, nearest_lane = warp_lane_of_min(gap)
         if wp.sqrt(nearest) - slack > wp.float32(best):
@@ -4795,9 +4795,7 @@ def nearest_meshlab_face_in_runs(
             nodes[level] = node
             level -= 1
             node = child
-            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
-            if slot < counts[level]:
-                gap = run_gap_sq(lowers, uppers, firsts[level] + slot, q)
+            gap = child_run_gap(lowers, uppers, firsts[level], counts[level], slot, q)
     return winner, best
 
 
@@ -4829,9 +4827,7 @@ def nearest_meshlab_face_listed_in_runs(
     filled = wp.int32(0)
     level = top + 0
     node = wp.int32(0)
-    gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
-    if lane < counts[level]:
-        gap = run_gap_sq(lowers, uppers, firsts[level] + lane, q)
+    gap = child_run_gap(lowers, uppers, firsts[level], counts[level], lane, q)
     while True:
         nearest, nearest_lane = warp_lane_of_min(gap)
         if wp.sqrt(nearest) - slack > cut:
@@ -4880,9 +4876,7 @@ def nearest_meshlab_face_listed_in_runs(
             nodes[level] = node
             level -= 1
             node = child
-            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
-            if slot < counts[level]:
-                gap = run_gap_sq(lowers, uppers, firsts[level] + slot, q)
+            gap = child_run_gap(lowers, uppers, firsts[level], counts[level], slot, q)
     if filled == 0:
         return wp.int32(-1), reach
     distance = wp.float64(wp.inf)

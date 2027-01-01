@@ -80,6 +80,7 @@ import ordito.typing as odt
 from ordito import _launch, _serial_mesh
 from ordito._common import (
     component_labels,
+    edited_mesh_result,
     read_array,
     read_scalar,
     read_values,
@@ -1731,7 +1732,7 @@ def fill_smooth(
             if return_provenance
             else None
         )
-        return _patched_result(
+        return edited_mesh_result(
             _launch.clone(vertices), _launch.clone(faces), empty, return_patch, unchanged
         )
 
@@ -1778,7 +1779,7 @@ def fill_smooth(
         )
 
     if triangulate_only:
-        return _patched_result(
+        return edited_mesh_result(
             _launch.clone(vertices_filled), faces_filled, patch_mask, return_patch, filled
         )
 
@@ -2092,7 +2093,7 @@ def refill_region(
         )
     if not new_loops:
         empty = _patch_mask(n_kept_faces, n_kept_faces, device)
-        return _patched_result(kept_vertices, kept_faces, empty, return_patch, deleted)
+        return edited_mesh_result(kept_vertices, kept_faces, empty, return_patch, deleted)
 
     packed = _pack_loops(new_loops)
     # The kept faces come out of the deletion's compaction, so every index is below the kept
@@ -2115,7 +2116,7 @@ def refill_region(
             _appended_provenance(kept_vertices.size, n_kept_faces, faces_filled, kept_vertices.size)
         )
     if triangulate_only:
-        return _patched_result(kept_vertices, faces_filled, patch_mask, return_patch, filled)
+        return edited_mesh_result(kept_vertices, faces_filled, patch_mask, return_patch, filled)
 
     target_edge = max_edge
     if target_edge is None:
@@ -3342,7 +3343,7 @@ def stitch_smooth(
         )
 
     if triangulate_only:
-        return _patched_result(
+        return edited_mesh_result(
             combined_vertices, combined_faces, patch_mask, return_patch, stitched
         )
 
@@ -3412,7 +3413,7 @@ def _refined_result(
         new_vertices, new_faces, out_patch = od.smoothing.refine_and_smooth_region(
             vertices, faces, n_vertices_before, patch_mask, *settings, refine=refine
         )
-        return _patched_result(new_vertices, new_faces, out_patch, return_patch, None)
+        return edited_mesh_result(new_vertices, new_faces, out_patch, return_patch, None)
     new_vertices, new_faces, out_patch, refined = od.smoothing.refine_and_smooth_region(
         vertices,
         faces,
@@ -3422,27 +3423,9 @@ def _refined_result(
         refine=refine,
         return_provenance=True,
     )
-    return _patched_result(new_vertices, new_faces, out_patch, return_patch, patched.then(refined))
-
-
-def _patched_result(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    patch_mask: wp.array[wp.bool],
-    return_patch: bool,
-    provenance: od.interpolation.Provenance | None,
-) -> (
-    tuple[wp.array[wp.vec3], wp.array[wp.int32]]
-    | tuple[wp.array[wp.vec3], wp.array[wp.int32], wp.array[wp.bool]]
-    | tuple[wp.array[wp.vec3], wp.array[wp.int32], od.interpolation.Provenance]
-    | tuple[wp.array[wp.vec3], wp.array[wp.int32], wp.array[wp.bool], od.interpolation.Provenance]
-):
-    """Assemble a patching call's returns: the mask if asked, then the provenance if any."""
-    if provenance is None:
-        return (vertices, faces, patch_mask) if return_patch else (vertices, faces)
-    if return_patch:
-        return vertices, faces, patch_mask, provenance
-    return vertices, faces, provenance
+    return edited_mesh_result(
+        new_vertices, new_faces, out_patch, return_patch, patched.then(refined)
+    )
 
 
 def _check_fill_metric(metric: str) -> None:
@@ -3553,7 +3536,7 @@ def _serial_result(
     vertices, faces, patch, provenance = _serial_arrays(
         result, device, n_vertices, n_faces, return_provenance
     )
-    return _patched_result(vertices, faces, patch, return_patch, provenance)
+    return edited_mesh_result(vertices, faces, patch, return_patch, provenance)
 
 
 def _serial_arrays(

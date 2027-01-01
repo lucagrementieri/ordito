@@ -1339,14 +1339,6 @@ def flag_region_groups(
 
 
 @wp.kernel
-def spread_region_flags(
-    group: wp.array[wp.int32], region_group: wp.array[wp.int32], out_region: wp.array[wp.int32]
-) -> None:
-    s = wp.int32(wp.tid())
-    out_region[s] = region_group[group[s]]
-
-
-@wp.kernel
 def opposite_vertices(
     faces: wp.array[wp.int32], mates: wp.array[wp.int32], out_opposite: wp.array[wp.int32]
 ) -> None:
@@ -2297,15 +2289,6 @@ def fast_marching_pass(
     for k in range(3):
         if (lowered & (1 << k)) != 0:
             out_stamps[faces[3 * f + k] >> FRONT_PATCH_SHIFT] = round_index + 1
-
-
-@wp.kernel
-def ordered_front_distances(
-    order: wp.array[wp.int32], keys: wp.array[wp.uint64], out_keys: wp.array[wp.uint64]
-) -> None:
-    # The front's keys back in the mesh's own vertex order.
-    i = wp.int32(wp.tid())
-    out_keys[order[i]] = keys[i]
 
 
 @wp.kernel

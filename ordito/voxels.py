@@ -112,10 +112,9 @@ _UNIQUE_ITEMS_FROM_CPU = 1 << 12
 # Rows from which ``union`` on CUDA hands the builder each cell once instead of both grids' cells:
 # below it the builder's sort of the overlap is near its floor, which a probe launch and a count
 # read do not repay (1.06-1.25x up to 0.9 M rows; 0.81-0.86x at 3.3-7.1 M, dragon and lucy solids
-# at 512 cells across, 2026-11-13). The CPU builder sorts on the host: 0.75-0.98x from 7 k rows to
-# 200 k, 1.3-1.45x at a few hundred.
+# at 512 cells across, 2026-11-13). The CPU builder sorts on the host, and takes
+# ``_UNIQUE_ITEMS_FROM_CPU``.
 _UNION_UNIQUE_FROM = 1 << 21
-_UNION_UNIQUE_FROM_CPU = 1 << 13
 
 # The one connectivity at which ``closing`` / ``opening`` run their inner pair as one pass
 # (``_morphology_pair``). The pass tests a cell's whole neighbourhood against the other operation's
@@ -2393,12 +2392,11 @@ def revoxelize(
     )
     candidates = odt.empty_2d((total, 3), wp.int32, device=grid.device)
     counter = _launch.zeros(1, dtype=wp.int32, device=grid.device)
-    dims_i = wp.vec3i(wp.int32(dims[0]), wp.int32(dims[1]), wp.int32(dims[2]))
     base_i = wp.vec3i(*base_cell)
     _launch.launch(
         kernel_voxels.resampled_cell_candidates,
         dim=dims,
-        inputs=[grid.id, lower, step, dims_i, base_i, counter, candidates],
+        inputs=[grid.id, lower, step, base_i, counter, candidates],
         device=grid.device,
     )
     return _allocate_appended(candidates, counter, voxel_size, origin)

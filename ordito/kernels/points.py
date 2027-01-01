@@ -47,6 +47,8 @@ from ordito.kernels.neighbors import (
     ball_cell_probe,
     ball_count_in_cells,
     ball_count_in_radius,
+    ball_count_together,
+    hold_ball_values,
     in_ball,
     shared_ball_point,
     shared_ball_values,
@@ -55,12 +57,13 @@ from ordito.kernels.neighbors import (
     warp_ball_item,
 )
 from ordito.kernels.predicates import (
-    add_offset_product,
+    add_offset_scatter,
     plane_basis,
     point_plane_dot,
-    product_sum_value,
+    product_sum_values,
     scaled_svd3,
     symmetric_eigen,
+    symmetric_matrix,
     triangle_normal,
 )
 from ordito.kernels.reduce import (
@@ -642,15 +645,11 @@ def cloud_frame(
     if normals.shape[0] > 0:
         normal = wp.normalize(wp.vec3d(normals[p]))
     else:
-        # The scatter's upper triangle, six products a neighbour (``add_offset_product``), over the
+        # The scatter's upper triangle, six products a neighbour (``add_offset_scatter``), over the
         # entries ``cloud_neighbor`` keeps.
         here = points[p]
-        xx = wp.float64(0.0)
-        xy = wp.float64(0.0)
-        xz = wp.float64(0.0)
-        yy = wp.float64(0.0)
-        yz = wp.float64(0.0)
-        zz = wp.float64(0.0)
+        diagonal = wp.vec3d()
+        off = wp.vec3d()
         kept = wp.int32(0)
         valid = wp.float32(0.0)
         for step in range((neighbor_idx.shape[1] + 3) // 4):
@@ -659,23 +658,10 @@ def cloud_frame(
                 valid += wp.where(nbs[i] >= 0, 1.0, 0.0)
                 if nbs[i] >= 0 and nbs[i] != p and kept < neighbor_idx.shape[1] - 1:
                     kept += 1
-                    there = near[i]
-                    xx = add_offset_product(xx, there[0], here[0], there[0], here[0])
-                    xy = add_offset_product(xy, there[0], here[0], there[1], here[1])
-                    xz = add_offset_product(xz, there[0], here[0], there[2], here[2])
-                    yy = add_offset_product(yy, there[1], here[1], there[1], here[1])
-                    yz = add_offset_product(yz, there[1], here[1], there[2], here[2])
-                    zz = add_offset_product(zz, there[2], here[2], there[2], here[2])
-        sxy = product_sum_value(xy)
-        sxz = product_sum_value(xz)
-        syz = product_sum_value(yz)
+                    diagonal, off = add_offset_scatter(diagonal, off, near[i], here)
         axes, _spread = symmetric_eigen(
-            wp.mat33d(
-                product_sum_value(xx), sxy, sxz,
-                sxy, product_sum_value(yy), syz,
-                sxz, syz, product_sum_value(zz),
-            )
-        )  # fmt: skip
+            symmetric_matrix(product_sum_values(diagonal), product_sum_values(off))
+        )
         unsigned = wp.normalize(mat33d_column(axes, 2))
         signed = shot_oriented(points, neighbor_idx, p, to_vec3(unsigned), valid)
         normal = wp.where(wp.dot(to_vec3d(signed), unsigned) < wp.float64(0.0), -unsigned, unsigned)
@@ -2083,10 +2069,10 @@ def radius_outlier_flags_tiled(
     points: wp.array[wp.vec3],
     grid_id: wp.uint64,
     radius: wp.float32,
+    min_neighbors: wp.int32,
     cell_width: wp.float32,
     cell_width_inv: wp.float32,
     resolution: wp.int32,
-    min_neighbors: wp.int32,
     out_mask: wp.array[wp.bool],
 ) -> None:
     # ``radius_outlier_flags`` a block a point, its lanes counting the ball's hash-grid cells side
@@ -2113,19 +2099,7 @@ def radius_outlier_flags_together(
     # the same count, so the same mask.
     lane, asks, i = warp_ball_item(wp.int32(wp.tid()), points.shape[0], order)
     q = points[i]
-    box = warp_ball_box(grid_id, q, radius, asks)
-    count = wp.int32(0)
-    if box.together:
-        base = wp.int32(0)
-        head = wp.int32(0)
-        while base < box.cells:
-            held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
-            for t in range(held):
-                p, _ = shared_ball_point(t)
-                count += wp.where(in_ball(p - q, radius), 1, 0)
-            sync_block()
-    elif asks:
-        count = ball_count_in_radius(points, ACCEL_HASHGRID, grid_id, q, radius)
+    count = ball_count_together(points, grid_id, q, radius, lane, asks)
     if asks:
         out_mask[i] = count <= min_neighbors
 
@@ -2419,10 +2393,7 @@ def normal_outlier_flags_together(
         head = wp.int32(0)
         while base < box.cells:
             held, base, head = warp_ball_fill(lane, grid_id, points, box, base, head)
-            for at in range(lane, held, WARP_BALL_BLOCK_DIM):
-                _p, j = shared_ball_point(at)
-                held_normals[at] = normals[j]
-            sync_block()
+            hold_ball_values(lane, held, normals, held_normals)
             for t in range(held):
                 p, j = shared_ball_point(t)
                 if j != i and in_ball(p - q, radius):
@@ -2440,10 +2411,10 @@ def normal_outlier_flags_tiled(
     normals: wp.array[wp.vec3],
     grid_id: wp.uint64,
     radius: wp.float32,
+    max_angle: wp.float32,
     cell_width: wp.float32,
     cell_width_inv: wp.float32,
     resolution: wp.int32,
-    max_angle: wp.float32,
     out_mask: wp.array[wp.bool],
 ) -> None:
     # ``normal_outlier_flags`` a block a point, its lanes summing the normals of the ball's cells

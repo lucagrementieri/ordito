@@ -12,7 +12,11 @@ from ordito.kernels.algorithms.box_runs import (
     RUN_ITEMS,
     RunGaps,
     RunLevels,
+    boxes_meet,
+    child_run_gap,
     climb_run_boxes,
+    next_run_met,
+    run_box_ballot,
     run_gap_sq,
     run_levels,
     warp_lane_of_min,
@@ -53,6 +57,7 @@ from ordito.kernels.array import (
 from ordito.kernels.neighbors import (
     MAX_SEARCH_ATTEMPTS,
     attempt_radius,
+    bvh_descent,
     nearest_point,
     next_search_radius,
     search_radius_bounds,
@@ -76,7 +81,6 @@ from ordito.kernels.reduce import (
     minmax_vec3_chunk,
     warp_ballot,
     warp_lanes_sum_float32,
-    warp_lowest_lane,
 )
 
 wp.set_module_options({"enable_backward": False})
@@ -317,13 +321,21 @@ def seed_bound(
 
 
 @wp.func
+def mesh_face_points(mesh_id: wp.uint64, face: wp.int32) -> tuple[wp.vec3, wp.vec3, wp.vec3]:
+    # The corners of a face of a ``wp.Mesh``.
+    corner = face * 3
+    return (
+        wp.mesh_get_point(mesh_id, corner),
+        wp.mesh_get_point(mesh_id, corner + 1),
+        wp.mesh_get_point(mesh_id, corner + 2),
+    )
+
+
+@wp.func
 def face_offset_d(mesh_id: wp.uint64, face: wp.int32, p: wp.vec3d) -> wp.vec3d:
     # ``p`` minus its closest point on one mesh face, in ``float64``.
-    corner = face * 3
-    a = wp.vec3d(wp.mesh_get_point(mesh_id, corner))
-    b = wp.vec3d(wp.mesh_get_point(mesh_id, corner + 1))
-    c = wp.vec3d(wp.mesh_get_point(mesh_id, corner + 2))
-    return point_triangle_offset(p, a, b, c)
+    a, b, c = mesh_face_points(mesh_id, face)
+    return point_triangle_offset(p, wp.vec3d(a), wp.vec3d(b), wp.vec3d(c))
 
 
 # Reads of a ``wp.Bvh``'s nodes, which no Warp builtin exposes (``warp/native/bvh.h``): a node's box
@@ -733,7 +745,9 @@ def closest_face_in_runs(
     # holds the squared gap from ``p`` to its own child of every node on the path (infinite once
     # visited), so the path is all the stack there is. Of faces at one distance the first visited
     # stands, the same one every run. Slivers are passed over as ``wp.mesh_query_point_no_sign``
-    # does.
+    # does. ``box_runs``' k-NN, ``polyline.distance_to_segment_runs`` and the MeshLab walks of
+    # ``reconstruction`` are this loop too, each written out: one ``@wp.func`` taking the path by
+    # ``wp.ref`` cost 1.1-1.6x.
     n_faces = faces.shape[0] // 3
     firsts, counts, top = run_levels(n_faces)
     gaps = RunGaps()
@@ -775,15 +789,13 @@ def closest_face_in_runs(
             nodes[level] = node
             level -= 1
             node = child
-            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
-            if slot < counts[level]:
-                gap = run_gap_sq(lowers, uppers, firsts[level] + slot, p)
+            gap = child_run_gap(lowers, uppers, firsts[level], counts[level], slot, p)
     if winner < 0:
         return winner
     return ordered_item(order, winner)
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def closest_point_in_runs(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -987,7 +999,7 @@ def edge_bounds_and_scene_box(
     out_upper: wp.array[wp.vec3],
     out_corners: wp.array[wp.float32],
 ) -> None:
-    # ``closest_point_on_edges``' two inputs in one launch: ``edges.edge_aabb_bounds`` from the
+    # ``closest_point_on_edges``' two inputs in one launch: each edge's ``segment_aabb`` from the
     # leading ``len(out_lower)`` threads (no thread when the caller holds the BVH and passes
     # length-zero bounds), then ``reduce.minmax_vec3_pair_chunked``'s two boxes, ``vertices`` into
     # box 0 and the first ``n_query_chunks`` chunks of ``queries`` into box 1, of the twelve
@@ -1016,31 +1028,13 @@ EDGE_BVH_WIDE_LEAF_MIN_EDGES = 1 << 15
 
 
 # The distance from ``q`` to the nearest edge of the edge-box tree ``bvh_id`` within ``max_dist``
-# (``max_dist`` itself when none is nearer): ``neighbors.bvh_nearest_index``'s descent, nearer
-# child first and a subtree pruned once its box is no nearer than the best so far, with the point
-# test replaced by a clamped projection onto each edge. Native, so its rounding may differ from
+# (``max_dist`` itself when none is nearer): ``neighbors.bvh_descent`` with a clamped
+# projection onto each edge. Native, so its rounding may differ from
 # ``closest_point_on_segment``'s by a few ulps: ``closest_point_on_edges`` reads it only as the
-# seed of its deepening loop, padded (``edge_seed_radius``), never as the answer. The stack is
-# Warp's ``BVH_QUERY_STACK_SIZE``, as in ``bvh_nearest_index``: no Warp builder
-# puts an internal node below depth 31.
-_BVH_NEAREST_EDGE_DISTANCE = """
-const wp::BVH& bvh = *(const wp::BVH*)bvh_id;
-int stack[BVH_QUERY_STACK_SIZE];
-stack[0] = *bvh.root;
-int count = 1;
-float best_sq = max_dist * max_dist;
-while (count) {
-    const int node = stack[--count];
-    const wp::BVHPackedNodeHalf lower = wp::bvh_load_node(bvh.node_lowers, node);
-    const wp::BVHPackedNodeHalf upper = wp::bvh_load_node(bvh.node_uppers, node);
-    if (wp::distance_to_aabb_sq(q, wp::vec3(lower.x, lower.y, lower.z),
-                                wp::vec3(upper.x, upper.y, upper.z)) >= best_sq)
-        continue;
-    const int left = lower.i;
-    const int right = upper.i;
-    if (lower.b) {
-        for (int slot = left; slot < right; slot++) {
-            const int item = wp::bvh_load_int(bvh.primitive_indices, slot);
+# seed of its deepening loop, padded (``edge_seed_radius``), never as the answer.
+_BVH_NEAREST_EDGE_DISTANCE = (
+    bvh_descent(
+        """
             const wp::vec3 a = wp::index(vertices, wp::index(edges, item, 0));
             const wp::vec3 b = wp::index(vertices, wp::index(edges, item, 1));
             const wp::vec3 ab = b - a;
@@ -1049,29 +1043,11 @@ while (count) {
             const float d = wp::length_sq(q - (a + ab * t));
             if (d < best_sq)
                 best_sq = d;
-        }
-    } else {
-        const wp::BVHPackedNodeHalf left_lower = wp::bvh_load_node(bvh.node_lowers, left);
-        const wp::BVHPackedNodeHalf left_upper = wp::bvh_load_node(bvh.node_uppers, left);
-        const wp::BVHPackedNodeHalf right_lower = wp::bvh_load_node(bvh.node_lowers, right);
-        const wp::BVHPackedNodeHalf right_upper = wp::bvh_load_node(bvh.node_uppers, right);
-        const float left_sq = wp::distance_to_aabb_sq(
-            q, wp::vec3(left_lower.x, left_lower.y, left_lower.z),
-            wp::vec3(left_upper.x, left_upper.y, left_upper.z));
-        const float right_sq = wp::distance_to_aabb_sq(
-            q, wp::vec3(right_lower.x, right_lower.y, right_lower.z),
-            wp::vec3(right_upper.x, right_upper.y, right_upper.z));
-        const bool left_nearer = left_sq < right_sq;
-        const float far_sq = left_nearer ? right_sq : left_sq;
-        const float near_sq = left_nearer ? left_sq : right_sq;
-        if (far_sq < best_sq)
-            stack[count++] = left_nearer ? right : left;
-        if (near_sq < best_sq)
-            stack[count++] = left_nearer ? left : right;
-    }
-}
-return wp::sqrt(best_sq);
-"""
+""",
+        prune=">=",
+    )
+    + "return wp::sqrt(best_sq);\n"
+)
 
 
 @wp.func_native(_BVH_NEAREST_EDGE_DISTANCE)
@@ -1683,65 +1659,6 @@ def ray_meets_box(p: wp.vec3, direction: wp.vec3, lower: wp.vec3, upper: wp.vec3
 
 
 @wp.func
-def boxes_meet(a_lower: wp.vec3, a_upper: wp.vec3, lower: wp.vec3, upper: wp.vec3) -> wp.bool:
-    return wp.min(a_upper - lower) >= wp.float32(0.0) and wp.min(upper - a_lower) >= wp.float32(0.0)
-
-
-@wp.func
-def run_box_ballot(
-    lowers: wp.array[wp.vec3],
-    uppers: wp.array[wp.vec3],
-    first: wp.int32,
-    count: wp.int32,
-    slot: wp.int32,
-    meets: wp.Function,
-    q0: wp.vec3,
-    q1: wp.vec3,
-) -> wp.int32:
-    # The lanes whose box ``slot`` of a level of ``count`` is there and ``meets(q0, q1, box)``.
-    hit = wp.bool(False)
-    if slot < count:
-        hit = meets(q0, q1, lowers[first + slot], uppers[first + slot])
-    return warp_ballot(-1, wp.where(hit, 1, 0))
-
-
-@wp.func
-def next_run_met(
-    lowers: wp.array[wp.vec3],
-    uppers: wp.array[wp.vec3],
-    firsts: RunLevels,
-    counts: RunLevels,
-    lane: wp.int32,
-    meets: wp.Function,
-    q0: wp.vec3,
-    q1: wp.vec3,
-    top: wp.int32,
-    level: wp.ref[wp.int32],
-    masks: wp.ref[RunLevels],
-    nodes: wp.ref[RunLevels],
-) -> wp.int32:
-    # The next run of faces whose box ``meets`` the query ``(q0, q1)``, to every lane of a warp
-    # walking ``face_run_boxes``' tree together, or -1 past the last. The walk is depth first, a
-    # node's children still to visit a bit each in ``masks``; the caller starts it at ``level``
-    # ``top`` with ``masks[top]`` that level's ``run_box_ballot`` and ``nodes[top]`` 0.
-    while level <= top:
-        mask = masks[level]
-        if mask == 0:
-            level += 1
-            continue
-        child = RUN_FACES * nodes[level] + warp_lowest_lane(mask)
-        masks[level] = mask & (mask - 1)
-        if level == 0:
-            return child
-        level -= 1
-        nodes[level] = child
-        masks[level] = run_box_ballot(
-            lowers, uppers, firsts[level], counts[level], RUN_FACES * child + lane, meets, q0, q1
-        )
-    return wp.int32(-1)
-
-
-@wp.func
 def inside_parity_vote_in_runs(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -2308,10 +2225,7 @@ def closest_feature_pseudonormal(
     query = wp.mesh_query_aabb(mesh_id, wp.min(point_a, point_b), wp.max(point_a, point_b))
     other = wp.int32(0)
     while wp.mesh_query_next(query, other):
-        base = other * 3
-        q0 = wp.mesh_get_point(mesh_id, base)
-        q1 = wp.mesh_get_point(mesh_id, base + 1)
-        q2 = wp.mesh_get_point(mesh_id, base + 2)
+        q0, q1, q2 = mesh_face_points(mesh_id, other)
         normal = normal + feature_normal_term(q0, q1, q2, point_a, point_b, first == second)
     return normal
 

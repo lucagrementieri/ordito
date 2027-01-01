@@ -1,6 +1,7 @@
 import warp as wp
 
 from ordito.kernels.array import (
+    floor_cell,
     pack_directed_key,
     pack_index_triple,
     rotate_min_first,
@@ -326,10 +327,7 @@ def match_cells_per_unit(
 
 @wp.func
 def match_cell(point: wp.vec3, cells_per_unit: wp.float32) -> wp.vec3i:
-    scaled = point * cells_per_unit
-    return wp.vec3i(
-        wp.int32(wp.floor(scaled[0])), wp.int32(wp.floor(scaled[1])), wp.int32(wp.floor(scaled[2]))
-    )
+    return floor_cell(point * cells_per_unit)
 
 
 @wp.func

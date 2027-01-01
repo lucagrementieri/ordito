@@ -52,7 +52,7 @@ import math
 
 import warp as wp
 
-from ordito.kernels.array import append_slot, popcount32, splitmix64_finalize
+from ordito.kernels.array import append_slot, cross2, popcount32, splitmix64_finalize
 from ordito.kernels.predicates import determinant_and_permanent, is_strictly_inside_aabb
 from ordito.kernels.proximity import parity_direction
 from ordito.kernels.triangles import corner_triple, face_vertices
@@ -82,6 +82,13 @@ _NAN = wp.float32(math.nan)
 
 
 @wp.func
+def difference_is_sure(ab: wp.float32, ba: wp.float32) -> wp.bool:
+    # Whether ``ab - ba``, of two rounded products, has the sign of the exact difference: three
+    # roundings of ``2**-24``, and what may have underflowed.
+    return wp.abs(ab - ba) > wp.float32(1.8e-7) * (wp.abs(ab) + wp.abs(ba)) + wp.float32(1.0e-30)
+
+
+@wp.func
 def edge_side(a: wp.vec3, b: wp.vec3) -> wp.float32:
     # ``cross(a, b)`` in the xy plane, of which the sign is exact and never 0 but for an edge that
     # is a point there: ties are broken as if the origin had moved by ``(e, e^2)``.
@@ -89,8 +96,7 @@ def edge_side(a: wp.vec3, b: wp.vec3) -> wp.float32:
     ab = a[0] * b[1]
     ba = a[1] * b[0]
     side = ab - ba
-    # Three roundings of ``2**-24``, and what may have underflowed.
-    if wp.abs(side) > wp.float32(1.8e-7) * (wp.abs(ab) + wp.abs(ba)) + wp.float32(1.0e-30):
+    if difference_is_sure(ab, ba):
         return side
     exact = wp.float64(a[0]) * wp.float64(b[1]) - wp.float64(a[1]) * wp.float64(b[0])
     side = wp.float32(exact)
@@ -278,6 +284,15 @@ def add_edge_hash(a: wp.int32, b: wp.int32, out_hashes: wp.array[wp.int64]) -> N
     wp.atomic_add(out_hashes, wp.min(a, b), wp.where(a < b, word, -word))
 
 
+@wp.func
+def add_face_edge_hashes(
+    i0: wp.int32, i1: wp.int32, i2: wp.int32, out_hashes: wp.array[wp.int64]
+) -> None:
+    add_edge_hash(i0, i1, out_hashes)
+    add_edge_hash(i1, i2, out_hashes)
+    add_edge_hash(i2, i0, out_hashes)
+
+
 @wp.kernel
 def cross_faces(
     vertices: wp.array[wp.vec3],
@@ -300,9 +315,7 @@ def cross_faces(
     f, s = wp.tid()
     i0, i1, i2 = corner_triple(faces, f)
     if s == 0:
-        add_edge_hash(i0, i1, out_hashes)
-        add_edge_hash(i1, i2, out_hashes)
-        add_edge_hash(i2, i0, out_hashes)
+        add_face_edge_hashes(i0, i1, i2, out_hashes)
     a = vertices[i0]
     b = vertices[i1]
     c = vertices[i2]
@@ -501,7 +514,7 @@ def side_of_direction(d: wp.vec3, a: wp.vec3) -> wp.bool:
     da = d[0] * a[1]
     ad = d[1] * a[0]
     side = da - ad
-    if wp.abs(side) > wp.float32(1.8e-7) * (wp.abs(da) + wp.abs(ad)) + wp.float32(1.0e-30):
+    if difference_is_sure(da, ad):
         return side > 0.0
     exact = wp.float64(d[0]) * wp.float64(a[1]) - wp.float64(d[1]) * wp.float64(a[0])
     if exact == wp.float64(0.0):
@@ -529,9 +542,7 @@ def between_rays_f32(a: wp.vec3, b: wp.vec3, ray: wp.float32, d: wp.vec3) -> wp.
     db, bd = d[0] * b[1], d[1] * b[0]
     a_side = da - ad
     b_side = db - bd
-    a_sure = wp.abs(a_side) > wp.float32(1.8e-7) * (wp.abs(da) + wp.abs(ad)) + wp.float32(1.0e-30)
-    b_sure = wp.abs(b_side) > wp.float32(1.8e-7) * (wp.abs(db) + wp.abs(bd)) + wp.float32(1.0e-30)
-    if not (a_sure and b_sure):
+    if not (difference_is_sure(da, ad) and difference_is_sure(db, bd)):
         return wp.int32(-1)
     b_left = b_side > 0.0
     if (a_side > 0.0) == b_left:
@@ -590,11 +601,6 @@ class EdgeBins:
     n: wp.int32
 
 
-@wp.func
-def across(d: wp.vec3, p: wp.vec3) -> wp.float32:
-    return d[0] * p[1] - d[1] * p[0]
-
-
 @wp.kernel
 def range_edge_bins(
     perturbation_scale: wp.float32,
@@ -615,7 +621,7 @@ def range_edge_bins(
     if boxes.shape[0] > 0:
         low = wp.vec3(boxes[0], boxes[1], boxes[2])
         high = wp.vec3(-boxes[3], -boxes[4], -boxes[5])
-    middle = across(d, wp.float32(0.5) * (low + high))
+    middle = cross2(d, wp.float32(0.5) * (low + high))
     half = wp.float32(0.5) * (high - low)
     reach = wp.abs(d[0]) * half[1] + wp.abs(d[1]) * half[0]
     scale = wp.float32(0.0)
@@ -628,8 +634,8 @@ def range_edge_bins(
 def edge_bins(a: wp.vec3, b: wp.vec3, d: wp.vec3, span: wp.vec2, n: wp.int32) -> wp.vec2i:
     # The bins a point may be in that has the edge's ends on either side of its ray; the slack is
     # for the rounding of either's place across it.
-    from_a = across(d, a)
-    from_b = across(d, b)
+    from_a = cross2(d, a)
+    from_b = cross2(d, b)
     size = wp.abs(d[0]) * (wp.abs(a[1]) + wp.abs(b[1])) + wp.abs(d[1]) * (
         wp.abs(a[0]) + wp.abs(b[0])
     )
@@ -705,7 +711,7 @@ def flips_between_rays(
     for sample in range(first, bins.directions.shape[0], step):
         d = bins.directions[sample]
         span = bins.ranges[sample]
-        place = (across(d, q) - span[0]) * span[1]
+        place = (cross2(d, q) - span[0]) * span[1]
         # Past every edge, or not finite.
         if not (place >= -wp.float32(1.0e-2) and place <= wp.float32(bins.n) + wp.float32(1.0e-2)):
             continue

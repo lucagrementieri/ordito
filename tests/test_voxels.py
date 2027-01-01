@@ -100,7 +100,6 @@ def grid_build(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) 
         monkeypatch.setattr("ordito.voxels._UNIQUE_POINTS_FROM", 0)
         monkeypatch.setattr("ordito.voxels._UNIQUE_ITEMS_FROM_CPU", 0)
         monkeypatch.setattr("ordito.voxels._UNION_UNIQUE_FROM", 0)
-        monkeypatch.setattr("ordito.voxels._UNION_UNIQUE_FROM_CPU", 0)
 
 
 def _cloud(

@@ -118,7 +118,6 @@ class _Entry:
 # out, and a launch is the same ``pack_into`` and a call of the function.
 
 _ARRAY_FORMAT = "QQ4i4iHH4x"  # ``array_t``: data, grad, shape[4], strides[4], ndim, flags
-_ARRAY_NULL = (0,) * 12
 _SCALAR_CHARS = {
     ctypes.c_int8: "b",
     ctypes.c_uint8: "B",

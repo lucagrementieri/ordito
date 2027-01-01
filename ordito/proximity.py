@@ -156,10 +156,6 @@ _CROP_FROM_FACES_WITH_TREE = 1 << 23
 # The share of B's faces up to which a tree over the kept ones replaces the caller's.
 _CROP_SHARE_WITH_TREE = 1.0 / 16.0
 
-# Ray-origin offset *below* the surface along the inward normal, as a fraction of the query AABB
-# diagonal: without it the cone's own starting triangle is the nearest hit for every ray.
-_SDF_SURFACE_OFFSET = 1e-4
-
 # [`containing_faces_2d`][ordito.proximity.containing_faces_2d]'s candidate search radius, as a
 # fraction of the triangulation's bounding-box diagonal, and the barycentric slack that then decides
 # containment. The radius only has to exceed the float32 rounding of a closest-point query on a flat

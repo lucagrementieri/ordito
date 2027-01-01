@@ -21,7 +21,7 @@ import warp as wp
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import offsets_buffer, read_array, read_scalar, read_values, scan_count
-from ordito.array import gather
+from ordito.array import astype, gather
 from ordito.halfedge import halfedge_twins
 from ordito.kernels import array as kernel_array
 from ordito.kernels import scatter as kernel_scatter
@@ -152,17 +152,9 @@ def solid_from_mesh(
         If the mesh is not closed, edge-manifold and consistently wound.
     """
     device = vertices.device
-    n_vertices = int(vertices.shape[0])
     if faces.size == 0:
         return empty_solid(device)
-    widened = _launch.empty(n_vertices, dtype=wp.vec3d, device=device)
-    _launch.launch(
-        kernel_solid.widen_positions,
-        dim=n_vertices,
-        inputs=[vertices],
-        outputs=[widened],
-        device=device,
-    )
+    widened = astype(vertices, wp.vec3d)
     twins, first_halfedge, defects = _paired_halfedges(widened, faces)
     source: wp.array[wp.int32] | None = None
     if any(defects):
@@ -495,18 +487,10 @@ def mesh_from_solid(
     Vertices in the solid's Morton order; faces in it too, stably grouped by the input mesh each
     came from (``GetMeshGL``'s runs).
     """
-    n_vertices = solid.n_vertices
     n_faces = solid.n_faces
-    vertices = _launch.empty(n_vertices, dtype=wp.vec3, device=device)
+    vertices = astype(solid.positions, wp.vec3)
     if n_faces == 0:
         return vertices, _launch.empty(0, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_solid.narrow_positions,
-        dim=n_vertices,
-        inputs=[solid.positions],
-        outputs=[vertices],
-        device=device,
-    )
     keys, order = _launch.sort_buffers(n_faces, wp.int32, device)
     _launch.launch(
         kernel_array.KEYS_AND_IDENTITY[wp.int32],
@@ -1302,15 +1286,7 @@ def mesh_from_level_set(
         positions, faces = kept[0], kept[1]
     lower, upper = positions_box(positions)
     positions, faces, _, _, _, _, _ = _morton_sorted(positions, faces, lower, upper)
-    vertices = _launch.empty(int(positions.shape[0]), dtype=wp.vec3, device=device)
-    _launch.launch(
-        kernel_solid.narrow_positions,
-        dim=vertices.size,
-        inputs=[positions],
-        outputs=[vertices],
-        device=device,
-    )
-    return vertices, faces
+    return astype(positions, wp.vec3), faces
 
 
 def _crowded_pairs(faces: wp.array[wp.int32], n_vertices: int) -> wp.array[wp.int32]:

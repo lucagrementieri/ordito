@@ -3038,7 +3038,6 @@
    "launch": 2,
    "alloc": 3,
    "memset": 1,
-   "d2d": 6,
    "d2h": 1
   }
  },
@@ -3058,6 +3057,7 @@
    "launch": 2,
    "alloc": 3,
    "memset": 1,
+   "d2d": 6,
    "d2h": 1
   }
  },
@@ -5175,7 +5175,7 @@
   "counts": {
    "launch": 4,
    "alloc": 7,
-   "memset": 4,
+   "memset": 3,
    "d2h": 2,
    "sort": 1
   }
@@ -5187,7 +5187,7 @@
   "counts": {
    "launch": 10,
    "alloc": 12,
-   "memset": 6,
+   "memset": 5,
    "d2h": 3,
    "sort": 2
   }
@@ -7374,22 +7374,24 @@
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cuda-0.01]": {
   "counts": {
-   "launch": 34,
-   "alloc": 36,
-   "memset": 9,
-   "d2h": 9,
+   "launch": 30,
+   "alloc": 33,
+   "memset": 10,
+   "d2d": 1,
+   "d2h": 10,
    "scan": 6,
-   "sort": 4
+   "sort": 3
   }
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cuda-0.02]": {
   "counts": {
-   "launch": 32,
-   "alloc": 35,
-   "memset": 8,
-   "d2h": 8,
+   "launch": 28,
+   "alloc": 32,
+   "memset": 9,
+   "d2d": 1,
+   "d2h": 9,
    "scan": 6,
-   "sort": 4
+   "sort": 3
   }
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform_meshlab[sphere_small-ordito-cuda-0.01]": {
@@ -7412,23 +7414,22 @@
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cuda-adaptive-7]": {
   "counts": {
-   "launch": 76,
-   "alloc": 54,
-   "memset": 23,
-   "d2d": 7,
-   "d2h": 9,
-   "scan": 8,
-   "sort": 1
+   "launch": 72,
+   "alloc": 51,
+   "memset": 24,
+   "d2d": 8,
+   "d2h": 10,
+   "scan": 8
   }
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cuda-dense-7]": {
   "counts": {
-   "launch": 44,
-   "alloc": 21,
-   "memset": 10,
-   "d2h": 7,
-   "scan": 3,
-   "sort": 1
+   "launch": 40,
+   "alloc": 18,
+   "memset": 11,
+   "d2d": 1,
+   "d2h": 8,
+   "scan": 3
   }
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cuda-octree-7]": {

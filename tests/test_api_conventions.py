@@ -958,7 +958,7 @@ def test_warp_typed_constants_stay_out_of_host_arithmetic() -> None:
     ``inspect.signature().bind()`` per operand -- two to three orders of magnitude a Python float's
     operator. A ``wp.array`` slice taken with such bounds is worse than one dispatch, because
     ``__getitem__`` forms ``stop - start`` and ``strides * start`` itself, so a symmetric slice is
-    three. That is what ``kernels/array.py``'s ``LOOP_CONDITION_VIEW`` / ``LOOP_PROGRESS_VIEW``
+    three. That is what ``kernels/array.py``'s ``LOOP_CONDITION_VIEW`` / ``LOOP_ROUND_VIEW``
     exist to avoid.
 
     **The probe that shows it bites**, run against ``ordito/graph.py`` and reverted: restoring

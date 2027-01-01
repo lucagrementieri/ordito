@@ -72,6 +72,7 @@ import ordito.linalg as twl
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    count_rows_scanned,
     face_neighbor_lists,
     read_scalar,
     read_values,
@@ -844,14 +845,7 @@ def _front_starts(
         outputs=[region_group],
         device=device,
     )
-    region = _launch.empty(n_sources, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_heat.spread_region_flags,
-        dim=n_sources,
-        inputs=[group, region_group],
-        outputs=[region],
-        device=device,
-    )
+    region = od.array.gather(region_group, group)
     return _FrontStarts(
         opposite, source_vertex, start_offsets, start_neighbors, halfedge_source, group, region
     )
@@ -984,7 +978,7 @@ def _march_front(
 
     run_device_loop(device, odt.as_dense(state[kernel_array.LOOP_CONDITION_VIEW]), front_rounds)
     _launch.launch(
-        kernel_heat.ordered_front_distances,
+        kernel_scatter.SCATTER_VALUES[wp.uint64],
         dim=n_vertices,
         inputs=[order, ordered_keys],
         outputs=[keys],
@@ -1098,13 +1092,7 @@ def _unfolding_front(
         device=device,
     )
     corner_counts = _launch.view(corner_offsets, 1, n_vertices + 1)
-    _launch.launch(
-        kernel_scatter.count_occurrences,
-        dim=3 * n_faces,
-        inputs=[faces, corner_counts],
-        device=device,
-    )
-    _launch.array_scan(corner_counts, out_array=corner_counts, inclusive=True)
+    count_rows_scanned(faces, corner_counts)
     neighbors, neighbor_offsets = face_neighbor_lists(faces, n_vertices)
     # Each round of two steps pops at least the smallest pending vertex, and every pop lowers a
     # ``float64`` distance, so the loop ends; the cap is insurance for a captured loop, far above

@@ -36,7 +36,7 @@ import warp as wp
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import require_same_device, tiled_ball_walk, warp_ball_order
+from ordito._common import launch_ball_walk, require_same_device
 from ordito.config import is_deterministic
 from ordito.kernels import array as kernel_array
 from ordito.kernels import curvature as kernel_curvature
@@ -638,35 +638,22 @@ def discrete_gaussian_curvature(
     )
     grid = od.neighbors.hashgrid_from_points(vertices, float(radius))
     gauss_curvature = _launch.empty(points.size, dtype=wp.float32, device=device)
-    walk = tiled_ball_walk(grid, points.size, device, kernel_neighbors.TILED_BALL_WALK_MAX_QUERIES)
-    if walk is not None and radius > 0.0:
-        # Few queries: a block a query, its lanes walking the query's cells side by side.
-        _launch.launch_tiled(
-            kernel_curvature.ball_angle_defect_sum_tiled,
-            dim=[points.size],
-            inputs=[vertices, angle_sum, points, grid.id, wp.float32(radius), *walk],
-            outputs=[gauss_curvature],
-            device=device,
-            block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
-        )
-        return gauss_curvature
-    order = warp_ball_order(points)
-    if order is not None:
+    inputs: list[object] = [vertices, angle_sum, points, grid.id, wp.float32(radius)]
+    if not launch_ball_walk(
+        points,
+        grid,
+        inputs,
+        gauss_curvature,
+        tiled=kernel_curvature.ball_angle_defect_sum_tiled if radius > 0.0 else None,
+        together=kernel_curvature.ball_angle_defect_sum_together,
+    ):
         _launch.launch(
-            kernel_curvature.ball_angle_defect_sum_together,
-            dim=_launch.whole_blocks(points.size, kernel_neighbors.WARP_BALL_BLOCK_DIM),
-            inputs=[vertices, angle_sum, points, grid.id, wp.float32(radius), order],
+            kernel_curvature.ball_angle_defect_sum,
+            dim=points.size,
+            inputs=inputs,
             outputs=[gauss_curvature],
             device=device,
-            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
         )
-        return gauss_curvature
-    _launch.launch(
-        kernel_curvature.ball_angle_defect_sum,
-        dim=points.size,
-        inputs=[vertices, angle_sum, points, grid.id, wp.float32(radius), gauss_curvature],
-        device=device,
-    )
     return gauss_curvature
 
 

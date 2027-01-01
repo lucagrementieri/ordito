@@ -492,15 +492,6 @@ def mark_sorted_prefix(order: wp.array[wp.int32], out_flags: wp.array[wp.int32])
 
 
 @wp.kernel
-def sorted_flags(
-    flags: wp.array[wp.int32], order: wp.array[wp.int32], out_sorted: wp.array[wp.int32]
-) -> None:
-    # The round's maxima flags in the order of its weight sort, for the scan that ranks them.
-    k = wp.int32(wp.tid())
-    out_sorted[k] = flags[order[k]]
-
-
-@wp.kernel
 def unflag_past_rank(
     ranks: wp.array[wp.int32],
     order: wp.array[wp.int32],

@@ -124,7 +124,7 @@ def corner_and_successors(corner: wp.int32, v0: Any, v1: Any, v2: Any) -> tuple[
 
 
 @wp.func
-def find_corner_with_sign(s0: wp.int32, s1: wp.int32, s2: wp.int32, sign: wp.int32) -> wp.int32:
+def find_corner_with_sign(s0: wp.int32, s1: wp.int32, sign: wp.int32) -> wp.int32:
     # The corner carrying ``sign``, for the cut cases where exactly one does. Corner 2 is the
     # fallthrough rather than a third test: the caller has already established that one of the
     # three matches.
@@ -171,7 +171,7 @@ def plane_face_segment(
         return False, wp.vec3(0.0, 0.0, 0.0), wp.vec3(0.0, 0.0, 0.0)
 
     if case_code == CASE_ONE_VERTEX:
-        on_plane_i = find_corner_with_sign(s0, s1, s2, SLICE_SIGN_ON_PLANE)
+        on_plane_i = find_corner_with_sign(s0, s1, SLICE_SIGN_ON_PLANE)
         on_plane_v, va, vb = corner_and_successors(on_plane_i, v0, v1, v2)
         hit, valid = plane_with_line(plane_normal, plane_origin, va, vb, False)
         if valid:
@@ -940,7 +940,7 @@ def tri_cut_level_corner(s0: wp.int32, s1: wp.int32, s2: wp.int32) -> wp.int32:
     # instead of interpolating a near-duplicate beside it, so it references one crossing, not two.
     # At most one corner can be on it: two would make the face ``INSIDE``.
     signs = wp.vec3i(s0, s1, s2)
-    inside = find_corner_with_sign(s0, s1, s2, SLICE_SIGN_INSIDE)
+    inside = find_corner_with_sign(s0, s1, SLICE_SIGN_INSIDE)
     corner_a = (inside + wp.int32(1)) % wp.int32(3)
     corner_b = (inside + wp.int32(2)) % wp.int32(3)
     corner = wp.int32(-1)
@@ -1233,7 +1233,7 @@ def emit_clip_faces(
     base = t * wp.int32(3)
     if face_class == SLICE_CLASS_CUT_QUAD:
         q = start[SLICE_CLASS_CUT_QUAD - 1]
-        outside = find_corner_with_sign(s0, s1, s2, SLICE_SIGN_OUTSIDE)
+        outside = find_corner_with_sign(s0, s1, SLICE_SIGN_OUTSIDE)
         corner_a = (outside + wp.int32(1)) % wp.int32(3)
         corner_b = (outside + wp.int32(2)) % wp.int32(3)
         v_a = clip_vertex_index(kept_words, kept_ranks, faces[base + corner_a])
@@ -1279,7 +1279,7 @@ def emit_clip_faces(
         return
     k = start[SLICE_CLASS_CUT_TRI - 1]
     slot = crossing_base + wp.int32(2) * n_quad + start[CLIP_CROSSINGS]
-    inside_corner = find_corner_with_sign(s0, s1, s2, SLICE_SIGN_INSIDE)
+    inside_corner = find_corner_with_sign(s0, s1, SLICE_SIGN_INSIDE)
     corner_b = (inside_corner + wp.int32(2)) % wp.int32(3)
     # The corner stays one triangle, so a triangle cut writes one row. A corner on the level set is
     # reused as it is, and the crossing on its edge is written only when every crossing is kept.
@@ -1593,7 +1593,7 @@ def emit_split_cut_corner(
     # ``find_corner_with_sign`` states: it tests corners 0 and 1 and falls through to 2, which
     # agrees with the by-elimination chain this replaces on every input that satisfies it. One
     # spelling of "which corner carries this sign" in the file, not two that can drift apart.
-    on_level = find_corner_with_sign(s0, s1, s2, SLICE_SIGN_ON_PLANE)
+    on_level = find_corner_with_sign(s0, s1, SLICE_SIGN_ON_PLANE)
     next_corner = (on_level + wp.int32(1)) % wp.int32(3)
     last_corner = (on_level + wp.int32(2)) % wp.int32(3)
     crossing = cut_vertices[3 * cut + next_corner]

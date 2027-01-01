@@ -14,6 +14,7 @@ from ordito.kernels.algorithms.box_runs import (
     RUN_ITEMS,
     RunGaps,
     RunLevels,
+    child_run_gap,
     climb_run_boxes,
     run_gap_sq,
     run_levels,
@@ -330,9 +331,7 @@ def distance_to_segment_runs(
             nodes[level] = node
             level -= 1
             node = child
-            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
-            if slot < counts[level]:
-                gap = run_gap_sq(lowers, uppers, firsts[level] + slot, p)
+            gap = child_run_gap(lowers, uppers, firsts[level], counts[level], slot, p)
     if lane == 0:
         if not wp.isfinite(p):
             best = FLOAT32_INF_CONSTANT
@@ -1465,12 +1464,6 @@ def rdp_simplify_block(
         n_kept += block_sum(flag)
     if lane == 0:
         span_hi[0] = n_kept
-
-
-@wp.kernel
-def broadcast_first_point(polyline: wp.array[wp.vec3], out_points: wp.array[wp.vec3]) -> None:
-    j = wp.int32(wp.tid())
-    out_points[j] = polyline[0]
 
 
 @wp.kernel

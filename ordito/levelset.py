@@ -51,6 +51,7 @@ from ordito._common import (
     face_runs,
     lattice_searches_runs,
     lattice_signed_distance,
+    marching_cubes_table,
     mesh_id,
     mesh_lattice_signed_distance,
     offsets_buffer,
@@ -378,7 +379,7 @@ def marching_cubes(
     iso_value = scalar(iso)
 
     device = wp.get_device(field.device)
-    table = _marching_cubes_table(device.alias)
+    table = marching_cubes_table(device.alias)
     n_nodes = nx * ny * nz
     words: wp.array[wp.uint32] | None = None
     word_ranks: wp.array[wp.int32] | None = None
@@ -624,12 +625,6 @@ def _dual_marching_cubes(
 def _dual_marching_cubes_table(device: str) -> wp.array[wp.int32]:
     """``kernels/algorithms/dual_marching_cubes.DMC_TABLE`` on the device ``device`` names, once."""
     return _launch.array(kernel_dmc.DMC_TABLE, dtype=wp.int32, device=device)
-
-
-@functools.cache
-def _marching_cubes_table(device: str) -> wp.array[wp.int32]:
-    """``kernels/levelset.MARCHING_CUBES_TABLE`` on the device ``device`` names, uploaded once."""
-    return _launch.array(kernel_levelset.MARCHING_CUBES_TABLE, dtype=wp.int32, device=device)
 
 
 def offset_mesh(

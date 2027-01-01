@@ -64,6 +64,7 @@ from ordito import _launch, _serial_mesh, laplacian
 from ordito._common import (
     MeshPiece,
     accumulate_and_normalize,
+    count_rows_scanned,
     face_neighbor_lists,
     mesh_piece,
     offsets_buffer,
@@ -3988,9 +3989,9 @@ def _with_piece_vertices(
     """Copy ``vertices`` with the piece's own replaced by ``moved``."""
     out = _launch.clone(vertices)
     _launch.launch(
-        kernel_smoothing.scatter_piece_vertices,
+        kernel_scatter.SCATTER_VALUES[wp.vec3],
         dim=moved.size,
-        inputs=[moved, piece.vertex_index],
+        inputs=[piece.vertex_index, moved],
         outputs=[out],
         device=vertices.device,
     )
@@ -5899,11 +5900,7 @@ def _incidence_rows(
     if n_entries == 0:
         return offsets, items
     counts = _launch.view(buffer, 2, n_rows + 2)
-    _launch.launch(
-        kernel_scatter.count_occurrences, dim=n_entries, inputs=[indices, counts], device=device
-    )
-    # The total is the entry count, known on the host, so the scan needs no readback.
-    _launch.array_scan(counts, out_array=counts, inclusive=True)
+    count_rows_scanned(indices, counts)
     _launch.launch(
         kernel_smoothing.scatter_incidence_rows,
         dim=n_entries,
@@ -6212,10 +6209,7 @@ def _corner_rows(
     # ``kernels/array.claim_row_slot``'s buffer, whose claims leave the rows' bounds in its front.
     claims = _launch.zeros(n + 2, dtype=wp.int32, device=device)
     counts = _launch.view(claims, 2, n + 2)
-    _launch.launch(
-        kernel_scatter.count_occurrences, dim=faces.size, inputs=[faces, counts], device=device
-    )
-    _launch.array_scan(counts, out_array=counts, inclusive=True)
+    count_rows_scanned(faces, counts)
     columns = _launch.empty(faces.size, dtype=wp.int32, device=device)
     previous = _launch.empty(faces.size, dtype=wp.int32, device=device) if both_sides else None
     _launch.launch(

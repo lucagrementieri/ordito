@@ -30,6 +30,7 @@ from ordito.kernels.normals import gathered_angle_weighted_normal
 from ordito.kernels.predicates import (
     add_carried_product,
     add_carried_products,
+    add_carried_scatter,
     add_carried_vectors,
     add_scaled_carried,
     add_scaled_carrieds,
@@ -55,6 +56,7 @@ from ordito.kernels.predicates import (
     reference_tangent,
     segment_aabb,
     symmetric_eigen,
+    symmetric_matrix,
 )
 from ordito.kernels.reduce import sync_block
 from ordito.kernels.scatter import peer_summed_add_corner_triple
@@ -613,6 +615,14 @@ def carried_corner(
 
 
 @wp.func
+def common_unit(unit: wp.float32, face_unit: wp.float32) -> tuple[wp.float32, wp.float32]:
+    # The unit a ring's lengths are summed in, the first nonzero one of its faces'
+    # (``carried_corner``), and the next face's over it.
+    shared = wp.where(unit == wp.float32(0.0), face_unit, unit)
+    return shared, wp.where(shared > wp.float32(0.0), face_unit / shared, wp.float32(0.0))
+
+
+@wp.func
 def carried_turn(
     turn: wp.vec2d, turns: wp.int32, c: wp.float64, s: wp.float64
 ) -> tuple[wp.vec2d, wp.int32]:
@@ -816,9 +826,7 @@ def meyer_curvatures(
         face_unit, to_next, to_prev, cross, double_area, cotangents, degenerate = meyer_corner(
             vertices, faces, f, k
         )
-        if unit == wp.float32(0.0):
-            unit = face_unit
-        ratio = wp.where(unit > wp.float32(0.0), face_unit / unit, wp.float32(0.0))
+        unit, ratio = common_unit(unit, face_unit)
         normal = carried_add(normal, cross, ratio * ratio)
         here = cotangents[0]
         after = cotangents[1]
@@ -917,6 +925,29 @@ RingRow = wp.types.vector(length=RING_FACES, dtype=wp.int32)
 
 
 @wp.func
+def ring_row(
+    faces: wp.array[wp.int32],
+    vertex_faces: wp.array[wp.int32],
+    start: wp.int32,
+    end: wp.int32,
+    v: wp.int32,
+) -> tuple[RingRow, RingRow, RingRow]:
+    # The first ``RING_FACES`` faces of vertex ``v``'s row ``start:end``, and the corners after and
+    # before ``v`` in each, ``-1`` past its end: what ``ring_edge_partner`` searches.
+    ring = RingRow()
+    ring_next = RingRow()
+    ring_prev = RingRow()
+    if end > start:
+        for s in range(RING_FACES):
+            face = vertex_faces[wp.min(start + s, end - 1)]
+            corner = local_corner(faces, face, v)
+            ring[s] = face
+            ring_next[s] = wp.where(start + s < end, faces[3 * face + (corner + 1) % 3], -1)
+            ring_prev[s] = wp.where(start + s < end, faces[3 * face + (corner + 2) % 3], -1)
+    return ring, ring_next, ring_prev
+
+
+@wp.func
 def ring_edge_partner(
     faces: wp.array[wp.int32],
     vertex_faces: wp.array[wp.int32],
@@ -959,6 +990,21 @@ def ring_edge_partner(
             corner = wp.where(ahead, ring_prev[s], ring_next[s])
             leaves = ahead
     return count == 2, partner, corner, leaves
+
+
+@wp.func
+def ring_partner_cross(
+    vertices: wp.array[wp.vec3],
+    v: wp.int32,
+    corner: wp.int32,
+    leaves: wp.bool,
+    edge: wp.vec3d,
+    unit: wp.float32,
+) -> tuple[wp.vec3d, wp.vec3d]:
+    # Of the face ``ring_edge_partner`` found across ``edge``: the offset from ``v`` to its
+    # ``corner`` off the edge, in ``unit``s, and its cross product as that face is wound.
+    offset = carried_offset(vertices[corner], vertices[v], wp.float32(1.0) / unit)
+    return offset, carried_cross(wp.where(leaves, edge, offset), wp.where(leaves, offset, edge))
 
 
 @wp.func
@@ -1017,23 +1063,15 @@ def vtk_principal_curvatures(
     v = wp.int32(wp.tid())
     start = vf_offsets[v]
     end = vf_offsets[v + 1]
-    ring = RingRow()
-    ring_next = RingRow()
-    ring_prev = RingRow()
+    ring, ring_next, ring_prev = ring_row(faces, vertex_faces, start, end, v)
     # Zero where every neighbour is left for as often as it is come from: each edge of two faces
     # then leaves ``v`` in one of them, and only those halfedges are looked at. Elsewhere (a rim,
     # faces wound against each other, a row too long to tell) so are the entering ones, for an edge
     # entering ``v`` in both.
     balance = wp.uint64(wp.where(end - start > RING_FACES, 1, 0))
-    if end > start:
-        for s in range(RING_FACES):
-            face = vertex_faces[wp.min(start + s, end - 1)]
-            corner = local_corner(faces, face, v)
-            ring[s] = face
-            ring_next[s] = wp.where(start + s < end, faces[3 * face + (corner + 1) % 3], -1)
-            ring_prev[s] = wp.where(start + s < end, faces[3 * face + (corner + 2) % 3], -1)
-            balance += splitmix64_finalize(wp.uint64(ring_next[s] + 1))
-            balance -= splitmix64_finalize(wp.uint64(ring_prev[s] + 1))
+    for s in range(RING_FACES):
+        balance += splitmix64_finalize(wp.uint64(ring_next[s] + 1))
+        balance -= splitmix64_finalize(wp.uint64(ring_prev[s] + 1))
     unit = wp.float32(0.0)
     turn = wp.vec2d(carried(wp.float64(1.0)), wp.float64(0.0))
     turns = wp.int32(0)
@@ -1045,9 +1083,7 @@ def vtk_principal_curvatures(
         f = vertex_faces[slot]
         k = local_corner(faces, f, v)
         face_unit, to_next, to_prev, cross = carried_corner(vertices, faces, f, k)
-        if unit == wp.float32(0.0):
-            unit = face_unit
-        ratio = wp.where(unit > wp.float32(0.0), face_unit / unit, wp.float32(0.0))
+        unit, ratio = common_unit(unit, face_unit)
         double_area = carried_length(cross)
         area = carried_sum(area, carried_scaled(double_area, ratio * ratio))
         squares = wp.vec2d(carried_dot(to_next, to_next), carried_dot(to_prev, to_prev))
@@ -1071,8 +1107,7 @@ def vtk_principal_curvatures(
                 continue
             edge = wp.where(side == 0, to_next, to_prev)
             own = wp.where(side == 0, to_prev, to_next)
-            offset = carried_offset(vertices[corner], vertices[v], wp.float32(1.0) / face_unit)
-            other = carried_cross(wp.where(leaves, edge, offset), wp.where(leaves, offset, edge))
+            offset, other = ring_partner_cross(vertices, v, corner, leaves, edge, face_unit)
             other_area = carried_length(other)
             if carried_high(other_area) > wp.float32(0.0):
                 square = wp.where(side == 0, squares[0], squares[1])
@@ -1227,28 +1262,17 @@ def normal_cycle_principal_curvatures(
     v = wp.int32(wp.tid())
     start = vf_offsets[v]
     end = vf_offsets[v + 1]
-    ring = RingRow()
-    ring_next = RingRow()
-    ring_prev = RingRow()
-    if end > start:
-        for s in range(RING_FACES):
-            face = vertex_faces[wp.min(start + s, end - 1)]
-            corner = local_corner(faces, face, v)
-            ring[s] = face
-            ring_next[s] = wp.where(start + s < end, faces[3 * face + (corner + 1) % 3], -1)
-            ring_prev[s] = wp.where(start + s < end, faces[3 * face + (corner + 2) % 3], -1)
+    ring, ring_next, ring_prev = ring_row(faces, vertex_faces, start, end, v)
     unit = wp.float32(0.0)
     diagonal = wp.vec3d()
-    mixed = wp.vec3d()
+    off = wp.vec3d()
     area = wp.float64(0.0)
     edges = wp.int32(0)
     for slot in range(start, end):
         f = vertex_faces[slot]
         k = local_corner(faces, f, v)
         face_unit, edge, own, cross = carried_corner(vertices, faces, f, k)
-        if unit == wp.float32(0.0):
-            unit = face_unit
-        ratio = wp.where(unit > wp.float32(0.0), face_unit / unit, wp.float32(0.0))
+        unit, ratio = common_unit(unit, face_unit)
         double_area = carried_length(cross)
         area = carried_sum(area, carried_scaled(double_area, ratio * ratio))
         paired, partner, corner, leaves = ring_edge_partner(
@@ -1260,8 +1284,7 @@ def normal_cycle_principal_curvatures(
         edges += 1
         if partner < 0 or carried_high(double_area) == wp.float32(0.0):
             continue
-        offset = carried_offset(vertices[corner], vertices[v], wp.float32(1.0) / face_unit)
-        other = carried_cross(wp.where(leaves, edge, offset), wp.where(leaves, offset, edge))
+        offset, other = ring_partner_cross(vertices, v, corner, leaves, edge, face_unit)
         weight = carried_scaled(
             carried_quotient(carried_bend(own, offset, cross, other, length), length), ratio
         )
@@ -1270,27 +1293,12 @@ def normal_cycle_principal_curvatures(
             carried_product(weight, edge[1]),
             carried_product(weight, edge[2]),
         )
-        diagonal = wp.vec3d(
-            add_carried_product(diagonal[0], along[0], edge[0]),
-            add_carried_product(diagonal[1], along[1], edge[1]),
-            add_carried_product(diagonal[2], along[2], edge[2]),
-        )
-        mixed = wp.vec3d(
-            add_carried_product(mixed[0], along[1], edge[2]),
-            add_carried_product(mixed[1], along[2], edge[0]),
-            add_carried_product(mixed[2], along[0], edge[1]),
-        )
+        diagonal, off = add_carried_scatter(diagonal, off, along, edge)
     if edges == 0 or carried_high(area) <= wp.float32(0.0):
         write_no_principal_curvature(v, out_pd1, out_pd2, out_pv1, out_pv2)
         return
     scale = wp.float64(3.0) / (wp.float64(unit) * product_sum_value(area))
-    xx = product_sum_value(diagonal[0])
-    yy = product_sum_value(diagonal[1])
-    zz = product_sum_value(diagonal[2])
-    yz = product_sum_value(mixed[0])
-    zx = product_sum_value(mixed[1])
-    xy = product_sum_value(mixed[2])
-    tensor = scale * wp.mat33d(xx, xy, zx, xy, yy, yz, zx, yz, zz)
+    tensor = scale * symmetric_matrix(product_sum_values(diagonal), product_sum_values(off))
     vectors, values = symmetric_eigen(tensor)
     vertex_normal = ring_angle_weighted_normal(
         vertices, faces, vertex_faces, vf_offsets, vertex_normals, gather_normals, v
@@ -1533,7 +1541,7 @@ def face_pair_dihedrals(
     # ``triangles.ordered_normal_angle`` of the two face normals
     # (``adjacency.face_adjacency_angles``); convexity is ``unshared_projection`` against
     # ``TOLERANCE_MERGE`` (``adjacency.face_adjacency_convex``);
-    # the bounds are ``segment_aabb`` (``edges.edge_aabb_bounds``).
+    # the bounds are ``segment_aabb``.
     #
     # Folding the sign in is exact: ``ball_mean_curvature`` multiplies ``length * angle *
     # sign``, and scaling by ``-1`` commutes with rounding, so the product is bit-identical.
@@ -1834,6 +1842,13 @@ def mls_sample(
 
 
 @wp.func
+def mls_bend(s: wp.float64, root: wp.float64) -> wp.float64:
+    # ``48 s^2 root^2``, the part of a sample weight's Hessian along its offset (``mls_sample``).
+    bent = carried_product(s, root)
+    return carried_product(carried(wp.float64(48.0)), carried_product(bent, bent))
+
+
+@wp.func
 def offset_along(offset: wp.vec3d, normal: wp.vec3) -> wp.float64:
     # ``offset . normal``, carried.
     total = add_scaled_carried(wp.float64(0.0), offset[0], normal[0])
@@ -1988,9 +2003,16 @@ def apss_step(
 
 
 @wp.func
-def implicit_principal_curvatures(
-    gradient: wp.vec3d, hessian: wp.mat33d, inverse_unit: wp.float32
-) -> tuple[wp.vec3, wp.vec3, wp.float32, wp.float32]:
+def write_implicit_principal_curvature(
+    i: wp.int32,
+    gradient: wp.vec3d,
+    hessian: wp.mat33d,
+    inverse_unit: wp.float32,
+    out_pd1: wp.array[wp.vec3],
+    out_pd2: wp.array[wp.vec3],
+    out_pv1: wp.array[wp.float32],
+    out_pv2: wp.array[wp.float32],
+) -> None:
     # The principal pair of the level set through a point of an implicit function, from its
     # gradient and symmetric Hessian there: the shape operator is the Hessian projected on the
     # tangent plane over the gradient's length, a symmetric 2x2 in any tangent frame, and its
@@ -2014,21 +2036,10 @@ def implicit_principal_curvatures(
         wp.float32(m00), wp.float32(m01), wp.float32(m01), wp.float32(m11), wp.float32(larger)
     )
     pd1 = wp.normalize(t1 * wp.float64(first[0]) + t2 * wp.float64(first[1]))
-    pd2 = wp.cross(normal, pd1)
-    return (
-        wp.vec3(pd1),
-        wp.vec3(pd2),
-        wp.float32(larger) * inverse_unit,
-        wp.float32(half_trace - spread) * inverse_unit,
-    )
-
-
-@wp.func
-def symmetric_matrix(diagonal: wp.vec3d, off: wp.vec3d) -> wp.mat33d:
-    # The symmetric matrix of a diagonal and the entries ``(1, 2)``, ``(2, 0)`` and ``(0, 1)``.
-    return wp.mat33d(
-        diagonal[0], off[2], off[1], off[2], diagonal[1], off[0], off[1], off[0], diagonal[2]
-    )
+    out_pd1[i] = wp.vec3(pd1)
+    out_pd2[i] = wp.vec3(wp.cross(normal, pd1))
+    out_pv1[i] = wp.float32(larger) * inverse_unit
+    out_pv2[i] = wp.float32(half_trace - spread) * inverse_unit
 
 
 @wp.kernel(enable_backward=False)
@@ -2046,7 +2057,7 @@ def apss_principal_curvature(
     # ``mls_principal_curvature(method="apss")``: project the point onto the APSS surface as vcg's
     # ``APSS::project`` does, refit there, and take the fitted sphere's value's gradient and
     # Hessian, the fit's own dependence on the point carried through every moment (vcg's
-    # ``mlsGradient`` and ``mlsHessian``), to ``implicit_principal_curvatures``.
+    # ``mlsGradient`` and ``mlsHessian``), to ``write_implicit_principal_curvature``.
     #
     # Everything is taken about the position the point has moved to, where the sphere's own terms in
     # the position vanish, and in a power of two near the samples' reach.
@@ -2154,16 +2165,7 @@ def apss_principal_curvature(
                 carried_product(g, p[0]), carried_product(g, p[1]), carried_product(g, p[2])
             )
             d_w = add_carried_vectors(d_w, gp)
-            d_p_diagonal = wp.vec3d(
-                add_carried_product(d_p_diagonal[0], gp[0], p[0]),
-                add_carried_product(d_p_diagonal[1], gp[1], p[1]),
-                add_carried_product(d_p_diagonal[2], gp[2], p[2]),
-            )
-            d_p_off = wp.vec3d(
-                add_carried_product(d_p_off[0], gp[1], p[2]),
-                add_carried_product(d_p_off[1], gp[2], p[0]),
-                add_carried_product(d_p_off[2], gp[0], p[1]),
-            )
+            d_p_diagonal, d_p_off = add_carried_scatter(d_p_diagonal, d_p_off, gp, p)
             d_n0 = add_scaled_carrieds(d_n0, gp[0], n)
             d_n1 = add_scaled_carrieds(d_n1, gp[1], n)
             d_n2 = add_scaled_carrieds(d_n2, gp[2], n)
@@ -2226,8 +2228,7 @@ def apss_principal_curvature(
             points[j], inverse_radii[j], start, back, unit, inverse_unit
         )
         if carried_high(root) > wp.float32(0.0):
-            bent = carried_product(s, root)
-            h = carried_product(carried(wp.float64(48.0)), carried_product(bent, bent))
+            h = mls_bend(s, root)
             along = offset_along(p, normals[j])
             diagonal, off = scaled_products(p, h)
             w_diagonal = add_carried_vectors(w_diagonal, diagonal)
@@ -2267,8 +2268,7 @@ def apss_principal_curvature(
         )
         if carried_high(root) > wp.float32(0.0):
             n = normals[j]
-            bent = carried_product(s, root)
-            h = carried_product(carried(wp.float64(48.0)), carried_product(bent, bent))
+            h = mls_bend(s, root)
             diagonal, off = scaled_products(p, h)
             n_00 = add_scaled_carrieds(n_00, diagonal[0], n)
             n_11 = add_scaled_carrieds(n_11, diagonal[1], n)
@@ -2357,13 +2357,16 @@ def apss_principal_curvature(
             hessian_diagonal[c] = value + two * quad
         else:
             hessian_off[c] = value
-    pd1, pd2, pv1, pv2 = implicit_principal_curvatures(
-        gradient, symmetric_matrix(hessian_diagonal, hessian_off), inverse_unit
+    write_implicit_principal_curvature(
+        i,
+        gradient,
+        symmetric_matrix(hessian_diagonal, hessian_off),
+        inverse_unit,
+        out_pd1,
+        out_pd2,
+        out_pv1,
+        out_pv2,
     )
-    out_pd1[i] = pd1
-    out_pd2[i] = pd2
-    out_pv1[i] = pv1
-    out_pv2[i] = pv2
 
 
 @wp.func
@@ -2466,8 +2469,8 @@ def rimls_principal_curvature(
     # ``mls_principal_curvature(method="rimls")``: vcg's ``RIMLS::project`` (step along the
     # normalized gradient by the value until the value is within tolerance), the value and gradient
     # refitted at the projection, and ``RIMLS::mlsHessian`` -- the gradient's derivative with the
-    # last round's refitting weights held fixed -- to ``implicit_principal_curvatures``. vcg leaves
-    # the refitting weight off the weight's own second-derivative term on the diagonal; it is
+    # last round's refitting weights held fixed -- to ``write_implicit_principal_curvature``. vcg
+    # leaves the refitting weight off the weight's own second-derivative term on the diagonal; it is
     # applied to every term here, so the Hessian is the derivative of the gradient it pairs with.
     i = wp.int32(wp.tid())
     start = points[i]
@@ -2566,11 +2569,9 @@ def rimls_principal_curvature(
         + turn
         + wp.transpose(turn)
     ) * (wp.float64(1.0) / sum_w)
-    pd1, pd2, pv1, pv2 = implicit_principal_curvatures(gradient, hessian, inverse_unit)
-    out_pd1[i] = pd1
-    out_pd2[i] = pd2
-    out_pv1[i] = pv1
-    out_pv2[i] = pv2
+    write_implicit_principal_curvature(
+        i, gradient, hessian, inverse_unit, out_pd1, out_pd2, out_pv1, out_pv2
+    )
 
 
 def _declare_map_kernels() -> None:

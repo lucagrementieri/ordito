@@ -417,7 +417,7 @@ def mate_twin_defect(
 
 @wp.func
 def mate_twin(faces: wp.array[wp.int32], mates: wp.array[wp.int32], h: wp.int32) -> wp.int32:
-    # Halfedge ``h``'s entry of the twin table ``twins_from_mates`` would build from ``mates``.
+    # Halfedge ``h``'s entry of the twin table ``mates`` stands for (``store_mate_twin``).
     twin, _defect = mate_twin_defect(faces, mates[h], h)
     return twin
 
@@ -478,7 +478,7 @@ def pair_bucketed_halfedges(
     out_defect_counts: wp.array[wp.int32],
     out_ring_starts: wp.array[wp.int32],
 ) -> None:
-    # The twin table from per-vertex edge buckets, the sibling of ``twins_from_mates`` under
+    # The twin table from per-vertex edge buckets, the sibling of ``pair_sorted_halfedges`` under
     # the same rule (``mate_twin_defect``): a boundary edge stays ``-1``, an edge of three
     # or more halfedges is non-manifold, a pair is twins unless both halfedges share an origin.
     # Each defect is counted once, by the edge's lowest halfedge, into the same two slots, and
@@ -535,8 +535,7 @@ def pair_sorted_halfedges(
     out_ring_starts: wp.array[wp.int32],
 ) -> None:
     # The twin table and its two defect counts from the edge-key sort, one thread per sorted
-    # position; ``twins_from_mates`` over ``sorted_halfedge_mates``' table gives the same, in two
-    # launches and a mate buffer. Every halfedge is one sorted position, so every entry is written.
+    # position. Every halfedge is one sorted position, so every entry is written.
     #
     # ``out_degrees`` and ``out_ring_starts``, both null descriptors or neither, take each
     # halfedge's ring degree and walk-start bid as soon as its twin is known
@@ -552,19 +551,6 @@ def pair_sorted_halfedges(
     )
     if out_ring_starts.shape[0] > 0:
         record_ring_degree_and_start(faces, h, twin, out_degrees, out_ring_starts)
-
-
-@wp.kernel
-def twins_from_mates(
-    faces: wp.array[wp.int32],
-    mates: wp.array[wp.int32],
-    out_twins: wp.array[wp.int32],
-    out_defect_counts: wp.array[wp.int32],
-) -> None:
-    # The twin table and its two defect counts from a mate table (the sort path's), under
-    # ``mate_twin_defect``, the rule ``pair_bucketed_halfedges`` applies to the mates it forms.
-    h = wp.int32(wp.tid())
-    store_mate_twin(faces, mates[h], h, out_twins, out_defect_counts)
 
 
 @wp.kernel

@@ -140,6 +140,85 @@ def tiled_ball_walk(
     return float(width), float(np.float32(1.0) / width), int(resolution)
 
 
+def ball_walk_grid(
+    points: wp.array[wp.vec3], radius: float, n_queries: int, max_tiled_queries: int
+) -> wp.HashGrid:
+    """
+    Build the hash grid over ``points`` for ``n_queries`` balls of ``radius`` folded as walked.
+
+    Few queries on CUDA walk a block a query over cells of the radius
+    ([`tiled_ball_walk`][ordito._common.tiled_ball_walk], up to ``max_tiled_queries``); otherwise
+    the cells are sized for the count
+    ([`ball_grid_cell_width`][ordito._common.ball_grid_cell_width]).
+    """
+    from ordito.kernels import neighbors as kernel_neighbors
+
+    device = points.device
+    cell = float(radius)
+    if wp.get_device(device).is_cpu or n_queries >= max_tiled_queries:
+        cell = ball_grid_cell_width(
+            cell,
+            n_queries,
+            device,
+            kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CUDA,
+            kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CPU,
+        )
+    return od.neighbors.hashgrid_from_points(points, cell)
+
+
+def launch_ball_walk(
+    queries: wp.array[wp.vec3],
+    grid: wp.HashGrid | wp.Bvh,
+    inputs: list[object],
+    out: wp.array[Any],
+    *,
+    tiled: odt.Kernel | None,
+    together: odt.Kernel,
+    max_tiled_queries: int | None = None,
+) -> bool:
+    """
+    Fold each query's ball with the kernel whose lanes cooperate, if one is due.
+
+    Two forms of one fold, CUDA only: ``tiled`` a block a query, for few queries
+    ([`tiled_ball_walk`][ordito._common.tiled_ball_walk], ``None`` where the fold has no such
+    form), and ``together`` a warp's balls at once, for many
+    ([`warp_ball_order`][ordito._common.warp_ball_order]). Both take ``inputs``, then the grid's
+    cell geometry or the order, then ``out``. ``False``, with nothing launched, leaves the fold to
+    the caller's kernel of one thread a query.
+    """
+    from ordito.kernels import neighbors as kernel_neighbors
+
+    n = queries.size
+    device = queries.device
+    if tiled is not None:
+        limit = max_tiled_queries
+        if limit is None:
+            limit = kernel_neighbors.TILED_BALL_WALK_MAX_QUERIES
+        walk = tiled_ball_walk(grid, n, device, limit)
+        if walk is not None:
+            _launch.launch_tiled(
+                tiled,
+                dim=[n],
+                inputs=[*inputs, *walk],
+                outputs=[out],
+                device=device,
+                block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
+            )
+            return True
+    order = warp_ball_order(queries)
+    if order is None:
+        return False
+    _launch.launch(
+        together,
+        dim=_launch.whole_blocks(n, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+        inputs=[*inputs, order],
+        outputs=[out],
+        device=device,
+        block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
+    )
+    return True
+
+
 def run_device_loop(
     device: wp.DeviceLike, condition: wp.array[wp.int32, Any], body: Callable[[], None]
 ) -> None:
@@ -1068,10 +1147,30 @@ def scan_count(flags: wp.array[Any]) -> int:
     An inclusive scan of ``0`` / ``1`` flags (or counts) ends at their sum, so the one 4-byte read
     of [`read_scalar`][ordito._common.read_scalar] sizes the outputs where a reduction would read
     the whole array. Applied to the ``tail`` of [`offsets_buffer`][ordito._common.offsets_buffer]
-    it turns the counts written there into total-terminated offsets and returns the total.
+    it turns the counts written there into total-terminated offsets and returns the total. An empty
+    array totals 0.
     """
+    if flags.size == 0:
+        return 0
     _launch.array_scan(flags, out_array=flags, inclusive=True)
     return int(read_scalar(flags))
+
+
+def count_rows_scanned(rows: wp.array[wp.int32], counts: wp.array[wp.int32]) -> None:
+    """
+    Count how often ``rows`` names each row into the zeroed ``counts``, and scan them in place.
+
+    The inclusive scan leaves each row's end. Over the entries from 2 on of a zeroed buffer it
+    makes the starts ``kernels/array.claim_row_slot`` advances to the offsets; the total is
+    ``rows.size``, known on the host, so nothing is read back.
+    """
+    # Lazy: a module most of what loads this one never reaches.
+    from ordito.kernels import scatter as kernel_scatter
+
+    _launch.launch(
+        kernel_scatter.count_occurrences, dim=rows.size, inputs=[rows, counts], device=rows.device
+    )
+    _launch.array_scan(counts, out_array=counts, inclusive=True)
 
 
 # Halfedges from which a CUDA mesh's edge keys are sorted by buckets, not by radix.
@@ -1211,7 +1310,6 @@ def _corner_neighbor_lists(  # cuda only
 ) -> tuple[wp.array[wp.int32], wp.array[wp.int32]] | None:
     """``face_neighbor_lists`` from each vertex's corners; ``None`` for one of too many."""
     # Lazy: a module most of what loads this one never reaches.
-    from ordito.kernels import scatter as kernel_scatter
     from ordito.kernels.algorithms import corner_rings as kernel_corner_rings
 
     device = faces.device
@@ -1222,13 +1320,7 @@ def _corner_neighbor_lists(  # cuda only
     corner_counts = _launch.view(buffer, 2, n_vertices + 2)
     offsets = _launch.view(buffer, n_vertices + 2, 2 * n_vertices + 3)
     counts = _launch.view(buffer, n_vertices + 3, 2 * n_vertices + 3)
-    _launch.launch(
-        kernel_scatter.count_occurrences,
-        dim=faces.size,
-        inputs=[faces, corner_counts],
-        device=device,
-    )
-    _launch.array_scan(corner_counts, out_array=corner_counts, inclusive=True)
+    count_rows_scanned(faces, corner_counts)
     links = _launch.empty(faces.size, dtype=wp.vec2i, device=device)
     _launch.launch(
         kernel_corner_rings.scatter_corner_links,
@@ -3759,3 +3851,31 @@ def component_labels(
         device=device,
     )
     return labels
+
+
+def edited_mesh_result(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    extra: T,
+    return_extra: bool,
+    provenance: od.interpolation.Provenance | None,
+) -> (
+    tuple[wp.array[wp.vec3], wp.array[wp.int32]]
+    | tuple[wp.array[wp.vec3], wp.array[wp.int32], T]
+    | tuple[wp.array[wp.vec3], wp.array[wp.int32], od.interpolation.Provenance]
+    | tuple[wp.array[wp.vec3], wp.array[wp.int32], T, od.interpolation.Provenance]
+):
+    """Assemble a mesh edit's returns: ``extra`` if asked, then the provenance if there is one."""
+    if provenance is None:
+        return (vertices, faces, extra) if return_extra else (vertices, faces)
+    if return_extra:
+        return vertices, faces, extra, provenance
+    return vertices, faces, provenance
+
+
+@functools.cache
+def marching_cubes_table(device: str) -> wp.array[wp.int32]:
+    """``kernels/levelset.MARCHING_CUBES_TABLE`` on the device ``device`` names, uploaded once."""
+    from ordito.kernels import levelset as kernel_levelset
+
+    return _launch.array(kernel_levelset.MARCHING_CUBES_TABLE, dtype=wp.int32, device=device)

@@ -193,7 +193,7 @@ def dart_point_setup(
     #   the index a binary search of the distinct keys would find, with no search. Sorted position
     #   ``s`` holds pool point ``bucket[s]``, so the per-point table and the permutation are one
     #   pass;
-    # - ``array.random_priorities`` drawn into sorted space: the draw is keyed on the point's
+    # - ``array.element_priority`` drawn into sorted space: the draw is keyed on the point's
     #   *pool* index ``bucket[s]``, so each point holds exactly the priority the unsorted draw gave
     #   it;
     # - the selection sweep's per-cell summary, the smallest priority any *alive* point in the

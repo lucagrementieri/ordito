@@ -10,7 +10,6 @@ from ordito.kernels.adjacency import (
 from ordito.kernels.array import declare_block_dims, sorted_run_start, unpack_edge_key
 from ordito.kernels.grouping import count_equal, face_edge_arrivals, store_sorted_run_length
 from ordito.kernels.halfedge import halfedge_endpoints
-from ordito.kernels.predicates import segment_aabb
 from ordito.kernels.reduce import (
     block_chunk,
     block_chunk_1d,
@@ -409,24 +408,6 @@ def unique_edge_length_partials(
     block_total = block_sum(acc)
     if lane == 0:
         out_partials[block] = block_total
-
-
-@wp.kernel
-def edge_aabb_bounds(
-    vertices: wp.array[wp.vec3],
-    edges: wp.array2d[wp.int32],
-    out_lower: wp.array[wp.vec3],
-    out_upper: wp.array[wp.vec3],
-) -> None:
-    # Per-edge AABB, the input a segment BVH is built from -- the edge counterpart of
-    # ``triangles.face_aabb_bounds``, and the one spelling of it: this lived twice, as
-    # ``curvature.edge_aabb_from_endpoints`` (for the mean-curvature ball measure over the
-    # face-adjacency edges) and ``proximity.edge_bounds`` (for closest-point-on-edges), which is
-    # what a per-edge geometric quantity parked in two algorithm modules looks like.
-    e = wp.int32(wp.tid())
-    lower, upper = segment_aabb(vertices[edges[e, 0]], vertices[edges[e, 1]])
-    out_lower[e] = lower
-    out_upper[e] = upper
 
 
 @wp.kernel

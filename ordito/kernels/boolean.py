@@ -31,7 +31,7 @@ import warp as wp
 
 from ordito.kernels import polyline as kernel_polyline
 from ordito.kernels.algorithms.connected_components import ecl_hook_pair, ecl_prehook_pair
-from ordito.kernels.array import binary_search_index
+from ordito.kernels.array import binary_search_index, ordered_item
 from ordito.kernels.halfedge import halfedge_next, next3
 from ordito.kernels.predicates import TieOperand, project, tie_edge_face, tie_vertex_face
 
@@ -845,14 +845,6 @@ def emit_whole_edges(
 
 
 @wp.func
-def listed_face(listed: wp.array[wp.int32], t: wp.int32) -> wp.int32:
-    # A per-face kernel's face: ``listed[t]`` when it runs over a list of faces, else ``t``.
-    if listed.shape[0] > 0:
-        return listed[t]
-    return t
-
-
-@wp.func
 def halfedge_before(
     starts: wp.array[wp.int32], ends: wp.array[wp.int32], a: wp.int32, b: wp.int32
 ) -> wp.bool:
@@ -1098,7 +1090,7 @@ def triangulate_faces(
     # Faces of ``heavy_sides`` or more sides go in the heavy pass, the rest in the other; a pass
     # over ``listed`` faces runs a thread a listed face. The heavy pass leaves its triangles as the
     # face's own sides (a corner for the vertex its side starts at), for ``write_heavy_halfedges``.
-    f = listed_face(listed, wp.int32(wp.tid()))
+    f = ordered_item(listed, wp.int32(wp.tid()))
     first = face_offsets[f]
     n = face_offsets[f + 1] - first
     if (n >= heavy_sides) != (heavy_pass != 0):
@@ -1287,15 +1279,6 @@ def pack_heavy_sides(
         out_normals[slot] = result_face_normal(
             fnormal_p, fnormal_q, n_faces_p, invert_q, heavy_faces[slot]
         )
-
-
-@wp.kernel
-def place_heavy_counts(
-    heavy_faces: wp.array[wp.int32], counts: wp.array[wp.int32], out_counts: wp.array[wp.int32]
-) -> None:
-    # The triangle counts the CPU found, at their faces.
-    slot = wp.int32(wp.tid())
-    out_counts[heavy_faces[slot]] = counts[slot]
 
 
 @wp.func
@@ -1520,7 +1503,7 @@ def write_heavy_halfedges(
     # side, but where loops touch), and the diagonals are ordered by two counting sorts over those
     # ranks: the same first matches in index order, in time linear in the face. Sorting both lists
     # by vertex and searching them for every edge took five times as long (767 sides).
-    f = listed_face(listed, wp.int32(wp.tid()))
+    f = ordered_item(listed, wp.int32(wp.tid()))
     src = tri_offsets[f]
     dst = count_offsets[f]
     n_tris = count_offsets[f + 1] - dst

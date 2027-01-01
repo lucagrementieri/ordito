@@ -2042,9 +2042,9 @@ class _FlipTopology:
     Every intermediate of a build is byte-identical to the composed path: the keys match
     [`hash_indices_rows`][ordito.grouping.hash_indices_rows] over
     [`faces_to_edges`][ordito.edges.faces_to_edges] rows (see
-    [`face_edge_keys`][ordito.kernels.adjacency.face_edge_keys]), and the scan reproduces the
-    ascending-key row order [`group`][ordito.grouping.group] gets from its ``flatnonzero``
-    compaction.
+    [`write_face_edge_keys`][ordito.kernels.adjacency.write_face_edge_keys]), and the scan
+    reproduces the ascending-key row order [`group`][ordito.grouping.group] gets from its
+    ``flatnonzero`` compaction.
 
     Attributes
     ----------
@@ -5363,40 +5363,13 @@ def _subdivide_to_size(
             )
             split_bits, n_split, _m = _rank_long_edge_bits(bits, words, word_ranks)
         else:
-            # The tables are sized for the corners, which bound the unique edges, so the edge
-            # count comes back with the split count rather than in a readback of its own.
-            n = current_faces.size
-            key_buffer, order, ranks, _m = _sorted_corner_edges(
-                current_faces, n_vertices, read_count=False
-            )
-            size = _long_edge_bits_size(n)
-            unique_rows, inverse, bits = _split_buffer(
-                _launch.empty(3 * n + size, dtype=wp.int32, device=device), 2 * n, n, size
-            )
-            unique_edges = odt.as_array2d(unique_rows.reshape((n, 2)), wp.int32)
-            long_mask = _launch.empty(n, dtype=wp.bool, device=device)
-            words, counts, word_ranks = _long_edge_bits(bits)
-            _launch.launch(
+            unique_edges, inverse, long_mask, split_bits, n_split = _emit_long_edges(
+                current_vertices,
+                current_faces,
                 kernel_remesh.emit_long_edges,
-                dim=n,
-                inputs=[
-                    current_faces,
-                    key_buffer,
-                    order,
-                    ranks,
-                    current_vertices,
-                    max_edge_f,
-                    sizing,
-                    use_sizing,
-                ],
-                outputs=[unique_edges, inverse, long_mask, words, counts],
-                device=device,
+                [max_edge_f, sizing, use_sizing],
+                _launch.empty(current_faces.size, dtype=wp.bool, device=device),
             )
-            split_bits, n_split, m = _rank_long_edge_bits(bits, words, word_ranks)
-            unique_edges = odt.as_array2d(
-                _launch.view(unique_rows, 0, 2 * m).reshape((m, 2)), wp.int32
-            )
-            long_mask = _launch.view(long_mask, 0, m)
         grouping = None
 
         # Every edge is short enough: we are done. The count is already on the host, so the pass
@@ -6111,7 +6084,8 @@ def _splice_refined_piece(
         )
     first_child = _launch.empty(piece.face_index.size + 1, dtype=wp.int32, device=device)
     _launch.launch(
-        kernel_remesh.piece_first_children,
+        # A refinement writes each face's children in its place, so ``face_source`` ascends.
+        kernel_array.sorted_group_offsets,
         dim=first_child.size,
         inputs=[face_source],
         outputs=[first_child],
@@ -6137,9 +6111,9 @@ def _splice_refined_piece(
     return out_vertices, out_faces, out_region
 
 
-class _LongRegionEdges(NamedTuple):
+class _LongEdges(NamedTuple):
     """
-    A region refinement pass's long edges, and the edge tables ``_split_ranked_edges`` reads.
+    A refinement pass's long edges, and the edge tables ``_split_ranked_edges`` reads.
 
     ``edges`` ``(m, 2)`` rows and ``inverse`` each corner's row, ``long_mask`` the rows to split,
     ``bits`` that mask's ranked bitmask and ``n_long`` its count. The long rows are in ascending
@@ -6159,7 +6133,7 @@ def _grouped_long_region_edges(
     region_flags: wp.array[wp.int32],
     max_edge: wp.float32,
     topology: _FlipTopology | None,
-) -> _LongRegionEdges:
+) -> _LongEdges:
     """
     Group every edge of ``faces``, marking the region's long ones in the emit.
 
@@ -6167,41 +6141,63 @@ def _grouped_long_region_edges(
     edge tables are [`edges_unique`][ordito.edges.edges_unique]'s; they, the corner map and the
     ranked bitmask share one allocation.
     """
-    device = faces.device
-    n_vertices = vertices.size
-    held = (
-        (*topology.sorted_corner_keys(), n_vertices)
+    return _emit_long_edges(
+        vertices,
+        faces,
+        kernel_remesh.emit_long_region_edges,
+        [region_flags, max_edge],
+        _launch.zeros(faces.size, dtype=wp.bool, device=faces.device),
+        (*topology.sorted_corner_keys(), vertices.size)
         if topology is not None and topology.built
-        else None
+        else None,
     )
-    # The tables are sized for the corners, which bound the unique edges, so the edge count
-    # comes back with the long-edge count rather than in a readback of its own.
+
+
+def _emit_long_edges(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    kernel: odt.Kernel,
+    test: list[object],
+    long_mask: wp.array[wp.bool],
+    held: tuple[wp.array[wp.uint64], wp.array[wp.int32], int] | None = None,
+) -> _LongEdges:
+    """
+    Group every edge of ``faces`` off its sorted corners and mark the long ones in one emit.
+
+    ``kernel`` takes the corner sort, the positions and then ``test``, its rule for a long edge,
+    and writes the tables, ``long_mask`` (a slot a corner) and the ranked bitmask; ``held`` is the
+    sort where the caller has one.
+    """
+    # The tables are sized for the corners, which bound the unique edges, so the edge count comes
+    # back with the long-edge count rather than in a readback of its own.
     n = faces.size
     key_buffer, order, ranks, _m = _sorted_corner_edges(
-        faces, n_vertices, held, presorted=held is not None, read_count=False
+        faces, vertices.size, held, presorted=held is not None, read_count=False
     )
     size = _long_edge_bits_size(n)
     unique_rows, inverse, bits = _split_buffer(
-        _launch.empty(3 * n + size, dtype=wp.int32, device=device), 2 * n, n, size
+        _launch.empty(3 * n + size, dtype=wp.int32, device=faces.device), 2 * n, n, size
     )
-    unique_edges = odt.as_array2d(unique_rows.reshape((n, 2)), wp.int32)
-    long_mask = _launch.zeros(n, dtype=wp.bool, device=device)
     words, counts, word_ranks = _long_edge_bits(bits)
     _launch.launch(
-        kernel_remesh.emit_long_region_edges,
+        kernel,
         dim=n,
-        inputs=[faces, key_buffer, order, ranks, vertices, region_flags, max_edge],
-        outputs=[unique_edges, inverse, long_mask, words, counts],
-        device=device,
+        inputs=[faces, key_buffer, order, ranks, vertices, *test],
+        outputs=[
+            odt.as_array2d(unique_rows.reshape((n, 2)), wp.int32),
+            inverse,
+            long_mask,
+            words,
+            counts,
+        ],
+        device=faces.device,
     )
     # The count drives the stopping test, the budget and the running total. The ranks are the
     # split's own and their scan total is the count, so the split reuses them rather than
     # scanning the mask a second time; a budget-trimmed mask re-ranks.
     split_bits, n_long, m = _rank_long_edge_bits(bits, words, word_ranks)
-    unique_edges = odt.as_array2d(_launch.view(unique_rows, 0, 2 * m).reshape((m, 2)), wp.int32)
-    return _LongRegionEdges(
-        unique_edges, inverse, _launch.view(long_mask, 0, m), split_bits, n_long
-    )
+    edges = odt.as_array2d(_launch.view(unique_rows, 0, 2 * m).reshape((m, 2)), wp.int32)
+    return _LongEdges(edges, inverse, _launch.view(long_mask, 0, m), split_bits, n_long)
 
 
 def _listed_long_region_edges(
@@ -6209,7 +6205,7 @@ def _listed_long_region_edges(
     faces: wp.array[wp.int32],
     region_flags: wp.array[wp.int32],
     max_edge: wp.float32,
-) -> _LongRegionEdges | None:
+) -> _LongEdges | None:
     """
     List the region's long edges alone; ``None`` for a small mesh or where they are many.
 
@@ -6241,7 +6237,7 @@ def _listed_long_region_edges(
     if n_listed == 0:
         # The caller stops here and reads none of the tables.
         no_rows = _launch.empty(0, dtype=wp.int32, device=device)
-        return _LongRegionEdges(
+        return _LongEdges(
             odt.as_array2d(no_rows.reshape((0, 2)), wp.int32),
             no_rows,
             ends,
@@ -6274,7 +6270,7 @@ def _listed_long_region_edges(
         outputs=[inverse],
         device=device,
     )
-    return _LongRegionEdges(edges, inverse, long_mask, (words, word_ranks), keys.size)
+    return _LongEdges(edges, inverse, long_mask, (words, word_ranks), keys.size)
 
 
 def _keep_longest_edges(

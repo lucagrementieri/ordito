@@ -50,6 +50,7 @@ from ordito._common import (
     bounds_and_search_order,
     face_neighbor_lists,
     is_scattered,
+    launch_ball_walk,
     nearest_both_ways,
     offsets_buffer,
     point_runs,
@@ -63,7 +64,6 @@ from ordito._common import (
     search_order_and_spread,
     searched_cloud,
     space_filling_order,
-    tiled_ball_walk,
     warp_ball_order,
 )
 from ordito.constants import INT64_MAX, TILE_1D
@@ -896,21 +896,14 @@ def query_ball_count(
     if kind == "hashgrid":
         if accelerator is None:
             accelerator = hashgrid_from_points(points, r, grid_bins)
-        walk = tiled_ball_walk(accelerator, m, device, kernel_neighbors.TILED_BALL_WALK_MAX_QUERIES)
-        if walk is not None and r > 0.0:
-            # Few queries: a block a query, its lanes counting the query's cells side by side.
-            _launch.launch_tiled(
-                kernel_neighbors.query_ball_count_tiled,
-                dim=[m],
-                inputs=[points, queries, accelerator.id, wp.float32(r), *walk],
-                outputs=[neighbor_counts],
-                device=device,
-                block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
-            )
-            return neighbor_counts
-        order = warp_ball_order(queries)
-        if order is not None:
-            _count_balls_together(points, queries, r, accelerator, order, neighbor_counts)
+        if launch_ball_walk(
+            queries,
+            accelerator,
+            [points, queries, accelerator.id, wp.float32(r)],
+            neighbor_counts,
+            tiled=kernel_neighbors.query_ball_count_tiled if r > 0.0 else None,
+            together=kernel_neighbors.query_ball_count_together,
+        ):
             return neighbor_counts
         accel_selector = kernel_neighbors.ACCEL_HASHGRID
     else:
@@ -934,25 +927,6 @@ def query_ball_count(
         device=device,
     )
     return neighbor_counts
-
-
-def _count_balls_together(
-    points: wp.array[wp.vec3],
-    queries: wp.array[wp.vec3],
-    r: float,
-    grid: wp.HashGrid | wp.Bvh,
-    order: wp.array[wp.int32],
-    out_counts: wp.array[wp.int32],
-) -> None:  # cuda only
-    """Count each query's ball over ``grid``, a warp's balls together, in ``warp_ball_order``."""
-    _launch.launch(
-        kernel_neighbors.query_ball_count_together,
-        dim=_launch.whole_blocks(queries.size, kernel_neighbors.WARP_BALL_BLOCK_DIM),
-        inputs=[points, queries, grid.id, wp.float32(r), order],
-        outputs=[out_counts],
-        device=points.device,
-        block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
-    )
 
 
 def query_ball_sum(
@@ -1323,7 +1297,14 @@ def _ball_with_offsets(
     lanes = _launch.walk_lanes(m, device)
     order = warp_ball_order(queries) if accel == kernel_neighbors.ACCEL_HASHGRID else None
     if order is not None:
-        _count_balls_together(points, queries, r, accelerator, order, neighbor_counts)
+        _launch.launch(
+            kernel_neighbors.query_ball_count_together,
+            dim=_launch.whole_blocks(m, kernel_neighbors.WARP_BALL_BLOCK_DIM),
+            inputs=[points, queries, accelerator.id, wp.float32(r), order],
+            outputs=[neighbor_counts],
+            device=device,
+            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
+        )
     else:
         _launch.launch(
             kernel_neighbors.query_ball_count,
@@ -3612,10 +3593,9 @@ class _CertifiedBalls:
         self._chunk = rows.shape[0]
         self._kernel: odt.Kernel = kernel_neighbors.query_certified_balls
         self._from_vertices = kernel_bfs.PER_SOURCE_MAX_NEIGHBORS
-        self._bounds: tuple[wp.int32, ...] = ()
+        self._min_count = wp.int32(0) if min_count is None else min_count
         if min_count is not None:
             self._kernel = kernel_neighbors.query_truncated_balls
-            self._bounds = (min_count,)
             self._from_vertices = _TRUNCATED_BALL_FROM_VERTICES
         self._order: wp.array[wp.int32] | None = None
         self._pools: tuple[wp.array[Any, Any], ...] = ()
@@ -3656,7 +3636,7 @@ class _CertifiedBalls:
             inputs=[
                 positions,
                 *self._graph,
-                *self._bounds,
+                self._min_count,
                 start,
                 start + m,
                 self._order,

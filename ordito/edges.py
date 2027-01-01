@@ -256,10 +256,10 @@ def edges_unique(
         return empty_edges, empty_inv
 
     if edges_sorted is None:
-        # The keys are built straight off ``faces``: ``face_edge_keys`` packs each corner's sorted
-        # pair exactly as ``hash_indices_rows`` packs the corresponding ``faces_to_edges`` row, so
-        # the ``(3 * n_faces, 2)`` table is never written or read back, and any range check reduces
-        # the ``3 * n_faces`` face buffer -- the same values, half the entries.
+        # The keys are built straight off ``faces``: ``write_face_edge_keys`` packs each corner's
+        # sorted pair exactly as ``hash_indices_rows`` packs the corresponding ``faces_to_edges``
+        # row, so the ``(3 * n_faces, 2)`` table is never written or read back, and any range check
+        # reduces the ``3 * n_faces`` face buffer -- the same values, half the entries.
         radix, check = _face_edge_radix(faces, n_vertices, validate)
         unique_edges, inverse, counts = _unique_edges_from_faces(
             faces, n_faces, radix, check, return_counts

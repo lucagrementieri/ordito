@@ -955,13 +955,52 @@ const auto open_it = [&]() {
 };
 """
 
-_CLOSEST_SHARED = """
-// A kernel over two meshes has lanes walking either tree.
-const unsigned lanes = __match_any_sync(__activemask(), (unsigned long long)tree.data);
+# What the two shared walks (``_CLOSEST_SHARED``, ``_NEAR_SHARED``) have in common: the walking
+# warp's ``lanes`` and their ranks; the lane whose walk is shared next, and its query; and, after
+# each step, the least ``limit`` of all and a subtree handed from a lane with a spare to an idle
+# one.
+_SHARE_RANKS = """
 const int n_lanes = __popc(lanes);
 const int lane = threadIdx.x & 31;
 const auto rank_in = [&](unsigned mask) { return __popc(mask & ((1u << lane) - 1u)); };
 unsigned walking;
+"""
+_SHARE_OWNER = """
+    const int owner = __ffs(walking) - 1;
+    walking &= walking - 1u;
+    const bool mine = lane == owner;
+    const auto from_owner = [&](auto value) { return __shfl_sync(lanes, value, owner); };
+    const wp::vec3 q(from_owner(p[0]), from_owner(p[1]), from_owner(p[2]));
+"""
+_SHARE_POOL = """
+        // Distances are not negative, so they compare as their bits.
+        limit = wp::cast<float, unsigned>(
+            __reduce_min_sync(lanes, wp::cast<unsigned, float>(limit))
+        );
+        const bool idle = at == DONE && high == low;
+        const unsigned idlers = __ballot_sync(lanes, idle);
+        if (idlers == lanes)
+            break;
+        const bool spares = high - low > (at == DONE ? 1 : 0);
+        const unsigned givers = __ballot_sync(lanes, spares);
+        const int pairs = wp::min(__popc(idlers), __popc(givers));
+        if (pairs == 0)
+            continue;
+        const bool paired = (idle || spares) && rank_in(idle ? idlers : givers) < pairs;
+        const bool gets = idle && paired;
+        const int giver = gets ? (int)__fns(givers, 0u, rank_in(idlers) + 1) : lane;
+        const int given = __shfl_sync(lanes, spares ? work[low] : DONE, giver);
+        const float given_sq = __shfl_sync(lanes, spares ? work_sq[low] : 0.0f, giver);
+"""
+
+_CLOSEST_SHARED = (
+    (
+        """
+// A kernel over two meshes has lanes walking either tree.
+const unsigned lanes = __match_any_sync(__activemask(), (unsigned long long)tree.data);
+"""
+        + _SHARE_RANKS
+        + """
 do {
     for (int turn = 0; turn < SHARE_ROUND && node != DONE; ++turn) {
         while (node >= 0)
@@ -973,11 +1012,9 @@ do {
     walking = __ballot_sync(lanes, node != DONE);
 } while (__popc(walking) > SHARE_LANES);
 while (walking) {
-    const int owner = __ffs(walking) - 1;
-    walking &= walking - 1u;
-    const bool mine = lane == owner;
-    const auto from_owner = [&](auto value) { return __shfl_sync(lanes, value, owner); };
-    const wp::vec3 q(from_owner(p[0]), from_owner(p[1]), from_owner(p[2]));
+"""
+        + _SHARE_OWNER
+        + """
     float limit = from_owner(best);
     OWNER_LEAVES
     // The nearest face this lane has found and its place: the owner's own comes before all.
@@ -1043,24 +1080,9 @@ while (walking) {
                 place = to_a == a_first ? first : second;
             }
         }
-        // Distances are not negative, so they compare as their bits.
-        limit = wp::cast<float, unsigned>(
-            __reduce_min_sync(lanes, wp::cast<unsigned, float>(limit))
-        );
-        const bool idle = at == DONE && high == low;
-        const unsigned idlers = __ballot_sync(lanes, idle);
-        if (idlers == lanes)
-            break;
-        const bool spares = high - low > (at == DONE ? 1 : 0);
-        const unsigned givers = __ballot_sync(lanes, spares);
-        const int pairs = wp::min(__popc(idlers), __popc(givers));
-        if (pairs == 0)
-            continue;
-        const bool paired = (idle || spares) && rank_in(idle ? idlers : givers) < pairs;
-        const bool gets = idle && paired;
-        const int giver = gets ? (int)__fns(givers, 0u, rank_in(idlers) + 1) : lane;
-        const int given = __shfl_sync(lanes, spares ? work[low] : DONE, giver);
-        const float given_sq = __shfl_sync(lanes, spares ? work_sq[low] : 0.0f, giver);
+"""
+        + _SHARE_POOL
+        + """
         const unsigned long long given_place
             = __shfl_sync(lanes, spares ? work_place[low] : 0ull, giver);
         if (gets) {
@@ -1088,7 +1110,11 @@ while (walking) {
     }
 }
 return nearest;
-""".replace("SHARE_ROUND", str(SHARE_ROUND)).replace("SHARE_LANES", str(SHARE_LANES))
+"""
+    )
+    .replace("SHARE_ROUND", str(SHARE_ROUND))
+    .replace("SHARE_LANES", str(SHARE_LANES))
+)
 
 _CLOSEST_ALONE = """
 // One pop, after the leaf: a lane whose node has no near child waits there for the others' leaves.
@@ -1321,12 +1347,13 @@ const auto step = [&]() {
 """
 )
 
-_NEAR_SHARED = """
+_NEAR_SHARED = (
+    (
+        """
 const unsigned lanes = __activemask();
-const int n_lanes = __popc(lanes);
-const int lane = threadIdx.x & 31;
-const auto rank_in = [&](unsigned mask) { return __popc(mask & ((1u << lane) - 1u)); };
-unsigned walking;
+"""
+        + _SHARE_RANKS
+        + """
 do {
     for (int turn = 0; turn < SHARE_ROUND && node != DONE; ++turn) {
         do
@@ -1338,11 +1365,9 @@ do {
     walking = __ballot_sync(lanes, node != DONE);
 } while (__popc(walking) > SHARE_LANES);
 while (walking) {
-    const int owner = __ffs(walking) - 1;
-    walking &= walking - 1u;
-    const bool mine = lane == owner;
-    const auto from_owner = [&](auto value) { return __shfl_sync(lanes, value, owner); };
-    const wp::vec3 q(from_owner(p[0]), from_owner(p[1]), from_owner(p[2]));
+"""
+        + _SHARE_OWNER
+        + """
     const float margin = from_owner(slack);
     float limit = from_owner(reached);
     Near found;
@@ -1383,23 +1408,9 @@ while (walking) {
                 at = into_a ? child.a : child.b;
             }
         }
-        limit = wp::cast<float, unsigned>(
-            __reduce_min_sync(lanes, wp::cast<unsigned, float>(limit))
-        );
-        const bool idle = at == DONE && high == low;
-        const unsigned idlers = __ballot_sync(lanes, idle);
-        if (idlers == lanes)
-            break;
-        const bool spares = high - low > (at == DONE ? 1 : 0);
-        const unsigned givers = __ballot_sync(lanes, spares);
-        const int pairs = wp::min(__popc(idlers), __popc(givers));
-        if (pairs == 0)
-            continue;
-        const bool paired = (idle || spares) && rank_in(idle ? idlers : givers) < pairs;
-        const bool gets = idle && paired;
-        const int giver = gets ? (int)__fns(givers, 0u, rank_in(idlers) + 1) : lane;
-        const int given = __shfl_sync(lanes, spares ? work[low] : DONE, giver);
-        const float given_sq = __shfl_sync(lanes, spares ? work_sq[low] : 0.0f, giver);
+"""
+        + _SHARE_POOL
+        + """
         if (gets) {
             low = high = 0;
             if (given_sq <= square(limit + margin))
@@ -1427,7 +1438,11 @@ while (walking) {
         }
     }
 }
-""".replace("SHARE_ROUND", str(SHARE_ROUND)).replace("SHARE_LANES", str(SHARE_LANES))
+"""
+    )
+    .replace("SHARE_ROUND", str(SHARE_ROUND))
+    .replace("SHARE_LANES", str(SHARE_LANES))
+)
 
 _NEAR_TAIL = """
 wp::vec_t<NEAR_FACES + 2, int> out;

@@ -19,6 +19,7 @@ from ordito.kernels.neighbors import (
     WARP_BALL_POINTS,
     ball_cell_box,
     ball_cell_probe,
+    hold_ball_values,
     in_ball,
     shared_ball_point,
     shared_ball_values,
@@ -756,10 +757,7 @@ def interpolate_from_points_in_ball_together(
         head = wp.int32(0)
         while base < box.cells:
             held, base, head = warp_ball_fill(lane, grid_id, source_points, box, base, head)
-            for at in range(lane, held, WARP_BALL_BLOCK_DIM):
-                _p, j = shared_ball_point(at)
-                held_values[at] = source_values[j]
-            sync_block()
+            hold_ball_values(lane, held, source_values, held_values)
             for t in range(held):
                 p, j = shared_ball_point(t)
                 offset = p - q

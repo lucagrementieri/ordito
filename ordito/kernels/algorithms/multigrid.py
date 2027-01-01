@@ -1692,11 +1692,11 @@ def mis_level_setup(
     # Everything one level reads per row before its aggregation's first round, in one launch: the
     # operator's diagonal (``linalg.csr_row_diagonal``, 0 for a row without one, as
     # ``bsr_get_diag`` gives it), the strength test's ``sqrt(|A_ii|)`` (``array.sqrt_abs``), the
-    # priority order (``array.element_priority``, so the draw is exactly
-    # ``array.random_priorities``'), the undecided start state, and the power iteration's first
-    # step from its sign vector (``power_row``, reading the diagonal this thread just wrote), which
-    # needs nothing but the row. Independent elementwise writes at one ``dim``; launched apart they
-    # were four launches, a fill and a memset. Placed after ``power_row``, which it calls.
+    # priority order (``array.element_priority``), the undecided start state, and the power
+    # iteration's first step from its sign vector (``power_row``, reading the diagonal this thread
+    # just wrote), which needs nothing but the row. Independent elementwise writes at one ``dim``;
+    # launched apart they were four launches, a fill and a memset. Placed after ``power_row``, which
+    # it calls.
     #
     # Under ``l1_smoother`` (warp-uniform) the diagonal the smoother, the prolongator and the power
     # iteration read is the row's absolute sum ``|A_ii| + sum_{j != i} |A_ij|`` instead: the l1

@@ -619,7 +619,6 @@ def _add_triangles(topology: Topology, tris: np.ndarray, order: np.ndarray) -> N
 
 F32 = np.float32
 _DBL_MAX = float(np.finfo(np.float64).max)
-_FLT_MAX = F32(np.finfo(np.float32).max)
 BAD_METRIC = 1e10
 
 

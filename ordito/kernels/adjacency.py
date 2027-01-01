@@ -45,17 +45,6 @@ def write_face_edge_keys(
     out_keys[slot + 2] = pack_edge_key(i2, i0, base)
 
 
-@wp.kernel
-def face_edge_keys(
-    faces: wp.array[wp.int32], base: wp.uint64, out_keys: wp.array[wp.uint64]
-) -> None:
-    # One launch in place of ``faces_to_edges`` + ``pack_indices``, so the intermediate
-    # ``(3F, 2)`` edge rows are never materialized. ``remesh.begin_decimation_pass`` writes the same
-    # keys over a fixed-capacity buffer, differing only in a sentinel key past the live faces.
-    f = wp.int32(wp.tid())
-    write_face_edge_keys(faces, f, 3 * f, base, out_keys)
-
-
 @wp.func
 def write_face_edge_keys_and_order(
     faces: wp.array[wp.int32],
@@ -79,9 +68,10 @@ def face_edge_keys_and_order(
     out_keys: wp.array[wp.uint64],
     out_order: wp.array[wp.int32],
 ) -> None:
-    # ``face_edge_keys`` plus the identity payload ``radix_sort_pairs`` carries, written
-    # straight into the first half of the sort's double-width buffers: no key copy, and no
-    # separate identity fill. The upper halves are sort scratch and are never initialized.
+    # ``faces_to_edges`` + ``pack_indices`` in one launch, so the ``(3F, 2)`` edge rows are never
+    # materialized, plus the identity payload ``radix_sort_pairs`` carries, written straight into
+    # the first half of the sort's double-width buffers: no key copy, and no separate identity
+    # fill. The upper halves are sort scratch and are never initialized.
     f = wp.int32(wp.tid())
     write_face_edge_keys_and_order(faces, f, base, out_keys, out_order)
 

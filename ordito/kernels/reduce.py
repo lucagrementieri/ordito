@@ -251,13 +251,13 @@ def thread_fence(): ...
 
 
 @wp.func
-def take_ticket(out: wp.array[Any], counter: wp.int32, unit: Any):
+def take_ticket(out: wp.array[Any], counter: wp.int32):
     # Lane 0's ticket, once it has stored its row: the count of rows stored before it, kept in
-    # ``out[counter]`` in ``out``'s own dtype (whole counts are exact; ``unit`` is any value of it,
-    # no longer read). The fence publishes the row before the ticket can be seen. A vector or
-    # matrix counter is one atomic per component, so only a component's count is a ticket:
-    # ``last_ticket_vector`` and ``last_ticket_matrix`` read the first. The one is
-    # ``out.dtype(1.0)``, not a ``float32`` fill, which a ``float64`` vector or matrix rejects.
+    # ``out[counter]`` in ``out``'s own dtype (whole counts are exact). The fence publishes the row
+    # before the ticket can be seen. A vector or matrix counter is one atomic per component, so only
+    # a component's count is a ticket: ``last_ticket_vector`` and ``last_ticket_matrix`` read the
+    # first. The one is ``out.dtype(1.0)``, not a ``float32`` fill, which a ``float64`` vector or
+    # matrix rejects.
     thread_fence()
     return wp.atomic_add(out, counter, out.dtype(1.0))
 
@@ -314,19 +314,14 @@ def sum_strided_rows(
 
 @wp.func
 def block_last_ticket(
-    lane: wp.int32,
-    out: wp.array[Any],
-    counter: wp.int32,
-    unit: Any,
-    n_rows: wp.int32,
-    is_last: wp.Function,
+    lane: wp.int32, out: wp.array[Any], counter: wp.int32, n_rows: wp.int32, is_last: wp.Function
 ) -> wp.int32:
     # Lane 0's ticket on ``out[counter]`` once it has stored its row, read by ``is_last`` against
     # ``n_rows``: non-zero, in every lane, for the block that drew the last ticket. Every
     # reproducible commit draws its ticket here, so the fence-then-ticket order is written once.
     last = wp.int32(0)
     if lane == 0:
-        last = is_last(take_ticket(out, counter, unit), n_rows)
+        last = is_last(take_ticket(out, counter), n_rows)
     return block_max(last)
 
 
@@ -340,7 +335,7 @@ def last_atomic_block(
     # (each block fenced before its ticket). That block resets the counter, so a loop's next round
     # needs no clearing. The reproducible commit has its last block already, the one that folds.
     # Shared by ``registration``'s round-closing blocks and ``points``' fused fit.
-    last = block_last_ticket(lane, out_ticket, 0, wp.int32(0), n_blocks, last_ticket)
+    last = block_last_ticket(lane, out_ticket, 0, n_blocks, last_ticket)
     if last != 0:
         thread_fence()
         if lane == 0:
@@ -362,7 +357,7 @@ def stage_block_value(
     # ``out[row]`` and a ticket drawn on ``out[counter]`` (``block_last_ticket``).
     if lane == 0:
         out[row] = value
-    return block_last_ticket(lane, out, counter, value, n_rows, is_last)
+    return block_last_ticket(lane, out, counter, n_rows, is_last)
 
 
 @wp.func
@@ -481,7 +476,7 @@ def store_folded_sum(
         row = stride + 1 + block * stride + base
         for slot in range(len(folded)):
             out[row + slot] = folded[slot]
-    last = block_last_ticket(lane, out, stride, folded[0], n_blocks, last_ticket)
+    last = block_last_ticket(lane, out, stride, n_blocks, last_ticket)
     if last != 0:
         thread_fence()
         # Row by row: every slot of a row is an independent load, so ``len(folded)`` are in flight
@@ -1309,13 +1304,13 @@ def load_volatile_int(values: wp.array[wp.int32], index: wp.int32) -> wp.int32: 
 def load_volatile_float(values: wp.array[wp.float32], index: wp.int32) -> wp.float32: ...
 
 
-def _load_coherent_1d(value_type: str, length: int) -> str:
-    # ``load_coherent_*_2d``'s read of one element of a rank-1 array: an ``int`` / ``float`` scalar
-    # (``length`` 0) or a vector of ``length`` components of ``value_type``, each read from L2.
+def _load_coherent_1d(length: int) -> str:
+    # ``load_coherent_*_2d``'s read of one element of a rank-1 array: a ``float`` (``length`` 0) or
+    # a vector of ``length`` of them, each read from L2.
     cuda = "return __ldcg(p);"
     if length > 0:
         cuda = (
-            f"wp::vec_t<{length}, {value_type}> result;\n"
+            f"wp::vec_t<{length}, float> result;\n"
             f"for (int c = 0; c < {length}; ++c) result.c[c] = __ldcg(&p->c[c]);\n"
             "return result;"
         )
@@ -1329,24 +1324,12 @@ return *p;
 """
 
 
-@wp.func_native(_load_coherent_1d("int", 0))
-def load_coherent_int(values: wp.array[wp.int32], index: wp.int32) -> wp.int32: ...
-
-
-@wp.func_native(_load_coherent_1d("float", 0))
+@wp.func_native(_load_coherent_1d(0))
 def load_coherent_float(values: wp.array[wp.float32], index: wp.int32) -> wp.float32: ...
 
 
-@wp.func_native(_load_coherent_1d("float", 3))
+@wp.func_native(_load_coherent_1d(3))
 def load_coherent_vec3(values: wp.array[wp.vec3], index: wp.int32) -> wp.vec3: ...
-
-
-@wp.func_native(_load_coherent_1d("float", 4))
-def load_coherent_vec4(values: wp.array[wp.vec4], index: wp.int32) -> wp.vec4: ...
-
-
-@wp.func_native(_load_coherent_1d("double", 3))
-def load_coherent_vec3d(values: wp.array[wp.vec3d], index: wp.int32) -> wp.vec3d: ...
 
 
 @wp.func

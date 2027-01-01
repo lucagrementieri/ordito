@@ -48,7 +48,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     ball_graph_forest,
-    ball_grid_cell_width,
+    ball_walk_grid,
     read_scalar,
     require_same_device,
     run_device_loop,
@@ -58,7 +58,6 @@ from ordito.config import is_deterministic
 from ordito.kernels import array as kernel_array
 from ordito.kernels import clustering as kernel_clustering
 from ordito.kernels import neighbors as kernel_neighbors
-from ordito.neighbors import hashgrid_from_points
 from ordito.reduce import minmax
 
 KMeansMethod = Literal["emeans", "omeans", "lloyd"]
@@ -704,20 +703,7 @@ def dbscan(
         grid_radius, exact_rows = (radius + slack) * (1.0 + 2.0**-22), 1
     if grid is not None and exact_rows:
         raise ValueError("dbscan: grid holds 3-D points; other rows build their own")
-    accelerator = (
-        hashgrid_from_points(
-            positions,
-            ball_grid_cell_width(
-                grid_radius,
-                n,
-                device,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CUDA,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CPU,
-            ),
-        )
-        if grid is None
-        else grid
-    )
+    accelerator = ball_walk_grid(positions, grid_radius, n, 0) if grid is None else grid
     walk = [rows, positions, accelerator.id, grid_radius, radius, exact_rows]
     # Every point is core at ``min_points == 1`` (a ball holds its own center), so the count walk
     # and every core test are skipped there through a null ``core``.
@@ -1339,7 +1325,7 @@ class _Cells:
         )
         _launch.radix_sort_pairs(self.keys, self.members, k, end_bit=self.end_bit)
         _launch.launch(
-            kernel_clustering.cell_offsets,
+            kernel_array.sorted_group_offsets,
             dim=self.nlist + 1,
             inputs=[_launch.view(self.keys, 0, k)],
             outputs=[self.offsets],

@@ -215,7 +215,7 @@ BRICK_HEAD = 32
 
 
 @wp.func
-def brick_pair(bricks: wp.array[wp.int32], at: wp.int32) -> wp.int32:
+def brick_pair(at: wp.int32) -> wp.int32:
     # The first word of the pair holding table position ``at`` (the bits; the rank follows).
     return BRICK_HEAD + 2 * ((at - BRICK_HEAD) >> 5)
 
@@ -224,14 +224,14 @@ def brick_pair(bricks: wp.array[wp.int32], at: wp.int32) -> wp.int32:
 def brick_is_marked(bricks: wp.array[wp.int32], at: wp.int32) -> wp.bool:
     # Whether table position ``at``'s brick is marked (before the numbering) or stored (after).
     bit = (at - BRICK_HEAD) & 31
-    return (bricks[brick_pair(bricks, at)] >> bit) & 1 != 0
+    return (bricks[brick_pair(at)] >> bit) & 1 != 0
 
 
 @wp.func
 def mark_brick(bricks: wp.array[wp.int32], at: wp.int32):
     # Set position ``at``'s bit, by an atomic only when it reads clear: the samples' marks fall on
     # few words at the coarse depths, where an atomic each serialized the launch (11x).
-    pair = brick_pair(bricks, at)
+    pair = brick_pair(at)
     mask = wp.int32(wp.uint32(1) << wp.uint32((at - BRICK_HEAD) & 31))
     if (bricks[pair] & mask) == 0:
         wp.atomic_or(bricks, pair, mask)
@@ -240,7 +240,7 @@ def mark_brick(bricks: wp.array[wp.int32], at: wp.int32):
 @wp.func
 def brick_rank_before(bricks: wp.array[wp.int32], at: wp.int32) -> wp.int32:
     # The stored bricks before table position ``at`` (``at`` up to the tables' end).
-    pair = brick_pair(bricks, at)
+    pair = brick_pair(at)
     return bricks[pair + 1] + popcount_below(wp.uint32(bricks[pair]), (at - BRICK_HEAD) & 31)
 
 
@@ -248,7 +248,7 @@ def brick_rank_before(bricks: wp.array[wp.int32], at: wp.int32) -> wp.int32:
 def brick_number_at(bricks: wp.array[wp.int32], at: wp.int32) -> wp.int32:
     # The number of the brick at table position ``at``, -1 when it is not stored: the pair's two
     # words are read together.
-    pair = brick_pair(bricks, at)
+    pair = brick_pair(at)
     bits = wp.uint32(bricks[pair])
     rank = bricks[pair + 1]
     bit = (at - BRICK_HEAD) & 31
@@ -312,9 +312,10 @@ def cell_entry(cells: wp.array[wp.int32], d: wp.int32, c: wp.vec3i) -> wp.int32:
 
 
 @wp.func
-def cell_first(cells: wp.array[wp.int32], depth: wp.int32, d: wp.int32) -> wp.int32:
-    # Depth ``d``'s first entry in the brick-packed cell tables (``d = depth + 1``: their total).
-    return cells[depth + 2 + d]
+def depth_first_entry(bricks: wp.array[wp.int32], depth: wp.int32, d: wp.int32) -> wp.int32:
+    # Depth ``d``'s first entry in a brick-packed table of cells or nodes (``d = depth + 1``: the
+    # table's total).
+    return bricks[depth + 2 + d]
 
 
 @wp.func
@@ -443,12 +444,6 @@ def node_entry(node_bricks: wp.array[wp.int32], d: wp.int32, node: wp.vec3i) -> 
 
 
 @wp.func
-def node_first(node_bricks: wp.array[wp.int32], depth: wp.int32, d: wp.int32) -> wp.int32:
-    # Depth ``d``'s first entry in the brick-packed node values (``d = depth + 1``: their total).
-    return node_bricks[depth + 2 + d]
-
-
-@wp.func
 def node_value(
     values: wp.array[wp.float32], node_bricks: wp.array[wp.int32], d: wp.int32, node: wp.vec3i
 ) -> wp.float32:
@@ -538,9 +533,7 @@ def octree_sample_cells(
 
 
 @wp.kernel
-def octree_flag_cells(
-    d: wp.int32, depth: wp.int32, full_depth: wp.int32, marks: wp.array[wp.int32]
-) -> None:
+def octree_flag_cells(d: wp.int32, full_depth: wp.int32, marks: wp.array[wp.int32]) -> None:
     # Mark depth ``d``'s cell bricks that can hold a flag: every one below ``full_depth``, else any
     # whose cells (``4 b - 1 ..= 4 b + 2``) have a child (``2 p``, ``2 p + 1``) or a node within
     # the dilation's reach (``2 p - 2 ..= 2 p + 3``) in a depth ``d + 1`` brick marked by a sample
@@ -915,7 +908,7 @@ def octree_density_splat(
     # One occupied child cell of depths ``1 ..= kernel_depth + 1`` (threads index the stored
     # entries from depth 1's): its ``count / samples_per_node`` splatted at its centroid into the
     # 27 B-splines around its parent cell.
-    e = wp.int32(wp.tid()) + cell_first(cells, depth, 1)
+    e = wp.int32(wp.tid()) + depth_first_entry(cells, depth, 1)
     if not occupancy_bit(occupancy, e):
         return
     r = occupancy_rank(occupancy, e)
@@ -1168,7 +1161,7 @@ def octree_clip_flags(
     # A stored depth ``d`` cell's "children active" flag before the dilation (padding cells
     # included): always below ``full_depth``, else whether its subtree below it holds a nonzero
     # normal coefficient. Run finest first.
-    e = wp.int32(wp.tid()) + cell_first(cells, depth, d)
+    e = wp.int32(wp.tid()) + depth_first_entry(cells, depth, d)
     at = stored_cell(cells, cell_slots, depth, e)
     if at[0] < 0:
         return
@@ -1199,7 +1192,7 @@ def octree_dilate_flags(
 ) -> None:
     # A stored depth ``d - 1`` cell's children become active when one of them lies within two of a
     # depth ``d`` node whose own children are active. Run finest first, after the clip.
-    e = wp.int32(wp.tid()) + cell_first(cells, depth, d - 1)
+    e = wp.int32(wp.tid()) + depth_first_entry(cells, depth, d - 1)
     at = stored_cell(cells, cell_slots, depth, e)
     if at[0] < 0:
         return
@@ -1556,7 +1549,7 @@ def octree_upsample_coarse_data(
     # reproduced. Coarsest first: the parents read are depth ``d - 1``'s carried-up values, and its
     # stored cells hold every parent a read cell's value needs (``octree_carried_cells``). The
     # table starts zero, which a padding cell keeps.
-    entry = wp.int32(wp.tid()) + cell_first(data_cells, depth, d)
+    entry = wp.int32(wp.tid()) + depth_first_entry(data_cells, depth, d)
     at = stored_cell(data_cells, data_slots, depth, entry)
     c = wp.vec3i(at[1], at[2], at[3])
     if at[0] < 0 or not octree_inside(d, c):
@@ -1591,7 +1584,6 @@ def octree_upsample_coarse_data(
 @wp.func
 def cell_screen(
     d: wp.int32,
-    depth: wp.int32,
     full_depth: wp.int32,
     c: wp.vec3i,
     flags: wp.array[wp.uint32],
@@ -1680,7 +1672,7 @@ def octree_screen_records(
     d = at[0]
     c = wp.vec3i(at[1], at[2], at[3])
     record = occupancy_rank(occupancy, flat)
-    sample = cell_screen(d, depth, full_depth, c, flags, cells, counts, position_sums, occupancy)
+    sample = cell_screen(d, full_depth, c, flags, cells, counts, position_sums, occupancy)
     base = record * SCREEN_RECORD
     scale = alpha * wp.float32(1 << d)
     out_records[base] = scale * sample[3]
@@ -1800,7 +1792,9 @@ def octree_row(
         record = record_index[
             wp.where(
                 stored,
-                cell_brick * BRICK_CELLS + brick_local(padded_cell) - cell_first(cells, depth, d),
+                cell_brick * BRICK_CELLS
+                + brick_local(padded_cell)
+                - depth_first_entry(cells, depth, d),
                 0,
             )
         ]
@@ -1887,9 +1881,7 @@ def octree_coarse_screening_constraints(
     screening = wp.float32(0.0)
     for corner in range(8):
         cell = node - cube_corner_offset(corner)
-        sample = cell_screen(
-            d, depth, full_depth, cell, flags, cells, counts, position_sums, occupancy
-        )
+        sample = cell_screen(d, full_depth, cell, flags, cells, counts, position_sums, occupancy)
         if sample[3] > 0.0:
             screening += (
                 scale * sample[3] * hat_value(d, node, wp.vec3(sample[0], sample[1], sample[2]))
@@ -2535,7 +2527,7 @@ def corner_sources(
     # leaves have it, -1 when none. A leaf's corners are within one of an active node, and the
     # point it shares with deeper leaves is a corner of each refined cell between them, so every
     # node a source reaches is stored. One thread a stored depth ``d`` node; run finest first.
-    e = wp.int32(wp.tid()) + node_first(node_bricks, depth, d)
+    e = wp.int32(wp.tid()) + depth_first_entry(node_bricks, depth, d)
     at = stored_node(node_bricks, node_slots, depth, e)
     source = wp.int32(-1)
     if at[0] >= 0:
@@ -2856,7 +2848,7 @@ def classify_edges(
     # Every lane takes it, ``bit`` false where it creates none, so that a warp's lanes stay
     # converged.
     t = wp.int32(wp.tid())
-    first = node_first(node_bricks, depth, d)
+    first = depth_first_entry(node_bricks, depth, d)
     at = stored_edge(node_bricks, node_slots, depth, first, t)
     slot = 3 * first + t
     held = wp.int32(0)
@@ -2904,7 +2896,9 @@ def pair_edge_vertices(
     # walk takes when no segment leaves a vertex. One thread an edge of the stored nodes of every
     # depth from ``first_depth`` but the finest.
     t = wp.int32(wp.tid())
-    at = stored_edge(node_bricks, node_slots, depth, node_first(node_bricks, depth, first_depth), t)
+    at = stored_edge(
+        node_bricks, node_slots, depth, depth_first_entry(node_bricks, depth, first_depth), t
+    )
     d = at[0]
     if d < 0:
         return
@@ -2943,7 +2937,7 @@ def place_edge_vertices(
     # on its edge's corner values and slopes, kept ``margin`` of the edge off its ends. One thread
     # an edge of depth ``d``'s stored nodes.
     t = wp.int32(wp.tid())
-    first = node_first(node_bricks, depth, d)
+    first = depth_first_entry(node_bricks, depth, d)
     slot = 3 * first + t
     if not bit_is_set(created, slot):
         return
@@ -3022,7 +3016,9 @@ def band_child(
     # 8`` from depth ``first_depth - 1`` on (``d = -1`` past a padded lattice). Every active cell
     # from ``first_depth`` on is a stored cell's child: its parent is flagged, or below
     # ``full_depth``, where every cell is stored.
-    at = stored_cell(cells, cell_slots, depth, (t >> 3) + cell_first(cells, depth, first_depth - 1))
+    at = stored_cell(
+        cells, cell_slots, depth, (t >> 3) + depth_first_entry(cells, depth, first_depth - 1)
+    )
     child = t & 7
     return wp.vec4i(
         2 * at[1] + (child >> 2),

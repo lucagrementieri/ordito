@@ -1978,7 +1978,7 @@ def split_mesh_with_plane(
         # the read. Byte-identical, but 1.01-1.07x from ``bunny_decimated`` to ``happy_buddha``
         # (``split_faces_along_field`` the same, 1.00-1.05x), at par on ``lucy``; the cause was
         # not isolated.
-        n_new = _scan_cut_flags(rank)
+        n_new = scan_count(rank)
         new_vertices = _launch.empty(n_vertices + n_new, dtype=wp.vec3, device=device)
         # The same launch copies the input positions to the front of ``new_vertices``.
         _launch.launch(
@@ -2776,7 +2776,7 @@ def _split_with_vertex_field(
         inputs=[keys, key_base, rank],
         device=device,
     )
-    n_new = _scan_cut_flags(rank)
+    n_new = scan_count(rank)
     all_vertices = _launch.empty(n_vertices + n_new, dtype=wp.vec3, device=device)
     # The same launch copies the input positions to the front of ``all_vertices``.
     _launch.launch(
@@ -3090,11 +3090,3 @@ def _cut_compaction(cut: _CutFlags, n_cut: int) -> tuple[int, list[object]]:
         return cut.n_faces, [cut.flags, None, None, False]
     dim, by_rank = _launch.set_bit_launch(cut.n_faces, n_cut, cut.device)
     return dim, [None, cut.words, cut.ranks, by_rank]
-
-
-def _scan_cut_flags(cut: wp.array[wp.int32]) -> int:
-    """Scan ``0`` / ``1`` flags in place into an inclusive scan and return their total."""
-    if cut.size == 0:
-        return 0
-    # The kept count sizes every compacted output.
-    return scan_count(cut)

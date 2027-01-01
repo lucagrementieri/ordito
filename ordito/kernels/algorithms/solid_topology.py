@@ -60,6 +60,16 @@ def hm_copy_source(m: HalfedgeMesh, to_tri: wp.int32, from_tri: wp.int32) -> Non
 
 
 @wp.func
+def hm_copy_ref(m: HalfedgeMesh, to_tri: wp.int32, from_tri: wp.int32) -> None:
+    # A triangle taking another's ``triRef``, within one mesh. ``cut_piece_triangles`` and
+    # ``restore_piece_triangles`` write theirs out: one helper between two meshes, two struct
+    # parameters, made Warp's toolkit read every struct kernel of this module wrong (error 700).
+    m.tri_mesh[to_tri] = m.tri_mesh[from_tri]
+    m.tri_coplanar[to_tri] = m.tri_coplanar[from_tri]
+    hm_copy_source(m, to_tri, from_tri)
+
+
+@wp.func
 def hm_mark(m: HalfedgeMesh, tri: wp.int32) -> None:
     # Mark the vertices of a triangle about to change, or just changed.
     if m.dirty.shape[0] > 0 and tri >= 0:
@@ -173,6 +183,53 @@ def hm_collapse_tri(m: HalfedgeMesh, tri: wp.vec3i):
 
 
 @wp.func
+def hm_collapse_degenerate(m: HalfedgeMesh, edge: wp.int32, edges: wp.array[wp.int32]) -> None:
+    # ``CollapseDegenerate``: remove ``edge``'s start vertex into its end, unconditionally; may
+    # split the mesh where the collapse would make an edge non-manifold. The edit itself, for
+    # ``hm_collapse_edge`` and ``remesh.decimate_collapse_edge``, which decide first.
+    pair = m.pair[edge]
+    if pair < 0:
+        return
+    t0 = wp.vec3i(edge, halfedge_next(edge), halfedge_next(halfedge_next(edge)))
+    t1 = wp.vec3i(pair, halfedge_next(pair), halfedge_next(halfedge_next(pair)))
+    start_vert = m.start[t0[0]]
+    end_vert = m.start[t0[1]]
+    limit = m.sizes[0]
+    # Orbit the end vertex.
+    n_edges = wp.int32(0)
+    current = m.pair[t0[1]]
+    steps = wp.int32(0)
+    while current != t1[2] and current >= 0 and steps < limit:
+        steps += 1
+        current = halfedge_next(current)
+        if n_edges < edges.shape[0]:
+            edges[n_edges] = current
+            n_edges += 1
+        current = m.pair[current]
+    start = m.pair[t1[1]]
+    m.pos[start_vert] = hm_nan()
+    hm_collapse_tri(m, t1)
+    # Orbit the start vertex.
+    current = start
+    steps = wp.int32(0)
+    while current != t0[2] and current >= 0 and steps < limit:
+        steps += 1
+        current = halfedge_next(current)
+        vert = hm_end(m, current)
+        nxt = m.pair[current]
+        for i in range(n_edges):
+            if vert == hm_end(m, edges[i]):
+                hm_form_loop(m, edges[i], current)
+                start = nxt
+                n_edges = i
+                break
+        current = nxt
+    hm_update_vert(m, end_vert, start, t0[2])
+    hm_collapse_tri(m, t0)
+    hm_remove_if_folded(m, start)
+
+
+@wp.func
 def hm_project(m: HalfedgeMesh, tri: wp.int32, p: wp.vec3d) -> wp.vec2d:
     return project(m.tri_normal[tri], p)
 
@@ -245,37 +302,7 @@ def hm_collapse_edge(
                 return False
             p_last = p_next
             current = m.pair[current]
-    # Orbit the end vertex.
-    n_edges = wp.int32(0)
-    current = m.pair[t0[1]]
-    steps = wp.int32(0)
-    while current != t1[2] and current >= 0 and steps < limit:
-        steps += 1
-        current = halfedge_next(current)
-        if n_edges < edges.shape[0]:
-            edges[n_edges] = current
-            n_edges += 1
-        current = m.pair[current]
-    m.pos[start_vert] = hm_nan()
-    hm_collapse_tri(m, t1)
-    # Orbit the start vertex.
-    current = start
-    steps = wp.int32(0)
-    while current != t0[2] and current >= 0 and steps < limit:
-        steps += 1
-        current = halfedge_next(current)
-        vert = hm_end(m, current)
-        nxt = m.pair[current]
-        for i in range(n_edges):
-            if vert == hm_end(m, edges[i]):
-                hm_form_loop(m, edges[i], current)
-                start = nxt
-                n_edges = i
-                break
-        current = nxt
-    hm_update_vert(m, end_vert, start, t0[2])
-    hm_collapse_tri(m, t0)
-    hm_remove_if_folded(m, start)
+    hm_collapse_degenerate(m, edge, edges)
     return True
 
 
@@ -320,10 +347,8 @@ def hm_dedupe_edge(m: HalfedgeMesh, edge: wp.int32):
             m.pair[n_h + 2] = -1
             hm_pair_up(m, n_h + 2, m.pair[current])
             hm_pair_up(m, n_h + 1, current)
-            m.tri_mesh[n_h // 3] = m.tri_mesh[old_face]
-            m.tri_coplanar[n_h // 3] = m.tri_coplanar[old_face]
             m.tri_normal[n_h // 3] = m.tri_normal[old_face]
-            hm_copy_source(m, n_h // 3, old_face)
+            hm_copy_ref(m, n_h // 3, old_face)
             n2 = n_h + 3
             old_face = opposite // 3
             outside = m.start[opposite]
@@ -336,10 +361,8 @@ def hm_dedupe_edge(m: HalfedgeMesh, edge: wp.int32):
             hm_pair_up(m, n2 + 2, m.pair[opposite])
             hm_pair_up(m, n2 + 1, opposite)
             hm_pair_up(m, n2, n2 - 3)
-            m.tri_mesh[n2 // 3] = m.tri_mesh[old_face]
-            m.tri_coplanar[n2 // 3] = m.tri_coplanar[old_face]
             m.tri_normal[n2 // 3] = m.tri_normal[old_face]
-            hm_copy_source(m, n2 // 3, old_face)
+            hm_copy_ref(m, n2 // 3, old_face)
             m.sizes[0] = n_h + 6
             break
         current = m.pair[halfedge_next(current)]
@@ -397,9 +420,7 @@ def hm_swap_edge(m: HalfedgeMesh, t0: wp.vec3i, t1: wp.vec3i) -> wp.bool:
     tri0 = t0[0] // 3
     tri1 = t1[0] // 3
     m.tri_normal[tri0] = m.tri_normal[tri1]
-    m.tri_mesh[tri0] = m.tri_mesh[tri1]
-    m.tri_coplanar[tri0] = m.tri_coplanar[tri1]
-    hm_copy_source(m, tri0, tri1)
+    hm_copy_ref(m, tri0, tri1)
     current = m.pair[t1[0]]
     end_vert = hm_end(m, t1[1])
     limit = m.sizes[0]
@@ -851,60 +872,6 @@ def is_colinear(long_edge: wp.vec3d, short_edge: wp.vec3d, eps: wp.float64) -> w
     # ``IsColinear``: the short edge lies within ``eps`` of the long one's line.
     c = wp.cross(long_edge, short_edge)
     return wp.dot(c, c) <= wp.dot(long_edge, long_edge) * eps * eps
-
-
-@wp.func
-def hm_copy_ref(m: HalfedgeMesh, to_tri: wp.int32, from_tri: wp.int32) -> None:
-    # A triangle taking another's ``triRef``.
-    m.tri_mesh[to_tri] = m.tri_mesh[from_tri]
-    m.tri_coplanar[to_tri] = m.tri_coplanar[from_tri]
-    hm_copy_source(m, to_tri, from_tri)
-
-
-@wp.func
-def hm_collapse_degenerate(m: HalfedgeMesh, edge: wp.int32, edges: wp.array[wp.int32]) -> None:
-    # ``CollapseDegenerate``: remove ``edge``'s start vertex into its end, unconditionally; may
-    # split the mesh where the collapse would make an edge non-manifold.
-    pair = m.pair[edge]
-    if pair < 0:
-        return
-    t0 = wp.vec3i(edge, halfedge_next(edge), halfedge_next(halfedge_next(edge)))
-    t1 = wp.vec3i(pair, halfedge_next(pair), halfedge_next(halfedge_next(pair)))
-    start_vert = m.start[t0[0]]
-    end_vert = m.start[t0[1]]
-    limit = m.sizes[0]
-    # Orbit the end vertex.
-    n_edges = wp.int32(0)
-    current = m.pair[t0[1]]
-    steps = wp.int32(0)
-    while current != t1[2] and current >= 0 and steps < limit:
-        steps += 1
-        current = halfedge_next(current)
-        if n_edges < edges.shape[0]:
-            edges[n_edges] = current
-            n_edges += 1
-        current = m.pair[current]
-    start = m.pair[t1[1]]
-    m.pos[start_vert] = hm_nan()
-    hm_collapse_tri(m, t1)
-    # Orbit the start vertex.
-    current = start
-    steps = wp.int32(0)
-    while current != t0[2] and current >= 0 and steps < limit:
-        steps += 1
-        current = halfedge_next(current)
-        vert = hm_end(m, current)
-        nxt = m.pair[current]
-        for i in range(n_edges):
-            if vert == hm_end(m, edges[i]):
-                hm_form_loop(m, edges[i], current)
-                start = nxt
-                n_edges = i
-                break
-        current = nxt
-    hm_update_vert(m, end_vert, start, t0[2])
-    hm_collapse_tri(m, t0)
-    hm_remove_if_folded(m, start)
 
 
 @wp.func

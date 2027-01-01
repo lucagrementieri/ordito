@@ -15,7 +15,7 @@ import warp as wp
 
 from ordito.kernels.algorithms.ray_winding import (
     EdgeBins,
-    add_edge_hash,
+    add_face_edge_hashes,
     edge_side,
     flips_between_rays,
     outward_sign,
@@ -61,9 +61,7 @@ def flip_columns(
     f, s = wp.tid()
     i0, i1, i2 = corner_triple(faces, f)
     if s == 0:
-        add_edge_hash(i0, i1, out_hashes)
-        add_edge_hash(i1, i2, out_hashes)
-        add_edge_hash(i2, i0, out_hashes)
+        add_face_edge_hashes(i0, i1, i2, out_hashes)
     a = vertices[i0]
     b = vertices[i1]
     c = vertices[i2]

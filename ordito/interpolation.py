@@ -39,7 +39,8 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
-    ball_grid_cell_width,
+    ball_walk_grid,
+    launch_ball_walk,
     mesh_id,
     require_nonempty_mesh,
     require_same_device,
@@ -47,8 +48,6 @@ from ordito._common import (
     scan_count_checked,
     search_order,
     searched_mesh,
-    tiled_ball_walk,
-    warp_ball_order,
 )
 from ordito.config import is_deterministic
 from ordito.kernels import array as kernel_array
@@ -1751,78 +1750,34 @@ def interpolate_from_points(
     inverse_scale = wp.float32(float(sharpness) / float(radius))
     if k is None:
         # The mean is reduced during the grid walk, so no neighbour list is ever materialized: the
-        # predicate ``query_ball_with_offsets`` applies. Few queries on CUDA walk a block a query
-        # over cells of the radius; otherwise one thread a query over cells sized for the count.
-        few = (
-            not wp.get_device(device).is_cpu
-            and n_query < kernel_interpolation.INTERPOLATE_TILED_MAX_QUERIES
-        )
-        cell = (
-            float(radius)
-            if few
-            else ball_grid_cell_width(
-                float(radius),
-                n_query,
-                device,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CUDA,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CPU,
-            )
-        )
-        grid = od.neighbors.hashgrid_from_points(source_points, cell)
-        walk = tiled_ball_walk(
-            grid, n_query, device, kernel_interpolation.INTERPOLATE_TILED_MAX_QUERIES
-        )
-        if walk is not None:
-            _launch.launch_tiled(
-                kernel_interpolation.INTERPOLATE_FROM_POINTS_IN_BALL_TILED[source_values.dtype],
-                dim=[n_query],
-                inputs=[
-                    source_points,
-                    source_values,
-                    query_points,
-                    grid.id,
-                    wp.float32(radius),
-                    inverse_scale,
-                    *walk,
-                ],
-                outputs=[out_values],
-                device=device,
-                block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
-            )
-            return out_values
-        order = warp_ball_order(query_points)
-        if order is not None:
+        # predicate ``query_ball_with_offsets`` applies.
+        max_tiled = kernel_interpolation.INTERPOLATE_TILED_MAX_QUERIES
+        grid = ball_walk_grid(source_points, float(radius), n_query, max_tiled)
+        inputs: list[object] = [
+            source_points,
+            source_values,
+            query_points,
+            grid.id,
+            wp.float32(radius),
+            inverse_scale,
+        ]
+        dtype = source_values.dtype
+        if not launch_ball_walk(
+            query_points,
+            grid,
+            inputs,
+            out_values,
+            tiled=kernel_interpolation.INTERPOLATE_FROM_POINTS_IN_BALL_TILED[dtype],
+            together=kernel_interpolation.INTERPOLATE_FROM_POINTS_IN_BALL_TOGETHER[dtype],
+            max_tiled_queries=max_tiled,
+        ):
             _launch.launch(
-                kernel_interpolation.INTERPOLATE_FROM_POINTS_IN_BALL_TOGETHER[source_values.dtype],
-                dim=_launch.whole_blocks(n_query, kernel_neighbors.WARP_BALL_BLOCK_DIM),
-                inputs=[
-                    source_points,
-                    source_values,
-                    query_points,
-                    grid.id,
-                    wp.float32(radius),
-                    inverse_scale,
-                    order,
-                ],
+                kernel_interpolation.INTERPOLATE_FROM_POINTS_IN_BALL[dtype],
+                dim=n_query,
+                inputs=inputs,
                 outputs=[out_values],
                 device=device,
-                block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
             )
-            return out_values
-        _launch.launch(
-            kernel_interpolation.INTERPOLATE_FROM_POINTS_IN_BALL[source_values.dtype],
-            dim=n_query,
-            inputs=[
-                source_points,
-                source_values,
-                query_points,
-                grid.id,
-                wp.float32(radius),
-                inverse_scale,
-                out_values,
-            ],
-            device=device,
-        )
         return out_values
 
     # The unfilled slots of a row carry index -1, which the kernel skips.

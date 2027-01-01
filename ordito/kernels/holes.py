@@ -508,44 +508,6 @@ def flag_steep_loops(
         out_active[ell] = LOOP_IDLE
 
 
-@wp.func
-def init_dp_row(
-    loop_offsets: wp.array[wp.int32],
-    dp_offsets: wp.array[wp.int32],
-    active: wp.array[wp.int32],
-    ell: wp.int32,
-    i: wp.int32,
-    out_dp: wp.array[wp.float32],
-    out_prev: wp.array[wp.int32],
-):
-    # dp[i, j] = min metric to triangulate the sub-polygon on chord (i, j) and the arc i..j;
-    # adjacent spans (rim edges) cost 0. The ragged table packs every loop's ``B x B`` block end to
-    # end, so loop ``ell`` owns ``out_dp[dp_offsets[ell] + i * B + j]``. Row ``i`` of loop ``ell``;
-    # rows past the loop's own ``B``, and inactive loops, return at once. ``fill_dp_sweep``'s base
-    # table; ``fill_dp_rows`` takes it only for a loop under three vertices.
-    #
-    # Only the rim edges are written, and their mirrors (``j == i - 1``, see ``store_dp``): the
-    # sweep writes every interval of span 2 and up, and its mirror, before any interval reads it,
-    # and reads ``prev`` only there, so the rest of the table is never read unwritten. A loop under
-    # three vertices, which neither sweep reaches, keeps its whole row of ``BAD_METRIC`` and ``-1``
-    # for what reads it (``flag_bad_triangulations``).
-    if active[ell] == 0:
-        return
-    b = loop_offsets[ell + 1] - loop_offsets[ell]
-    if i >= b:
-        return
-    row = dp_offsets[ell] + i * b
-    if b < 3:
-        for j in range(b):
-            out_prev[row + j] = -1
-            out_dp[row + j] = wp.where(j == i + 1 or j == i - 1, wp.float32(0.0), BAD_METRIC)
-        return
-    if i + 1 < b:
-        out_dp[row + i + 1] = 0.0
-    if i >= 1:
-        out_dp[row + i - 1] = 0.0
-
-
 # Slots of the min-weight fill's one ``wp.int32`` state buffer, which the host reads twice: whether
 # any loop needs the ``min_area`` retry (``flag_bad_triangulations``), and how many triangles the
 # traceback fell short of the padded ``B - 2`` per loop (``traceback_fill_triangles``). One
@@ -619,6 +581,36 @@ class HoleFillTables:
     metric_id: wp.int32
     combine_id: wp.int32
     smooth_bd: wp.int32
+
+
+@wp.func
+def init_dp_row(tables: HoleFillTables, ell: wp.int32, i: wp.int32):
+    # dp[i, j] = min metric to triangulate the sub-polygon on chord (i, j) and the arc i..j;
+    # adjacent spans (rim edges) cost 0. The ragged table packs every loop's ``B x B`` block end to
+    # end, so loop ``ell`` owns ``dp[dp_offsets[ell] + i * B + j]``. Row ``i`` of loop ``ell``;
+    # rows past the loop's own ``B``, and inactive loops, return at once. ``fill_dp_sweep``'s base
+    # table; ``fill_dp_rows`` takes it only for a loop under three vertices.
+    #
+    # Only the rim edges are written, and their mirrors (``j == i - 1``, see ``store_dp``): the
+    # sweep writes every interval of span 2 and up, and its mirror, before any interval reads it,
+    # and reads ``prev`` only there, so the rest of the table is never read unwritten. A loop under
+    # three vertices, which neither sweep reaches, keeps its whole row of ``BAD_METRIC`` and ``-1``
+    # for what reads it (``flag_bad_triangulations``).
+    if tables.active[ell] == 0:
+        return
+    b = tables.loop_offsets[ell + 1] - tables.loop_offsets[ell]
+    if i >= b:
+        return
+    row = tables.dp_offsets[ell] + i * b
+    if b < 3:
+        for j in range(b):
+            tables.prev[row + j] = -1
+            tables.dp[row + j] = wp.where(j == i + 1 or j == i - 1, wp.float32(0.0), BAD_METRIC)
+        return
+    if i + 1 < b:
+        tables.dp[row + i + 1] = 0.0
+    if i >= 1:
+        tables.dp[row + i - 1] = 0.0
 
 
 @wp.func
@@ -821,9 +813,7 @@ def fill_dp_sweep(tables: HoleFillTables) -> None:
         return
     b = tables.loop_offsets[ell + 1] - tables.loop_offsets[ell]
     for i in range(b):
-        init_dp_row(
-            tables.loop_offsets, tables.dp_offsets, tables.active, ell, i, tables.dp, tables.prev
-        )
+        init_dp_row(tables, ell, i)
     for span in range(2, b):
         for i in range(b - span):
             fill_dp_interval(tables, ell, i, span)
@@ -905,6 +895,18 @@ return value;
 def block_min_uint64(value: wp.uint64, turn: wp.int32) -> wp.uint64: ...
 
 
+@wp.func
+def apex_key(cost: wp.float32, apex: wp.int32) -> wp.uint64:
+    # A cell's cost over the apex it is reached at, in one integer whose least is the least cost's
+    # lowest apex: costs are non-negative, so they order as their bits do.
+    return (wp.uint64(wp.cast(cost, wp.uint32)) << wp.uint64(32)) | wp.uint64(wp.uint32(apex))
+
+
+@wp.func
+def apex_key_cost(key: wp.uint64) -> wp.float32:
+    return wp.cast(wp.uint32(key >> wp.uint64(32)), wp.float32)
+
+
 @wp.kernel(enable_backward=False)
 def fill_dp_rows(tables: HoleFillTables) -> None:
     # The whole DP of every active loop in one launch, a block a row: row ``i`` of a loop runs its
@@ -927,8 +929,7 @@ def fill_dp_rows(tables: HoleFillTables) -> None:
     # **The tie-break is the contract, not the cost.** ``update_argmin`` takes the *smallest* apex
     # ``k`` at equal cost, and that choice decides the emitted triangles, so a differently-tied
     # reduction is a valid, equal-cost, *different* filling, which every metric and count test
-    # passes. The block's minimum is over ``(cost, k)`` packed in one integer: costs are
-    # non-negative, so their bits order as they do, and equal costs fall to the lower ``k``.
+    # passes. The block's minimum falls to the lower ``k`` at equal costs (``apex_key``).
     #
     # Declined (2026-12-28): a warp's or the block's best so far bounding the later rounds
     # (0.97-1.18x); a progress counter a row behind fences (1.6x); the metric fixed at compile time
@@ -936,22 +937,14 @@ def fill_dp_rows(tables: HoleFillTables) -> None:
     _row, t = wp.tid()
     slot = tables.loop_id.shape[0] - 1 - row_ticket(tables, t)
     ell = tables.loop_id[slot]
-    if tables.active[ell] == 0:
+    if tables.active[ell] == LOOP_IDLE:
         return
     o = tables.loop_offsets[ell]
     b = tables.loop_offsets[ell + 1] - o
     i = slot - o
     if b < 3:
         if t == 0:
-            init_dp_row(
-                tables.loop_offsets,
-                tables.dp_offsets,
-                tables.active,
-                ell,
-                i,
-                tables.dp,
-                tables.prev,
-            )
+            init_dp_row(tables, ell, i)
         return
     base = tables.dp_offsets[ell]
     row = base + i * b
@@ -1009,13 +1002,10 @@ def fill_dp_rows(tables: HoleFillTables) -> None:
                 k += stride
                 left = left_ahead
                 right = right_ahead
-        packed = (wp.uint64(wp.cast(best_val, wp.uint32)) << wp.uint64(32)) | wp.uint64(
-            wp.uint32(best_k)
-        )
-        packed = block_min_uint64(packed, j & 1)
-        last = wp.cast(wp.uint32(packed >> wp.uint64(32)), wp.float32)
+        least = block_min_uint64(apex_key(best_val, best_k), j & 1)
+        last = apex_key_cost(least)
         if t == 0:
-            tables.prev[row + j] = interval_apex(last, wp.int32(wp.uint32(packed)))
+            tables.prev[row + j] = interval_apex(last, wp.int32(wp.uint32(least)))
             if chained:
                 thread_fence()
             marked = marked_cost(last, 0)
@@ -1065,15 +1055,7 @@ def fill_dp_area_rows(tables: HoleFillTables) -> None:
     i = slot - o
     if b < 3:
         if t == 0:
-            init_dp_row(
-                tables.loop_offsets,
-                tables.dp_offsets,
-                tables.active,
-                ell,
-                i,
-                tables.dp,
-                tables.prev,
-            )
+            init_dp_row(tables, ell, i)
         return
     base = tables.dp_offsets[ell]
     row = base + i * b
@@ -1138,15 +1120,12 @@ def fill_dp_area_rows(tables: HoleFillTables) -> None:
                     if cost < value or (cost == value and k < apex):
                         value = cost
                         apex = k
-                packed = (wp.uint64(wp.cast(value, wp.uint32)) << wp.uint64(32)) | wp.uint64(
-                    wp.uint32(apex)
-                )
-                packed = block_min_uint64(packed, j & 1)
-                last = wp.cast(wp.uint32(packed >> wp.uint64(32)), wp.float32)
+                least = block_min_uint64(apex_key(value, apex), j & 1)
+                last = apex_key_cost(least)
                 if t == FILL_DP_GROUP - 1 + g:
                     held = last
                 if t == 0:
-                    tables.prev[row + j] = interval_apex(last, wp.int32(wp.uint32(packed)))
+                    tables.prev[row + j] = interval_apex(last, wp.int32(wp.uint32(least)))
                     marked = marked_cost(last, retry)
                     store_volatile_float(tables.dp, row + j, marked)
                     store_volatile_float(tables.dp, column[g] + i, marked)
@@ -2810,7 +2789,7 @@ def join_round(
         join_row_nearest(vertices, rows, half, n, i, lane, max_distance_sq, partner, best)
     last = wp.int32(0)
     if lane == 0:
-        last = last_ticket(take_ticket(state, JOIN_TICKET, wp.int32(0)), rows.shape[1])
+        last = last_ticket(take_ticket(state, JOIN_TICKET), rows.shape[1])
     if block_max(last) == 0:
         return
     thread_fence()

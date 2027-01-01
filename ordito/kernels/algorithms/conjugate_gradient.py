@@ -56,6 +56,7 @@ from ordito.kernels.array import (
     OverloadTable,
     csr_row_long,
     declare_block_dims,
+    to_vec3d,
 )
 from ordito.kernels.linalg import csr_row_dot, jacobi_row
 from ordito.kernels.reduce import (
@@ -370,16 +371,10 @@ def cg_publish_round_dots(
 def cg_round_terms(r: wp.Float, u: wp.Float, w: wp.Float) -> Any:
     # One entry's ``(r.u, w.u, r.r)`` terms, at the storage precision. Shared by every kernel that
     # reduces a round's dots, whatever formed ``w``. A block sums them at that precision too and
-    # only the few thousand block partials are folded in ``float64`` (``cg_widen``): on a
+    # only the few thousand block partials are folded in ``float64`` (``to_vec3d``): on a
     # ``float32`` Poisson grid a ``float64`` sum per entry measured 1.1-1.35x slower on the levels
     # that fit in L2, for the identical true residual.
     return wp.vector(r * u, w * u, r * r)
-
-
-@wp.func
-def cg_widen(total: Any) -> wp.vec3d:
-    # A block's ``(r.u, w.u, r.r)`` sum, widened for the ``float64`` fold across blocks.
-    return wp.vec3d(wp.float64(total[0]), wp.float64(total[1]), wp.float64(total[2]))
 
 
 @wp.func
@@ -451,7 +446,7 @@ def cg_matvec_dots_block(
                 wi = csr_row_dot(local, c * stride, offsets, columns, values, u)
         w[i] = wi
         acc += cg_round_terms(r[i], u[i], wi)
-    total = cg_widen(block_sum(acc))
+    total = to_vec3d(block_sum(acc))
     cg_publish_round_dots(
         total, c, blk, t, gamma_new, alpha_new, partials, gamma_old, alpha_old, state
     )
@@ -527,7 +522,7 @@ def cg_round_dots(
     for k in range(t, span, wp.block_dim()):
         i = c * stride + blk * span + k
         acc += cg_round_terms(r[i], u[i], w[i])
-    total = cg_widen(block_sum(acc))
+    total = to_vec3d(block_sum(acc))
     cg_publish_round_dots(
         total,
         c,

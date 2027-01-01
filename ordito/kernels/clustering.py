@@ -41,7 +41,6 @@ from ordito.kernels.array import (
     OverloadTable,
     append_slot_if,
     binary_search_index,
-    binary_search_index_left,
     declare_block_dims,
     popcount32,
 )
@@ -832,14 +831,6 @@ def nearest_cells(
     cell, _ = nearest_strided(centroids, j, cells, 0, 1)
     out_keys[j] = cell
     out_members[j] = j
-
-
-@wp.kernel
-def cell_offsets(sorted_cells: wp.array[wp.int32], out_offsets: wp.array[wp.int32]) -> None:
-    # Offset of cell ``g``'s run in the sorted member list (``nlist + 1`` threads, the last the
-    # total): the first sorted key at or above ``g``.
-    g = wp.int32(wp.tid())
-    out_offsets[g] = binary_search_index_left(sorted_cells, g)
 
 
 @wp.kernel

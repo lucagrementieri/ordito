@@ -923,13 +923,7 @@ def _cut_terminal_round(
         )
         return
     ranks = _launch.view(order_buffer, n_pool, 2 * n_pool)
-    _launch.launch(
-        kernel_sample.sorted_flags,
-        dim=n_pool,
-        inputs=[is_max, order],
-        outputs=[ranks],
-        device=device,
-    )
+    od.array.gather(is_max, order, out=ranks)
     _launch.array_scan(ranks, out_array=ranks)
     _launch.launch(
         kernel_sample.unflag_past_rank,
@@ -951,9 +945,9 @@ def _blue_noise_pool(area: float, radius: float, seed: int | None) -> tuple[int,
     """
     expected = area * (math.pi * math.sqrt(3.0) / 6.0) / (math.pi * radius * radius / 4.0)
     # The pool draw and the dart-throw priority draw both key off the same point index (``tid``
-    # here, ``i`` in ``random_priorities``) at the same pool size, so a shared seed would give
+    # here and in ``element_priority``) at the same pool size, so a shared seed would give
     # ``wp.rand_init(seed, i)`` the identical initial state in both kernels -- ``sample_cdf``'s
-    # first draw and ``random_priorities``'s only draw are then the exact same ``rand_pcg`` step,
+    # first draw and ``element_priority``'s only draw are then the exact same ``rand_pcg`` step,
     # making each point's dart-throw priority an exact, monotonic function of the very draw that
     # picked its face. A distinct, seed-derived salt for the priority draw removes that
     # correlation while staying a deterministic function of the caller's own seed.

@@ -19,12 +19,11 @@ from ordito.kernels.algorithms.portable_trigonometry import (
 )
 from ordito.kernels.algorithms.solid_topology import (
     HalfedgeMesh,
+    hm_collapse_degenerate,
     hm_collapse_tri,
     hm_end,
-    hm_form_loop,
     hm_nan,
     hm_project,
-    hm_remove_if_folded,
     hm_swap_edge,
     hm_update_vert,
 )
@@ -47,6 +46,7 @@ from ordito.kernels.array import (
     next_row_entry,
     or_counted_bit,
     ordered_float_bits,
+    ordered_item,
     pack_edge_key,
     pack_index_triple,
     pack_nearest_key,
@@ -92,6 +92,7 @@ from ordito.kernels.predicates import (
     segment_segment_distance_sq,
     triangle_aspect_ratio,
     triangle_normal,
+    vec3_equal,
     vector_angle,
 )
 from ordito.kernels.reduce import (
@@ -1079,32 +1080,6 @@ def mark_long_region_edge(
 
 
 @wp.kernel
-def mark_long_region_edges(
-    vertices: wp.array[wp.vec3],
-    unique_edges: wp.array2d[wp.int32],
-    region_flags: wp.array[wp.int32],
-    inverse: wp.array[wp.int32],
-    max_edge: wp.float32,
-    out_long: wp.array[wp.bool],
-    out_words: wp.array[wp.uint32],
-    out_word_counts: wp.array[wp.int32],
-) -> None:
-    # ``mark_long_edges``' uniform test restricted to the edges with at least one incident face in
-    # the region -- region-border edges included. One thread per face corner, over a zeroed mask:
-    # the region test and the length test in one launch, where a per-edge pass would first need the
-    # region membership scattered into an edge mask of its own. An edge is tested once per region
-    # face holding it, at most twice on a manifold, and every write is the same ``True``, so the
-    # race is benign. ``out_words`` (zeroed too) carries the same marks as a ranked bitmask, for
-    # the caller to scan its word counts in place into the split's ranks.
-    i = wp.int32(wp.tid())
-    e = inverse[i]
-    is_long = wp.bool(False)
-    if region_flags[i // 3] != 0:
-        is_long = edge_row_length(vertices, unique_edges[e, 0], unique_edges[e, 1]) > max_edge
-    mark_long_region_edge(e, is_long, out_long, out_words, out_word_counts)
-
-
-@wp.kernel
 def emit_long_region_edges(
     faces: wp.array[wp.int32],
     sorted_keys: wp.array[wp.uint64],
@@ -1119,10 +1094,11 @@ def emit_long_region_edges(
     out_words: wp.array[wp.uint32],
     out_word_counts: wp.array[wp.int32],
 ) -> None:
-    # ``edges.emit_sorted_unique_edges`` and ``mark_long_region_edges`` in one pass over the sorted
-    # corners. A corner measures its edge from its own endpoints, the row the run's first position
-    # writes (``adjacency.edge_endpoints``), through ``edges.edge_row_length``, so the
-    # test is ``mark_long_region_edges``' bit for bit without waiting on that row.
+    # ``edges.emit_sorted_unique_edges`` and ``mark_long_edges``' uniform test, restricted to the
+    # edges with at least one incident face in the region (region-border edges included), in one
+    # pass over the sorted corners. A corner measures its edge from its own endpoints, the row the
+    # run's first position writes (``adjacency.edge_endpoints``), so it does not wait on that row.
+    # An edge is tested once per region face holding it, and every write is the same ``True``.
     #
     # The ranked bitmask is sized for the corners as ``emit_long_edges``' is, with the unique-edge
     # count published past its word counts.
@@ -1315,14 +1291,6 @@ def keep_longest_of_faces(
 
 
 @wp.kernel
-def piece_first_children(face_source: wp.array[wp.int32], out_first: wp.array[wp.int32]) -> None:
-    # The first refined face of each of a piece's faces, and the total past the last. A refinement
-    # writes each face's children in its place, so ``face_source`` ascends.
-    i = wp.int32(wp.tid())
-    out_first[i] = binary_search_index_left(face_source, i)
-
-
-@wp.kernel
 def splice_mesh_faces(
     faces: wp.array[wp.int32],
     face_index: wp.array[wp.int32],
@@ -1381,7 +1349,7 @@ def scale_attribute_edge_keys(
     base: wp.uint64,
     out_keys: wp.array[wp.uint64],
 ) -> None:
-    # ``adjacency.face_edge_keys`` with every ``region`` face's keys lifted by
+    # ``adjacency.write_face_edge_keys`` with every ``region`` face's keys lifted by
     # ``base ** 2``, above any key an outside face packs: one sort then puts the surrounding
     # mesh's edges first, in ``edges_unique``'s ascending-key order, and the region's after them,
     # so ``scatter_scale_attribute`` reads either class off the sort with no compaction.
@@ -3273,7 +3241,6 @@ COLLAPSE_PASS_VERTICES = wp.int32(1)
 COLLAPSE_PASS_FACES = wp.int32(2)
 COLLAPSE_PASS_COMMITS = wp.int32(3)
 COLLAPSE_PASS_UNFIT = wp.int32(4)
-COLLAPSE_PASS_STATE_SIZE = 5
 
 
 @wp.func
@@ -6031,12 +5998,12 @@ def begin_decimation_pass(
 ) -> None:
     # Launched over the widest buffer it initializes; each write is guarded by its own length.
     #
-    # The corner keys are ``adjacency.face_edge_keys`` over the fixed-capacity face buffer: three
-    # keys per live face, and a maximal sentinel for each padded one, which sorts past every real
-    # key so bounding the grouping by ``3 * n_faces`` excludes the padding exactly. The identity
-    # payload is what makes the radix sort an argsort (``array.sort_pair_indices``). Neither is
-    # written with an empty ``out_keys``, for a pass whose edges the buckets group, nor is the edge
-    # incidence zeroed, which ``emit_bucketed_pass_edges`` writes whole.
+    # The corner keys are ``adjacency.write_face_edge_keys`` over the fixed-capacity face buffer:
+    # three keys per live face, and a maximal sentinel for each padded one, which sorts past every
+    # real key so bounding the grouping by ``3 * n_faces`` excludes the padding exactly. The
+    # identity payload is what makes the radix sort an argsort (``array.sort_pair_indices``).
+    # Neither is written with an empty ``out_keys``, for a pass whose edges the buckets group, nor
+    # is the edge incidence zeroed, which ``emit_bucketed_pass_edges`` writes whole.
     #
     # Each live face's plane quadric is written here too, from the positions the pass starts with:
     # ``gather_vertex_quadrics`` sums them per vertex once the vertex-face rows exist.
@@ -7214,8 +7181,6 @@ def admit_candidate(
 def unlocked_candidate(
     candidates: wp.array[wp.int32],
     removed: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    columns: wp.array[wp.int32],
     locked: wp.array[wp.int32],
     k: wp.int32,
 ) -> wp.int32:
@@ -7268,7 +7233,7 @@ def drop_locked_and_claim_at(
         return
     if round_state[LOOP_ROUND] == 0 and round_state[COLLAPSE_NEEDS_ORDER] == 0:
         admit_candidate(sort_order, sorted_cost, state, k, candidates, lock_key)
-    s = unlocked_candidate(candidates, removed, offsets, columns, locked, k)
+    s = unlocked_candidate(candidates, removed, locked, k)
     out_survivor[k] = s
     if s >= 0:
         lock_two_rings(offsets, columns, s, removed[k], lock_key[k], out_min_key)
@@ -7311,15 +7276,6 @@ def drop_locked_and_claim(
 
 
 @wp.func
-def cost_place(rank: wp.array[wp.int32], k: wp.int32) -> wp.int32:
-    # Edge ``k``'s bit in the round's bitmasks: its place in the pass's cost order, or its own index
-    # where the pass has no order (an empty ``rank``), whose rounds commit whole or not at all.
-    if rank.shape[0] > 0:
-        return rank[k]
-    return k
-
-
-@wp.func
 def mark_collapse_winners_at(
     survivor: wp.array[wp.int32],
     removed: wp.array[wp.int32],
@@ -7346,7 +7302,7 @@ def mark_collapse_winners_at(
     if not endpoints_hold(min_key, s, removed[k], lock_key[k]):
         out_survivor[k] = -1
         return
-    p = cost_place(rank, k)
+    p = ordered_item(rank, k)
     set_bit(out_winner_words, p)
     if edge_face_count[k] == 1:
         set_bit(out_winner_words, (out_winner_words.shape[0] // 2) * 32 + p)
@@ -7458,7 +7414,7 @@ def commit_budgeted_collapses_at(
     s = survivor[k]
     if s < 0:
         return
-    before = winner_faces_before(cost_place(rank, k), winner_words, prefix, chunk_offsets)
+    before = winner_faces_before(ordered_item(rank, k), winner_words, prefix, chunk_offsets)
     own = wp.max(wp.int32(1), wp.min(edge_face_count[k], wp.int32(2)))
     if before + own > budget and not (removed_faces == 0 and before == 0 and budget > 0):
         return
@@ -8080,43 +8036,8 @@ def decimate_collapse_edge(
 ) -> None:
     # ``CollapseEdge``'s edit: move the end vertex to ``new_pos``, drop the start, and split the
     # mesh where an edge would join four triangles.
-    pair = m.pair[edge]
-    t0 = wp.vec3i(edge, halfedge_next(edge), halfedge_prev(edge))
-    t1 = wp.vec3i(pair, halfedge_next(pair), halfedge_prev(pair))
-    start_vert = m.start[t0[0]]
-    end_vert = m.start[t0[1]]
-    # Orbit the end vertex.
-    n_orbit = wp.int32(0)
-    current = m.pair[t0[1]]
-    steps = wp.int32(0)
-    while current != t1[2] and steps < m.sizes[0]:
-        current = halfedge_next(current)
-        orbit[n_orbit] = current
-        n_orbit += 1
-        current = m.pair[current]
-        steps += 1
-    start = m.pair[t1[1]]
-    m.pos[start_vert] = hm_nan()
-    m.pos[end_vert] = new_pos
-    hm_collapse_tri(m, t1)
-    # Orbit the start vertex.
-    current = start
-    steps = wp.int32(0)
-    while current != t0[2] and steps < m.sizes[0]:
-        current = halfedge_next(current)
-        vert = hm_end(m, current)
-        nxt = m.pair[current]
-        for i in range(n_orbit):
-            if vert == hm_end(m, orbit[i]):
-                hm_form_loop(m, orbit[i], current)
-                start = nxt
-                n_orbit = i
-                break
-        current = nxt
-        steps += 1
-    hm_update_vert(m, end_vert, start, t0[2])
-    hm_collapse_tri(m, t0)
-    hm_remove_if_folded(m, start)
+    m.pos[hm_end(m, edge)] = new_pos
+    hm_collapse_degenerate(m, edge, orbit)
 
 
 @wp.func
@@ -9494,12 +9415,6 @@ def nonzero3(v: wp.vec3d) -> wp.bool:
 
 
 @wp.func
-def equal3(a: wp.vec3d, b: wp.vec3d) -> wp.bool:
-    # ``a == b`` of two vectors, component by component.
-    return a[0] == b[0] and a[1] == b[1] and a[2] == b[2]
-
-
-@wp.func
 def sharp_halfedge(
     face_normals: wp.array[wp.vec3d],
     twins: wp.array[wp.int32],
@@ -9665,7 +9580,7 @@ def create_tangents(
         nxt = halfedge_next(twins[current])
         there = normals[nxt]
         if nonzero3(there) and nonzero3(here):
-            if equal3(there, here):
+            if vec3_equal(there, here):
                 out_tangents[current] = tangent_from_normal(
                     positions, faces, twins, face_normals, here, current
                 )
@@ -9721,7 +9636,7 @@ def create_tangents(
                 next_normal = xyz(out_tangents[current])
                 if not nonzero3(next_normal):
                     next_normal = last_normal
-                if equal3(next_normal, prev_normal):
+                if vec3_equal(next_normal, prev_normal):
                     out_tangents[current] = tangent_from_normal(
                         positions, faces, twins, face_normals, prev_normal, current
                     )
@@ -9795,11 +9710,7 @@ def axis_angle_quat(axis: wp.vec3d, angle: wp.float64) -> wp.vec4d:
 
 @wp.func
 def distribute_step(
-    positions: wp.array[wp.vec3d],
-    faces: wp.array[wp.int32],
-    tangents: wp.array[wp.vec4d],
-    current: wp.int32,
-    center: wp.vec3d,
+    positions: wp.array[wp.vec3d], faces: wp.array[wp.int32], current: wp.int32, center: wp.vec3d
 ) -> wp.vec3d:
     return safe_normalize(positions[faces[halfedge_next(current)]] - center)
 
@@ -9823,7 +9734,7 @@ def distribute_arc(
     first_tangent = safe_normalize(xyz(tangents[h]))
     # First walk: the normal, the count, and the last current and desired angles.
     normal = wp.vec3d()
-    last_edge = distribute_step(positions, faces, tangents, h, center)
+    last_edge = distribute_step(positions, faces, h, center)
     last_tangent = first_tangent
     desired = wp.float64(0.0)
     current_angle = wp.float64(0.0)
@@ -9832,7 +9743,7 @@ def distribute_arc(
     steps = wp.int32(0)
     while steps < twins.shape[0]:
         current = halfedge_next(twins[current])
-        this_edge = distribute_step(positions, faces, tangents, current, center)
+        this_edge = distribute_step(positions, faces, current, center)
         this_tangent = safe_normalize(xyz(tangents[current]))
         normal = normal + wp.cross(this_tangent, last_tangent)
         desired = angle_between(this_edge, last_edge) + desired
@@ -9855,13 +9766,13 @@ def distribute_arc(
     offset = wp.float64(0.0)
     if end == h:
         # Second walk: the average offset.
-        last_edge = distribute_step(positions, faces, tangents, h, center)
+        last_edge = distribute_step(positions, faces, h, center)
         desired = wp.float64(0.0)
         current = h
         steps = wp.int32(0)
         while steps < twins.shape[0]:
             current = halfedge_next(twins[current])
-            this_edge = distribute_step(positions, faces, tangents, current, center)
+            this_edge = distribute_step(positions, faces, current, center)
             this_tangent = safe_normalize(xyz(tangents[current]))
             desired = angle_between(this_edge, last_edge) + desired
             angle = SMOOTH_TWO_PI
@@ -9881,7 +9792,7 @@ def distribute_arc(
     # Third walk: rotate, the desired angles scaled and clamped against their neighbours. Each
     # entry's current angle and raw cumulative desired angle are recomputed from the tangents
     # as they were, the next entry's raw angle from the next halfedge.
-    last_edge = distribute_step(positions, faces, tangents, h, center)
+    last_edge = distribute_step(positions, faces, h, center)
     raw = wp.float64(0.0)
     previous = wp.float64(0.0)
     i = wp.int32(0)
@@ -9891,7 +9802,7 @@ def distribute_arc(
         current = halfedge_next(twins[current])
         if current != h and fixed[current] != 0:
             break
-        this_edge = distribute_step(positions, faces, tangents, current, center)
+        this_edge = distribute_step(positions, faces, current, center)
         tangent = xyz(tangents[current])
         this_tangent = safe_normalize(tangent)
         raw = angle_between(this_edge, last_edge) + raw
@@ -9906,8 +9817,7 @@ def distribute_arc(
         elif i + 1 < count:
             look = halfedge_next(twins[current])
             next_raw = (
-                angle_between(distribute_step(positions, faces, tangents, look, center), this_edge)
-                + raw
+                angle_between(distribute_step(positions, faces, look, center), this_edge) + raw
             )
             if scale * next_raw - d > SMOOTH_PI:
                 d = scale * next_raw - SMOOTH_PI

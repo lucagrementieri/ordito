@@ -2735,7 +2735,7 @@ def flatnonzero_in_place(flags: wp.array[wp.int32]) -> wp.array[wp.int32]:
     ```
     """
     device = flags.device
-    n_out = _scan_selection(flags)
+    n_out = scan_count(flags)
     out_indices = _launch.empty(n_out, dtype=wp.int32, device=device)
     if n_out > 0:
         _launch.launch(
@@ -2787,7 +2787,7 @@ def compress_in_place(flags: wp.array[wp.int32], values: wp.array[wp.vec3]) -> w
     ```
     """
     device = flags.device
-    n_out = _scan_selection(flags)
+    n_out = scan_count(flags)
     out_values = _launch.empty(n_out, dtype=wp.vec3, device=device)
     if n_out > 0:
         _launch.launch(
@@ -2797,18 +2797,6 @@ def compress_in_place(flags: wp.array[wp.int32], values: wp.array[wp.vec3]) -> w
             device=device,
         )
     return out_values
-
-
-def _scan_selection(flags: wp.array[wp.int32]) -> int:
-    """Scan ``flags`` in place and return how many were set (one tail readback)."""
-    if flags.size == 0:
-        return 0
-    # Scanned in place, which ``wp.utils.array_scan`` supports on both devices -- the host scan is
-    # a sequential loop that reads each element before overwriting it, and CUB's device scan
-    # accepts aliased input and output. The total is the scan's last element, so one 4-byte tail
-    # read sizes the output, and the scatter recovers each flag as the step between neighbouring
-    # scan values.
-    return scan_count(flags)
 
 
 def gather(

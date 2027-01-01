@@ -2041,7 +2041,7 @@ def dissection_partials(
     if lane != 0:
         return
     out_partials[t] = total
-    ticket = take_ticket(tickets, s, wp.int32(0))
+    ticket = take_ticket(tickets, s)
     if last_ticket(ticket, tasks[s + 1] - tasks[s]) == 0:
         return
     tickets[s] = 0
@@ -2517,7 +2517,7 @@ def dissection_crossings(
     last = wp.int32(0)
     if lane == 0:
         n_blocks = (vertices.shape[0] // 2 + span - 1) // span
-        last = last_ticket(take_ticket(state, DISSECTION_TICKET, wp.int32(0)), n_blocks)
+        last = last_ticket(take_ticket(state, DISSECTION_TICKET), n_blocks)
     if block_sum(last) == 0:
         return
     if lane == 0:

@@ -92,6 +92,7 @@ from ordito.kernels.array import (
     append_slot_if,
     declare_block_dims,
     device_is_cpu,
+    ordered_item,
     pack_edge_key,
     popcount32,
     wrap_index,
@@ -628,14 +629,6 @@ def seed_region_changed(
     return False
 
 
-@wp.func
-def seed_point_at(seed_points: wp.array[wp.int32], i: wp.int32) -> wp.int32:
-    # The ``i``-th point a seeding wave looks at: every point until ``list_seed_points`` has run.
-    if seed_points.shape[0] == 0:
-        return i
-    return seed_points[i]
-
-
 @wp.kernel(enable_backward=False)
 def list_seed_points(
     point_used: wp.array[wp.bool],
@@ -980,7 +973,7 @@ def seed_triangles_block(
 ) -> None:
     # Block ``block`` of the ``blocks`` of ``seed_triangles``: up to ``wp.block_dim()`` of the ``n``
     # points to look at
-    # (``seed_point_at``), one a lane, decide whether they walk their pairs, and then the block
+    # (``ordered_item``), one a lane, decide whether they walk their pairs, and then the block
     # walks each such point's pairs together.
     #
     # **A lane a pair, not a thread a point.** A point that walks tests its stored pairs in order
@@ -1041,7 +1034,7 @@ def seed_triangles_block(
     own_truncated = wp.bool(False)
     walks = wp.bool(False)
     if item < n:
-        p = seed_point_at(seed_points, item)
+        p = ordered_item(seed_points, item)
         if not point_used[p]:
             blocker = seed_blocker[p]
             if blocker >= 0:
@@ -1064,7 +1057,7 @@ def seed_triangles_block(
             walker = warp_lowest_lane(walking)
             walking = walking & (walking - 1)
             _count, yields_to, _truncated = seed_neighbours_warp(
-                lane, seed_point_at(seed_points, block + walker * blocks), points, point_used,
+                lane, ordered_item(seed_points, block + walker * blocks), points, point_used,
                 seed_failed_wave, grid_id, radius, wave, nbr,
             )  # fmt: skip
             if lane == walker:
@@ -1089,7 +1082,7 @@ def seed_triangles_block(
     while walker != INT32_MAX_CONSTANT:
         if lane == walker:
             pending = wp.bool(False)
-        q = seed_point_at(seed_points, block + walker * blocks)
+        q = ordered_item(seed_points, block + walker * blocks)
         # A one-lane block (the cpu device) already holds its walker's list.
         count = own_count
         truncated = own_truncated

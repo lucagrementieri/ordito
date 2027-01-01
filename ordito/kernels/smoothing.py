@@ -54,19 +54,21 @@ from ordito.kernels.measures import lane_signed_volume
 from ordito.kernels.normals import gathered_area_weighted_normal
 from ordito.kernels.predicates import (
     add_carried_product,
-    add_offset_product,
+    add_offset_scatter,
     angle_defect,
-    carried,
     carried_difference,
     carried_dot,
     carried_product,
     carried_scaled,
     carried_sum,
+    carried_vector,
     closest_point_on_segment,
     plane_basis,
     power_of_two_below,
     product_sum_value,
+    product_sum_values,
     symmetric_eigen,
+    symmetric_matrix,
     triangle_area_vector,
 )
 from ordito.kernels.reduce import (
@@ -308,8 +310,10 @@ def gather_free_positions(
     out_sol_x: wp.array[wp.float64],
     out_sol_y: wp.array[wp.float64],
     out_sol_z: wp.array[wp.float64],
+    out_points: wp.array[wp.vec3],
 ) -> None:
-    # Seed free unknown ``i`` (vertex ``v``) with its current position: the inverse of
+    # Seed free unknown ``i`` (vertex ``v``) with its current position, and hand the same position
+    # in ``out_points`` (unless empty) to a factorization's ordering: the inverse of
     # ``scatter_free_solution``, written by each region solve's assembly kernel for its own rows.
     # Both solves ask CG for the free vertices' *new* positions, whose best available initial guess
     # is their current ones -- and for a vertex no face refers to it is the only one, because such
@@ -319,6 +323,8 @@ def gather_free_positions(
     out_sol_x[i] = wp.float64(p[0])
     out_sol_y[i] = wp.float64(p[1])
     out_sol_z[i] = wp.float64(p[2])
+    if out_points.shape[0] > 0:
+        out_points[i] = p
 
 
 @wp.kernel
@@ -351,9 +357,7 @@ def dirichlet_system_values(
     ri = selected_row(free_mask, free_map, v)
     if ri < 0:
         return
-    gather_free_positions(points, v, ri, out_sol_x, out_sol_y, out_sol_z)
-    if out_points.shape[0] > 0:
-        out_points[ri] = points[v]
+    gather_free_positions(points, v, ri, out_sol_x, out_sol_y, out_sol_z, out_points)
     sum_w = stabilizer
     rhs = stabilizer * to_vec3d(points[v])
     slot = pattern_offsets[ri]
@@ -597,9 +601,7 @@ def normal_equations_setup(
     ri = selected_row(free_mask, free_map, i)
     if ri < 0:
         return
-    gather_free_positions(points, i, ri, out_sol_x, out_sol_y, out_sol_z)
-    if out_points.shape[0] > 0:
-        out_points[ri] = points[i]
+    gather_free_positions(points, i, ri, out_sol_x, out_sol_y, out_sol_z, out_points)
     start = offsets[i]
     end = offsets[i + 1]
     sum_i = row_sums[i]
@@ -1029,17 +1031,6 @@ def scatter_free_solution(
         out_points[v] = wp.vec3(wp.float32(sol_x[i]), wp.float32(sol_y[i]), wp.float32(sol_z[i]))
     else:
         out_points[v] = points[v]
-
-
-@wp.kernel
-def scatter_piece_vertices(
-    piece_vertices: wp.array[wp.vec3],
-    vertex_index: wp.array[wp.int32],
-    out_vertices: wp.array[wp.vec3],
-) -> None:
-    # A piece's vertices back into the mesh it was cut from (``_common.mesh_piece``).
-    i = wp.int32(wp.tid())
-    out_vertices[vertex_index[i]] = piece_vertices[i]
 
 
 # Rows a block of ``fairing_system_rows`` holds, a row a lane on CUDA (the occupancy of a
@@ -4321,12 +4312,8 @@ def _neighborhood_target(
     sum_x = wp.float64(0.0)
     sum_y = wp.float64(0.0)
     sum_z = wp.float64(0.0)
-    xx = wp.float64(0.0)
-    xy = wp.float64(0.0)
-    xz = wp.float64(0.0)
-    yy = wp.float64(0.0)
-    yz = wp.float64(0.0)
-    zz = wp.float64(0.0)
+    diagonal = wp.vec3d()
+    off = wp.vec3d()
     for k in range(begin, end, 4):
         near = row_chunk_points(positions, neighbors, k, end)
         for i in range(4):
@@ -4335,29 +4322,26 @@ def _neighborhood_target(
                 sum_x = carried_sum(sum_x, carried_difference(there[0], current[0]))
                 sum_y = carried_sum(sum_y, carried_difference(there[1], current[1]))
                 sum_z = carried_sum(sum_z, carried_difference(there[2], current[2]))
-                xx = add_offset_product(xx, there[0], current[0], there[0], current[0])
-                xy = add_offset_product(xy, there[0], current[0], there[1], current[1])
-                xz = add_offset_product(xz, there[0], current[0], there[2], current[2])
-                yy = add_offset_product(yy, there[1], current[1], there[1], current[1])
-                yz = add_offset_product(yz, there[1], current[1], there[2], current[2])
-                zz = add_offset_product(zz, there[2], current[2], there[2], current[2])
+                diagonal, off = add_offset_scatter(diagonal, off, there, current)
     count = wp.float64(end - begin)
     centroid = (wp.float64(1.0) / count) * wp.vec3d(
         product_sum_value(sum_x), product_sum_value(sum_y), product_sum_value(sum_z)
     )
-    cxy = product_sum_value(xy) - count * centroid[0] * centroid[1]
-    cxz = product_sum_value(xz) - count * centroid[0] * centroid[2]
-    cyz = product_sum_value(yz) - count * centroid[1] * centroid[2]
+    # The scatter about the centroid.
+    diagonal = product_sum_values(diagonal) - wp.vec3d(
+        count * centroid[0] * centroid[0],
+        count * centroid[1] * centroid[1],
+        count * centroid[2] * centroid[2],
+    )
+    off = product_sum_values(off) - wp.vec3d(
+        count * centroid[1] * centroid[2],
+        count * centroid[0] * centroid[2],
+        count * centroid[0] * centroid[1],
+    )
     # The eigenvalues come in descending order, so the last eigenvector, of least spread, is the
     # fitted plane's normal. Its sign is arbitrary and irrelevant: every use is a projection along
     # the axis, not a side.
-    axes, _spread = symmetric_eigen(
-        wp.mat33d(
-            product_sum_value(xx) - count * centroid[0] * centroid[0], cxy, cxz,
-            cxy, product_sum_value(yy) - count * centroid[1] * centroid[1], cyz,
-            cxz, cyz, product_sum_value(zz) - count * centroid[2] * centroid[2],
-        )
-    )  # fmt: skip
+    axes, _spread = symmetric_eigen(symmetric_matrix(diagonal, off))
     axis_w = wp.normalize(mat33d_column(axes, 2))
     # The planar fit's answer: the plane passes through the neighbourhood's centroid.
     height = wp.float64(0.0)
@@ -4377,10 +4361,10 @@ def _neighborhood_target(
             shift = centroid / -wp.float64(unit)
             height = _quadric_height(
                 positions, neighbors, begin, end, current,
-                wp.vec3d(carried(shift[0]), carried(shift[1]), carried(shift[2])),
-                wp.vec3d(carried(axis_u[0]), carried(axis_u[1]), carried(axis_u[2])),
-                wp.vec3d(carried(axis_v[0]), carried(axis_v[1]), carried(axis_v[2])),
-                wp.vec3d(carried(axis_w[0]), carried(axis_w[1]), carried(axis_w[2])),
+                carried_vector(shift),
+                carried_vector(axis_u),
+                carried_vector(axis_v),
+                carried_vector(axis_w),
                 radius, unit, -wp.dot(centroid, axis_u), -wp.dot(centroid, axis_v),
             )  # fmt: skip
     return to_vec3(to_vec3d(current) + axis_w * (height + wp.dot(centroid, axis_w)))

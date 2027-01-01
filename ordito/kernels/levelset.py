@@ -1041,7 +1041,7 @@ def resolve_crossing_endpoints(
     out_field[i, j, k] = signed_value(d, winding[i, j, k])
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def capped_distance_in_runs(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -1064,7 +1064,7 @@ def capped_distance_in_runs(
         out_distance[i, j, k] = d
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def resolve_crossing_endpoints_in_runs(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
@@ -1196,7 +1196,7 @@ def float64_band_field(
 # emit pass finds an edge's vertex from its owner node's scanned count, recomputing which of that
 # node's edges cross: 8 bytes a node, one scan, one read. The tables are Warp's public
 # ``IsoSurfaceMarchingCubes`` attributes, packed into one array by
-# ``levelset._marching_cubes_table``; the edge-owner layout is derived from them.
+# ``_common.marching_cubes_table``; the edge-owner layout is derived from them.
 
 # Offsets into that packed table: the case-to-triangle ranges first (257 entries), then the
 # triangles' local edge indices, then one packed entry per cube edge -- its owner corner's offset

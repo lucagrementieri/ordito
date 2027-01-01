@@ -2074,32 +2074,32 @@
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cpu-1]": {
   "counts": {
-   "launch": 145,
+   "launch": 110,
    "alloc": 58,
    "memset": 27,
    "readback": 11,
-   "scan": 21,
+   "scan": 9,
    "sort": 18
   }
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cpu-4096]": {
   "counts": {
-   "launch": 154,
+   "launch": 119,
    "alloc": 72,
    "memset": 28,
    "h2h": 2,
    "readback": 14,
-   "scan": 22,
+   "scan": 10,
    "sort": 20
   }
  },
  "benchmarks/test_geodesic_walk.py::test_geodesic_path[sphere_med-ordito-cpu-64]": {
   "counts": {
-   "launch": 145,
+   "launch": 110,
    "alloc": 58,
    "memset": 27,
    "readback": 11,
-   "scan": 21,
+   "scan": 9,
    "sort": 18
   }
  },
@@ -7202,22 +7202,24 @@
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cpu-0.01]": {
   "counts": {
-   "launch": 30,
-   "alloc": 32,
-   "memset": 8,
-   "readback": 9,
+   "launch": 26,
+   "alloc": 29,
+   "memset": 9,
+   "h2h": 1,
+   "readback": 10,
    "scan": 5,
-   "sort": 4
+   "sort": 3
   }
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cpu-0.02]": {
   "counts": {
-   "launch": 28,
-   "alloc": 31,
-   "memset": 7,
-   "readback": 8,
+   "launch": 24,
+   "alloc": 28,
+   "memset": 8,
+   "h2h": 1,
+   "readback": 9,
    "scan": 5,
-   "sort": 4
+   "sort": 3
   }
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform_meshlab[sphere_small-ordito-cpu-0.01]": {
@@ -7240,23 +7242,22 @@
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cpu-adaptive-7]": {
   "counts": {
-   "launch": 59,
-   "alloc": 54,
-   "memset": 23,
-   "h2h": 7,
-   "readback": 9,
-   "scan": 8,
-   "sort": 1
+   "launch": 55,
+   "alloc": 51,
+   "memset": 24,
+   "h2h": 8,
+   "readback": 10,
+   "scan": 8
   }
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cpu-dense-7]": {
   "counts": {
-   "launch": 18,
-   "alloc": 21,
-   "memset": 10,
-   "readback": 7,
-   "scan": 3,
-   "sort": 1
+   "launch": 14,
+   "alloc": 18,
+   "memset": 11,
+   "h2h": 1,
+   "readback": 8,
+   "scan": 3
   }
  },
  "benchmarks/test_reconstruction.py::test_screened_poisson[sphere_small-ordito-cpu-octree-7]": {
@@ -7962,12 +7963,12 @@
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cpu-local]": {
   "counts": {
-   "launch": 409,
+   "launch": 375,
    "alloc": 231,
    "memset": 108,
    "h2h": 3,
    "readback": 95,
-   "scan": 68,
+   "scan": 56,
    "sort": 38
   }
  },

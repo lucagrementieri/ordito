@@ -81,14 +81,14 @@ import ordito.typing as odt
 from ordito import _common, _launch
 from ordito._common import (
     ball_graph_forest,
-    ball_grid_cell_width,
+    ball_walk_grid,
+    launch_ball_walk,
     read_array,
     read_scalar,
     read_values,
     require_same_device,
     run_device_loop,
     slice_count,
-    tiled_ball_walk,
     warp_ball_order,
 )
 from ordito.config import is_deterministic
@@ -2226,53 +2226,27 @@ def radius_outlier_mask(
     if n == 0:
         return _launch.zeros(0, dtype=wp.bool, device=device)
 
-    few = not wp.get_device(device).is_cpu and n < kernel_neighbors.TILED_BALL_WALK_MAX_QUERIES
     if grid is None:
-        # Few points on CUDA walk a block a point over cells of the radius; otherwise one thread a
-        # point over cells sized for the count.
-        cell = (
-            radius
-            if few
-            else ball_grid_cell_width(
-                radius,
-                n,
-                device,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CUDA,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CPU,
-            )
-        )
-        grid = od.neighbors.hashgrid_from_points(points, cell)
+        grid = ball_walk_grid(points, radius, n, kernel_neighbors.TILED_BALL_WALK_MAX_QUERIES)
     # A self-query counts the point itself once, at distance 0 -- which is what makes
     # ``min_neighbors`` comparable with Open3D's ``nb_points`` without an off-by-one correction.
     out_mask = _launch.empty(n, dtype=wp.bool, device=device)
-    walk = tiled_ball_walk(grid, n, device, kernel_neighbors.TILED_BALL_WALK_MAX_QUERIES)
-    if walk is not None:
-        _launch.launch_tiled(
-            kernel_points.radius_outlier_flags_tiled,
-            dim=[n],
-            inputs=[points, grid.id, wp.float32(radius), *walk, wp.int32(min_neighbors)],
-            outputs=[out_mask],
-            device=device,
-            block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
-        )
-        return out_mask
-    order = warp_ball_order(points)
-    if order is not None:
+    inputs: list[object] = [points, grid.id, wp.float32(radius), wp.int32(min_neighbors)]
+    if not launch_ball_walk(
+        points,
+        grid,
+        inputs,
+        out_mask,
+        tiled=kernel_points.radius_outlier_flags_tiled,
+        together=kernel_points.radius_outlier_flags_together,
+    ):
         _launch.launch(
-            kernel_points.radius_outlier_flags_together,
-            dim=_launch.whole_blocks(n, kernel_neighbors.WARP_BALL_BLOCK_DIM),
-            inputs=[points, grid.id, wp.float32(radius), wp.int32(min_neighbors), order],
+            kernel_points.radius_outlier_flags,
+            dim=n,
+            inputs=inputs,
             outputs=[out_mask],
             device=device,
-            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
         )
-        return out_mask
-    _launch.launch(
-        kernel_points.radius_outlier_flags,
-        dim=n,
-        inputs=[points, grid.id, wp.float32(radius), wp.int32(min_neighbors), out_mask],
-        device=device,
-    )
     return out_mask
 
 
@@ -2348,20 +2322,7 @@ def cluster_outlier_mask(
     n = points.size
     if n == 0:
         return _launch.zeros(0, dtype=wp.bool, device=device)
-    accelerator = (
-        od.neighbors.hashgrid_from_points(
-            points,
-            ball_grid_cell_width(
-                radius,
-                n,
-                device,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CUDA,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CPU,
-            ),
-        )
-        if grid is None
-        else grid
-    )
+    accelerator = ball_walk_grid(points, radius, n, 0) if grid is None else grid
     # The radius graph's union-find hooks in the ball walk itself, from an identity forest, with
     # no edge stored. Declined, a pre-hook walk pointing each point at its ball's smallest
     # (``ecl_init_parent_edges``'s role on an edge list) and the compress after it: the bare hook's
@@ -2477,37 +2438,28 @@ def plane_outlier_mask(
         return _launch.zeros(0, dtype=wp.bool, device=device)
     accelerator = od.neighbors.hashgrid_from_points(points, radius) if grid is None else grid
     out_mask = _launch.empty(n, dtype=wp.bool, device=device)
-    order = warp_ball_order(points)
-    if order is not None:
+    inputs: list[object] = [
+        points,
+        accelerator.id,
+        wp.float32(radius),
+        wp.float32(height),
+        wp.int32(method == "meshlib"),
+    ]
+    if not launch_ball_walk(
+        points,
+        accelerator,
+        inputs,
+        out_mask,
+        tiled=None,
+        together=kernel_points.plane_outlier_flags_together,
+    ):
         _launch.launch(
-            kernel_points.plane_outlier_flags_together,
-            dim=_launch.whole_blocks(n, kernel_neighbors.WARP_BALL_BLOCK_DIM),
-            inputs=[
-                points,
-                accelerator.id,
-                wp.float32(radius),
-                wp.float32(height),
-                wp.int32(method == "meshlib"),
-                order,
-            ],
+            kernel_points.plane_outlier_flags,
+            dim=n,
+            inputs=inputs,
             outputs=[out_mask],
             device=device,
-            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
         )
-        return out_mask
-    _launch.launch(
-        kernel_points.plane_outlier_flags,
-        dim=n,
-        inputs=[
-            points,
-            accelerator.id,
-            wp.float32(radius),
-            wp.float32(height),
-            wp.int32(method == "meshlib"),
-        ],
-        outputs=[out_mask],
-        device=device,
-    )
     return out_mask
 
 
@@ -2587,52 +2539,25 @@ def normal_outlier_mask(
     n = points.size
     if n == 0:
         return _launch.zeros(0, dtype=wp.bool, device=device)
-    few = not wp.get_device(device).is_cpu and n < kernel_neighbors.TILED_BALL_WALK_MAX_QUERIES
     if grid is None:
-        # Few points on CUDA walk a block a point over cells of the radius; otherwise one thread a
-        # point over cells sized for the count.
-        cell = (
-            radius
-            if few
-            else ball_grid_cell_width(
-                radius,
-                n,
-                device,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CUDA,
-                kernel_neighbors.BALL_GRID_WIDE_CELL_QUERIES_CPU,
-            )
-        )
-        grid = od.neighbors.hashgrid_from_points(points, cell)
+        grid = ball_walk_grid(points, radius, n, kernel_neighbors.TILED_BALL_WALK_MAX_QUERIES)
     out_mask = _launch.empty(n, dtype=wp.bool, device=device)
-    walk = tiled_ball_walk(grid, n, device, kernel_neighbors.TILED_BALL_WALK_MAX_QUERIES)
-    if walk is not None:
-        _launch.launch_tiled(
-            kernel_points.normal_outlier_flags_tiled,
-            dim=[n],
-            inputs=[points, normals, grid.id, wp.float32(radius), *walk, wp.float32(max_angle)],
-            outputs=[out_mask],
-            device=device,
-            block_dim=kernel_neighbors.TILED_BALL_WALK_BLOCK_DIM,
-        )
-        return out_mask
-    order = warp_ball_order(points)
-    if order is not None:
+    inputs: list[object] = [points, normals, grid.id, wp.float32(radius), wp.float32(max_angle)]
+    if not launch_ball_walk(
+        points,
+        grid,
+        inputs,
+        out_mask,
+        tiled=kernel_points.normal_outlier_flags_tiled,
+        together=kernel_points.normal_outlier_flags_together,
+    ):
         _launch.launch(
-            kernel_points.normal_outlier_flags_together,
-            dim=_launch.whole_blocks(n, kernel_neighbors.WARP_BALL_BLOCK_DIM),
-            inputs=[points, normals, grid.id, wp.float32(radius), wp.float32(max_angle), order],
+            kernel_points.normal_outlier_flags,
+            dim=n,
+            inputs=inputs,
             outputs=[out_mask],
             device=device,
-            block_dim=kernel_neighbors.WARP_BALL_BLOCK_DIM,
         )
-        return out_mask
-    _launch.launch(
-        kernel_points.normal_outlier_flags,
-        dim=n,
-        inputs=[points, normals, grid.id, wp.float32(radius), wp.float32(max_angle)],
-        outputs=[out_mask],
-        device=device,
-    )
     return out_mask
 
 

@@ -27,6 +27,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import read_array, require_same_device, scan_count
 from ordito.adjacency import _face_component_forest  # pyright: ignore[reportPrivateUsage]
+from ordito.kernels import array as kernel_array
 from ordito.kernels import combine as kernel_combine
 from ordito.selection import _submeshes_from_face_groups  # pyright: ignore[reportPrivateUsage]
 
@@ -527,7 +528,7 @@ def _split_packed(
     offsets = _launch.empty(2 * n_components + 2, dtype=wp.int32, device=device)
     face_offsets = _launch.view(offsets, 0, n_components + 1)
     _launch.launch(
-        kernel_combine.component_face_offsets,
+        kernel_array.sorted_group_offsets,
         dim=n_components + 1,
         inputs=[sorted_components, face_offsets],
         device=device,

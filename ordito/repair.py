@@ -69,6 +69,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     checked_index_bound,
+    edited_mesh_result,
     face_neighbor_lists,
     index_extrema,
     raise_twin_defects,
@@ -3489,7 +3490,7 @@ def remove_degree3_vertices(
             if return_provenance
             else None
         )
-        return _degree3_result(vertices, faces, 0, return_count, unchanged)
+        return edited_mesh_result(vertices, faces, 0, return_count, unchanged)
     # The documented edge-manifold check, on the input only: the twin defects of the halfedge
     # mates, counted inside pass 0's first launch and read back with that pass's counters,
     # rather than a twin table the pass never reads. Replacing an interior degree-3 fan by the one
@@ -3572,7 +3573,7 @@ def remove_degree3_vertices(
             if return_provenance
             else None
         )
-        return _degree3_result(vertices, faces, 0, return_count, unchanged)
+        return edited_mesh_result(vertices, faces, 0, return_count, unchanged)
     for _pass_index in range(1, max_iter):
         if n_next == 0:
             break
@@ -3622,7 +3623,7 @@ def remove_degree3_vertices(
         provenance = od.interpolation.Provenance(
             vertex_index, face_index, None, n_vertices, n_input
         )
-    return _degree3_result(out_vertices, out_faces, removed, return_count, provenance)
+    return edited_mesh_result(out_vertices, out_faces, removed, return_count, provenance)
 
 
 def _emit_degree3_replacements(
@@ -3660,26 +3661,6 @@ def _emit_degree3_replacements(
         inputs=[ranks, n_appended, *emit_inputs],
         device=device,
     )
-
-
-def _degree3_result(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    removed: int,
-    return_count: bool,
-    provenance: od.interpolation.Provenance | None,
-) -> (
-    tuple[wp.array[wp.vec3], wp.array[wp.int32]]
-    | tuple[wp.array[wp.vec3], wp.array[wp.int32], int]
-    | tuple[wp.array[wp.vec3], wp.array[wp.int32], od.interpolation.Provenance]
-    | tuple[wp.array[wp.vec3], wp.array[wp.int32], int, od.interpolation.Provenance]
-):
-    """Assemble ``remove_degree3_vertices``' returns, ``provenance`` ``None`` when not asked."""
-    if provenance is None:
-        return (vertices, faces, removed) if return_count else (vertices, faces)
-    if return_count:
-        return vertices, faces, removed, provenance
-    return vertices, faces, provenance
 
 
 def flatten_degree3_vertices(
