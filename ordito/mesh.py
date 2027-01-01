@@ -16,7 +16,7 @@ import warp as wp
 import ordito as od
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import read_scalar, require_nonempty_mesh, require_same_device
+from ordito._common import read_scalar, require_nonempty_mesh, require_same_device, winding_verdict
 from ordito.config import is_deterministic
 from ordito.kernels import mesh as kernel_mesh
 from ordito.kernels import repair as kernel_repair
@@ -1751,6 +1751,10 @@ class Trimesh:
         [`ordito.validation.is_winding_consistent`][]
         [`trimesh.Trimesh.is_winding_consistent`][]
         """
+        if "halfedge_mates" not in self._cache and self.n_faces > 0:
+            verdict = winding_verdict(self._faces)
+            if verdict is not None:
+                return verdict
         return od.validation.is_winding_consistent(
             self._faces, n_vertices=self.n_vertices, mates=self.halfedge_mates
         )
@@ -1770,6 +1774,12 @@ class Trimesh:
         --------
         [`ordito.validation.is_orientable`][]
         """
+        if (
+            "halfedge_mates" not in self._cache
+            and self.n_faces > 0
+            and winding_verdict(self._faces, orienting=True)
+        ):
+            return True
         return od.validation.is_orientable(
             self._faces, n_vertices=self.n_vertices, mates=self.halfedge_mates
         )

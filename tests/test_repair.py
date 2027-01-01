@@ -1940,6 +1940,36 @@ def test_make_volume_repairs_inversion(request: pytest.FixtureRequest, mesh_name
     assert np.isclose(volume_pml, -ours_tm.volume, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("mesh_name", ["sphere_irregular", "sphere_irregular_cap"])
+@pytest.mark.parametrize("inward", [False, True])
+def test_make_volume_is_the_same_with_the_mates(
+    request: pytest.FixtureRequest, mesh_name: str, inward: bool
+) -> None:
+    """
+    Ordito against ordito: ``make_volume`` and ``make_normals_outward`` with and without the mates.
+
+    Only a closed mesh of negative volume is reversed: an open one comes back as it is either way.
+    """
+    _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
+    if inward:
+        faces_wp = od.repair.reverse_winding(faces_wp)
+    closed = od.validation.is_edge_manifold(faces_wp, allow_boundary_edges=False)
+    assert closed == (mesh_name == "sphere_irregular")
+    if not inward or not closed:
+        expected_np = faces_wp.numpy()
+    else:
+        expected_np = od.repair.reverse_winding(faces_wp).numpy()
+    mates_wp = od.halfedge.halfedge_mates(faces_wp)
+    for oriented_wp in (
+        od.repair.make_volume(vertices_wp, faces_wp, mates=mates_wp),
+        od.repair.make_volume(vertices_wp, faces_wp),
+        od.repair.make_normals_outward(vertices_wp, faces_wp),
+    ):
+        assert np.array_equal(oriented_wp.numpy(), expected_np)
+        assert oriented_wp.ptr != faces_wp.ptr
+
+
 @pytest.mark.parity("make_normals_outward", "trimesh")
 def test_make_normals_outward(sphere_irregular: tuple[tm.Trimesh, wp.Mesh]) -> None:
     """

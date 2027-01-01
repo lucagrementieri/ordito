@@ -13,7 +13,7 @@ from ordito.kernels.algorithms.connected_components import (
     forest_root,
     parity_root_word,
 )
-from ordito.kernels.array import declare_block_dims
+from ordito.kernels.array import append_slot, declare_block_dims
 from ordito.kernels.grouping import count_equal, face_edge_arrivals
 from ordito.kernels.halfedge import (
     halfedge_destination,
@@ -21,9 +21,12 @@ from ordito.kernels.halfedge import (
     halfedge_next,
     mate_twin_defect,
 )
+from ordito.kernels.measures import directed_edge_hash
 from ordito.kernels.reduce import (
     block_chunk,
     block_chunk_1d,
+    block_max,
+    block_sum,
     commit_block_sum,
     last_ticket_vector,
     store_block_total,
@@ -130,6 +133,128 @@ def mate_pair_winding_violation(
     """
     if mate_pair_violated(faces, edges, mates, require_pairs, True, wp.int32(wp.tid())):
         out_violation[0] = 1
+
+
+@wp.func
+def same_directed_edge(
+    a: wp.int32, b: wp.int32, u0: wp.int32, u1: wp.int32, u2: wp.int32
+) -> wp.bool:
+    # Whether the face ``(u0, u1, u2)`` runs the edge ``a -> b``.
+    return (a == u0 and b == u1) or (a == u1 and b == u2) or (a == u2 and b == u0)
+
+
+@wp.kernel(module="unique")
+def directed_edge_balance(faces: wp.array[wp.int32], out_balance: wp.array[wp.int64]) -> None:
+    """
+    Sum ``measures.directed_edge_hash`` over the faces' edges, and take their largest index.
+
+    The sum is zero exactly where every edge is run as often one way as the other, but for one
+    chance in 2**64: then no edge's two faces run it the same way. ``out_balance`` is the zeroed
+    ``[sum, largest index, hint, repeats]``. The hint is raised where a block's first tile of faces
+    holds one that runs an edge the way the next face does, as on a mesh with many faces wound the
+    wrong way; ``repeats`` by a face that names a vertex twice, whose edges pair with each other.
+    """
+    block, lane = wp.tid()
+    offset, count = block_chunk_1d(faces.shape[0] // 3, block)
+    total = wp.int64(0)
+    highest = wp.int32(0)
+    alike = wp.int32(0)
+    repeats = wp.int32(0)
+    for k in range(lane, count, wp.block_dim()):
+        a, b, c = corner_triple(faces, offset + k)
+        if k < TILE_1D and k + 1 < count:
+            u0, u1, u2 = corner_triple(faces, offset + k + 1)
+            if (
+                same_directed_edge(a, b, u0, u1, u2)
+                or same_directed_edge(b, c, u0, u1, u2)
+                or same_directed_edge(c, a, u0, u1, u2)
+            ):
+                alike = wp.int32(1)
+        total += directed_edge_hash(a, b) + directed_edge_hash(b, c) + directed_edge_hash(c, a)
+        highest = wp.max(highest, wp.max(a, wp.max(b, c)))
+        if a == b or b == c or c == a:
+            repeats = wp.int32(1)
+    total = block_sum(total)
+    highest = block_max(highest)
+    flags = block_max(alike + 2 * repeats)
+    if lane == 0:
+        wp.atomic_add(out_balance, 0, total)
+        wp.atomic_max(out_balance, 1, wp.int64(highest))
+        if flags >= 2:
+            out_balance[3] = wp.int64(1)
+        elif flags == 1:
+            out_balance[2] = wp.int64(1)
+
+
+@wp.func
+def add_edge_balance(
+    a: wp.int32, b: wp.int32, shift: wp.int32, out_balances: wp.array[wp.int64]
+) -> None:
+    wp.atomic_add(out_balances, wp.min(a, b) >> shift, directed_edge_hash(a, b))
+
+
+@wp.kernel
+def edge_group_balances(
+    faces: wp.array[wp.int32], shift: wp.int32, out_balances: wp.array[wp.int64]
+) -> None:
+    """Sum the faces' ``directed_edge_hash`` by a group of ``1 << shift`` lower vertices."""
+    a, b, c = corner_triple(faces, wp.int32(wp.tid()))
+    add_edge_balance(a, b, shift, out_balances)
+    add_edge_balance(b, c, shift, out_balances)
+    add_edge_balance(c, a, shift, out_balances)
+
+
+@wp.func
+def list_unbalanced_edge(
+    a: wp.int32,
+    b: wp.int32,
+    shift: wp.int32,
+    balances: wp.array[wp.int64],
+    out_count: wp.array[wp.int32],
+    out_keys: wp.array[wp.uint64],
+) -> None:
+    low = wp.min(a, b)
+    if balances[low >> shift] != wp.int64(0):
+        slot = append_slot(out_count, 0)
+        if slot < out_keys.shape[0]:
+            edge = (wp.uint64(low) << wp.uint64(32)) | wp.uint64(wp.max(a, b))
+            out_keys[slot] = (edge << wp.uint64(1)) | wp.uint64(wp.where(a < b, 0, 1))
+
+
+@wp.kernel
+def list_unbalanced_edges(
+    faces: wp.array[wp.int32],
+    shift: wp.int32,
+    balances: wp.array[wp.int64],
+    out_count: wp.array[wp.int32],
+    out_keys: wp.array[wp.uint64],
+) -> None:
+    """
+    List every halfedge of the groups ``edge_group_balances`` left unbalanced, as sort keys.
+
+    An edge run twice the same way unbalances its group, so all its halfedges are listed. A key is
+    ``(lower, higher, direction)``; ``out_count[0]`` counts past the list's end.
+    """
+    a, b, c = corner_triple(faces, wp.int32(wp.tid()))
+    list_unbalanced_edge(a, b, shift, balances, out_count, out_keys)
+    list_unbalanced_edge(b, c, shift, balances, out_count, out_keys)
+    list_unbalanced_edge(c, a, shift, balances, out_count, out_keys)
+
+
+@wp.kernel
+def listed_pair_winding_violation(
+    keys: wp.array[wp.uint64], count: wp.int32, out_violation: wp.array[wp.int32]
+) -> None:
+    """Raise ``out_violation[0]`` when an edge of two halfedges in the sorted list runs one way."""
+    i = wp.int32(wp.tid())
+    if i + 1 >= count or keys[i] != keys[i + 1]:
+        return
+    edge = keys[i] >> wp.uint64(1)
+    if i > 0 and keys[i - 1] >> wp.uint64(1) == edge:
+        return
+    if i + 2 < count and keys[i + 2] >> wp.uint64(1) == edge:
+        return
+    out_violation[0] = 1
 
 
 @wp.kernel(module="unique")
@@ -944,6 +1069,7 @@ def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
     declare_block_dims(__name__, (TILE_1D,))
     declare_block_dims(closed_signed_volume, (TILE_1D,))
+    declare_block_dims(directed_edge_balance, (TILE_1D,))
 
 
 _declare_block_dims()

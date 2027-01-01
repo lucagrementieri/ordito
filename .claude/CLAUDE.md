@@ -1297,6 +1297,11 @@ the helper or site named before building anything similar.
   from the last pass alone (`smoothing._volume_kept_passes`, 0.52-0.62x). Whether a mesh is closed is one
   integer sum of signed edge hashes over the faces (`kernels/measures.directed_edge_hash`), which rides in a
   pass that reads them anyway.
+- **A predicate that holds on most meshes is certified before anything is paired** (`_common.winding_verdict`,
+  0.1-0.5x on closed meshes, 0.22x on `lucy`): that one sum is zero on a closed, consistently wound mesh.
+  Where it is not, sums by groups of vertices name the few edges to pair; a hint off neighbouring faces
+  sends a badly wound mesh on after one pass. Likewise ask first what most inputs answer
+  (`repair.make_volume`: only a negative volume needs to know whether the mesh is closed).
 - **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
   0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
   bucket. The CPU keeps the sort (2-4x).

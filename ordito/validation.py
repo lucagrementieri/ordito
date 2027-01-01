@@ -19,6 +19,7 @@ from ordito._common import (
     read_values,
     require_same_device,
     require_valid_faces,
+    winding_verdict,
 )
 from ordito.adjacency import _shared_edge_pairs  # pyright: ignore[reportPrivateUsage]
 from ordito.config import is_deterministic
@@ -861,6 +862,10 @@ def is_winding_consistent(
     if n_faces == 0:
         return True
 
+    if mates is None:
+        verdict = winding_verdict(faces)
+        if verdict is not None:
+            return verdict
     # ``edge_winding_consistent_mask``'s per-pair test read straight off the halfedge mates, so
     # the verdict needs no group table, no host read of its length and no reduction over a mask.
     mates = mates if mates is not None else od.halfedge.halfedge_mates(faces, n_vertices)
@@ -1185,6 +1190,10 @@ def is_orientable(
     if n_faces == 0:
         return True
 
+    # Faces that agree already orient the mesh, which takes no pairing to see.
+    if mates is None and winding_verdict(faces, orienting=True):
+        return True
+
     # The hook flags a pair its forest contradicts, which is a re-test of every pair against the
     # flattened bits: no flatten and no second pass.
     conflict = _launch.zeros(1, dtype=wp.int32, device=faces.device)
@@ -1286,6 +1295,9 @@ def face_flip_mask(
     device = faces.device
     if n_faces == 0:
         return _launch.empty(0, dtype=wp.bool, device=device)
+
+    if mates is None and winding_verdict(faces, orienting=True):
+        return _launch.zeros(n_faces, dtype=wp.bool, device=device)
 
     # The flip mask is the parity itself, so the flatten writes it as a ``bool`` directly.
     words = _face_flip_words(faces, n_vertices, mates)

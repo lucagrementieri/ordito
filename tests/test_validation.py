@@ -1321,6 +1321,65 @@ def test_is_winding_consistent_flipped(sphere_irregular: tuple[tm.Trimesh, wp.Me
     assert bool(od.reduce.all(mask_wp)) is False
 
 
+def _wound_cases_np() -> list[np.ndarray]:
+    """Small random face sets, and an open grid cut, flipped, repeated and renumbered."""
+    rng = np.random.default_rng(0)
+    cases_np = [
+        rng.integers(0, int(rng.integers(3, 12)), (int(rng.integers(1, 9)), 3)) for _ in range(120)
+    ]
+    grid_np = od.creation.grid(count=(8, 7), device="cpu")[1].numpy().reshape(-1, 3)
+    for k in range(40):
+        faces_np = grid_np[rng.permutation(len(grid_np))[: int(rng.integers(20, len(grid_np)))]]
+        flipped = rng.integers(0, len(faces_np), k % 3)
+        faces_np[flipped] = faces_np[flipped, ::-1]
+        if k % 4 == 3:
+            faces_np = np.concatenate([faces_np, faces_np[:2]])
+        cases_np.append(rng.permutation(int(faces_np.max()) + 1)[faces_np])
+    return [np.ascontiguousarray(faces_np, dtype=np.int32) for faces_np in cases_np]
+
+
+def test_winding_verdict_matches_the_pairing(device: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Ordito against ordito: the winding predicates with no halfedge paired, and off the mates.
+
+    The sums of signed edge hashes decide most cases; a repeated face, an edge of three faces, an
+    edge from a vertex to itself and a lone flipped face are all in the list, and both answers
+    occur. Vertices share a balance eight to a group, as on a mesh of millions.
+    """
+    monkeypatch.setattr(_common, "_UNBALANCED_EDGES_FROM_FACES_CUDA", 0)
+    monkeypatch.setattr(_common, "_EDGE_BALANCE_GROUPS", 8)
+    verdicts: list[bool | None] = []
+    for faces_np in _wound_cases_np():
+        faces_wp = wp.array(faces_np.ravel(), dtype=wp.int32, device=device)
+        mates_wp = od.halfedge.halfedge_mates(faces_wp)
+        paired = od.validation.is_winding_consistent(faces_wp, mates=mates_wp)
+        verdicts.append(_common.winding_verdict(faces_wp))
+        assert verdicts[-1] in (None, paired)
+        assert od.validation.is_winding_consistent(faces_wp) == paired
+        assert od.validation.is_orientable(faces_wp) == od.validation.is_orientable(
+            faces_wp, mates=mates_wp
+        )
+        flips_np = od.validation.face_flip_mask(faces_wp, mates=mates_wp).numpy()
+        assert np.array_equal(od.validation.face_flip_mask(faces_wp).numpy(), flips_np)
+        rows_np = np.where(flips_np[:, None], faces_np[:, ::-1], faces_np)
+        wound_np = od.repair.make_winding_consistent(faces_wp).numpy().reshape(-1, 3)
+        assert np.array_equal(wound_np, rows_np)
+    assert verdicts.count(True) > 20
+    assert verdicts.count(False) > 20
+
+
+def test_winding_verdict_leaves_a_long_list_to_the_pairing(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ordito against ordito: an open mesh of more listed halfedges than there is room for."""
+    monkeypatch.setattr(_common, "_UNBALANCED_EDGES_FROM_FACES_CUDA", 0)
+    faces_wp = od.creation.grid(count=(8, 7), device=device)[1]
+    assert _common.winding_verdict(faces_wp) is True
+    monkeypatch.setattr(_common, "_UNBALANCED_EDGES_MAX", 4)
+    assert _common.winding_verdict(faces_wp) is None
+    assert od.validation.is_winding_consistent(faces_wp) is True
+
+
 @pytest.mark.parametrize("mesh_name", ["mobius", "boy_surface"])
 @pytest.mark.usefixtures("compressed_forest")
 def test_is_orientable_on_non_orientable_surfaces(

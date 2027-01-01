@@ -5061,11 +5061,10 @@
  },
  "benchmarks/test_mesh.py::test_is_orientable[sphere_small-ordito-cpu-cold]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 1,
+   "alloc": 1,
    "memset": 1,
-   "readback": 1,
-   "sort": 1
+   "readback": 1
   }
  },
  "benchmarks/test_mesh.py::test_is_orientable[sphere_small-ordito-cpu-warm]": {
@@ -5096,11 +5095,10 @@
  },
  "benchmarks/test_mesh.py::test_is_winding_consistent[sphere_small-ordito-cpu-cold]": {
   "counts": {
-   "launch": 3,
-   "alloc": 3,
+   "launch": 1,
+   "alloc": 1,
    "memset": 1,
-   "readback": 1,
-   "sort": 1
+   "readback": 1
   }
  },
  "benchmarks/test_mesh.py::test_is_winding_consistent[sphere_small-ordito-cpu-warm]": {
@@ -7982,11 +7980,11 @@
  },
  "benchmarks/test_repair.py::test_make_normals_outward[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 6,
-   "alloc": 6,
-   "memset": 1,
-   "readback": 1,
-   "sort": 1
+   "launch": 2,
+   "alloc": 3,
+   "memset": 2,
+   "h2h": 1,
+   "readback": 2
   }
  },
  "benchmarks/test_repair.py::test_make_solid[bunny-ordito-cpu]": {
@@ -8013,25 +8011,38 @@
  },
  "benchmarks/test_repair.py::test_make_volume[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 3,
-   "alloc": 4,
+   "launch": 1,
+   "alloc": 2,
    "memset": 1,
    "h2h": 1,
-   "readback": 1,
-   "sort": 1
+   "readback": 1
   }
  },
  "benchmarks/test_repair.py::test_make_winding_consistent[ribbon_long-ordito-cpu]": {
   "counts": {
-   "launch": 5,
+   "launch": 4,
    "alloc": 4,
+   "memset": 2,
+   "h2h": 1,
+   "readback": 3,
    "sort": 1
   }
  },
  "benchmarks/test_repair.py::test_make_winding_consistent[sphere_med-ordito-cpu]": {
   "counts": {
-   "launch": 5,
-   "alloc": 4,
+   "launch": 1,
+   "alloc": 2,
+   "memset": 1,
+   "h2h": 1,
+   "readback": 1
+  }
+ },
+ "benchmarks/test_repair.py::test_make_winding_consistent_mixed[sphere_small-ordito-cpu]": {
+  "counts": {
+   "launch": 6,
+   "alloc": 5,
+   "memset": 1,
+   "readback": 1,
    "sort": 1
   }
  },
@@ -9582,16 +9593,19 @@
  },
  "benchmarks/test_validation.py::test_face_flip_mask[ribbon_long-ordito-cpu]": {
   "counts": {
-   "launch": 5,
+   "launch": 4,
    "alloc": 4,
+   "memset": 3,
+   "readback": 3,
    "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_face_flip_mask[sphere_med-ordito-cpu]": {
   "counts": {
-   "launch": 5,
-   "alloc": 4,
-   "sort": 1
+   "launch": 1,
+   "alloc": 2,
+   "memset": 2,
+   "readback": 1
   }
  },
  "benchmarks/test_validation.py::test_face_orientation_bits[ribbon_long-ordito-cpu]": {
@@ -9661,19 +9675,18 @@
  "benchmarks/test_validation.py::test_is_orientable[ribbon_long-ordito-cpu]": {
   "counts": {
    "launch": 4,
-   "alloc": 4,
-   "memset": 1,
-   "readback": 1,
+   "alloc": 3,
+   "memset": 2,
+   "readback": 3,
    "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_is_orientable[sphere_med-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
+   "launch": 1,
+   "alloc": 1,
    "memset": 1,
-   "readback": 1,
-   "sort": 1
+   "readback": 1
   }
  },
  "benchmarks/test_validation.py::test_is_self_intersecting[sphere_med-ordito-cpu]": {
@@ -9748,11 +9761,10 @@
  },
  "benchmarks/test_validation.py::test_is_winding_consistent[sphere_small-ordito-cpu]": {
   "counts": {
-   "launch": 3,
-   "alloc": 3,
+   "launch": 1,
+   "alloc": 1,
    "memset": 1,
-   "readback": 1,
-   "sort": 1
+   "readback": 1
   }
  },
  "benchmarks/test_validation.py::test_vertex_manifold_mask[fan_hub-ordito-cpu]": {

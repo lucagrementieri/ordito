@@ -33,6 +33,10 @@ from the one matching its tag — so prose sections do not belong between them.
 - `smoothing.filter_laplacian`, `filter_taubin`, `filter_humphrey`, `filter_mut_dif_laplacian` and `inflate` without
   a `laplacian_operator` assemble no matrix: a single iteration takes 0.45 times the time on CUDA and 0.15 to 0.25
   times on the CPU, ten iterations 0.6 to 0.85 and 0.45 to 0.7 times.
+- `validation.is_winding_consistent`, `is_orientable`, `face_flip_mask`, `repair.make_winding_consistent`
+  and `make_normals_outward` see that a closed mesh is already wound consistently without pairing its
+  halfedges: 0.1 to 0.5 times the time on both devices. An open or badly wound mesh pays one more short
+  pass. `repair.make_volume` pairs them only for a mesh of negative volume (0.15 to 0.35 times).
 - `smoothing.filter_sharpen`, `filter_neighborhood_average`, `filter_scalar_laplacian` and
   `filter_humphrey(method="meshlab")` assemble no operator when handed none: 0.35 to 0.8 times the time on CUDA and 0.2 to
   0.8 times on the CPU, in less memory, the same values to rounding.

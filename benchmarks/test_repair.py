@@ -1025,6 +1025,23 @@ def test_make_winding_consistent(bench_case: BenchCase) -> None:
         assert len(bench_case.run(fix_winding_tm).faces) == bench_case.n_faces
 
 
+@pytest.mark.benchmark(group="make_winding_consistent_mixed")
+@pytest.mark.benchlibs("ordito")
+def test_make_winding_consistent_mixed(bench_case: BenchCase) -> None:
+    """
+    ``make_winding_consistent`` with every seventh face reversed: the orientation itself.
+
+    The meshes of ``make_winding_consistent``'s row already agree, which a sum over the faces shows
+    with no halfedge paired; here the pairing, the parity union-find and the flip all run.
+    """
+    rows_np = bench_case.faces_np.reshape(-1, 3).astype(np.int32)
+    rows_np[::7] = rows_np[::7, ::-1]
+    faces = wp.array(rows_np.ravel(), dtype=wp.int32, device=bench_case.device)
+    n_vertices = bench_case.n_vertices
+    result = bench_case.run(lambda: od.repair.make_winding_consistent(faces, n_vertices=n_vertices))
+    assert result.shape == faces.shape
+
+
 @pytest.mark.benchmark(group="make_volume")
 @pytest.mark.benchlibs("ordito", "trimesh", "pyvista")
 def test_make_volume(bench_case: BenchCase) -> None:

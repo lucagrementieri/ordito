@@ -915,6 +915,82 @@ def edge_set_pass(
         del buffer, table, results
 
 
+# Groups of lower vertices ``winding_verdict`` keeps a balance each of, which the L2 cache holds: a
+# group is one vertex on a smaller mesh.
+_EDGE_BALANCE_GROUPS = 1 << 20
+# Halfedges ``winding_verdict`` lists before it leaves the mesh to its caller.
+_UNBALANCED_EDGES_MAX = 1 << 17
+# Faces from which ``winding_verdict`` lists the edges of a mesh that does not balance on a CUDA
+# device: below, pairing every halfedge costs no more than the list (bunny 0.10 ms either way,
+# dragon 0.145 against 0.185). The CPU, which sorts to pair, always lists (0.16-0.65x).
+_UNBALANCED_EDGES_FROM_FACES_CUDA = 1 << 21
+
+
+def winding_verdict(faces: wp.array[wp.int32], *, orienting: bool = False) -> bool | None:
+    """
+    Whether every edge of two faces is run both ways, read with no halfedge paired.
+
+    The sum of a signed hash an edge is zero on a closed, consistently wound mesh, in one pass. Any
+    other mesh sums them by a group of lower vertices, and pairs only the halfedges of the groups
+    that do not cancel. ``None``, which costs the one pass, where pairing them all is no dearer: a
+    small open mesh on a CUDA device, one with many faces wound the wrong way, or one where a face
+    repeats a vertex. ``orienting`` is for a caller that pairs them all unless this is ``True``: on
+    a CUDA device it gets the one pass at any size.
+    """
+    from ordito.kernels import validation as kernel_validation
+
+    device = faces.device
+    n_faces = faces.size // 3
+    balance = _launch.zeros(4, dtype=wp.int64, device=device)
+    _launch.launch_tiled(
+        kernel_validation.directed_edge_balance,
+        dim=[kernel_reduce.blocks_1d(n_faces)],
+        inputs=[faces, balance],
+        block_dim=TILE_1D,
+        device=device,
+    )
+    # Readback: the sum is the verdict of a closed mesh, and the index sizes the groups' table.
+    total, highest, alike, repeats = read_values(balance, 0, 4)
+    if total == 0 and not repeats:
+        return True
+    few = orienting or n_faces < _UNBALANCED_EDGES_FROM_FACES_CUDA
+    if alike or repeats or (few and wp.get_device(device).is_cuda):
+        return None
+    bound = int(highest) + 1
+    shift = max(0, (bound - 1).bit_length() - _EDGE_BALANCE_GROUPS.bit_length() + 1)
+    capacity = min(3 * n_faces, _UNBALANCED_EDGES_MAX)
+    balances, counts = _launch.carve_typed(
+        ((wp.int64, ((bound - 1) >> shift) + 1), (wp.int32, 2)), device, zeroed=True
+    )
+    keys, order = _launch.sort_buffers(capacity, wp.uint64, device)
+    _launch.launch(
+        kernel_validation.edge_group_balances,
+        dim=n_faces,
+        inputs=[faces, shift, balances],
+        device=device,
+    )
+    _launch.launch(
+        kernel_validation.list_unbalanced_edges,
+        dim=n_faces,
+        inputs=[faces, shift, balances, counts, _launch.view(keys, 0, capacity)],
+        device=device,
+    )
+    # Readback: the count sizes the sort.
+    count = int(read_scalar(counts, 0))
+    if count > capacity:
+        return None
+    _launch.radix_sort_pairs(keys, order, count, end_bit=33 + (bound - 1).bit_length())
+    violation = _launch.view(counts, 1, 2)
+    _launch.launch(
+        kernel_validation.listed_pair_winding_violation,
+        dim=count,
+        inputs=[keys, count, violation],
+        device=device,
+    )
+    # Readback: the verdict.
+    return int(read_scalar(violation)) == 0
+
+
 def sum_unique_edge_lengths(
     vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], target: float | None = None
 ) -> tuple[float, float, int]:

@@ -78,6 +78,7 @@ from ordito._common import (
     require_same_device,
     require_valid_faces,
     scan_count,
+    winding_verdict,
 )
 from ordito.adjacency import _face_component_forest  # pyright: ignore[reportPrivateUsage]
 from ordito.config import is_deterministic
@@ -4011,6 +4012,9 @@ def make_winding_consistent(
     if n_faces == 0:
         return _launch.empty(0, dtype=wp.int32, device=device)
 
+    if winding_verdict(faces, orienting=True):
+        return _launch.clone(_launch.view(faces, 0, 3 * n_faces))
+
     # The flip mask's parity words, solved straight off the halfedge mates with no adjacency table
     # and no host read of its length -- the bits ``face_orientation_bits`` gives -- and read by the
     # flip itself, so the mask is never stored.
@@ -4164,6 +4168,8 @@ def make_normals_outward(
     require_same_device(vertices=vertices, faces=faces)
     if faces.size // 3 == 0:
         return _launch.empty(0, dtype=wp.int32, device=faces.device)
+    if winding_verdict(faces, orienting=True):
+        return _outward_faces(vertices, faces, multibody=multibody, owned=False)
     # ``make_winding_consistent`` carrying the halfedge mates over to the wound faces, which the
     # orientation test reads rather than pairing the halfedges again. ``wound`` is this call's own
     # buffer, so a mesh already facing outward returns it as it is.
@@ -4235,7 +4241,10 @@ def _outward_faces(
     # "Is every undirected edge shared by exactly two faces" -- ``is_edge_manifold`` with
     # ``allow_boundary_edges=False`` -- is "does every halfedge have a mate", counted over the mates
     # in the launch that folds the volume (``measures.volume`` bit for bit) and read back with it.
+    # Only a negative volume asks it, so without the mates the volume comes first.
     if mates is None:
+        if od.measures.volume(vertices, faces) >= 0.0:
+            return faces if owned else _launch.clone(faces)
         mates = od.halfedge.halfedge_mates(faces, vertices.size)
     volume, closed = _closed_signed_volume(vertices, faces, mates, None, False)
     if not closed or volume >= 0.0:
