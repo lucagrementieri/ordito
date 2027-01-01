@@ -22,6 +22,10 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- The direct solver of `ordito.cholesky` factors 0.8 to 0.95 times as long on CUDA, and what factors through
+  it gains with it (`slim`, `arap`, `lscm`, `smooth_region`, `FixedVertexSolver`: 0.9 to 0.96 times). It no
+  longer links Warp's MathDx objects, so two Warp builds sharing a kernel cache cannot break it. Solutions
+  agree with the previous release's to rounding.
 - `polyline.polyline_point_distance` passes over the stretches of a long curve that are too far from a
   point to matter: 0.03 to 0.4 times the time on CUDA for thousands of points against tens of thousands of
   segments, 0.02 to 0.35 times on the CPU from a few hundred segments. The distances are the same.

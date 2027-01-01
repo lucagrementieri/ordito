@@ -734,7 +734,6 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # and writes its own, so they are both input and output across the launches.
     # Its band search's state and queue, rewritten as the search runs, bundled in ``q``.
     ("holes", "serial_band_search"): frozenset({"q"}),
-    ("cholesky", "factor_panel_tiled"): frozenset({"fronts", "scratch", "status"}),
     ("cholesky", "update_panel_entries"): frozenset({"fronts", "blocks"}),
     # A child's Schur complement added into its parent's front, in the arena that holds both.
     ("cholesky", "extend_add"): frozenset({"fronts"}),

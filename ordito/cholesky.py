@@ -51,7 +51,6 @@ import warp as wp
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
-    load_mathdx_kernel,
     read_array,
     read_scalar,
     read_values,
@@ -87,14 +86,11 @@ CHOLESKY_REFINE_ROUNDS = 12
 _SINGULAR_ROW_SUM = 1e-10
 # Rows whose diagonal ``sparse_cholesky(negated=None)`` sums to choose the sign it tries first.
 _SIGN_PROBE_ROWS = 64
-# CUDA launch widths: the panel's tile factor (its latency is least at 64 lanes), the nested
-# dissection's partials, and its bookkeeping block, whose packed tallies hold a chunk of at most
-# 512 slots.
-_PANEL_FACTOR_LANES = 64
+# CUDA launch widths: the nested dissection's partials, and its bookkeeping block, whose packed
+# tallies hold a chunk of at most 512 slots.
 _DISSECTION_LANES = 128
 _BOOKKEEPING_LANES = 512
 kernel_array.declare_block_dims(kernel_cholesky.__name__, (_DISSECTION_LANES, _BOOKKEEPING_LANES))
-kernel_array.declare_block_dims(kernel_cholesky.factor_panel_tiled, (_PANEL_FACTOR_LANES,))
 
 
 class NotPositiveDefiniteError(ValueError):
@@ -925,8 +921,6 @@ class _Levels(NamedTuple):
     # Each column's first chunk, chunk count and supernode.
     backward_maps: tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[wp.int32]]
     panel_inverse: wp.array[wp.float64]
-    panel_inverse_tiles: wp.array[wp.float64]
-    panel_scratch: odt.Array2dFloat64
 
 
 class _Serial(NamedTuple):
@@ -1200,7 +1194,7 @@ def _analyse(
     # ``front_entries``, refused below long before an ``int32`` level sum could wrap.
     task_bytes = 12 * max(n_r, 0) + 16 * n_c
     # The panel inverses and their scratch.
-    panel_bytes = 2 * 8 * widest * kernel_cholesky.PANEL**2
+    panel_bytes = 8 * widest * kernel_cholesky.PANEL**2
     # Each component's label, last row and diagonal slot; its offsets and its chunks' offsets.
     component_bytes = (4 + 4 + 8) * n_components + 2 * 4 * (n_components + 1)
     nbytes = (row_bytes + supernode_bytes + structure_bytes + 20 * n_entries + task_bytes
@@ -1236,9 +1230,8 @@ def _analyse(
          n_components, n_components + 1, n_components, n_components + 1],
         device,
     )  # fmt: skip
-    panel_inverse, panel_scratch = _carve(
-        wp.float64, [widest * panel * panel] * 2, device, zeroed=False
-    )
+    # A level's panel inverses, a tile a front (``factor_panel``).
+    panel_inverse = _launch.empty(widest * panel * panel, dtype=wp.float64, device=device)
     sizes = [c0, ncol, front_size]
     _launch.launch(
         kernel_cholesky.write_lower_entries,
@@ -1304,9 +1297,6 @@ def _analyse(
         backward.append((c0_, c1 - c0_, _solve_group(column_chunks)))
     forward_maps = (c_target, contribution_offsets, contribution_pairs, (r_count, r_target, r_node))
     backward_maps = (c_first, c_count, c_node)
-    # ``factor_panel_tiled``'s panel inverses: one ``PANEL``-square tile a front of a level.
-    panel_inverse_tiles = panel_inverse.reshape((widest * panel, panel))
-    panel_scratch = odt.as_array2d(panel_scratch.reshape((widest * panel, panel)), wp.float64)
     # Each component's label, start and last-eliminated row (``write_lower_entries`` wrote
     # them from the scalar components).
     if expanding is not None:
@@ -1367,8 +1357,6 @@ def _analyse(
             forward_maps=forward_maps,
             backward_maps=backward_maps,
             panel_inverse=panel_inverse,
-            panel_inverse_tiles=panel_inverse_tiles,
-            panel_scratch=panel_scratch,
         ),
         serial=None,
     )
@@ -1595,8 +1583,6 @@ def _empty_plan(device: wp.DeviceLike, granularity: int, labels: wp.array[wp.int
                     (nothing, nothing, nothing))  # fmt: skip
     backward_maps = (nothing, nothing, nothing)
     panel_inverse = _launch.empty(256, dtype=wp.float64, device=device)
-    panel_inverse_tiles = panel_inverse.reshape((16, 16))
-    panel_scratch = odt.empty_2d((16, 16), wp.float64, device=device)
     component_rows = nothing
     component_label = nothing
     component_offsets = _launch.zeros(1, dtype=wp.int32, device=device)
@@ -1604,7 +1590,7 @@ def _empty_plan(device: wp.DeviceLike, granularity: int, labels: wp.array[wp.int
     component_last = nothing
     nbytes = sum(
         held.capacity
-        for held in (rows, parent_local, forward_maps[1], panel_inverse, panel_scratch,
+        for held in (rows, parent_local, forward_maps[1], panel_inverse,
                      component_offsets, chunk_offsets)
     )  # fmt: skip
     return _Plan(
@@ -1650,8 +1636,6 @@ def _empty_plan(device: wp.DeviceLike, granularity: int, labels: wp.array[wp.int
             forward_maps=forward_maps,
             backward_maps=backward_maps,
             panel_inverse=panel_inverse,
-            panel_inverse_tiles=panel_inverse_tiles,
-            panel_scratch=panel_scratch,
         ),
         serial=None,
     )
@@ -1764,30 +1748,37 @@ def _factor(
     panel = kernel_cholesky.PANEL
     for h in range(plan.n_levels):
         nodes, work, rows_below, max_ncol = levels.big[h]
-        load_mathdx_kernel(kernel_cholesky.factor_panel_tiled, device, _PANEL_FACTOR_LANES)
         for p, (entries, tiles) in enumerate(work):
             row_dim = (nodes.size, rows_below + min((p + 1) * panel, max_ncol))
-            # The diagonal block as a tile, and the rows by its inverse. Three launches a
-            # panel: the factor is device-bound, and every fusion measured (the next block
-            # factored inside the update or rows launch, or per row group) slowed it. The
-            # tile factor's latency is least at 64 lanes.
-            _launch.launch_tiled(
-                kernel_cholesky.factor_panel_tiled,
-                dim=[nodes.size],
-                inputs=[nodes, *tables, wp.int32(p), fronts, numeric.status, levels.panel_scratch],
-                outputs=[levels.panel_inverse_tiles],
-                block_dim=_PANEL_FACTOR_LANES,
-                device=device,
-            )
-            _launch.launch_tiled(
-                kernel_cholesky.panel_rows_inverse,
-                dim=[nodes.size, -(-row_dim[1] // panel)],
-                inputs=[nodes, plan.front_offset, plan.ncol, plan.front_size,
-                        plan.block_offset, wp.int32(p), wp.int32(rows_below),
-                        levels.panel_inverse, fronts, numeric.blocks],
-                block_dim=panel * panel,
-                device=device,
-            )  # fmt: skip
+            # The panel's diagonal block and the rows by its inverse: one launch where the level has
+            # few blocks, two where each front's factor is worth forming once.
+            groups = -(-row_dim[1] // panel)
+            if nodes.size * groups <= kernel_cholesky.FACTOR_ROWS_MOST_BLOCKS:
+                _launch.launch_tiled(
+                    kernel_cholesky.factor_panel_rows,
+                    dim=[nodes.size, groups],
+                    inputs=[nodes, *tables, plan.block_offset, wp.int32(p), wp.int32(rows_below),
+                            fronts, numeric.blocks, numeric.status],
+                    block_dim=panel * panel,
+                    device=device,
+                )  # fmt: skip
+            else:
+                _launch.launch_tiled(
+                    kernel_cholesky.factor_panel,
+                    dim=[nodes.size],
+                    inputs=[nodes, *tables, wp.int32(p), fronts, numeric.status],
+                    outputs=[levels.panel_inverse],
+                    block_dim=kernel_cholesky.FACTOR_PANEL_LANES,
+                    device=device,
+                )
+                _launch.launch_tiled(
+                    kernel_cholesky.panel_rows_inverse,
+                    dim=[nodes.size, groups],
+                    inputs=[nodes, *tables, plan.block_offset, wp.int32(p), wp.int32(rows_below),
+                            levels.panel_inverse, fronts, numeric.blocks],
+                    block_dim=panel * panel,
+                    device=device,
+                )  # fmt: skip
             tiled = (
                 tiles >= kernel_cholesky.UPDATE_TILES_MIN_FRONT
                 and nodes.size * tiles >= kernel_cholesky.UPDATE_TILES_MIN_THREADS

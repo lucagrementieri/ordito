@@ -3,15 +3,16 @@ Kernels for ``ordito/cholesky.py``: a multifrontal sparse Cholesky and its trian
 
 **Numeric factorization.** The fronts are dense ``float64`` matrices, one per supernode of the
 nested-dissection tree, stored row-major in one arena and factored level by level from the leaves:
-``scatter_entries`` writes the operator's lower entries into their fronts, ``factor_panel_tiled``,
-``panel_rows_inverse`` and ``update_panel_entries`` or ``update_panel_tiles`` (three launches per
-``PANEL`` columns, every front of the level at once, the rows and the update spread over the
-device) factor each front's own columns, and ``extend_add`` folds the Schur complement left in the
-front's trailing block into its parent. The CPU device takes the fronts one after another instead,
-on a stack (``factor_serial``), each factored natively and in vectors. Alongside the factor each
-front writes its **solve block** ``[L11^-1; -L21 L11^-1]`` (column-major, leading dimension the
-front's size), so the triangular solves are matrix-vector products rather than substitutions: the
-*partitioned inverse* of Alvarado, Pothen and Schreiber (1993).
+``scatter_entries`` writes the operator's lower entries into their fronts, ``factor_panel_rows``
+(on a level of many fronts ``factor_panel`` and ``panel_rows_inverse``) and ``update_panel_entries``
+or ``update_panel_tiles`` (two or three launches per ``PANEL`` columns, every front of the level at
+once, the rows and the update spread over the device) factor each front's own columns, and
+``extend_add`` folds the Schur complement left in the front's trailing block into its parent. The
+CPU device takes the fronts one after another instead, on a stack (``factor_serial``), each factored
+natively and in vectors. Alongside the factor each front writes its **solve block**
+``[L11^-1; -L21 L11^-1]`` (column-major, leading dimension the front's size), so the triangular
+solves are matrix-vector products rather than substitutions: the *partitioned inverse* of Alvarado,
+Pothen and Schreiber (1993).
 
 **Triangular solves.** Level by level as well: ``forward_gather`` forms a supernode's right-hand
 side from the original one and every descendant's contribution, then ``forward_rows`` multiplies
@@ -38,7 +39,6 @@ from ordito.kernels.array import (
     binary_search_index_left,
     csr_row_long,
     declare_block_dims,
-    identity_entry,
     lower_triangle_pair,
     offset_owner,
     ordered_float_bits,
@@ -64,8 +64,10 @@ CHUNK = wp.int32(8)
 # row in ``CHUNK``s, at most this many, the lanes striding a longer row. Read on the host when the
 # analysis plans its solve.
 SOLVE_GROUP_LANES = 32
-# Columns factored per panel launch pair in the multi-block path.
+# Columns factored a panel.
 PANEL = 16
+# Lanes that factor a panel's diagonal block: one warp (``invert_panel_native``).
+FACTOR_PANEL_LANES = 32
 
 # Declined (2026-11-15): a dense factorization for small CUDA operators (up to 1 536 rows) behind
 # ``sparse_cholesky`` -- 16-wide ``float64`` tiles, a launch a panel, both substitutions in one
@@ -305,11 +307,82 @@ def panel_span(ncol: wp.int32, panel: wp.int32) -> tuple[wp.int32, wp.int32]:
     return first, wp.min(first + PANEL, ncol)
 
 
-# In a module of its own: its tile solves link MathDx objects from Warp's link-time cache, which
-# no other kernel here needs, so the rest of the module builds at every width without them and
-# a stale cache fails this launch alone (``_common.load_mathdx_kernel`` repairs it).
+# A panel's ``PANEL``-square diagonal block by one warp, and its factor's inverse out: ``[A | I]`` a
+# column a lane, its sixteen entries in registers, eliminated a row at a time. Row ``j`` over the
+# root of its pivot is the factor's column ``j`` in lanes ``j`` to 15 (``A`` is symmetric) and the
+# inverse's row ``j`` in lanes 16 to ``16 + j``; the rows below subtract it times the factor's
+# entry, which the warp reads off the row in shared memory (a shuffle an entry synchronized the warp
+# 120 times, 9.0 against 7.1 us a launch). Warp's ``tile_cholesky`` and ``tile_lower_solve`` took 12
+# us. The time is a chain of dependent ``float64`` operations, 54 cycles each, so the root is a
+# ``float32`` one corrected to third order (the pivot's even power of two set aside, for its range),
+# five of them where ``rsqrt`` takes more. Past the
+# panel's ``width`` the block is the identity. The factor itself is not stored: nothing reads it
+# again.
+_INVERT_PANEL = """
+#if defined(__CUDA_ARCH__)
+static __shared__ double row[16];
+static __shared__ double scale;
+const int c = lane < 16 ? lane : lane - 16;
+const int64_t m = size;
+const double* const F = fronts.data + base + first * m + first;
+double column[16];
+#pragma unroll
+for (int i = 0; i < 16; ++i) {
+    column[i] = i == c ? 1.0 : 0.0;
+    if (lane < 16 && c < width && i < width)
+        column[i] = i < c ? F[c * m + i] : F[i * m + c];
+}
+#pragma unroll
+for (int j = 0; j < 16; ++j) {
+    if (lane == j) {
+        const double pivot = column[j];
+        if (!(pivot > 0.0))
+            status.data[0] = 1;
+        const int high = __double2hiint(pivot);
+        const int power = ((high >> 20) - 1023) & ~1;
+        const double seed = (double)rsqrtf(
+            (float)__hiloint2double(high - (power << 20), __double2loint(pivot)));
+        const double root = __hiloint2double(
+            __double2hiint(seed) - ((power / 2) << 20), __double2loint(seed));
+        const double error = fma(-(pivot * root), root, 1.0);
+        scale = fma(root * error, fma(0.375, error, 0.5), root);
+    }
+    __syncwarp();
+    const double entry = column[j] * scale;
+    column[j] = entry;
+    if (lane < 16)
+        row[lane] = entry;
+    __syncwarp();
+    #pragma unroll
+    for (int i = j + 1; i < 16; ++i)
+        column[i] = fma(-row[i], entry, column[i]);
+}
+if (lane >= 16) {
+    #pragma unroll
+    for (int i = 0; i < 16; ++i)
+        inverse.data[tile + i * 16 + c] = column[i];
+}
+#endif
+"""
+
+
+@wp.func_native(_INVERT_PANEL)
+def invert_panel_native(
+    lane: wp.int32,
+    fronts: wp.array[wp.float64],
+    base: wp.int64,
+    size: wp.int32,
+    first: wp.int32,
+    width: wp.int32,
+    inverse: wp.array[wp.float64],
+    tile: wp.int32,
+    status: wp.array[wp.int32],
+) -> None: ...
+
+
+# A module of its own: launched at ``FACTOR_PANEL_LANES``, a warp a front.
 @wp.kernel(enable_backward=False, module="unique")
-def factor_panel_tiled(
+def factor_panel(
     level: wp.array[wp.int32],
     front_offset: wp.array[wp.int64],
     ncol: wp.array[wp.int32],
@@ -317,75 +390,43 @@ def factor_panel_tiled(
     panel: wp.int32,
     fronts: wp.array[wp.float64],
     status: wp.array[wp.int32],
-    scratch: wp.array2d[wp.float64],
-    out_inverse: wp.array2d[wp.float64],
+    out_inverse: wp.array[wp.float64],
 ) -> None:
-    # A panel's ``PANEL``-square diagonal block on CUDA, staged in ``scratch`` (a tile a
-    # front of the level, padded with the identity past the panel's width) and factored as one
-    # shared-memory tile. Its Cholesky goes back to the front and its inverse to
-    # ``out_inverse``, which ``panel_rows_inverse`` multiplies by instead of substituting, so
-    # every row forms its entries independently. A pivot that is not positive flags ``status``
-    # (the factorization is refused; the rest of the front is not used).
+    # The inverse of each front's Cholesky factor of a panel's diagonal block, in ``out_inverse`` (a
+    # tile a front of the level), on CUDA: ``panel_rows_inverse`` multiplies by it instead of
+    # substituting, so every row forms its entries independently. A pivot that is not positive flags
+    # ``status`` (the factorization is refused; the rest of the front is not used).
     b, lane = wp.tid()
     k = level[b]
     first, last = panel_span(ncol[k], panel)
     if last <= first:
         return
-    base = front_offset[k]
-    m64 = wp.int64(front_size[k])
-    width = last - first
-    row0 = b * PANEL
-    for e in range(lane, PANEL * PANEL, wp.block_dim()):
-        i = e // PANEL
-        j = e % PANEL
-        value = identity_entry(i, j)
-        if i < width and j < width:
-            # The lower triangle, mirrored: a front's strict upper one is not kept current.
-            value = fronts[front_index(base, m64, first + wp.max(i, j), first + wp.min(i, j))]
-        scratch[row0 + i, j] = value
-    block_barrier()
-    factor = wp.tile_cholesky(wp.tile_load(scratch, shape=(PANEL, PANEL), offset=(row0, 0)))
-    identity = wp.tile_diag_add(
-        wp.tile_zeros(shape=(PANEL, PANEL), dtype=wp.float64),
-        wp.tile_ones(shape=(PANEL,), dtype=wp.float64),
-    )
-    wp.tile_store(out_inverse, wp.tile_lower_solve(factor, identity), offset=(row0, 0))
-    wp.tile_store(scratch, factor, offset=(row0, 0))
-    block_barrier()
-    for e in range(lane, PANEL * PANEL, wp.block_dim()):
-        i = e // PANEL
-        j = e % PANEL
-        if i < width and j <= i:
-            entry = scratch[row0 + i, j]
-            if i == j and not (entry > wp.float64(0.0)):
-                status[0] = 1
-            fronts[front_index(base, m64, first + i, first + j)] = entry
+    invert_panel_native(lane, fronts, front_offset[k], front_size[k], first, last - first,
+                        out_inverse, b * PANEL * PANEL, status)  # fmt: skip
 
 
-@wp.kernel
-def panel_rows_inverse(
-    level: wp.array[wp.int32],
+@wp.func
+def multiply_panel_rows(
+    k: wp.int32,
+    g: wp.int32,
+    lane: wp.int32,
+    first: wp.int32,
+    last: wp.int32,
     front_offset: wp.array[wp.int64],
-    ncol: wp.array[wp.int32],
     front_size: wp.array[wp.int32],
     block_offset: wp.array[wp.int64],
-    panel: wp.int32,
     rows_below: wp.int32,
     inverse: wp.array[wp.float64],
+    tile: wp.int32,
     fronts: wp.array[wp.float64],
     blocks: wp.array[wp.float64],
 ) -> None:
-    # The panel's rows after ``factor_panel_tiled``: a row below the panel is ``A[i, panel]
-    # L_pp^-T`` and a solve-block column's panel rows ``L_pp^-1 x``, both products with the
-    # panel's inverse (its upper triangle zero). One lane an entry, ``PANEL`` rows a block of
-    # ``PANEL * PANEL`` lanes (launched over ``(front, row group)``): every lane reads its row
-    # and forms its dot, the block synchronizes, then each writes its entry back in place -- a
-    # row's entries are read by all its lanes before any is overwritten.
-    b, g, lane = wp.tid()
-    k = level[b]
-    first, last = panel_span(ncol[k], panel)
-    if last <= first:
-        return
+    # Row group ``g`` of front ``k``'s panel times the inverse of its diagonal block (at ``tile``):
+    # a row below the panel is ``A[i, panel] L_pp^-T`` and a solve-block column's panel rows
+    # ``L_pp^-1 x``, both products with the panel's inverse (its upper triangle zero). One lane an
+    # entry, ``PANEL`` rows a block of ``PANEL * PANEL`` lanes: every lane reads its row and forms
+    # its dot, the block synchronizes, then each writes its entry back in place -- a row's entries
+    # are read by all its lanes before any is overwritten.
     width = last - first
     size = front_size[k]
     base = front_offset[k]
@@ -406,13 +447,90 @@ def panel_rows_inverse(
         target_base = front_index(base, m64, wp.min(row, size - 1), 0)
     total = wp.float64(0.0)
     if valid:
-        tile_row = b * PANEL * PANEL + q1 * PANEL
+        tile_row = tile + q1 * PANEL
         for q2 in range(PANEL):
             if wp.int32(q2) <= q1:
                 total += inverse[tile_row + q2] * target[target_base + wp.int64(first + q2)]
     block_barrier()
     if valid:
         target[target_base + wp.int64(first + q1)] = total
+
+
+@wp.kernel
+def panel_rows_inverse(
+    level: wp.array[wp.int32],
+    front_offset: wp.array[wp.int64],
+    ncol: wp.array[wp.int32],
+    front_size: wp.array[wp.int32],
+    block_offset: wp.array[wp.int64],
+    panel: wp.int32,
+    rows_below: wp.int32,
+    inverse: wp.array[wp.float64],
+    fronts: wp.array[wp.float64],
+    blocks: wp.array[wp.float64],
+) -> None:
+    # The panel's rows after ``factor_panel``, launched over ``(front, row group)``.
+    b, g, lane = wp.tid()
+    k = level[b]
+    first, last = panel_span(ncol[k], panel)
+    if last <= first:
+        return
+    multiply_panel_rows(k, g, lane, first, last, front_offset, front_size, block_offset,
+                        rows_below, inverse, b * PANEL * PANEL, fronts, blocks)  # fmt: skip
+
+
+# The address of a block's own table of a panel's inverse.
+_PANEL_TABLE = """
+#if defined(__CUDA_ARCH__)
+static __shared__ double table[256];
+return (unsigned long long)table;
+#else
+return 0;
+#endif
+"""
+
+
+@wp.func_native(_PANEL_TABLE)
+def panel_table() -> wp.uint64: ...
+
+
+# Most blocks a panel's row groups may launch for ``factor_panel_rows`` to take it. Refactorizations
+# of 8 k to 164 k rows swept over 0, 200, 1 024 and 4 096 (2027-01-01): 0.93-0.99x of the two
+# launches at 200 and 1 024 alike, 0.95-1.01x at 4 096, where the widest levels repeat their
+# factors.
+FACTOR_ROWS_MOST_BLOCKS = 512
+
+
+# A module of its own, as ``factor_panel``.
+@wp.kernel(enable_backward=False, module="unique")
+def factor_panel_rows(
+    level: wp.array[wp.int32],
+    front_offset: wp.array[wp.int64],
+    ncol: wp.array[wp.int32],
+    front_size: wp.array[wp.int32],
+    block_offset: wp.array[wp.int64],
+    panel: wp.int32,
+    rows_below: wp.int32,
+    fronts: wp.array[wp.float64],
+    blocks: wp.array[wp.float64],
+    status: wp.array[wp.int32],
+) -> None:
+    # ``factor_panel`` and ``panel_rows_inverse`` in one launch over ``(front, row group)``: each
+    # block inverts the diagonal block itself, into its own shared memory, and multiplies its rows
+    # by it. The work repeats a row group, so it is for a level of few blocks, which the device runs
+    # side by side: the top of the tree, where most panels are.
+    b, g, lane = wp.tid()
+    k = level[b]
+    first, last = panel_span(ncol[k], panel)
+    if last <= first:
+        return
+    inverse = wp.array(ptr=panel_table(), shape=(PANEL * PANEL,), dtype=wp.float64)
+    if lane < FACTOR_PANEL_LANES:
+        invert_panel_native(lane, fronts, front_offset[k], front_size[k], first, last - first,
+                            inverse, 0, status)  # fmt: skip
+    block_barrier()
+    multiply_panel_rows(k, g, lane, first, last, front_offset, front_size, block_offset,
+                        rows_below, inverse, 0, fronts, blocks)  # fmt: skip
 
 
 @wp.func
@@ -476,7 +594,7 @@ def update_panel_entries(
     fronts: wp.array[wp.float64],
     blocks: wp.array[wp.float64],
 ) -> None:
-    # The rank-sixteen update after ``factor_panel_tiled``: one thread per updated entry, of the
+    # The rank-sixteen update after ``factor_panel``: one thread per updated entry, of the
     # front's trailing lower triangle and of the solve block's rows below the panel. No entry
     # reads what another writes: each reads only the panel's columns. ``update_panel_tiles``
     # forms the same entries a tile a thread, for a launch wide enough to fill the device with
@@ -3722,6 +3840,7 @@ def farthest_seeds(
 
 def _declare_block_dims() -> None:
     """Declare the CUDA launch widths of this module's kernels besides the default (precompile)."""
+    declare_block_dims(factor_panel, (FACTOR_PANEL_LANES,))
     declare_block_dims(update_panel_tiles, (UPDATE_TILES_BLOCK_DIM,))
 
 

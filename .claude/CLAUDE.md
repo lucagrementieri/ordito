@@ -820,7 +820,7 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 - A tile `shape=` must be a plain integer; wrap typed constants in `int()` on the host.
 - A launch's `block_dim` is a compile-time parameter of its module: a second width rebuilds the whole module, so a kernel launched at its own width lives in its own module (§2.10).
 - **NVRTC 12.9 (`+cu12` Warp) miscompiles some `@wp.struct` kernel parameters for sm_120** (CUDA error 700). CI runs `cu13` and cannot see it. The `cu13` toolkit does the same more rarely, set off by an unrelated `@wp.func` in the module (`neighbors.warp_gather_box`): scan the cubins, not the PTX. The two Poisson iso-value term sums take `kernels/reduce.NVRTC12_STRUCT_TERM_OPTIONS`; after touching a struct-parameter kernel, run the PTX scan described in the reference file.
-- **MathDx objects live in a cache no toolkit keys**: a kernel linking `tile_cholesky` / `tile_lower_solve` / `tile_matmul` lives in a module of its own and loads through `_common.load_mathdx_kernel`.
+- **MathDx objects live in a cache no toolkit keys**: a kernel linking `tile_cholesky` / `tile_lower_solve` / `tile_matmul` can fail to link where two Warp builds share it. No `ordito/` kernel does since 2027-01-01; a new one takes a module of its own and a repair of that cache (the reference file).
 - A cold CPU build of all kernel modules is ~200 s on 1.19 (vectorization); `cpu_compiler_flags` is per module and changes the hash.
 - `ordito.precompile` builds ahead of time with no GPU (`wp.compile_aot_module`), one module default `block_dim` at a time; details in the reference file.
 
@@ -889,6 +889,12 @@ Measure `n` calls between two syncs and divide; a sync inside the loop drains th
   of a launch past a few million threads append, `append_block_slots`, one atomic a block (one
   address takes ~0.7 atomics a ns: 7.7 of a 9 ms launch); a read before `atomic_min` (`array.atomic_min_unless_below`) pays only where many threads hit one slot.
 - **`float64` runs at 1/64 of the `float32` rate**: put a `float32` filter with a rigorous bound ahead of a latency-bound chain (`predicates.orient3d_filtered_f32`); take constant divisions out of a wide integrand's loop (`reduce.store_folded_sum`); table a long row's `float64` transcendentals across the device first. A ring sum of `float32` terms stays `float32`, taken relative to the ring's own vertex: a `float64` accumulator alone doubled a ring kernel (`kernels/smoothing.equal_area_position`, `ring_push`).
+- **A small serial `float64` chain is one warp's, counted in dependent operations**: one costs 54 cycles, a
+  warp instruction 16 to issue whatever its lanes, and the SM's warps share that, so more of them gain nothing.
+  Pass values through shared memory and `__syncwarp` (a shuffle a value synchronizes the warp every time), seed
+  roots and reciprocals in `float32` off the mantissa. A 16 x 16 Cholesky with its inverse 12 -> 7 us
+  (`kernels/cholesky.invert_panel_native`), cheap enough for each block of the next step to form its own copy
+  and save the launch (`factor_panel_rows`; a refactorization 0.8-0.92x).
 - **A `float64` sum of products of `float32` offsets is carried in two `float32`s**
   (`predicates.add_offset_product`, ~2**-44 of the terms; the point-cloud frames 0.58x on `lucy`), the
   CPU summing in `float64`. It pays where the `float64` arithmetic is the time: forming the stars'
