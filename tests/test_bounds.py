@@ -852,16 +852,23 @@ def test_oriented_bounding_box_volume_bands(
     assert float(np.prod(np.ptp(_bounds_np(lower_np, upper_np), axis=0))) > volume_tm * 1.5
 
 
-def test_oriented_bounding_box_prefilter_returns_the_identical_box(device: str) -> None:
+@pytest.mark.parametrize("refilter", [False, True])
+def test_oriented_bounding_box_prefilter_returns_the_identical_box(
+    device: str, refilter: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
-    Above ``CONVEX_PREFILTER_MIN_POINTS`` the convex-superset prefilter must change nothing.
+    Above ``CONVEX_PREFILTER_MIN_POINTS_CUDA`` the convex-superset prefilter must change nothing.
 
     The dense cloud (prefiltered internally) and its explicit hull-candidate subset (below the
     threshold, so searched directly) score the same support points, and min/max extents are
     order-independent, so the two boxes must agree to float32 exactness — not merely in volume.
+    With ``refilter`` the survivors go through the second, finer filter whatever their count.
     """
+    if refilter:
+        for device_name in ("CUDA", "CPU"):
+            monkeypatch.setattr(od.bounds, f"CONVEX_REFILTER_MIN_POINTS_{device_name}", 1)
     rng = np.random.default_rng(23)
-    n = od.bounds.CONVEX_PREFILTER_MIN_POINTS + 10_000
+    n = od.bounds.CONVEX_PREFILTER_MIN_POINTS_CUDA + 10_000
     cloud_np = (rng.standard_normal((n, 3)) @ np.diag([3.0, 1.0, 0.5])).astype(np.float32)
     cloud_wp = points_to_warp(cloud_np, device)
 

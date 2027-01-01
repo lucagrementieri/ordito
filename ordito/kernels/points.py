@@ -3085,6 +3085,16 @@ def mark_hull_superset(
 
 
 @wp.kernel
+def clear_rejected(
+    indices: wp.array[wp.int32], keep: wp.array[wp.bool], mask: wp.array[wp.bool]
+) -> None:
+    # ``mask`` arrives ``True`` at every one of ``indices``; those ``keep`` rejects are cleared.
+    i = wp.int32(wp.tid())
+    if not keep[i]:
+        mask[indices[i]] = False
+
+
+@wp.kernel
 def spherical_flip_with_origin(
     points: wp.array[wp.vec3],
     camera_location: wp.vec3,

@@ -3707,7 +3707,9 @@ def convex_superset_mask(
 
     Cost is one support sweep (``n_points`` times the ``10 * 4 ** subdivisions + 2`` icosphere
     directions) plus one pass testing each point against the ``20 * 4 ** subdivisions``
-    tetrahedra, whose precomputed face planes every thread reads in lockstep.
+    tetrahedra, whose precomputed face planes every thread reads in lockstep. On a large cloud the
+    20 tetrahedra of the plain icosahedron go over every point first, and the requested set only
+    over the points they leave.
 
     Parameters
     ----------
@@ -3780,7 +3782,45 @@ def convex_superset_mask(
         # No tetrahedron exists, so nothing can be certified interior.
         return _launch.full(n_points, value=True, dtype=wp.bool, device=device)
 
-    directions, shell_faces = od.creation.icosphere(subdivisions=int(subdivisions), device=device)
+    subdivisions = int(subdivisions)
+    on_cuda = wp.get_device(device).is_cuda
+    cascade_from = _SUPERSET_CASCADE_FROM_CUDA if on_cuda else _SUPERSET_CASCADE_FROM_CPU
+    if subdivisions <= 0 or n_points << (2 * subdivisions) < cascade_from:
+        return _superset_pass(points, subdivisions, margin)
+    # Two filters are as conservative as one: each drops only points it certifies interior.
+    mask = _superset_pass(points, 0, margin)
+    # Readback (inside): the count of the survivors sizes the second pass.
+    kept = od.array.flatnonzero(mask)
+    if kept.size > 3 * n_points // 4:
+        return _superset_pass(points, subdivisions, margin)
+    survivors = cast("wp.array[wp.vec3]", od.array.gather(points, kept))
+    _launch.launch(
+        kernel_points.clear_rejected,
+        dim=kept.size,
+        inputs=[kept, _superset_pass(survivors, subdivisions, margin), mask],
+        device=device,
+    )
+    return mask
+
+
+# Work (the points times ``4 ** subdivisions``, the tetrahedra up to a constant) from which
+# ``convex_superset_mask`` runs its coarsest shell over the cloud first and the asked one over what
+# is left. New/old on CUDA at 1 / 2 / 3 subdivisions: lucy (14 M points) 0.70x / 0.32x / 0.15x,
+# happy_buddha (544 k) 1.37x / 0.99x / 0.73x, dragon (438 k) 1.33x / 1.08x / 0.87x. A cloud whose
+# points are all on its hull pays the first pass for nothing (sphere_large 1.2-1.9x if it took it).
+# The CPU has no launch to recover: saddle (18 k) 0.66x / 0.33x / 0.28x, dragon 0.89x / 0.60x /
+# 0.52x and a sphere 1.26x / 1.09x / 1.02x.
+_SUPERSET_CASCADE_FROM_CUDA = 1 << 24
+_SUPERSET_CASCADE_FROM_CPU = 1 << 18
+
+
+def _superset_pass(
+    points: wp.array[wp.vec3], subdivisions: int, margin: float
+) -> wp.array[wp.bool]:
+    """``convex_superset_mask`` of 4 points or more, by one shell over every point."""
+    device = points.device
+    n_points = points.size
+    directions, shell_faces = od.creation.icosphere(subdivisions=subdivisions, device=device)
     n_dir = directions.size
     n_tetra = shell_faces.size // 3
     best_max, best_neg_min, stride, slice_max, _slice_min = _support_extremes(points, directions)

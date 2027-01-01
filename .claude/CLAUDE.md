@@ -1302,6 +1302,10 @@ the helper or site named before building anything similar.
   Where it is not, sums by groups of vertices name the few edges to pair; a hint off neighbouring faces
   sends a badly wound mesh on after one pass. Likewise ask first what most inputs answer
   (`repair.make_volume`: only a negative volume needs to know whether the mesh is closed).
+- **A conservative filter runs at its cheapest setting first, and as asked over what is left**
+  (`points.convex_superset_mask`, 0.15-0.7x on `lucy`, 0.05-0.6x on the CPU): the cost is the points times
+  the tests, and the coarse pass drops nine in ten points. Skip the second where the first drops little,
+  and price each filter in front of a search by the search's cost a point, on each device apart.
 - **Numbering a mesh's distinct edges needs no sorted keys on CUDA** (`_common.bucket_unique_edges`,
   0.4-0.85x at every size): mark one slot an edge in its bucket, scan over the vertices, rank in the
   bucket. The CPU keeps the sort (2-4x).

@@ -929,6 +929,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     ("laplacian", "sort_mesh_lower_halves"): frozenset({"columns", "run_start"}),
     # ``slim``'s chart moves in place by the accepted step: every kernel of the iteration reads it.
     ("parametrization", "slim_advance"): frozenset({"chart"}),
+    # The coarse pass's ``mask``, out of which the finer one's rejections are cleared.
+    ("points", "clear_rejected"): frozenset({"mask"}),
     # ``min_distance_sq`` is the farthest-point sampler's running distance-to-the-chosen-set:
     # caller-allocated scratch the persistent block initializes and folds down one selection per
     # round. The answer is ``out_selected``; this buffer is the sweep's state.

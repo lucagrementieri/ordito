@@ -33,6 +33,11 @@ from the one matching its tag — so prose sections do not belong between them.
 - `smoothing.filter_laplacian`, `filter_taubin`, `filter_humphrey`, `filter_mut_dif_laplacian` and `inflate` without
   a `laplacian_operator` assemble no matrix: a single iteration takes 0.45 times the time on CUDA and 0.15 to 0.25
   times on the CPU, ten iterations 0.6 to 0.85 and 0.45 to 0.7 times.
+- `points.convex_superset_mask` runs its coarsest set of tetrahedra over a large cloud first and the
+  requested one over what is left: 0.15 to 0.7 times the time on 14 million points, from smaller clouds
+  on the CPU. It may keep fewer points than before, never one vertex of the hull fewer.
+- `bounds.oriented_bounding_box` takes 0.55 times the time on 14 million points, and 0.1 to 0.3 times on
+  the CPU, where the filter now runs from 4 096 points. The box is the same.
 - `validation.is_winding_consistent`, `is_orientable`, `face_flip_mask`, `repair.make_winding_consistent`
   and `make_normals_outward` see that a closed mesh is already wound consistently without pairing its
   halfedges: 0.1 to 0.5 times the time on both devices. An open or badly wound mesh pays one more short

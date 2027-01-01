@@ -51,7 +51,17 @@ EXTENT_MIN_SLICE = 64
 # Cloud size at which [`oriented_bounding_box`][ordito.bounds.oriented_bounding_box] first runs
 # [`convex_superset_mask`][ordito.points.convex_superset_mask] and searches only the survivors.
 # The mask keeps every convex-hull vertex and the extent reduction is decided by hull vertices.
-CONVEX_PREFILTER_MIN_POINTS = 100_000
+# The CPU searches a point 20-odd microseconds and filters it in one or two, so it filters from far
+# fewer: bunny_decimated (8 k) 0.30x, saddle 0.08x, bunny 0.27x, a sphere, all of it hull, 1.12x. On
+# CUDA 35 k points of a scan gain 0.93x and as many of a sphere lose 1.26x.
+CONVEX_PREFILTER_MIN_POINTS_CUDA = 100_000
+CONVEX_PREFILTER_MIN_POINTS_CPU = 1 << 12
+
+# Survivors of that filter from which a second one, over a finer shell, runs before the search,
+# unless the first kept most of the cloud (points that are nearly all on their hull).
+CONVEX_REFILTER_MIN_POINTS_CUDA = 1 << 17
+CONVEX_REFILTER_MIN_POINTS_CPU = 1 << 12
+CONVEX_REFILTER_SUBDIVISIONS = 3
 
 # Placeholder frame for the axis-aligned arm of ``kernels/bounds.box_flags``, which never reads it.
 _UNUSED_ROTATION = wp.mat33(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
@@ -805,8 +815,8 @@ def oriented_bounding_box(
     ``refine_iterations=0`` and ``rotations=1`` it reproduces the axis-aligned box exactly.
 
     Cost is ``rotations * len(points)`` point transforms for the global phase plus
-    ``refine_iterations * 512 * len(points)`` for refinement — but past
-    ``CONVEX_PREFILTER_MIN_POINTS`` a
+    ``refine_iterations * 512 * len(points)`` for refinement — but past a size
+    that depends on the device a
     [`convex_superset_mask`][ordito.points.convex_superset_mask] prefilter first drops every
     point that provably cannot touch the box, so both phases run on the few hull-candidate
     survivors and the cost stops growing with the cloud (the box is identical: the mask keeps
@@ -917,12 +927,22 @@ def oriented_bounding_box(
             wp.vec3(-math.inf, -math.inf, -math.inf),
         )
 
-    if n >= CONVEX_PREFILTER_MIN_POINTS:
+    on_cuda = wp.get_device(points.device).is_cuda
+    if n >= (CONVEX_PREFILTER_MIN_POINTS_CUDA if on_cuda else CONVEX_PREFILTER_MIN_POINTS_CPU):
+        n_given = n
         # Identical box, decided at the threshold above: only hull vertices can touch an
         # enclosing box, the mask keeps all of them, and min/max extents do not care about the
         # discarded interior points.
         points = _compact_masked_points(points, od.points.convex_superset_mask(points))
         n = points.size
+        refilter_from = (
+            CONVEX_REFILTER_MIN_POINTS_CUDA if on_cuda else CONVEX_REFILTER_MIN_POINTS_CPU
+        )
+        if refilter_from <= n <= n_given // 2:
+            # Still many: a finer shell over the survivors costs less than searching them.
+            mask = od.points.convex_superset_mask(points, CONVEX_REFILTER_SUBDIVISIONS)
+            points = _compact_masked_points(points, mask)
+            n = points.size
 
     device = cast("wp.Device", points.device)
     # One chain when there is nothing to refine: the seeding walk's first pick is the global

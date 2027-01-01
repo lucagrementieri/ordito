@@ -3237,8 +3237,11 @@ _MAX_KEPT_FRACTION = {"gaussian": 0.012, "ball": 0.11, "cube": 0.05}
 
 
 @pytest.mark.parametrize("kind", ["gaussian", "ball", "cube"])
+@pytest.mark.parametrize("cascade", [False, True])
 @pytest.mark.parity("convex_superset_mask", "scipy")
-def test_convex_superset_mask_contains_the_exact_hull(device: str, kind: str) -> None:
+def test_convex_superset_mask_contains_the_exact_hull(
+    device: str, kind: str, cascade: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     Class B: exact containment of the reference hull's vertex set.
 
@@ -3255,8 +3258,11 @@ def test_convex_superset_mask_contains_the_exact_hull(device: str, kind: str) ->
     much, the second a filter that discards too little. Parametrized over three distributions
     because selectivity varies by two orders of magnitude between them -- near-spherical clouds are
     the easy case and flat-faced ones the hard case -- so a single fixture would hide a regression
-    on the others.
+    on the others. ``cascade`` turns the coarse pass that large clouds run first on and off.
     """
+    for device_name in ("CUDA", "CPU"):
+        gate = f"_SUPERSET_CASCADE_FROM_{device_name}"
+        monkeypatch.setattr(od, gate, 1 if cascade else 1 << 40)
     points_np = _cloud(kind, 20_000, seed=11)
     points_wp = points_to_warp(points_np, device)
 
@@ -3266,6 +3272,17 @@ def test_convex_superset_mask_contains_the_exact_hull(device: str, kind: str) ->
 
     assert hull_scipy <= kept, f"{kind}: discarded {len(hull_scipy - kept)} true hull vertices"
     assert mask_np.mean() < _MAX_KEPT_FRACTION[kind], f"{kind}: filter kept {mask_np.mean():.3%}"
+
+
+def test_convex_superset_mask_keeps_a_cloud_that_is_all_hull(
+    device: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not a library comparison: every point of a sphere is a hull vertex, so none may go."""
+    for device_name in ("CUDA", "CPU"):
+        monkeypatch.setattr(od, f"_SUPERSET_CASCADE_FROM_{device_name}", 1)
+    points_np = np.random.default_rng(13).standard_normal((3_000, 3))
+    points_np /= np.linalg.norm(points_np, axis=1, keepdims=True)
+    assert od.convex_superset_mask(points_to_warp(points_np, device)).numpy().all()
 
 
 @pytest.mark.parametrize("kind", ["gaussian", "cube"])
