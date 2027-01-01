@@ -8740,10 +8740,6 @@ Boolean results still match <a class="autorefs autorefs-external" href="https://
 generalized winding-number sign of
 <a class="autorefs autorefs-internal" title="signed_distance_on_mesh" href="../proximity/#ordito.proximity.signed_distance_on_mesh"><code>signed_distance_on_mesh</code></a> instead
 (<code>sign_mode="winding"</code>, negative inside; see the second example below).</p>
-<p>That mode needs a <code>wp.Mesh</code> built with <code>support_winding_number=True</code>; without the flag
-Warp's winding query silently falls back to ray parity.
-<a class="autorefs autorefs-internal" title="signed_distance_on_mesh" href="../proximity/#ordito.proximity.signed_distance_on_mesh"><code>signed_distance_on_mesh</code></a> builds such a mesh
-itself, or accepts one passed as <code>mesh=</code> after checking the flag.</p>
 </div>
 
 
@@ -9018,12 +9014,7 @@ still separates the inside from the outside:</p>
 <span class="normal">639</span>
 <span class="normal">640</span>
 <span class="normal">641</span>
-<span class="normal">642</span>
-<span class="normal">643</span>
-<span class="normal">644</span>
-<span class="normal">645</span>
-<span class="normal">646</span>
-<span class="normal">647</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">contains_points</span><span class="p">(</span>
+<span class="normal">642</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">contains_points</span><span class="p">(</span>
     <span class="n">mesh</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">Mesh</span><span class="p">,</span> <span class="n">points</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">n_sample</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">5</span><span class="p">,</span> <span class="n">perturbation_scale</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.1</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">bool</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -9046,11 +9037,6 @@ still separates the inside from the outside:</p>
 <span class="sd">        generalized winding-number sign of</span>
 <span class="sd">        [`signed_distance_on_mesh`][ordito.proximity.signed_distance_on_mesh] instead</span>
 <span class="sd">        (``sign_mode="winding"``, negative inside; see the second example below).</span>
-
-<span class="sd">        That mode needs a ``wp.Mesh`` built with ``support_winding_number=True``; without the flag</span>
-<span class="sd">        Warp's winding query silently falls back to ray parity.</span>
-<span class="sd">        [`signed_distance_on_mesh`][ordito.proximity.signed_distance_on_mesh] builds such a mesh</span>
-<span class="sd">        itself, or accepts one passed as ``mesh=`` after checking the flag.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -9405,7 +9391,12 @@ consistently wound, or if <code>origins</code> and <code>endpoints</code> differ
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>ordito/ray.py</code></summary>
-              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">650</span>
+              <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">645</span>
+<span class="normal">646</span>
+<span class="normal">647</span>
+<span class="normal">648</span>
+<span class="normal">649</span>
+<span class="normal">650</span>
 <span class="normal">651</span>
 <span class="normal">652</span>
 <span class="normal">653</span>
@@ -9623,12 +9614,7 @@ consistently wound, or if <code>origins</code> and <code>endpoints</code> differ
 <span class="normal">865</span>
 <span class="normal">866</span>
 <span class="normal">867</span>
-<span class="normal">868</span>
-<span class="normal">869</span>
-<span class="normal">870</span>
-<span class="normal">871</span>
-<span class="normal">872</span>
-<span class="normal">873</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">segment_hits</span><span class="p">(</span>
+<span class="normal">868</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">segment_hits</span><span class="p">(</span>
     <span class="n">vertices</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>
     <span class="n">faces</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">int32</span><span class="p">],</span>
     <span class="n">origins</span><span class="p">:</span> <span class="n">wp</span><span class="o">.</span><span class="n">array</span><span class="p">[</span><span class="n">wp</span><span class="o">.</span><span class="n">vec3</span><span class="p">],</span>

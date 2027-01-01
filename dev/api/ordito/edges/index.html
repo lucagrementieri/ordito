@@ -7763,10 +7763,10 @@ each unique edge of a closed mesh is reached from exactly two corners:</p>
         <span class="k">return</span> <span class="n">empty_edges</span><span class="p">,</span> <span class="n">empty_inv</span>
 
     <span class="k">if</span> <span class="n">edges_sorted</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="c1"># The keys are built straight off ``faces``: ``face_edge_keys`` packs each corner's sorted</span>
-        <span class="c1"># pair exactly as ``hash_indices_rows`` packs the corresponding ``faces_to_edges`` row, so</span>
-        <span class="c1"># the ``(3 * n_faces, 2)`` table is never written or read back, and any range check reduces</span>
-        <span class="c1"># the ``3 * n_faces`` face buffer -- the same values, half the entries.</span>
+        <span class="c1"># The keys are built straight off ``faces``: ``write_face_edge_keys`` packs each corner's</span>
+        <span class="c1"># sorted pair exactly as ``hash_indices_rows`` packs the corresponding ``faces_to_edges``</span>
+        <span class="c1"># row, so the ``(3 * n_faces, 2)`` table is never written or read back, and any range check</span>
+        <span class="c1"># reduces the ``3 * n_faces`` face buffer -- the same values, half the entries.</span>
         <span class="n">radix</span><span class="p">,</span> <span class="n">check</span> <span class="o">=</span> <span class="n">_face_edge_radix</span><span class="p">(</span><span class="n">faces</span><span class="p">,</span> <span class="n">n_vertices</span><span class="p">,</span> <span class="n">validate</span><span class="p">)</span>
         <span class="n">unique_edges</span><span class="p">,</span> <span class="n">inverse</span><span class="p">,</span> <span class="n">counts</span> <span class="o">=</span> <span class="n">_unique_edges_from_faces</span><span class="p">(</span>
             <span class="n">faces</span><span class="p">,</span> <span class="n">n_faces</span><span class="p">,</span> <span class="n">radix</span><span class="p">,</span> <span class="n">check</span><span class="p">,</span> <span class="n">return_counts</span>
