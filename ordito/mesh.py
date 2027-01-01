@@ -760,8 +760,7 @@ class Trimesh:
 
         Where cuBQL cannot help, this is `warp_mesh` itself, so no BVH is built twice: on the CPU
         device, whose default builder already produces the faster tree, and on a Warp build without
-        cuBQL. The tree cannot carry Warp's winding-number data, so pass `warp_mesh` (or a mesh
-        built with ``support_winding_number=True``) to the winding-signed queries.
+        cuBQL.
 
         Raises
         ------

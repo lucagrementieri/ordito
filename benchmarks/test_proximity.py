@@ -30,19 +30,16 @@ by **2.7e-2 of the bbox diagonal** for both winding types, while the pseudonorma
 ordito to **8e-8**. That is why the parity oracle is the pseudonormal type and why the winding row
 here is a *cost* comparison only.
 
-**And the Barnes-Hut approximation does pay**, which is worth recording because a smaller probe had
-suggested otherwise. At this module's query count ``igl.fast_winding_number`` is 2.6-3.6x
+At this module's query count ``igl.fast_winding_number``, a Barnes-Hut approximation, is 2.6-3.6x
 ``igl.winding_number`` for a maximum winding deviation of 0.004. It is not a row of its own because
-ordito exposes no approximate-winding entry point to put opposite it: ``winding_number`` is the
-exact sum, and its hierarchy needs no approximation to be sublinear in the face count (a far field
-on top of it measured no faster at any useful accuracy; ``kernels/proximity.py``).
+ordito exposes no approximate-winding entry point to put opposite it.
 
 ``compute_scalar_by_distance_from_another_mesh_per_vertex(signeddist=True)`` measures every vertex
 of one mesh against another, so the query points go in as a second, face-less mesh and the answer
 comes back on their vertex scalar attribute. Three things to read its row against:
 
 - **Its sign is a third algorithm.** MeshLab takes the dot product with the reference normal at the
-  closest point -- neither ordito's 5-ray parity test nor its Barnes-Hut winding accumulation. So
+  closest point -- neither ordito's 5-ray parity test nor its winding number. So
   it appears once rather than twice, in the ``parity`` row.
 - **Its per-query cost grows with the reference mesh**, an order of magnitude across the scan sweep
   at a fixed query count, while being cleanly linear in the query count at a fixed mesh. A
@@ -513,9 +510,8 @@ def test_signed_distance_on_mesh(
     The three sign modes, on the same closest-point query.
 
     ``"winding"`` signs by the exact winding number (``winding_number``'s own method) instead of
-    casting 5 perturbed parity rays, and hands the points it leaves near the threshold to Warp's
-    Barnes-Hut walk (``accuracy=2.0``), whose ``wp.Mesh`` carries a per-node solid-angle expansion.
-    Every row includes the build of what it searches, which is part of what the mode costs.
+    casting 5 perturbed parity rays. Every row includes the build of what it searches,
+    which is part of what the mode costs.
 
     ``"pseudonormal"`` signs by the closest feature's pseudonormal in the query itself, one AABB
     walk over the faces sharing the feature where the closest point is an edge or vertex, so it
@@ -524,8 +520,8 @@ def test_signed_distance_on_mesh(
     **libigl is the only reference whose sign axis maps onto two of ordito's modes**, which is why
     it appears twice where pymeshlab appears once: ``SIGNED_DISTANCE_TYPE_PSEUDONORMAL`` against
     ``"pseudonormal"`` (the same rule) and ``SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER`` against
-    ``"winding"`` -- the same Barnes-Hut family ordito's mode is. Its AABB tree is built per call,
-    as ordito's ``wp.Mesh`` is, and it gets ``rounds=3`` like the pymeshlab row.
+    ``"winding"``, a Barnes-Hut approximation of the number ordito finds exactly. Its AABB tree is
+    built per call, as ordito's is, and it gets ``rounds=3`` like the pymeshlab row.
 
     **open3d's row is Embree**: ``RaycastingScene.compute_signed_distance`` signs by ray parity, so
     it pairs with ``"parity"`` only, and it shares ordito's sign convention exactly. The scene
@@ -544,9 +540,8 @@ def test_signed_distance_on_mesh(
 
     Two things to read off the rows. The references are one to two orders of magnitude behind, and
     **the mode ratio disagrees between the two sides** -- igl's winding sign costs over twice its
-    pseudonormal one where ordito's two modes are within a third of each other, because the
-    solid-angle walk rides the BVH traversal ordito is already doing. Read igl's *medians* here,
-    not its minima: its pseudonormal row spreads nearly twofold on the larger mesh.
+    pseudonormal one where ordito's two modes are within a third of each other. Read igl's *medians*
+    here, not its minima: its pseudonormal row spreads nearly twofold on the larger mesh.
     """
     if bench_case.kind == "pyvista":
         if sign_mode != "parity":

@@ -63,7 +63,7 @@ wp.set_module_options({"enable_backward": False})
 # and ``2**25`` terms of at most ``pi`` fit an ``int64``.
 _UNIT_BITS = 36
 _UNITS_PER_RADIAN = wp.float32(2.0**_UNIT_BITS)
-_TURN = wp.int64(round(2.0 * math.pi * 2.0**_UNIT_BITS))
+TURN = wp.int64(round(2.0 * math.pi * 2.0**_UNIT_BITS))
 _TURNS_PER_UNIT = wp.float64(1.0 / round(2.0 * math.pi * 2.0**_UNIT_BITS))
 
 # Cells of the query grid past which a face is left to ``cross_wide_faces``, whose threads share
@@ -180,7 +180,7 @@ def face_units(a: wp.vec3, b: wp.vec3, c: wp.vec3, ray: wp.float32) -> wp.int64:
     # The plane lies ahead when the origin is on the side the ray leaves from.
     if outward_sign(a, b, c) != leaving:
         return wp.int64(0)
-    return wp.int64(leaving) * _TURN
+    return wp.int64(leaving) * TURN
 
 
 @wp.func
@@ -500,6 +500,123 @@ def sum_open_strips(
         wp.atomic_add(units, i, total)
 
 
+# The angles of the strips from the ``first``-th on, 16 of them at a time, in units and with where
+# it stopped: short of 16 or at a strip whose side ``float32`` is not sure of (``edge_side``), for
+# ``strip_units``. A lane multiplies its strips' ``x + iy`` and counts the turns its product takes,
+# so the arc tangents are one a lane: 3.1 ns a strip for ``strip_units``' 16.8 on one thread, its
+# sums within 7e-7 radians. CPU only.
+_STRIPS_ABREAST = """
+#if !defined(__CUDA_ARCH__)
+typedef float vec __attribute__((vector_size(64), aligned(4)));
+typedef int veci __attribute__((vector_size(64), aligned(4)));
+const auto magnitude = [](vec v) { return (vec)((veci)v & 0x7fffffff); };
+const auto beyond = [&](vec x, vec y, vec z) {
+    const vec flat = x * x + y * y, along = ray * z;
+    const vec length = __builtin_elementwise_sqrt(flat + z * z);
+    const veci ahead = along > 0.0f;
+    const vec far = length + magnitude(along);
+    return ahead ? flat / far : far;
+};
+const vec none = {}, one = 1.0f - none;
+vec re = one, im = none;
+veci turns = {};
+const int n = count.data[0];
+for (; first + 16 <= n; first += 16) {
+    vec c[6];
+    for (int side = 0; side < 2; ++side) {
+        const float* p = (const float*)((side ? end : start).data + first);
+        const vec u = *(const vec*)p, v = *(const vec*)(p + 16), w = *(const vec*)(p + 32);
+        const vec x = __builtin_shufflevector(
+            u, v, 0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 0, 0, 0, 0, 0);
+        const vec y = __builtin_shufflevector(
+            u, v, 1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 0, 0, 0, 0, 0);
+        const vec z = __builtin_shufflevector(
+            u, v, 2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 0, 0, 0, 0, 0, 0);
+        c[3 * side] = __builtin_shufflevector(
+            x, w, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 17, 20, 23, 26, 29) - q[0];
+        c[3 * side + 1] = __builtin_shufflevector(
+            y, w, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 21, 24, 27, 30) - q[1];
+        c[3 * side + 2] = __builtin_shufflevector(
+            z, w, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 19, 22, 25, 28, 31) - q[2];
+    }
+    const vec ab = c[0] * c[4], ba = c[1] * c[3], side = ab - ba;
+    if (__builtin_reduce_or(
+            magnitude(side) <= 1.8e-7f * (magnitude(ab) + magnitude(ba)) + 1.0e-30f))
+        break;
+    vec y = -ray * side;
+    vec x = beyond(c[0], c[1], c[2]) * beyond(c[3], c[4], c[5]) + c[0] * c[3] + c[1] * c[4];
+    const vec scale = 1.0f / (magnitude(x) + magnitude(y));
+    x *= scale;
+    y *= scale;
+    const vec next_re = re * x - im * y, next_im = re * y + im * x;
+    turns -= (veci)((y > 0.0f) & (im >= 0.0f) & (next_im < 0.0f));
+    turns += (veci)((y < 0.0f) & (im < 0.0f) & (next_im >= 0.0f));
+    const vec size = 1.0f / (magnitude(next_re) + magnitude(next_im));
+    re = next_re * size;
+    im = next_im * size;
+}
+im += 0.0f;
+double radians = 0.0;
+for (int k = 0; k < 16; ++k)
+    radians += (double)atan2f(im[k], re[k]) + 6.283185307179586 * turns[k];
+return wp::vec_t<2, wp::int64>(wp::int64(radians * units_per_radian), wp::int64(first));
+#else
+return wp::vec_t<2, wp::int64>();
+#endif
+"""
+
+
+@wp.func_native(_STRIPS_ABREAST)
+def strips_abreast(
+    start: wp.array[wp.vec3],
+    end: wp.array[wp.vec3],
+    count: wp.array[wp.int32],
+    q: wp.vec3,
+    ray: wp.float32,
+    units_per_radian: wp.float64,
+    first: wp.int32,
+) -> wp.vec2l: ...
+
+
+@wp.func
+def strips_serial(
+    start: wp.array[wp.vec3],
+    end: wp.array[wp.vec3],
+    count: wp.array[wp.int32],
+    q: wp.vec3,
+    ray: wp.float32,
+) -> wp.int64:
+    # The sum of every strip's ``strip_units`` on the CPU, most of them by 16.
+    total = wp.int64(0)
+    e = wp.int32(0)
+    while e < count[0]:
+        summed = strips_abreast(start, end, count, q, ray, wp.float64(_UNITS_PER_RADIAN), e)
+        total += summed[0]
+        e = wp.int32(summed[1])
+        past = wp.min(e + 16, count[0])
+        while e < past:
+            total += strip_units(start[e] - q, end[e] - q, ray)
+            e += 1
+    return total
+
+
+@wp.kernel
+def sum_open_strips_serial(
+    start: wp.array[wp.vec3],
+    end: wp.array[wp.vec3],
+    count: wp.array[wp.int32],
+    points: wp.array[wp.vec3],
+    boxes: wp.array[wp.float32],
+    units: wp.array[wp.int64],
+    out_winding: wp.array[wp.float32],
+) -> None:
+    # ``sum_open_strips`` on the CPU.
+    i = wp.int32(wp.tid())
+    q = points[i]
+    strips = strips_serial(start, end, count, q, ray_direction(q, boxes))
+    out_winding[i] = turns(units[i] + strips, q)
+
+
 @wp.kernel
 def winding_turns(
     units: wp.array[wp.int64], points: wp.array[wp.vec3], out_winding: wp.array[wp.float32]
@@ -576,7 +693,7 @@ def majority_odd(
     lower = wp.vec3(boxes[0], boxes[1], boxes[2])
     upper = wp.vec3(-boxes[3], -boxes[4], -boxes[5])
     votes = popcount32(flips)
-    votes = wp.where((units // _TURN) % wp.int64(2) != wp.int64(0), n_sample - votes, votes)
+    votes = wp.where((units // TURN) % wp.int64(2) != wp.int64(0), n_sample - votes, votes)
     kept = not within_box or is_strictly_inside_aabb(q, lower, upper)
     return 2 * votes >= n_sample and kept
 

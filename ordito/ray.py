@@ -560,11 +560,6 @@ def contains_points(
         [`signed_distance_on_mesh`][ordito.proximity.signed_distance_on_mesh] instead
         (``sign_mode="winding"``, negative inside; see the second example below).
 
-        That mode needs a ``wp.Mesh`` built with ``support_winding_number=True``; without the flag
-        Warp's winding query silently falls back to ray parity.
-        [`signed_distance_on_mesh`][ordito.proximity.signed_distance_on_mesh] builds such a mesh
-        itself, or accepts one passed as ``mesh=`` after checking the flag.
-
     Parameters
     ----------
     mesh

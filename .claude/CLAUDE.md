@@ -838,7 +838,7 @@ Each line is a verdict; the numbers, dates, sites and declines behind it are in
 
 ### 12.6 Warp builtins: adoption verdicts
 
-- **Adopted:** `mesh_query_point_sign_winding_number` (needs `support_winding_number=True`, else it silently returns parity; O(faces) a query on long thin triangles); `bvh_query_sphere` (not for a radius equal to the grid cell); BVH leaf size 1 for ball queries; `mesh_get_bvh`; `volume_index_to_world`; `delaunay_edge_flip` above 2**19 points; `sparse_marching_cubes` above a lattice-size gate on closed input; `wp.Mesh.points` assignment as a refit (`Trimesh.with_vertices(refit=True)`).
+- **Adopted:** the winding number of a mesh built with `support_winding_number=True`, for a few signs beside one or a huge open boundary only (`_common.inside_by_winding`; `mesh_query_point_sign_winding_number` silently returns parity on an unflagged mesh; O(faces) a query on long thin triangles); `bvh_query_sphere` (not for a radius equal to the grid cell); BVH leaf size 1 for ball queries; `mesh_get_bvh`; `volume_index_to_world`; `delaunay_edge_flip` above 2**19 points; `sparse_marching_cubes` above a lattice-size gate on closed input; `wp.Mesh.points` assignment as a refit (`Trimesh.with_vertices(refit=True)`).
 - **Rejected:** `intersect_tri_tri` (not scale-invariant); `closest_point_edge_edge` (float32, worse); `sample_unit_hemisphere_surface`; `norm_huber`; `tile_arange`; `volume_voxel_count` (capacity); `dense_chol` family; `tri_tri_adjacency` for `halfedge_twins` (test oracle only); `swept_volume_mesh`.
 
 ### 12.7 Upgrade discipline
@@ -1009,7 +1009,7 @@ the helper or site named before building anything similar.
   (`_common.search_order_and_spread`, 0.41-0.93x on `lucy`), but only scattered ones; collecting
   walks and rays lose.
 - **A warp sharing one walk holds a candidate a lane and tests them together** once each lane has one
-  (`kernels/intersection.mark_overflow_tail`, 0.12-0.35x); tested at the hit, the lockstep walk
+  (`kernels/algorithms/face_crossing.py`, 0.12-0.35x); tested at the hit, the lockstep walk
   serializes them again.
 - **A DP whose cells wait on other rows' cells runs as one launch, a block a row**, taken from a
   ticket, each cell its own flag in its sign bit and polled where it is read
@@ -1056,7 +1056,7 @@ the helper or site named before building anything similar.
   (`kernels/proximity.closest_face_in_runs`; `closest_point_on_mesh` 0.13-0.8x, `lucy` 58 -> 7.4 ms).
   The build is a sixth of `wp.Mesh`'s and the walk 5-7x shorter for far queries; thousands of near ones
   a mesh this shape wastes the lanes of. Try it wherever few long walks hold a launch. A lattice takes
-  it to a node a face where its searches are capped (`levelset._winding_band_field`, 0.3-0.9x).
+  it to a node a face where its searches are capped (`levelset._band_field`, 0.3-0.9x).
   A curve needs no order of its own (`kernels/polyline.distance_to_segment_runs`, 0.03-0.7x of the whole
   product from 3 072 segments and 4 096 points; one thread a query on the CPU, 0.02-0.4x from 128): a pruned
   search declined with a thread a query is worth another look with a warp testing 32 boxes at once.
@@ -1075,8 +1075,8 @@ the helper or site named before building anything similar.
   14-19 replayed (`kernels/clustering.emeans_block`, 0.31-0.92x; state in global memory gave half of
   it). Sums in integers at one scale make it bit-repeatable at no cost.
 - **A mesh against itself is one walk a warp of tree-adjacent faces, each pair met once**
-  (`kernels/algorithms/self_crossing.py`, 0.1-0.65x, `lucy` 139 -> 15 ms): a lane passes over subtrees
-  that end before its own face, a `float32` separating axis with a certified slack settles nearly
+  (`kernels/algorithms/face_crossing.py`, 0.1-0.65x, `lucy` 139 -> 15 ms; two meshes take the same walk,
+  `_common.crossing_pairs`): a lane passes over subtrees that end before its own face, a `float32` separating axis with a certified slack settles nearly
   every pair in place, and `float64` decides the listed rest a thread a pair. No table a face.
 - **A solve whose every entry is wanted to its own size runs by overlapping patches**, a block a
   patch, `float32` inside against a `float64` residual (`kernels/algorithms/patch_relaxation.py`; the
@@ -1355,7 +1355,9 @@ the helper or site named before building anything similar.
   through the wedge between them, binned by where they lie across each ray (`EdgeBins`), so a point
   reads a few; circles about groups of edges lost, scattered points spoiling the pruning. A
   lattice's parity is one flip a face crossing and a running parity down each column
-  (`kernels/algorithms/lattice_parity.py`).
+  (`kernels/algorithms/lattice_parity.py`), and its winding number the same with signed counts plus the
+  strips of the open edges a node. Every winding sign goes through `_common.inside_by_winding` or
+  `lattice_inside`.
 - **An exact fallback inside a loop costs even where it never runs** if its operands do not change
   with the loop: the compiler hoists their `wp.float64(...)` out to where they run every time (2-2.5x
   of `ray_winding.flip_votes`). Let the `float32` test answer "unsure" and convert only then.

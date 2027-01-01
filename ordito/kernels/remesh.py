@@ -95,6 +95,7 @@ from ordito.kernels.predicates import (
     vec3_equal,
     vector_angle,
 )
+from ordito.kernels.proximity import closest_point_query, no_point
 from ordito.kernels.reduce import (
     GROUP_SUM_NONFINITE,
     GroupSumPass,
@@ -4541,42 +4542,58 @@ def gather_one_ring(
 
 
 @wp.func
-def reproject_vertices(
-    vertex: wp.vec3, feature_count: wp.int32, mesh_id: wp.uint64, max_dist: wp.float32
+def held_to_surface(
+    vertex: wp.vec3,
+    feature_count: wp.int32,
+    mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    max_dist: wp.float32,
+    reproject: wp.int32,
+    max_deviation: wp.float32,
 ) -> wp.vec3:
-    # Snap a free vertex back onto the closest point of the original surface, undoing the drift the
-    # smoothing pass introduces. Pinned vertices and failed queries keep their position.
+    # With ``reproject``, a free vertex's closest point on the original surface, undoing the drift
+    # the smoothing introduces. Any other vertex is pulled back until it is within ``max_deviation``
+    # of that surface, along the line to its own closest point, where that is positive: a crease or
+    # corner is exactly the kind that drifts and that reprojection refuses to touch, and it moves
+    # only as far as the bound requires, so detail is not flattened. A vertex that finds no surface
+    # keeps its position. Every lane must make the call (``packed_tree_closest``).
     #
     # Not bounded by the move (``proximity.closest_point_query_within``, with the step's length as
     # the bound, a vertex reprojected last pass being on the surface): declined unbuilt
     # (2026-11-12), since ``smooth_free_vertices`` is 16 % of ``isotropic_remesh``'s device time on
     # bunny and 6 % on dragon, and the bound bought its first adopter about a tenth of the query.
-    if finalize_vertex_codes(feature_count) != FREE_VERTEX:
+    snapped = reproject != 0 and finalize_vertex_codes(feature_count) == FREE_VERTEX
+    p = vertex + wp.vec3(0.0)
+    if not snapped and max_deviation <= 0.0:
+        p = no_point()
+    closest, distance, face = closest_point_query(mesh_id, tree, p, max_dist)
+    if face < 0 or (not snapped and not distance > max_deviation):
         return vertex
-    query = wp.mesh_query_point_no_sign(mesh_id, vertex, max_dist)
-    if query.result:
-        return wp.mesh_eval_position(mesh_id, query.face, query.u, query.v)
-    return vertex
+    if snapped:
+        return closest
+    return closest + (vertex - closest) * (max_deviation / distance)
 
 
-@wp.func
-def clamp_to_surface_band(
-    vertex: wp.vec3, mesh_id: wp.uint64, max_deviation: wp.float32, max_dist: wp.float32
-) -> wp.vec3:
-    # Pull a vertex back until it is within ``max_deviation`` of the original surface, along the
-    # line to its own closest point. Unlike ``reproject_vertices`` this applies to *every* vertex --
-    # a crease or corner is exactly the kind that drifts and that reprojection refuses to touch --
-    # and it moves the vertex only as far as the bound requires, so a vertex already inside the band
-    # is untouched and detail is not flattened onto the input surface.
-    query = wp.mesh_query_point_no_sign(mesh_id, vertex, max_dist)
-    if not query.result:
-        return vertex
-    closest = wp.mesh_eval_position(mesh_id, query.face, query.u, query.v)
-    offset = vertex - closest
-    distance = wp.length(offset)
-    if distance <= max_deviation:
-        return vertex
-    return closest + offset * (max_deviation / distance)
+@wp.kernel(enable_backward=False)
+def hold_vertices_to_surface(
+    vertices: wp.array[wp.vec3],
+    feature_count: wp.array[wp.int32],
+    mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
+    max_dist: wp.float32,
+    reproject: wp.int32,
+    max_deviation: wp.float32,
+    out_positions: wp.array[wp.vec3],
+) -> None:
+    # ``smooth_free_vertices``' last step where there is no smoothing. ``feature_count`` is read
+    # with ``reproject`` only.
+    v = wp.int32(wp.tid())
+    codes = wp.int32(0)
+    if reproject != 0:
+        codes = feature_count[v]
+    out_positions[v] = held_to_surface(
+        vertices[v], codes, mesh_id, tree, max_dist, reproject, max_deviation
+    )
 
 
 @wp.kernel(enable_backward=False)
@@ -4590,20 +4607,18 @@ def smooth_free_vertices(
     vertex_face_offsets: wp.array[wp.int32],
     vertex_faces: wp.array[wp.int32],
     lam: wp.float32,
-    reproject: wp.int32,
     mesh_id: wp.uint64,
+    tree: wp.array[wp.vec4],
     max_dist: wp.float32,
-    clamp_mesh_id: wp.uint64,
+    reproject: wp.int32,
     max_deviation: wp.float32,
     out_positions: wp.array[wp.vec3],
 ) -> None:
     # One tangential relaxation step, vetoed per vertex by the same fold rule the two collapse
-    # candidates run -- one decision rule, one spelling. With ``reproject`` (warp-uniform) the
-    # vertex's new position is then snapped onto the surface ``mesh_id`` by ``reproject_vertices``,
-    # the step ``isotropic_remesh`` runs next at the same vertex, so the two take one launch; ``0``
-    # leaves the relaxed position as it is and reads neither ``mesh_id`` nor ``max_dist``. A
-    # positive ``max_deviation`` then pulls the result into the band about ``clamp_mesh_id``
-    # (``clamp_to_surface_band``, the step after that, over every vertex), in the same launch.
+    # candidates run -- one decision rule, one spelling. With ``reproject`` or a positive
+    # ``max_deviation`` (both warp-uniform) the new position is then held to the surface of
+    # ``mesh_id`` and ``tree`` by ``held_to_surface``, the step ``isotropic_remesh`` runs next at
+    # the same vertex, in the same launch.
     #
     # **It is insurance, and the reason to keep it is that it is free**, not that a fixture needs
     # it: veto against no-veto is within noise and the whole remesh suite passes either way. It
@@ -4633,10 +4648,10 @@ def smooth_free_vertices(
         proposed = proposed + lam * tangential
     if move_flips_normal(vertices, faces, vertex_face_offsets, vertex_faces, v, -1, proposed):
         proposed = vertices[v]
-    if reproject != 0:
-        proposed = reproject_vertices(proposed, feature_count[v], mesh_id, max_dist)
-    if max_deviation > 0.0:
-        proposed = clamp_to_surface_band(proposed, clamp_mesh_id, max_deviation, max_dist)
+    if reproject != 0 or max_deviation > 0.0:
+        proposed = held_to_surface(
+            proposed, feature_count[v], mesh_id, tree, max_dist, reproject, max_deviation
+        )
     out_positions[v] = proposed
 
 

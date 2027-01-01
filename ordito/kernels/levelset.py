@@ -12,19 +12,16 @@ from ordito.constants import (
 from ordito.kernels import array as kernel_array
 from ordito.kernels.algorithms.packed_tree import packed_tree_closest_alone, searched_position
 from ordito.kernels.array import (
-    CURVE_HILBERT,
     OverloadTable,
-    append_slot,
     bit_rank,
+    lattice_bit,
     lattice_position,
     nth_bit_position,
-    point_curve_code,
     ravel_index,
     store_counted_ballot_bit,
     unravel_index,
     walk_item,
 )
-from ordito.kernels.halfedge import halfedge_endpoints, mate_halfedge
 from ordito.kernels.normals import accumulated_row_normal
 from ordito.kernels.proximity import (
     RUN_FACES,
@@ -36,8 +33,8 @@ from ordito.kernels.proximity import (
     nearest_distance_in_runs,
     nearest_offset_listed,
 )
-from ordito.kernels.reduce import GroupSumPass, block_max
-from ordito.kernels.triangles import corner_triple, face_vertices
+from ordito.kernels.reduce import GroupSumPass
+from ordito.kernels.triangles import corner_triple
 
 
 def lattice_edge_margin(spacing: float) -> float:
@@ -58,884 +55,19 @@ def lattice_edge_margin(spacing: float) -> float:
 wp.set_module_options({"enable_backward": False})
 
 # ---------------------------------------------------------------------------------------------
-# Signed-distance level sets on a corner lattice, signed by the generalized winding number.
+# Signed-distance level sets on a corner lattice, whose distances are searched for in a band.
 #
-# ``signed_distance_level_set``'s winding path reproduces, bit for bit, the surface the dense
-# lattice of ``proximity.signed_distance_on_mesh(sign_mode="winding")`` values extracts, without
-# evaluating that field everywhere:
-#
-# * **Distance in a band.** Marching cubes reads a node's value only where an edge from it crosses
-#   ``iso``, and both ends of such an edge lie within one cell diagonal of the level; everywhere
-#   else only the node's side of ``iso`` matters. So the closest-point search is capped at
-#   ``|iso|`` plus a cell diagonal and a miss is stored as that cap, on the node's own side.
-#   Under the cap the search visits a subset of the uncapped search's nodes in the same order, and
-#   its strict ``<`` keeps the first of equal distances, so a hit is the uncapped answer bit for
-#   bit. A field signed by the winding number of an open surface can change sign away from the
-#   surface, so a capped node can still end a crossing edge; ``resolve_crossing_endpoints``
-#   re-queries exactly those uncapped.
-# * **Sign from the lattice.** For a closed 2-chain the winding number is an integer: the signed
-#   count of crossings of a ray. An open mesh M is closed by the cone K over its boundary 1-chain
-#   (from one boundary vertex per boundary component), and w(M) = w(M - K) + w(K): the first term
-#   counts crossings along each lattice column, rasterising every triangle of M and of K onto the
-#   columns, the second sums the solid angles of the few cone triangles. That is the exact winding
-#   number, where Warp's own (``mesh_query_point_sign_winding_number``) is a Barnes-Hut
-#   approximation of it, so the two agree except where the exact value is close to 1/2 or the
-#   lattice's own evaluation is in doubt (a crossing within rounding of a node, a node on a cone
-#   triangle, the two column directions disagreeing, a node within rounding of the surface). Those
-#   nodes are *undecided*: they are summed exactly with Warp's per-triangle solid angle, and a node
-#   still within ``delta`` of 1/2 takes Warp's own sign.
-#
-# Measured (CUDA, every node of lattices at 64-256 cells across the scan meshes and the test
-# fixtures): Warp's approximation stays within 1e-3 of the exact winding number on an open
-# hemisphere and within 0.02 on the scan meshes, which is the margin
-# (``proximity.WINDING_DOUBT``). Without the on-cone test a hemisphere opening along y (its cone
-# edge-on to both column directions) diverges; a flag for triangles whose projection is a sliver was
-# built and never changed a surface over 324 fixture and tilted-box configurations once the two
-# column directions are compared, so it was dropped.
+# ``signed_distance_level_set`` extracts, bit for bit, the surface of the dense lattice of
+# ``proximity.signed_distance_grid`` values without evaluating that field everywhere. Marching
+# cubes reads a node's value only where an edge from it crosses ``iso``, and both ends of such an
+# edge lie within one cell diagonal of the level; everywhere else only the node's side of ``iso``
+# matters. So the closest-point search is capped at ``|iso|`` plus a cell diagonal, and a miss is
+# stored as that cap on the node's own side, which is a bit a node (``_common.lattice_inside``).
+# Under the cap the search visits a subset of the uncapped search's nodes in the same order, and
+# its strict ``<`` keeps the first of equal distances, so a hit is the uncapped answer bit for bit.
+# The sign over an open surface can change away from the surface, so a capped node can still end a
+# crossing edge; ``resolve_crossing_endpoints`` re-queries exactly those uncapped.
 # ---------------------------------------------------------------------------------------------
-
-# A rasterised crossing within this many cells (along its column) of a node leaves that node's
-# integer winding in doubt.
-AMBIGUOUS_CROSSING = wp.float32(1.0e-3)
-# Cone components seen from farther than this many bounding radii are bounded rather than summed.
-CONE_NEAR_RADII = wp.float32(4.0)
-# A nearer component is bounded too while the nearer components' bounds, its own included, stay
-# within this (in component order; every other one is summed). Under ``1/2 - delta`` of margin it
-# leaves a node far from 1/2 decided, and keeps the node more than 1.15 radii from such a cone, so
-# not on it.
-CONE_NEAR_ALLOWANCE = wp.float32(0.15)
-# Components per group when a mesh has many (``levelset._CONE_GROUPS_FROM``): sorted along a
-# Hilbert curve by apex, each run of this many is one group, bounded at once from far enough.
-CONE_GROUP_SIZE = 32
-INV_FOUR_PI = wp.float32(0.07957747154594767)
-
-
-@wp.func
-def halfedge_orientation(faces: wp.array[wp.int32], h: wp.int32) -> wp.int32:
-    # +1 for a halfedge running from its lower vertex index to its higher, -1 the other way, 0 for
-    # a degenerate one: its cone triangle would be degenerate too and contributes nothing.
-    origin, destination = halfedge_endpoints(faces, h)
-    orientation = wp.int32(0)
-    if origin < destination:
-        orientation = 1
-    elif origin > destination:
-        orientation = -1
-    return orientation
-
-
-@wp.kernel
-def boundary_chain_multiplicity(
-    faces: wp.array[wp.int32], mates: wp.array[wp.int32], out_net: wp.array[wp.int32]
-) -> None:
-    # The boundary 1-chain of the faces: per undirected edge, the net number of times its halfedges
-    # run from its lower vertex to its higher, stored at one representative halfedge (the edge's own
-    # halfedge when alone, the lower of a pair, the lowest of a run of three or more, which
-    # ``halfedge.halfedge_mates`` encodes as ``-2 - lowest``). ``out_net`` arrives zeroed.
-    h = wp.int32(wp.tid())
-    mate = mates[h]
-    if mate == -1:
-        out_net[h] = halfedge_orientation(faces, h)
-    elif mate >= 0:
-        if h < mate:
-            out_net[h] = halfedge_orientation(faces, h) + halfedge_orientation(faces, mate)
-    else:
-        wp.atomic_add(out_net, mate_halfedge(mate), halfedge_orientation(faces, h))
-
-
-@wp.kernel
-def boundary_chain_counts(net: wp.array[wp.int32], out_counts: wp.array[wp.int32]) -> None:
-    h = wp.int32(wp.tid())
-    out_counts[h] = wp.abs(net[h])
-
-
-@wp.kernel
-def emit_boundary_chain(
-    faces: wp.array[wp.int32],
-    net: wp.array[wp.int32],
-    offsets: wp.array[wp.int32],
-    out_chain: wp.array2d[wp.int32],
-) -> None:
-    # Each boundary edge as many times as its multiplicity, directed the way its net runs.
-    h = wp.int32(wp.tid())
-    multiplicity = net[h]
-    if multiplicity == 0:
-        return
-    origin, destination = halfedge_endpoints(faces, h)
-    low = wp.min(origin, destination)
-    high = wp.max(origin, destination)
-    start = wp.where(multiplicity > 0, low, high)
-    end = wp.where(multiplicity > 0, high, low)
-    base = offsets[h]
-    for t in range(wp.abs(multiplicity)):
-        out_chain[base + t, 0] = start
-        out_chain[base + t, 1] = end
-
-
-@wp.kernel
-def cone_component_keys(
-    chain: wp.array2d[wp.int32],
-    labels: wp.array[wp.int32],
-    out_keys: wp.array[wp.int32],
-    out_order: wp.array[wp.int32],
-) -> None:
-    # A chain edge's boundary component, named by its smallest vertex: the cone's apex. Written
-    # with the identity payload into the leading halves of the radix sort's double-width buffers.
-    e = wp.int32(wp.tid())
-    out_keys[e] = labels[chain[e, 0]]
-    out_order[e] = e
-
-
-@wp.kernel
-def cone_bounds(
-    vertices: wp.array[wp.vec3],
-    chain: wp.array2d[wp.int32],
-    order: wp.array[wp.int32],
-    sorted_keys: wp.array[wp.int32],
-    starts: wp.array[wp.int32],
-    out_radius: wp.array[wp.float32],
-) -> None:
-    # A ball around each component's apex holding its whole cone (the convex hull of the apex and
-    # the component's boundary vertices), for the far-field bound in ``cone_winding``. Inflated by
-    # a rounding margin so the bound stays one. A block a component, its lanes striding the
-    # component's edges (one lane on the CPU); a maximum is the same in any order. Components
-    # are few, and a thread walking each long rim alone cost 0.04x of the call on ``rim_short``.
-    c, lane = wp.tid()
-    apex = vertices[sorted_keys[starts[c]]]
-    radius = wp.float32(0.0)
-    for t in range(starts[c] + lane, starts[c + 1], wp.block_dim()):
-        e = order[t]
-        radius = wp.max(radius, wp.length(vertices[chain[e, 0]] - apex))
-        radius = wp.max(radius, wp.length(vertices[chain[e, 1]] - apex))
-    radius = block_max(radius)
-    if lane == 0:
-        out_radius[c] = radius * 1.001 + 1.0e-30
-
-
-@wp.kernel
-def cone_group_keys(
-    vertices: wp.array[wp.vec3],
-    sorted_keys: wp.array[wp.int32],
-    starts: wp.array[wp.int32],
-    lower: wp.vec3,
-    inv_extent: wp.vec3,
-    out_keys: wp.array[wp.int32],
-    out_order: wp.array[wp.int32],
-) -> None:
-    # Each component's apex on a Hilbert curve over the lattice, with the identity payload, into the
-    # leading halves of the radix sort's double-width buffers: consecutive components in the sorted
-    # order are near each other, so a run of them is a compact group.
-    c = wp.int32(wp.tid())
-    out_keys[c] = point_curve_code(
-        vertices[sorted_keys[starts[c]]], lower, inv_extent, CURVE_HILBERT
-    )
-    out_order[c] = c
-
-
-@wp.kernel
-def cone_group_spheres(
-    vertices: wp.array[wp.vec3],
-    sorted_keys: wp.array[wp.int32],
-    starts: wp.array[wp.int32],
-    radius: wp.array[wp.float32],
-    members: wp.array[wp.int32],
-    out_spheres: wp.array[wp.vec4],
-    out_terms: wp.array[wp.vec2],
-) -> None:
-    # Group ``g``'s members ``members[g * CONE_GROUP_SIZE:]``: a sphere holding every member's
-    # apex (centre, radius) and the members' summed squared and largest cone radii, the terms of
-    # ``cone_group_bound``. Inflated by a rounding margin so the bound stays one.
-    g = wp.int32(wp.tid())
-    first = g * CONE_GROUP_SIZE
-    last = wp.min(first + CONE_GROUP_SIZE, members.shape[0])
-    low = vertices[sorted_keys[starts[members[first]]]]
-    high = low
-    for t in range(first + 1, last):
-        apex = vertices[sorted_keys[starts[members[t]]]]
-        low = wp.min(low, apex)
-        high = wp.max(high, apex)
-    centre = 0.5 * (low + high)
-    reach = wp.float32(0.0)
-    squares = wp.float32(0.0)
-    largest = wp.float32(0.0)
-    for t in range(first, last):
-        component = members[t]
-        reach = wp.max(reach, wp.length(vertices[sorted_keys[starts[component]]] - centre))
-        squares = squares + radius[component] * radius[component]
-        largest = wp.max(largest, radius[component])
-    out_spheres[g] = wp.vec4(centre[0], centre[1], centre[2], reach * 1.001 + 1.0e-30)
-    out_terms[g] = wp.vec2(squares * 1.001, largest)
-
-
-@wp.func
-def lattice_coordinates(p: wp.vec3, lower: wp.vec3, inv_step: wp.vec3, axis: wp.int32) -> wp.vec3:
-    # A world point in lattice index units, permuted so the column direction is the last
-    # component: axis 0 runs columns along z, axis 1 along x.
-    q = wp.cw_mul(p - lower, inv_step)
-    return wp.where(axis == 0, q, wp.vec3(q[1], q[2], q[0]))
-
-
-@wp.func
-def lattice_node(u: wp.int32, v: wp.int32, w: wp.int32, axis: wp.int32) -> wp.vec3i:
-    # The natural ``(i, j, k)`` of the node at column ``(u, v)``, height ``w``.
-    return wp.where(axis == 0, wp.vec3i(u, v, w), wp.vec3i(w, u, v))
-
-
-@wp.func
-def precedes(a: wp.vec3, b: wp.vec3, ia: wp.int32, ib: wp.int32) -> wp.bool:
-    # A canonical endpoint order by position, the index only breaking an exact tie, so the two faces
-    # sharing an edge -- and coincident duplicate vertices -- evaluate it identically.
-    result = ia < ib
-    if a[2] != b[2]:
-        result = a[2] < b[2]
-    if a[1] != b[1]:
-        result = a[1] < b[1]
-    if a[0] != b[0]:
-        result = a[0] < b[0]
-    return result
-
-
-@wp.func
-def edge_function(low: wp.vec2, high: wp.vec2, x: wp.float32, y: wp.float32) -> wp.float32:
-    # Side of the column ``(x, y)`` relative to the canonical edge ``low -> high``. A column exactly
-    # on the edge is pushed along one fixed generic direction (simulation of simplicity), so every
-    # face sharing the edge decides it the same way and a column through an edge or a vertex
-    # crosses the closed chain exactly once per sheet.
-    dx = high[0] - low[0]
-    dy = high[1] - low[1]
-    side = dx * (y - low[1]) - dy * (x - low[0])
-    if side == 0.0:
-        side = dx * 0.7548776662466927 - dy * 0.5698402909980532
-        if side == 0.0:
-            side = wp.where(dx > 0.0 or (dx == 0.0 and dy > 0.0), 1.0, -1.0)
-    return side
-
-
-@wp.func
-def directed_edge_function(
-    ia: wp.int32,
-    ib: wp.int32,
-    pa: wp.vec3,
-    pb: wp.vec3,
-    a: wp.vec3,
-    b: wp.vec3,
-    x: wp.float32,
-    y: wp.float32,
-) -> wp.float32:
-    a2 = wp.vec2(a[0], a[1])
-    b2 = wp.vec2(b[0], b[1])
-    return wp.where(
-        precedes(pa, pb, ia, ib), edge_function(a2, b2, x, y), -edge_function(b2, a2, x, y)
-    )
-
-
-@wp.func
-def lattice_clamp(x: wp.float32, n: wp.int32) -> wp.float32:
-    # A lattice coordinate along an axis of ``n`` nodes, clamped to ``[-1, n]``: every rounding of
-    # it then fits ``int32``, and lands outside ``[0, n - 1]`` exactly when the unclamped one does.
-    return wp.clamp(x, -1.0, wp.float32(n))
-
-
-@wp.func
-def rasterize_crossings(
-    ia: wp.int32,
-    ib: wp.int32,
-    ic: wp.int32,
-    pa: wp.vec3,
-    pb: wp.vec3,
-    pc: wp.vec3,
-    weight: wp.int32,
-    lower: wp.vec3,
-    inv_step: wp.vec3,
-    axis: wp.int32,
-    crossings: wp.array4d[wp.int32],
-    ambiguous: wp.array3d[wp.int32],
-) -> None:
-    # Every column through the triangle's projection gets its signed crossing at the highest node
-    # below it, so a suffix sum along the column (``column_suffix_sums``) is, at each node, the
-    # signed count of crossings above it. The sign is the projected orientation, so a closed,
-    # outward-wound surface counts 1 inside and 0 outside. ``crossings[axis]`` holds the counts of
-    # the columns along ``axis``.
-    n_u = wp.where(axis == 0, crossings.shape[1], crossings.shape[2])
-    n_v = wp.where(axis == 0, crossings.shape[2], crossings.shape[3])
-    n_w = wp.where(axis == 0, crossings.shape[3], crossings.shape[1])
-    a = lattice_coordinates(pa, lower, inv_step, axis)
-    b = lattice_coordinates(pb, lower, inv_step, axis)
-    c = lattice_coordinates(pc, lower, inv_step, axis)
-    # Every float -> int conversion below reads a coordinate first clamped to one cell past the
-    # lattice, so a vertex far outside it cannot overflow ``int32`` (undefined behaviour, on x86
-    # ``INT_MIN``, which ``- 1`` wraps into a positive index); inside the range the clamp is exact.
-    u0 = wp.max(wp.int32(wp.ceil(lattice_clamp(wp.min(a[0], wp.min(b[0], c[0])), n_u))), 0)
-    u1 = wp.min(wp.int32(wp.floor(lattice_clamp(wp.max(a[0], wp.max(b[0], c[0])), n_u))), n_u - 1)
-    v0 = wp.max(wp.int32(wp.ceil(lattice_clamp(wp.min(a[1], wp.min(b[1], c[1])), n_v))), 0)
-    v1 = wp.min(wp.int32(wp.floor(lattice_clamp(wp.max(a[1], wp.max(b[1], c[1])), n_v))), n_v - 1)
-    if u0 > u1 or v0 > v1:
-        return
-    area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-    if area == 0.0:
-        return
-    orientation = wp.where(area > 0.0, 1, -1)
-    w_low = wp.min(a[2], wp.min(b[2], c[2]))
-    w_high = wp.max(a[2], wp.max(b[2], c[2]))
-    for u in range(u0, u1 + 1):
-        for v in range(v0, v1 + 1):
-            x = wp.float32(u)
-            y = wp.float32(v)
-            side_ab = directed_edge_function(ia, ib, pa, pb, a, b, x, y)
-            side_bc = directed_edge_function(ib, ic, pb, pc, b, c, x, y)
-            side_ca = directed_edge_function(ic, ia, pc, pa, c, a, x, y)
-            inside = wp.where(
-                orientation > 0,
-                side_ab > 0.0 and side_bc > 0.0 and side_ca > 0.0,
-                side_ab < 0.0 and side_bc < 0.0 and side_ca < 0.0,
-            )
-            if inside:
-                # Clamped to the triangle's own height range: a projection that is a sliver
-                # interpolates badly, and the column it then miscounts disagrees with the other
-                # direction's count, which leaves its nodes undecided.
-                total = side_ab + side_bc + side_ca
-                height = lattice_clamp(
-                    wp.clamp(
-                        (side_bc * a[2] + side_ca * b[2] + side_ab * c[2]) / total, w_low, w_high
-                    ),
-                    n_w,
-                )
-                nearest = wp.int32(wp.round(height))
-                if (
-                    wp.abs(height - wp.float32(nearest)) < AMBIGUOUS_CROSSING
-                    and nearest >= 0
-                    and nearest < n_w
-                ):
-                    node = lattice_node(u, v, nearest, axis)
-                    ambiguous[node[0], node[1], node[2]] = 1
-                below = wp.min(wp.int32(wp.ceil(height)), n_w) - 1
-                if below >= 0:
-                    node = lattice_node(u, v, below, axis)
-                    wp.atomic_add(crossings, axis, node[0], node[1], node[2], orientation * weight)
-
-
-@wp.kernel
-def rasterize_face_crossings(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    lower: wp.vec3,
-    inv_step: wp.vec3,
-    out_crossings: wp.array4d[wp.int32],
-    out_ambiguous: wp.array3d[wp.int32],
-) -> None:
-    # Thread ``(axis, f)``: face ``f`` into the columns along ``axis``, both directions at once.
-    axis, f = wp.tid()
-    ia, ib, ic = corner_triple(faces, f)
-    rasterize_crossings(
-        ia,
-        ib,
-        ic,
-        vertices[ia],
-        vertices[ib],
-        vertices[ic],
-        1,
-        lower,
-        inv_step,
-        axis,
-        out_crossings,
-        out_ambiguous,
-    )
-
-
-@wp.kernel
-def rasterize_cone_crossings(
-    vertices: wp.array[wp.vec3],
-    chain: wp.array2d[wp.int32],
-    labels: wp.array[wp.int32],
-    lower: wp.vec3,
-    inv_step: wp.vec3,
-    out_crossings: wp.array4d[wp.int32],
-    out_ambiguous: wp.array3d[wp.int32],
-) -> None:
-    # The cone K, subtracted: triangle ``(apex, a, b)`` for each boundary edge ``a -> b``, the apex
-    # being the component's smallest vertex (a real vertex, so its index orders it canonically).
-    # Thread ``(axis, e)``, both column directions in one launch.
-    axis, e = wp.tid()
-    a = chain[e, 0]
-    b = chain[e, 1]
-    apex = labels[a]
-    rasterize_crossings(
-        apex,
-        a,
-        b,
-        vertices[apex],
-        vertices[a],
-        vertices[b],
-        -1,
-        lower,
-        inv_step,
-        axis,
-        out_crossings,
-        out_ambiguous,
-    )
-
-
-@wp.kernel
-def column_suffix_sums(crossings: wp.array4d[wp.int32]) -> None:
-    # In place: each node's signed count of the crossings above it along its column. Thread
-    # ``(axis, u, v)`` over both directions' columns at once, launched over the larger of the two
-    # column grids in each dimension.
-    axis, u, v = wp.tid()
-    n_u = wp.where(axis == 0, crossings.shape[1], crossings.shape[2])
-    n_v = wp.where(axis == 0, crossings.shape[2], crossings.shape[3])
-    if u >= n_u or v >= n_v:
-        return
-    n_w = wp.where(axis == 0, crossings.shape[3], crossings.shape[1])
-    total = wp.int32(0)
-    for t in range(n_w):
-        w = n_w - 1 - t
-        node = lattice_node(u, v, w, axis)
-        total = total + crossings[axis, node[0], node[1], node[2]]
-        crossings[axis, node[0], node[1], node[2]] = total
-
-
-@wp.func
-def warp_solid_angle(a: wp.vec3, b: wp.vec3, c: wp.vec3, p: wp.vec3) -> wp.float32:
-    # Warp's ``robust_solid_angle`` (``native/solid_angle.h``), operation for operation, so that a
-    # query lying in a face's plane gets the zero Warp's own winding evaluation gives it -- which is
-    # what decides the sign of a node within rounding of the surface. Not
-    # ``kernels/proximity.solid_angle``: that is the closed-form Van Oosterom-Strackee formula,
-    # equal to rounding but not at that tie.
-    qa = a - p
-    qb = b - p
-    qc = c - p
-    length_a = wp.length(qa)
-    length_b = wp.length(qb)
-    length_c = wp.length(qc)
-    angle = wp.float32(0.0)
-    if length_a != 0.0 and length_b != 0.0 and length_c != 0.0:
-        qa = qa / length_a
-        qb = qb / length_b
-        qc = qc / length_c
-        numerator = wp.dot(qa, wp.cross(qb - qa, qc - qa))
-        if numerator != 0.0:
-            denominator = 1.0 + wp.dot(qa, qb) + wp.dot(qa, qc) + wp.dot(qb, qc)
-            angle = 2.0 * wp.atan2(numerator, denominator)
-    return angle
-
-
-@wp.func
-def ball_winding_bound(distance: wp.float32, radius: wp.float32) -> wp.float32:
-    # The largest |winding number| any surface inside a ball can have, seen from ``distance`` away
-    # from its centre: the ball's solid angle over 4 pi.
-    ratio = wp.min(radius / distance, 1.0)
-    return 0.5 * (1.0 - wp.sqrt(1.0 - ratio * ratio))
-
-
-@wp.func
-def near_cone_bound_taken(reach: wp.float32, radius: wp.float32, spent: wp.float32) -> wp.float32:
-    # The bound a cone component nearer than ``CONE_NEAR_RADII`` radii is left at instead of being
-    # summed, after ``spent`` of such bounds: its own while the near bounds stay within
-    # ``CONE_NEAR_ALLOWANCE``, ``-1`` to sum it. The one rule ``lattice_winding_numbers``' first
-    # loop applies and its fallback replays, so the fallback sums exactly the components left.
-    bound = ball_winding_bound(reach, radius)
-    return wp.where(spent + bound <= CONE_NEAR_ALLOWANCE, bound, -1.0)
-
-
-@wp.func
-def cone_group_span(n_components: wp.int32, g: wp.int32) -> wp.vec2i:
-    # The slots ``[first, last)`` of group ``g``'s components in ``members``.
-    return wp.vec2i(g * CONE_GROUP_SIZE, wp.min((g + 1) * CONE_GROUP_SIZE, n_components))
-
-
-@wp.func
-def cone_group_bound(
-    p: wp.vec3, spheres: wp.array[wp.vec4], terms: wp.array[wp.vec2], g: wp.int32
-) -> wp.float32:
-    # A bound on group ``g``'s members' winding numbers at once, or ``-1`` to take them one by
-    # one. Taken only where the gap to the sphere holding their apexes exceeds ``CONE_NEAR_RADII``
-    # of their largest radius, so every member is one the walk would bound as far
-    # (``ball_winding_bound``), and their sum is at most ``0.5 * sum(r**2) / gap**2``, since
-    # ``1 - sqrt(1 - x) <= x``. The one rule every loop of the grouped
-    # ``lattice_winding_numbers`` applies.
-    bound = wp.float32(-1.0)
-    sphere = spheres[g]
-    gap = wp.length(p - wp.vec3(sphere[0], sphere[1], sphere[2])) - sphere[3]
-    group = terms[g]
-    if gap > CONE_NEAR_RADII * group[1]:
-        bound = 0.5 * group[0] / (gap * gap)
-    return bound
-
-
-@wp.func
-def cone_component_winding(
-    vertices: wp.array[wp.vec3],
-    chain: wp.array2d[wp.int32],
-    order: wp.array[wp.int32],
-    apex: wp.vec3,
-    first: wp.int32,
-    last: wp.int32,
-    p: wp.vec3,
-) -> wp.vec2:
-    # One component's cone: (its winding number at ``p``, 1 if ``p`` lies on it).
-    angle = wp.float32(0.0)
-    on_cone = wp.float32(0.0)
-    for t in range(first, last):
-        e = order[t]
-        a = vertices[chain[e, 0]]
-        b = vertices[chain[e, 1]]
-        angle = angle + warp_solid_angle(apex, a, b, p)
-        # ``p`` within rounding of the cone triangle itself, where its solid angle jumps by 4 pi
-        # and the rasterised crossing (absent altogether when the triangle is edge-on to the
-        # columns) cannot be trusted to agree with it.
-        qa = apex - p
-        qb = a - p
-        qc = b - p
-        length_a = wp.length(qa)
-        length_b = wp.length(qb)
-        length_c = wp.length(qc)
-        numerator = wp.dot(qa, wp.cross(qb, qc))
-        denominator = (
-            length_a * length_b * length_c
-            + wp.dot(qa, qb) * length_c
-            + wp.dot(qb, qc) * length_a
-            + wp.dot(qc, qa) * length_b
-        )
-        if wp.abs(numerator) <= 1.0e-4 * length_a * length_b * length_c and denominator <= 0.0:
-            on_cone = 1.0
-    return wp.vec2(angle * INV_FOUR_PI, on_cone)
-
-
-@wp.func
-def cone_walk_step(
-    vertices: wp.array[wp.vec3],
-    chain: wp.array2d[wp.int32],
-    order: wp.array[wp.int32],
-    sorted_keys: wp.array[wp.int32],
-    starts: wp.array[wp.int32],
-    radius: wp.array[wp.float32],
-    component: wp.int32,
-    p: wp.vec3,
-    walk: wp.vec4,
-) -> wp.vec4:
-    # One component of ``lattice_winding_numbers``' walk, on its state ``(near winding, far
-    # bound, near bounds spent, on a cone)``: bounded if farther than ``CONE_NEAR_RADII`` of its
-    # radius or while ``near_cone_bound_taken`` allows, else summed.
-    apex = vertices[sorted_keys[starts[component]]]
-    reach = wp.length(p - apex)
-    result = walk
-    if reach > CONE_NEAR_RADII * radius[component]:
-        result[1] = walk[1] + ball_winding_bound(reach, radius[component])
-    else:
-        bound = near_cone_bound_taken(reach, radius[component], walk[2])
-        if bound >= 0.0:
-            result[2] = walk[2] + bound
-        else:
-            term = cone_component_winding(
-                vertices, chain, order, apex, starts[component], starts[component + 1], p
-            )
-            result[0] = walk[0] + term[0]
-            result[3] = wp.max(walk[3], term[1])
-    return result
-
-
-@wp.func
-def cone_replay_step(
-    vertices: wp.array[wp.vec3],
-    chain: wp.array2d[wp.int32],
-    order: wp.array[wp.int32],
-    sorted_keys: wp.array[wp.int32],
-    starts: wp.array[wp.int32],
-    radius: wp.array[wp.float32],
-    component: wp.int32,
-    p: wp.vec3,
-    replay: wp.vec3,
-) -> wp.vec3:
-    # The first fallback stage on ``(near bounds spent, winding, on a cone)``: a near component
-    # ``cone_walk_step`` bounded, found again by replaying its allowance, is summed.
-    apex = vertices[sorted_keys[starts[component]]]
-    reach = wp.length(p - apex)
-    result = replay
-    if reach <= CONE_NEAR_RADII * radius[component]:
-        bound = near_cone_bound_taken(reach, radius[component], replay[0])
-        if bound >= 0.0:
-            term = cone_component_winding(
-                vertices, chain, order, apex, starts[component], starts[component + 1], p
-            )
-            result = wp.vec3(replay[0] + bound, replay[1] + term[0], wp.max(replay[2], term[1]))
-    return result
-
-
-@wp.func
-def cone_far_step(
-    vertices: wp.array[wp.vec3],
-    chain: wp.array2d[wp.int32],
-    order: wp.array[wp.int32],
-    sorted_keys: wp.array[wp.int32],
-    starts: wp.array[wp.int32],
-    radius: wp.array[wp.float32],
-    component: wp.int32,
-    whole: wp.bool,
-    p: wp.vec3,
-    far: wp.vec2,
-) -> wp.vec2:
-    # The second fallback stage on ``(winding, on a cone)``: a component bounded as far -- by its
-    # own reach, or in a group bounded ``whole`` -- is summed.
-    apex = vertices[sorted_keys[starts[component]]]
-    result = far
-    if whole or wp.length(p - apex) > CONE_NEAR_RADII * radius[component]:
-        term = cone_component_winding(
-            vertices, chain, order, apex, starts[component], starts[component + 1], p
-        )
-        result = wp.vec2(far[0] + term[0], wp.max(far[1], term[1]))
-    return result
-
-
-def _lattice_winding_numbers_kernel(grouped: bool) -> wp.Kernel:
-    """``lattice_winding_numbers`` walking its cone components flat or by group."""
-
-    def lattice_winding_numbers(
-        lower: wp.vec3,
-        step: wp.vec3,
-        crossings_z: wp.array3d[wp.int32],
-        crossings_x: wp.array3d[wp.int32],
-        ambiguous: wp.array3d[wp.int32],
-        distance: wp.array3d[wp.float32],
-        vertices: wp.array[wp.vec3],
-        chain: wp.array2d[wp.int32],
-        order: wp.array[wp.int32],
-        sorted_keys: wp.array[wp.int32],
-        starts: wp.array[wp.int32],
-        radius: wp.array[wp.float32],
-        members: wp.array[wp.int32],
-        group_spheres: wp.array[wp.vec4],
-        group_terms: wp.array[wp.vec2],
-        delta: wp.float32,
-        sign_irrelevant_below: wp.float32,
-        surface_tie: wp.float32,
-        out_winding: wp.array3d[wp.float32],
-        out_slots: wp.array3d[wp.int32],
-        out_undecided: wp.array[wp.vec3],
-        out_count: wp.array[wp.int32],
-    ) -> None:
-        # The node's winding number: the column count plus the cones' solid angle, a cone farther
-        # than ``CONE_NEAR_RADII`` of its radius, and a nearer one while ``near_cone_bound_taken``
-        # allows, bounded instead of summed unless the bounds leave the sign (with its ``delta``
-        # margin) open. Then the near ones left are summed first, and the far ones only where their
-        # bound alone still leaves it open, so a node walks the far components twice only where it
-        # did when every near one was summed. Measured on CUDA (2026-11-09) against summing every
-        # component within four radii: 0.36x this kernel on ``bunny`` at 1/256 (five large holes),
-        # 0.84-0.92x on ``dragon`` (407 small ones). Declined there: one allowance shared with the
-        # far bounds (``dragon`` 1.45x, more fallbacks), totalling the far bounds first (1.6x, a
-        # third walk), the near ones' indices kept in registers for the fallback (1.12x), and a
-        # two-radius cut with no allowance (1.7-2.5x on a busy device; the far bounds then summing
-        # past the margin). A node whose sign matters -- it may end a crossing edge or sit on the
-        # other side of ``iso`` under either sign (``distance >= sign_irrelevant_below``) -- and
-        # whose lattice value is in doubt gets a slot in ``out_undecided`` (``slot + 1`` in
-        # ``out_slots``; ``out_count[0]`` counts them all, past the buffer too). ``out_count[1]``
-        # counts those whose winding number is near 1/2 on the lattice: the lattice value is exact
-        # unless it is in doubt, so summing such a node over every face leaves it near 1/2 again,
-        # and it ends up taking Warp's sign. One of them settles that Warp's solid-angle BVH is
-        # built.
-        #
-        # ``grouped`` (``levelset._CONE_GROUPS_FROM`` components on) walks them in Hilbert-ordered
-        # groups of ``CONE_GROUP_SIZE``, a group bounded at once where ``cone_group_bound`` allows:
-        # ``dragon``'s 407 holes 0.38x this kernel at 1/256, 0.44-0.51x at 1/64-1/128 (the call
-        # 0.83x / 0.96-0.98x). A grouped node whose sign the group bounds leave open first refines
-        # them into its members' own, before any fallback sums cones: without that, the looser
-        # bounds sent 121-3 133 nodes into the far fallback (each summing every far cone) and cost
-        # ``dragon`` 1.36-4.3x. The flat kernel holds no group code: the grouped branch in the same
-        # kernel cost ``bunny``'s flat walk 1.08-1.10x; split, it is within 1.01x.
-        i, j, k = wp.tid()
-        p = lattice_position(lower, step, i, j, k)
-        base = wp.float32(crossings_z[i, j, k])
-        d = distance[i, j, k]
-        if d < sign_irrelevant_below:
-            # Within ``|iso|`` less a cell diagonal of the surface, either sign leaves the node on
-            # the same side of ``iso``, and so does every axis neighbour (its distance is at most
-            # one edge more): no edge marching cubes interpolates ends here, so the column count
-            # stands in for the winding number and the cones are not summed.
-            out_winding[i, j, k] = base
-            out_slots[i, j, k] = 0
-            return
-        # ``(near, far bound, near bounds spent, on a cone)``, ``cone_walk_step``'s state.
-        walk = wp.vec4(0.0, 0.0, 0.0, 0.0)
-        whole_bound = wp.float32(0.0)
-        n_components = starts.shape[0] - 1
-        n_groups = (n_components + CONE_GROUP_SIZE - 1) // CONE_GROUP_SIZE
-        if wp.static(grouped):
-            for g in range(n_groups):
-                group_bound = cone_group_bound(p, group_spheres, group_terms, g)
-                if group_bound >= 0.0:
-                    whole_bound = whole_bound + group_bound
-                else:
-                    span = cone_group_span(n_components, g)
-                    for t in range(span[0], span[1]):
-                        walk = cone_walk_step(
-                            vertices, chain, order, sorted_keys, starts, radius, members[t], p, walk
-                        )
-        else:
-            for component in range(n_components):
-                walk = cone_walk_step(
-                    vertices, chain, order, sorted_keys, starts, radius, component, p, walk
-                )
-        winding = base + walk[0]
-        far_bound = walk[1]
-        near_spent = walk[2]
-        on_cone = walk[3]
-        if wp.static(grouped):
-            if (
-                whole_bound > 0.0
-                and wp.abs(winding - 0.5) <= far_bound + whole_bound + near_spent + delta
-            ):
-                # A group's bound is looser than its members' own: before any fallback walks cones,
-                # the groups bounded whole give way to their members' bounds, the walk's far bounds.
-                whole_bound = wp.float32(0.0)
-                for g in range(n_groups):
-                    if cone_group_bound(p, group_spheres, group_terms, g) >= 0.0:
-                        span = cone_group_span(n_components, g)
-                        for t in range(span[0], span[1]):
-                            component = members[t]
-                            reach = wp.length(p - vertices[sorted_keys[starts[component]]])
-                            whole_bound = whole_bound + ball_winding_bound(reach, radius[component])
-            far_bound = far_bound + whole_bound
-        if near_spent > 0.0 and wp.abs(winding - 0.5) <= far_bound + near_spent + delta:
-            # First the near components left bounded (no member of a group bounded whole is near);
-            # then, only where the farther ones' bound alone leaves the sign open, those too.
-            replay = wp.vec3(0.0, winding, on_cone)
-            if wp.static(grouped):
-                for g in range(n_groups):
-                    if cone_group_bound(p, group_spheres, group_terms, g) < 0.0:
-                        span = cone_group_span(n_components, g)
-                        for t in range(span[0], span[1]):
-                            replay = cone_replay_step(
-                                vertices, chain, order, sorted_keys, starts, radius, members[t], p,
-                                replay,
-                            )  # fmt: skip
-            else:
-                for component in range(n_components):
-                    replay = cone_replay_step(
-                        vertices, chain, order, sorted_keys, starts, radius, component, p, replay
-                    )
-            winding = replay[1]
-            on_cone = replay[2]
-        if wp.abs(winding - 0.5) <= far_bound + delta:
-            far = wp.vec2(winding, on_cone)
-            if wp.static(grouped):
-                for g in range(n_groups):
-                    whole = cone_group_bound(p, group_spheres, group_terms, g) >= 0.0
-                    span = cone_group_span(n_components, g)
-                    for t in range(span[0], span[1]):
-                        component = members[t]
-                        far = cone_far_step(
-                            vertices, chain, order, sorted_keys, starts, radius, component, whole,
-                            p, far,
-                        )  # fmt: skip
-            else:
-                for component in range(n_components):
-                    far = cone_far_step(
-                        vertices,
-                        chain,
-                        order,
-                        sorted_keys,
-                        starts,
-                        radius,
-                        component,
-                        False,
-                        p,
-                        far,
-                    )
-            winding = far[0]
-            on_cone = far[1]
-        out_winding[i, j, k] = winding
-        near_half = wp.abs(winding - 0.5) < delta
-        doubtful = (
-            near_half
-            or ambiguous[i, j, k] != 0
-            or on_cone != 0.0
-            or crossings_z[i, j, k] != crossings_x[i, j, k]
-            or d <= surface_tie
-        )
-        slot = wp.int32(0)
-        if doubtful and d > TOLERANCE_MERGE_CONSTANT:
-            slot = append_slot(out_count, 0) + 1
-            if slot <= out_undecided.shape[0]:
-                out_undecided[slot - 1] = p
-            if near_half:
-                append_slot(out_count, 1)
-        out_slots[i, j, k] = slot
-
-    return wp.kernel(
-        lattice_winding_numbers, name=f"lattice_winding_numbers_{'grouped' if grouped else 'flat'}"
-    )
-
-
-# The winding lattice's kernel, keyed by whether its components are grouped.
-LATTICE_WINDING_NUMBERS = {
-    grouped: _lattice_winding_numbers_kernel(grouped) for grouped in (False, True)
-}
-
-
-@wp.kernel
-def exact_winding_slices(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    points: wp.array[wp.vec3],
-    n_slices: wp.int32,
-    out_winding: wp.array[wp.float32],
-) -> None:
-    # The exact winding number of the undecided points, every face summed with Warp's own solid
-    # angle; one thread per (point, face slice), committed into the zeroed ``out_winding``.
-    q, s = wp.tid()
-    p = points[q]
-    n_faces = faces.shape[0] // 3
-    angle = wp.float32(0.0)
-    for f in range(s, n_faces, n_slices):
-        v0, v1, v2 = face_vertices(vertices, faces, f)
-        angle = angle + warp_solid_angle(v0, v1, v2, p)
-    wp.atomic_add(out_winding, q, angle * INV_FOUR_PI)
-
-
-@wp.kernel
-def take_exact_winding(
-    exact: wp.array[wp.float32],
-    delta: wp.float32,
-    winding: wp.array3d[wp.float32],
-    slots: wp.array3d[wp.int32],
-    out_count: wp.array[wp.int32],
-) -> None:
-    # In place: an undecided node takes its exact winding number and is settled, unless that too is
-    # within ``delta`` of 1/2, where only Warp's own approximation reproduces Warp's sign; those
-    # keep their slot and are counted. Launched only when no node was near 1/2 on the lattice
-    # (``lattice_winding_numbers``' second count), so ``out_count`` arrives zero. This and
-    # ``warp_winding_sign`` sweep every node for at most
-    # ``_EXACT_WINDING_CAPACITY`` slots; together 0.73 ms of 22.5 ms device time at 256**3 and
-    # 1.2 of 64 ms at 384**3 (``bunny``, 2026-11-02), so a node list (and an overflow path beside
-    # it) is declined.
-    i, j, k = wp.tid()
-    slot = slots[i, j, k]
-    if slot == 0:
-        return
-    value = exact[slot - 1]
-    if wp.abs(value - 0.5) < delta:
-        append_slot(out_count, 0)
-    else:
-        winding[i, j, k] = value
-        slots[i, j, k] = 0
-
-
-@wp.kernel
-def warp_winding_sign(
-    mesh: wp.uint64,
-    lower: wp.vec3,
-    step: wp.vec3,
-    slots: wp.array3d[wp.int32],
-    winding: wp.array3d[wp.float32],
-) -> None:
-    # In place: Warp's own sign at the nodes still in doubt, from the very query
-    # ``proximity.signed_distance_on_mesh(sign_mode="winding")`` makes (accuracy 2, threshold 1/2,
-    # unbounded), written as winding 1 inside and 0 outside.
-    i, j, k = wp.tid()
-    if slots[i, j, k] == 0:
-        return
-    query = wp.mesh_query_point_sign_winding_number(
-        mesh, lattice_position(lower, step, i, j, k), FLOAT32_INF_CONSTANT, 2.0, 0.5
-    )
-    winding[i, j, k] = wp.where(query.sign < 0.0, 1.0, 0.0)
 
 
 @wp.kernel
@@ -951,7 +83,7 @@ def capped_distance(
     # Unsigned distance to the closest point, or ``cap`` when none is closer: under the cap the
     # search returns the uncapped search's face and coordinates bit for bit.
     #
-    # Every lattice kernel of the winding band forms its node's position from ``(lower, step)``
+    # Every lattice kernel of the band forms its node's position from ``(lower, step)``
     # (``array.lattice_position``, the arithmetic ``voxels.grid_points`` stores) rather than
     # reading a stored ``(nx, ny, nz)`` position grid, which would be twelve bytes a node. The
     # nodes come by bricks (``array.lattice_brick_node``), as each searches the tree.
@@ -965,16 +97,19 @@ def capped_distance(
 
 
 @wp.func
-def signed_value(d: wp.float32, winding: wp.float32) -> wp.float32:
+def signed_value(
+    distance: wp.float32, inside: wp.array3d[wp.uint32], i: wp.int32, j: wp.int32, k: wp.int32
+) -> wp.float32:
     # ``proximity.signed_distance_to``'s tail: positive within the merge tolerance of the
-    # surface, else negative inside (winding above 1/2).
-    return wp.where(d <= TOLERANCE_MERGE_CONSTANT, d, wp.where(winding > 0.5, -d, d))
+    # surface, else negative inside.
+    negative = distance > TOLERANCE_MERGE_CONSTANT and lattice_bit(inside, wp.vec3i(i, j, k))
+    return wp.where(negative, -distance, distance)
 
 
 @wp.func
 def crosses(
     distance: wp.array3d[wp.float32],
-    winding: wp.array3d[wp.float32],
+    inside: wp.array3d[wp.uint32],
     i: wp.int32,
     j: wp.int32,
     k: wp.int32,
@@ -982,13 +117,13 @@ def crosses(
     iso: wp.float32,
 ) -> wp.bool:
     # Whether node ``(i, j, k)``'s signed value lies on the other side of ``iso`` from ``above``.
-    return (signed_value(distance[i, j, k], winding[i, j, k]) >= iso) != above
+    return (signed_value(distance[i, j, k], inside, i, j, k) >= iso) != above
 
 
 @wp.func
 def ends_crossing_past_cap(
     distance: wp.array3d[wp.float32],
-    winding: wp.array3d[wp.float32],
+    inside: wp.array3d[wp.uint32],
     i: wp.int32,
     j: wp.int32,
     k: wp.int32,
@@ -996,22 +131,22 @@ def ends_crossing_past_cap(
     iso: wp.float32,
 ) -> wp.bool:
     """Whether capped node ``(i, j, k)`` has an axis neighbour on the other side of ``iso``."""
-    value = signed_value(distance[i, j, k], winding[i, j, k])
+    value = signed_value(distance[i, j, k], inside, i, j, k)
     crossing = False
     if wp.abs(value) >= cap:
         above = value >= iso
         if i > 0:
-            crossing = crossing or crosses(distance, winding, i - 1, j, k, above, iso)
+            crossing = crossing or crosses(distance, inside, i - 1, j, k, above, iso)
         if i + 1 < distance.shape[0]:
-            crossing = crossing or crosses(distance, winding, i + 1, j, k, above, iso)
+            crossing = crossing or crosses(distance, inside, i + 1, j, k, above, iso)
         if j > 0:
-            crossing = crossing or crosses(distance, winding, i, j - 1, k, above, iso)
+            crossing = crossing or crosses(distance, inside, i, j - 1, k, above, iso)
         if j + 1 < distance.shape[1]:
-            crossing = crossing or crosses(distance, winding, i, j + 1, k, above, iso)
+            crossing = crossing or crosses(distance, inside, i, j + 1, k, above, iso)
         if k > 0:
-            crossing = crossing or crosses(distance, winding, i, j, k - 1, above, iso)
+            crossing = crossing or crosses(distance, inside, i, j, k - 1, above, iso)
         if k + 1 < distance.shape[2]:
-            crossing = crossing or crosses(distance, winding, i, j, k + 1, above, iso)
+            crossing = crossing or crosses(distance, inside, i, j, k + 1, above, iso)
     return crossing
 
 
@@ -1024,21 +159,21 @@ def resolve_crossing_endpoints(
     cap: wp.float32,
     iso: wp.float32,
     distance: wp.array3d[wp.float32],
-    winding: wp.array3d[wp.float32],
+    inside: wp.array3d[wp.uint32],
     out_field: wp.array3d[wp.float32],
 ) -> None:
     # The field marching cubes reads: every node as signed, except a capped node with an axis
     # neighbour on the other side of ``iso`` -- an edge marching cubes interpolates across -- which
     # gets its exact distance from the uncapped search. Only a field that is not 1-Lipschitz (signed
-    # by the winding number of an open surface) has one. A node's signed value (``signed_value``) is
+    # over an open surface) has one. A node's signed value (``signed_value``) is
     # formed where it is read, its own and its neighbours', rather than stored by a pass of its own.
     i, j, k = wp.tid()
     d = distance[i, j, k]
-    if ends_crossing_past_cap(distance, winding, i, j, k, cap, iso):
+    if ends_crossing_past_cap(distance, inside, i, j, k, cap, iso):
         p = lattice_position(lower, step, i, j, k)
         face, u, v = closest_face_by(packed_tree_closest_alone, mesh, tree, p, FLOAT32_INF_CONSTANT)
         d = wp.length(p - searched_position(mesh, tree, face, u, v))
-    out_field[i, j, k] = signed_value(d, winding[i, j, k])
+    out_field[i, j, k] = signed_value(d, inside, i, j, k)
 
 
 @wp.kernel(enable_backward=False)
@@ -1076,7 +211,7 @@ def resolve_crossing_endpoints_in_runs(
     cap: wp.float32,
     iso: wp.float32,
     distance: wp.array3d[wp.float32],
-    winding: wp.array3d[wp.float32],
+    inside: wp.array3d[wp.uint32],
     out_field: wp.array3d[wp.float32],
 ) -> None:
     # ``resolve_crossing_endpoints`` over the same tree, a warp a node (CUDA only): its lanes read
@@ -1085,7 +220,7 @@ def resolve_crossing_endpoints_in_runs(
     k = k_lane // RUN_FACES
     lane = k_lane % RUN_FACES
     d = distance[i, j, k]
-    if ends_crossing_past_cap(distance, winding, i, j, k, cap, iso):
+    if ends_crossing_past_cap(distance, inside, i, j, k, cap, iso):
         d, _face = nearest_distance_in_runs(
             vertices,
             faces,
@@ -1097,7 +232,7 @@ def resolve_crossing_endpoints_in_runs(
             FLOAT32_INF_CONSTANT,
         )
     if lane == 0:
-        out_field[i, j, k] = signed_value(d, winding[i, j, k])
+        out_field[i, j, k] = signed_value(d, inside, i, j, k)
 
 
 @wp.kernel

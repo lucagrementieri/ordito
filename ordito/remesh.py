@@ -41,6 +41,7 @@ from ordito._common import (
     bucket_sorted_edge_keys,
     bucket_unique_edges,
     mark_edge_buckets,
+    mesh_id,
     mesh_piece,
     offsets_buffer,
     read_array,
@@ -51,6 +52,7 @@ from ordito._common import (
     scan_count,
     scatter_normal_sums,
     scoped_capture,
+    searched_mesh,
 )
 from ordito._solid import (
     HalfedgeMesh,
@@ -468,30 +470,19 @@ def isotropic_remesh(
         raise ValueError(f"isotropic_remesh requires max_deviation > 0, got {max_deviation}.")
     feature = wp.float32(math.radians(feature_angle))
 
-    # Original surface, built once, for reprojecting free vertices and for the deviation bound
-    # (never a 0-triangle mesh).
-    original_mesh = None
-    if reproject or max_deviation is not None or sizing_input is not None:
+    # Original surface, built once, for sampling the sizing field, for reprojecting free vertices
+    # and for the deviation bound (never a 0-triangle mesh).
+    sizing_mesh = None
+    surface: tuple[wp.Mesh | None, wp.array[wp.vec4] | None] | None = None
+    query_radius = max(diag, 1.0)
+    if sizing_input is not None:
         require_nonempty_mesh(faces, "isotropic_remesh")
         # The mesh aliases the caller's buffers and is discarded here, so it needs no copy: the
         # loop below rebinds ``current_vertices`` / ``current_faces`` and never writes ``vertices``.
-        original_mesh = wp.Mesh(points=vertices, indices=faces)
-    query_radius = max(diag, 1.0)
-    clamp_kernel = None
-    if max_deviation is not None:
-        # Hoisted out of the loop: the generated kernel is cached, but the per-call Python is not.
-        clamp_kernel = cast(
-            "wp.Kernel",
-            wp.map(
-                kernel_remesh.clamp_to_surface_band,
-                current_vertices,
-                wp.uint64(0),
-                wp.float32(0.0),
-                wp.float32(0.0),
-                out=_launch.empty_like(current_vertices),
-                return_kernel=True,
-            ),
-        )
+        sizing_mesh = wp.Mesh(points=vertices, indices=faces)
+    if reproject or max_deviation is not None:
+        require_nonempty_mesh(faces, "isotropic_remesh")
+        surface = searched_mesh(vertices, faces, sizing_mesh, vertices.size, iterations)
 
     # The edge grouping of ``current_faces`` as the last iteration left them, which the next split
     # stage takes rather than regrouping: smoothing, reprojection and the clamp move vertices only.
@@ -512,7 +503,7 @@ def isotropic_remesh(
             if sizing_input is not None:
                 split_limit = _length_bands(
                     _sizing_at(
-                        current_vertices, vertices, faces, sizing_input, query_radius, original_mesh
+                        current_vertices, vertices, faces, sizing_input, query_radius, sizing_mesh
                     ),
                     target,
                     current_vertices.size,
@@ -548,7 +539,7 @@ def isotropic_remesh(
         if collapse:
             low, high = _length_bands(
                 _sizing_at(
-                    current_vertices, vertices, faces, sizing_input, query_radius, original_mesh
+                    current_vertices, vertices, faces, sizing_input, query_radius, sizing_mesh
                 ),
                 target,
                 current_vertices.size,
@@ -593,8 +584,7 @@ def isotropic_remesh(
                     else (*topology.sorted_corner_keys(), current_vertices.size),
                     presorted=not by_buckets,
                 )
-        # The deviation bound runs inside the smoothing launch whenever there is one.
-        clamped = False
+        feature_count = None
         if smooth or reproject:
             # One topology build serves both the classification and the smoothing ring: the two read
             # the same faces, and the smooth step would otherwise hash and sort them a second time.
@@ -610,9 +600,8 @@ def isotropic_remesh(
                 )
             feature_count = incidence.feature_count
             assert feature_count is not None
-            # Reprojection reads each vertex where the smoothing wrote it, so with both on it runs
-            # inside the smoothing launch.
-            reproject_mesh = original_mesh if reproject else None
+            # Reprojection and the deviation bound read each vertex where the smoothing wrote it, so
+            # with it on they run inside its launch.
             if smooth:
                 current_vertices = _smooth_pass(
                     current_vertices,
@@ -621,36 +610,29 @@ def isotropic_remesh(
                     incidence.unique_edges,
                     vertex_faces=incidence.vertex_faces,
                     ring=incidence.ring,
-                    reproject_onto=reproject_mesh,
+                    surface=surface,
                     max_dist=query_radius,
-                    clamp_onto=original_mesh if max_deviation is not None else None,
-                    max_deviation=0.0 if max_deviation is None else max_deviation,
+                    reproject=reproject,
+                    max_deviation=max_deviation or 0.0,
                 )
-                clamped = max_deviation is not None
-            elif reproject_mesh is not None:
-                current_vertices = _reproject_pass(
-                    current_vertices, feature_count, reproject_mesh, query_radius
-                )
-        if (
-            not clamped
-            and clamp_kernel is not None
-            and original_mesh is not None
-            and max_deviation is not None
-        ):
-            bounded = _launch.empty_like(current_vertices)
+        if surface is not None and not smooth:
+            held = _launch.empty_like(current_vertices)
             _launch.launch(
-                clamp_kernel,
+                kernel_remesh.hold_vertices_to_surface,
                 dim=current_vertices.size,
                 inputs=[
                     current_vertices,
-                    wp.uint64(original_mesh.id),
-                    wp.float32(max_deviation),
+                    feature_count,
+                    mesh_id(surface[0]),
+                    surface[1],
                     wp.float32(query_radius),
+                    wp.int32(reproject),
+                    wp.float32(max_deviation or 0.0),
                 ],
-                outputs=[bounded],
+                outputs=[held],
                 device=device,
             )
-            current_vertices = bounded
+            current_vertices = held
         carried = None if incidence is None else (incidence.unique_edges, incidence.inverse)
 
     if current_vertices is vertices:
@@ -1653,9 +1635,9 @@ def _smooth_pass(
     *,
     vertex_faces: tuple[wp.array[wp.int32], wp.array[wp.int32]] | None = None,
     ring: tuple[wp.array[wp.int32], wp.array[wp.int32]] | None = None,
-    reproject_onto: wp.Mesh | None = None,
+    surface: tuple[wp.Mesh | None, wp.array[wp.vec4] | None] | None = None,
     max_dist: float = 0.0,
-    clamp_onto: wp.Mesh | None = None,
+    reproject: bool = False,
     max_deviation: float = 0.0,
 ) -> wp.array[wp.vec3]:
     """
@@ -1668,10 +1650,9 @@ def _smooth_pass(
     see ``kernels/remesh.accumulate_one_ring`` for the quality measurement and
     ``kernels/remesh.smooth_free_vertices`` for why the veto is load-bearing rather than defensive.
 
-    ``reproject_onto``, when given, also snaps each free vertex's new position onto that surface
-    within ``max_dist``, in the same launch: the answer ``_reproject_pass`` gives on this one's.
-    ``clamp_onto``, when given, then pulls every vertex to within ``max_deviation`` of that surface,
-    also in the same launch: ``isotropic_remesh``'s deviation bound.
+    With ``surface``, a [`searched_mesh`][ordito._common.searched_mesh] pair, ``reproject`` also
+    snaps each free vertex's new position onto it within ``max_dist``, and a positive
+    ``max_deviation`` pulls every vertex to within that of it, in the same launch.
     ``vertex_faces`` is the faces' vertex-face CSR when the caller holds it, in any row order, and
     ``ring`` their neighbour rows ``(columns, offsets)`` in any order, which the deterministic ring
     sorts in place.
@@ -1750,37 +1731,14 @@ def _smooth_pass(
             face_offsets,
             incident_faces,
             wp.float32(1.0),
-            wp.int32(0 if reproject_onto is None else 1),
-            wp.uint64(0 if reproject_onto is None else reproject_onto.id),
+            mesh_id(None if surface is None else surface[0]),
+            None if surface is None else surface[1],
             wp.float32(max_dist),
-            wp.uint64(0 if clamp_onto is None else clamp_onto.id),
-            wp.float32(0.0 if clamp_onto is None else max_deviation),
+            wp.int32(surface is not None and reproject),
+            wp.float32(0.0 if surface is None else max_deviation),
             out_positions,
         ],
         device=device,
-    )
-    return out_positions
-
-
-def _reproject_pass(
-    vertices: wp.array[wp.vec3],
-    feature_count: wp.array[wp.int32],
-    original_mesh: wp.Mesh,
-    max_dist: float,
-) -> wp.array[wp.vec3]:
-    """Snap free vertices onto the closest point of the original surface."""
-    device = vertices.device
-    n_vertices = vertices.size
-    out_positions = _launch.empty(n_vertices, dtype=wp.vec3, device=device)
-    # ``wp.uint64(...)`` is required: a bare ``wp.Mesh.id`` is a Python int and ``wp.map`` would
-    # infer ``int32`` for it (see tests/test_map_uniform_probe.py).
-    _launch.map(
-        kernel_remesh.reproject_vertices,
-        vertices,
-        feature_count,
-        wp.uint64(original_mesh.id),
-        wp.float32(max_dist),
-        out=out_positions,
     )
     return out_positions
 

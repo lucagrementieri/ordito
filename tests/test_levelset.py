@@ -30,12 +30,10 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _common
 from ordito.constants import ALLCLOSE_ATOL, ALLCLOSE_RTOL
-from ordito.kernels import levelset as kernel_levelset
 from tests import level_set_functions
 from tests.comparisons import (
     assert_nearest_bijection,
     assert_same_as_manifold3d,
-    assert_unordered_rows_equal,
     euler_characteristic,
     hausdorff_two_sided,
     open_edge_count,
@@ -1206,10 +1204,9 @@ def test_signed_distance_level_set_is_the_dense_field_on_an_anisotropic_lattice(
 
     The dense path is checked against composing the public parts by hand (sample the lattice with
     ``grid_points``, sign it with ``signed_distance_on_mesh``, march it), bit for bit, and the
-    sparse path -- forced by lowering its node gate and closing the winding lattice's -- against the
-    dense one, on a lattice whose spacing differs
-    per axis, the shape ``reconstruction.resample_uniform`` builds. The two meshes are compared up
-    to vertex numbering, face order and starting corner
+    sparse path -- forced by lowering its node gate -- against the dense one, on a lattice whose
+    spacing differs per axis, the shape ``reconstruction.resample_uniform`` builds. The two meshes
+    are compared up to vertex numbering, face order and starting corner
     ([`meshes_allclose`][ordito.equality.meshes_allclose]), with their winding.
     """
     _mesh_tm, mesh_wp = sphere_irregular
@@ -1230,8 +1227,7 @@ def test_signed_distance_level_set_is_the_dense_field_on_an_anisotropic_lattice(
     assert np.array_equal(dense_vertices_wp.numpy(), composed_vertices_wp.numpy())
     assert np.array_equal(dense_faces_wp.numpy(), composed_faces_wp.numpy())
 
-    monkeypatch.setattr(od.levelset, "_LATTICE_WINDING_BELOW_NODES", 0)
-    monkeypatch.setattr(od.levelset, "_SPARSE_LEVEL_SET_FROM_NODES", 0)
+    monkeypatch.setattr(od.levelset, "_BAND_FIELD_BELOW_NODES", 0)
     sparse_vertices_wp, sparse_faces_wp = od.levelset.signed_distance_level_set(
         vertices_wp, faces_wp, iso, shape, bounds=bounds
     )
@@ -1430,8 +1426,7 @@ def test_signed_distance_level_set_sparse_extraction_matches_the_dense_lattice(
         calls.append(1)
         return sparse(*args, **kwargs)  # pyright: ignore[reportArgumentType]
 
-    monkeypatch.setattr(od.levelset, "_LATTICE_WINDING_BELOW_NODES", 0)
-    monkeypatch.setattr(od.levelset, "_SPARSE_LEVEL_SET_FROM_NODES", 0)
+    monkeypatch.setattr(od.levelset, "_BAND_FIELD_BELOW_NODES", 0)
     monkeypatch.setattr(od.levelset, "sparse_marching_cubes", counted)
     sparse_vertices_wp, sparse_faces_wp = od.levelset.signed_distance_level_set(
         vertices_wp, faces_wp, distance, shape, bounds=bounds
@@ -1456,8 +1451,8 @@ def test_signed_distance_level_set_guards(
     """
     Not a library comparison: the three documented value guards.
 
-    ``edge_margin`` is checked before any field is built: the winding lattice is replaced by a
-    function that fails if reached.
+    ``edge_margin`` is checked before any field is built: the band is replaced by a function that
+    fails if reached.
     """
     _mesh_tm, mesh_wp = sphere_irregular
     vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
@@ -1472,7 +1467,7 @@ def test_signed_distance_level_set_guards(
     def unreachable(*_args: object) -> None:
         raise AssertionError("the field was built before edge_margin was validated")
 
-    monkeypatch.setattr(od.levelset, "_winding_band_field", unreachable)
+    monkeypatch.setattr(od.levelset, "_band_field", unreachable)
     for margin in (-0.1, 0.5):
         with pytest.raises(ValueError, match="edge_margin"):
             od.levelset.signed_distance_level_set(
@@ -1480,12 +1475,10 @@ def test_signed_distance_level_set_guards(
             )
 
 
-# Every topology the winding lattice treats differently: closed and curved, with a cavity
-# (``sphere_irregular_hollow``), closed with flat faces lying on lattice planes (``unit_box``: the
-# lattice starts ``pad`` cells below its box), open with one rim and with two (``half_torus`` is
-# cut on a lattice plane), non-orientable closed and with a boundary, and closed but
-# self-intersecting. The one-rim arm is ``hemisphere``, a cap: ``saddle_graded`` is a nearly flat
-# sheet whose levels below this test's two cells hold no surface, so it would compare one level.
+# Every topology the lattice's signs and searches treat differently: closed and curved, with a
+# cavity (``sphere_irregular_hollow``), closed with flat faces lying on lattice planes
+# (``unit_box``: the lattice starts ``pad`` cells below its box), open with one rim and with two,
+# non-orientable closed and with a boundary, and closed but self-intersecting.
 _WINDING_LATTICE_MESHES = [
     "unit_box",
     "sphere_irregular_hollow",
@@ -1497,82 +1490,122 @@ _WINDING_LATTICE_MESHES = [
 ]
 
 
-def _sampled_level_set(
-    monkeypatch: pytest.MonkeyPatch,
-    vertices_wp: wp.array[wp.vec3],
-    faces_wp: wp.array[wp.int32],
-    iso: float,
-    shape: tuple[int, int, int],
-    bounds: tuple[wp.vec3, wp.vec3],
-) -> tuple[wp.array[wp.vec3], wp.array[wp.int32]]:
-    """Extract the level set by sampling every lattice node, the winding lattice switched off."""
-    with monkeypatch.context() as patch:
-        patch.setattr(od.levelset, "_LATTICE_WINDING_BELOW_NODES", 0)
-        patch.setattr(od.levelset, "_SPARSE_LEVEL_SET_FROM_NODES", 1 << 62)
-        return od.levelset.signed_distance_level_set(
-            vertices_wp, faces_wp, iso, shape, bounds=bounds
+def _winding_lattice_input(
+    request: pytest.FixtureRequest, name: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(vertices, faces)`` of a fixture, or of a mesh made for the lattice's signs."""
+    if name == "soup":
+        rng = np.random.default_rng(0)
+        corners_np = rng.random((200, 1, 3)) + 0.2 * rng.random((200, 3, 3))
+        return corners_np.reshape(-1, 3), np.arange(600).reshape(-1, 3)
+    if name == "many_holes":
+        mesh_tm, _ = request.getfixturevalue("sphere_irregular")
+        faces_np = np.asarray(mesh_tm.faces)
+        used_np = np.zeros(len(mesh_tm.vertices), dtype=bool)
+        kept_np = np.ones(len(faces_np), dtype=bool)
+        for f in range(0, len(faces_np), 7):
+            if not used_np[faces_np[f]].any():
+                used_np[faces_np[f]] = True
+                kept_np[f] = False
+        assert (~kept_np).sum() > 30
+        return np.asarray(mesh_tm.vertices), faces_np[kept_np]
+    if name.startswith("rim_across_"):
+        sphere_tm = tm.creation.icosphere(subdivisions=2, radius=1.0)
+        hemisphere_tm = sphere_tm.slice_plane(
+            plane_origin=np.zeros(3), plane_normal=np.array([0.0, 0.0, 1.0]), cap=False
         )
+        hemisphere_tm.merge_vertices()
+        permutation = {"x": [2, 0, 1], "y": [0, 2, 1], "z": [0, 1, 2]}[name[-1]]
+        faces_np = np.asarray(hemisphere_tm.faces)
+        if np.linalg.det(np.eye(3)[permutation]) < 0.0:
+            faces_np = faces_np[:, ::-1]
+        return np.asarray(hemisphere_tm.vertices)[:, permutation], faces_np
+    mesh_tm, _ = request.getfixturevalue(name)
+    return np.asarray(mesh_tm.vertices), np.asarray(mesh_tm.faces)
 
 
-_WINDING_LATTICE_SETTLES = [
-    ("shipped", None, None),
-    # Every node in doubt goes straight to Warp's own sign, building its solid-angle BVH.
-    ("warp_sign", "_EXACT_WINDING_CAPACITY", 0),
-    # A margin of nearly 1/2 puts most of the lattice in doubt, through both settling stages.
-    ("wide_margin", "_WINDING_UNDECIDED_DELTA", 0.45),
-    # The cone components walked by group, one group of them all here.
-    ("grouped", "_CONE_GROUPS_FROM", 1),
-]
-# No room for any cone: the input falls back to sampling every node, so this arm compares the
-# sampled lattice with itself and only proves the fallback runs -- on the inputs with a boundary.
-_WINDING_LATTICE_NO_CONES = ("no_cones", "_MAX_CONE_WORK", -1)
-
-
+@pytest.mark.parametrize("by_tree", [False, True], ids=["strips", "tree"])
 @pytest.mark.parametrize(
-    ("mesh_name", "settle", "constant", "value"),
+    "mesh_name",
     [
-        *(
-            pytest.param(mesh_name, *settle, id=f"{mesh_name}-{settle[0]}")
-            for mesh_name in _WINDING_LATTICE_MESHES
-            for settle in _WINDING_LATTICE_SETTLES
-        ),
-        *(
-            pytest.param(mesh_name, *_WINDING_LATTICE_NO_CONES, id=f"{mesh_name}-no_cones")
-            for mesh_name in ("sphere_irregular_cap", "sphere_irregular_band", "mobius")
-        ),
+        *_WINDING_LATTICE_MESHES,
+        "many_holes",
+        "soup",
+        "rim_across_x",
+        "rim_across_y",
+        "rim_across_z",
     ],
 )
-def test_signed_distance_level_set_winding_lattice_is_the_sampled_lattice(
+def test_lattice_inside_matches_igl_winding_number(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    device: str,
+    mesh_name: str,
+    by_tree: bool,
+) -> None:
+    """
+    Class A: a lattice node is inside where ``igl.winding_number`` there passes 1/2.
+
+    The sign of every winding-signed lattice field. It is counted along the lattice's columns and
+    corrected by the strips of the open edges, or, where those are very many (forced here by
+    ``by_tree``), read off Warp's tree. Nodes on the surface, or whose number is within the
+    method's rounding of 1/2, may fall either way and are left out: the whole disc spanned by a
+    hemisphere's rim is one such set, and ``rim_across_*`` puts it on a plane of nodes along each
+    axis. The tree's numbers are an approximation, off by up to 0.05 here.
+    """
+    vertices_np, faces_np = _winding_lattice_input(request, mesh_name)
+    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np, device)
+    if by_tree:
+        monkeypatch.setattr(_common, "_WINDING_MANY_EDGES", 0)
+        monkeypatch.setattr(_common, "_WINDING_MANY_STRIPS_CUDA", 0)
+        monkeypatch.setattr(_common, "_WINDING_MANY_STRIPS_CPU", 0)
+    scale = float(np.linalg.norm(np.ptp(vertices_np, axis=0)))
+    spacing = 2.0 / 40.0 if mesh_name.startswith("rim") else scale / 40.0
+    shape, bounds = od.proximity.signed_distance_lattice(
+        vertices_wp, spacing, bounds=od.bounds.aabb(vertices_wp), pad=3
+    )
+    words_wp = _common.lattice_inside(vertices_wp, faces_wp, shape, bounds, "winding")
+    assert words_wp is not None
+    bits_np = np.unpackbits(words_wp.numpy().view(np.uint8), axis=-1, bitorder="little")
+    inside_np = bits_np.reshape(*shape[:2], -1)[:, :, : shape[2]].ravel().astype(bool)
+    nodes_np = od.voxels.grid_points(shape, bounds=bounds, device=device).numpy().astype(np.float64)
+    # The mesh the lattice was given, rounded to ``float32``.
+    surface_np = vertices_wp.numpy().astype(np.float64)
+    winding_igl = np.asarray(igl.winding_number(surface_np, faces_np.astype(np.int64), nodes_np))
+    squared_igl = np.asarray(
+        igl.point_mesh_squared_distance(nodes_np, surface_np, faces_np.astype(np.int64))[0]
+    )
+    margin = 0.05 if by_tree else 1e-4
+    certain = (np.abs(winding_igl - 0.5) > margin) & (squared_igl > (1e-5 * scale) ** 2)
+    assert certain.mean() > 0.9
+    expected_igl = winding_igl > 0.5
+    assert expected_igl[certain].any()
+    assert not expected_igl[certain].all()
+    assert np.array_equal(inside_np[certain], expected_igl[certain])
+
+
+@pytest.mark.parametrize("sign_mode", ["winding", "parity"])
+@pytest.mark.parametrize("mesh_name", _WINDING_LATTICE_MESHES)
+def test_signed_distance_level_set_band_is_the_sampled_lattice(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     mesh_name: str,
-    settle: str,
-    constant: str | None,
-    value: float | None,
+    sign_mode: Literal["winding", "parity"],
 ) -> None:
     """
-    Ordito against ordito: the winding lattice extracts the sampled lattice's surface, bit for bit.
+    Ordito against ordito: the band extracts the surface of the whole sampled field, bit for bit.
 
-    The sampled path (``grid_points`` signed by ``signed_distance_on_mesh(sign_mode="winding")``,
-    marched; pinned to composing those parts by hand in
-    ``test_signed_distance_level_set_is_the_dense_field_on_an_anisotropic_lattice``) carries the
-    oracle, ``offset_mesh``'s meshlib and pymeshlab comparisons above. Here the winding lattice --
-    a band-capped closest-point search signed by the exact winding number counted along lattice
-    columns, Warp's own sign only where the two could differ -- must reproduce it exactly: the
-    same vertex and face buffers, at an outward, a zero and an inward level, on every topology the
-    method treats differently, and with each settling stage forced in turn. Both search the same
-    tree here, a ``wp.Mesh``'s: over the one the lattice builds for itself on CUDA, two faces
-    equally near a node (``mobius``) are an ulp apart.
+    ``offset_mesh``'s meshlib and pymeshlab comparisons above carry the oracle, with
+    ``test_lattice_inside_matches_igl_winding_number`` for the signs. Here a field searched only
+    about the level must give the vertex and face buffers of the one searched at every node, at an
+    outward, a zero and an inward level, on every topology the method treats differently. Both take
+    the lattice's own signs, whatever the size: a parity vote a node, the form of a small sampled
+    lattice, may sign a node within rounding of the surface the other way (``unit_box`` at 0).
     """
     mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
+    for gate in ("_LATTICE_CROSSINGS_MIN_NODES_CUDA", "_LATTICE_CROSSINGS_MIN_NODES_CAPPED_CUDA"):
+        monkeypatch.setattr(_common, gate, 0)
     vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
-    monkeypatch.setattr(
-        od.levelset,
-        "searched_mesh",
-        lambda _vertices, _faces, _mesh, n: (mesh_wp, _common.point_tree(mesh_wp, n)),
-    )
-    if constant is not None:
-        monkeypatch.setattr(od.levelset, constant, value)
     spacing = float(mesh_tm.scale) / 40.0
     compared = 0
     for cells in (2.0, 0.0, -1.0):
@@ -1581,110 +1614,18 @@ def test_signed_distance_level_set_winding_lattice_is_the_sampled_lattice(
         shape, bounds = od.proximity.signed_distance_lattice(
             vertices_wp, spacing, bounds=od.bounds.aabb(vertices_wp), pad=pad
         )
-        lattice_vertices_wp, lattice_faces_wp = od.levelset.signed_distance_level_set(
-            vertices_wp, faces_wp, iso, shape, bounds=bounds
+        band_vertices_wp, band_faces_wp = od.levelset.signed_distance_level_set(
+            vertices_wp, faces_wp, iso, shape, bounds=bounds, sign_mode=sign_mode
         )
-        sampled_vertices_wp, sampled_faces_wp = _sampled_level_set(
-            monkeypatch, vertices_wp, faces_wp, iso, shape, bounds
-        )
-        assert np.array_equal(lattice_vertices_wp.numpy(), sampled_vertices_wp.numpy()), (
-            settle,
-            cells,
-        )
-        assert np.array_equal(lattice_faces_wp.numpy(), sampled_faces_wp.numpy()), (settle, cells)
+        with monkeypatch.context() as patch:
+            patch.setattr(od.levelset, "_band_field", lambda *_: None)
+            sampled_vertices_wp, sampled_faces_wp = od.levelset.signed_distance_level_set(
+                vertices_wp, faces_wp, iso, shape, bounds=bounds, sign_mode=sign_mode
+            )
+        assert np.array_equal(band_vertices_wp.numpy(), sampled_vertices_wp.numpy()), cells
+        assert np.array_equal(band_faces_wp.numpy(), sampled_faces_wp.numpy()), cells
         compared += int(sampled_faces_wp.size > 0)
     assert compared >= 2, "the comparison has surfaces to compare"
-
-
-@pytest.mark.parametrize("groups_from", [1, 1 << 30])
-def test_signed_distance_level_set_winding_lattice_with_many_holes_is_the_sampled_lattice(
-    sphere_irregular: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch, groups_from: int
-) -> None:
-    """
-    Ordito against ordito: many holes, their cones walked by group or flat, face for face.
-
-    Removing faces that share no vertex leaves one boundary component per face, past
-    ``CONE_GROUP_SIZE`` several times over, so the grouped walk bounds some groups whole and walks
-    others, and refines its bounds before a fallback; the flat walk is the reference it must
-    match, both against sampling every node. The vertices agree to rounding: the two forms search
-    different trees, which name another of two equally near faces at times (three coordinates move,
-    by an ulp), where a wrong sign moves a vertex by about a cell, 0.18.
-    """
-    mesh_tm, mesh_wp = sphere_irregular
-    faces_np = np.asarray(mesh_tm.faces)
-    used = np.zeros(len(mesh_tm.vertices), dtype=bool)
-    removed = []
-    for f in range(0, len(faces_np), 7):
-        if not used[faces_np[f]].any():
-            used[faces_np[f]] = True
-            removed.append(f)
-    assert len(removed) > 2 * kernel_levelset.CONE_GROUP_SIZE, len(removed)
-    kept_np = np.delete(faces_np, removed, axis=0).astype(np.int32).ravel()
-    vertices_wp = mesh_wp.points
-    faces_wp = wp.array(kept_np, dtype=wp.int32, device=vertices_wp.device)
-    monkeypatch.setattr(od.levelset, "_CONE_GROUPS_FROM", groups_from)
-    spacing = float(mesh_tm.scale) / 40.0
-    compared = 0
-    for cells in (2.0, 0.0, -1.0):
-        iso = cells * spacing
-        pad = 2 + max(math.ceil(cells), 0)
-        shape, bounds = od.proximity.signed_distance_lattice(
-            vertices_wp, spacing, bounds=od.bounds.aabb(vertices_wp), pad=pad
-        )
-        lattice_vertices_wp, lattice_faces_wp = od.levelset.signed_distance_level_set(
-            vertices_wp, faces_wp, iso, shape, bounds=bounds
-        )
-        sampled_vertices_wp, sampled_faces_wp = _sampled_level_set(
-            monkeypatch, vertices_wp, faces_wp, iso, shape, bounds
-        )
-        assert np.array_equal(lattice_faces_wp.numpy(), sampled_faces_wp.numpy()), cells
-        assert np.allclose(
-            lattice_vertices_wp.numpy(), sampled_vertices_wp.numpy(), rtol=0.0, atol=1e-6
-        ), cells
-        compared += int(sampled_faces_wp.size > 0)
-    assert compared >= 2, "the comparison has surfaces to compare"
-
-
-@pytest.mark.parametrize("opening", [0, 1, 2])
-def test_signed_distance_level_set_winding_lattice_with_a_rim_on_a_lattice_plane(
-    device: str, monkeypatch: pytest.MonkeyPatch, opening: int
-) -> None:
-    """
-    Ordito against ordito: a hole whose rim lies on a lattice plane, opening along each axis.
-
-    The sampled lattice carries the oracle, as in
-    ``test_signed_distance_level_set_winding_lattice_is_the_sampled_lattice``. The cone closing the
-    hole is then flat and lies on a plane of lattice nodes: opening along ``z`` the columns cross
-    it, opening along ``x`` or ``y`` it is edge-on to the columns of at least one direction, and
-    opening along ``y`` to both, so no rasterised crossing can mark its nodes and only the
-    on-cone test does (removing it fails the ``y`` arm).
-    """
-    sphere_tm = tm.creation.icosphere(subdivisions=2, radius=1.0)
-    hemisphere_tm = sphere_tm.slice_plane(
-        plane_origin=np.zeros(3), plane_normal=np.array([0.0, 0.0, 1.0]), cap=False
-    )
-    hemisphere_tm.merge_vertices()
-    permutation = {0: [2, 0, 1], 1: [0, 2, 1], 2: [0, 1, 2]}[opening]
-    vertices_np = np.asarray(hemisphere_tm.vertices)[:, permutation]
-    faces_np = np.asarray(hemisphere_tm.faces)
-    if np.linalg.det(np.eye(3)[permutation]) < 0.0:
-        faces_np = faces_np[:, ::-1]
-    vertices_wp, faces_wp = numpy_to_warp(vertices_np, faces_np.ravel(), device)
-    spacing = 2.0 / 40.0
-    for cells in (2.0, 0.0, -1.0):
-        iso = cells * spacing
-        shape, bounds = od.proximity.signed_distance_lattice(
-            vertices_wp, spacing, bounds=od.bounds.aabb(vertices_wp), pad=2 + max(int(cells), 0)
-        )
-        lattice_vertices_wp, lattice_faces_wp = od.levelset.signed_distance_level_set(
-            vertices_wp, faces_wp, iso, shape, bounds=bounds
-        )
-        sampled_vertices_wp, sampled_faces_wp = _sampled_level_set(
-            monkeypatch, vertices_wp, faces_wp, iso, shape, bounds
-        )
-        assert sampled_faces_wp.size > 0
-        assert np.array_equal(lattice_vertices_wp.numpy(), sampled_vertices_wp.numpy()), cells
-        assert np.array_equal(lattice_faces_wp.numpy(), sampled_faces_wp.numpy()), cells
 
 
 def test_signed_distance_level_set_re_queries_capped_crossing_endpoints(
@@ -1696,8 +1637,8 @@ def test_signed_distance_level_set_re_queries_capped_crossing_endpoints(
     On an open surface the winding-signed field changes sign away from the surface (across the
     cap's opening), so an edge marching cubes interpolates across can end at a node farther
     than the band the closest-point search is capped at. The sampled field
-    (Warp's one walk at every node) carries the oracle: at every endpoint of every crossing edge the
-    winding lattice's field must equal it bit for bit, and some of those endpoints must lie past
+    (every node searched to its end) carries the oracle: at every endpoint of every crossing edge
+    the band's field must equal it bit for bit, and some of those endpoints must lie past
     the cap, so the re-query is what this exercises.
     """
     mesh_tm, mesh_wp = sphere_irregular_cap
@@ -1707,10 +1648,13 @@ def test_signed_distance_level_set_re_queries_capped_crossing_endpoints(
         vertices_wp, spacing, bounds=od.bounds.aabb(vertices_wp), pad=2
     )
     iso = 0.0
-    field_wp = od.levelset._winding_band_field(vertices_wp, faces_wp, iso, shape, bounds)  # pyright: ignore[reportPrivateUsage]
+    field_wp = od.levelset._band_field(  # pyright: ignore[reportPrivateUsage]
+        vertices_wp, faces_wp, iso, shape, bounds, "winding"
+    )
     assert field_wp is not None
-    flagged_wp = wp.Mesh(points=vertices_wp, indices=faces_wp, support_winding_number=True)
-    sampled_np = _common.lattice_signed_distance(flagged_wp, shape, bounds, "winding").numpy()
+    sampled_np = _common.mesh_lattice_signed_distance(
+        vertices_wp, faces_wp, shape, bounds, "winding"
+    ).numpy()
     lattice_np = field_wp.numpy()
     endpoints_np = np.zeros(shape, dtype=bool)
     above_np = sampled_np >= iso
@@ -1725,33 +1669,6 @@ def test_signed_distance_level_set_re_queries_capped_crossing_endpoints(
     assert np.array_equal(lattice_np[endpoints_np], sampled_np[endpoints_np])
     diagonal = math.sqrt(3.0) * spacing
     assert (np.abs(sampled_np[endpoints_np]) > 1.5 * diagonal).sum() > 0, "a capped endpoint"
-
-
-def test_signed_distance_level_set_cone_guard_counts_rim_edges(
-    sphere_irregular_cap: tuple[tm.Trimesh, wp.Mesh], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Not a library comparison: the cone's cost bound is lattice nodes times rim edges.
-
-    A node near a cone sums one solid angle per edge of its rim, so the bound must charge the rim's
-    edges, not its components: the cap has one rim of many edges, and a bound one pair short of
-    ``n_nodes * n_rim_edges`` must fall back to sampling every node (``None``), where the bound
-    exactly equal to it keeps the winding lattice. A bound charging components would admit both.
-    """
-    mesh_tm, mesh_wp = sphere_irregular_cap
-    vertices_wp, faces_wp = mesh_wp.points, mesh_wp.indices
-    spacing = float(mesh_tm.scale) / 20.0
-    shape, bounds = od.proximity.signed_distance_lattice(
-        vertices_wp, spacing, bounds=od.bounds.aabb(vertices_wp), pad=2
-    )
-    n_rim_edges = int(od.boundary.oriented_boundary_edges(vertices_wp, faces_wp).shape[0])
-    assert n_rim_edges > 10
-    work = math.prod(shape) * n_rim_edges
-    winding_band_field = od.levelset._winding_band_field  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(od.levelset, "_MAX_CONE_WORK", work - 1)
-    assert winding_band_field(vertices_wp, faces_wp, 0.0, shape, bounds) is None
-    monkeypatch.setattr(od.levelset, "_MAX_CONE_WORK", work)
-    assert winding_band_field(vertices_wp, faces_wp, 0.0, shape, bounds) is not None
 
 
 @pytest.mark.parametrize("sign_mode", ["winding", "parity"])
@@ -1812,26 +1729,6 @@ def test_signed_distance_level_set_in_runs_is_the_tree_s(
     assert compared >= 1, "the comparison has surfaces to compare"
 
 
-def test_signed_distance_level_set_samples_a_soup(device: str) -> None:
-    """
-    Not a library comparison: a triangle soup is sampled at every node, not closed by cones.
-
-    Each of its triangles is a boundary component of three edges, so the cones over them are a
-    second soup and the band costs many times the lattice it would spare. A sphere, with no
-    boundary, keeps the band; both answers are the sampled lattice's
-    (``test_signed_distance_level_set_winding_lattice_is_the_sampled_lattice``).
-    """
-    rng = np.random.default_rng(0)
-    corners_np = rng.random((200, 1, 3)) + 0.2 * rng.random((200, 3, 3))
-    soup_wp = numpy_to_warp(corners_np.reshape(-1, 3), np.arange(600), device)
-    sphere_wp = od.creation.icosphere(2, device=device)
-    winding_band_field = od.levelset._winding_band_field  # pyright: ignore[reportPrivateUsage]
-    for (vertices_wp, faces_wp), banded in ((soup_wp, False), (sphere_wp, True)):
-        bounds = od.bounds.aabb(vertices_wp)
-        field_wp = winding_band_field(vertices_wp, faces_wp, 0.0, (9, 9, 9), bounds)
-        assert (field_wp is not None) == banded
-
-
 @pytest.mark.parametrize("sign_mode", ["winding", "parity"])
 @pytest.mark.parametrize("mesh_name", ["sphere_irregular_hollow", "sphere_irregular_cap"])
 def test_offset_mesh_meshlib_method_is_the_sampled_field_s(
@@ -1879,57 +1776,6 @@ def test_offset_mesh_meshlib_method_is_the_sampled_field_s(
             rtol=0.0,
             atol=1e-5 * mesh_tm.scale,
         )
-
-
-@pytest.mark.parametrize(
-    ("mesh_name", "corruption"),
-    [
-        ("sphere_irregular", "flipped_face"),
-        ("saddle_graded", "third_face_on_an_edge"),
-        ("mobius", None),
-    ],
-)
-def test_boundary_chain_is_the_net_boundary(
-    request: pytest.FixtureRequest, mesh_name: str, corruption: str | None
-) -> None:
-    """
-    Not a library comparison: no reference returns a mesh's boundary as a 1-chain with multiplicity.
-
-    The chain is checked against its definition, summed on the host: per undirected edge, the net
-    number of its halfedges running from the lower vertex to the higher, emitted that many times in
-    that direction. ``mobius`` is the non-orientable case whose seam halfedges run the same way and
-    count twice; a flipped face on the closed ``sphere_irregular`` adds three such edges where
-    there were none; a third face on one edge of ``saddle_graded`` makes a run of three halfedges.
-    """
-    _mesh_tm, mesh_wp = request.getfixturevalue(mesh_name)
-    faces_np = mesh_wp.indices.numpy().reshape(-1, 3)
-    if corruption == "flipped_face":
-        faces_np = faces_np.copy()
-        faces_np[0] = faces_np[0, ::-1]
-    if corruption == "third_face_on_an_edge":
-        faces_np = np.vstack([faces_np, [[faces_np[0, 1], faces_np[0, 0], faces_np[1, 2]]]])
-    faces_wp = wp.array(faces_np.ravel(), dtype=wp.int32, device=mesh_wp.device)
-    n_vertices = int(mesh_wp.points.size)
-    chain_np = od.levelset._boundary_chain(faces_wp, n_vertices).numpy()  # pyright: ignore[reportPrivateUsage]
-
-    tails_np = faces_np.ravel()
-    heads_np = np.roll(faces_np, -1, axis=1).ravel()
-    low_np = np.minimum(tails_np, heads_np)
-    high_np = np.maximum(tails_np, heads_np)
-    net_np: dict[tuple[int, int], int] = {}
-    for low, high, tail in zip(low_np.tolist(), high_np.tolist(), tails_np.tolist(), strict=True):
-        if low != high:
-            net_np[(low, high)] = net_np.get((low, high), 0) + (1 if tail == low else -1)
-    expected_np = np.array(
-        [
-            (low, high) if net > 0 else (high, low)
-            for (low, high), net in net_np.items()
-            for _ in range(abs(net))
-        ],
-        dtype=np.int32,
-    ).reshape(-1, 2)
-    assert expected_np.shape[0] > 0, "the chain is not empty"
-    assert_unordered_rows_equal(chain_np, expected_np)
 
 
 @pytest.mark.parametrize("mesh_name", ["saddle_graded", "unit_box"])

@@ -72,7 +72,7 @@ from conftest import BenchCase, BenchLibrary, skip_larger_than
 # is wide enough that the padding (``ceil(distance / cell) + 2``) is a real part of the lattice.
 _CELL_DIVISORS = [64, 128]
 # ``offset_mesh`` alone adds a third point, a lattice of a few million nodes: the slope of the
-# winding lattice's per-node passes, which the coarser points leave hidden under its fixed costs.
+# lattice's per-node passes, which the coarser points leave hidden under its fixed costs.
 _OFFSET_CELL_DIVISORS = [*_CELL_DIVISORS, 256]
 _OFFSET_CELLS = 4.0
 

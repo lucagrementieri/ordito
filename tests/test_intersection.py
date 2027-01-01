@@ -300,9 +300,9 @@ def test_plane_and_mesh_sections_match_meshlib(
     For the mesh-mesh half, the fixture against a copy shifted by 1.2 meets in **four** closed
     contours (169, 12, 5 and 7 points) of total length **15.580139**, which is also what a
     ``float64`` brute force over every box-overlapping face pair gives (189 segments). ordito
-    returned 141 segments and 12.874939 before its broad phase stopped dropping candidates past
-    ``max_triangle_collisions`` (a needle's box overlaps up to 81 faces of the other shell); this
-    half is what found it.
+    returned 141 segments and 12.874939 while its broad phase dropped the candidates past a fixed
+    number a face (a needle's box overlaps up to 81 faces of the other shell); this half is what
+    found it.
     """
     mesh_tm, mesh_wp = sphere_irregular
     normal_np = np.array([0.0, 0.0, 1.0])
@@ -1165,10 +1165,8 @@ def test_mesh_with_mesh_near_tangent_pair_is_not_dropped(device: str) -> None:
     faces_a_wp = wp.array(faces_a_np, dtype=wp.int32, device=device)
     faces_b_wp = wp.array(faces_b_np, dtype=wp.int32, device=device)
 
-    crossing = od.intersection._colliding_face_pairs(  # pyright: ignore[reportPrivateUsage]
-        verts_wp, faces_a_wp, verts_wp, faces_b_wp, 16, "probe"
-    )
-    assert crossing is not None, "the float64 broad phase must confirm this pair genuinely crosses"
+    pairs_wp = od.intersection.mesh_collision_pairs(verts_wp, faces_a_wp, verts_wp, faces_b_wp)
+    assert pairs_wp.shape == (1, 2), "the float64 test must confirm this pair genuinely crosses"
 
     segments_wp = od.intersection.mesh_with_mesh(verts_wp, faces_a_wp, verts_wp, faces_b_wp)
     assert int(segments_wp.shape[0]) == 1
@@ -1589,7 +1587,7 @@ def test_mesh_collision_pairs_beats_meshlib_on_axis_aligned_boxes(device: str) -
 
 def test_mesh_collision_pairs_degenerate(device: str) -> None:
     """
-    Not a library comparison: separated meshes, an empty mesh, and the candidate-cap guard.
+    Not a library comparison: separated meshes and an empty mesh.
 
     Two boxes three units apart must report no collision at all, nor a crossing segment from
     ``mesh_with_mesh`` -- the case a broad phase that forgot its narrow phase would fail -- and an
@@ -1625,15 +1623,6 @@ def test_mesh_collision_pairs_degenerate(device: str) -> None:
         first_wp.points, first_wp.indices, first_wp.points, empty_faces_wp
     )
     assert empty_mask_wp.shape == (0,)
-
-    with pytest.raises(ValueError, match="max_triangle_collisions"):
-        od.intersection.mesh_collision_pairs(
-            first_wp.points,
-            first_wp.indices,
-            far_wp.points,
-            far_wp.indices,
-            max_triangle_collisions=0,
-        )
 
 
 @pytest.mark.parametrize("capacity", [1, 256])
@@ -1704,17 +1693,6 @@ def test_face_box_candidates_overflow_is_sized_by_the_excess(device: str) -> Non
     for face, overlap_np in enumerate(expected_np):
         assert np.array_equal(candidates_np[face], overlap_np)
 
-    # The pairs built on the tail are the pairs a table wide enough for every face gives.
-    inputs = (query_vertices_wp, query_faces_wp, target_wp.points, target_wp.indices)
-    pairs = [
-        lexsort_rows(
-            od.intersection.mesh_collision_pairs(*inputs, max_triangle_collisions=c).numpy()
-        )
-        for c in (capacity, len(target_tm.faces))
-    ]
-    assert pairs[0].shape[0] > 0
-    assert np.array_equal(pairs[0], pairs[1])
-
 
 def _face_box_candidate_sets(
     targets_np: np.ndarray, counts_np: np.ndarray, stride: int
@@ -1751,54 +1729,53 @@ def _box_overlap_sets(query_np: np.ndarray, target_np: np.ndarray) -> list[np.nd
     ]
 
 
-def test_triangle_pair_answers_do_not_depend_on_the_capacity(
-    sphere_irregular: tuple[tm.Trimesh, wp.Mesh], bohemian_dome: tuple[tm.Trimesh, wp.Mesh]
+class _ToOneSlot:
+    """A ``_common._SPARE_PAIRS`` that leaves the pair list one slot, whatever the face count."""
+
+    def __radd__(self, n_faces: int) -> int:
+        return 1
+
+
+@pytest.mark.parametrize("most", [1 << 27, 8], ids=["grown", "in_parts"])
+def test_triangle_pair_answers_do_not_depend_on_the_list(
+    sphere_irregular: tuple[tm.Trimesh, wp.Mesh],
+    bohemian_dome: tuple[tm.Trimesh, wp.Mesh],
+    monkeypatch: pytest.MonkeyPatch,
+    most: int,
 ) -> None:
     """
-    Ordito against ordito: ``max_triangle_collisions`` reserves slots, it does not cap the answer.
+    Ordito against ordito: a pair list too short grows or is taken in parts, and loses nothing.
 
     The oracle for the curve is ``test_plane_and_mesh_sections_match_meshlib``; this pins that the
-    capacity cannot change any of the triangle-pair answers built on the shared broad phase: the
-    two-mesh pairs and curve on overlapping ``sphere_irregular`` copies, and the self-intersection
-    mask on ``bohemian_dome`` (which self-intersects). At a capacity of 1 the broad phase used to
-    keep one candidate a face, and on the copies 141 of 189 crossing segments at the default 16.
+    length of ``_common.crossing_pairs``' list cannot change any of the answers built on it: the
+    two-mesh pairs, curve and masks on overlapping ``sphere_irregular`` copies, and the
+    self-intersection mask on ``bohemian_dome`` (which self-intersects). The list starts at one
+    slot, and is then grown to the pairs counted, or, past a limit of eight, the faces are halved.
     """
     mesh_tm, mesh_wp = sphere_irregular
     other_tm = mesh_tm.copy()
     other_tm.apply_translation([1.2, 0.0, 0.0])
     other_wp = trimesh_to_warp(other_tm, str(mesh_wp.points.device))
     inputs = (mesh_wp.points, mesh_wp.indices, other_wp.points, other_wp.indices)
-
-    pairs = [
-        lexsort_rows(
-            od.intersection.mesh_collision_pairs(*inputs, max_triangle_collisions=c).numpy()
-        )
-        for c in (1, 256)
-    ]
-    assert pairs[0].shape[0] > 0
-    assert np.array_equal(pairs[0], pairs[1])
-    curves = [
-        od.intersection.mesh_with_mesh(*inputs, max_triangle_collisions=c).numpy() for c in (1, 256)
-    ]
-    assert curves[0].shape == curves[1].shape
-    # The masks re-walk an overflowing face on the device rather than growing the table.
-    collisions = [
-        od.intersection.collision_masks(*inputs, max_triangle_collisions=c) for c in (1, 256)
-    ]
-    for side in range(2):
-        assert collisions[0][side].numpy().any()
-        assert np.array_equal(collisions[0][side].numpy(), collisions[1][side].numpy())
-
     _, dome_wp = bohemian_dome
-    masks = [
-        od.validation.face_self_intersecting_mask(
-            dome_wp.points, dome_wp.indices, max_triangle_collisions=c
-        ).numpy()
-        for c in (1, 256)
-    ]
-    assert masks[0].any()
-    assert np.array_equal(masks[0], masks[1])
-    assert od.validation.is_self_intersecting(dome_wp, max_triangle_collisions=1)
+
+    def answers() -> list[np.ndarray]:
+        return [
+            lexsort_rows(od.intersection.mesh_collision_pairs(*inputs).numpy()),
+            lexsort_rows(od.intersection.mesh_with_mesh(*inputs).numpy().reshape(-1, 6)),
+            *(mask.numpy() for mask in od.intersection.collision_masks(*inputs)),
+            od.validation.face_self_intersecting_mask(dome_wp.points, dome_wp.indices).numpy(),
+        ]
+
+    expected = answers()
+    monkeypatch.setattr(_common, "_SPARE_PAIRS", _ToOneSlot())
+    monkeypatch.setattr(_common, "_MOST_PAIRS", most)
+    found = answers()
+    assert expected[0].shape[0] > most or most > 8  # non-vacuity: the faces are taken in parts
+    assert od.validation.is_self_intersecting(dome_wp)
+    for before, after in zip(expected, found, strict=True):
+        assert before.any()
+        assert np.array_equal(before, after)
 
 
 def _assert_sliced_meshes_equivalent(

@@ -2430,7 +2430,7 @@ def face_mask_from_vertex_front_flag_unselected(
     # reached (``selection.face_touches_front`` against no code). Slot 1 is raised to ``stamp``
     # wherever a face stays unselected, so "the region swallowed the mesh" is that word not
     # reading the pass's stamp (the convention of the detector's word,
-    # ``kernels/intersection.mark_overflow_crossings_flag_any``). A flag raised by the faces outside
+    # ``kernels/intersection.decide_crossing_pairs``). A flag raised by the faces outside
     # the region rather than a count of the faces inside it: a count would put one atomic per
     # selected face on one address.
     f = wp.int32(wp.tid())

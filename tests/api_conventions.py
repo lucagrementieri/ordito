@@ -814,15 +814,6 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # closes the state word that persists across its passes.
     ("graph", "envelope_listed_blocks_pass"): frozenset({"labels"}),
     ("graph", "advance_envelope_list"): frozenset({"state"}),
-    # The closest distances take their signs in place.
-    ("proximity", "sign_distance_by_winding"): frozenset({"distance"}),
-    # ``signed_distance_level_set``'s winding lattice: ``column_suffix_sums`` turns each column's
-    # per-node crossing deltas into suffix sums where they lie; ``take_exact_winding`` and
-    # ``warp_winding_sign`` overwrite the lattice winding number of the nodes in doubt, and the
-    # first clears their slot once settled. Each buffer is both the input and the result.
-    ("levelset", "column_suffix_sums"): frozenset({"crossings"}),
-    ("levelset", "take_exact_winding"): frozenset({"winding", "slots"}),
-    ("levelset", "warp_winding_sign"): frozenset({"winding"}),
     # ``bfs_push_level``'s ``state`` is the level loop's persistent word -- the level to claim and
     # the claim flag -- carried across launches and both read and written every level.
     ("homology", "bfs_push_level"): frozenset({"state"}),
@@ -1055,6 +1046,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # ``words`` holds a bit a node, rewritten in place from face flips to parities to votes.
     ("algorithms.lattice_parity", "flip_lattice_votes"): frozenset({"words"}),
     ("algorithms.lattice_parity", "sum_columns"): frozenset({"words"}),
+    # ``turns`` is a lattice's signed crossings, summed down its columns where they lie.
+    ("algorithms.lattice_parity", "sum_column_turns"): frozenset({"turns"}),
     # The rays that disagree gather in ``flips``, unless one thread has a point's whole vote.
     ("algorithms.ray_winding", "flip_votes"): frozenset({"flips"}),
     # ``entries`` is a running count its own threads stop at.

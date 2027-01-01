@@ -12,9 +12,9 @@ import ordito as od
 import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
+    crossing_pairs,
     edge_key_vertex_bound,
     edge_set_pass,
-    linear_tree,
     read_scalar,
     read_values,
     require_same_device,
@@ -28,7 +28,9 @@ from ordito.kernels import intersection as kernel_intersections
 from ordito.kernels import reduce as kernel_reduce
 from ordito.kernels import validation as kernel_validation
 from ordito.kernels.algorithms import connected_components as kernel_connected_components
-from ordito.kernels.algorithms import self_crossing as kernel_self_crossing
+
+# Faces the CPU walks before it looks whether the self-intersection test is answered.
+_PREDICATE_FACES_A_LIST = 1024
 
 
 def is_edge_manifold(
@@ -493,7 +495,7 @@ def vertex_manifold_mask(
     return mask
 
 
-def is_self_intersecting(mesh: wp.Mesh, *, max_triangle_collisions: int = 32) -> bool:
+def is_self_intersecting(mesh: wp.Mesh) -> bool:
     """
     Whether any two triangles of the mesh cross.
 
@@ -507,9 +509,6 @@ def is_self_intersecting(mesh: wp.Mesh, *, max_triangle_collisions: int = 32) ->
     ----------
     mesh
         Mesh to test: the triangles are ``mesh.points`` and ``mesh.indices``.
-    max_triangle_collisions
-        Broad-phase slots reserved per triangle. Not a cap: a triangle with more candidates walks
-        the rest again on the device, so the answer does not depend on it.
 
     Returns
     -------
@@ -547,14 +546,13 @@ def is_self_intersecting(mesh: wp.Mesh, *, max_triangle_collisions: int = 32) ->
     print(od.validation.is_self_intersecting(wp.Mesh(points=vertices, indices=faces)))  # False
     ```
     """
-    return _is_self_intersecting(mesh.points, mesh.indices, mesh, max_triangle_collisions)
+    return _is_self_intersecting(mesh.points, mesh.indices, mesh)
 
 
 def _is_self_intersecting(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     mesh: wp.Mesh | Callable[[], wp.Mesh] | None,
-    max_triangle_collisions: int = 32,
 ) -> bool:
     """
     [`is_self_intersecting`][ordito.validation.is_self_intersecting] of faces that may have no mesh.
@@ -562,16 +560,12 @@ def _is_self_intersecting(
     ``mesh`` is as [`_mark_self_intersections`][ordito.validation._mark_self_intersections] takes.
     """
     found = _launch.zeros(1, dtype=wp.bool, device=faces.device)
-    _mark_self_intersections(mesh, vertices, faces, max_triangle_collisions, False, found)
+    _mark_self_intersections(mesh, vertices, faces, False, found)
     return bool(read_scalar(found))
 
 
 def face_self_intersecting_mask(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    *,
-    max_triangle_collisions: int = 32,
-    mesh: wp.Mesh | None = None,
+    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], *, mesh: wp.Mesh | None = None
 ) -> wp.array[wp.bool]:
     """
     Per-face flag: whether each triangle crosses some other triangle.
@@ -607,9 +601,6 @@ def face_self_intersecting_mask(
         ``(n_vertices,)`` vertex positions.
     faces
         ``(3 * n_faces,)`` flat triangle index buffer.
-    max_triangle_collisions
-        Broad-phase slots reserved per triangle. Not a cap: a triangle with more candidates walks
-        the rest again on the device, so the answer does not depend on it.
     mesh
         A ``wp.Mesh`` already built over ``vertices`` and ``faces``, to spare the BVH build the
         broad phase pays on the CPU; a CUDA call needs none. Purely an optimization, and not
@@ -650,13 +641,12 @@ def face_self_intersecting_mask(
     ```
     """
     require_same_device(vertices=vertices, faces=faces, mesh=mesh)
-    return _face_self_intersecting_mask(vertices, faces, max_triangle_collisions, mesh)
+    return _face_self_intersecting_mask(vertices, faces, mesh)
 
 
 def _face_self_intersecting_mask(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
-    max_triangle_collisions: int = 32,
     mesh: wp.Mesh | None = None,
     any_marked: tuple[int, wp.array[wp.int32]] | None = None,
 ) -> wp.array[wp.bool]:
@@ -664,8 +654,8 @@ def _face_self_intersecting_mask(
     [`face_self_intersecting_mask`][ordito.validation.face_self_intersecting_mask], trusting.
 
     With ``any_marked`` as ``(stamp, state)``, ``stamp`` is also stored into ``state[0]`` when the
-    mask marks any face, by the mask's own last launch
-    (``kernels/intersection.mark_overflow_crossings_flag_any``), for a caller deciding on that
+    mask marks any face, by the launches that mark them
+    (``kernels/intersection.decide_crossing_pairs``), for a caller deciding on that
     alone with a four-byte read.
     """
     device = vertices.device
@@ -674,9 +664,7 @@ def _face_self_intersecting_mask(
     if n_faces < 2:
         return mask
 
-    _mark_self_intersections(
-        mesh, vertices, faces, max_triangle_collisions, True, mask, any_marked=any_marked
-    )
+    _mark_self_intersections(mesh, vertices, faces, True, mask, any_marked=any_marked)
     return mask
 
 
@@ -684,7 +672,6 @@ def _mark_self_intersections(
     mesh: wp.Mesh | Callable[[], wp.Mesh] | None,
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
-    max_triangle_collisions: int,
     mark_faces: bool,
     out_marks: wp.array[wp.bool],
     *,
@@ -694,103 +681,26 @@ def _mark_self_intersections(
     Broad and narrow phase of the self-intersection test, shared by the predicate and the mask.
 
     The two differ only in ``mark_faces``: the mask marks both faces of every intersecting
-    candidate in ``out_marks``, the predicate raises ``out_marks[0]``.
-
-    On CUDA the candidates come from [`_crossing_pairs`][ordito.validation._crossing_pairs], which
-    needs no ``mesh``. On the CPU, and for faces with more pairs than that lists, the broad phase
-    queries each triangle's AABB against ``mesh``'s BVH
-    ([`intersection.face_box_candidates`][ordito.intersection.face_box_candidates], complete
-    whatever ``max_triangle_collisions`` is) and the narrow phase is Moller's interval test on every
-    live slot, skipping pairs that share an edge
-    (``kernels/intersection.candidate_pair_intersects``). ``mesh`` is then a ``wp.Mesh`` over
-    ``vertices`` and ``faces``, a callable returning one, or ``None`` to have one built here.
-
-    Raises
-    ------
-    ValueError
-        If ``max_triangle_collisions < 1``.
+    candidate in ``out_marks``, the predicate raises ``out_marks[0]``. ``mesh`` spares the CPU its
+    tree, as [`crossing_pairs`][ordito._common.crossing_pairs] takes it.
     """
-    if max_triangle_collisions < 1:
-        raise ValueError("max_triangle_collisions must be >= 1")
-    n_faces = faces.size // 3
-    if n_faces < 2:
+    if faces.size // 3 < 2:
         return
-    pairs = _crossing_pairs(vertices, faces) if wp.get_device(faces.device).is_cuda else None
-    if pairs is not None:
-        if pairs.size > 0:
-            stamp, state = any_marked if any_marked is not None else (0, None)
-            _launch.launch(
-                kernel_intersections.decide_crossing_pairs,
-                dim=pairs.size,
-                inputs=[vertices, faces, pairs, not mark_faces, wp.int32(stamp)],
-                outputs=[out_marks, state],
-                device=faces.device,
-            )
-        return
-    if mesh is None:
-        mesh = wp.Mesh(points=vertices, indices=faces)
-    elif not isinstance(mesh, wp.Mesh):
-        mesh = mesh()
-    # No host read: the faces whose candidates overflow the stride are re-walked on the device
-    # by ``mark_overflow_crossings``, so the table's stride stays ``max_triangle_collisions``.
-    targets, counts, stride = od.intersection.face_box_candidates(
-        vertices, faces, mesh, capacity=max_triangle_collisions, grow=False
-    )
-    flag_only = not mark_faces
-    inputs = [vertices, faces, vertices, faces]
-    _launch.launch(
-        kernel_intersections.mark_crossing_slot_masks,
-        dim=n_faces * stride,
-        inputs=[*inputs, targets, counts, stride, True, flag_only, out_marks, out_marks],
-        device=vertices.device,
-    )
-    lanes = _launch.walk_lanes(n_faces, vertices.device, kernel_intersections.OVERFLOW_WALK_THREADS)
-    if any_marked is not None:
-        stamp, state = any_marked
+    stamp, state = any_marked if any_marked is not None else (0, None)
+    # One thread stops at the faces that answer the predicate; the GPU is no faster for parts.
+    stops = not mark_faces and wp.get_device(faces.device).is_cpu
+    for pairs in crossing_pairs(
+        vertices, faces, mesh=mesh, faces_a_list=_PREDICATE_FACES_A_LIST if stops else None
+    ):
         _launch.launch(
-            kernel_intersections.mark_overflow_crossings_flag_any,
-            dim=n_faces * lanes,
-            inputs=[mesh.id, *inputs, counts, stride, lanes, stamp],
+            kernel_intersections.decide_crossing_pairs,
+            dim=pairs.size,
+            inputs=[vertices, faces, pairs, not mark_faces, wp.int32(stamp)],
             outputs=[out_marks, state],
-            device=vertices.device,
+            device=faces.device,
         )
-        return
-    _launch.launch(
-        kernel_intersections.mark_overflow_crossings,
-        dim=n_faces * lanes,
-        inputs=[mesh.id, *inputs, counts, stride, lanes, True, flag_only, out_marks, out_marks],
-        device=vertices.device,
-    )
-
-
-def _crossing_pairs(  # cuda only
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]
-) -> wp.array[wp.vec2i] | None:
-    """
-    List the pairs of faces, sharing one corner or none, that ``float32`` cannot tell apart.
-
-    Each pair comes once, in no order. ``None`` where there are more than the list has room for,
-    which takes a mesh most of whose faces cross others.
-    """
-    device = faces.device
-    n_faces = faces.size // 3
-    tree = linear_tree(vertices, faces)
-    pairs = _launch.empty(n_faces + _SPARE_PAIRS, dtype=wp.vec2i, device=device)
-    count = _launch.zeros(1, dtype=wp.int64, device=device)
-    _launch.launch(
-        kernel_self_crossing.self_crossing_candidates,
-        dim=_launch.whole_blocks(n_faces, kernel_self_crossing.CANDIDATES_BLOCK_DIM),
-        inputs=[tree, wp.int32(n_faces)],
-        outputs=[pairs, count],
-        device=device,
-    )
-    # The pairs size the launch that decides them; most meshes have none and take none.
-    n_pairs = int(read_scalar(count))
-    return _launch.view(pairs, 0, n_pairs) if n_pairs <= pairs.size else None
-
-
-# Pairs ``_crossing_pairs`` has room for beyond one a face.
-_SPARE_PAIRS = 1 << 16
+        if stops and bool(read_scalar(out_marks)):
+            return
 
 
 def is_winding_consistent(

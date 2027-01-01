@@ -68,8 +68,8 @@ def test_map_accepts_a_uint64_mesh_id_and_queries_inside_the_func(
     Note the explicit ``wp.uint64(...)``: without it the id arrives as ``int32`` and the call
     fails. That is the whole reason this probe exists.
 
-    This is what makes ``remesh._reproject_pass``-shaped work expressible as a map: the whole body
-    is one closest-point query per vertex against a fixed mesh.
+    So work whose whole body is one closest-point query per vertex against a fixed mesh is
+    expressible as a map.
     """
     _, mesh_wp = sphere_irregular
     device = mesh_wp.device

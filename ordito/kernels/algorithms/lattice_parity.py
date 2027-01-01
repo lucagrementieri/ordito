@@ -9,16 +9,22 @@ them. It costs the faces' shadows and the columns, where a vote a node costs a t
 The crossings are ``ray_winding``'s exact ones, with its ties, so a column through edges and
 vertices is nothing special, and on a mesh with open edges ``flip_lattice_votes`` takes the vote of
 the slanted rays from them, as ``_common.inside_by_crossings`` does.
+
+The winding number takes the same pass with a signed count a node in place of the bit, and the open
+edges' strips a node (``add_lattice_strips``).
 """
 
 import warp as wp
 
 from ordito.kernels.algorithms.ray_winding import (
+    TURN,
     EdgeBins,
     add_face_edge_hashes,
     edge_side,
     flips_between_rays,
     outward_sign,
+    strip_units,
+    strips_serial,
 )
 from ordito.kernels.array import lattice_bit, lattice_position, popcount32
 from ordito.kernels.triangles import corner_triple
@@ -55,9 +61,11 @@ def flip_columns(
     slices: wp.int32,
     out_hashes: wp.array[wp.int64],
     out_words: wp.array3d[wp.uint32],
+    out_turns: wp.array3d[wp.int32],
 ) -> None:
-    # dim == (n_faces, slices): a face's bit in each column it crosses, a thread every ``slices``-th
-    # row of its columns, and its edges' hashes (``ray_winding.cross_faces``).
+    # dim == (n_faces, slices): a face's bit in each column it crosses, or its signed turn where
+    # ``out_turns`` is given, a thread every ``slices``-th row of its columns, and its edges' hashes
+    # (``ray_winding.cross_faces``).
     f, s = wp.tid()
     i0, i1, i2 = corner_triple(faces, f)
     if s == 0:
@@ -99,7 +107,11 @@ def flip_columns(
                 a, b, c, lattice_position(lower, step, i, j, wp.max(k, 0)), leaving
             ):
                 k -= 1
-            if k >= 0:
+            if k < 0:
+                continue
+            if out_turns.shape[0] > 0:
+                wp.atomic_add(out_turns, i, j, k, leaving)
+            else:
                 wp.atomic_xor(out_words, i, j, k >> 5, wp.uint32(1) << wp.uint32(k & 31))
 
 
@@ -123,6 +135,74 @@ def sum_columns(words: wp.array3d[wp.uint32]) -> None:
 
 
 @wp.kernel
+def sum_column_turns(turns: wp.array3d[wp.int32], out_words: wp.array3d[wp.uint32]) -> None:
+    # dim == (rows, columns): each node's count becomes the turns at and above it, its winding
+    # number but for the open edges' strips, and its bit whether that passes 1/2.
+    i, j = wp.tid()
+    above = wp.int32(0)
+    for back in range(out_words.shape[2]):
+        w = out_words.shape[2] - 1 - back
+        word = wp.uint32(0)
+        for bit in range(wp.min(turns.shape[2] - 32 * w, 32) - 1, -1, -1):
+            above += turns[i, j, 32 * w + bit]
+            turns[i, j, 32 * w + bit] = above
+            word |= wp.where(above > 0, wp.uint32(1) << wp.uint32(bit), wp.uint32(0))
+        out_words[i, j, w] = word
+
+
+@wp.func
+def take_lattice_sign(
+    units: wp.int64,
+    i: wp.int32,
+    j: wp.int32,
+    k: wp.int32,
+    turns: wp.array3d[wp.int32],
+    words: wp.array3d[wp.uint32],
+) -> None:
+    # Flip a node's bit where the strips move its winding number to the other side of 1/2.
+    inside = wp.int64(2) * (wp.int64(turns[i, j, k]) * TURN + units) > TURN
+    if inside != (turns[i, j, k] > 0):
+        wp.atomic_xor(words, i, j, k >> 5, wp.uint32(1) << wp.uint32(k & 31))
+
+
+@wp.kernel
+def add_lattice_strips(
+    start: wp.array[wp.vec3],
+    end: wp.array[wp.vec3],
+    count: wp.array[wp.int32],
+    lower: wp.vec3,
+    step: wp.vec3,
+    turns: wp.array3d[wp.int32],
+    words: wp.array3d[wp.uint32],
+) -> None:
+    # dim == the lattice: ``sum_column_turns``' bits with the strips of the open edges
+    # (``ray_winding.sum_open_strips``), every node's ray running up.
+    i, j, k = wp.tid()
+    q = lattice_position(lower, step, i, j, k)
+    units = wp.int64(0)
+    for e in range(count[0]):
+        units += strip_units(start[e] - q, end[e] - q, wp.float32(1.0))
+    take_lattice_sign(units, i, j, k, turns, words)
+
+
+@wp.kernel
+def add_lattice_strips_serial(
+    start: wp.array[wp.vec3],
+    end: wp.array[wp.vec3],
+    count: wp.array[wp.int32],
+    lower: wp.vec3,
+    step: wp.vec3,
+    turns: wp.array3d[wp.int32],
+    words: wp.array3d[wp.uint32],
+) -> None:
+    # ``add_lattice_strips`` on the CPU.
+    i, j, k = wp.tid()
+    q = lattice_position(lower, step, i, j, k)
+    units = strips_serial(start, end, count, q, wp.float32(1.0))
+    take_lattice_sign(units, i, j, k, turns, words)
+
+
+@wp.kernel
 def flip_lattice_votes(
     bins: EdgeBins, lower: wp.vec3, step: wp.vec3, words: wp.array3d[wp.uint32]
 ) -> None:
@@ -139,3 +219,17 @@ def flip_lattice_votes(
     votes = wp.where(odd, n_sample - votes, votes)
     if (2 * votes >= n_sample) != odd:
         wp.atomic_xor(words, i, j, k >> 5, wp.uint32(1) << wp.uint32(k & 31))
+
+
+@wp.kernel
+def pack_lattice_bits(
+    inside: wp.array[wp.bool], n: wp.int32, out_words: wp.array3d[wp.uint32]
+) -> None:
+    # dim == the words: a lattice's flags, ``n`` nodes a column, 32 nodes a word.
+    i, j, w = wp.tid()
+    column = (i * out_words.shape[1] + j) * n
+    word = wp.uint32(0)
+    for k in range(32 * w, wp.min(32 * w + 32, n)):
+        if inside[column + k]:
+            word |= wp.uint32(1) << wp.uint32(k & 31)
+    out_words[i, j, w] = word

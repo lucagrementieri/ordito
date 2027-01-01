@@ -49,6 +49,7 @@ import ordito.typing as odt
 from ordito import _launch
 from ordito._common import (
     face_runs,
+    lattice_inside,
     lattice_searches_runs,
     lattice_signed_distance,
     marching_cubes_table,
@@ -57,7 +58,6 @@ from ordito._common import (
     offsets_buffer,
     point_tree,
     read_scalar,
-    read_values,
     require_same_device,
     scan_count,
     scatter_normal_sums,
@@ -65,11 +65,9 @@ from ordito._common import (
 )
 from ordito._solid import distinct_faces, mesh_from_level_set
 from ordito.kernels import array as kernel_array
-from ordito.kernels import grouping as kernel_grouping
 from ordito.kernels import levelset as kernel_levelset
 from ordito.kernels import normals as kernel_normals
 from ordito.kernels import proximity as kernel_proximity
-from ordito.kernels import scatter as kernel_scatter
 from ordito.kernels.algorithms import dual_marching_cubes as kernel_dmc
 from ordito.kernels.algorithms import marching_cubes_33 as kernel_mc33
 
@@ -105,63 +103,23 @@ _INT32_MAX = (1 << 31) - 1
 # find the level set at all.
 _SAMPLES_PER_DISTANCE = 3
 
-# Lattice nodes from which a closed, consistently wound mesh's distance level set is extracted
-# sparsely -- a Lipschitz octree brackets the surface and the distance is queried only at the
-# corners of the cells it keeps -- instead of sampling every node: for ``sign_mode="parity"``, and
-# for ``"winding"`` only from ``_LATTICE_WINDING_BELOW_NODES`` on. See
-# ``signed_distance_level_set``'s Notes for why the input has to be closed. Measured on CUDA
-# against the dense lattice on ``offset_mesh``'s lattices at ``edge_margin=0`` (``offset_mesh``
-# itself passes a margin, so it does not take this path): 0.84-0.93x on ``dragon`` at 0.6-0.7 M
-# nodes, 1.95x at 2.4 M and 4.5x at 9 M, 1.84x on ``happy_buddha`` at the benchmark's finest cell,
-# 5.7-11.8x on a 20 k-face sphere at 10-37 M nodes. The closedness test it pays on an open input
-# is two key sorts, 0.98x at worst (``lucy``, 28 M faces).
-_SPARSE_LEVEL_SET_FROM_NODES = 1 << 21
-
 # From this many lattice nodes ``marching_cubes`` counts only its active nodes, a bit a node marking
 # them (``kernels/levelset.marching_cubes_active``), rather than a ``vec2i`` a node: one more
 # readback for a 32nd of the scan and none of the 8 B a node. Below it the readback costs more than
 # the scan it saves.
 _MARCHING_CUBES_ACTIVE_FROM = 1 << 21
 
-# The winding-signed extraction that replaces sampling the whole lattice (``kernels/levelset.py``'s
-# header has the method) is taken below this many nodes, whatever the input's topology; from here a
-# closed input goes back to the octree above. It reproduces the dense lattice's surface bit for bit,
-# where the octree matches it only up to rounding at nodes whose distance rounds onto the level. It
-# holds about 44 bytes a node. Against the octree on closed inputs: 5.5-6.4x on ``happy_buddha``
-# from 17 to 55 M nodes, 3.0x / 2.4x / 1.6x on a 20 k-face sphere at 29 / 56 / 95 M.
-_LATTICE_WINDING_BELOW_NODES = 1 << 26
+# The extraction whose closest-point searches stop a cell past the level (``kernels/levelset.py``'s
+# header has the method) is taken below this many nodes, whatever the input's topology. From here on
+# a closed, consistently wound input is extracted sparsely: a Lipschitz octree brackets the surface
+# and the distance is queried only at the corners of the cells it keeps. See
+# ``signed_distance_level_set``'s Notes for why the input has to be closed. The band reproduces the
+# dense lattice's surface bit for bit, where the octree matches it only up to rounding at nodes
+# whose distance rounds onto the level.
+_BAND_FIELD_BELOW_NODES = 1 << 26
 
-# A node whose exact winding number is within this of 1/2 takes Warp's own Barnes-Hut sign rather
-# than the exact one, since only there can the two differ.
-_WINDING_UNDECIDED_DELTA = kernel_proximity.WINDING_DOUBT
-
-# Undecided nodes summed exactly over every face, at most this many and at most this many
-# (node, face) pairs; past either bound they all take Warp's sign, building the solid-angle BVH.
-_EXACT_WINDING_CAPACITY = 1 << 16
-_EXACT_WINDING_WORK = 1 << 32
-
-# Bound on the (lattice node, boundary chain edge) pairs the cone over the boundary may cost; past
-# it the input falls back to sampling the whole lattice with Warp's sign. A node within a few
-# radii of a component's cone sums one solid angle per edge of that component, and a long rim's
-# cone spans most of the lattice, so the cone pass costs up to ``n_nodes * n_chain_edges`` solid
-# angles -- and the per-node loop over components is bounded by the same product, a component
-# having at least one edge. The largest product the benchmarks reach is ``dragon`` at the finest
-# ``offset_mesh`` cell, 3.2 M nodes by a 4 270-edge rim, about 0.8 of the bound; a triangle soup
-# (three chain edges a face) passes it at about 1 400 faces on a lattice of 4 M nodes.
-#
-# So does one of more than a chain edge for two faces, whatever the lattice: its cones are a second
-# soup beside the first. Dense over band, 2026-12-29: soups of 400, 4 000 and 40 000 triangles at
-# 91 000 nodes 0.67x, 0.21x and 0.04x (CPU, 400 and 4 000: 0.09x and 0.02x), spheres with 30 % of
-# their faces missing (0.9 edges a face) 0.5-0.9x; with 5 % missing (0.15) 1.0-4x.
-_MAX_CONE_WORK = 1 << 34
-
-# Threads of the capped closest-face launch while its nodes are few (``_cone_field``).
+# Threads of the capped closest-face launch while its nodes are few (``_band_field``).
 _CAPPED_THREADS_FEW_NODES = 1 << 19
-
-# Boundary components from which the winding lattice bounds them in Hilbert-ordered groups of
-# ``kernels/levelset.CONE_GROUP_SIZE`` before walking them one by one (``_cone_groups``): below it a
-# node's walk over every component is shorter than the grouping's sort and two launches.
-_CONE_GROUPS_FROM = 128
 
 
 def marching_cubes(
@@ -852,8 +810,8 @@ def _openvdb_offset(
     # The extraction reads a node's value only where an edge from it crosses ``distance``, and its
     # side of ``distance`` elsewhere, which is what the band field holds.
     field: odt.Array3dFloat32 | None = None
-    if sign_mode == "winding" and math.prod(shape) < _LATTICE_WINDING_BELOW_NODES:
-        field = _winding_band_field(vertices, faces, distance, shape, corners)
+    if math.prod(shape) < _BAND_FIELD_BELOW_NODES:
+        field = _band_field(vertices, faces, distance, shape, corners, sign_mode)
     if field is None:
         field = mesh_lattice_signed_distance(vertices, faces, shape, corners, sign_mode)
     scale = wp.vec3(float(voxel), float(voxel), float(voxel))
@@ -927,20 +885,15 @@ def signed_distance_level_set(
     The surface is always the one marching cubes extracts from the lattice of signed distances,
     but that lattice is not necessarily sampled node by node.
 
-    With ``sign_mode="winding"`` the closest-point search at each node stops one cell diagonal
-    past ``|iso|``: marching cubes interpolates only along edges that cross ``iso``, and both ends
-    of such an edge lie within one cell diagonal of the level, so a farther node only has to land
-    on the right side of it. The sign comes from the exact generalized winding number, counted as
-    signed ray crossings along the lattice's columns with the input's boundary closed by a cone.
-    Wherever that count is in doubt, or the winding number is close enough to 1/2 for Warp's own
-    approximation of it to decide differently, the node takes Warp's sign, and a node past the
-    search's reach that still ends a crossing edge (the sign of an open surface's field can change
-    away from the surface) gets its full distance. The result is the dense lattice's surface,
-    vertex for vertex and face for face. A boundary of very many edges for the lattice's size, as
-    a triangle soup has, samples every node instead.
+    The closest-point search at each node stops one cell diagonal past ``|iso|``: marching cubes
+    interpolates only along edges that cross ``iso``, and both ends of such an edge lie within one
+    cell diagonal of the level, so a farther node only has to land on the right side of it. Every
+    node has its sign, and a node past the search's reach that still ends a crossing edge (the sign
+    of an open surface's field can change away from the surface) gets its full distance. The result
+    is the dense lattice's surface, vertex for vertex and face for face.
 
-    Otherwise, on a large lattice, a closed, consistently wound input is not sampled on every node
-    either: an octree over the lattice discards every cell whose centre is farther from the level
+    On a very large lattice, a closed, consistently wound input is not sampled on every node:
+    an octree over the lattice discards every cell whose centre is farther from the level
     set than the cell is wide -- sound because a signed distance changes no faster than the
     distance travelled -- and the distance is evaluated only at the corners of the cells left, so
     the cost follows the surface's area rather than the lattice's volume. The surface is the dense
@@ -995,21 +948,18 @@ def signed_distance_level_set(
     )
     n_nodes = math.prod(shape)
     field: odt.Array3dFloat32 | None = None
-    if sign_mode == "winding" and n_nodes < _LATTICE_WINDING_BELOW_NODES:
-        field = _winding_band_field(vertices, faces, iso, shape, (lower, upper))
+    if n_nodes < _BAND_FIELD_BELOW_NODES:
+        field = _band_field(vertices, faces, iso, shape, (lower, upper), sign_mode)
     if field is not None and not precise:
         return od.levelset.marching_cubes(field, iso, bounds=bounds, edge_margin=edge_margin)
     # Warp's sparse extractor has no edge margin, so a positive one takes the dense path below.
     if (
-        field is None
-        and not precise
+        not precise
         and edge_margin == 0.0
-        and n_nodes >= _SPARSE_LEVEL_SET_FROM_NODES
+        and n_nodes >= _BAND_FIELD_BELOW_NODES
         and _is_closed_and_consistent(vertices, faces)
     ):
-        mesh = wp.Mesh(
-            points=vertices, indices=faces, support_winding_number=sign_mode == "winding"
-        )
+        mesh = wp.Mesh(points=vertices, indices=faces)
 
         def signed_distance(points: wp.array[wp.vec3]) -> wp.array[wp.float32]:
             return od.proximity.signed_distance_on_mesh(
@@ -1033,12 +983,7 @@ def signed_distance_level_set(
         if field is None:
             field = mesh_lattice_signed_distance(vertices, faces, shape, (lower, upper), sign_mode)
         return od.levelset.marching_cubes(field, iso, bounds=bounds, edge_margin=edge_margin)
-    # The ``float64`` band reads only closest points, which need no winding-number support.
-    mesh = wp.Mesh(
-        points=vertices,
-        indices=faces,
-        support_winding_number=field is None and sign_mode == "winding",
-    )
+    mesh = wp.Mesh(points=vertices, indices=faces)
     if field is None:
         field = lattice_signed_distance(mesh, shape, (lower, upper), sign_mode)
     # ``field`` in ``float64``, exact at every node an edge crossing ``iso`` can end at. A node is
@@ -1070,165 +1015,50 @@ def signed_distance_level_set(
     return od.levelset.marching_cubes(precise_field, iso, bounds=bounds, edge_margin=edge_margin)
 
 
-def _winding_band_field(
+def _band_field(
     vertices: wp.array[wp.vec3],
     faces: wp.array[wp.int32],
     iso: float,
     shape: tuple[int, int, int],
     bounds: tuple[wp.vec3, wp.vec3],
+    sign_mode: Literal["parity", "winding"],
 ) -> odt.Array3dFloat32 | None:
     """
-    Return the winding-signed distance lattice as marching cubes reads it at ``iso``, or ``None``.
+    Return the signed distance lattice as marching cubes reads it at ``iso``, or ``None``.
 
-    Equal to ``proximity.signed_distance_on_mesh(sign_mode="winding")`` on every node an edge
-    crossing ``iso`` ends at, and on the same side of ``iso`` everywhere else; ``kernels/
-    levelset.py``'s header has the method. ``None`` when the boundary is too large for the cone
-    evaluation or the lattice has no extent on an axis, for the caller to sample every node.
+    Equal to ``proximity.signed_distance_grid``'s on every node an edge crossing ``iso`` ends at,
+    and on the same side of ``iso`` everywhere else; ``kernels/levelset.py``'s header has the
+    method. ``None`` where ``lattice_inside`` leaves the signs to a vote a node, for the caller to
+    sample every node.
     """
     device = vertices.device
     n_faces = faces.size // 3
-    lower, upper = bounds
-    lower_f, upper_f = odt.vec3_floats(lower), odt.vec3_floats(upper)
-    steps = [(upper_f[axis] - lower_f[axis]) / float(shape[axis] - 1) for axis in range(3)]
-    if min(steps) <= 0.0:
+    n_nodes = math.prod(shape)
+    inside = lattice_inside(vertices, faces, shape, bounds, sign_mode, capped=True)
+    if inside is None:
         return None
-    chain = _boundary_chain(faces, vertices.size)
-    n_chain_edges = int(chain.shape[0])
-    if 2 * n_chain_edges > n_faces or math.prod(shape) * n_chain_edges > _MAX_CONE_WORK:
-        return None
-    labels, sorted_keys, order, starts, radius = _cone_components(vertices, chain)
-    members, group_spheres, group_terms = _cone_groups(
-        vertices, sorted_keys, starts, radius, bounds
-    )
+    lower, step = kernel_array.lattice_lower_and_step(shape, bounds)
 
     # A search capped one cell diagonal past ``|iso|`` reaches every node an edge crossing ``iso``
     # can end at; the margin covers the rounding of the distances against the cap.
-    diagonal = math.sqrt(sum(step * step for step in steps))
-    scale = max(abs(component) for component in (*lower_f, *upper_f))
-    rounding = 64.0 * float(np.spacing(np.float32(scale)))
+    diagonal = math.hypot(*odt.vec3_floats(step))
+    corners = (*odt.vec3_floats(bounds[0]), *odt.vec3_floats(bounds[1]))
+    rounding = 64.0 * float(np.spacing(np.float32(max(abs(corner) for corner in corners))))
     cap = abs(iso) + 1.01 * diagonal + rounding
     # The lattice is ``voxels.grid_points(shape, bounds=bounds)``'s, its node 0 and spacing passed
     # rather than its positions: every kernel below forms a node's position in-thread.
-    step = wp.vec3(*steps)
-    # The capped distances and the winding numbers in one allocation (the field, which outlives
-    # them, has its own), and the zeroed crossing counts, ambiguity marks and the two undecided
-    # counters in another.
-    n_nodes = math.prod(shape)
-    lattices = _launch.empty(2 * n_nodes, dtype=wp.float32, device=device)
-    distance, winding = (
-        odt.as_array3d(
-            _launch.view(lattices, t * n_nodes, (t + 1) * n_nodes).reshape(shape), wp.float32
-        )
-        for t in range(2)
-    )
-    zeroed = _launch.zeros(3 * n_nodes + 2, dtype=wp.int32, device=device)
-    runs_shape = (shape[0], shape[1], shape[2] * kernel_proximity.RUN_FACES)
-    mesh, tree, runs = None, None, None
+    distance = odt.empty_3d(shape, wp.float32, device=device)
+    field = odt.empty_3d(shape, wp.float32, device=device)
+    resolved = [lower, step, wp.float32(cap), wp.float32(iso), distance, inside, field]
     if lattice_searches_runs(n_nodes, n_faces, device, capped=True):
         runs = face_runs(vertices, faces)
+        runs_shape = (shape[0], shape[1], shape[2] * kernel_proximity.RUN_FACES)
         _launch.launch(
             kernel_levelset.capped_distance_in_runs,
             dim=runs_shape,
             inputs=[vertices, faces, *runs, lower, step, wp.float32(cap), distance],
             device=device,
         )
-    else:
-        # Most nodes are past the cap and stop near the root.
-        mesh, tree = searched_mesh(vertices, faces, None, n_nodes // 8)
-        # Few nodes take a warp's lanes each (``dragon`` and ``lucy`` at 64 cells a diagonal, eight
-        # against one: 0.72-0.91x); from 300 000 nodes they lose, but for two on a large tree
-        # (0.82x).
-        threads = _launch.WALK_THREADS
-        if n_nodes < _launch.LARGE_TREE_MIN_WALKS:
-            threads = _CAPPED_THREADS_FEW_NODES
-        elif n_faces >= _launch.LARGE_TREE_ITEMS:
-            threads = 2 * n_nodes
-        lanes = _launch.walk_lanes(n_nodes, device, threads, tree_items=n_faces)
-        _launch.launch(
-            kernel_levelset.capped_distance,
-            dim=kernel_array.lattice_brick_dims(shape, lanes),
-            inputs=[mesh_id(mesh), tree, lower, step, wp.float32(cap), wp.int32(lanes), distance],
-            device=device,
-        )
-
-    # The column counts along z and, as their cross-check, along x: ``crossings[0]`` and
-    # ``crossings[1]``, each kernel below covering both directions in one launch.
-    inv_step = wp.vec3(*(1.0 / step for step in steps))
-    crossings = _launch.view(zeroed, 0, 2 * n_nodes).reshape((2, *shape))
-    ambiguous = _launch.view(zeroed, 2 * n_nodes, 3 * n_nodes).reshape(shape)
-    _launch.launch(
-        kernel_levelset.rasterize_face_crossings,
-        dim=(2, n_faces),
-        inputs=[vertices, faces, lower, inv_step, crossings, ambiguous],
-        device=device,
-    )
-    if chain.shape[0] > 0:
-        _launch.launch(
-            kernel_levelset.rasterize_cone_crossings,
-            dim=(2, chain.shape[0]),
-            inputs=[vertices, chain, labels, lower, inv_step, crossings, ambiguous],
-            device=device,
-        )
-    _launch.launch(
-        kernel_levelset.column_suffix_sums,
-        dim=(2, max(shape[0], shape[1]), max(shape[1], shape[2])),
-        inputs=[crossings],
-        device=device,
-    )
-
-    # Each node's undecided slot rides in its ambiguity mark, which the winding pass reads at that
-    # node alone, before writing the slot, and nothing reads after it; the undecided nodes'
-    # positions take their own allocation.
-    slots = odt.as_array3d(ambiguous, wp.int32)
-    undecided = _launch.empty(_EXACT_WINDING_CAPACITY, dtype=wp.vec3, device=device)
-    counts = _launch.view(zeroed, 3 * n_nodes, 3 * n_nodes + 2)
-    _launch.launch(
-        kernel_levelset.LATTICE_WINDING_NUMBERS[members.size > 0],
-        dim=shape,
-        inputs=[
-            lower,
-            step,
-            odt.as_dense(crossings[0]),
-            odt.as_dense(crossings[1]),
-            ambiguous,
-            distance,
-            vertices,
-            chain,
-            order,
-            sorted_keys,
-            starts,
-            radius,
-            members,
-            group_spheres,
-            group_terms,
-            wp.float32(_WINDING_UNDECIDED_DELTA),
-            wp.float32(abs(iso) - 1.01 * diagonal - rounding),
-            wp.float32(rounding),
-            winding,
-            slots,
-            undecided,
-            counts,
-        ],
-        device=device,
-    )
-    # Whether any node is in doubt, and whether any is near 1/2, decide whether a second pass and
-    # Warp's solid-angle BVH are needed at all, which the host has to know to launch them.
-    n_undecided, n_near_half = (int(n) for n in read_values(counts, 0, 2))
-    if n_undecided > 0:
-        _settle_undecided_winding(
-            vertices,
-            faces,
-            (lower, step),
-            undecided,
-            (n_undecided, n_near_half),
-            winding,
-            slots,
-            counts,
-        )
-
-    field = odt.empty_3d(shape, wp.float32, device=device)
-    resolved = [lower, step, wp.float32(cap), wp.float32(iso), distance, winding, field]
-    if runs is not None:
         _launch.launch(
             kernel_levelset.resolve_crossing_endpoints_in_runs,
             dim=runs_shape,
@@ -1236,6 +1066,22 @@ def _winding_band_field(
             device=device,
         )
         return field
+    # Most nodes are past the cap and stop near the root.
+    mesh, tree = searched_mesh(vertices, faces, None, n_nodes // 8)
+    # Few nodes take a warp's lanes each (``dragon`` and ``lucy`` at 64 cells a diagonal, eight
+    # against one: 0.72-0.91x); from 300 000 nodes they lose, but for two on a large tree (0.82x).
+    threads = _launch.WALK_THREADS
+    if n_nodes < _launch.LARGE_TREE_MIN_WALKS:
+        threads = _CAPPED_THREADS_FEW_NODES
+    elif n_faces >= _launch.LARGE_TREE_ITEMS:
+        threads = 2 * n_nodes
+    lanes = _launch.walk_lanes(n_nodes, device, threads, tree_items=n_faces)
+    _launch.launch(
+        kernel_levelset.capped_distance,
+        dim=kernel_array.lattice_brick_dims(shape, lanes),
+        inputs=[mesh_id(mesh), tree, lower, step, wp.float32(cap), wp.int32(lanes), distance],
+        device=device,
+    )
     _launch.launch(
         kernel_levelset.resolve_crossing_endpoints,
         dim=shape,
@@ -1243,218 +1089,6 @@ def _winding_band_field(
         device=device,
     )
     return field
-
-
-def _boundary_chain(faces: wp.array[wp.int32], n_vertices: int) -> odt.Array2dInt32:
-    """
-    Return the ``(m, 2)`` boundary 1-chain of the faces.
-
-    Each edge whose halfedges do not cancel, repeated by its net multiplicity and directed the way
-    its net runs. Empty for a closed, consistently wound surface; an edge two faces traverse the
-    same way appears twice.
-    """
-    device = faces.device
-    n_halfedges = faces.size // 3 * 3
-    mates = od.halfedge.halfedge_mates(faces, n_vertices)
-    # The net multiplicities and the total-terminated offsets, both zeroed, in one allocation.
-    net, offsets = _launch.carve(wp.int32, [n_halfedges, n_halfedges + 1], device, zeroed=True)
-    _launch.launch(
-        kernel_levelset.boundary_chain_multiplicity,
-        dim=n_halfedges,
-        inputs=[faces, mates, net],
-        device=device,
-    )
-    # The counts go straight into the tail of the total-terminated offsets, scanned in place there
-    # (``array.counts_to_offsets`` without its own counts buffer).
-    tail = _launch.view(offsets, 1, n_halfedges + 1)
-    _launch.launch(
-        kernel_levelset.boundary_chain_counts, dim=n_halfedges, inputs=[net, tail], device=device
-    )
-    # The chain's length sizes it.
-    total = scan_count(tail)
-    chain = odt.empty_2d((total, 2), wp.int32, device=device)
-    if total > 0:
-        _launch.launch(
-            kernel_levelset.emit_boundary_chain,
-            dim=n_halfedges,
-            inputs=[faces, net, offsets, chain],
-            device=device,
-        )
-    return chain
-
-
-def _cone_components(
-    vertices: wp.array[wp.vec3], chain: odt.Array2dInt32
-) -> tuple[
-    wp.array[wp.int32],
-    wp.array[wp.int32],
-    wp.array[wp.int32],
-    wp.array[wp.int32],
-    wp.array[wp.float32],
-]:
-    """
-    Group the chain into connected boundary components, each closed by its own cone.
-
-    Returns ``(labels, sorted_keys, order, starts, radius)``: ``labels`` the smallest vertex of each
-    vertex's component (the apex of its cone), the chain edges in component order as
-    ``chain[order[t]]`` with ``sorted_keys[t]`` their apex, ``starts`` the total-terminated offsets
-    of each component's run, and ``radius`` a ball about each apex holding its cone.
-    """
-    device = vertices.device
-    m = int(chain.shape[0])
-    if m == 0:
-        empty = _launch.empty(0, dtype=wp.int32, device=device)
-        return (
-            empty,
-            empty,
-            empty,
-            _launch.zeros(1, dtype=wp.int32, device=device),
-            _launch.empty(0, dtype=wp.float32, device=device),
-        )
-    labels = od.graph.connected_component_labels_from_edges(
-        chain, node_count=vertices.size, validate=False
-    )
-    # The keys and the identity payload go straight into the sort's double-width buffers, and the
-    # sort orders only the bits a vertex index can set. The run-start flags then reuse the payload's
-    # upper half, which is sort scratch and free once the sort has run.
-    keys_buffer, order_buffer = _launch.sort_buffers(m, wp.int32, device)
-    _launch.launch(
-        kernel_levelset.cone_component_keys,
-        dim=m,
-        inputs=[chain, labels],
-        outputs=[keys_buffer, order_buffer],
-        device=device,
-    )
-    sorted_keys, order = od.array.sort_and_argsort_in_place(
-        keys_buffer, order_buffer, end_bit=_launch.key_bits(vertices.size)
-    )
-    flags = odt.as_dense(order_buffer[m:])
-    _launch.launch(
-        kernel_grouping.MARK_SORTED_RUN_STARTS[wp.int32],
-        dim=m,
-        inputs=[sorted_keys, flags],
-        device=device,
-    )
-    # The run starts are compacted straight into the offsets they begin: the flags are scanned in
-    # place (sort scratch, as above), and their total, the component count, sizes the cone tables.
-    n_components = scan_count(flags)
-    starts = _launch.full(n_components + 1, m, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_scatter.scatter_index_where_scanned, dim=m, inputs=[flags, starts], device=device
-    )
-    radius = _launch.empty(n_components, dtype=wp.float32, device=device)
-    _launch.launch_tiled(
-        kernel_levelset.cone_bounds,
-        dim=[n_components],
-        inputs=[vertices, chain, order, sorted_keys, starts, radius],
-        device=device,
-    )
-    return labels, sorted_keys, order, starts, radius
-
-
-def _cone_groups(
-    vertices: wp.array[wp.vec3],
-    sorted_keys: wp.array[wp.int32],
-    starts: wp.array[wp.int32],
-    radius: wp.array[wp.float32],
-    bounds: tuple[wp.vec3, wp.vec3],
-) -> tuple[wp.array[wp.int32], wp.array[wp.vec4], wp.array[wp.vec2]]:
-    """
-    Group many boundary components spatially, so a lattice node bounds a far group at once.
-
-    Returns ``(members, spheres, terms)``: the components sorted along a Hilbert curve by apex,
-    each run of ``kernels/levelset.CONE_GROUP_SIZE`` a group, with a sphere holding its apexes and
-    its members' summed squared and largest radii (``kernels/levelset.cone_group_bound``). All
-    three empty below ``_CONE_GROUPS_FROM`` components, where the lattice walks every component.
-    """
-    device = vertices.device
-    n_components = starts.size - 1
-    if n_components < _CONE_GROUPS_FROM:
-        return (
-            _launch.empty(0, dtype=wp.int32, device=device),
-            _launch.empty(0, dtype=wp.vec4, device=device),
-            _launch.empty(0, dtype=wp.vec2, device=device),
-        )
-    lower_f, upper_f = odt.vec3_floats(bounds[0]), odt.vec3_floats(bounds[1])
-    inv_extent = wp.vec3(
-        *(1023.0 / max(upper_f[axis] - lower_f[axis], 1.0e-30) for axis in range(3))
-    )
-    keys_buffer, order_buffer = _launch.sort_buffers(n_components, wp.int32, device)
-    _launch.launch(
-        kernel_levelset.cone_group_keys,
-        dim=n_components,
-        inputs=[vertices, sorted_keys, starts, bounds[0], inv_extent],
-        outputs=[keys_buffer, order_buffer],
-        device=device,
-    )
-    _keys, members = od.array.sort_and_argsort_in_place(keys_buffer, order_buffer, end_bit=30)
-    n_groups = -(-n_components // kernel_levelset.CONE_GROUP_SIZE)
-    spheres = _launch.empty(n_groups, dtype=wp.vec4, device=device)
-    terms = _launch.empty(n_groups, dtype=wp.vec2, device=device)
-    _launch.launch(
-        kernel_levelset.cone_group_spheres,
-        dim=n_groups,
-        inputs=[vertices, sorted_keys, starts, radius, members],
-        outputs=[spheres, terms],
-        device=device,
-    )
-    return members, spheres, terms
-
-
-def _settle_undecided_winding(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    lattice: tuple[wp.vec3, wp.vec3],
-    undecided: wp.array[wp.vec3],
-    undecided_counts: tuple[int, int],
-    winding: odt.Array3dFloat32,
-    slots: wp.array[wp.int32, Literal[3]],
-    counts: wp.array[wp.int32],
-) -> None:
-    """
-    Give every node in doubt the sign Warp's own winding number gives it, in place.
-
-    The exact winding number, summed over every face with Warp's per-triangle solid angle, settles
-    a node unless it too lies within the margin of 1/2; only those, or all of them when they are
-    too many to sum, are evaluated by Warp itself, which needs its solid-angle BVH. The sum is only
-    a way of not building that BVH, so it is skipped when a node near 1/2 on the lattice already
-    needs it (``undecided_counts``' second, ``kernels/levelset.LATTICE_WINDING_NUMBERS``): Warp's
-    sign is the one the sum stands in for. ``lattice`` is the ``(lower, step)`` pair the nodes'
-    positions are formed from.
-    """
-    device = vertices.device
-    n_faces = faces.size // 3
-    n_undecided, n_near_half = undecided_counts
-    n_warp = n_undecided
-    if (
-        n_near_half == 0
-        and n_undecided <= _EXACT_WINDING_CAPACITY
-        and n_undecided * n_faces <= _EXACT_WINDING_WORK
-    ):
-        exact = _launch.zeros(n_undecided, dtype=wp.float32, device=device)
-        n_slices = max(1, min(n_faces, (1 << 20) // n_undecided))
-        _launch.launch(
-            kernel_levelset.exact_winding_slices,
-            dim=(n_undecided, n_slices),
-            inputs=[vertices, faces, undecided[:n_undecided], wp.int32(n_slices), exact],
-            device=device,
-        )
-        _launch.launch(
-            kernel_levelset.take_exact_winding,
-            dim=tuple(int(n) for n in winding.shape),
-            inputs=[exact, wp.float32(_WINDING_UNDECIDED_DELTA), winding, slots, counts[1:]],
-            device=device,
-        )
-        # Whether Warp's BVH must be built at all.
-        n_warp = int(read_scalar(counts, 1))
-    if n_warp > 0:
-        winding_mesh = wp.Mesh(points=vertices, indices=faces, support_winding_number=True)
-        _launch.launch(
-            kernel_levelset.warp_winding_sign,
-            dim=tuple(int(n) for n in winding.shape),
-            inputs=[winding_mesh.id, *lattice, slots, winding],
-            device=device,
-        )
 
 
 def _is_closed_and_consistent(vertices: wp.array[wp.vec3], faces: wp.array[wp.int32]) -> bool:

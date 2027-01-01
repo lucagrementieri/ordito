@@ -3767,16 +3767,18 @@
  },
  "benchmarks/test_intersection.py::test_collision_masks[sphere_small-ordito-cpu-deep]": {
   "counts": {
-   "launch": 4,
-   "alloc": 5,
-   "memset": 2
+   "launch": 2,
+   "alloc": 4,
+   "memset": 3,
+   "readback": 1
   }
  },
  "benchmarks/test_intersection.py::test_collision_masks[sphere_small-ordito-cpu-grazing]": {
   "counts": {
-   "launch": 4,
-   "alloc": 5,
-   "memset": 2
+   "launch": 1,
+   "alloc": 4,
+   "memset": 3,
+   "readback": 1
   }
  },
  "benchmarks/test_intersection.py::test_face_box_candidates[sphere_small-ordito-cpu-deep]": {
@@ -3860,8 +3862,8 @@
  },
  "benchmarks/test_intersection.py::test_mesh_collision_pairs[sphere_small-ordito-cpu-amortized-deep]": {
   "counts": {
-   "launch": 4,
-   "alloc": 7,
+   "launch": 3,
+   "alloc": 4,
    "memset": 2,
    "readback": 2,
    "scan": 1
@@ -3869,17 +3871,16 @@
  },
  "benchmarks/test_intersection.py::test_mesh_collision_pairs[sphere_small-ordito-cpu-amortized-grazing]": {
   "counts": {
-   "launch": 3,
-   "alloc": 6,
-   "memset": 2,
-   "readback": 2,
-   "scan": 1
+   "launch": 1,
+   "alloc": 2,
+   "memset": 1,
+   "readback": 1
   }
  },
  "benchmarks/test_intersection.py::test_mesh_collision_pairs[sphere_small-ordito-cpu-full-deep]": {
   "counts": {
-   "launch": 4,
-   "alloc": 7,
+   "launch": 3,
+   "alloc": 4,
    "memset": 2,
    "readback": 2,
    "scan": 1
@@ -3887,17 +3888,16 @@
  },
  "benchmarks/test_intersection.py::test_mesh_collision_pairs[sphere_small-ordito-cpu-full-grazing]": {
   "counts": {
-   "launch": 3,
-   "alloc": 6,
-   "memset": 2,
-   "readback": 2,
-   "scan": 1
+   "launch": 1,
+   "alloc": 2,
+   "memset": 1,
+   "readback": 1
   }
  },
  "benchmarks/test_intersection.py::test_mesh_with_mesh[sphere_small-ordito-cpu-deep]": {
   "counts": {
-   "launch": 4,
-   "alloc": 7,
+   "launch": 3,
+   "alloc": 4,
    "memset": 2,
    "readback": 2,
    "scan": 1
@@ -3905,11 +3905,10 @@
  },
  "benchmarks/test_intersection.py::test_mesh_with_mesh[sphere_small-ordito-cpu-grazing]": {
   "counts": {
-   "launch": 3,
-   "alloc": 6,
-   "memset": 2,
-   "readback": 2,
-   "scan": 1
+   "launch": 1,
+   "alloc": 2,
+   "memset": 1,
+   "readback": 1
   }
  },
  "benchmarks/test_intersection.py::test_mesh_with_plane[sphere_small-ordito-cpu]": {
@@ -4179,32 +4178,29 @@
  },
  "benchmarks/test_levelset.py::test_offset_mesh[sphere_small-ordito-cpu-128]": {
   "counts": {
-   "launch": 12,
-   "alloc": 12,
-   "memset": 4,
-   "readback": 4,
-   "scan": 2,
-   "sort": 1
+   "launch": 8,
+   "alloc": 11,
+   "memset": 5,
+   "readback": 3,
+   "scan": 1
   }
  },
  "benchmarks/test_levelset.py::test_offset_mesh[sphere_small-ordito-cpu-256]": {
   "counts": {
-   "launch": 13,
-   "alloc": 14,
-   "memset": 5,
-   "readback": 5,
-   "scan": 3,
-   "sort": 1
+   "launch": 9,
+   "alloc": 13,
+   "memset": 6,
+   "readback": 4,
+   "scan": 2
   }
  },
  "benchmarks/test_levelset.py::test_offset_mesh[sphere_small-ordito-cpu-64]": {
   "counts": {
-   "launch": 12,
-   "alloc": 12,
-   "memset": 4,
-   "readback": 4,
-   "scan": 2,
-   "sort": 1
+   "launch": 8,
+   "alloc": 11,
+   "memset": 5,
+   "readback": 3,
+   "scan": 1
   }
  },
  "benchmarks/test_levelset.py::test_offset_mesh_meshlab[sphere_small-ordito-cpu-128]": {
@@ -4227,22 +4223,20 @@
  },
  "benchmarks/test_levelset.py::test_offset_mesh_meshlib[sphere_small-ordito-cpu-128]": {
   "counts": {
-   "launch": 13,
-   "alloc": 13,
-   "memset": 4,
-   "readback": 4,
-   "scan": 2,
-   "sort": 1
+   "launch": 9,
+   "alloc": 12,
+   "memset": 5,
+   "readback": 3,
+   "scan": 1
   }
  },
  "benchmarks/test_levelset.py::test_offset_mesh_meshlib[sphere_small-ordito-cpu-64]": {
   "counts": {
-   "launch": 13,
-   "alloc": 13,
-   "memset": 4,
-   "readback": 4,
-   "scan": 2,
-   "sort": 1
+   "launch": 9,
+   "alloc": 12,
+   "memset": 5,
+   "readback": 3,
+   "scan": 1
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_grid[sphere_small-ordito-cpu-128]": {
@@ -4263,22 +4257,20 @@
  },
  "benchmarks/test_levelset.py::test_signed_distance_level_set[sphere_small-ordito-cpu-128]": {
   "counts": {
-   "launch": 11,
-   "alloc": 11,
-   "memset": 3,
-   "readback": 3,
-   "scan": 2,
-   "sort": 1
+   "launch": 7,
+   "alloc": 10,
+   "memset": 4,
+   "readback": 2,
+   "scan": 1
   }
  },
  "benchmarks/test_levelset.py::test_signed_distance_level_set[sphere_small-ordito-cpu-64]": {
   "counts": {
-   "launch": 11,
-   "alloc": 11,
-   "memset": 3,
-   "readback": 3,
-   "scan": 2,
-   "sort": 1
+   "launch": 7,
+   "alloc": 10,
+   "memset": 4,
+   "readback": 2,
+   "scan": 1
   }
  },
  "benchmarks/test_levelset.py::test_thicken_mesh[sphere_small-ordito-cpu]": {
@@ -5072,10 +5064,10 @@
  },
  "benchmarks/test_mesh.py::test_is_self_intersecting[sphere_small-ordito-cpu-cold]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
-   "memset": 1,
-   "readback": 1
+   "launch": 5,
+   "alloc": 7,
+   "memset": 6,
+   "readback": 6
   }
  },
  "benchmarks/test_mesh.py::test_is_self_intersecting[sphere_small-ordito-cpu-warm]": {
@@ -5083,10 +5075,10 @@
  },
  "benchmarks/test_mesh.py::test_is_watertight[sphere_small-ordito-cpu-cold]": {
   "counts": {
-   "launch": 10,
-   "alloc": 9,
-   "memset": 3,
-   "readback": 2,
+   "launch": 11,
+   "alloc": 12,
+   "memset": 8,
+   "readback": 7,
    "sort": 1
   }
  },
@@ -7016,8 +7008,11 @@
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh[sphere_small-ordito-cpu-winding]": {
   "counts": {
-   "launch": 1,
-   "alloc": 1
+   "launch": 8,
+   "alloc": 6,
+   "memset": 2,
+   "readback": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh_held[sphere_small-ordito-cpu-parity]": {
@@ -7037,8 +7032,11 @@
  },
  "benchmarks/test_proximity.py::test_signed_distance_on_mesh_held[sphere_small-ordito-cpu-winding]": {
   "counts": {
-   "launch": 1,
-   "alloc": 1
+   "launch": 8,
+   "alloc": 6,
+   "memset": 2,
+   "readback": 1,
+   "scan": 1
   }
  },
  "benchmarks/test_proximity.py::test_winding_number[sphere_small-ordito-cpu-100000]": {
@@ -7202,24 +7200,24 @@
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cpu-0.01]": {
   "counts": {
-   "launch": 26,
-   "alloc": 29,
+   "launch": 20,
+   "alloc": 27,
    "memset": 9,
    "h2h": 1,
-   "readback": 10,
-   "scan": 5,
-   "sort": 3
+   "readback": 8,
+   "scan": 4,
+   "sort": 2
   }
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform[sphere_small-ordito-cpu-0.02]": {
   "counts": {
-   "launch": 24,
-   "alloc": 28,
-   "memset": 8,
+   "launch": 20,
+   "alloc": 27,
+   "memset": 9,
    "h2h": 1,
-   "readback": 9,
-   "scan": 5,
-   "sort": 3
+   "readback": 8,
+   "scan": 4,
+   "sort": 2
   }
  },
  "benchmarks/test_reconstruction.py::test_resample_uniform_meshlab[sphere_small-ordito-cpu-0.01]": {
@@ -7963,34 +7961,33 @@
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cpu-local]": {
   "counts": {
-   "launch": 375,
-   "alloc": 231,
-   "memset": 108,
+   "launch": 370,
+   "alloc": 229,
+   "memset": 110,
    "h2h": 3,
-   "readback": 95,
+   "readback": 97,
    "scan": 56,
    "sort": 38
   }
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cpu-relax]": {
   "counts": {
-   "launch": 18,
-   "alloc": 17,
-   "memset": 6,
+   "launch": 14,
+   "alloc": 15,
+   "memset": 8,
    "h2h": 1,
-   "readback": 3,
+   "readback": 5,
    "scan": 2,
    "sort": 1
   }
  },
  "benchmarks/test_repair.py::test_fix_self_intersections[tangle_torus_small-ordito-cpu-voxel]": {
   "counts": {
-   "launch": 15,
-   "alloc": 14,
+   "launch": 9,
+   "alloc": 12,
    "memset": 6,
-   "readback": 6,
-   "scan": 2,
-   "sort": 1
+   "readback": 4,
+   "scan": 1
   }
  },
  "benchmarks/test_repair.py::test_flatten_degree3_vertices[sphere_small-ordito-cpu]": {
@@ -8014,22 +8011,22 @@
  },
  "benchmarks/test_repair.py::test_make_solid[bunny-ordito-cpu]": {
   "counts": {
-   "launch": 54,
-   "alloc": 54,
-   "memset": 17,
+   "launch": 51,
+   "alloc": 53,
+   "memset": 18,
    "h2h": 3,
-   "readback": 16,
+   "readback": 17,
    "scan": 7,
    "sort": 4
   }
  },
  "benchmarks/test_repair.py::test_make_solid[bunny_decimated-ordito-cpu]": {
   "counts": {
-   "launch": 75,
-   "alloc": 66,
-   "memset": 22,
+   "launch": 73,
+   "alloc": 65,
+   "memset": 23,
    "h2h": 4,
-   "readback": 21,
+   "readback": 22,
    "scan": 8,
    "sort": 5
   }
@@ -9654,16 +9651,18 @@
  },
  "benchmarks/test_validation.py::test_face_self_intersecting_mask[sphere_med-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
-   "memset": 1
+   "launch": 1,
+   "alloc": 3,
+   "memset": 2,
+   "readback": 1
   }
  },
  "benchmarks/test_validation.py::test_face_self_intersecting_mask[tangle_2-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
-   "memset": 1
+   "launch": 2,
+   "alloc": 3,
+   "memset": 2,
+   "readback": 1
   }
  },
  "benchmarks/test_validation.py::test_face_watertight_mask[sphere_med-ordito-cpu]": {
@@ -9717,18 +9716,18 @@
  },
  "benchmarks/test_validation.py::test_is_self_intersecting[sphere_med-ordito-cpu]": {
   "counts": {
-   "launch": 4,
-   "alloc": 4,
-   "memset": 1,
-   "readback": 1
+   "launch": 80,
+   "alloc": 82,
+   "memset": 81,
+   "readback": 81
   }
  },
  "benchmarks/test_validation.py::test_is_self_intersecting[tangle_2-ordito-cpu]": {
   "counts": {
-   "launch": 4,
+   "launch": 3,
    "alloc": 4,
-   "memset": 1,
-   "readback": 1
+   "memset": 3,
+   "readback": 4
   }
  },
  "benchmarks/test_validation.py::test_is_vertex_manifold[fan_hub-ordito-cpu]": {
@@ -9769,19 +9768,19 @@
  },
  "benchmarks/test_validation.py::test_is_watertight[sphere_med-ordito-cpu]": {
   "counts": {
-   "launch": 10,
-   "alloc": 9,
-   "memset": 3,
-   "readback": 2,
+   "launch": 86,
+   "alloc": 87,
+   "memset": 83,
+   "readback": 82,
    "sort": 1
   }
  },
  "benchmarks/test_validation.py::test_is_watertight[tangle_2-ordito-cpu]": {
   "counts": {
-   "launch": 10,
+   "launch": 9,
    "alloc": 9,
-   "memset": 3,
-   "readback": 2,
+   "memset": 5,
+   "readback": 5,
    "sort": 1
   }
  },

@@ -44,12 +44,12 @@ from ordito._common import (
     closest_faces_in_runs,
     crop_to_overlap,
     inside_by_crossings,
+    inside_by_winding,
     lattice_signed_distance,
     mesh_id,
     mesh_lattice_signed_distance,
     offsets_buffer,
     point_tree,
-    ray_crossings,
     read_scalar,
     read_values,
     require_nonempty_mesh,
@@ -60,13 +60,12 @@ from ordito._common import (
     searched_mesh,
     searches_face_runs,
     signed_distance_in_runs,
+    winding_by_crossings,
 )
-from ordito.config import is_deterministic
 from ordito.constants import INT64_MAX, TILE_1D
 from ordito.kernels import neighbors as kernel_neighbors
 from ordito.kernels import proximity as kernel_proximity
 from ordito.kernels import reduce as kernel_reduce
-from ordito.kernels.algorithms import ray_winding as kernel_ray_winding
 
 # Elements per thread for the two *per-query* lane-free reductions here (solid-angle sum, packed
 # support argmax). Unlike a global reduction, these have one accumulator per query, so the query
@@ -81,11 +80,6 @@ ITEMS_PER_QUERY_SLICE = 128
 QUERY_SLICE_FILL_THREADS = 1 << 15
 QUERY_SLICE_MIN = 32
 
-# The threads that share the strips of ``_winding_number_by_rays``' open edges, and the fewest
-# strips a thread takes.
-_RAY_SLICE_THREADS = 1 << 17
-_RAY_STRIPS_PER_SLICE = 64
-
 # Queries, and queries times faces, from which ``winding_number`` goes by rays and not by a sum over
 # the triangles. Level (2026-12-30) at 2.5e7 pairs on 5 000 faces and 1.2e7 from 16 000 to 0.87 M,
 # and at six queries on ``lucy``; on the CPU, whose sum is two orders slower a pair, at 1.5e4 to
@@ -93,16 +87,6 @@ _RAY_STRIPS_PER_SLICE = 64
 _WINDING_RAYS_FROM_QUERIES = 6
 _WINDING_RAYS_FROM_PAIRS_CUDA = 1 << 24
 _WINDING_RAYS_FROM_PAIRS_CPU = 1 << 15
-
-# On CUDA a winding-signed distance is found as the closest distance and the exact winding number,
-# each by its own method (``_signed_distance_by_winding``), at the accuracy
-# ``kernels/proximity.WINDING_DOUBT`` was measured at or a finer one. Against Warp's one walk, which
-# finds both (2026-12-30, split / one walk with its build): 0.08-0.4x at a million points on meshes
-# of 5 000 faces to 28 M. Beside a mesh the caller holds, 0.07-1.0x, but 1.2-2.4x on ``lucy`` below
-# 10 000 near points, where the pass over the faces is most of the call: from a point in so many
-# faces.
-_WINDING_SPLIT_ACCURACY = 2.0
-_WINDING_SPLIT_HELD_FACES_PER_QUERY = 1 << 13
 
 # When a parity-signed distance takes its signs from ``inside_by_crossings`` on CUDA, and its walk
 # finds the distance alone. With them / with the vote in the walk, held mesh, RTX 5090, 2026-12-31:
@@ -977,7 +961,6 @@ def signed_distance_on_mesh(
     sign_mode: Literal["parity", "winding", "pseudonormal"] = "parity",
     n_sample: int = 5,
     perturbation_scale: float = 0.1,
-    accuracy: float = 2.0,
     winding_threshold: float = 0.5,
     mesh: wp.Mesh | None = None,
 ) -> wp.array[wp.float32]:
@@ -1005,23 +988,12 @@ def signed_distance_on_mesh(
         it has no principled answer on an open or holed surface — a ray that escapes through a
         hole flips the verdict.
 
-        ``"winding"`` uses ``wp.mesh_query_point_sign_winding_number``, which evaluates the
-        *generalized winding number* on the mesh BVH (a Barnes-Hut style traversal governed by
-        ``accuracy``) and compares it against ``winding_threshold``. This is the
-        Jacobson et al. robust inside/outside criterion and it degrades gracefully on
-        non-watertight input, which is why it is the mode to reach for on raw scan data.
-
-        The two modes agree on watertight meshes, but on a surface with an open patch ``"winding"``
-        reproduces the exact generalized winding number's sign far more often than ``"parity"``
-        does. The cost is a slower query and a larger ``wp.Mesh``: ``support_winding_number=True``
-        stores a solid-angle expansion per BVH node, using noticeably more device memory.
-
-        ``"winding"`` is still much cheaper than thresholding
-        [`winding_number`][ordito.proximity.winding_number] yourself, because that sums the exact
-        solid angle over *every* face for *every* query rather than using the BVH's Barnes-Hut
-        traversal, and the gap widens with the face count. Reach for
-        [`winding_number`][ordito.proximity.winding_number] only when you need the winding
-        *value* — Warp exposes no builtin for the approximated value, only its sign.
+        ``"winding"`` compares the *generalized winding number*
+        ([`winding_number`][ordito.proximity.winding_number]) of each point against
+        ``winding_threshold``. This is the Jacobson et al. robust inside/outside criterion and it
+        degrades gracefully on non-watertight input, which is why it is the mode to reach for on
+        raw scan data. The two modes agree on watertight meshes. Its cost grows with the length of
+        the surface's boundary, and a closed surface has none.
 
         ``"pseudonormal"`` signs by the side of the surface the point lies on: the offset from the
         closest point is dotted with the angle-weighted pseudonormal (Bærentzen and Aanæs) of
@@ -1057,18 +1029,14 @@ def signed_distance_on_mesh(
         Perturbed rays for parity voting (off-triangle sign branch). ``"parity"`` only.
     perturbation_scale
         Uniform perturbation scale for parity rays. ``"parity"`` only.
-    accuracy
-        Barnes-Hut accuracy for the winding-number traversal: a node is expanded when the query
-        point is within ``accuracy`` times the node's radius, so larger values are more accurate
-        and slower. ``"winding"`` only; Warp's default is ``2.0``.
     winding_threshold
         Winding number above which a point counts as inside. ``"winding"`` only; ``0.5`` is the
         standard choice for a once-wound closed surface.
     mesh
         A ``wp.Mesh`` already built over ``vertices`` and ``faces``, to spare the clone and BVH
         build; the distances are the same up to rounding either way. With ``sign_mode="winding"``
-        it must have been built with ``support_winding_number=True``; without that flag the winding
-        builtin silently answers with ray parity, so such a mesh is refused.
+        a mesh built with ``support_winding_number=True`` also spares a few points a pass over the
+        faces.
 
     Returns
     -------
@@ -1078,9 +1046,7 @@ def signed_distance_on_mesh(
     Raises
     ------
     ValueError
-        If ``sign_mode`` is not ``"parity"``, ``"winding"`` or ``"pseudonormal"``, or if ``mesh``
-        is supplied with
-        ``sign_mode="winding"`` but was built without ``support_winding_number=True``.
+        If ``sign_mode`` is not ``"parity"``, ``"winding"`` or ``"pseudonormal"``.
     RuntimeError
         If ``vertices``, ``faces``, ``points`` and ``mesh`` are not all on one device.
 
@@ -1134,41 +1100,34 @@ def signed_distance_on_mesh(
         return _launch.empty(0, dtype=wp.float32, device=device)
     if n_faces == 0:
         return _launch.full(m, float("inf"), dtype=wp.float32, device=device)
-    if (
-        mesh is None
-        and sign_mode != "winding"
-        and searches_face_runs(m, n_faces, device, sign=sign_mode)
-    ):
+    if max_dist is None:
+        max_dist = math.inf
+    inside = None
+    if sign_mode == "winding":
+        inside = inside_by_winding(vertices, faces, points, winding_threshold, mesh)
+    searched_as = None if sign_mode == "winding" else sign_mode
+    if mesh is None and searches_face_runs(m, n_faces, device, sign=searched_as):
         return signed_distance_in_runs(
             vertices,
             faces,
             points,
-            math.inf if max_dist is None else max_dist,
-            (n_sample, perturbation_scale) if sign_mode == "parity" else None,
-        )
-    if (
-        sign_mode == "winding"
-        and (mesh is None or m >= n_faces // _WINDING_SPLIT_HELD_FACES_PER_QUERY)
-        and accuracy >= _WINDING_SPLIT_ACCURACY
-        and wp.get_device(device).is_cuda
-    ):
-        mesh = None if mesh is None else _signed_distance_mesh(vertices, faces, sign_mode, mesh)
-        return _signed_distance_by_winding(
-            vertices, faces, points, max_dist, accuracy, winding_threshold, mesh
+            max_dist,
+            None if sign_mode == "pseudonormal" else (n_sample, perturbation_scale),
+            inside,
         )
     # The order is chosen before the mesh is built, so the read it may take waits on no build.
     order, spread = search_order_and_spread(points, n_faces)
-    if max_dist is None:
-        max_dist = math.inf
     out_distance = _launch.empty(m, dtype=wp.float32, device=device)
     lanes = _launch.walk_lanes(m, device, tree_items=spread)
-    if sign_mode == "parity":
-        if mesh is None:
-            require_nonempty_mesh(faces, "signed_distance_on_mesh")
-        inside = None
-        if not wp.get_device(device).is_cuda or (
-            m >= n_faces // _PARITY_SPLIT_FACES_PER_POINT_CUDA
-            and (m >= _PARITY_SPLIT_POINTS_CUDA or m * n_faces >= _PARITY_SPLIT_PAIRS_CUDA)
+    if mesh is None:
+        require_nonempty_mesh(faces, "signed_distance_on_mesh")
+    if sign_mode != "pseudonormal":
+        if inside is None and (
+            not wp.get_device(device).is_cuda
+            or (
+                m >= n_faces // _PARITY_SPLIT_FACES_PER_POINT_CUDA
+                and (m >= _PARITY_SPLIT_POINTS_CUDA or m * n_faces >= _PARITY_SPLIT_PAIRS_CUDA)
+            )
         ):
             inside = inside_by_crossings(
                 vertices, faces, points, n_sample, perturbation_scale, within_box=False
@@ -1210,28 +1169,6 @@ def signed_distance_on_mesh(
             device=device,
         )
         return out_distance
-    if sign_mode == "winding":
-        mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
-        _launch.launch(
-            kernel_proximity.signed_distance_on_mesh_winding_in_place
-            if wp.get_device(device).is_cuda
-            else kernel_proximity.signed_distance_on_mesh_winding,
-            dim=m * lanes,
-            inputs=[
-                mesh.id,
-                points,
-                wp.float32(max_dist),
-                wp.float32(accuracy),
-                wp.float32(winding_threshold),
-                order,
-                wp.int32(lanes),
-                out_distance,
-            ],
-            device=device,
-        )
-        return out_distance
-    if mesh is None:
-        require_nonempty_mesh(faces, "signed_distance_on_mesh")
     mesh, tree = searched_mesh(vertices, faces, mesh, m, in_place="signed")
     in_place = mesh is not None and tree is None and wp.get_device(device).is_cuda
     _launch.launch(
@@ -1251,93 +1188,6 @@ def signed_distance_on_mesh(
         device=device,
     )
     return out_distance
-
-
-def _signed_distance_by_winding(  # cuda only
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    points: wp.array[wp.vec3],
-    max_dist: float | None,
-    accuracy: float,
-    winding_threshold: float,
-    mesh: wp.Mesh | None,
-) -> wp.array[wp.float32]:
-    """
-    ``signed_distance_on_mesh(sign_mode="winding")`` with no solid-angle BVH where none is needed.
-
-    The closest distances and the exact winding numbers are found apart. A
-    point whose number lies within ``kernels/proximity.WINDING_DOUBT`` of the threshold takes Warp's
-    answer.
-    """
-    device = vertices.device
-    _closest, distance, face = closest_point_on_mesh(
-        vertices, faces, points, max_dist=max_dist, mesh=mesh
-    )
-    winding = winding_number(vertices, faces, points)
-    doubtful = _launch.empty(points.size, dtype=wp.int32, device=device)
-    count = _launch.zeros(1, dtype=wp.int32, device=device)
-    _launch.launch(
-        kernel_proximity.sign_distance_by_winding,
-        dim=points.size,
-        inputs=[
-            winding,
-            face,
-            wp.float32(winding_threshold),
-            wp.float32(kernel_proximity.WINDING_DOUBT),
-            distance,
-            doubtful,
-            count,
-        ],
-        device=device,
-    )
-    # Whether any point is in doubt decides whether Warp's tree is built at all.
-    n_doubtful = int(read_scalar(count))
-    if n_doubtful > 0:
-        mesh = _signed_distance_mesh(vertices, faces, "winding", mesh)
-        lanes = _launch.walk_lanes(n_doubtful, device)
-        _launch.launch(
-            kernel_proximity.signed_distance_on_mesh_winding,
-            dim=n_doubtful * lanes,
-            inputs=[
-                mesh.id,
-                points,
-                wp.float32(math.inf if max_dist is None else max_dist),
-                wp.float32(accuracy),
-                wp.float32(winding_threshold),
-                doubtful,
-                wp.int32(lanes),
-                distance,
-            ],
-            device=device,
-        )
-    return distance
-
-
-def _signed_distance_mesh(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    sign_mode: Literal["parity", "winding"],
-    mesh: wp.Mesh | None,
-) -> wp.Mesh:
-    """Return the ``wp.Mesh`` a signed-distance query runs on: ``mesh`` checked, or a new one."""
-    if mesh is not None and sign_mode == "winding" and not mesh.support_winding_number:
-        # Without the per-node solid-angle expansion the winding builtin silently degrades to ray
-        # parity, so an unflagged mesh is refused; the parity mode accepts any mesh.
-        raise ValueError(
-            "sign_mode='winding' needs a mesh built with wp.Mesh(support_winding_number=True); "
-            "the supplied mesh was not. Rebuild it with the flag, omit mesh=, or use "
-            "sign_mode='parity'."
-        )
-    if mesh is None:
-        require_nonempty_mesh(faces, "signed_distance_on_mesh")
-        # The winding-number builtin silently degrades to ray parity unless the mesh carries the
-        # per-node solid-angle expansion, so the flag is bound to sign_mode here rather than
-        # exposed.
-        # The mesh aliases the caller's buffers and is discarded here, so it needs no copy.
-        mesh = wp.Mesh(
-            points=vertices, indices=faces, support_winding_number=sign_mode == "winding"
-        )
-    return mesh
 
 
 def signed_distance_grid(
@@ -1386,9 +1236,7 @@ def signed_distance_grid(
         ray crossings, ``"winding"`` sums solid angles and is the one that survives a mesh with open
         rims.
     mesh
-        A ``wp.Mesh`` already built over ``vertices`` and ``faces``, to spare the build. Forwarded
-        as-is, so ``signed_distance_on_mesh``'s rule applies unchanged: with ``sign_mode="winding"``
-        it must have been built with ``support_winding_number=True``.
+        A ``wp.Mesh`` already built over ``vertices`` and ``faces``, to spare the build.
 
     Returns
     -------
@@ -1403,8 +1251,8 @@ def signed_distance_grid(
     Raises
     ------
     ValueError
-        If ``voxel_size`` is not positive, ``pad`` is negative, ``faces`` is empty, or ``mesh`` is
-        supplied with ``sign_mode="winding"`` but was built without ``support_winding_number=True``.
+        If ``voxel_size`` is not positive, ``pad`` is negative, ``faces`` is empty, or ``sign_mode``
+        is neither ``"parity"`` nor ``"winding"``.
     RuntimeError
         If ``vertices``, ``faces`` and ``mesh`` are not all on one device.
 
@@ -1457,7 +1305,6 @@ def signed_distance_grid(
         raise ValueError(f"sign_mode must be 'parity' or 'winding', got {sign_mode!r}")
     if mesh is None:
         return mesh_lattice_signed_distance(vertices, faces, shape, box, sign_mode), box
-    mesh = _signed_distance_mesh(vertices, faces, sign_mode, mesh)
     return lattice_signed_distance(mesh, shape, box, sign_mode), box
 
 
@@ -1621,7 +1468,7 @@ def winding_number(
         on_cuda = wp.get_device(device).is_cuda
         from_pairs = _WINDING_RAYS_FROM_PAIRS_CUDA if on_cuda else _WINDING_RAYS_FROM_PAIRS_CPU
         if n_queries >= _WINDING_RAYS_FROM_QUERIES and n_queries * n_faces >= from_pairs:
-            by_rays = _winding_number_by_rays(vertices, faces, points)
+            by_rays = winding_by_crossings(vertices, faces, points)
             if by_rays is not None:
                 return by_rays
 
@@ -1658,62 +1505,6 @@ def winding_number(
             kernel_proximity.winding_number,
             dim=n_queries,
             inputs=[vertices, faces, wp.int32(n_faces), points, out_winding],
-            device=device,
-        )
-    return out_winding
-
-
-def _winding_number_by_rays(
-    vertices: wp.array[wp.vec3], faces: wp.array[wp.int32], points: wp.array[wp.vec3]
-) -> wp.array[wp.float32] | None:
-    """
-    ``(m,)`` exact winding numbers by crossings and open edges (``kernels/algorithms/ray_winding``).
-
-    ``None`` where a mesh has more open edges than faces, whose sum is the shorter: loose triangles.
-    """
-    device = wp.get_device(points.device)
-    n_queries = points.size
-    n_faces = faces.size // 3
-    units, boxes, edges = ray_crossings(vertices, faces, points)
-    n_edges = edges.size
-    out_winding = _launch.empty(n_queries, dtype=wp.float32, device=device)
-    slices = 0
-    if n_edges > 0:
-        table = _launch.zeros(1 << (4 * n_edges).bit_length(), dtype=wp.int64, device=device)
-        open_count = _launch.zeros(1, dtype=wp.int32, device=device)
-        start, end = _launch.carve(wp.vec3, [n_edges, n_edges], device)
-        _launch.launch(
-            kernel_ray_winding.tally_open_edges,
-            dim=n_edges,
-            inputs=[vertices, edges, table],
-            device=device,
-        )
-        _launch.launch(
-            kernel_ray_winding.keep_open_edges,
-            dim=n_edges,
-            inputs=[vertices, edges, table, open_count, start, end],
-            device=device,
-        )
-        # Most of a mesh's edges listed is a mesh never welded or loose triangles, and only the
-        # count of those that did not cancel tells which.
-        if n_edges > n_faces and not is_deterministic():
-            n_edges = int(read_scalar(open_count))
-            if n_edges > n_faces:
-                return None
-        slices = 1
-        if device.is_cuda:
-            slices = max(1, min(n_edges // _RAY_STRIPS_PER_SLICE, _RAY_SLICE_THREADS // n_queries))
-        _launch.launch(
-            kernel_ray_winding.sum_open_strips,
-            dim=(n_queries, slices),
-            inputs=[start, end, open_count, wp.int32(slices), points, boxes, units, out_winding],
-            device=device,
-        )
-    if slices != 1:
-        _launch.launch(
-            kernel_ray_winding.winding_turns,
-            dim=n_queries,
-            inputs=[units, points, out_winding],
             device=device,
         )
     return out_winding

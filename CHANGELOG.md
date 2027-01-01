@@ -22,6 +22,21 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- **Removed**: the `max_triangle_collisions` keyword of `validation.is_self_intersecting` and
+  `face_self_intersecting_mask`, and of `intersection.mesh_with_mesh`, `mesh_collision_pairs` and `collision_masks`. It
+  sized a buffer and never changed an answer; the buffer now sizes itself. Drop the keyword.
+- **Removed**: the `accuracy` keyword of `proximity.signed_distance_on_mesh`. It tuned an approximation that
+  `sign_mode="winding"` no longer signs by. Drop the keyword.
+- `proximity.signed_distance_on_mesh` and `signed_distance_grid` with `sign_mode="winding"` take any `wp.Mesh` as `mesh=`,
+  where one built without `support_winding_number=True` raised a `ValueError`.
+- `levelset.signed_distance_level_set`, `levelset.offset_mesh` and `proximity.signed_distance_grid` count their signs along the
+  lattice's columns in both sign modes: 0.1 to 0.85 times the time on both devices, and the exact winding number on
+  every mesh with `sign_mode="winding"`. An open mesh on a lattice of tens of millions of nodes can take 1.6 times as
+  long, one on a lattice of 16 cells a side on the CPU 1.25 times, and thousands of loose triangles up to 1.9 times.
+- `intersection.mesh_with_mesh`, `mesh_collision_pairs` and `collision_masks` take 0.5 to 0.9 times the time on meshes up to
+  tens of thousands of faces, and the self-intersection tests on the CPU 0.1 to 0.85 times, with the same answers. Against
+  a held `mesh` of tens of millions of faces a call can take 1.5 times as long (4 ms for 3).
+- `proximity.winding_number` on an open mesh takes 0.2 to 0.45 times the time on the CPU.
 - The direct solver of `ordito.cholesky` refactors in 0.5 to 0.7 times the time on CUDA, and what factors
   through it gains with it (`slim`, `arap`, `lscm`, `smooth_region`, `FixedVertexSolver`: 0.75 to 0.95 times). A first
   factorization on CUDA orders its rows in fewer steps, 0.85 to 0.97 times as long as a whole. It no

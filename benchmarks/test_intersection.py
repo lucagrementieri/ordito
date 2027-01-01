@@ -12,11 +12,10 @@ Four functions on two cost shapes:
   ``cap=True`` case is a different shape: the ``O(B ** 3)`` min-weight fill of the section loop
   dominates the clip by orders of magnitude, so read it as a ``holes.fill_min_weight`` measurement
   on a long rim.
-* ``mesh_with_mesh`` — the only quadratic-ish one. A ``wp.Mesh`` BVH is built over the smaller mesh
-  and every triangle of the other supplies an AABB query, so the cost tracks the number of
-  *candidate* pairs (every box overlap; ``max_triangle_collisions`` is only the table's stride)
-  rather than the face count. This is the benchmark that moves when the separating-axis narrow
-  phase changes.
+* ``mesh_with_mesh`` — the only quadratic-ish one. A tree is built over the smaller mesh and every
+  triangle of the other walks it, so the cost tracks the number of box overlaps rather than the
+  face count. This is the benchmark that moves when the separating-axis test or the narrow phase
+  changes.
 * ``segments_with_plane`` — a pure ``wp.map`` over independent segments; the array-primitive
   baseline.
 
@@ -59,9 +58,7 @@ benchmark case is ordito-only.
 
 Caps
 ----
-``mesh_with_mesh`` stops at ``bunny``: the broad phase allocates at least
-``max_triangle_collisions`` candidate slots per query triangle, so the pair buffer alone is
-``16 * n_faces`` ints (plus the overflow tail's excess) before the narrow phase filters it.
+``mesh_with_mesh`` and the collision groups stop at ``bunny``, where their references do.
 ``clip_mesh_with_field``'s pyvista row stops there too, VTK's clip being a
 single-threaded per-cell sweep.
 
@@ -447,10 +444,8 @@ def test_mesh_with_mesh(bench_case: BenchCase, offset_fraction: float) -> None:
 
     Cost is the number of overlapping triangle *pairs*, so the translation distance is the axis
     rather than the face count. The ``deep`` row shares most of its volume with the original and
-    the ``grazing`` row barely touches it; the gap is the collision density. A face whose box
-    overlaps more than ``max_triangle_collisions`` others is walked again to collect its excess
-    into an overflow tail, so a saturated row pays a scan and a second walk of the overflowing faces
-    rather than losing pairs.
+    the ``grazing`` row barely touches it; the gap is the collision density. The walk settles most
+    pairs in ``float32`` and lists the rest, and a list too short is grown and filled again.
 
     pyvista's ``intersection`` returns the same *unordered* segment soup ordito does, which is what
     makes it the value reference for this group as well as a cost one. Note what its ``grazing`` row
@@ -459,7 +454,7 @@ def test_mesh_with_mesh(bench_case: BenchCase, offset_fraction: float) -> None:
     half the ``deep`` case's cost, i.e. most of the cost is the traversal rather than the crossing.
     Only the ``deep`` case can assert a non-empty answer, and only it does.
     """
-    skip_larger_than(bench_case, "bunny", "broad phase allocates 16 candidate slots per triangle")
+    skip_larger_than(bench_case, "bunny", "the references stop here")
     if bench_case.kind == "pyvista":
         mesh_pv, shifted_pv = bench_case.mesh_pv, _shifted_mesh_pv(bench_case, offset_fraction)
         intersection_pv, _first_pv, _second_pv = bench_case.run(
@@ -513,16 +508,15 @@ def test_mesh_collision_pairs(bench_case: BenchCase, offset_fraction: float, set
     ``tests/test_intersection.py``; against an identical copy VTK counts every coplanar twin as a
     contact where nothing crosses.
 
-    The ``deep`` / ``grazing`` pair is the fixed-width broad phase showing through. ordito
-    allocates a fixed number of candidate slots per query triangle whatever the geometry, so its
-    cost barely moves between the two offsets; MeshLib descends two trees and exits almost
-    immediately when there is nothing to find, then pays for the pairs when there is. So the ratio
-    here is a question about *early exit*, not about the narrow phase. From
+    The ``deep`` / ``grazing`` pair asks about *early exit*, not about the narrow phase. ordito
+    builds a tree over one mesh and walks it from every face of the other whatever the geometry;
+    MeshLib descends two trees and exits almost immediately when there is nothing to find, then
+    pays for the pairs when there is. From
     ``intersection._CROP_FROM_FACES`` faces in all (past this row's size cap: ``--no-size-caps``)
     ordito first drops the faces near none of the other mesh's, and the ``grazing`` row falls to the
     cost of finding that there is none.
     """
-    skip_larger_than(bench_case, "bunny", "broad phase allocates 16 candidate slots per triangle")
+    skip_larger_than(bench_case, "bunny", "the references stop here")
     if bench_case.kind == "pyvista" and setup == "amortized":
         pytest.skip("PolyData.collision rebuilds its OBB trees on every call: no amortized form")
     if bench_case.kind == "meshlib" and setup == "full":
@@ -581,7 +575,7 @@ def test_collision_masks(bench_case: BenchCase, offset_fraction: float) -> None:
     they are pre-warmed outside the timed callable, as in ``mesh_collision_pairs``; its row is the
     amortized form, the only one it has.
     """
-    skip_larger_than(bench_case, "bunny", "broad phase allocates 16 candidate slots per triangle")
+    skip_larger_than(bench_case, "bunny", "the references stop here")
     if bench_case.kind == "meshlib":
         mesh_ml = _mesh_ml(bench_case)
         shifted_ml = _shifted_mesh_ml(bench_case, offset_fraction)
@@ -606,10 +600,9 @@ def test_face_box_candidates(bench_case: BenchCase, offset_fraction: float) -> N
     """
     The broad phase alone: one box walk of a prebuilt BVH per query face, into a strided table.
 
-    The shared first stage of ``mesh_with_mesh``, ``mesh_collision_pairs`` and ``collision_masks``,
-    so those groups less this one is their narrow phase. The target BVH is built outside the timed
-    callable, as a caller holding a ``Trimesh`` has it. The ``deep`` / ``grazing`` pair moves the
-    candidate count, and with it the overflow tail's size.
+    A broad phase for a caller with a narrow phase of its own. The target BVH is built outside the
+    timed callable, as a caller holding a ``Trimesh`` has it. The ``deep`` / ``grazing`` pair moves
+    the candidate count, and with it the overflow tail's size.
 
     ordito-only: no reference exposes its box-overlap candidate list (meshlib's and VTK's collision
     calls run their narrow phase in the same traversal), and ``tests/test_intersection.py`` checks

@@ -1217,12 +1217,10 @@ def test_face_self_intersecting_mask_tangential_contact_divergence(
 
 
 @pytest.mark.parametrize(
-    ("n_faces", "size", "listed"),
-    [(2, 1.0, True), (31, 0.5, True), (33, 0.5, True), (257, 0.3, True), (6000, 0.05, True),
-     (2000, 1.0, False)],
-)  # fmt: skip
-def test_face_self_intersecting_mask_walk_matches_the_slot_table(
-    device: str, monkeypatch: pytest.MonkeyPatch, n_faces: int, size: float, listed: bool
+    ("n_faces", "size"), [(2, 1.0), (31, 0.5), (33, 0.5), (257, 0.3), (6000, 0.05), (2000, 1.0)]
+)
+def test_face_self_intersecting_mask_walk_matches_the_cpu(
+    device: str, monkeypatch: pytest.MonkeyPatch, n_faces: int, size: float
 ) -> None:
     """
     Ordito against ordito: the CUDA walk's mask is the CPU's, on soups of crossing triangles.
@@ -1232,12 +1230,12 @@ def test_face_self_intersecting_mask_walk_matches_the_slot_table(
     ``float32``, where the CPU asks a tree for each face's box and decides every pair in
     ``float64``. The sizes sit either side of a warp and of a block, a quarter of the faces repeat
     a corner of the one before, whose pair must not count, and the last soup has more crossing
-    pairs than the walk's list holds, so it takes the slot table on CUDA too. The largest soup has
-    two faces a thousand boxes off, which leave a lattice over its box no order of the others. A
-    tree climbed from its leaves, a large mesh's, lists the same number of pairs.
+    pairs than the walk's list first holds. The largest soup has two faces a thousand boxes off,
+    which leave a lattice over its box no order of the others. A tree climbed from its leaves, a
+    large mesh's, lists the same pairs.
     """
     if device == "cpu":
-        pytest.skip("the CPU's slot table is the oracle")
+        pytest.skip("the CPU's tree is the oracle")
     rng = np.random.default_rng(n_faces)
     corners_np = rng.uniform(0.0, 1.0, (n_faces, 1, 3)) + rng.uniform(-size, size, (n_faces, 3, 3))
     shared_np = corners_np[2::4, 1:2][: corners_np[3::4].shape[0]]
@@ -1256,13 +1254,37 @@ def test_face_self_intersecting_mask_walk_matches_the_slot_table(
         assert not masks[1].all()
     assert np.array_equal(masks[0], masks[1])
     inputs = numpy_to_warp(vertices_np, faces_np, device)
-    pairs = od.validation._crossing_pairs(*inputs)  # pyright: ignore[reportPrivateUsage]
-    assert (pairs is not None) == listed
-    monkeypatch.setattr(_common, "_TREE_BY_LEAVES_FROM", 2)
-    by_leaves = od.validation._crossing_pairs(*inputs)  # pyright: ignore[reportPrivateUsage]
-    assert (by_leaves is None) == (pairs is None)
-    if pairs is not None and by_leaves is not None:
-        assert np.array_equal(lexsort_rows(pairs.numpy()), lexsort_rows(by_leaves.numpy()))
+    lists = []
+    for leaves_from in (_common._TREE_BY_LEAVES_FROM, 2):  # pyright: ignore[reportPrivateUsage]
+        monkeypatch.setattr(_common, "_TREE_BY_LEAVES_FROM", leaves_from)
+        parts = [pairs.numpy() for pairs in _common.crossing_pairs(*inputs)]
+        lists.append(lexsort_rows(np.concatenate([np.empty((0, 2), np.int32), *parts])))
+    assert np.array_equal(*lists)
+
+
+@pytest.mark.parametrize("where", ["nowhere", "first", "last"])
+def test_is_self_intersecting_finds_the_one_crossing_wherever_it_is(
+    device: str, where: str
+) -> None:
+    """
+    Ordito against ordito: the predicate is the mask's ``any`` with one crossing among 5 122 faces.
+
+    The CPU walks the faces a list at a time and stops at the first that answers, so the crossing is
+    put in the first list and in the last, and left out.
+    """
+    vertices_np, faces_np = (a.numpy() for a in od.creation.icosphere(subdivisions=4))
+    faces_np = faces_np.reshape(-1, 3)
+    pair_np = np.array(
+        [[0, 0, 0], [2, 0, 0], [0, 2, 0], [0.5, 0.5, -1], [0.5, 0.5, 1], [1.5, 0.5, 1]]
+    )
+    if where == "nowhere":
+        pair_np[3:] += 10.0
+    parts = [faces_np, np.arange(6).reshape(2, 3) + len(vertices_np)]
+    faces_np = np.concatenate(parts[::-1] if where == "first" else parts)
+    inputs = numpy_to_warp(np.concatenate([vertices_np, pair_np + 5.0]), faces_np, device)
+    mask_np = od.validation.face_self_intersecting_mask(*inputs).numpy()
+    assert int(mask_np.sum()) == (0 if where == "nowhere" else 2)
+    assert od.validation.is_self_intersecting(wp.Mesh(*inputs)) == (where != "nowhere")
 
 
 @pytest.mark.parametrize("mesh_name", MESHES)
@@ -2069,11 +2091,6 @@ def test_single_triangle_has_no_adjacency_to_test(device: str) -> None:
     assert (
         od.validation.is_self_intersecting(wp.Mesh(points=vertices_wp, indices=faces_wp)) is False
     )
-    two_faces_wp = wp.array([0, 1, 2, 0, 2, 1], dtype=wp.int32, device=device)
-    with pytest.raises(ValueError, match="max_triangle_collisions must be >= 1"):
-        od.validation.face_self_intersecting_mask(
-            vertices_wp, two_faces_wp, max_triangle_collisions=0
-        )
 
 
 @pytest.mark.parametrize("mesh_name", MESHES)

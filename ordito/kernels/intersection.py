@@ -409,34 +409,134 @@ def corners_intersect(
     return corner_fans_cross(q[i], q[(i + 1) % 3], q[(i + 2) % 3], t[(j + 1) % 3], t[(j + 2) % 3])
 
 
-@wp.func
-def mark_crossing(
+@wp.kernel
+def mark_crossing_pairs(
     query_vertices: wp.array[wp.vec3],
     query_faces: wp.array[wp.int32],
     target_vertices: wp.array[wp.vec3],
     target_faces: wp.array[wp.int32],
-    query_face: wp.int32,
-    target_face: wp.int32,
-    across_corner: wp.bool,
-    flag_only: wp.bool,
+    pairs: wp.array[wp.vec2i],
     out_mask_query: wp.array[wp.bool],
     out_mask_target: wp.array[wp.bool],
 ) -> None:
-    # Mark one candidate pair that intersects: both faces in their masks (idempotent ``True``
-    # stores), or with ``flag_only`` (warp-uniform) the predicate's one flag at
-    # ``out_mask_query[0]``, which a thread finding already raised skips its test for. One rule for
-    # the slot table and its overflow tail, so the masks and the predicate cannot disagree.
-    if flag_only:
-        if out_mask_query[0]:
+    # One pair of two meshes' faces the ``float32`` walk could not part
+    # (``algorithms/face_crossing``): both marked where they cross. ``decide_crossing_pairs`` for a
+    # mesh with itself.
+    pair = pairs[wp.int32(wp.tid())]
+    qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, pair[0])
+    ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, pair[1])
+    if corners_intersect(qa, qb, qc, ta, tb, tc, False):
+        out_mask_query[pair[0]] = True
+        out_mask_target[pair[1]] = True
+
+
+@wp.kernel
+def decide_crossing_pairs(
+    vertices: wp.array[wp.vec3],
+    faces: wp.array[wp.int32],
+    pairs: wp.array[wp.vec2i],
+    flag_only: wp.bool,
+    stamp: wp.int32,
+    out_marks: wp.array[wp.bool],
+    out_state: wp.array[wp.int32],
+) -> None:
+    # One pair of a mesh's faces the ``float32`` walk could not part
+    # (``algorithms/face_crossing``): both marked where they cross. The pair is listed once and its
+    # order says nothing, so it is tested both ways round and marked where either test says so (the
+    # exact test of a shared corner reads the same from both).
+    # ``out_state``, where given, takes ``stamp`` with the first face marked.
+    pair = pairs[wp.int32(wp.tid())]
+    if flag_only and out_marks[0]:
+        return
+    a, b, c = kernel_triangles.face_vertices(vertices, faces, pair[0])
+    p, q, r = kernel_triangles.face_vertices(vertices, faces, pair[1])
+    if not corners_intersect(a, b, c, p, q, r, True):
+        if shared_corner(a, b, c, p, q, r)[0] > 0 or not triangles_intersect(p, q, r, a, b, c):
             return
-    qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, query_face)
-    ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, target_face)
-    if corners_intersect(qa, qb, qc, ta, tb, tc, across_corner):
-        if flag_only:
-            out_mask_query[0] = True
-        else:
-            out_mask_query[query_face] = True
-            out_mask_target[target_face] = True
+    if flag_only:
+        out_marks[0] = True
+    else:
+        out_marks[pair[0]] = True
+        out_marks[pair[1]] = True
+    if out_state.shape[0] > 0:
+        out_state[0] = stamp
+
+
+@wp.kernel
+def crossing_pair_bits(
+    query_vertices: wp.array[wp.vec3],
+    query_faces: wp.array[wp.int32],
+    target_vertices: wp.array[wp.vec3],
+    target_faces: wp.array[wp.int32],
+    pairs: wp.array[wp.vec2i],
+    with_segment: wp.bool,
+    out_bits: wp.array[wp.uint32],
+    out_word_counts: wp.array[wp.int32],
+) -> None:
+    # The narrow-phase verdict of every candidate pair, as a bit a pair (``out_bits``, zeroed by the
+    # caller), each word's set bits counted into ``out_word_counts`` (zeroed) for the caller to scan
+    # in place into the words' ranks (``kernel_array.store_counted_ballot_bit``). ``with_segment``
+    # (warp-uniform) additionally rejects a pair whose intersection segment is degenerate, which is
+    # ``mesh_with_mesh``'s question; ``mesh_collision_pairs`` asks only whether the faces cross.
+    #
+    # ``triangle_intersection_segment`` recomputes each pair's normals, edge vectors and
+    # plane-distance projections that ``triangles_intersect`` already derived; sharing them would
+    # need the segment extraction's ordering and division threaded through the predicate, which
+    # the verdict-only callers never want.
+    k = wp.int32(wp.tid())
+    pair = pairs[k]
+    qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, pair[0])
+    ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, pair[1])
+    hit = corners_intersect(qa, qb, qc, ta, tb, tc, False)
+    if hit and with_segment:
+        valid, p0, p1 = triangle_intersection_segment(qa, qb, qc, ta, tb, tc)
+        hit = valid and wp.length(p1 - p0) > TOLERANCE_MERGE_CONSTANT
+    kernel_array.store_counted_ballot_bit(out_bits, out_word_counts, k, hit)
+
+
+@wp.kernel
+def compact_crossing_pairs(
+    query_vertices: wp.array[wp.vec3],
+    query_faces: wp.array[wp.int32],
+    target_vertices: wp.array[wp.vec3],
+    target_faces: wp.array[wp.int32],
+    pairs: wp.array[wp.vec2i],
+    bits: wp.array[wp.uint32],
+    word_ranks: wp.array[wp.int32],
+    swapped: wp.bool,
+    query_index: wp.array[wp.int32],
+    target_index: wp.array[wp.int32],
+    out_pairs: wp.array2d[wp.int32],
+    out_segments: wp.array2d[wp.vec3],
+) -> None:
+    # One thread per kept pair, ``k``-th in the candidates' order, found as the ``k``-th set bit of
+    # ``crossing_pair_bits``' bits through their words' inclusive ranks. Exactly one of the two
+    # outputs is live; the other is ``None``, whose shape reads 0.
+    #
+    # ``out_pairs`` rows are in the caller's ``(a, b)`` column order: the broad phase queries the
+    # *larger* mesh's faces against the smaller one's tree, so ``swapped`` says the query is mesh b
+    # and puts the columns back. ``query_index`` / ``target_index``, where not ``None``, take a
+    # face of a cropped mesh back to the caller's. ``out_segments`` recomputes each kept pair's
+    # segment, the one ``crossing_pair_bits`` tested.
+    k = wp.int32(wp.tid())
+    pair = pairs[kernel_array.nth_bit_position(bits, word_ranks, k)]
+    q = pair[0]
+    t = pair[1]
+    if out_pairs.shape[0] > 0:
+        query_face = q
+        if query_index.shape[0] > 0:
+            query_face = query_index[q]
+        target_face = t
+        if target_index.shape[0] > 0:
+            target_face = target_index[t]
+        out_pairs[k, 0] = wp.where(swapped, target_face, query_face)
+        out_pairs[k, 1] = wp.where(swapped, query_face, target_face)
+    if out_segments.shape[0] > 0:
+        qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, q)
+        ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, t)
+        _valid, p0, p1 = triangle_intersection_segment(qa, qb, qc, ta, tb, tc)
+        out_segments[k, 0] = p0
+        out_segments[k, 1] = p1
 
 
 @wp.kernel
@@ -453,11 +553,10 @@ def collect_face_box_candidates(
     """
     Face-box broad phase against a mesh: query face ``f``'s candidates at ``f * max_hits``.
 
-    Shared by ``validation``'s self-intersection test (the query faces are the mesh's own) and the
-    two-mesh tests here. One traversal per query face over its bounding box, writing its first
-    ``max_hits`` candidates in traversal order into a fixed-stride slot block. The fixed stride
-    spares the scan a packed candidate list needs and, when the block holds every candidate, the
-    second traversal that fills it; the unused tail of each block is simply never read.
+    One traversal per query face over its bounding box, writing its first ``max_hits`` candidates in
+    traversal order into a fixed-stride slot block. The fixed stride spares the scan a packed
+    candidate list needs and, when the block holds every candidate, the second traversal that fills
+    it; the unused tail of each block is simply never read.
 
     The boxes are ``triangles.face_aabb_bounds``' stored buffers, not formed here from the
     corners: the identical walk over the identical candidates measured several times slower with
@@ -468,15 +567,10 @@ def collect_face_box_candidates(
     block. An overflowing face adds its excess to ``out_overflow[0]`` (a conditional ``int64``
     atomic: only overflowing faces contend, and the total cannot wrap) and every face writes its
     excess (0 if none) into ``out_extras`` for the tail's scan; both are passed together or not at
-    all. The excess is
-    either collected into a packed tail by ``collect_overflow_candidates``
-    (``intersection.face_box_candidates``) or walked again and tested inline by
-    ``mark_overflow_crossings``; stopping at the cap returned a silent subset (48 of 189 crossing
-    pairs lost between two ``sphere_irregular`` copies at a cap of 16, whose needle triangles'
-    boxes overlap up to 81 faces). Growing the stride to the largest count instead made the table
-    ``n_query`` times the worst face's count: one large triangle among small ones multiplied the
-    table and the narrow phase's threads ~95x. Consumers read a slot as live through
-    ``candidate_slot_query``, which is already bounded by the block, so a count past it is safe.
+    all. ``collect_overflow_candidates`` collects the excess into a packed tail: stopping at the
+    cap returns a silent subset, and growing the stride to the largest count instead makes the table
+    ``n_query`` times the worst face's count, where one large triangle among small ones multiplied
+    it ~95x.
     """
     f = wp.int32(wp.tid())
     query = wp.mesh_query_aabb(mesh_id, face_lower[f], face_upper[f])
@@ -501,332 +595,24 @@ def collect_overflow_candidates(
     counts: wp.array[wp.int32],
     max_hits: wp.int32,
     tail_offsets: wp.array[wp.int32],
-    out_tail_targets: wp.array[wp.int32],
-    out_tail_queries: wp.array[wp.int32],
+    out_targets: wp.array[wp.int32],
 ) -> None:
-    # The candidates a query face's block could not hold, the slots past the fixed-stride table,
-    # in a tail of their own: an overflowing face walks its stored box again (the same walk as
+    # The candidates a query face's block could not hold, past the fixed-stride table in the same
+    # array: an overflowing face walks its stored box again (the same walk as
     # ``collect_face_box_candidates``, so the same traversal order), skips the ``max_hits`` its
-    # block holds and writes the rest at its exclusive-scan offset in the tail, recording itself as
-    # each tail slot's owner. Every
-    # other face returns at once. ``mark_overflow_crossings`` is the same skip with the narrow phase
-    # inline instead of a write, for the callers that need no pair list.
+    # block holds and writes the rest at its exclusive-scan offset in the tail. Every other face
+    # returns at once.
     q = wp.int32(wp.tid())
     if counts[q] <= max_hits:
         return
-    base = tail_offsets[q] - max_hits
+    base = counts.shape[0] * max_hits + tail_offsets[q] - max_hits
     query = wp.mesh_query_aabb(mesh_id, face_lower[q], face_upper[q])
     t = wp.int32(0)
     c = wp.int32(0)
     while wp.mesh_query_next(query, t):
         if c >= max_hits:
-            out_tail_targets[base + c] = t
-            out_tail_queries[base + c] = q
+            out_targets[base + c] = t
         c = c + 1
-
-
-@wp.func
-def candidate_slot_query(counts: wp.array[wp.int32], max_hits: wp.int32, s: wp.int32) -> wp.int32:
-    # The query face owning slot ``s`` of a fixed-stride candidate table -- ``max_hits`` slots per
-    # query face, the first ``counts[q]`` of them live, as ``collect_face_box_candidates`` writes
-    # it -- or ``-1`` for a slot past its block's
-    # count. A sentinel rather than a boolean, so each caller keeps its own ``< 0`` test.
-    q = s // max_hits
-    return wp.where(s % max_hits < counts[q], q, wp.int32(-1))
-
-
-@wp.func
-def candidate_slot_owner(
-    counts: wp.array[wp.int32], max_hits: wp.int32, tail_queries: wp.array[wp.int32], s: wp.int32
-) -> wp.int32:
-    # ``candidate_slot_query`` over a table followed by ``collect_overflow_candidates``' packed
-    # tail, every tail slot live and owned by ``tail_queries[s - n_table]``. ``tail_queries`` is
-    # ``None`` when nothing overflowed, and then no slot reaches the tail.
-    n_table = counts.shape[0] * max_hits
-    if s >= n_table:
-        return tail_queries[s - n_table]
-    return candidate_slot_query(counts, max_hits, s)
-
-
-@wp.func
-def candidate_slot_target(
-    targets: wp.array[wp.int32], tail_targets: wp.array[wp.int32], s: wp.int32
-) -> wp.int32:
-    # The target face of live slot ``s``: in the table, or past it in the overflow tail. The tail
-    # is an array of its own, so an overflow does not copy the table into a longer one.
-    n_table = targets.shape[0]
-    if s >= n_table:
-        return tail_targets[s - n_table]
-    return targets[s]
-
-
-@wp.kernel
-def mark_crossing_slot_masks(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    targets: wp.array[wp.int32],
-    counts: wp.array[wp.int32],
-    max_hits: wp.int32,
-    across_corner: wp.bool,
-    flag_only: wp.bool,
-    out_mask_query: wp.array[wp.bool],
-    out_mask_target: wp.array[wp.bool],
-) -> None:
-    # The narrow phase and the marking in one pass over the fixed-stride broad-phase slots
-    # (``mark_crossing``), so a mask needs no per-pair verdict buffer, no compaction and no
-    # readback. One thread per slot rather than inside the traversal: fused, a thread runs up to
-    # ``max_hits`` ``float64`` tests serially while holding the traversal state, and measured
-    # several times slower. The candidates past a face's block are ``mark_overflow_crossings``'.
-    s = wp.int32(wp.tid())
-    q = candidate_slot_query(counts, max_hits, s)
-    if q < 0:
-        return
-    mark_crossing(
-        query_vertices, query_faces, target_vertices, target_faces, q, targets[s],
-        across_corner, flag_only, out_mask_query, out_mask_target,
-    )  # fmt: skip
-
-
-# Threads ``mark_overflow_tail``'s launches may take (``_launch.walk_lanes``): far past the walks
-# the device holds, since the thread of a face that does not overflow reads its count and returns.
-# A 164 k-face mesh with 10 408 overflowing faces: 11.8 ms at one lane, 4.3 / 2.6 / 1.8 / 1.4 at
-# 4 / 8 / 16 / 32; one with none pays 15 us for 32 lanes over 82 k faces (2026-12-28).
-OVERFLOW_WALK_THREADS = 1 << 22
-
-
-@wp.func
-def mark_overflow_tail(
-    mesh_id: wp.uint64,
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    counts: wp.array[wp.int32],
-    max_hits: wp.int32,
-    across_corner: wp.bool,
-    flag_only: wp.bool,
-    out_mask_query: wp.array[wp.bool],
-    out_mask_target: wp.array[wp.bool],
-    q: wp.int32,
-    lane: wp.int32,
-    lanes: wp.int32,
-) -> None:
-    # The candidates query face ``q``'s block could not hold (``counts[q] > max_hits``): the face
-    # walks its box again, skips the ``max_hits`` the block holds (the same traversal order) and
-    # marks the rest inline. Every other face returns at once, so a table that held every candidate
-    # costs one launch and no host read. The ``float64`` tests are the cost, not the walk, so a
-    # face's ``lanes`` threads (a power of two) all walk, each holds every ``lanes``-th candidate,
-    # and they test together once each has one: tested where it was met, a candidate would keep the
-    # others waiting.
-    if counts[q] <= max_hits:
-        return
-    v0, v1, v2 = kernel_triangles.face_vertices(query_vertices, query_faces, q)
-    lower, upper = kernel_triangles.triangle_aabb(v0, v1, v2)
-    query = wp.mesh_query_aabb(mesh_id, lower, upper)
-    t = wp.int32(0)
-    c = wp.int32(0)
-    held = wp.int32(-1)
-    walking = wp.bool(True)
-    while walking:
-        walking = wp.mesh_query_next(query, t)
-        if walking:
-            if c >= max_hits and (c & (lanes - 1)) == lane:
-                held = t
-            c = c + 1
-        if held >= 0 and (not walking or (c & (lanes - 1)) == 0):
-            mark_crossing(
-                query_vertices, query_faces, target_vertices, target_faces, q, held,
-                across_corner, flag_only, out_mask_query, out_mask_target,
-            )  # fmt: skip
-            held = -1
-
-
-@wp.kernel
-def mark_overflow_crossings(
-    mesh_id: wp.uint64,
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    counts: wp.array[wp.int32],
-    max_hits: wp.int32,
-    lanes: wp.int32,
-    across_corner: wp.bool,
-    flag_only: wp.bool,
-    out_mask_query: wp.array[wp.bool],
-    out_mask_target: wp.array[wp.bool],
-) -> None:
-    # The overflow tail of every query face (``mark_overflow_tail``). Differs from
-    # ``mark_overflow_crossings_flag_any`` only in raising no "any face marked" word.
-    i = wp.int32(wp.tid())
-    q = i // lanes
-    mark_overflow_tail(
-        mesh_id, query_vertices, query_faces, target_vertices, target_faces, counts, max_hits,
-        across_corner, flag_only, out_mask_query, out_mask_target, q, i - q * lanes, lanes,
-    )  # fmt: skip
-
-
-@wp.kernel
-def mark_overflow_crossings_flag_any(
-    mesh_id: wp.uint64,
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    counts: wp.array[wp.int32],
-    max_hits: wp.int32,
-    lanes: wp.int32,
-    stamp: wp.int32,
-    out_mask: wp.array[wp.bool],
-    out_state: wp.array[wp.int32],
-) -> None:
-    # ``mark_overflow_crossings`` over a self-intersection face mask, also storing ``stamp`` into
-    # ``out_state[0]`` when the mask holds any face: the "is any face bad" word
-    # ``repair.fix_self_intersections`` reads, raised by the mask's last launch rather than a pass
-    # of its own over it. Exact whatever the arrival order: a face the slot table marked was marked
-    # by the previous launch, and a face this launch marks is marked by a thread that marks its own
-    # query face too and reads it back after its walk, so every marked mask raises the word. The
-    # store is the same ``stamp`` from every thread, so its order is irrelevant.
-    i = wp.int32(wp.tid())
-    q = i // lanes
-    mark_overflow_tail(
-        mesh_id, query_vertices, query_faces, target_vertices, target_faces, counts, max_hits,
-        True, False, out_mask, out_mask, q, i - q * lanes, lanes,
-    )  # fmt: skip
-    if out_mask[q]:
-        out_state[0] = stamp
-
-
-@wp.kernel
-def decide_crossing_pairs(
-    vertices: wp.array[wp.vec3],
-    faces: wp.array[wp.int32],
-    pairs: wp.array[wp.vec2i],
-    flag_only: wp.bool,
-    stamp: wp.int32,
-    out_marks: wp.array[wp.bool],
-    out_state: wp.array[wp.int32],
-) -> None:
-    # One pair of a mesh's faces the ``float32`` walk could not part
-    # (``algorithms/self_crossing.self_crossing_candidates``): ``mark_crossing`` for a pair listed
-    # once, so tested both ways round, as the slot table meets every pair from either face and marks
-    # both where either test says so (the exact test of a shared corner reads the same from both).
-    # ``out_state``, where given, takes ``stamp`` with the first face marked.
-    pair = pairs[wp.int32(wp.tid())]
-    if flag_only and out_marks[0]:
-        return
-    a, b, c = kernel_triangles.face_vertices(vertices, faces, pair[0])
-    p, q, r = kernel_triangles.face_vertices(vertices, faces, pair[1])
-    if not corners_intersect(a, b, c, p, q, r, True):
-        if shared_corner(a, b, c, p, q, r)[0] > 0 or not triangles_intersect(p, q, r, a, b, c):
-            return
-    if flag_only:
-        out_marks[0] = True
-    else:
-        out_marks[pair[0]] = True
-        out_marks[pair[1]] = True
-    if out_state.shape[0] > 0:
-        out_state[0] = stamp
-
-
-@wp.kernel
-def crossing_slot_flags(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    targets: wp.array[wp.int32],
-    counts: wp.array[wp.int32],
-    max_hits: wp.int32,
-    tail_queries: wp.array[wp.int32],
-    tail_targets: wp.array[wp.int32],
-    with_segment: wp.bool,
-    out_bits: wp.array[wp.uint32],
-    out_word_counts: wp.array[wp.int32],
-) -> None:
-    # The narrow-phase verdict of every broad-phase slot, the table's and the overflow tail's, as
-    # a bit a slot (``out_bits``, zeroed by the caller), each word's set bits counted into
-    # ``out_word_counts`` (zeroed) for the caller to scan in place into the words' ranks
-    # (``kernel_array.store_counted_ballot_bit``): the
-    # table is ``max_hits`` slots a query face, mostly empty, and a 0 / 1 ``int32`` flag a slot was
-    # the call's largest buffer. ``with_segment`` (warp-uniform) additionally rejects a pair whose
-    # intersection segment is degenerate, which is ``mesh_with_mesh``'s question;
-    # ``mesh_collision_pairs`` asks only whether the faces cross.
-    #
-    # ``triangle_intersection_segment`` recomputes each pair's normals, edge vectors and
-    # plane-distance projections that ``triangles_intersect`` already derived; sharing them would
-    # need the segment extraction's ordering and division threaded through the predicate, which
-    # the verdict-only callers never want.
-    # Every thread reaches the store, a slot with no candidate with ``hit`` false: the store is a
-    # ballot of the warp's lanes.
-    s = wp.int32(wp.tid())
-    q = candidate_slot_owner(counts, max_hits, tail_queries, s)
-    hit = wp.bool(False)
-    if q >= 0:
-        qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, q)
-        t = candidate_slot_target(targets, tail_targets, s)
-        ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, t)
-        hit = corners_intersect(qa, qb, qc, ta, tb, tc, False)
-        if hit and with_segment:
-            valid, p0, p1 = triangle_intersection_segment(qa, qb, qc, ta, tb, tc)
-            hit = valid and wp.length(p1 - p0) > TOLERANCE_MERGE_CONSTANT
-    kernel_array.store_counted_ballot_bit(out_bits, out_word_counts, s, hit)
-
-
-@wp.kernel
-def compact_crossing_slots(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_vertices: wp.array[wp.vec3],
-    target_faces: wp.array[wp.int32],
-    targets: wp.array[wp.int32],
-    counts: wp.array[wp.int32],
-    max_hits: wp.int32,
-    tail_queries: wp.array[wp.int32],
-    tail_targets: wp.array[wp.int32],
-    bits: wp.array[wp.uint32],
-    word_ranks: wp.array[wp.int32],
-    swapped: wp.bool,
-    query_index: wp.array[wp.int32],
-    target_index: wp.array[wp.int32],
-    out_pairs: wp.array2d[wp.int32],
-    out_segments: wp.array2d[wp.vec3],
-) -> None:
-    # One thread per kept slot, ``k``-th in slot order -- query face by query face over the table,
-    # then the overflow tail's in the same order -- found as the ``k``-th set bit of
-    # ``crossing_slot_flags``' bits through their words' inclusive ranks.
-    # Launched over the kept count rather than over every slot, since the kept slots are a small,
-    # scattered fraction of the table. Exactly one of the two outputs is live; the other is
-    # ``None``, whose shape reads 0.
-    #
-    # ``out_pairs`` rows are in the caller's ``(a, b)`` column order: the broad phase queries the
-    # *larger* mesh's faces against the smaller one's BVH, so ``swapped`` says the query is mesh b
-    # and puts the columns back. ``query_index`` / ``target_index``, where not ``None``, take a
-    # face of a cropped mesh back to the caller's. ``out_segments`` recomputes each kept slot's
-    # segment, the one ``crossing_slot_flags`` tested, rather than reading it from a per-slot
-    # buffer: that buffer is
-    # ``max_hits`` segments per query face, and allocating it measured dearer than the recompute.
-    k = wp.int32(wp.tid())
-    i = kernel_array.nth_bit_position(bits, word_ranks, k)
-    q = candidate_slot_owner(counts, max_hits, tail_queries, i)
-    t = candidate_slot_target(targets, tail_targets, i)
-    if out_pairs.shape[0] > 0:
-        query_face = q
-        if query_index.shape[0] > 0:
-            query_face = query_index[q]
-        target_face = t
-        if target_index.shape[0] > 0:
-            target_face = target_index[t]
-        out_pairs[k, 0] = wp.where(swapped, target_face, query_face)
-        out_pairs[k, 1] = wp.where(swapped, query_face, target_face)
-    if out_segments.shape[0] > 0:
-        qa, qb, qc = kernel_triangles.face_vertices(query_vertices, query_faces, q)
-        ta, tb, tc = kernel_triangles.face_vertices(target_vertices, target_faces, t)
-        _valid, p0, p1 = triangle_intersection_segment(qa, qb, qc, ta, tb, tc)
-        out_segments[k, 0] = p0
-        out_segments[k, 1] = p1
 
 
 # How a face meets the level set. The three kept classes are numbered in the order the fused

@@ -1761,8 +1761,8 @@ def signed_distance_on_mesh(
     lanes: wp.int32,
     out_distance: wp.array[wp.float32],
 ) -> None:
-    # ``inside`` holds the votes where ``_common.inside_by_crossings`` took them, and is null where
-    # each point casts its own.
+    # ``inside`` holds the signs where ``_common.inside_by_crossings`` or ``inside_by_winding``
+    # found them, and is null where each point casts a vote of its own.
     item = walk_item(wp.int32(wp.tid()), lanes)
     p, i = query_point(points, order, item)
     if inside.shape[0] > 0:
@@ -1848,6 +1848,7 @@ def signed_distance_in_runs(
     max_dist: wp.float32,
     n_sample: wp.int32,
     perturbation_scale: wp.float32,
+    inside: wp.array[wp.bool],
     out_distance: wp.array[wp.float32],
 ) -> None:
     # ``signed_distance_on_mesh`` over ``face_run_boxes``' tree, a warp a point (CUDA only).
@@ -1859,10 +1860,14 @@ def signed_distance_in_runs(
         vertices, faces, order, lowers, uppers, lane, p, max_dist
     )
     if face >= 0 and distance > TOLERANCE_MERGE_CONSTANT:
-        if inside_parity_vote_in_runs(
-            vertices, faces, order, lowers, uppers, lane, p, n_sample, perturbation_scale
-        ):
-            distance = -distance
+        negative = wp.bool(False)
+        if inside.shape[0] > 0:
+            negative = inside[i]
+        else:
+            negative = inside_parity_vote_in_runs(
+                vertices, faces, order, lowers, uppers, lane, p, n_sample, perturbation_scale
+            )
+        distance = wp.where(negative, -distance, distance)
     if lane == 0:
         out_distance[i] = distance
 
@@ -1871,8 +1876,6 @@ def signed_distance_in_runs(
 # field equals that function at the stored nodes.
 PARITY_SAMPLES = wp.int32(5)
 PARITY_PERTURBATION = wp.float32(0.1)
-WINDING_ACCURACY = wp.float32(2.0)
-WINDING_THRESHOLD = wp.float32(0.5)
 
 # Nodes along each axis of the lattice cells ``closest_face_lattice_seeds`` answers one node of.
 LATTICE_SEED_STRIDE = 4
@@ -1993,136 +1996,51 @@ def signed_distance_on_lattice(
         out_distance[node[0], node[1], node[2]] = distance
 
 
-@wp.func
-def signed_distance_winding(
-    mesh_id: wp.uint64,
-    p: wp.vec3,
-    max_dist: wp.float32,
-    accuracy: wp.float32,
-    winding_threshold: wp.float32,
-) -> wp.float32:
-    # Only the sign differs from ``signed_distance_parity``; the closest-point and tolerance-band
-    # handling is the shared ``signed_distance_to``. ``mesh_id`` MUST come from a
-    # ``wp.Mesh`` built with ``support_winding_number=True`` -- otherwise this builtin silently
-    # falls back to ray parity (warp/native/mesh.h:1348).
-    query = wp.mesh_query_point_sign_winding_number(
-        mesh_id, p, max_dist, accuracy, winding_threshold
-    )
-    if not query.result:
-        return max_dist
-    closest = wp.mesh_eval_position(mesh_id, query.face, query.u, query.v)
-    return signed_distance_to(p, closest, query.sign)
-
-
-@wp.kernel
-def signed_distance_on_mesh_winding(
-    mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    max_dist: wp.float32,
-    accuracy: wp.float32,
-    winding_threshold: wp.float32,
-    order: wp.array[wp.int32],
-    lanes: wp.int32,
-    out_distance: wp.array[wp.float32],
-) -> None:
-    item = walk_item(wp.int32(wp.tid()), lanes)
-    if item < 0:
-        return
-    i = ordered_item(order, item)
-    out_distance[i] = signed_distance_winding(
-        mesh_id, points[i], max_dist, accuracy, winding_threshold
-    )
-
-
-# The winding number ``wp.mesh_query_point_sign_winding_number`` compares with its threshold. The
-# mesh must carry ``support_winding_number``.
+# The winding number ``wp.mesh_query_point_sign_winding_number`` compares with its threshold, by
+# Barnes and Hut's approximation on the mesh's tree, which must carry ``support_winding_number``.
 @wp.func_native("return wp::mesh_query_winding_number(mesh_id, p, accuracy);")
 def mesh_winding_number(mesh_id: wp.uint64, p: wp.vec3, accuracy: wp.float32) -> wp.float32: ...
 
 
-@wp.kernel
-def signed_distance_on_mesh_winding_in_place(
-    mesh_id: wp.uint64,
-    points: wp.array[wp.vec3],
-    max_dist: wp.float32,
-    accuracy: wp.float32,
-    winding_threshold: wp.float32,
-    order: wp.array[wp.int32],
-    lanes: wp.int32,
-    out_distance: wp.array[wp.float32],
-) -> None:
-    # ``signed_distance_on_mesh_winding`` with its closest point by ``mesh_tree_closest``, CUDA
-    # alone.
-    p, i = query_point(points, order, walk_item(wp.int32(wp.tid()), lanes))
-    distance, face, _closest, _weights = surface_point_in_place(mesh_id, p, max_dist)
-    if i < 0:
-        return
-    if face >= 0 and distance > TOLERANCE_MERGE_CONSTANT:
-        if mesh_winding_number(mesh_id, p, accuracy) > winding_threshold:
-            distance = -distance
-    out_distance[i] = distance
-
-
-# A point whose exact winding number is within this of the threshold takes the sign of Warp's
-# Barnes-Hut one, which can differ only there. Its error at an accuracy of 2, over 13 million points
-# near and off five meshes (one a soup, 3 million of the points about the 1/2 level; 2026-12-29):
-# none past 0.02, 688 past 0.01, all on ``happy_buddha``, and none of those near 1/2.
+# The approximation's accuracy, Warp's default, and how far it was ever off at it, over 13 million
+# points near and off five meshes (one a soup, 3 million of the points about the 1/2 level;
+# 2026-12-29): none past 0.02, 688 past 0.01, all on ``happy_buddha``, and none of those near 1/2.
+WINDING_ACCURACY = wp.float32(2.0)
 WINDING_DOUBT = 0.02
 
 
 @wp.kernel
-def sign_distance_by_winding(
-    winding: wp.array[wp.float32],
-    face: wp.array[wp.int32],
+def flag_inside_by_tree(
+    mesh_id: wp.uint64,
+    points: wp.array[wp.vec3],
     winding_threshold: wp.float32,
     doubt: wp.float32,
-    distance: wp.array[wp.float32],
+    lanes: wp.int32,
+    out_inside: wp.array[wp.bool],
     out_doubtful: wp.array[wp.int32],
     out_count: wp.array[wp.int32],
 ) -> None:
-    # ``signed_distance_winding``'s sign put on closest distances (``face`` is ``-1`` where the
-    # search found none) from exact winding numbers. A point whose number is within ``doubt`` of the
-    # threshold is listed instead, for that function: its number is an approximation, and only there
-    # can the two signs differ.
-    i = wp.int32(wp.tid())
-    d = distance[i]
-    if face[i] < 0 or d <= TOLERANCE_MERGE_CONSTANT:
+    # Whether each point's winding number passes the threshold, by ``mesh_winding_number``; a point
+    # within ``doubt`` of it is listed too, for the exact number.
+    i = walk_item(wp.int32(wp.tid()), lanes)
+    if i < 0:
         return
-    if wp.abs(winding[i] - winding_threshold) <= doubt:
+    winding = mesh_winding_number(mesh_id, points[i], WINDING_ACCURACY)
+    out_inside[i] = winding > winding_threshold
+    if wp.abs(winding - winding_threshold) <= doubt:
         out_doubtful[append_slot(out_count, 0)] = i
-    elif winding[i] > winding_threshold:
-        distance[i] = -d
 
 
 @wp.kernel
-def signed_distance_on_lattice_winding(
-    mesh_id: wp.uint64,
-    tree: wp.array[wp.vec4],
-    lower: wp.vec3,
-    step: wp.vec3,
-    seeds: wp.array3d[wp.int32],
-    lanes: wp.int32,
-    inside: wp.array3d[wp.uint32],
-    out_distance: wp.array3d[wp.float32],
+def flag_inside_by_winding(
+    winding: wp.array[wp.float32],
+    winding_threshold: wp.float32,
+    order: wp.array[wp.int32],
+    out_inside: wp.array[wp.bool],
 ) -> None:
-    # ``signed_distance_on_lattice`` with the winding head, which reads no ``tree`` or ``inside``.
-    bi, bj, bk, lane = wp.tid()
-    slot = walk_item(lane, lanes)
-    if slot < 0:
-        return
-    node = lattice_brick_node(bi, bj, bk, slot)
-    if not lattice_holds(out_distance, node):
-        return
-    p = lattice_position(lower, step, node[0], node[1], node[2])
-    bound = lattice_seed_bound(mesh_id, tree, seeds, node, p)
-    # The loop runs once, and a second time on a missed bound.
-    distance = bound
-    searching = wp.bool(True)
-    while searching:
-        distance = signed_distance_winding(mesh_id, p, bound, WINDING_ACCURACY, WINDING_THRESHOLD)
-        searching = distance == bound and bound < FLOAT32_INF_CONSTANT
-        bound = FLOAT32_INF_CONSTANT + wp.float32(0.0)
-    out_distance[node[0], node[1], node[2]] = distance
+    # Whether each number passes the threshold; the ``k``-th is point ``order[k]``'s.
+    k = wp.int32(wp.tid())
+    out_inside[ordered_item(order, k)] = winding[k] > winding_threshold
 
 
 # Barycentric weight at or below which a closest point is taken to lie on the face's edge or
@@ -2369,13 +2287,6 @@ def signed_distance_in_runs_pseudonormal(
                 distance = -distance
     if lane == 0:
         out_distance[i] = distance
-
-
-def signed_distance_lattice_kernel(sign_mode: str) -> wp.Kernel:
-    """Return the lattice kernel of ``sign_mode`` (``"parity"`` or ``"winding"``)."""
-    return (
-        signed_distance_on_lattice_winding if sign_mode == "winding" else signed_distance_on_lattice
-    )
 
 
 @wp.func

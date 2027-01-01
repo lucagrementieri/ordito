@@ -23,6 +23,7 @@ its result splats straight into any of them.
 from __future__ import annotations
 
 import math
+from collections.abc import Generator
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar, cast, overload
 
 import numpy as np
@@ -34,12 +35,13 @@ from ordito import _launch
 from ordito._common import (
     CROP_SHARE,
     crop_to_overlap,
+    crossing_pairs,
     read_array,
     read_scalar,
-    require_nonempty_mesh,
     require_same_device,
     scan_count,
 )
+from ordito.config import is_deterministic
 from ordito.constants import TILE_1D, TOLERANCE_MERGE
 from ordito.kernels import graph as kernel_graph
 from ordito.kernels import grouping as kernel_grouping
@@ -869,16 +871,14 @@ def mesh_with_mesh(
     vertices_b: wp.array[wp.vec3],
     faces_b: wp.array[wp.int32],
     *,
-    max_triangle_collisions: int = 16,
     mesh_a: wp.Mesh | None = None,
     mesh_b: wp.Mesh | None = None,
 ) -> odt.Array2dVec3:
     """
     Intersect two meshes, returning line segments along the intersection curve(s).
 
-    Broad phase builds a ``wp.Mesh`` over the mesh with fewer faces and queries
-    triangle AABBs via ``wp.mesh_query_aabb``; each triangle of the other mesh
-    supplies the query box. Narrow phase runs Moller's interval test and clips the intersection
+    The faces of the larger mesh walk a tree over the smaller one for the pairs that may cross.
+    Moller's interval test then decides each pair, and its two intervals clip the intersection
     line to both triangles. Coplanar overlapping faces produce no segments.
 
     Parameters
@@ -887,9 +887,6 @@ def mesh_with_mesh(
         ``(n_vertices_a,)`` and ``(3 * n_faces_a,)`` first indexed triangle mesh.
     vertices_b, faces_b
         ``(n_vertices_b,)`` and ``(3 * n_faces_b,)`` second indexed triangle mesh.
-    max_triangle_collisions
-        Broad-phase slots reserved per query triangle. Not a cap: the candidates of a triangle with
-        more go to an overflow list, so the answer does not depend on it.
     mesh_a, mesh_b
         A ``wp.Mesh`` already built over ``vertices_a`` / ``faces_a`` (respectively ``vertices_b``
         / ``faces_b``), to spare the BVH build, as
@@ -905,8 +902,6 @@ def mesh_with_mesh(
 
     Raises
     ------
-    ValueError
-        If ``max_triangle_collisions`` is less than 1.
     RuntimeError
         If ``vertices_a``, ``faces_a``, ``vertices_b``, ``faces_b``, ``mesh_a`` and ``mesh_b`` are
         not all on one device.
@@ -937,19 +932,8 @@ def mesh_with_mesh(
         mesh_b=mesh_b,
     )
     device = vertices_a.device
-    candidates = _candidate_face_pairs(
-        vertices_a,
-        faces_a,
-        vertices_b,
-        faces_b,
-        max_triangle_collisions,
-        "mesh_with_mesh",
-        mesh_a=mesh_a,
-        mesh_b=mesh_b,
-    )
-    if candidates is None:
-        return odt.empty_2d((0, 2), wp.vec3, device=device)
-    segments = _compact_crossing_candidates(candidates, segments=True)
+    sides = _query_and_target(vertices_a, faces_a, vertices_b, faces_b, mesh_a, mesh_b)
+    segments = None if sides is None else _crossing_rows(sides, segments=True)
     if segments is None:
         return odt.empty_2d((0, 2), wp.vec3, device=device)
     return odt.as_array2d(segments, wp.vec3)
@@ -961,7 +945,6 @@ def mesh_collision_pairs(
     vertices_b: wp.array[wp.vec3],
     faces_b: wp.array[wp.int32],
     *,
-    max_triangle_collisions: int = 16,
     mesh_a: wp.Mesh | None = None,
     mesh_b: wp.Mesh | None = None,
 ) -> odt.Array2dInt32:
@@ -981,9 +964,6 @@ def mesh_collision_pairs(
         ``(n_vertices_a,)`` positions and ``(3 * n_faces_a,)`` index buffer of the first mesh.
     vertices_b, faces_b
         ``(n_vertices_b,)`` and ``(3 * n_faces_b,)`` second mesh, in the same form.
-    max_triangle_collisions
-        Broad-phase slots reserved per query triangle. Not a cap: the candidates of a triangle with
-        more go to an overflow list, so the answer does not depend on it.
     mesh_a, mesh_b
         A ``wp.Mesh`` already built over ``vertices_a`` / ``faces_a`` (respectively ``vertices_b``
         / ``faces_b``), to spare the BVH build this otherwise pays on every call. Only the mesh with
@@ -1009,8 +989,6 @@ def mesh_collision_pairs(
 
     Raises
     ------
-    ValueError
-        If ``max_triangle_collisions`` is less than 1.
     RuntimeError
         If ``vertices_a``, ``faces_a``, ``vertices_b``, ``faces_b``, ``mesh_a`` and ``mesh_b`` are
         not all on one device.
@@ -1062,116 +1040,77 @@ def mesh_collision_pairs(
         mesh_b=mesh_b,
     )
     device = vertices_a.device
-    crossing = _colliding_face_pairs(
-        vertices_a,
-        faces_a,
-        vertices_b,
-        faces_b,
-        max_triangle_collisions,
-        "mesh_collision_pairs",
-        mesh_a=mesh_a,
-        mesh_b=mesh_b,
-    )
-    if crossing is None:
+    sides = _query_and_target(vertices_a, faces_a, vertices_b, faces_b, mesh_a, mesh_b)
+    pairs = None if sides is None else _crossing_rows(sides, segments=False)
+    if pairs is None:
         return odt.empty_2d((0, 2), wp.int32, device=device)
-    return crossing
+    return odt.as_array2d(pairs, wp.int32)
 
 
-def _colliding_face_pairs(
-    vertices_a: wp.array[wp.vec3],
-    faces_a: wp.array[wp.int32],
-    vertices_b: wp.array[wp.vec3],
-    faces_b: wp.array[wp.int32],
-    max_triangle_collisions: int,
-    caller: str,
-    *,
-    mesh_a: wp.Mesh | None = None,
-    mesh_b: wp.Mesh | None = None,
-) -> odt.Array2dInt32 | None:
+def _crossing_rows(sides: _QueryAndTarget, *, segments: bool) -> odt.ArrayNd | None:
     """
-    Broad phase plus narrow phase for two meshes: the crossing face pairs, or ``None`` if none.
+    Return the crossing pairs of two meshes, or their segments; ``None`` when there are none.
 
-    The pairs are ``(n_hit, 2)`` rows in the caller's ``(a, b)`` column order, in broad-phase
-    candidate order. The candidates are ``(query, target)``, and which input is the query depends
-    on the **face counts**; the compaction puts the columns back, so a caller never sees that order.
-
-    Raises
-    ------
-    ValueError
-        If ``max_triangle_collisions`` is less than 1.
+    With ``segments`` the rows are the ``(n_hit, 2)`` ``wp.vec3`` intersection segments, a pair
+    whose segment is degenerate rejected; otherwise the ``(n_hit, 2)`` ``wp.int32`` face pairs in
+    the caller's ``(a, b)`` column order. Either way in the candidates' order. The verdicts are a
+    bit a candidate, and their words' inclusive ranks give each kept pair its row and -- at their
+    tail, a readback -- the kept count.
     """
-    candidates = _candidate_face_pairs(
-        vertices_a,
-        faces_a,
-        vertices_b,
-        faces_b,
-        max_triangle_collisions,
-        caller,
-        mesh_a=mesh_a,
-        mesh_b=mesh_b,
-    )
-    if candidates is None:
-        return None
-    pairs = _compact_crossing_candidates(candidates, segments=False)
-    return None if pairs is None else odt.as_array2d(pairs, wp.int32)
+    device = sides.query_faces.device
+    meshes = [sides.query_vertices, sides.query_faces, sides.target_vertices, sides.target_faces]
+    parts: list[odt.ArrayNd] = []
+    for candidates in _crossing_candidates(sides):
+        pairs = candidates
+        if is_deterministic() and wp.get_device(device).is_cuda:
+            pairs = _ordered_pairs(candidates)
+        n_words = (pairs.size + 31) // 32
+        bits, word_ranks = _launch.carve_typed(
+            ((wp.uint32, n_words), (wp.int32, n_words)), device, zeroed=True
+        )
+        _launch.launch(
+            kernel_intersections.crossing_pair_bits,
+            dim=pairs.size,
+            inputs=[*meshes, pairs, segments],
+            outputs=[bits, word_ranks],
+            device=device,
+        )
+        # The kept bits' word counts, scanned in place into the words' ranks.
+        _launch.array_scan(word_ranks, word_ranks, inclusive=True)
+        n_hit = int(read_scalar(word_ranks))
+        if n_hit == 0:
+            continue
+        rows = odt.empty_2d((n_hit, 2), wp.vec3 if segments else wp.int32, device=device)
+        _launch.launch(
+            kernel_intersections.compact_crossing_pairs,
+            dim=n_hit,
+            inputs=[
+                *meshes,
+                pairs,
+                bits,
+                word_ranks,
+                sides.swapped,
+                sides.query_index,
+                sides.target_index,
+                None if segments else rows,
+                rows if segments else None,
+            ],
+            device=device,
+        )
+        parts.append(rows)
+    if len(parts) <= 1:
+        return parts[0] if parts else None
+    return od.array.concatenate([part.flatten() for part in parts]).reshape((-1, 2))
 
 
-def _compact_crossing_candidates(candidates: _Candidates, *, segments: bool) -> odt.ArrayNd | None:
-    """
-    Narrow phase plus compaction of the broad-phase slots: the crossing pairs, or their segments.
-
-    With ``segments`` the kept rows are the ``(n_hit, 2)`` ``wp.vec3`` intersection segments, a
-    pair whose segment is degenerate rejected; otherwise the ``(n_hit, 2)`` ``wp.int32`` face pairs
-    in the caller's ``(a, b)`` column order. Either way in candidate order, or ``None`` when no
-    pair is kept. The verdicts are a bit a slot, and their words' inclusive ranks give each kept
-    pair its row and -- at their tail, the one readback -- the kept count.
-    """
-    device = candidates.targets.device
-    tail = [candidates.tail_queries, candidates.tail_targets]
-    n_tail = 0 if candidates.tail_targets is None else candidates.tail_targets.size
-    n_slots = candidates.targets.size + n_tail
-    # A verdict bit a slot, and each word's inclusive rank: a 32nd of a flag a slot.
-    n_words = (n_slots + 31) // 32
-    bits, word_ranks = _launch.carve_typed(
-        ((wp.uint32, n_words), (wp.int32, n_words)), device, zeroed=True
-    )
-    _launch.launch(
-        kernel_intersections.crossing_slot_flags,
-        dim=n_slots,
-        inputs=[*_narrow_phase_inputs(candidates), *tail, segments],
-        outputs=[bits, word_ranks],
-        device=device,
-    )
-    # The kept bits' word counts, scanned in place into the words' ranks.
-    _launch.array_scan(word_ranks, word_ranks, inclusive=True)
-    n_hit = int(read_scalar(word_ranks))
-    if n_hit == 0:
-        return None
-    out_pairs = None if segments else odt.empty_2d((n_hit, 2), wp.int32, device=device)
-    out_segments = odt.empty_2d((n_hit, 2), wp.vec3, device=device) if segments else None
-    _launch.launch(
-        kernel_intersections.compact_crossing_slots,
-        dim=n_hit,
-        inputs=[
-            candidates.query_vertices,
-            candidates.query_faces,
-            candidates.target_vertices,
-            candidates.target_faces,
-            candidates.targets,
-            candidates.counts,
-            candidates.max_hits,
-            *tail,
-            bits,
-            word_ranks,
-            candidates.swapped,
-            candidates.query_index,
-            candidates.target_index,
-            out_pairs,
-            out_segments,
-        ],
-        device=device,
-    )
-    return out_segments if segments else out_pairs
+def _ordered_pairs(pairs: wp.array[wp.vec2i]) -> wp.array[wp.vec2i]:  # cuda only
+    """Return the distinct pairs in ascending order of their second entries, then their first."""
+    n = pairs.size
+    keys, order = _launch.sort_buffers(n, wp.int64, pairs.device)
+    ordered = _launch.alias(keys, wp.vec2i, 0, n)
+    _launch.copy(ordered, pairs, count=n)
+    _launch.radix_sort_pairs(keys, order, count=n)
+    return ordered
 
 
 def collision_masks(
@@ -1180,7 +1119,6 @@ def collision_masks(
     vertices_b: wp.array[wp.vec3],
     faces_b: wp.array[wp.int32],
     *,
-    max_triangle_collisions: int = 16,
     mesh_a: wp.Mesh | None = None,
     mesh_b: wp.Mesh | None = None,
 ) -> tuple[wp.array[wp.bool], wp.array[wp.bool]]:
@@ -1197,9 +1135,6 @@ def collision_masks(
     ----------
     vertices_a, faces_a, vertices_b, faces_b
         The two meshes, as in [`mesh_collision_pairs`][ordito.intersection.mesh_collision_pairs].
-    max_triangle_collisions
-        Broad-phase slots reserved per query triangle. Not a cap: a triangle with more candidates
-        walks the rest again on the device, so the answer does not depend on it.
     mesh_a, mesh_b
         A ``wp.Mesh`` already built over ``vertices_a`` / ``faces_a`` (respectively ``vertices_b``
         / ``faces_b``), to spare the BVH build, as
@@ -1215,8 +1150,6 @@ def collision_masks(
 
     Raises
     ------
-    ValueError
-        If ``max_triangle_collisions`` is less than 1.
     RuntimeError
         If ``vertices_a``, ``faces_a``, ``vertices_b``, ``faces_b``, ``mesh_a`` and ``mesh_b`` are
         not all on one device.
@@ -1254,55 +1187,33 @@ def collision_masks(
     mask_a = _launch.zeros(n_faces_a, dtype=wp.bool, device=device)
     mask_b = _launch.zeros(n_faces_b, dtype=wp.bool, device=device)
 
-    # The narrow phase runs inside the marking kernel, over the broad-phase slots: the masks need
-    # no compacted pair list, so the verdict flags, their scan and readback and the compaction
-    # ``mesh_collision_pairs`` pays for are all skipped; an overflowing face is walked again on the
-    # device and tested inline rather than collected into an overflow tail, so nothing is read
-    # back. The candidates
-    # are ``(query, target)``, so ``swapped`` only decides which mask is which.
-    candidates = _candidate_face_pairs(
-        vertices_a,
-        faces_a,
-        vertices_b,
-        faces_b,
-        max_triangle_collisions,
-        "mesh_collision_pairs",
-        mesh_a=mesh_a,
-        mesh_b=mesh_b,
-        grow=False,
-    )
-    if candidates is None:
+    sides = _query_and_target(vertices_a, faces_a, vertices_b, faces_b, mesh_a, mesh_b)
+    if sides is None:
         return mask_a, mask_b
-    mask_query, mask_target = (mask_b, mask_a) if candidates.swapped else (mask_a, mask_b)
+    mask_query, mask_target = (mask_b, mask_a) if sides.swapped else (mask_a, mask_b)
     # A cropped side is marked over its own faces first, then on the caller's.
     cropped: list[tuple[wp.array[wp.bool], wp.array[wp.int32], wp.array[wp.bool]]] = []
-    if candidates.query_index is not None:
-        n_query = candidates.query_index.size
-        whole, mask_query = mask_query, _launch.zeros(n_query, dtype=wp.bool, device=device)
-        cropped.append((mask_query, candidates.query_index, whole))
-    if candidates.target_index is not None:
-        n_target = candidates.target_index.size
-        whole, mask_target = mask_target, _launch.zeros(n_target, dtype=wp.bool, device=device)
-        cropped.append((mask_target, candidates.target_index, whole))
-    # Both faces of every crossing pair: one launch tests every live slot and one more re-walks
-    # only the faces whose candidates the stride could not hold, so the masks are complete with no
-    # host read.
-    marks = [False, False, mask_query, mask_target]
-    _launch.launch(
-        kernel_intersections.mark_crossing_slot_masks,
-        dim=candidates.targets.size,
-        inputs=[*_narrow_phase_inputs(candidates), *marks],
-        device=device,
-    )
-    n_query = candidates.counts.size
-    lanes = _launch.walk_lanes(n_query, device, kernel_intersections.OVERFLOW_WALK_THREADS)
-    _launch.launch(
-        kernel_intersections.mark_overflow_crossings,
-        dim=n_query * lanes,
-        inputs=[candidates.target_mesh.id, *_narrow_phase_inputs(candidates, skip_targets=True),
-                lanes, *marks],
-        device=device,
-    )  # fmt: skip
+    if sides.query_index is not None:
+        whole, mask_query = (
+            mask_query,
+            _launch.zeros(sides.query_index.size, dtype=wp.bool, device=device),
+        )
+        cropped.append((mask_query, sides.query_index, whole))
+    if sides.target_index is not None:
+        whole, mask_target = (
+            mask_target,
+            _launch.zeros(sides.target_index.size, dtype=wp.bool, device=device),
+        )
+        cropped.append((mask_target, sides.target_index, whole))
+    for pairs in _crossing_candidates(sides):
+        _launch.launch(
+            kernel_intersections.mark_crossing_pairs,
+            dim=pairs.size,
+            inputs=[sides.query_vertices, sides.query_faces, sides.target_vertices,
+                    sides.target_faces, pairs],
+            outputs=[mask_query, mask_target],
+            device=device,
+        )  # fmt: skip
     for mask, index, whole in cropped:
         _launch.launch(
             kernel_triangles.mark_mapped_faces,
@@ -1314,84 +1225,44 @@ def collision_masks(
     return mask_a, mask_b
 
 
-class _Candidates(NamedTuple):
-    """``_candidate_face_pairs``' broad phase: candidate slots, their overflow and the meshes."""
+class _QueryAndTarget(NamedTuple):
+    """Two meshes as their broad phase takes them (``_query_and_target``)."""
 
-    target_mesh: wp.Mesh
-    targets: wp.array[wp.int32]
-    counts: wp.array[wp.int32]
-    max_hits: int
-    tail_queries: wp.array[wp.int32] | None
-    tail_targets: wp.array[wp.int32] | None
     query_vertices: wp.array[wp.vec3]
     query_faces: wp.array[wp.int32]
     target_vertices: wp.array[wp.vec3]
     target_faces: wp.array[wp.int32]
+    target_mesh: wp.Mesh | None
     swapped: bool
     query_index: wp.array[wp.int32] | None
     target_index: wp.array[wp.int32] | None
 
 
-def _narrow_phase_inputs(candidates: _Candidates, *, skip_targets: bool = False) -> list[object]:
-    """
-    Return the leading launch arguments every narrow-phase kernel over the slots shares.
-
-    ``skip_targets`` leaves out the slot table, for the overflow walk that reads only counts.
-    """
-    c = candidates
-    meshes = [c.query_vertices, c.query_faces, c.target_vertices, c.target_faces]
-    table = [c.counts] if skip_targets else [c.targets, c.counts]
-    return [*meshes, *table, c.max_hits]
-
-
-def _candidate_face_pairs(
+def _query_and_target(
     vertices_a: wp.array[wp.vec3],
     faces_a: wp.array[wp.int32],
     vertices_b: wp.array[wp.vec3],
     faces_b: wp.array[wp.int32],
-    max_triangle_collisions: int,
-    caller: str,
-    *,
-    mesh_a: wp.Mesh | None = None,
-    mesh_b: wp.Mesh | None = None,
-    grow: bool = True,
-) -> _Candidates | None:
+    mesh_a: wp.Mesh | None,
+    mesh_b: wp.Mesh | None,
+) -> _QueryAndTarget | None:
     """
-    Broad phase alone for two meshes: every candidate ``(query, target)`` pair, or ``None``.
+    Choose which of two meshes' faces search the other, and crop both where they are large.
 
-    The candidates are a fixed-stride table: query face ``q`` owns slots ``[q * max_hits, (q + 1) *
-    max_hits)`` of ``targets``, the first ``counts[q]`` of them live, in BVH traversal order. The
-    fixed stride is what spares a count pass, its scan, the host read of the total and a second
-    traversal to fill a packed list; a dead slot is skipped by every consumer. With ``grow`` the
-    candidates past a face's block follow the table in ``targets``, tail slot ``j`` owned by
-    ``tail_queries[j]``; without it ``tail_queries`` is ``None`` and the caller walks an overflowing
-    face again itself. ``swapped`` says whether the query is mesh **b**: the smaller mesh supplies
-    the BVH, so which input is the query depends on the face counts. Every caller runs its narrow
-    phase in the kernel that consumes the slots. ``None`` when a mesh has no faces, or none near the
-    other mesh. A prebuilt ``mesh_a`` / ``mesh_b`` is used when it is the side that supplies the
-    BVH, and built otherwise.
+    The smaller mesh supplies the tree and the larger one's faces are the queries, so ``swapped``
+    says whether the query is mesh **b**. ``target_mesh`` is ``mesh_a`` / ``mesh_b`` where the
+    caller holds the one the tree is wanted of. ``None`` when a mesh has no faces, or none near the
+    other mesh.
 
     Two large meshes are first cropped to the faces near one of the other mesh's
     (``_common.crop_to_overlap``), so a tree is built over those and walked for those:
     ``query_faces`` / ``target_faces`` then list those faces alone and ``query_index`` /
     ``target_index`` say which of the caller's faces they are, ``None`` for a mesh left whole.
-
-    Raises
-    ------
-    ValueError
-        If ``max_triangle_collisions`` is less than 1.
     """
-    # Before the empty-mesh early return, not after: the three public callers all document this
-    # unconditionally ("Raises: ValueError if max_triangle_collisions is less than 1"), and an empty
-    # mesh plus an invalid cap must not silently return `None` instead.
-    if max_triangle_collisions < 1:
-        raise ValueError("max_triangle_collisions must be >= 1")
     n_faces_a = faces_a.size // 3
     n_faces_b = faces_b.size // 3
     if n_faces_a == 0 or n_faces_b == 0:
         return None
-
-    # The smaller mesh supplies the BVH, so the larger one's faces are the queries.
     swapped = n_faces_a <= n_faces_b
     if swapped:
         target_vertices, target_faces, target_mesh = vertices_a, faces_a, mesh_a
@@ -1399,9 +1270,12 @@ def _candidate_face_pairs(
     else:
         target_vertices, target_faces, target_mesh = vertices_b, faces_b, mesh_b
         query_vertices, query_faces = vertices_a, faces_a
-
     query_index = target_index = None
     if n_faces_a + n_faces_b >= _CROP_FROM_FACES:
+        # The CPU walks the tree it is handed, which is worth more there than one over fewer faces;
+        # CUDA would copy it, which costs as much as a tree of the faces that are left.
+        if wp.get_device(target_faces.device).is_cuda:
+            target_mesh = None
         crop = crop_to_overlap(
             query_vertices,
             query_faces,
@@ -1412,39 +1286,25 @@ def _candidate_face_pairs(
         if crop is None:
             return None
         (query_faces, query_index), (target_faces, target_index) = crop
-
-    if target_mesh is None:
-        require_nonempty_mesh(target_faces, caller)
-        # A face a leaf on CUDA: the box walks are this tree's only queries, and a leaf of one
-        # face is tested by its own box. The build costs the same and the walk 0.74-0.82x (bunny,
-        # dragon); deep-overlap calls 0.95-0.97x, grazing ones at par. The rows then follow
-        # another walk than a caller's ``Trimesh.warp_mesh`` (Warp's default leaf): the same
-        # pairs, reordered. The CPU keeps Warp's leaf, where a face a leaf cost the calls
-        # 1.16-1.22x (bunny_decimated, bunny). A bare ``wp.Bvh`` over the face boxes would save
-        # 15-20 us of the ~200 us build but needs a second walk form.
-        target_mesh = wp.Mesh(
-            points=target_vertices,
-            indices=target_faces,
-            bvh_leaf_size=1 if wp.get_device(target_vertices.device).is_cuda else None,
-        )
-
-    targets, counts, stride, tail = _face_box_candidates(
-        query_vertices, query_faces, target_mesh, max_triangle_collisions, grow
-    )
-    return _Candidates(
-        target_mesh,
-        targets,
-        counts,
-        stride,
-        None if tail is None else tail[1],
-        None if tail is None else tail[0],
+    return _QueryAndTarget(
         query_vertices,
         query_faces,
         target_vertices,
         target_faces,
+        target_mesh,
         swapped,
         query_index,
         target_index,
+    )
+
+
+def _crossing_candidates(sides: _QueryAndTarget) -> Generator[wp.array[wp.vec2i]]:
+    """Yield the ``(query, target)`` pairs the narrow phase is asked of."""
+    return crossing_pairs(
+        sides.query_vertices,
+        sides.query_faces,
+        (sides.target_vertices, sides.target_faces),
+        sides.target_mesh,
     )
 
 
@@ -1537,47 +1397,6 @@ def face_box_candidates(
     )
     if capacity < 1:
         raise ValueError(f"capacity must be >= 1, got {capacity}")
-    targets, counts, stride, tail = _face_box_candidates(
-        query_vertices, query_faces, target_mesh, capacity, grow
-    )
-    if tail is None:
-        return targets, counts, stride
-    # The overflow tail after the table, as this function returns it; the package's own callers
-    # read the two apart, so the table is not copied for them.
-    tail_targets = tail[0]
-    with_tail = _launch.empty(
-        targets.size + tail_targets.size, dtype=wp.int32, device=targets.device
-    )
-    _launch.copy(with_tail, targets, count=targets.size)
-    _launch.copy(with_tail, tail_targets, dest_offset=targets.size, count=tail_targets.size)
-    return with_tail, counts, stride
-
-
-def _face_box_candidates(
-    query_vertices: wp.array[wp.vec3],
-    query_faces: wp.array[wp.int32],
-    target_mesh: wp.Mesh,
-    capacity: int,
-    grow: bool,
-) -> tuple[
-    wp.array[wp.int32],
-    wp.array[wp.int32],
-    int,
-    tuple[wp.array[wp.int32], wp.array[wp.int32]] | None,
-]:
-    """
-    ``face_box_candidates``, plus the target and the owning query face of each overflow-tail slot.
-
-    The fourth return is two ``(n_overflow,)`` arrays, or ``None`` when there is no tail (nothing
-    overflowed, or ``grow`` is off): slot ``n_table + j`` is the tail's ``j``-th. The overflow is
-    collected by walking only the overflowing faces again and skipping the candidates their block
-    holds, so the table stays ``n_query * capacity`` and the tail holds exactly the excess.
-
-    Raises
-    ------
-    ValueError
-        If the table and its overflow together exceed ``2**31 - 1`` slots.
-    """
     device = query_vertices.device
     n_query = query_faces.size // 3
     stride = min(capacity, max(1, _MAX_CANDIDATE_SLOTS // max(n_query, 1)))
@@ -1603,28 +1422,28 @@ def _face_box_candidates(
         device=device,
     )
     if extras is None:
-        return targets, counts, stride, None
+        return targets, counts, stride
     assert overflow is not None
     # The one read: the candidates the table could not hold, which sizes the tail.
     n_tail = int(read_scalar(overflow))
     if n_tail == 0:
-        return targets, counts, stride, None
+        return targets, counts, stride
     if n_table + n_tail > _MAX_CANDIDATE_SLOTS:
         raise ValueError(
             f"{n_table + n_tail} broad-phase candidate slots exceed the int32 limit "
             f"{_MAX_CANDIDATE_SLOTS}"
         )
     _launch.array_scan(extras, out_array=extras, inclusive=False)
-    # The tail's targets and owners, beside the table rather than appended to a copy of it.
-    tail_targets, tail_queries = _launch.carve(wp.int32, [n_tail, n_tail], device)
+    with_tail = _launch.empty(n_table + n_tail, dtype=wp.int32, device=device)
+    _launch.copy(with_tail, targets, count=n_table)
     _launch.launch(
         kernel_intersections.collect_overflow_candidates,
         dim=n_query,
         inputs=[target_mesh.id, lower, upper, counts, stride, extras],
-        outputs=[tail_targets, tail_queries],
+        outputs=[with_tail],
         device=device,
     )
-    return targets, counts, stride, (tail_targets, tail_queries)
+    return with_tail, counts, stride
 
 
 @overload
