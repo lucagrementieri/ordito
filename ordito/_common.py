@@ -1509,15 +1509,17 @@ def csr_by_rows(
     device: wp.DeviceLike,
     launch_count: Callable[[wp.array[wp.int32], wp.array[wp.int32]], None],
     launch_scatter: Callable[[wp.array[wp.int32], wp.array[wp.int32], wp.array[Any]], None],
+    sum_repeats: bool = True,
 ) -> tuple[wp.array[wp.int32], wp.array[wp.int32], wp.array[Any]] | None:
     """
     Return the CSR arrays of ``count`` entries with no sort of keys, or ``None`` where one is due.
 
     ``launch_count(offsets, findings)`` and ``launch_scatter(offsets, columns, values)`` launch the
     producer's two passes (``kernels/array.count_csr_entries`` and ``scatter_csr_entries``, whose
-    outputs these are); then each row is ordered in place, and entries sharing a row and a column
-    are summed. ``None`` on the CPU, for few entries, blocks, long rows, and a large table whose
-    entries come in no row order: those are the radix sort's.
+    outputs these are); then each row is ordered in place by column and value, and entries sharing
+    a row and a column are summed, unless ``sum_repeats`` is off. ``None`` on the CPU, for few
+    entries, blocks, long rows, and a large table whose entries come in no row order: those are the
+    radix sort's.
     """
     if not _csr_goes_by_rows(n_rows, count, dtype, device):
         return None
@@ -1545,7 +1547,7 @@ def csr_by_rows(
         device=device,
     )
     # Readback: whether any row repeats a column, which takes a second pair of tables to sum.
-    if not read_scalar(findings, 0):
+    if not sum_repeats or not read_scalar(findings, 0):
         return offsets, columns, values
     merged_offsets = _launch.zeros(n_rows + 1, dtype=wp.int32, device=device)
     _launch.launch(

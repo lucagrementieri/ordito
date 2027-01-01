@@ -131,7 +131,7 @@ def test_group_int_rows_by_rows_matches_the_sort(
     data_wp = _int_rows(data_np, device)
     sorted_np = od.grouping.group_int_rows(data_wp, length, max_value=800).numpy()
     assert len(sorted_np) > 100
-    monkeypatch.setattr(_common, "EDGE_BUCKETS_FROM_HALFEDGES", 0)
+    monkeypatch.setattr(_common, "_CSR_BY_ROWS_FROM_ENTRIES", 0)
     by_rows_wp = od.grouping.group_int_rows(data_wp, length, max_value=800)
     assert np.array_equal(by_rows_wp.numpy(), sorted_np)
 

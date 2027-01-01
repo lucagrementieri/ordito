@@ -9,13 +9,7 @@ import warp as wp
 
 import ordito.typing as odt
 from ordito import _launch
-from ordito._common import (
-    checked_index_bound,
-    index_extrema,
-    read_scalar,
-    scan_count,
-    sort_row_keys,
-)
+from ordito._common import checked_index_bound, csr_by_rows, index_extrema, read_scalar, scan_count
 from ordito.array import astype, copyto, gather, sort_pair_indices
 from ordito.constants import INDEX_RADIX_PAIR
 from ordito.kernels import grouping as kernel_grouping
@@ -247,9 +241,13 @@ def group_int_rows(
     if n < length or length <= 0:
         return odt.as_array2d(odt.empty_2d((0, max(length, 0)), wp.int32, device=device), wp.int32)
     assert radix is not None  # resolved whenever ``n > 0``
+    width = int(rows.shape[1])
+    if width == 2:
+        by_rows = _group_pairs_by_row(rows, radix, length)
+        if by_rows is not None:
+            return by_rows
     # The keys go straight into the sort's double-width buffers -- no key array to copy in -- and
-    # the sort runs over only the bits ``radix ** width`` needs rather than all 64. A pair is a
-    # matrix entry's key, which a large CUDA table sorts by rows.
+    # the sort runs over only the bits ``radix ** width`` needs rather than all 64.
     keys, order = _launch.sort_buffers(n, wp.uint64, device)
     _launch.launch(
         kernel_grouping.pack_indices_and_order,
@@ -257,12 +255,67 @@ def group_int_rows(
         inputs=[rows, wp.uint64(radix), keys, order],
         device=device,
     )
-    width = int(rows.shape[1])
-    if width == 2:
-        sort_row_keys(keys, order, n, radix, radix)
-    else:
-        _launch.radix_sort_pairs(keys, order, count=n, end_bit=_launch.key_bits(radix**width))
+    _launch.radix_sort_pairs(keys, order, count=n, end_bit=_launch.key_bits(radix**width))
     return _group_sorted(keys, order, n, length)
+
+
+def _group_pairs_by_row(
+    pairs: odt.Array2dInt32, n_rows: int, length: int
+) -> odt.Array2dInt32 | None:
+    """
+    [`group_int_rows`][ordito.grouping.group_int_rows] of pairs below ``n_rows``, with no keys.
+
+    ``None`` where ``_common.csr_by_rows`` leaves them to the sort.
+    """
+    n = int(pairs.shape[0])
+    device = pairs.device
+    if n_rows > n:
+        return None
+
+    def count(offsets: wp.array[wp.int32], findings: wp.array[wp.int32]) -> None:
+        _launch.launch(
+            kernel_grouping.count_pairs_by_row,
+            dim=n,
+            inputs=[pairs, wp.int32(n_rows)],
+            outputs=[offsets, findings],
+            device=device,
+        )
+
+    def scatter(
+        offsets: wp.array[wp.int32], firsts: wp.array[wp.int32], members: wp.array[Any]
+    ) -> None:
+        _launch.launch(
+            kernel_grouping.scatter_pairs_by_row,
+            dim=n,
+            inputs=[pairs, wp.int32(n_rows)],
+            outputs=[offsets, firsts, members],
+            device=device,
+        )
+
+    ordered = csr_by_rows(n_rows, n, wp.int32, device, count, scatter, sum_repeats=False)
+    if ordered is None:
+        return None
+    offsets, firsts, members = ordered
+    inclusive = _launch.empty(n_rows, dtype=wp.int32, device=device)
+    _launch.launch(
+        kernel_grouping.count_row_groups,
+        dim=n_rows,
+        inputs=[offsets, firsts, wp.int32(length)],
+        outputs=[inclusive],
+        device=device,
+    )
+    # The group count sizes the output, so it has to come back to the host.
+    n_groups = scan_count(inclusive)
+    groups = odt.empty_2d((n_groups, length), wp.int32, device=device)
+    if n_groups > 0:
+        _launch.launch(
+            kernel_grouping.emit_row_groups,
+            dim=n_rows,
+            inputs=[offsets, firsts, members, inclusive],
+            outputs=[groups],
+            device=device,
+        )
+    return odt.as_array2d(groups, wp.int32)
 
 
 def _group_sorted(

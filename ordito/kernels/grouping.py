@@ -5,6 +5,7 @@ import warp as wp
 from ordito.kernels import array as kernel_array
 from ordito.kernels.array import (
     OverloadTable,
+    claim_row_slot,
     declare_lazy_kernels,
     declare_map_signatures,
     device_is_cpu,
@@ -14,6 +15,7 @@ from ordito.kernels.array import (
     popcount32,
     sorted_run_end_galloping,
     sorted_run_start,
+    tally_csr_entry,
 )
 from ordito.kernels.reduce import peer_counted_add
 from ordito.kernels.triangles import corner_triple
@@ -189,6 +191,91 @@ def order_group_members(groups: wp.array2d[wp.int32]) -> None:
             groups[g, j + 1] = groups[g, j]
             j -= 1
         groups[g, j + 1] = member
+
+
+# Pairs of integers are grouped by rows the same way (``_common.csr_by_rows``): each an entry of
+# the row its second names (the major one of the packed key), its first the column and its own index
+# the value, so that an ordered row holds the pairs equal to one another side by side, ascending.
+
+
+@wp.kernel
+def count_pairs_by_row(
+    pairs: wp.array2d[wp.int32],
+    n_rows: wp.int32,
+    out_offsets: wp.array[wp.int32],
+    out_findings: wp.array[wp.int32],
+) -> None:
+    # A pair whose second is out of range, which the caller vouched there is none of, is dropped.
+    i = wp.int32(wp.tid())
+    row = pairs[i, 1]
+    if row >= 0 and row < n_rows:
+        next_row = pairs[wp.min(i + 1, pairs.shape[0] - 1), 1]
+        tally_csr_entry(row, next_row, i, n_rows, out_offsets, out_findings)
+
+
+@wp.kernel
+def scatter_pairs_by_row(
+    pairs: wp.array2d[wp.int32],
+    n_rows: wp.int32,
+    out_offsets: wp.array[wp.int32],
+    out_firsts: wp.array[wp.int32],
+    out_members: wp.array[wp.int32],
+) -> None:
+    i = wp.int32(wp.tid())
+    row = pairs[i, 1]
+    if row >= 0 and row < n_rows:
+        slot = claim_row_slot(out_offsets, row)
+        out_firsts[slot] = pairs[i, 0]
+        out_members[slot] = i
+
+
+@wp.kernel
+def count_row_groups(
+    offsets: wp.array[wp.int32],
+    firsts: wp.array[wp.int32],
+    length: wp.int32,
+    out_counts: wp.array[wp.int32],
+) -> None:
+    # dim == rows: the runs of exactly ``length`` equal firsts in each ordered row.
+    r = wp.int32(wp.tid())
+    run = wp.int32(0)
+    groups = wp.int32(0)
+    end = offsets[r + 1]
+    for e in range(offsets[r], end):
+        run += 1
+        if e + 1 == end or firsts[wp.min(e + 1, end - 1)] != firsts[e]:
+            if run == length:
+                groups += 1
+            run = 0
+    out_counts[r] = groups
+
+
+@wp.kernel
+def emit_row_groups(
+    offsets: wp.array[wp.int32],
+    firsts: wp.array[wp.int32],
+    members: wp.array[wp.int32],
+    inclusive: wp.array[wp.int32],
+    out_groups: wp.array2d[wp.int32],
+) -> None:
+    # dim == rows: the same runs, each into its row of the output.
+    r = wp.int32(wp.tid())
+    g = wp.int32(0)
+    if r > 0:
+        g = inclusive[r - 1]
+    if g == inclusive[r]:
+        return
+    length = out_groups.shape[1]
+    run = wp.int32(0)
+    end = offsets[r + 1]
+    for e in range(offsets[r], end):
+        run += 1
+        if e + 1 == end or firsts[wp.min(e + 1, end - 1)] != firsts[e]:
+            if run == length:
+                for j in range(length):
+                    out_groups[g, j] = members[e - length + 1 + j]
+                g += 1
+            run = 0
 
 
 HASH_MULT_U64 = wp.uint64(11400714819323198485)  # 0x9e3779b97f4a7c15

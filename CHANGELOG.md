@@ -25,6 +25,8 @@ from the one matching its tag — so prose sections do not belong between them.
 - `grouping.unique_1d` and `grouping.group` on 32-bit integers that fill most of their range (indices, labels)
   count them instead of sorting: on CUDA 0.8 times the time on tens of thousands of values and 0.1 to 0.2
   times on tens of millions, on the CPU 0.1 to 0.6 times.
+- `grouping.group_int_rows` on a million pairs or more takes 0.55 to 0.8 times the time on CUDA, in a third of the
+  transient memory.
 - On a mesh of tens of millions of faces, closest-point and signed-distance calls given a built `mesh` take 2 to
   10 ms less from a few thousand points near the surface, and the ray functions take half the time from a ray to
   four faces. Large calls of both need a third less transient device memory.

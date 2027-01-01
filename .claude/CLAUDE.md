@@ -1255,7 +1255,8 @@ the helper or site named before building anything similar.
   sort. A second sort that only orders short rows is an insertion sort a row, on both devices.
 - **A large sparse matrix is built with no keys at all** (`_common.csr_by_rows`, 0.15-0.85x from
   `1 << 19` entries on CUDA): count a row, scan, scatter `(column, value)`, order each row in place,
-  merge only if a column repeats. A row of up to 16 is loaded whole into registers, ordered by a
+  merge only if a column repeats (pairs are grouped so too, their index the value:
+  `grouping._group_pairs_by_row`). A row of up to 16 is loaded whole into registers, ordered by a
   transposition network and stored whole: 0.3x of an insertion, whose every load waits on the last.
 - **A sparse product is summed a row a thread, with no contribution stored** (`_common.summed_rows`,
   `kernels/algorithms/row_products.py`; the multigrid setup 0.3x on `lucy` in a quarter of the memory,
