@@ -86,11 +86,14 @@ CHOLESKY_REFINE_ROUNDS = 12
 _SINGULAR_ROW_SUM = 1e-10
 # Rows whose diagonal ``sparse_cholesky(negated=None)`` sums to choose the sign it tries first.
 _SIGN_PROBE_ROWS = 64
-# CUDA launch widths: the nested dissection's partials, and its bookkeeping block, whose packed
-# tallies hold a chunk of at most 512 slots.
+# CUDA launch width of the nested dissection's partials.
 _DISSECTION_LANES = 128
-_BOOKKEEPING_LANES = 512
-kernel_array.declare_block_dims(kernel_cholesky.__name__, (_DISSECTION_LANES, _BOOKKEEPING_LANES))
+# The crossings' block, whose last one also walks the depth's segments, a lane a segment: in blocks
+# of 128 that walk took 2.3 times as long on the deepest depths of 160 000 rows, and the crossings
+# no less. Its packed tallies hold a chunk of at most 512 slots. The partials are 1.6 times as long
+# in blocks of 512.
+_CROSSING_LANES = 512
+kernel_array.declare_block_dims(kernel_cholesky.__name__, (_DISSECTION_LANES, _CROSSING_LANES))
 
 
 class NotPositiveDefiniteError(ValueError):
@@ -2441,7 +2444,7 @@ def _nested_dissection(
         # One leaf rooting its own tree (``n >= 1``): every row in node 0.
         node = _launch.zeros(n, dtype=wp.int32, device=device)
         (leaf,) = _upload(device, wp.int32, np.array([0, n, -1, 0, 0]))
-        (state,) = _upload(device, wp.int32, np.array([1, 0]))
+        (state,) = _upload(device, wp.int32, np.array([1, 0, 0]))
         return node, odt.as_array2d(leaf.reshape((1, 5)), wp.int32), state, 0
     depths = 0
     largest = n
@@ -2451,76 +2454,80 @@ def _nested_dissection(
     cuda = wp.get_device(device).is_cuda
     chunk = kernel_cholesky.DISSECTION_CHUNK_CUDA if cuda else kernel_cholesky.DISSECTION_CHUNK_CPU
     # Every depth's buffers, allocated once at their largest: a depth's live vertices are at most
-    # ``n``, and its segments each hold more than ``leaf_rows`` of them. The survivors are
-    # compacted into ``order`` itself, which the depth has finished reading by then.
+    # ``n``, and its segments each hold more than ``leaf_rows`` of them.
     slots = max(1, n // (leaf_rows + 1))
     max_tasks = slots + n // chunk + 1
-    # Every int32 table in one zeroed allocation: the order (an identity), its segments, the
-    # median-side tags (``-1``: no side yet), the crossing marks, the crossing counts with each
-    # segment's count of stored partials behind them (``dissection_link`` clears a segment's counts
-    # once read; the block storing its last partial clears its ticket), the relabel's outputs, two
-    # generations of segment tables -- sizes after a zero slot, then task counts after one, scanned
-    # as one into the starts and the live-shifted task offsets -- and of segment rows (first
-    # position, parent, its depth and root), and the tree, at most one node a row (every node holds
-    # at least one), with the state counting its nodes.
-    (node, order, order_segment, tag, lower_mark, upper_mark, vertices, crossings_and_tickets, keep,
-     next_segment, separator_side, separator_node, child_next, child_leaf, table_a, table_b,
-     segment_a, segment_b, tree_rows, state, dense_root) = _carve(
+    # Every int32 table in one zeroed allocation: each row's node, the median-side tags (``-1``: no
+    # side yet), the crossing marks, the sorted order at its sort's width, the crossing counts with
+    # each segment's count of stored partials behind them (``dissection_link`` clears a segment's
+    # counts once read; the block storing its last partial clears its ticket), what a depth's split
+    # made of each segment and half, two generations of segment tables -- starts after a zero slot,
+    # then the live-shifted task offsets after one -- and of segment rows, and the tree, at most one
+    # node a row (every node holds at least one), with the state counting its nodes.
+    segment_slots = kernel_cholesky.SEGMENT_ROWS * slots
+    (node, tag, lower_mark, upper_mark, vertices, crossings_and_tickets, separator_side,
+     separator_node, child_next, child_leaf, table_a, table_b, segment_a, segment_b, tree_rows,
+     state, dense_root) = _carve(
         wp.int32,
-        [n, n, n, n, n, n, 2 * n, 3 * slots, n, n, slots, slots, 2 * slots, 2 * slots,
-         2 * (slots + 1), 2 * (slots + 1), 4 * slots, 4 * slots, 5 * n, 2, 1],
+        [n, n, n, n, 2 * n, 3 * slots, slots, slots, 2 * slots, 2 * slots, 2 * (slots + 1),
+         2 * (slots + 1), segment_slots, segment_slots, 5 * n,
+         kernel_cholesky.DISSECTION_STATE_SLOTS, 1],
         device,
     )  # fmt: skip
     partials = _launch.empty(max_tasks, dtype=kernel_cholesky.moment_vector, device=device)
-    centre, axis = _carve(wp.vec3d, [slots, slots], device, zeroed=False)
+    centre, axis = _carve(wp.vec3, [slots, slots], device, zeroed=False)
     keys = _launch.empty(2 * n, dtype=wp.uint64, device=device)
     counts = _launch.view(crossings_and_tickets, 0, 2 * slots)
     tickets = _launch.view(crossings_and_tickets, 2 * slots, 3 * slots)
-    tables = [table_a, table_b]
-    segments = [odt.as_array2d(segment.reshape((4, slots)), wp.int32)
-                for segment in (segment_a, segment_b)]  # fmt: skip
+    # A generation's segment starts, and its whole table.
+    tables = [(_launch.view(table, 0, slots + 1), table) for table in (table_a, table_b)]
+    tasks = [_launch.view(table, slots + 1, 2 * (slots + 1)) for table in (table_a, table_b)]
+    segments = [
+        odt.as_array2d(segment.reshape((kernel_cholesky.SEGMENT_ROWS, slots)), wp.int32)
+        for segment in (segment_a, segment_b)
+    ]
     # The first depth's one segment is every vertex.
     _launch.launch(
         kernel_cholesky.seed_dissection,
-        dim=max(n, tables[0].size),
+        dim=max(n, table_a.size),
         inputs=[wp.int32(n), wp.int32(chunk)],
-        outputs=[tables[0], segments[0], order, tag],
+        outputs=[tables[1][0], table_a, segments[0], keys, vertices, tag, child_leaf],
         device=device,
     )
     tree = odt.as_array2d(tree_rows.reshape((n, 5)), wp.int32)
-    leaf_limit = wp.int32(leaf_rows)
     # The sentinel key past the live vertices carries segment ``slots + 1`` (above every real one).
     sort_bits = 32 + _bits(slots + 1)
-    block_dim = _DISSECTION_LANES if cuda else 1
-    bookkeeping_lanes = _BOOKKEEPING_LANES if cuda else 1
+    # A block of the crossings takes a position a lane; the CPU one block of them all.
+    span = _CROSSING_LANES if cuda else n
 
-    def split(
-        depth: int,
-        table: wp.array[wp.int32],
-        segment: odt.Array2dInt32,
-        next_table: wp.array[wp.int32],
-        next_segments: odt.Array2dInt32,
-    ) -> None:
+    def name_and_key(depth: int) -> None:
+        """Name the nodes the split before ``depth`` made and key the rest for its sort."""
+        last_start = tables[(depth + 1) % 2][0]
+        _launch.launch(
+            kernel_cholesky.dissection_keys,
+            dim=n,
+            inputs=[coordinates, last_start, separator_side, separator_node, child_next,
+                    child_leaf, lower_mark, upper_mark, state, centre, axis, keys, vertices],
+            outputs=[node],
+            device=device,
+        )  # fmt: skip
+
+    def split(depth: int) -> None:
         """Split every segment of one depth; the depth itself lives in ``state``."""
-        segment_start = _launch.view(table, 0, slots + 1)
-        tasks = _launch.view(table, slots + 1, table.size)
+        segment_start = tables[depth % 2][0]
+        segment = segments[depth % 2]
         # A depth has at most ``2^depth`` segments, each a task more than its chunks.
         live = min(1 << depth, slots)
         _launch.launch_tiled(
             kernel_cholesky.dissection_partials,
             dim=[min(live + n // chunk + 1, max_tasks)],
-            inputs=[order, coordinates, segment_start, tasks, wp.int32(chunk), tickets],
+            inputs=[vertices, coordinates, segment_start, segment, tasks[depth % 2],
+                    wp.int32(chunk), lower_mark, upper_mark, state, tickets],
             outputs=[partials, centre, axis],
-            block_dim=block_dim,
+            block_dim=_DISSECTION_LANES if cuda else 1,
             device=device,
-        )
-        _launch.launch(
-            kernel_cholesky.dissection_keys,
-            dim=n,
-            inputs=[order, order_segment, coordinates, centre, axis, segment_start],
-            outputs=[keys, vertices],
-            device=device,
-        )
+        )  # fmt: skip
+        name_and_key(depth)
         # The top 32 bits only -- the segment and the projection's leading bits -- in four radix
         # passes instead of six: projections closer than that keep their order (a stable sort),
         # an equally valid median.
@@ -2534,45 +2541,23 @@ def _nested_dissection(
             outputs=[tag],
             device=device,
         )
-        _launch.launch(
-            kernel_cholesky.dissection_crossings,
-            dim=n,
-            inputs=[keys, vertices, segment_start, offsets, columns, tag, state],
-            outputs=[lower_mark, upper_mark, counts],
-            device=device,
-        )
         _launch.launch_tiled(
-            kernel_cholesky.dissection_bookkeeping,
-            dim=[1],
-            inputs=[segment_start, segment, wp.int32(live), leaf_limit,
-                    wp.int32(chunk), counts, state],
-            outputs=[tree, separator_side, separator_node, child_next, child_leaf, next_table,
-                     next_segments],
-            block_dim=bookkeeping_lanes,
+            kernel_cholesky.dissection_crossings,
+            dim=[-(-n // span)],
+            inputs=[keys, vertices, segment_start, segment, offsets, columns, tag, wp.int32(live),
+                    wp.int32(leaf_rows), wp.int32(chunk), wp.int32(span), lower_mark, upper_mark,
+                    counts, state],
+            outputs=[tree, separator_side, separator_node, child_next, child_leaf,
+                     tables[(depth + 1) % 2][1], segments[(depth + 1) % 2]],
+            block_dim=_CROSSING_LANES if cuda else 1,
             device=device,
         )  # fmt: skip
-        _launch.launch(
-            kernel_cholesky.dissection_relabel,
-            dim=n,
-            inputs=[keys, vertices, segment_start, separator_side, separator_node, child_next,
-                    child_leaf, lower_mark, upper_mark, state],
-            outputs=[node, keep, next_segment],
-            device=device,
-        )  # fmt: skip
-        _launch.array_scan(keep, keep, inclusive=True)
-        _launch.launch(
-            kernel_cholesky.dissection_compact,
-            dim=n,
-            inputs=[vertices, keep, next_segment, state],
-            outputs=[order, order_segment],
-            device=device,
-        )
 
-    # Issued directly: recording two depths and replaying them was slower (the scans' and the
-    # sort's allocation nodes make the recording cost more than the replays save).
+    # Issued directly: recording two depths and replaying them was slower (the sort's allocation
+    # nodes make the recording cost more than the replays save).
     for depth in range(depths):
-        split(depth, tables[depth % 2], segments[depth % 2],
-              tables[(depth + 1) % 2], segments[(depth + 1) % 2])  # fmt: skip
+        split(depth)
+    name_and_key(depths)
     # The long rows (``kernels/array.csr_row_long``), which no split saw, into a dense root
     # eliminated last, a level above every tree: one launch over the rows, one over the nodes,
     # nothing read back. A pattern with no long row leaves the tree as it was.

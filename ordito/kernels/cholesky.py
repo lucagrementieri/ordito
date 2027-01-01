@@ -1881,36 +1881,50 @@ def null_space_serial(
 # --------------------------------------------------------------------------------------
 #
 # ``ordito.cholesky`` bisects every subset of one depth at once. The live vertices sit in
-# ``order``, grouped by subset (a *segment*, numbered within its depth); per depth the device
+# ``vertices``, grouped by subset (a *segment*, numbered within its depth); per depth the device
 # forms each segment's principal axis, sorts the segment along it, marks the pattern edges that
-# cross the median and splits off the separator, while the host keeps the tree's bookkeeping
-# (node ids, sizes, intervals of the elimination order), one small array per segment.
+# cross the median and splits off the separator, the last block to mark keeping the tree's
+# bookkeeping (node ids, sizes, intervals of the elimination order), a few entries per segment.
+#
+# The halves of a split lie in place in the sorted order, the separator's rows and the leaves among
+# them: a segment of the next depth is a *range* of that order with holes, which its moments pass
+# over and its sort moves past the live vertices. Nothing compacts them in between (a relabelling
+# pass, a scan of its flags and a compaction a depth, a third of a small analysis).
 
 # Positions of ``order`` one ``dissection_partials`` block sums, its lanes striding them. CUDA takes
-# 4096 a block: a thread summing a 256-position chunk serially left a 41 k-row depth on 160
-# threads, latency-bound. The CPU's one-lane blocks keep the 256-position serial sums, so its
-# orderings are the ones they always were.
-DISSECTION_CHUNK_CUDA = 4096
+# 2048 a block: a thread summing a 256-position chunk serially left a 41 k-row depth on 160
+# threads, latency-bound (half of it costs 400 000 rows more than it gains on fewer, twice of it a
+# few per cent everywhere). The CPU's one-lane blocks keep the 256-position serial sums.
+DISSECTION_CHUNK_CUDA = 2048
 DISSECTION_CHUNK_CPU = 256
-moment_vector = wp.types.vector(length=9, dtype=wp.float64)
-
-
-@wp.func
-def shifted_point(
-    coordinates: wp.array[wp.vec3], vertex: wp.int32, reference: wp.vec3d
-) -> wp.vec3d:
-    p = coordinates[vertex]
-    return wp.vec3d(wp.float64(p[0]), wp.float64(p[1]), wp.float64(p[2])) - reference
+moment_vector = wp.types.vector(length=9, dtype=wp.float32)
 
 
 @wp.func
 def segment_reference(
-    order: wp.array[wp.int32], coordinates: wp.array[wp.vec3], start: wp.int32
-) -> wp.vec3d:
-    # The point the segment's moments are taken about: its first vertex, so the second moments
-    # carry the segment's own extent rather than its distance from the origin.
-    p = coordinates[order[start]]
-    return wp.vec3d(wp.float64(p[0]), wp.float64(p[1]), wp.float64(p[2]))
+    vertices: wp.array[wp.int32], coordinates: wp.array[wp.vec3], start: wp.int32
+) -> wp.vec3:
+    # The point the segment's moments are taken about: its range's first vertex, so the second
+    # moments carry the segment's own extent rather than its distance from the origin.
+    return coordinates[vertices[start]]
+
+
+@wp.func
+def principal_axis(covariance: wp.mat33) -> wp.vec3:
+    # The direction of the widest spread, not of unit length: the covariance squared six times over,
+    # to a power that leaves a second direction under a thousandth of the first from a tenth's
+    # difference in their variances, where either splits as well. An ``eig3`` was most of a deep
+    # depth, whose segments are as many as its blocks.
+    power = covariance
+    for _ in range(6):
+        trace = wp.trace(power)
+        power = power / wp.where(trace > 0.0, trace, 1.0)
+        power = power @ power
+    widest = wp.int32(0)
+    for axis in range(1, 3):
+        if power[axis, axis] > power[widest, widest]:
+            widest = wp.int32(axis)
+    return power[widest]
 
 
 @wp.func
@@ -1925,9 +1939,40 @@ def live_count(segment_start: wp.array[wp.int32]) -> wp.int32:
     return segment_start[segment_start.shape[0] - 1]
 
 
-# ``dissection_state`` slots: the tree's node count, and the depth being split.
+# ``dissection_state`` slots: the tree's node count, the depth being split, and the blocks of
+# ``dissection_crossings`` done with it.
 DISSECTION_NODES = wp.int32(0)
 DISSECTION_DEPTH = wp.int32(1)
+DISSECTION_TICKET = wp.int32(2)
+DISSECTION_STATE_SLOTS = 3
+
+# A segment's rows in the segment table: its first position in the elimination order, its parent
+# node, that node's depth and root, then its range of the last depth's sorted order, as a start and
+# a length, and the side its separator was taken from there.
+SEGMENT_RANGE = wp.int32(4)
+SEGMENT_LENGTH = wp.int32(5)
+SEGMENT_SIDE = wp.int32(6)
+SEGMENT_ROWS = 7
+
+
+@wp.func
+def in_separator(
+    side: wp.int32,
+    upper: wp.int32,
+    v: wp.int32,
+    lower_mark: wp.array[wp.int32],
+    upper_mark: wp.array[wp.int32],
+    stamp: wp.int32,
+) -> wp.bool:
+    # Whether vertex ``v`` of a split segment's lower (``0``) or upper (``1``) half is in its
+    # separator: the crossing endpoints, marked with the split's ``stamp``, of side ``1`` (the lower
+    # half) or ``2`` (the upper), or of neither.
+    if side != upper + 1:
+        return False
+    if upper == 0:
+        return lower_mark[v] == stamp
+    return upper_mark[v] == stamp
+
 
 # ``dissection_sides``' tag of a long row: negative, so no side's tag (``base + 2 s + upper``)
 # equals it and the crossing pass skips it.
@@ -1936,21 +1981,25 @@ DISSECTION_DENSE_TAG = wp.int32(-2)
 
 @wp.kernel
 def dissection_partials(
-    order: wp.array[wp.int32],
+    vertices: wp.array[wp.int32],
     coordinates: wp.array[wp.vec3],
     segment_start: wp.array[wp.int32],
+    segments: wp.array2d[wp.int32],
     tasks: wp.array[wp.int32],
     chunk: wp.int32,
+    lower_mark: wp.array[wp.int32],
+    upper_mark: wp.array[wp.int32],
+    state: wp.array[wp.int32],
     tickets: wp.array[wp.int32],
     out_partials: wp.array[moment_vector],
-    out_centre: wp.array[wp.vec3d],
-    out_axis: wp.array[wp.vec3d],
+    out_centre: wp.array[wp.vec3],
+    out_axis: wp.array[wp.vec3],
 ) -> None:
-    # One chunk of one segment, one block: the first and second moments of its points about the
-    # segment's reference point, each lane summing a strided share and the block reducing them
-    # (the block reduction and the segment's sum in task order are both fixed, so the axis is the
-    # same on every run). Launched over a bound on the depth's task count; a block past the depth's
-    # tasks returns whole.
+    # One chunk of one segment's range, one block: the first and second moments of its points about
+    # the segment's reference point, the rows its last split took passed over, each lane summing a
+    # strided share and the block reducing them (the block reduction and the segment's sum in task
+    # order are both fixed, so the axis is the same on every run). Launched over a bound on the
+    # depth's task count; a block past the depth's tasks returns whole.
     #
     # The block storing a segment's last partial (``take_ticket`` on the segment's slot of the
     # zeroed ``tickets``, which it clears again for the next depth) forms the segment's centre and
@@ -1961,26 +2010,32 @@ def dissection_partials(
     shifted = t + live
     if shifted >= tasks[tasks.shape[0] - 1]:
         return
-    # Task ``t``'s segment and its ``[begin, end)`` positions: each segment's positions in
+    # Task ``t``'s segment and its ``[begin, end)`` positions: each segment's range in
     # ``chunk``-sized tasks, numbered segment by segment. ``tasks`` is the second half of the
     # depth's table, scanned with the starts, so each entry carries the live count in front.
     s = offset_owner(tasks, shifted)
-    begin = segment_start[s] + chunk * (shifted - tasks[s])
-    end = wp.min(begin + chunk, segment_start[s + 1])
-    reference = segment_reference(order, coordinates, segment_start[s])
+    first = segments[SEGMENT_RANGE, s]
+    begin = first + chunk * (shifted - tasks[s])
+    end = wp.min(begin + chunk, first + segments[SEGMENT_LENGTH, s])
+    # A range is one half of a split, so only the marks of its own side can take a row from it.
+    side = segments[SEGMENT_SIDE, s]
+    stamp = state[DISSECTION_DEPTH]
+    reference = segment_reference(vertices, coordinates, first)
     m = moment_vector()
     p = begin + lane
     while p < end:
-        d = shifted_point(coordinates, order[p], reference)
-        m[0] += d[0]
-        m[1] += d[1]
-        m[2] += d[2]
-        m[3] += d[0] * d[0]
-        m[4] += d[0] * d[1]
-        m[5] += d[0] * d[2]
-        m[6] += d[1] * d[1]
-        m[7] += d[1] * d[2]
-        m[8] += d[2] * d[2]
+        v = vertices[p]
+        if side == 0 or not in_separator(side, side - 1, v, lower_mark, upper_mark, stamp):
+            d = coordinates[v] - reference
+            m[0] += d[0]
+            m[1] += d[1]
+            m[2] += d[2]
+            m[3] += d[0] * d[0]
+            m[4] += d[0] * d[1]
+            m[5] += d[0] * d[2]
+            m[6] += d[1] * d[1]
+            m[7] += d[1] * d[2]
+            m[8] += d[2] * d[2]
         p += wp.block_dim()
     total = block_sum(m)
     if lane != 0:
@@ -1991,60 +2046,22 @@ def dissection_partials(
         return
     tickets[s] = 0
     if segment_start[s + 1] > segment_start[s]:
-        # The non-empty segment's centroid and the principal axis of its covariance (the
-        # eigenvector of the largest eigenvalue), from its tasks' partial moments summed in task
-        # order.
+        # The non-empty segment's centroid and the principal axis of its covariance, from its
+        # tasks' partial moments summed in task order. In ``float32``, as all a split's geometry:
+        # the axis only orients the cut, and the offsets are from a point of the segment.
         sums = moment_vector()
         for task in range(tasks[s], tasks[s + 1]):
             sums += out_partials[task - live]
-        count = wp.float64(segment_start[s + 1] - segment_start[s])
-        mean = wp.vec3d(sums[0], sums[1], sums[2]) / count
-        covariance = wp.mat33d(
-            sums[3], sums[4], sums[5],
-            sums[4], sums[6], sums[7],
-            sums[5], sums[7], sums[8],
-        ) / count - wp.outer(mean, mean)  # fmt: skip
-        # The eigenvectors in ``float32`` from the ``float64`` covariance: the axis only orients
-        # the split, and a ``float64`` ``eig3`` -- an iteration of square roots and divisions at a
-        # sixty-fourth of the ``float32`` rate on this class of device -- was most of a depth.
-        scale = wp.max(wp.max(covariance[0, 0], covariance[1, 1]), covariance[2, 2])
-        reduced = wp.mat33(covariance / wp.where(scale > wp.float64(0.0), scale, wp.float64(1.0)))
-        vectors, values = wp.eig3(reduced)
-        best = wp.int32(0)
-        for q in range(1, 3):
-            if values[q] > values[best]:
-                best = wp.int32(q)
+        count = wp.float32(segment_start[s + 1] - segment_start[s])
+        mean = wp.vec3(sums[0], sums[1], sums[2]) / count
         out_centre[s] = reference + mean
-        out_axis[s] = wp.vec3d(
-            wp.float64(vectors[0, best]), wp.float64(vectors[1, best]), wp.float64(vectors[2, best])
-        )
-
-
-@wp.kernel
-def dissection_keys(
-    order: wp.array[wp.int32],
-    order_segment: wp.array[wp.int32],
-    coordinates: wp.array[wp.vec3],
-    centre: wp.array[wp.vec3d],
-    axis: wp.array[wp.vec3d],
-    segment_start: wp.array[wp.int32],
-    out_keys: wp.array[wp.uint64],
-    out_vertices: wp.array[wp.int32],
-) -> None:
-    # The sort key of a live vertex: its segment, then its projection on the segment's axis. A
-    # position past the depth's live vertices takes a key above every segment's
-    # (``segment_start``'s slot count), so the sort over the whole buffer leaves it last.
-    p = wp.int32(wp.tid())
-    if p >= live_count(segment_start):
-        out_keys[p] = (wp.uint64(segment_start.shape[0]) << wp.uint64(32)) | wp.uint64(0xFFFFFFFF)
-        out_vertices[p] = 0
-        return
-    s = order_segment[p]
-    v = order[p]
-    projection = wp.dot(shifted_point(coordinates, v, centre[s]), axis[s])
-    bits = ordered_float_bits(wp.float32(projection))
-    out_keys[p] = (wp.uint64(s) << wp.uint64(32)) | wp.uint64(bits)
-    out_vertices[p] = v
+        out_axis[s] = principal_axis(
+            wp.mat33(
+                sums[3], sums[4], sums[5],
+                sums[4], sums[6], sums[7],
+                sums[5], sums[7], sums[8],
+            ) / count - wp.outer(mean, mean)
+        )  # fmt: skip
 
 
 @wp.func
@@ -2056,9 +2073,58 @@ def lower_half_rows(count: wp.int32) -> wp.int32:
 @wp.func
 def median_side(p: wp.int32, start: wp.int32, count: wp.int32) -> wp.int32:
     # Which half of its segment (``count`` rows from ``start``) sorted position ``p`` falls in:
-    # ``0`` the lower, ``1`` the upper. ``dissection_sides``, ``dissection_relabel`` and
+    # ``0`` the lower, ``1`` the upper. ``dissection_sides``, ``dissection_keys`` and
     # ``dissection_children`` split by this one rule.
     return wp.where(p - start >= lower_half_rows(count), 1, 0)
+
+
+@wp.kernel
+def dissection_keys(
+    coordinates: wp.array[wp.vec3],
+    last_start: wp.array[wp.int32],
+    separator_side: wp.array[wp.int32],
+    separator_node: wp.array[wp.int32],
+    child_next: wp.array[wp.int32],
+    child_leaf: wp.array[wp.int32],
+    lower_mark: wp.array[wp.int32],
+    upper_mark: wp.array[wp.int32],
+    state: wp.array[wp.int32],
+    centre: wp.array[wp.vec3],
+    axis: wp.array[wp.vec3],
+    keys: wp.array[wp.uint64],
+    vertices: wp.array[wp.int32],
+    out_node: wp.array[wp.int32],
+) -> None:
+    # What the last depth's split made of the vertex at a sorted position, and its key for this
+    # depth's sort, in place. It leaves the live set as its segment's separator (the side with fewer
+    # marked endpoints) or as a leaf's row, which name its node, or goes on in the segment of its
+    # half, keyed by that segment, then by its projection on the segment's axis. A position that
+    # leaves, or was past the live vertices already, takes a key above every segment's
+    # (``last_start``'s slot count), so the sort over the whole buffer moves it past the live ones.
+    # After the last depth nothing goes on, and the pass names the last nodes.
+    p = wp.int32(wp.tid())
+    dead = (wp.uint64(last_start.shape[0]) << wp.uint64(32)) | wp.uint64(0xFFFFFFFF)
+    if p >= live_count(last_start):
+        keys[p] = dead
+        return
+    s = sorted_segment(keys, p)
+    v = vertices[p]
+    start = last_start[s]
+    upper = median_side(p, start, last_start[s + 1] - start)
+    stamp = state[DISSECTION_DEPTH]
+    if in_separator(separator_side[s], upper, v, lower_mark, upper_mark, stamp):
+        out_node[v] = separator_node[s]
+        keys[p] = dead
+        return
+    child = 2 * s + upper
+    leaf = child_leaf[child]
+    if leaf >= 0:
+        out_node[v] = leaf
+        keys[p] = dead
+        return
+    t = child_next[child]
+    bits = ordered_float_bits(wp.dot(coordinates[v] - centre[t], axis[t]))
+    keys[p] = (wp.uint64(t) << wp.uint64(32)) | wp.uint64(bits)
 
 
 @wp.kernel
@@ -2090,120 +2156,79 @@ def dissection_sides(
     out_tag[v] = base + 2 * s + upper
 
 
-@wp.kernel
-def dissection_crossings(
+@wp.func
+def mark_crossings(
+    p: wp.int32,
     keys: wp.array[wp.uint64],
     vertices: wp.array[wp.int32],
-    segment_start: wp.array[wp.int32],
     offsets: wp.array[wp.int32],
     columns: wp.array[wp.int32],
     tag: wp.array[wp.int32],
-    state: wp.array[wp.int32],
-    out_lower_mark: wp.array[wp.int32],
-    out_upper_mark: wp.array[wp.int32],
-    out_counts: wp.array[wp.int32],
+    stamp: wp.int32,
+    lower_mark: wp.array[wp.int32],
+    upper_mark: wp.array[wp.int32],
+    counts: wp.array[wp.int32],
 ) -> None:
     # The pattern edges from a segment's lower half to its upper half: both endpoints marked with
     # this depth's ``stamp``, and each segment's count of marked endpoints per side (an upper
     # endpoint counted by the first thread to mark it). Declined (2026-11-13): the lower count
     # pooled over a warp's peers (``reduce.peer_counted_add``) read 0.98-1.03x on sphere_med and
     # bunny; only separator vertices count, too few to contend.
-    p = wp.int32(wp.tid())
-    if p >= live_count(segment_start):
-        return
-    stamp = state[DISSECTION_DEPTH] + 1
     u = vertices[p]
     t = tag[u]
-    s = sorted_segment(keys, p)
     if t < 0 or (t & 1) != 0:
         return
+    s = sorted_segment(keys, p)
     crossing = wp.int32(0)
     for e in range(offsets[u], offsets[u + 1]):
         v = columns[e]
         if tag[v] == t + 1:
             crossing = 1
-            if wp.atomic_max(out_upper_mark, v, stamp) < stamp:
-                wp.atomic_add(out_counts, 2 * s + 1, 1)
+            if wp.atomic_max(upper_mark, v, stamp) < stamp:
+                wp.atomic_add(counts, 2 * s + 1, 1)
     if crossing != 0:
-        out_lower_mark[u] = stamp
-        wp.atomic_add(out_counts, 2 * s, 1)
-
-
-@wp.kernel
-def dissection_relabel(
-    keys: wp.array[wp.uint64],
-    vertices: wp.array[wp.int32],
-    segment_start: wp.array[wp.int32],
-    separator_side: wp.array[wp.int32],
-    separator_node: wp.array[wp.int32],
-    child_next: wp.array[wp.int32],
-    child_leaf: wp.array[wp.int32],
-    lower_mark: wp.array[wp.int32],
-    upper_mark: wp.array[wp.int32],
-    state: wp.array[wp.int32],
-    out_node: wp.array[wp.int32],
-    out_keep: wp.array[wp.int32],
-    out_next_segment: wp.array[wp.int32],
-) -> None:
-    # A sorted vertex leaves the live set as its segment's separator (the side with fewer marked
-    # endpoints) or as a leaf's row, or stays, in the next depth's segment of its half. The halves
-    # of a segment are consecutive in the sort and the host numbers the next segments in child
-    # order, so the survivors, compacted in place, are grouped by next segment. A position past the
-    # live vertices keeps nothing, so the scan over the whole buffer counts only survivors.
-    p = wp.int32(wp.tid())
-    if p >= live_count(segment_start):
-        out_keep[p] = 0
-        return
-    stamp = state[DISSECTION_DEPTH] + 1
-    s = sorted_segment(keys, p)
-    v = vertices[p]
-    start = segment_start[s]
-    upper = median_side(p, start, segment_start[s + 1] - start)
-    side = separator_side[s]
-    separator = (side == 1 and upper == 0 and lower_mark[v] == stamp) or (
-        side == 2 and upper == 1 and upper_mark[v] == stamp
-    )
-    keep = wp.int32(0)
-    next_segment = wp.int32(-1)
-    if separator:
-        out_node[v] = separator_node[s]
-    else:
-        child = 2 * s + upper
-        leaf = child_leaf[child]
-        if leaf >= 0:
-            out_node[v] = leaf
-        else:
-            keep = 1
-            next_segment = child_next[child]
-    out_keep[p] = keep
-    out_next_segment[p] = next_segment
+        lower_mark[u] = stamp
+        wp.atomic_add(counts, 2 * s, 1)
 
 
 @wp.kernel
 def seed_dissection(
     n: wp.int32,
     chunk: wp.int32,
+    out_last_start: wp.array[wp.int32],
     out_table: wp.array[wp.int32],
     out_segments: wp.array2d[wp.int32],
-    out_order: wp.array[wp.int32],
+    out_keys: wp.array[wp.uint64],
+    out_vertices: wp.array[wp.int32],
     out_tag: wp.array[wp.int32],
+    out_child_leaf: wp.array[wp.int32],
 ) -> None:
-    # The first depth's one segment: every row, at the start of the order, with no parent node.
-    # ``out_table`` holds the depth's segment starts then its live-shifted task offsets -- the
-    # inclusive scan ``dissection_bookkeeping`` leaves for every later depth -- a thread an entry.
-    # A thread a row too: the order starts as the identity and no row has a median side yet.
+    # The first depth's one segment: every row, at the start of the order, with no parent node, as
+    # the two halves of a split before it with no separator, both of which go on in segment 0 (the
+    # zeroed tables' ``child_next`` and keys). ``out_table`` holds the depth's segment starts then
+    # its live-shifted task offsets -- the inclusive scan ``split_depth`` leaves for every later
+    # depth -- a thread an entry, ``out_last_start`` the starts of the split before. A thread a row
+    # too: the order starts as the identity and no row has a median side yet.
     p = wp.int32(wp.tid())
     if p < n:
-        out_order[p] = p
+        out_vertices[p] = p
+        out_keys[p] = wp.uint64(0)
         out_tag[p] = -1
     slots = out_table.shape[0] // 2 - 1
     if p > 0 and p < out_table.shape[0]:
         out_table[p] = wp.where(p <= slots + 1, n, n + (n + chunk - 1) // chunk)
+        if p <= slots:
+            out_last_start[p] = n
     if p == 0:
         out_segments[0, 0] = 0
         out_segments[1, 0] = -1
         out_segments[2, 0] = -1
         out_segments[3, 0] = -1
+        out_segments[SEGMENT_RANGE, 0] = 0
+        out_segments[SEGMENT_LENGTH, 0] = n
+        out_segments[SEGMENT_SIDE, 0] = 0
+        out_child_leaf[0] = -1
+        out_child_leaf[1] = -1
 
 
 @wp.func
@@ -2264,21 +2289,25 @@ def segment_tallies(
 ) -> tuple[wp.uint32, wp.int32, wp.int32]:
     # What segment slot ``s`` adds to its depth: a separator node (``0`` or ``1``), leaf nodes and
     # next-depth segments (``0`` to ``2`` each), packed, and its next segments' rows and task
-    # counts. A slot past ``live`` adds nothing.
+    # counts (a task a ``chunk`` of the half the segment lies in). A slot past ``live`` adds
+    # nothing.
     nodes = wp.uint32(0)
     rows_on = wp.int32(0)
     tasks_on = wp.int32(0)
     if s < live:
         side, _separator, lower, upper = dissection_children(segment_start, counts, s)
         nodes = wp.where(side != 0, wp.uint32(1), wp.uint32(0))
+        count = segment_start[s + 1] - segment_start[s]
+        half = lower_half_rows(count)
         for k in range(2):
             rows = wp.where(k == 0, lower, upper)
+            length = wp.where(k == 0, half, count - half)
             leaf = rows > 0 and rows <= leaf_rows
             goes_on = rows > leaf_rows
             nodes += wp.where(leaf, TALLY_LEAF, wp.uint32(0))
             nodes += wp.where(goes_on, TALLY_NEXT, wp.uint32(0))
             rows_on += wp.where(goes_on, rows, 0)
-            tasks_on += wp.where(goes_on, (rows + chunk - 1) // chunk, 0)
+            tasks_on += wp.where(goes_on, (length + chunk - 1) // chunk, 0)
     return nodes, rows_on, tasks_on
 
 
@@ -2320,8 +2349,8 @@ def dissection_link(
     # and ``tasks_before`` are the ``segment_tallies`` of the slots before ``s``, and
     # ``n_separators`` / ``total_rows`` the depth's totals, so the nodes are numbered as the
     # host-side tree numbered them: the depth's separators in segment order, then its leaves in
-    # child order. ``segments`` rows are each segment's first position, parent node, that node's
-    # depth and root; ``out_tree`` holds ``write_tree_node``'s. The crossing counts are cleared
+    # child order. ``segments``' rows are described at ``SEGMENT_RANGE``; ``out_tree`` holds
+    # ``write_tree_node``'s. The crossing counts are cleared
     # once read, for the next depth.
     if segment_start[s + 1] == segment_start[s]:
         return
@@ -2338,9 +2367,10 @@ def dissection_link(
     me = parent
     me_depth = parent_depth
     me_root = root
+    count = segment_start[s + 1] - segment_start[s]
+    half = lower_half_rows(count)
     if side != 0:
         separator_node = base + nodes_before[0]
-        count = segment_start[s + 1] - segment_start[s]
         write_tree_node(
             separator_node, first + count - separator, separator, parent, parent_depth + 1, root,
             out_tree,
@@ -2368,19 +2398,26 @@ def dissection_link(
             next_segment = nexts
             nexts += 1
             rows_through += rows
-            tasks_through += (rows + chunk - 1) // chunk
+            length = wp.where(k == 0, half, count - half)
+            tasks_through += (length + chunk - 1) // chunk
             out_next_table[next_segment + 1] = rows_through
             out_next_table[slots + 2 + next_segment] = tasks_through
             out_next_segments[0, next_segment] = child_first
             out_next_segments[1, next_segment] = me
             out_next_segments[2, next_segment] = me_depth
             out_next_segments[3, next_segment] = me_root
+            out_next_segments[SEGMENT_RANGE, next_segment] = segment_start[s] + wp.where(
+                k == 0, 0, half
+            )
+            out_next_segments[SEGMENT_LENGTH, next_segment] = length
+            out_next_segments[SEGMENT_SIDE, next_segment] = wp.where(side == k + 1, side, 0)
         out_child_leaf[c] = leaf
         out_child_next[c] = next_segment
 
 
-@wp.kernel
-def dissection_bookkeeping(
+@wp.func
+def split_depth(
+    lane: wp.int32,
     segment_start: wp.array[wp.int32],
     segments: wp.array2d[wp.int32],
     live: wp.int32,
@@ -2400,10 +2437,9 @@ def dissection_bookkeeping(
     # depth has at most ``2^depth`` segments): the depth's totals, then the slots a block-wide
     # chunk at a time, each ranked by an exclusive scan of ``segment_tallies`` carried across
     # chunks and linked (``dissection_link``), then the next depth's table past its last segment
-    # filled with the totals -- the inclusive scan its readers expect -- and the node count
-    # advanced. The tables are a few entries a segment, so one block walks them in less time
+    # filled with the totals -- the inclusive scan its readers expect -- and the node count and the
+    # depth advanced. The tables are a few entries a segment, so one block walks them in less time
     # than separate flag, scan and link launches took to issue.
-    _block, lane = wp.tid()
     lanes = wp.block_dim()
     slots = segment_start.shape[0] - 1
     nodes_total = wp.vec3i(0, 0, 0)
@@ -2439,26 +2475,56 @@ def dissection_bookkeeping(
     if lane == 0:
         out_next_table[slots + 1] = rows_total
         state[DISSECTION_NODES] = state[DISSECTION_NODES] + nodes_total[0] + nodes_total[1]
+        state[DISSECTION_DEPTH] = state[DISSECTION_DEPTH] + 1
 
 
 @wp.kernel
-def dissection_compact(
+def dissection_crossings(
+    keys: wp.array[wp.uint64],
     vertices: wp.array[wp.int32],
-    kept_through: wp.array[wp.int32],
-    next_segment: wp.array[wp.int32],
+    segment_start: wp.array[wp.int32],
+    segments: wp.array2d[wp.int32],
+    offsets: wp.array[wp.int32],
+    columns: wp.array[wp.int32],
+    tag: wp.array[wp.int32],
+    live: wp.int32,
+    leaf_rows: wp.int32,
+    chunk: wp.int32,
+    span: wp.int32,
+    lower_mark: wp.array[wp.int32],
+    upper_mark: wp.array[wp.int32],
+    counts: wp.array[wp.int32],
     state: wp.array[wp.int32],
-    out_order: wp.array[wp.int32],
-    out_order_segment: wp.array[wp.int32],
+    out_tree: wp.array2d[wp.int32],
+    out_separator_side: wp.array[wp.int32],
+    out_separator_node: wp.array[wp.int32],
+    out_child_next: wp.array[wp.int32],
+    out_child_leaf: wp.array[wp.int32],
+    out_next_table: wp.array[wp.int32],
+    out_next_segments: wp.array2d[wp.int32],
 ) -> None:
-    # The survivors in sorted order: ``kept_through`` is the keep flags' inclusive scan, done in
-    # place, from which each position recovers its own flag. The depth closes here: it advances.
-    p = wp.int32(wp.tid())
-    if p == 0:
-        state[DISSECTION_DEPTH] = state[DISSECTION_DEPTH] + 1
-    q, kept = scanned_count(kept_through, p)
-    if kept != 0:
-        out_order[q] = vertices[p]
-        out_order_segment[q] = next_segment[p]
+    # Every segment's crossing edges marked and counted (``mark_crossings``), a block ``span``
+    # positions of the sorted order, and the depth closed by the block that is done last
+    # (``split_depth``), which finds every count in place.
+    block, lane = wp.tid()
+    live_rows = live_count(segment_start)
+    stamp = state[DISSECTION_DEPTH] + 1
+    begin = block * span
+    for p in range(begin + lane, wp.min(begin + span, live_rows), wp.block_dim()):
+        mark_crossings(p, keys, vertices, offsets, columns, tag, stamp, lower_mark, upper_mark,
+                       counts)  # fmt: skip
+    block_barrier()
+    last = wp.int32(0)
+    if lane == 0:
+        n_blocks = (vertices.shape[0] // 2 + span - 1) // span
+        last = last_ticket(take_ticket(state, DISSECTION_TICKET, wp.int32(0)), n_blocks)
+    if block_sum(last) == 0:
+        return
+    if lane == 0:
+        state[DISSECTION_TICKET] = 0
+    split_depth(lane, segment_start, segments, live, leaf_rows, chunk, counts, state, out_tree,
+                out_separator_side, out_separator_node, out_child_next, out_child_leaf,
+                out_next_table, out_next_segments)  # fmt: skip
 
 
 # --------------------------------------------------------------------------------------

@@ -747,8 +747,8 @@ _KERNEL_OUTPUT_ALLOWLIST: dict[tuple[str, str], frozenset[str]] = {
     # breadth-first search's distances and loop state, advanced in place level by level inside a
     # recorded loop.
     ("cholesky", "dissection_partials"): frozenset({"tickets"}),
-    ("cholesky", "dissection_bookkeeping"): frozenset({"state"}),
-    ("cholesky", "dissection_compact"): frozenset({"state"}),
+    ("cholesky", "dissection_keys"): frozenset({"keys"}),
+    ("cholesky", "dissection_crossings"): frozenset({"state"}),
     ("cholesky", "breadth_first_level"): frozenset({"distance", "state"}),
     ("cholesky", "breadth_first_advance"): frozenset({"state"}),
     # k-means++'s one-block seeding keeps every point's weight (its squared distance to the nearest

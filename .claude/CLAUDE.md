@@ -948,6 +948,10 @@ the helper or site named before building anything similar.
   count of finished tiles a row polled where it is read, one block walking each critical chain where there are few. A
   wait sleeps (`__nanosleep`), helpers leave a walker's SM, and never all of them: bound the leavers by the launch's
   blocks, or a busy device that packs them on few SMs waits forever. Registers decide (164 for 140: 1.2x).
+- **What only orients or orders a later step is formed in `float32` about a point of its own group**, and a 3 x 3
+  symmetric matrix's first direction is six squarings, not an `eig3` (`kernels/cholesky.principal_axis`; a
+  dissection's depths 0.45x). Groups halved in place keep their holes: the next pass over the range tests each
+  item and the sort drops it, where a relabel, a scan and a compaction did.
 - **Pointer-chasing tree walks** run faster with fewer warps resident, gated on query count (`kernels/neighbors.DESCENT_WIDE_BLOCK_DIM`); check a new walk at two widths, and time it on the device (5x by loop spelling).
 - A grid-strided front kernel's width follows the count the last readback gave
   (`reconstruction._bpa_grid`), never the list's bound; a retry whose answer depends on a
