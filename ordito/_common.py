@@ -3193,7 +3193,7 @@ def face_runs(  # cuda only
             device=device,
         )
         _launch.radix_sort_pairs(keys, order, count=n_faces, end_bit=30)
-    lowers, uppers, tickets = _run_boxes(n_faces, device)
+    lowers, uppers, tickets = run_box_buffers(n_faces, device)
     _launch.launch(
         kernel_proximity.face_run_boxes,
         dim=-(-n_faces // kernel_proximity.RUN_FACES),
@@ -3204,7 +3204,7 @@ def face_runs(  # cuda only
     return order, lowers, uppers
 
 
-def _run_boxes(  # cuda only
+def run_box_buffers(
     n_items: int, device: wp.DeviceLike
 ) -> tuple[wp.array[wp.vec3], wp.array[wp.vec3], wp.array[wp.int32]]:
     """Room for the boxes of ``kernels/algorithms/box_runs``' tree and its zeroed tickets."""
@@ -3228,7 +3228,7 @@ def point_runs(  # cuda only
     ``None`` for few enough points to keep their own. The points come back in that order, each
     with its index in the last component's bits.
     """
-    lowers, uppers, tickets = _run_boxes(points.size, points.device)
+    lowers, uppers, tickets = run_box_buffers(points.size, points.device)
     ordered = _launch.empty(points.size, dtype=wp.vec4, device=points.device)
     _launch.launch(
         kernel_box_runs.point_run_boxes,

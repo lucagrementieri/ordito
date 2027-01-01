@@ -51,6 +51,7 @@ from ordito._common import (
     read_values,
     record_device_loop,
     require_same_device,
+    run_box_buffers,
     run_device_loop,
     scan_count,
     scan_count_checked,
@@ -61,6 +62,7 @@ from ordito.kernels import array as kernel_array
 from ordito.kernels import graph as kernel_graph
 from ordito.kernels import polyline as kernel_polyline
 from ordito.kernels import reduce as kernel_reduce
+from ordito.kernels.algorithms import box_runs as kernel_box_runs
 
 # Point count from which [`polyline_downsample`][ordito.polyline.polyline_downsample] stops
 # walking its greedy selection serially and pointer-doubles it instead -- **on the CUDA device
@@ -507,6 +509,8 @@ def polyline_point_distance(
     # each slice folding its minimum into the query's slot; a minimum is order-free, so the answer
     # is the same. The CPU device runs a launch grid as one loop, where slicing buys nothing.
     n_open = m - 1
+    if _walks_segment_runs(n_points, n_open, device):
+        return _segment_run_distances(points, polyline, closed=closed)
     n_slices = 1
     if wp.get_device(device).is_cuda:
         n_slices = min(
@@ -527,6 +531,52 @@ def polyline_point_distance(
         kernel_polyline.distance_to_segment_slices,
         dim=(n_slices, n_points),
         inputs=[points, polyline, wp.int32(closed), wp.int32(-(-n_open // n_slices))],
+        outputs=[out_distances],
+        device=device,
+    )
+    return out_distances
+
+
+def _walks_segment_runs(n_points: int, n_open: int, device: wp.DeviceLike) -> bool:
+    """Whether so many queries of so many segments repay boxes over runs of them."""
+    if wp.get_device(device).is_cuda:
+        return (
+            n_open >= kernel_polyline.POINT_DISTANCE_RUNS_FROM_SEGMENTS_CUDA
+            and n_points >= kernel_polyline.POINT_DISTANCE_RUNS_FROM_QUERIES_CUDA
+            and n_points * n_open >= kernel_polyline.POINT_DISTANCE_RUNS_FROM_PAIRS_CUDA
+            # A launch has a warp a query, and a launch's width is an ``int32``.
+            and n_points * kernel_box_runs.RUN_ITEMS < 1 << 31
+        )
+    return (
+        n_open >= kernel_polyline.POINT_DISTANCE_RUNS_FROM_SEGMENTS_CPU
+        and n_points * n_open >= kernel_polyline.POINT_DISTANCE_RUNS_FROM_PAIRS_CPU
+    )
+
+
+def _segment_run_distances(
+    points: wp.array[wp.vec3], polyline: wp.array[wp.vec3], *, closed: bool
+) -> wp.array[wp.float32]:
+    """``polyline_point_distance`` off a tree of boxes over runs of consecutive segments."""
+    device = points.device
+    n_open = polyline.size - 1
+    run = kernel_box_runs.RUN_ITEMS
+    lowers, uppers, tickets = run_box_buffers(n_open, device)
+    _launch.launch(
+        kernel_polyline.segment_run_boxes,
+        dim=-(-n_open // run),
+        inputs=[polyline, tickets],
+        outputs=[lowers, uppers],
+        device=device,
+    )
+    out_distances = _launch.empty(points.size, dtype=wp.float32, device=device)
+    if wp.get_device(device).is_cuda:
+        kernel, lanes = kernel_polyline.distance_to_segment_runs, run
+    else:
+        kernel, lanes = kernel_polyline.distance_to_segment_runs_serial, 1
+    _launch.launch(
+        kernel,
+        dim=points.size * lanes,
+        inputs=[points, polyline, wp.int32(closed), lowers, uppers],
         outputs=[out_distances],
         device=device,
     )

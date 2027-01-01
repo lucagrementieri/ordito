@@ -8,6 +8,17 @@ from ordito.constants import (
     FLOAT32_INF_CONSTANT,
     TILE_1D,
 )
+from ordito.kernels.algorithms.box_runs import (
+    RUN_BOUND_MARGIN,
+    RUN_BOUND_MAX,
+    RUN_ITEMS,
+    RunGaps,
+    RunLevels,
+    climb_run_boxes,
+    run_gap_sq,
+    run_levels,
+    warp_lane_of_min,
+)
 from ordito.kernels.array import (
     LOOP_CONDITION,
     LOOP_ROUND,
@@ -47,6 +58,7 @@ from ordito.kernels.reduce import (
     sync_block,
     warp_lane_leads,
     warp_lanes_max_nonnegative,
+    warp_min,
     warp_uniform_lanes,
 )
 
@@ -183,15 +195,7 @@ def distance_to_segments(
 # slower.
 # The lanes of a warp are consecutive *queries* in one slice, so they read the same segment and
 # its loads broadcast; ordered the other way, lanes on different slices, it was 2-6x slower.
-# Declined (2026-11-10): a pruned search, a box a chunk of 32-256 consecutive segments (a curve's
-# index ranges are compact), each query walking the boxes and scanning only chunks within its best
-# distance plus a rounding margin, queries in Hilbert order (``_common.space_filling_order``):
-# byte-identical, 0.31x at 65 536 queries against a 65 536-segment circle and 0.46x against
-# 16 384, but 1.3-50x slower everywhere else, 2 ms at 64 queries. A query inside a loop is nearly
-# equidistant from all of it, so any box pruning (a BVH's too) opens most leaves, serially in the
-# query's thread, where the slices spread them over the device.
-# ``proximity.closest_point_on_edges``' iterative deepening over a BVH ran 12-2 500x the brute
-# force on the same loops.
+# Large products go to ``distance_to_segment_runs`` (``POINT_DISTANCE_RUNS_FROM_SEGMENTS_CUDA``).
 POINT_DISTANCE_THREADS = 1 << 22
 POINT_DISTANCE_MIN_SLICE = 32
 
@@ -220,6 +224,178 @@ def distance_to_segment_slices(
     if end == n - 1:
         best = closing_segment_distance(polyline, wrap_open, p, best)
     wp.atomic_min(out_distances, tid, best)
+
+
+@wp.kernel
+def segment_run_boxes(
+    polyline: wp.array[wp.vec3],
+    tickets: wp.array[wp.int32],
+    out_lowers: wp.array[wp.vec3],
+    out_uppers: wp.array[wp.vec3],
+) -> None:
+    # The box of each run of ``RUN_ITEMS`` consecutive open segments, then of every run above it
+    # (``box_runs.climb_run_boxes``): a curve's order is its own space-filling one.
+    k = wp.int32(wp.tid())
+    n_open = polyline.shape[0] - 1
+    first = RUN_ITEMS * k
+    # A vertex that is not a number is passed over by ``wp.min``, here as in the distances.
+    lower = polyline[first]
+    upper = polyline[first]
+    for i in range(first + 1, wp.min(first + RUN_ITEMS, n_open) + 1):
+        lower = wp.min(lower, polyline[i])
+        upper = wp.max(upper, polyline[i])
+    climb_run_boxes(k, n_open, lower, upper, tickets, out_lowers, out_uppers)
+
+
+# What a distance to a segment can lose to rounding, of the largest coordinate there is.
+SEGMENT_DISTANCE_SLACK = wp.float32(1e-6)
+
+# From how many segments, queries and (query, segment) pairs ``polyline_point_distance`` walks runs
+# of segments instead of measuring every one. Swept 2027-01-01 on circles, wavy loops, random walks
+# and helices, answers bit-identical. CUDA: 0.03-0.08x at 65 536 queries against 65 536 segments,
+# 0.46-0.66x at 8 192 against 8 192, 0.70-1.0x at 8 192 against 4 096, 1.4-1.6x against 1 024.
+# CPU: 0.25-0.37x at 1 000 queries against 257 segments, 0.02-0.05x against 8 192.
+# A query nearly equidistant from the whole curve (a circle's exact centre) or a curve that fills
+# its box (random points joined) opens most runs: 1.3-2.3x on CUDA at the gate and above, up to 90x
+# at 64 queries, hence the floor on them; 0.9-1.3x on the CPU. An earlier pruned search, a thread a
+# query testing a box at a time, was declined (2026-11-10: 0.31-0.46x only from 65 536 queries,
+# 1.3-50x slower elsewhere); here a warp tests 32 boxes, or 32 segments, at once.
+POINT_DISTANCE_RUNS_FROM_SEGMENTS_CUDA = 3072
+POINT_DISTANCE_RUNS_FROM_QUERIES_CUDA = 4096
+POINT_DISTANCE_RUNS_FROM_PAIRS_CUDA = 1 << 26
+POINT_DISTANCE_RUNS_FROM_SEGMENTS_CPU = 128
+POINT_DISTANCE_RUNS_FROM_PAIRS_CPU = 1 << 15
+
+
+@wp.func
+def box_gap_reach(distance: wp.float32, slack: wp.float32) -> wp.float32:
+    # The squared gap past which no segment of a box is nearer than ``distance``, all rounding
+    # counted; under the infinite one of a box already visited.
+    return wp.min((distance + slack) * (distance + slack) * RUN_BOUND_MARGIN, RUN_BOUND_MAX)
+
+
+@wp.kernel(enable_backward=False)
+def distance_to_segment_runs(
+    points: wp.array[wp.vec3],
+    polyline: wp.array[wp.vec3],
+    wrap_open: wp.int32,
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    out_distances: wp.array[wp.float32],
+) -> None:
+    # ``distance_to_segments`` over ``segment_run_boxes``' tree, a warp a query (CUDA only), by
+    # ``proximity.closest_face_in_runs``' walk. A box is passed over only where its gap is past the
+    # least distance so far and all its rounding, so the answer is the exhaustive one's bit for bit.
+    tid = wp.int32(wp.tid())
+    lane = tid % RUN_ITEMS
+    p = points[tid // RUN_ITEMS]
+    n_open = polyline.shape[0] - 1
+    firsts, counts, top = run_levels(n_open)
+    gaps = RunGaps()
+    nodes = RunLevels()
+    level = top + 0
+    node = wp.int32(0)
+    gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+    largest = wp.max(wp.abs(p))
+    if lane < counts[level]:
+        box = firsts[level] + lane
+        gap = run_gap_sq(lowers, uppers, box, p)
+        largest = wp.max(largest, wp.max(wp.max(-lowers[box], uppers[box])))
+    slack = SEGMENT_DISTANCE_SLACK * wp.cast(-warp_min(-wp.cast(largest, wp.int32)), wp.float32)
+    best = closing_segment_distance(polyline, wrap_open, p, wp.float32(FLOAT32_INF_CONSTANT))
+    reach = box_gap_reach(best, slack)
+    while True:
+        nearest, nearest_lane = warp_lane_of_min(gap)
+        if not nearest <= reach:
+            level += 1
+            if level > top:
+                break
+            gap = gaps[level]
+            node = nodes[level]
+            continue
+        if lane == nearest_lane:
+            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+        child = RUN_ITEMS * node + nearest_lane
+        slot = RUN_ITEMS * child + lane
+        if level == 0:
+            distance = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+            if slot < n_open:
+                distance = point_to_segment_distance(polyline[slot], polyline[slot + 1], p)
+            nearest = wp.cast(warp_min(wp.cast(distance, wp.int32)), wp.float32)
+            if nearest < best:
+                best = nearest
+                reach = box_gap_reach(best, slack)
+        else:
+            gaps[level] = gap
+            nodes[level] = node
+            level -= 1
+            node = child
+            gap = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+            if slot < counts[level]:
+                gap = run_gap_sq(lowers, uppers, firsts[level] + slot, p)
+    if lane == 0:
+        if not wp.isfinite(p):
+            best = FLOAT32_INF_CONSTANT
+        out_distances[tid // RUN_ITEMS] = best
+
+
+@wp.kernel(enable_backward=False)
+def distance_to_segment_runs_serial(
+    points: wp.array[wp.vec3],
+    polyline: wp.array[wp.vec3],
+    wrap_open: wp.int32,
+    lowers: wp.array[wp.vec3],
+    uppers: wp.array[wp.vec3],
+    out_distances: wp.array[wp.float32],
+) -> None:
+    # ``distance_to_segment_runs`` in one thread, for the CPU device: down to the nearest run by the
+    # nearest box of each level for a first distance, then every box in the curve's order.
+    i = wp.int32(wp.tid())
+    p = points[i]
+    n_open = polyline.shape[0] - 1
+    firsts, counts, top = run_levels(n_open)
+    best = closing_segment_distance(polyline, wrap_open, p, wp.float32(FLOAT32_INF_CONSTANT))
+    largest = wp.max(wp.abs(p))
+    k = wp.int32(0)
+    for step in range(top + 1):
+        level = top - step
+        begin = RUN_ITEMS * k
+        least = FLOAT32_INF_CONSTANT + wp.float32(0.0)
+        k = begin + 0
+        for child in range(begin, wp.min(begin + RUN_ITEMS, counts[level])):
+            box = firsts[level] + child
+            gap = run_gap_sq(lowers, uppers, box, p)
+            if gap < least:
+                least = gap
+                k = child
+            if step == 0:
+                largest = wp.max(largest, wp.max(wp.max(-lowers[box], uppers[box])))
+    nearest = k + 0
+    begin = RUN_ITEMS * nearest
+    best = segment_range_distance(polyline, p, begin, wp.min(begin + RUN_ITEMS, n_open), best)
+    slack = SEGMENT_DISTANCE_SLACK * largest
+    reach = box_gap_reach(best, slack)
+    level = top + 0
+    k = wp.int32(0)
+    while k < counts[level]:
+        if run_gap_sq(lowers, uppers, firsts[level] + k, p) <= reach:
+            if level > 0:
+                level -= 1
+                k = RUN_ITEMS * k
+                continue
+            if k != nearest:
+                begin = RUN_ITEMS * k
+                end = wp.min(begin + RUN_ITEMS, n_open)
+                best = segment_range_distance(polyline, p, begin, end, best)
+                reach = box_gap_reach(best, slack)
+        k += 1
+        # Past the last child of a node, on to the one after that node.
+        while level < top and (k % RUN_ITEMS == 0 or k == counts[level]):
+            k = (k - 1) // RUN_ITEMS + 1
+            level += 1
+    if not wp.isfinite(p):
+        best = FLOAT32_INF_CONSTANT
+    out_distances[i] = best
 
 
 @wp.kernel

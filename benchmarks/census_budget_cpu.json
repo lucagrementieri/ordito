@@ -6623,20 +6623,23 @@
  },
  "benchmarks/test_polyline.py::test_distance_to_closed_polyline[saddle_small-ordito-cpu]": {
   "counts": {
-   "launch": 1,
-   "alloc": 1
+   "launch": 2,
+   "alloc": 3,
+   "memset": 1
   }
  },
  "benchmarks/test_polyline.py::test_distance_to_polyline[saddle_small-ordito-cpu-4096]": {
   "counts": {
-   "launch": 1,
-   "alloc": 1
+   "launch": 2,
+   "alloc": 3,
+   "memset": 1
   }
  },
  "benchmarks/test_polyline.py::test_distance_to_polyline[saddle_small-ordito-cpu-65536]": {
   "counts": {
-   "launch": 1,
-   "alloc": 1
+   "launch": 2,
+   "alloc": 3,
+   "memset": 1
   }
  },
  "benchmarks/test_polyline.py::test_downsample_closed_polyline[saddle_small-ordito-cpu]": {

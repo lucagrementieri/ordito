@@ -679,6 +679,55 @@ def test_polyline_point_distance_slices_match_one_thread_per_query(
     assert np.array_equal(distances_wp.numpy(), unsliced_wp.numpy())
 
 
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("curve", ["walk", "circle", "broken"])
+@pytest.mark.parametrize("n_segments", [1, 31, 32, 33, 1024, 1025, 3000, 40000])
+def test_polyline_point_distance_runs_match_one_thread_per_query(
+    device: str, monkeypatch: pytest.MonkeyPatch, n_segments: int, curve: str, closed: bool
+) -> None:
+    """
+    The walk over runs of segments answers what measuring every segment does, bit for bit.
+
+    Ordito against ordito: the parity tests above carry the oracle. The curves sit far off the
+    origin, where a distance loses the most to rounding, and the queries are near them, about
+    their middle (where a circle's segments all but tie: a bound short by one part in 100 000 fails
+    there), far away, on their vertices, and not finite. ``broken`` has vertices that are
+    not finite, whose segments are no candidates. The segment counts are on both sides of a full
+    run, of a full node of runs, and of three levels.
+    """
+    monkeypatch.setattr(od.polyline, "_walks_segment_runs", lambda *_: True)
+    rng = np.random.default_rng(44)
+    curve_np = np.cumsum(rng.standard_normal((n_segments + 1, 3)), axis=0) + 300.0
+    if curve == "circle":
+        turn_np = np.linspace(0.0, 2.0 * np.pi, n_segments + 1)
+        curve_np = np.stack([np.cos(turn_np), np.sin(turn_np), 0.0 * turn_np], axis=1) + 300.0
+    middle_np = curve_np.mean(axis=0)
+    size = float(np.ptp(curve_np))
+    queries_np = np.concatenate(
+        [
+            curve_np[rng.integers(0, n_segments + 1, 100)] + rng.standard_normal((100, 3)),
+            middle_np + rng.standard_normal((100, 3)) * size,
+            middle_np + rng.standard_normal((300, 3)) * size * 1e-7,
+            rng.standard_normal((20, 3)) * 1e5,
+            curve_np[rng.integers(0, n_segments + 1, 20)],
+            [[np.nan, 0.0, 0.0], [0.0, np.inf, 0.0]],
+        ]
+    )
+    if curve == "broken":
+        curve_np[rng.random(n_segments + 1) < 0.1] = [np.nan, 300.0, np.inf]
+    polyline_wp = points_to_warp(curve_np, device)
+    queries_wp = points_to_warp(queries_np, device)
+    every_wp = warp_empty(queries_wp.size, wp.float32, device)
+    wp.launch(
+        kernel_polyline.distance_to_segments,
+        dim=queries_wp.size,
+        inputs=[queries_wp, polyline_wp, wp.int32(closed), every_wp],
+        device=device,
+    )
+    distances_wp = od.polyline.polyline_point_distance(queries_wp, polyline_wp, closed=closed)
+    assert np.array_equal(distances_wp.numpy(), every_wp.numpy())
+
+
 # --- upsample (NumPy reference) ---
 
 

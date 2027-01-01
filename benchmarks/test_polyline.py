@@ -662,13 +662,12 @@ def test_simplify_polyline(bench_case: BenchCase, tolerance_fraction: float) -> 
 @pytest.mark.parametrize("n_queries", _N_QUERIES)
 def test_distance_to_polyline(bench_case: BenchCase, n_queries: int) -> None:
     """
-    Brute-force point-to-segment distance: the one case whose cost is points x segments.
+    Point-to-curve distance: every segment for a small product, runs of them past a gate.
 
-    That is the contrast meshlib's row is here for: ``findProjectionOnPolyline`` walks an **AABB
-    tree** over the segments, so its cost is ``points x log(segments)`` where ordito's is the full
-    product -- read the gap across the ``polyline`` axis rather than at one point. It has no
+    meshlib's ``findProjectionOnPolyline`` walks an **AABB tree** over the segments. It has no
     batched form, so the row loops in Python and prices that loop along with the queries; the tree
-    is built lazily and is pre-warmed outside the timed callable.
+    is built lazily and is pre-warmed outside the timed callable, where ordito's boxes are built
+    in every call.
 
     pyvista's ``find_closest_cell`` is the same query through a ``vtkStaticCellLocator`` and,
     unlike MeshLib's, it is **batched** -- so its row is the honest tree-walk comparison and the

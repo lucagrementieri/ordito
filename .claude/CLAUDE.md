@@ -1041,6 +1041,9 @@ the helper or site named before building anything similar.
   The build is a sixth of `wp.Mesh`'s and the walk 5-7x shorter for far queries; thousands of near ones
   a mesh this shape wastes the lanes of. Try it wherever few long walks hold a launch. A lattice takes
   it to a node a face where its searches are capped (`levelset._winding_band_field`, 0.3-0.9x).
+  A curve needs no order of its own (`kernels/polyline.distance_to_segment_runs`, 0.03-0.7x of the whole
+  product from 3 072 segments and 4 096 points; one thread a query on the CPU, 0.02-0.4x from 128): a pruned
+  search declined with a thread a query is worth another look with a warp testing 32 boxes at once.
 - **More searches of a mesh handed no `wp.Mesh` still build none**: Morton keys of the box centres, one
   sort and one bottom-up pass that writes the packed rows itself (`_common.linear_tree`; `lucy` 31 -> 7
   ms, `dragon` 0.81 -> 0.34; whole calls 0.22-0.95x). A kernel takes the tree with a null mesh id, so it

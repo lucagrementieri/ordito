@@ -22,6 +22,9 @@ from the one matching its tag — so prose sections do not belong between them.
 
 ## [Unreleased]
 
+- `polyline.polyline_point_distance` passes over the stretches of a long curve that are too far from a
+  point to matter: 0.03 to 0.4 times the time on CUDA for thousands of points against tens of thousands of
+  segments, 0.02 to 0.35 times on the CPU from a few hundred segments. The distances are the same.
 - `grouping.unique_1d` and `grouping.group` on 32-bit integers that fill most of their range (indices, labels)
   count them instead of sorting: on CUDA 0.8 times the time on tens of thousands of values and 0.1 to 0.2
   times on tens of millions, on the CPU 0.1 to 0.6 times.
